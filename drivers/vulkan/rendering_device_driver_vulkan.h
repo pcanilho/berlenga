@@ -933,6 +933,11 @@ private:
 		}
 	};
 	HashMap<RTGeneralLibraryKey, RaytracingPipelineID> rt_general_library_cache; // Under rt_hit_group_library_cache_mutex.
+	// Linked pipelines whose Vulkan group order differs from the caller's (raygen, miss, hit groups, callables):
+	// empty hit groups are the link's own groups, since a library needs at least one stage
+	// (VUID-VkRayTracingPipelineCreateInfoKHR-pLibraryInfo-07999). Caller's group index -> Vulkan group index.
+	HashMap<uint64_t, LocalVector<uint32_t>> rt_group_remaps; // Under rt_group_remap_mutex.
+	Mutex rt_group_remap_mutex;
 	Mutex rt_hit_group_library_cache_mutex; // raytracing_pipeline_create() can run off the render thread (async compile lane) concurrently with other callers (e.g. bootstrap builds).
 
 	bool _rt_parallel_library_builds() const;

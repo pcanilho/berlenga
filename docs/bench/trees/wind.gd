@@ -13,7 +13,7 @@ extends Node3D
 #   --still=T          one frame at time T seconds instead of a clip
 #   --cam=x,y,z --look=x,y,z [--fov=F]  a close camera (run with --fixed-fps F so shader TIME steps with the clip)
 
-const S := 18
+const S := TreeGenerator.RIG_STRIDE
 const NAMES := ["oak", "beech", "birch", "Scots pine", "Norway spruce", "hazel", "hawthorn", "lime", "sycamore maple",
 		"ash", "horse chestnut", "black alder", "white willow", "European larch", "silver fir", "rowan", "elder", "holly", "yew", "box",
 		"sugar maple", "red maple", "red oak", "white oak", "white pine", "hemlock", "American beech", "paper birch",
@@ -66,17 +66,30 @@ func run(args: Dictionary) -> void:
 	await _render(String(args.get("out", "/tmp/wind")), int(args.get("frames", "90")), float(args.get("still", "-1")), args.has("pt"))
 	get_tree().quit(1 if fails > 0 else 0)
 
-# Pose of every bone (tree space) from the solver's relative bends.
+# Pose of every bone (tree space) from the solver's relative bends, as TreeWind3D::solve_pose() composes them: a bone
+# rides its parent's bend only as far as its fork (RIG_ATTACH).
 func _pose(rig: PackedFloat32Array, bends: PackedVector3Array) -> Array:
 	var n := rig.size() / S
 	var pose := []
+	var base := []
 	pose.resize(n)
+	base.resize(n)
 	pose[0] = Transform3D()
+	base[0] = Transform3D()
 	for b in range(1, n):
+		var p := int(rig[b * S])
+		var frame: Transform3D = pose[p]
+		var attach: float = rig[b * S + TreeGenerator.RIG_ATTACH]
+		var pa: Vector3 = bends[p]
+		if p > 0 and attach < 1.0 and pa.length() > 1e-7:
+			var ppiv := Vector3(rig[p * S + 1], rig[p * S + 2], rig[p * S + 3])
+			var part := Basis(pa.normalized(), pa.length() * attach)
+			frame = (base[p] as Transform3D) * Transform3D(part, ppiv - part * ppiv)
+		base[b] = frame
 		var piv := Vector3(rig[b * S + 1], rig[b * S + 2], rig[b * S + 3])
 		var a: Vector3 = bends[b]
 		var rot := Basis() if a.length() < 1e-7 else Basis(a.normalized(), a.length())
-		pose[b] = pose[int(rig[b * S])] * Transform3D(Basis(), piv) * Transform3D(rot, Vector3()) * Transform3D(Basis(), -piv)
+		pose[b] = frame * Transform3D(rot, piv - rot * piv)
 	return pose
 
 func _top_move(rig: PackedFloat32Array, bends: PackedVector3Array) -> Vector3:

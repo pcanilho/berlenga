@@ -4828,3 +4828,41 @@ Paulo picked instanced shoots first (14 Dec 15:25Z). Built:
 - Deer wood (`make_stand(STAND_DEER_WOOD, 2)`, every near mesh built): near meshes 3,246 MB to 755 MB. Glade oak
   variant 1: 860 MB to 134 MB (bark 4.3 M triangles stays). Far meshes (1,445 MB, mostly LOD 0 bark relief and twin
   leaves kept for the path tracer) are unchanged: next.
+
+### 8m. Branch bend joins at the fork; field check of whole-tree sway (16 Dec; Paulo: "All tree wind sways must come from measured data")
+
+**Fork bend.** TreeWind3D joined every bone to the whole of its parent's joint bend, even where the branch forks
+near the parent's base. A cantilever's slope at a point is the integral of M/EI from its base to that point
+(Euler-Bernoulli), and beam models of trees join a branch to the parent's slope at the fork (Kerzenmacher and
+Gardiner 1998; Sellier and Fourcaud 2005). The rig now carries each bone's share of its parent's compliance
+integral at the fork (`RIG_ATTACH`, from the same per-node M/EI sum as the stiffness, with the root plate in series),
+and the solver turns the child's frame by that share. Oak at 10 m/s, turbulence 0.3, over 20 s: limb tips mean
+0.60 -> 0.45 m, peak 2.43 -> 2.08 m; birch mean 0.74 -> 0.61 m. Trunk tilt at 0.4 H drops 10-20% the same way.
+
+**Field data used for the check** (no study reports branch-tip displacement in metres against wind speed; Jackson et
+al. 2021's synthesis of 435 trees gives only normalised fits):
+
+| Quantity | Measured | Source |
+|---|---|---|
+| Base bending moment | spotted gum, 25 m, dbh 0.72 m, crown 150 m2: mean M = 1688 V^1.81 N m (30-min means to 8 m/s, gusts to 22 m/s); Cd 0.87 on the crown area | James 2010 PhD (Melbourne), sec. 5.3.4, eq. 5.5 |
+| Peak base moments | hoop pine 23.5 m: 285 kN m at 11 m/s; red gum 14 m: 300 kN m at 27 m/s; Italian cypress 17 m: 19 kN m at 16 m/s | James 2010, Table 5.4 |
+| In-situ drag | gap-filled crown projection, U > 10 m/s: Norway spruce Cd 0.375, birch 0.082 (0.594 / 0.154 at 30 m/s) | Koizumi et al. 2016, J. Wood Sci. 62:363 |
+| Trunk tilt | live oak 6.5-7 m, 12.7 cm: 45.8 deg mean peak (16.9-64.2) at 2.6 m height at 49 m/s | Gilman and Masters 2006, FIU RCMP year 6, sec. 7 |
+| Frequency, damping | silver maple 19.7 m: trunk 0.34 Hz, 10.6%; branches 0.33 Hz, 3.5-7.5%; bare branch 1.0 Hz, 1.3% | James 2014, Arboric. Urban For. 40:125 |
+| | white spruce 12-17 m: 0.41 Hz, 11.2% | Flesch and Wilson 1999, Agric. For. Meteorol. 93:243 |
+
+**Result.** Effective drag coefficient on the silhouette at 10 m/s, from the solver's base moment
+(M / (q hm A_silhouette)): oak 0.27, birch 0.13. Both sit inside the field range (Koizumi's birch 0.08-0.15, his
+spruce 0.38, James' spotted gum about 0.56 at 10 m/s). Limb frequencies (oak 0.35-0.9 Hz, outer limbs 1.3-2.8 Hz)
+sit in the measured branch range, and a limb's static deflection is its drag per mass over omega squared, so
+limb tips of 0.5-0.8 m at 10 m/s follow from the measured frequencies. Probe: TreeWind3D.get_bone_bends composed
+as wind.gd's `_pose`, 200 steps of 0.1 s.
+
+**Hazel stems.** Hazel had no measured stem fit, so its stems grew by the pipe rule alone: 7 stems of 11-23 cm at
+6.8 m, base area about 2,060 cm2, 1.4-2.2 Hz, top 0.01 m at 10 m/s. Pajtik et al. 2025 (Forest Ecosystems
+13:100316) cut and weighed 30 multi-stemmed hazels of 1.5-7.9 m: thickest stem 1.5-10.8 cm (mean 4.4), 6-51 stems,
+total stem base area 15-733 cm2. Their Table 2 woody mass on height and on the thickest stem, set equal, give
+ln h = 0.1910 + 0.8955 ln d0 (cm): 6.9 cm at 6.8 m. That row now caps hazel's thickest stem at 1.3 m (an upper
+bound, d0 is measured at the base), with no crown bound (a shrub's crown rests on all its stems). Now 2.7-7.7 cm,
+stems 0.21-0.49 Hz, top 0.24 m and stem tilt 7.6 deg at 10 m/s. Base area 240 cm2 against about 395 cm2 for a
+mean 6.8 m shrub (Table 2, Sg on height): 7 stems sit at the low end of the measured 6-51.

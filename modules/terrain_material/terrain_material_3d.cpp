@@ -3917,6 +3917,11 @@ void fragment() {
 #endif
 )";
 	}
+	if (grass_tint_enabled) {
+		// The ground under the sward sees the sky through the blades (GrassField3D grass_ground_ao(): every layer's leaf
+		// area, where the blades are drawn). Raster only, as the sky occlusion: the path tracer meets the blades.
+		c += "#if !defined(RT)\n\tAO *= mix(grass_ground_ao(wp), 1.0, tm_bare_g);\n#endif\n";
+	}
 	// Sand glitter on dry, open sand (not under grain cover, rain or snow). Under the path tracer the base specular
 	// lies on the facet of the grain each sample hits; in raster the facets mirroring the sun are counted per pixel.
 	c += String(R"(	{
@@ -4309,8 +4314,8 @@ static Ref<Texture2D> _tm_scan_texture(const String &p_path, bool p_normal, bool
 		}
 	}
 	img->generate_mipmaps(p_normal);
-	// BC7 as an import would (scan_texture_bc7.h); normal maps stay uncompressed (BC7 keeps 30-42 dB of them).
-	return p_normal ? ImageTexture::create_from_image(img) : scan_texture_create(img);
+	// Block compressed as an import would (scan_texture_bc7.h): BC5 for the normal map, BC7 for the rest.
+	return p_normal ? scan_texture_create_normal(img) : scan_texture_create(img);
 }
 
 int TerrainMaterial3D::load_scan_set(const String &p_dir, const PackedStringArray &p_slots, const String &p_maps) {

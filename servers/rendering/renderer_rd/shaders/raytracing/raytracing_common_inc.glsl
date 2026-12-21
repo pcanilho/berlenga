@@ -27,6 +27,14 @@ layout(push_constant, std430) uniform RTLaunchBand {
 	uint orca_width_seed;
 	// The RT GI tier's variable rate: the history length at which a block counts as full (0: variable rate off).
 	uint hgi_full_len;
+	// Dynamic resolution (rendering/scaling_3d/dynamic_resolution, docs/ideas/dynamic-resolution.md): the frame is
+	// traced at a render size that can change every frame inside buffers allocated once at the largest (the internal
+	// size), as Unreal's view rect inside its buffer extent. The per-pixel stores that outlive the frame (light and
+	// indirect reuse reservoirs) are laid out on that allocation's grid, width in the low 16 bits and height in the
+	// high 16, so last frame's are still where it left them after a size change; 0: the launch size.
+	uint reuse_grid;
+	// Last frame's render size, packed the same way, for reprojecting into last frame's reservoirs; 0: this frame's.
+	uint prev_size;
 }
 rt_launch_band;
 // sample_end of the dispatch that only resolves the radiance cache (raygen, before the trace's bands).
@@ -73,6 +81,31 @@ uvec2 rt_launch_pixel() {
 }
 #define RT_LAUNCH_ID uvec3(rt_launch_pixel(), gl_LaunchIDEXT.z)
 #define RT_LAUNCH_SIZE uvec3(rt_launch_band.orca_phase == 1u ? (rt_launch_band.orca_width_seed & 0xffffu) : gl_LaunchSizeEXT.x, rt_launch_band.height, gl_LaunchSizeEXT.z)
+// The grid of the reservoirs that outlive the frame (RTLaunchBand.reuse_grid): a pixel's index is y * width + x, and
+// a slot holds width * height pixels, whatever this frame's render size.
+uvec2 rt_reuse_grid() {
+	return rt_launch_band.reuse_grid == 0u ? RT_LAUNCH_SIZE.xy : uvec2(rt_launch_band.reuse_grid & 0xffffu, rt_launch_band.reuse_grid >> 16u);
+}
+uint rt_reuse_index(ivec2 p_pixel) {
+	return uint(p_pixel.y) * rt_reuse_grid().x + uint(p_pixel.x);
+}
+// Last frame's render size (RTLaunchBand.prev_size).
+uvec2 rt_prev_size() {
+	return rt_launch_band.prev_size == 0u ? RT_LAUNCH_SIZE.xy : uvec2(rt_launch_band.prev_size & 0xffffu, rt_launch_band.prev_size >> 16u);
+}
+// Where p_pixel's surface was last frame in last frame's pixels, from its motion (screen UV, rt_motion_vector()): the
+// same UV at last frame's render size when that differs from this frame's (dynamic resolution).
+vec2 rt_prev_pixel(ivec2 p_pixel, vec2 p_motion) {
+	const uvec2 prev = rt_prev_size();
+	if (all(equal(prev, RT_LAUNCH_SIZE.xy))) {
+		return vec2(p_pixel) + 0.5 + p_motion * vec2(RT_LAUNCH_SIZE.xy);
+	}
+	return ((vec2(p_pixel) + 0.5) / vec2(RT_LAUNCH_SIZE.xy) + p_motion) * vec2(prev);
+}
+// Whether p_pixel lies inside last frame's render size.
+bool rt_prev_inside(ivec2 p_pixel) {
+	return all(greaterThanEqual(p_pixel, ivec2(0))) && all(lessThan(p_pixel, ivec2(rt_prev_size())));
+}
 
 #define SHADER_IS_SRGB false
 
@@ -180,6 +213,10 @@ layout(set = 0, binding = 6, std140) uniform RaytracingParams {
 	// The cage record table's address (x low, y high) and the TLAS index of the cage block's first record (z): a cage
 	// tet entry shared by a MultiMesh's records (FLAG_CAGE_RECORD) finds the hit's record there.
 	uvec4 rt_cage_records;
+	// The rest tile table's address (x low, y high): per slot 8 words, the tile's instance data address (2), its
+	// layout, its rest records' address (2), the cage record table index of its first row and its live list's first
+	// word in the rest records. FLAG_REST_VARIANT entries read it.
+	uvec4 rt_rest_tiles;
 };
 
 float get_rt_param(uint idx) {

@@ -99,7 +99,7 @@ in the scene.
 
 ### Raster
 - **Ray-traced GI tier** (`rendering/raytraced_gi/enabled`, opt-in): ray-traced diffuse bounce and reflections for raster frames.
-- **Sun shadows** (`directional_shadow/screen_space_shadows`, opt-in): screen-space contact shadows; every cascade cached and redrawn only where it changed.
+- **Sun shadows** (`directional_shadow/screen_space_shadows`, on by default): screen-space contact shadows; every cascade cached and redrawn only where it changed.
 - **Exposure** (`CameraAttributes`): histogram auto exposure, local exposure, eye adaptation, night vision and natural vignetting.
 - **Lit transparents**: weighted blended transparency, two-layer refraction and lit smoke in raster.
 

@@ -297,7 +297,8 @@ void RenderForwardClustered::RenderBufferDataForwardClustered::configure(RenderS
 	cluster_builder->set_shared(RenderForwardClustered::get_singleton()->get_cluster_builder_shared());
 
 	RID sampler = RendererRD::MaterialStorage::get_singleton()->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
-	cluster_builder->setup(p_render_buffers->get_internal_size(), p_render_buffers->get_max_cluster_elements(), p_render_buffers->get_depth_texture(), sampler, p_render_buffers->get_internal_texture());
+	// Layer 0 of a multiview frame: the clusters are built for the combined view, the debug view draws over one layer.
+	cluster_builder->setup(p_render_buffers->get_internal_size(), p_render_buffers->get_max_cluster_elements(), p_render_buffers->get_depth_texture(0), sampler, p_render_buffers->get_internal_texture(0));
 }
 
 RID RenderForwardClustered::RenderBufferDataForwardClustered::get_color_only_fb() {
@@ -556,7 +557,13 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 		push_constant.base_index = i + p_params->element_offset;
 		push_constant.assembly = surf->owner->assembly;
 		push_constant.assembly_band_base = 0;
-		push_constant.assembly_band_parts = assembly_thin_parts(surf->owner->assembly, element_info.lod_index);
+		if (surf->owner->assembly & ASSEMBLY_PART_COUNT_MASK) {
+			// The level was picked on the shadow pass's own surface (_fill_render_list()), the camera's elsewhere.
+			void *lod_surface = shadow_pass ? (surf->surface_shadow_only ? surf->surface_shadow_only : (surf->surface_shadow ? surf->surface_shadow : surf->surface)) : surf->surface;
+			push_constant.assembly_band_parts = assembly_thin_parts(surf->owner->assembly, element_info.lod_index, mesh_storage->mesh_surface_get_shadow_only_lod_count(lod_surface));
+		} else {
+			push_constant.assembly_band_parts = 0;
+		}
 
 		RID material_uniform_set;
 		void *mesh_surface;
@@ -796,6 +803,9 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 						SceneState::MeshPushConstant mesh_push = {};
 						mesh_push.base_index = push_constant.base_index;
 						mesh_push.uv_offset = push_constant.uv_offset;
+						mesh_push.assembly = push_constant.assembly;
+						mesh_push.assembly_band_base = push_constant.assembly_band_base;
+						mesh_push.assembly_band_parts = push_constant.assembly_band_parts;
 						if (surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) {
 							mesh_storage->_multimesh_get_motion_vectors_offsets(surf->owner->data->base, mesh_push.multimesh_motion_vectors_current_offset, mesh_push.multimesh_motion_vectors_previous_offset);
 						}
@@ -1039,7 +1049,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 						// the band's level keeps (the job's levels, which its fill counted by: multimesh_cull.glsl).
 						const MultiMeshCull::Job &job = mm_cull.jobs[mm_cull.command_counters[element_info.cull_command - 1] / MM_CULL_MAX_BANDS];
 						push_constant.assembly_band_base = _mm_job_band_start(job, b);
-						push_constant.assembly_band_parts = assembly_thin_parts(job.assembly[0], _mm_band_lod(job.assembly[1], job.assembly[2], b));
+						push_constant.assembly_band_parts = assembly_thin_parts(job.assembly[0], _mm_band_lod(job.assembly[1], job.assembly[2], b), job.assembly[3]);
 						RD::get_singleton()->draw_list_set_push_constant(draw_list, &push_constant, push_constant_size);
 					}
 					// Phase 2 of the two-phase prepass draws the records appended after phase 1's (the commands' copies).
@@ -1144,7 +1154,7 @@ void RenderForwardClustered::_render_list_with_draw_list(RenderListParameters *p
 // Back faces stay culled, so for a closed water mesh the second layer is the next body of water. Every other
 // transparent material would discard in these passes (SCREEN_TEXTURE_USED, scene_forward_clustered.glsl), so they
 // are not drawn in them at all (RenderListParameters::screen_readers_only).
-void RenderForwardClustered::_render_refraction_second_layer(const RenderDataRD *p_render_data, const Ref<RenderSceneBuffersRD> &p_rb, const Ref<RenderBufferDataForwardClustered> &p_rb_data, RID p_radiance_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_color_pass_flags, bool p_reverse_cull, const SceneShaderForwardClustered::ShaderSpecialization &p_base_specialization, bool p_no_fog, const Size2i &p_screen_size, const Color &p_default_bg_color) {
+void RenderForwardClustered::_render_refraction_second_layer(const RenderDataRD *p_render_data, const Ref<RenderSceneBuffersRD> &p_rb, const Ref<RenderBufferDataForwardClustered> &p_rb_data, RID p_radiance_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_color_pass_flags, bool p_reverse_cull, const SceneShaderForwardClustered::ShaderSpecialization &p_base_specialization, bool p_no_fog, const Size2i &p_screen_size, const Color &p_default_bg_color, float p_frag_coord_scale) {
 	RD *rd = RD::get_singleton();
 	RENDER_TIMESTAMP("Render Refraction Second Layer");
 	rd->draw_command_begin_label("Render Refraction Second Layer");
@@ -1162,7 +1172,7 @@ void RenderForwardClustered::_render_refraction_second_layer(const RenderDataRD 
 
 	// 1. Front depth.
 	p_render_data->scene_data->peel_flags = RenderSceneDataRD::PEEL_FRONT;
-	uint32_t ubo_index = _setup_environment(p_render_data, p_no_fog, p_screen_size, p_screen_size, p_default_bg_color, false);
+	uint32_t ubo_index = _setup_environment(p_render_data, p_no_fog, p_screen_size, p_screen_size, p_default_bg_color, false, false, false, p_frag_coord_scale);
 	peel_depth_bound = RID();
 	RID pass_set = _setup_render_pass_uniform_set(RENDER_LIST_ALPHA, p_render_data, p_radiance_texture, p_samplers, ubo_index, true);
 	// The surfaces' own materials, not the shared depth material a depth pass uses: only those know they read the
@@ -1183,7 +1193,7 @@ void RenderForwardClustered::_render_refraction_second_layer(const RenderDataRD 
 	const uint32_t layer_flags[2] = { RenderSceneDataRD::PEEL_FRONT_COLOR, RenderSceneDataRD::PEEL_BEHIND };
 	for (uint32_t layer : layer_flags) {
 		p_render_data->scene_data->peel_flags = layer;
-		ubo_index = _setup_environment(p_render_data, p_no_fog, p_screen_size, p_screen_size, p_default_bg_color, false);
+		ubo_index = _setup_environment(p_render_data, p_no_fog, p_screen_size, p_screen_size, p_default_bg_color, false, false, false, p_frag_coord_scale);
 		peel_depth_bound = peel;
 		pass_set = _setup_render_pass_uniform_set(RENDER_LIST_ALPHA, p_render_data, p_radiance_texture, p_samplers, ubo_index, true);
 		peel_depth_bound = RID();
@@ -1222,16 +1232,23 @@ void RenderForwardClustered::_render_refraction_second_layer(const RenderDataRD 
 	}
 	const bool can_use_storage = _render_buffers_can_be_storage();
 	const int mipmaps = int(back_format.mipmaps);
+	// Dynamic resolution: only the rendered part (the region at the origin) is copied and mipped, as the screen copy
+	// (_render_buffers_copy_screen_texture()); lookups reach it at the part's share of the UVs.
+	const bool part = can_use_storage && p_render_data->render_region != Rect2i() && _region_is_rendered_part(p_render_data, p_rb);
+	const Size2i copy_size = part ? p_render_data->render_region.size.min(size) : size;
 	RID dest = p_rb->get_texture_slice(RB_SCOPE_FORWARD_CLUSTERED, peel_screen_name, 0, 0);
 	if (can_use_storage) {
-		copy_effects->copy_to_rect(p_rb->get_internal_texture(0), dest, Rect2i(0, 0, size.x, size.y));
+		copy_effects->copy_to_rect(p_rb->get_internal_texture(0), dest, Rect2i(0, 0, copy_size.x, copy_size.y));
 	} else {
 		copy_effects->copy_to_fb_rect(p_rb->get_internal_texture(0), FramebufferCacheRD::get_singleton()->get_cache(dest), Rect2i(0, 0, size.x, size.y));
 	}
 	for (int i = 1; i < mipmaps; i++) {
 		const RID source = dest;
 		dest = p_rb->get_texture_slice(RB_SCOPE_FORWARD_CLUSTERED, peel_screen_name, 0, i);
-		const Size2i msize = p_rb->get_texture_slice_size(RB_SCOPE_FORWARD_CLUSTERED, peel_screen_name, i);
+		Size2i msize = p_rb->get_texture_slice_size(RB_SCOPE_FORWARD_CLUSTERED, peel_screen_name, i);
+		if (part) {
+			msize = Size2i(MAX(1, copy_size.x >> i), MAX(1, copy_size.y >> i)).min(msize);
+		}
 		if (can_use_storage) {
 			copy_effects->make_mipmap(source, dest, msize);
 		} else {
@@ -1243,7 +1260,7 @@ void RenderForwardClustered::_render_refraction_second_layer(const RenderDataRD 
 	if (p_rb->get_msaa_3d() == RSE::VIEWPORT_MSAA_DISABLED) {
 		const RID opaque = p_rb->get_texture_slice(RB_SCOPE_BUFFERS, back_name, 0, 0);
 		if (can_use_storage) {
-			copy_effects->copy_to_rect(opaque, p_rb->get_internal_texture(0), Rect2i(0, 0, size.x, size.y));
+			copy_effects->copy_to_rect(opaque, p_rb->get_internal_texture(0), Rect2i(0, 0, copy_size.x, copy_size.y));
 		} else {
 			copy_effects->copy_to_fb_rect(opaque, FramebufferCacheRD::get_singleton()->get_cache(p_rb->get_internal_texture(0)), Rect2i(0, 0, size.x, size.y));
 		}
@@ -1359,8 +1376,11 @@ uint32_t RenderForwardClustered::_setup_environment(const RenderDataRD *p_render
 }
 
 void RenderForwardClustered::SceneState::grow_instance_buffer(RenderListType p_render_list, uint32_t p_req_element_count, bool p_append) {
+	// BERLENGA_INSTANCE_APPEND_REMAP=1 (tests): every append maps a new buffer, as a list that outgrows its buffer
+	// mid-frame does (the elements already filled must come back unchanged; Precheck's shadow append smoke).
+	static const bool append_remap = OS::get_singleton()->get_environment("BERLENGA_INSTANCE_APPEND_REMAP") == "1";
 	if (p_req_element_count > 0) {
-		if (instance_buffer[p_render_list].get_size(0u) < p_req_element_count * sizeof(SceneState::InstanceData)) {
+		if (instance_buffer[p_render_list].get_size(0u) < p_req_element_count * sizeof(SceneState::InstanceData) || (append_remap && p_append)) {
 			instance_buffer[p_render_list].uninit();
 			uint32_t new_size = Math::nearest_power_of_2_templated(MAX(uint64_t(INSTANCE_DATA_BUFFER_MIN_SIZE), p_req_element_count));
 			instance_buffer[p_render_list].set_storage_size(0u, new_size * sizeof(SceneState::InstanceData));
@@ -1383,11 +1403,21 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 	// If p_offset == 0, grow_instance_buffer resets and increment the buffer.
 	// If this behavior ever changes, _render_shadow_begin may need to change.
 	scene_state.grow_instance_buffer(p_render_list, p_offset + element_total, p_offset != 0u);
+	SceneState::InstanceData *mirror = nullptr;
+	if (p_render_list == RENDER_LIST_SECONDARY) {
+		scene_state.secondary_mirror.resize(p_offset + element_total);
+		mirror = scene_state.secondary_mirror.ptr();
+	}
 	if (!scene_state.curr_gpu_ptr[p_render_list] && element_total > 0u) {
-		// The old buffer was replaced for another larger one. We must start copying from scratch.
-		element_total += p_offset;
-		p_offset = 0u;
+		// A new buffer was mapped (a larger one, or the next in the ring): the elements before this fill come back from
+		// the mirror as they were filled, for the view they were filled for.
 		scene_state.curr_gpu_ptr[p_render_list] = reinterpret_cast<SceneState::InstanceData *>(scene_state.instance_buffer[p_render_list].map_raw_for_upload(0u));
+		if (p_offset > 0u && mirror) {
+			memcpy(scene_state.curr_gpu_ptr[p_render_list], mirror, p_offset * sizeof(SceneState::InstanceData));
+		} else {
+			element_total += p_offset; // No mirror (a list only filled whole): fill it from the start again.
+			p_offset = 0u;
+		}
 	}
 
 	if (p_render_info) {
@@ -1471,6 +1501,9 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 		memcpy(&instance_data.compressed_aabb_position[3], &cull_list, sizeof(uint32_t));
 
 		scene_state.curr_gpu_ptr[p_render_list][i + p_offset] = instance_data;
+		if (mirror) {
+			mirror[i + p_offset] = instance_data;
+		}
 		if (fill_instance_capture && i + p_offset >= fill_instance_capture_from) {
 			(*fill_instance_capture)[i + p_offset - fill_instance_capture_from] = instance_data;
 		}
@@ -1598,6 +1631,9 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 
 	for (int i = 0; i < (int)p_render_data->instances->size(); i++) {
 		GeometryInstanceForwardClustered *inst = static_cast<GeometryInstanceForwardClustered *>((*p_render_data->instances)[i]);
+		if (inst->ray_only) {
+			continue; // A plant's far planes (mesh_set_parts_ray_planes()): raster draws its parts or its impostor.
+		}
 
 		if (!cutout_fill) {
 			// (another list: the camera's reach stays)
@@ -2091,6 +2127,7 @@ void RenderForwardClustered::_update_volumetric_fog(Ref<RenderSceneBuffersRD> p_
 
 		RendererRD::Fog::VolumetricFogSettings settings;
 		settings.rb_size = size;
+		settings.render_size = p_render_buffers->get_render_size();
 		settings.time = time;
 		settings.is_using_radiance_octmap_array = is_using_radiance_octmap_array();
 		settings.max_cluster_elements = RendererRD::LightStorage::get_singleton()->get_max_cluster_elements();
@@ -2168,6 +2205,7 @@ void RenderForwardClustered::_process_ssao(Ref<RenderSceneBuffersRD> p_render_bu
 	settings.horizon = environment_get_ssao_horizon(p_environment);
 	settings.sharpness = environment_get_ssao_sharpness(p_environment);
 	settings.full_screen_size = p_render_buffers->get_internal_size();
+	settings.render_size = p_render_buffers->get_render_size();
 
 	ss_effects->ssao_allocate_buffers(p_render_buffers, rb_data->ss_effects_data.ssao, settings);
 
@@ -2192,6 +2230,8 @@ void RenderForwardClustered::_process_ssil(Ref<RenderSceneBuffersRD> p_render_bu
 	settings.sharpness = environment_get_ssil_sharpness(p_environment);
 	settings.normal_rejection = environment_get_ssil_normal_rejection(p_environment);
 	settings.full_screen_size = p_render_buffers->get_internal_size();
+	settings.render_size = p_render_buffers->get_render_size();
+	settings.prev_render_size = p_render_buffers->get_prev_render_size();
 
 	ss_effects->ssil_allocate_buffers(p_render_buffers, rb_data->ss_effects_data.ssil, settings);
 
@@ -2443,7 +2483,10 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 			RENDER_TIMESTAMP("Screen Space Shadows");
 			RD::get_singleton()->draw_command_begin_label("Screen Space Shadows");
 			static const float thickness = GLOBAL_GET("rendering/lights_and_shadows/directional_shadow/screen_space_shadows_thickness");
-			screen_space_shadows->process(rb->get_depth_texture(), rb->get_texture(RB_SCOPE_FORWARD_CLUSTERED, sss_name), size, p_render_data->scene_data->get_cam_projection(), to_light, thickness, 4.0);
+			// Over the part the frame drew (dynamic resolution's render size; the whole buffer without it): texel reads
+			// past it count as the far border, as past the buffer's edge.
+			const Size2i drawn = p_render_data->render_region != Rect2i() && _region_is_rendered_part(p_render_data, rb) ? p_render_data->render_region.size : size;
+			screen_space_shadows->process(rb->get_depth_texture(), rb->get_texture(RB_SCOPE_FORWARD_CLUSTERED, sss_name), drawn, p_render_data->scene_data->get_cam_projection(), to_light, thickness, 4.0);
 			RD::get_singleton()->draw_command_end_label();
 			rb_data->screen_space_shadows_frame = RSG::rasterizer->get_frame_number();
 		}
@@ -2524,7 +2567,7 @@ void RenderForwardClustered::_process_sss(Ref<RenderSceneBuffersRD> p_render_buf
 	for (uint32_t v = 0; v < p_render_buffers->get_view_count(); v++) {
 		RID internal_texture = p_render_buffers->get_internal_texture(v);
 		RID depth_texture = p_render_buffers->get_depth_texture(v);
-		ss_effects->sub_surface_scattering(p_render_buffers, internal_texture, depth_texture, p_camera, internal_size);
+		ss_effects->sub_surface_scattering(p_render_buffers, internal_texture, depth_texture, p_camera, internal_size, p_render_buffers->get_render_size());
 	}
 }
 
@@ -2618,10 +2661,12 @@ void RenderForwardClustered::_render_3d_upscaling(const RenderDataRD *p_render_d
 			real_t fov = p_render_data->scene_data->cam_projection.get_fov();
 			real_t aspect = p_render_data->scene_data->cam_projection.get_aspect();
 			real_t fovy = p_render_data->scene_data->cam_projection.get_fovy(fov, aspect);
-			Vector2 jitter = p_render_data->scene_data->taa_jitter * Vector2(rb->get_internal_size()) * 0.5f;
+			// In pixels of the part rendered this frame (dynamic resolution; the whole internal size otherwise).
+			Vector2 jitter = p_render_data->scene_data->taa_jitter * Vector2(rb->get_render_size()) * 0.5f;
 			RendererRD::DLSSContext::Parameters params;
 			params.context = rb_data->get_dlss_context();
 			params.internal_size = rb->get_internal_size();
+			params.render_size = rb->get_render_size();
 			params.sharpness = CLAMP((rb->get_fsr_sharpness() / 2.0f), 0.0f, 1.0f);
 			params.color = rb->get_internal_texture(v);
 			params.depth = rb->get_depth_texture(v);
@@ -3036,6 +3081,9 @@ void RenderForwardClustered::_visibility_resolve_prepare(const RenderDataRD *p_r
 		if ((inst->base_flags & (INSTANCE_DATA_FLAG_MULTIMESH | INSTANCE_DATA_FLAG_PARTICLES)) || inst->mesh_instance.is_valid() || inst->mirror || inst->dither_fade) {
 			continue;
 		}
+		if (inst->assembly != 0) {
+			continue; // a mesh part: its vertex stage places it by its part records (the resolve's draw call has none)
+		}
 		if (info.uses_lightmap || info.cull_command != 0 || info.cluster_job != 0) {
 			continue;
 		}
@@ -3137,6 +3185,11 @@ void RenderForwardClustered::_visibility_resolve_prepare(const RenderDataRD *p_r
 	if (rb.is_valid()) {
 		target_size = rb->get_internal_size();
 	}
+	// Dynamic resolution: the view covers the render size's part (the region at the origin).
+	const bool region_is_view = rb.is_valid() && p_render_data->render_region != Rect2i() && _region_is_rendered_part(p_render_data, rb);
+	if (region_is_view) {
+		target_size = p_render_data->render_region.size;
+	}
 	const Projection view_projection = p_render_data->scene_data->cam_projection * Projection(p_render_data->scene_data->cam_transform.affine_inverse());
 	for (uint32_t i = count; i-- > 0;) {
 		if (vr.keys[i] != 0) {
@@ -3146,7 +3199,7 @@ void RenderForwardClustered::_visibility_resolve_prepare(const RenderDataRD *p_r
 			if (batch.full) {
 				continue;
 			}
-			if (p_render_data->render_region != Rect2i()) {
+			if (p_render_data->render_region != Rect2i() && !region_is_view) {
 				batch.full = true; // the draw list's viewport is the region: keep it simple
 				continue;
 			}
@@ -3867,7 +3920,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		// a plant past its rest box, and a cut that is too tight shows as a plant or shadow popping at the view's edge.
 		// A mesh part's: its part records' box in the record's space, grown by the scale its thinning gives the kept
 		// records at the job's deepest band (MeshStorage::multimesh_get_thinned_aabb()).
-		const AABB aabb = parts ? mesh_storage->multimesh_get_thinned_aabb(inst->assembly_part, inst->assembly >> ASSEMBLY_THIN_SHIFT, _mm_band_lod(p_lod_index, bands > 1 ? band_skip : 0, bands - 1)) : mesh_storage->mesh_get_aabb(layout.mesh, RID());
+		const AABB aabb = parts ? mesh_storage->multimesh_get_thinned_aabb(inst->assembly_part, inst->assembly >> ASSEMBLY_THIN_SHIFT, RendererRD::MeshStorage::parts_thin_level(_mm_band_lod(p_lod_index, bands > 1 ? band_skip : 0, bands - 1), mesh_storage->mesh_surface_get_shadow_only_lod_count(lod_surface))) : mesh_storage->mesh_get_aabb(layout.mesh, RID());
 		// A declared vertex_motion_bound is the most the material moves a vertex (as UE's
 		// MaxWorldPositionOffsetDisplacement grows the bounds its shadow and instance culling test): never less than it.
 		const float margin = MAX(0.33f * float(aabb.get_longest_axis_size()), inst->motion_bound);
@@ -3915,6 +3968,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		job.assembly[0] = parts ? inst->assembly : 0;
 		job.assembly[1] = p_lod_index;
 		job.assembly[2] = bands > 1 ? band_skip : 0;
+		job.assembly[3] = parts ? mesh_storage->mesh_surface_get_shadow_only_lod_count(lod_surface) : 0;
 		static const Vector<double> thin_test = OS::get_singleton()->get_environment("BERLENGA_SHADOW_THIN_TEST").split_floats(","); // BERLENGA_SHADOW_THIN_TEST=width,keep_min,texel: every shadow job thinned (tests the cull without a texel)
 		if (c.view_shadow && thin_test.size() == 3) {
 			job.shadow_thin[0] = thin_test[0];
@@ -3946,11 +4000,14 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 	const uint32_t job_views = job.views == 0 ? 1 : ((job.views >> 24) & 0xF);
 	c.element_multi_view = job.views != 0;
 	const uint32_t command = c.commands.size() / 5;
-	c.command_needed = uint32_t(MIN(MAX(uint64_t(c.command_needed), command + c.command_spill + bands), uint64_t(UINT32_MAX)));
-	if (command + bands > c.command_capacity) {
+	// A forced (multi-view) job's commands were held back when it was forced: its element is the only one that draws it.
+	const uint32_t held = forced ? c.forced_commands - MIN(c.forced_commands, bands) : c.forced_commands;
+	c.command_needed = uint32_t(MIN(MAX(uint64_t(c.command_needed), uint64_t(command) + c.command_spill + held + bands), uint64_t(UINT32_MAX)));
+	if (uint64_t(command) + held + bands > c.command_capacity) {
 		c.command_spill += bands;
 		return 0;
 	}
+	c.forced_commands = held;
 	for (uint32_t b = 0; b < bands; b++) {
 		c.commands.push_back(b == 0 ? index_count : mesh_storage->mesh_surface_get_index_count(lod_surface, _mm_band_lod(p_lod_index, band_skip, b)));
 		c.commands.push_back(0); // instance count, from the band's counter
@@ -4665,14 +4722,19 @@ RID RenderForwardClustered::_depth_pyramid_update(const RenderDataRD *p_render_d
 	RID pyramid;
 	float occlusion_data[20] = {};
 	// A partial render region leaves the depth outside it stale: a pyramid of it could hide what straddles the edge.
-	const bool full_region = p_render_buffers.is_valid() && (p_render_data->render_region == Rect2i() || p_render_data->render_region == Rect2i(Point2i(), p_render_buffers->get_internal_size()));
+	// Dynamic resolution's region (the render size's part at the origin) is the whole frame: the pyramid covers it.
+	const bool full_region = p_render_buffers.is_valid() && _region_is_rendered_part(p_render_data, p_render_buffers);
 	// Built for the GPU-driven culling, or for the mesh shading path's occlusion alone (its UBO then says disabled).
 	const bool mm_occlusion = GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/occlusion_culling");
 	if (p_have_depth && full_region && p_render_data->scene_data->view_count == 1 && (mm_occlusion || mesh_hiz.want_pyramid)) {
-		const Size2i depth_size = p_render_buffers->get_internal_size();
+		const Size2i internal_size = p_render_buffers->get_internal_size();
+		// The depth the frame drew: the render size's part with dynamic resolution (texels past it hold 0, nothing
+		// occludes there, depth_pyramid.glsl), else the whole buffer.
+		const Size2i depth_size = p_render_data->render_region != Rect2i() ? p_render_data->render_region.size : internal_size;
 		// Power-of-two level 0 so the render buffers' halving (rounded down) halves every level exactly
-		// (depth_pyramid.glsl). In a non-square pyramid the short axis stops at 1 and repeats.
-		const Size2i size0 = Size2i(Math::next_power_of_2(uint32_t(MAX((depth_size.x + 1) / 2, 1))), Math::next_power_of_2(uint32_t(MAX((depth_size.y + 1) / 2, 1))));
+		// (depth_pyramid.glsl). In a non-square pyramid the short axis stops at 1 and repeats. Sized from the internal
+		// size so a render size change keeps the texture.
+		const Size2i size0 = Size2i(Math::next_power_of_2(uint32_t(MAX((internal_size.x + 1) / 2, 1))), Math::next_power_of_2(uint32_t(MAX((internal_size.y + 1) / 2, 1))));
 		const uint32_t levels = Image::get_image_required_mipmaps(size0.x, size0.y, Image::FORMAT_RF) + 1;
 		static const StringName name = SNAME("mm_depth_pyramid");
 		if (p_render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, name) && p_render_buffers->get_texture_slice_size(RB_SCOPE_FORWARD_CLUSTERED, name, 0) != size0) {
@@ -4736,6 +4798,7 @@ RID RenderForwardClustered::_depth_pyramid_update(const RenderDataRD *p_render_d
 		dp.texture = pyramid;
 		dp.size = p_render_buffers->get_texture_slice_size(RB_SCOPE_FORWARD_CLUSTERED, SNAME("mm_depth_pyramid"), 0);
 		dp.screen_texels = Vector2(occlusion_data[16], occlusion_data[17]);
+		dp.internal_size = p_render_buffers->get_internal_size();
 		dp.levels = occlusion_data[18];
 		const RenderSceneDataRD *sd = p_render_data->scene_data;
 		Projection correction;
@@ -5103,6 +5166,60 @@ uint32_t RenderForwardClustered::_mm_cull_job_views_add(const MultiMeshCull::Job
 	return first | (p_count << 24);
 }
 
+// Dynamic resolution (docs/ideas/dynamic-resolution.md): a frame that uses a feature that reads or writes the whole
+// internal size (screen and depth textures read by transparent shaders, compositor effects, MSAA, several views, and
+// the caller's own, p_reason) is given the whole size at once, and the controller holds it there while the feature is
+// in use. Call every frame after the render lists are filled, before the render size is read.
+// True when the passes' region covers all the frame draws: no region, the whole buffers, or dynamic resolution's region
+// (the render size's part at the origin, docs/ideas/dynamic-resolution.md), whose outside the frame never shows.
+bool RenderForwardClustered::_region_is_rendered_part(const RenderDataRD *p_render_data, const Ref<RenderSceneBuffersRD> &p_render_buffers) {
+	const Rect2i region = p_render_data->render_region;
+	return region == Rect2i() || region == Rect2i(Point2i(), p_render_buffers->get_internal_size()) || region == Rect2i(Point2i(), p_render_buffers->get_render_size());
+}
+
+void RenderForwardClustered::_dynamic_render_size_hold(Ref<RenderSceneBuffersRD> p_render_buffers, const RenderDataRD *p_render_data, const char *p_reason, bool p_screen_reads_scaled) {
+	// The transparent pass is what reads the screen and depth textures.
+	bool alpha_reads_screen = false;
+	bool alpha_reads_depth = false;
+	for (const GeometryInstanceSurfaceDataCache *surf : render_list[RENDER_LIST_ALPHA].elements) {
+		alpha_reads_screen = alpha_reads_screen || (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_SCREEN_TEXTURE);
+		alpha_reads_depth = alpha_reads_depth || (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_DEPTH_TEXTURE);
+	}
+	const char *reason = nullptr;
+	if (p_render_buffers->get_view_count() != 1) {
+		reason = "several views";
+	} else if (p_render_buffers->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED) {
+		reason = "MSAA";
+	} else if (alpha_reads_screen && !p_screen_reads_scaled) {
+		reason = "a transparent shader reads the screen texture";
+	} else if (alpha_reads_depth && !p_screen_reads_scaled) {
+		reason = "a transparent shader reads the depth texture";
+	} else if (p_render_buffers->get_depth_reconstruct_requested()) {
+		reason = "depth reconstruction";
+	} else if (RSG::camera_attributes->camera_attributes_uses_dof(p_render_data->camera_attributes) && !p_render_buffers->has_upscaled_texture()) {
+		// Past a temporal upscaler the blur runs on the upscaled colour, reading the depth's rendered part
+		// (BokehBuffers::depth_uv_scale); without one it would blur the internal colour's stale outside.
+		reason = "depth of field without an upscaler";
+	}
+	for (int t = 0; !reason && t < RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_MAX; t++) {
+		if (_has_compositor_effect(RSE::CompositorEffectCallbackType(t), p_render_data)) {
+			reason = "a compositor effect";
+		}
+	}
+	if (!reason) {
+		reason = p_reason;
+	}
+	static const char *last_reason = nullptr;
+	if (reason && reason != last_reason && p_render_buffers->get_render_size() != p_render_buffers->get_internal_size()) {
+		print_verbose(vformat("DYNRES held at the internal size: %s (docs/ideas/dynamic-resolution.md).", reason));
+		if (OS::get_singleton()->get_environment("BERLENGA_DYNRES_LOG") == "1" || !OS::get_singleton()->get_environment("BERLENGA_DYNRES_FORCE").is_empty()) {
+			print_line(vformat("DYNRES held at the internal size: %s.", reason));
+		}
+	}
+	last_reason = reason;
+	p_render_buffers->set_dynamic_render_size_blocked(reason != nullptr);
+}
+
 void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Color &p_default_bg_color) {
 	{
 		static const int64_t mesh_stats = OS::get_singleton()->get_environment("BERLENGA_MESH_STATS").to_int(); // Frames between lines.
@@ -5354,10 +5471,10 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		MultiMeshCull &c = mm_cull;
 		c.two_phase = false;
 		const bool prepass = (scene_state.used_opaque_stencil || scene_shader.depth_prepass_enabled) && rb_data.is_valid() && !is_reflection_probe;
-		const bool full_region = p_render_data->render_region == Rect2i() || p_render_data->render_region == Rect2i(Point2i(), rb->get_internal_size());
+		const bool full_region = _region_is_rendered_part(p_render_data, rb);
 		if (prepass && full_region && p_render_data->scene_data->view_count == 1 && rb->get_msaa_3d() == RSE::VIEWPORT_MSAA_DISABLED && c.job_buffer.is_valid() && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_culling") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/occlusion_culling") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/color_pass_occlusion") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/prepass_occlusion")) {
 			const DepthPyramid prev = get_depth_pyramid(rb);
-			if (prev.texture.is_valid() && prev.frame != RSG::rasterizer->get_frame_number() && prev.screen_texels == Vector2(rb->get_internal_size()) * 0.5) {
+			if (prev.texture.is_valid() && prev.frame != RSG::rasterizer->get_frame_number() && prev.internal_size == rb->get_internal_size()) {
 				float data[20] = {};
 				RendererRD::MaterialStorage::store_camera(prev.view_projection, data);
 				data[16] = prev.screen_texels.x;
@@ -5614,9 +5731,47 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 	bool using_ssao = depth_pre_pass && !is_reflection_probe && p_render_data->environment.is_valid() && environment_get_ssao_enabled(p_render_data->environment);
 
+	// Dynamic resolution (docs/ideas/dynamic-resolution.md, phase 2): the passes draw the render size's part of the
+	// internal-size buffers (the render region), fragment coordinates scaled to the internal size's clusters and screen
+	// UVs, and the screen-space buffers read at the part's share (buffer_uv_scale). Features that still need the whole
+	// size hold it there. The prepass UBO is set up again with the scales.
+	float frag_coord_scale = 1.0;
+	if (rb.is_valid() && rb_data.is_valid() && !is_reflection_probe && rb->supports_dynamic_render_size()) {
+		const char *raster_reason = nullptr;
+		if (using_sdfgi) {
+			raster_reason = "SDFGI";
+		} else if (using_voxelgi) {
+			raster_reason = "VoxelGI";
+		} else if (using_rtgi) {
+			raster_reason = "the ray-traced GI tier";
+		} else if (scale_type != SCALE_3D_NONE && scale_type != SCALE_3D_DLSS) {
+			raster_reason = "an upscaler other than DLSS";
+		} else if (using_taa && scale_type != SCALE_3D_DLSS) {
+			raster_reason = "TAA";
+		} else if (p_render_data->render_region != Rect2i()) {
+			raster_reason = "a render region";
+		}
+		// The raster passes read the screen, depth and normal-roughness textures at the rendered part's UVs
+		// (multiview_uv(), scene_forward_clustered.glsl; _render_buffers_copy_screen_texture()).
+		_dynamic_render_size_hold(rb, p_render_data, raster_reason, true);
+		const Size2i render_size = rb->get_render_size();
+		const Size2i prev_render_size = rb->get_prev_render_size();
+		const Vector2 prev_scale = (prev_render_size.x > 0 && prev_render_size.y > 0 && prev_render_size != screen_size) ? Vector2(prev_render_size) / Vector2(screen_size) : Vector2(1, 1);
+		if (render_size != screen_size || prev_scale != Vector2(1, 1)) {
+			if (render_size != screen_size) {
+				p_render_data->render_region = Rect2i(Point2i(), render_size);
+				p_render_data->scene_data->buffer_uv_scale = Vector2(render_size) / Vector2(screen_size);
+				frag_coord_scale = float(screen_size.x) / float(render_size.x);
+			}
+			p_render_data->scene_data->prev_buffer_uv_scale = prev_scale;
+			depth_prepass_uniform_buffer_index = _setup_environment(p_render_data, is_reflection_probe, screen_size, screen_size, p_default_bg_color, false, false, false, frag_coord_scale);
+			_update_render_base_uniform_set();
+		}
+	}
+
 	// Mesh shading occlusion (docs/ideas/raster-mesh-shader-clusters.md, step 5): the camera's prepass in two phases,
 	// then the colour pass against the final pyramid.
-	const bool mesh_occlusion = depth_pre_pass && !use_msaa && rb.is_valid() && rb_data.is_valid() && p_render_data->scene_data->view_count == 1 && !is_reflection_probe && _mesh_shadows_supported() && GLOBAL_GET_CACHED(bool, "rendering/mesh_shading/opaque_passes") && GLOBAL_GET_CACHED(bool, "rendering/mesh_shading/occlusion_culling") && (p_render_data->render_region == Rect2i() || p_render_data->render_region == Rect2i(Point2i(), rb->get_internal_size()));
+	const bool mesh_occlusion = depth_pre_pass && !use_msaa && rb.is_valid() && rb_data.is_valid() && p_render_data->scene_data->view_count == 1 && !is_reflection_probe && _mesh_shadows_supported() && GLOBAL_GET_CACHED(bool, "rendering/mesh_shading/opaque_passes") && GLOBAL_GET_CACHED(bool, "rendering/mesh_shading/occlusion_culling") && _region_is_rendered_part(p_render_data, rb);
 
 	if (depth_pre_pass) { //depth pre pass
 		bool needs_pre_resolve = _needs_post_prepass_render(p_render_data, using_sdfgi || using_voxelgi);
@@ -5644,7 +5799,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			// vectors are computed, and it is the pyramid's camera only when the pyramid is last frame's); without both
 			// the prepass draws in one phase.
 			const DepthPyramid last = get_depth_pyramid(rb);
-			const bool last_frame = last.texture.is_valid() && last.frame + 1 == RSG::rasterizer->get_frame_number() && last.screen_texels == Vector2(rb->get_internal_size()) * 0.5;
+			const bool last_frame = last.texture.is_valid() && last.frame + 1 == RSG::rasterizer->get_frame_number() && last.internal_size == rb->get_internal_size();
 			mesh_hiz.prev_texture = p_render_data->scene_data->calculate_motion_vectors && last_frame ? last.texture : RID();
 			if (mesh_hiz.prev_texture.is_valid()) {
 				_mesh_hiz_reserve(mesh_hiz.list_wanted, mesh_hiz.slots_wanted);
@@ -5805,7 +5960,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	// Shadow pass can change the base uniform set samplers.
 	_update_render_base_uniform_set();
 
-	uint32_t opaque_pass_uniform_buffer_index = _setup_environment(p_render_data, is_reflection_probe, screen_size, screen_size, p_default_bg_color, true, using_motion_pass);
+	uint32_t opaque_pass_uniform_buffer_index = _setup_environment(p_render_data, is_reflection_probe, screen_size, screen_size, p_default_bg_color, true, using_motion_pass, false, frag_coord_scale);
 
 	RID rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_OPAQUE, p_render_data, radiance_texture, samplers, opaque_pass_uniform_buffer_index, true);
 
@@ -5980,7 +6135,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		{
 			//just mix specular back
 			RENDER_TIMESTAMP("Merge Specular");
-			copy_effects->merge_specular(color_only_framebuffer, rb_data->get_specular(), !use_msaa ? RID() : rb->get_internal_texture(), RID(), p_render_data->scene_data->view_count);
+			copy_effects->merge_specular(color_only_framebuffer, rb_data->get_specular(), !use_msaa ? RID() : rb->get_internal_texture(), RID(), p_render_data->scene_data->view_count, p_render_data->render_region);
 		}
 	}
 
@@ -5999,7 +6154,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		// before the screen copy so refraction sees them.
 		Ref<RendererRD::Fog::VolumetricFog> pixel_fog = RendererRD::Fog::get_active(rb.ptr(), p_render_data->environment);
 		if (pixel_fog.is_valid() && !pixel_fog->pixel_volumes.is_empty()) {
-			RendererRD::Fog::get_singleton()->volumetric_fog_pixel_pass(pixel_fog, rb->get_internal_texture(), rb->get_depth_texture(), rb->get_internal_size());
+			RendererRD::Fog::get_singleton()->volumetric_fog_pixel_pass(pixel_fog, rb->get_internal_texture(), rb->get_depth_texture(), p_render_data->render_region != Rect2i() ? p_render_data->render_region.size : rb->get_internal_size());
 		}
 	}
 
@@ -6055,7 +6210,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	}
 
 	if (scene_state.used_screen_texture && GLOBAL_GET_CACHED(bool, "rendering/transparency/refraction_second_layer") && rb_data.is_valid() && rb->has_internal_texture() && rb->get_view_count() == 1 && !render_list[RENDER_LIST_ALPHA].elements.is_empty()) {
-		_render_refraction_second_layer(p_render_data, rb, rb_data, radiance_texture, samplers, color_pass_flags, reverse_cull, base_specialization, is_reflection_probe, screen_size, p_default_bg_color);
+		_render_refraction_second_layer(p_render_data, rb, rb_data, radiance_texture, samplers, color_pass_flags, reverse_cull, base_specialization, is_reflection_probe, screen_size, p_default_bg_color, frag_coord_scale);
 	}
 
 	RENDER_TIMESTAMP("Render 3D Transparent Pass");
@@ -6063,7 +6218,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	RD::get_singleton()->draw_command_begin_label("Render 3D Transparent Pass");
 
 	p_render_data->scene_data->peel_flags = peel_screen_bound.is_valid() ? RenderSceneDataRD::PEEL_ACTIVE : 0;
-	uint32_t transparent_pass_uniform_buffer_index = _setup_environment(p_render_data, is_reflection_probe, screen_size, screen_size, p_default_bg_color, false);
+	uint32_t transparent_pass_uniform_buffer_index = _setup_environment(p_render_data, is_reflection_probe, screen_size, screen_size, p_default_bg_color, false, false, false, frag_coord_scale);
 	p_render_data->scene_data->peel_flags = 0;
 
 	rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_ALPHA, p_render_data, radiance_texture, samplers, transparent_pass_uniform_buffer_index, true);
@@ -6848,6 +7003,7 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 	// cascade beside it in CullListViews. The job draws with the first cascade's element; the others' are dropped.
 	static const bool multi_view_jobs = !OS::get_singleton()->has_environment("BERLENGA_SHADOW_VIEW_JOBS") || OS::get_singleton()->get_environment("BERLENGA_SHADOW_VIEW_JOBS") != "0";
 	mm_cull.forced_job.clear();
+	mm_cull.forced_commands = 0;
 	struct ViewGroup {
 		uint32_t mask = 0;
 		uint32_t lods[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES] = {};
@@ -6871,9 +7027,20 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 				continue; // In one cascade: its own job.
 			}
 			const uint32_t job = _mm_cull_multi_view_job(kv.key, view_culls, kv.value.lods, kv.value.mask);
-			if (job != 0xFFFFFFFF) {
-				mm_cull.forced_job.insert(kv.key, job);
+			if (job == 0xFFFFFFFF) {
+				continue;
 			}
+			// The job draws with one element for every cascade it covers (the others' are dropped below), so its draw
+			// commands must be there when that element is filled: held back now, or the cascades keep their own elements
+			// (an element whose commands ran out draws whole, in its own cascade only).
+			const uint32_t bands = mm_cull.jobs[job].lod_bands;
+			const uint64_t commands = uint64_t(mm_cull.commands.size() / 5) + mm_cull.forced_commands + bands;
+			mm_cull.command_needed = uint32_t(MIN(MAX(uint64_t(mm_cull.command_needed), commands + mm_cull.command_spill), uint64_t(UINT32_MAX)));
+			if (commands > mm_cull.command_capacity) {
+				continue;
+			}
+			mm_cull.forced_commands += bands;
+			mm_cull.forced_job.insert(kv.key, job);
 		}
 	}
 
@@ -6925,6 +7092,7 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 		_mm_cull_clear_view();
 	}
 	mm_cull.forced_job.clear();
+	mm_cull.forced_commands = 0;
 	render_list[RENDER_LIST_SECONDARY].elements.resize(write);
 	render_list[RENDER_LIST_SECONDARY].element_info.resize(write);
 	// Cross-cascade instancing: the same surface at the same LOD in several cascades is one instanced draw, each instance
@@ -6975,6 +7143,7 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 			rl.elements[render_list_from + i] = elements[i];
 			rl.element_info[render_list_from + i] = infos[i];
 			gpu[render_list_from + i] = capture[keys[i].index];
+			scene_state.secondary_mirror[render_list_from + i] = capture[keys[i].index];
 			const bool same = i > 0 && keys[i].mergeable && keys[i - 1].mergeable && keys[i].key1 == keys[i - 1].key1 && keys[i].key2 == keys[i - 1].key2 && keys[i].mirror == keys[i - 1].mirror && i - run_from < RenderElementInfo::MAX_REPEATS;
 			if (!same) {
 				for (uint32_t j = run_from; j < i; j++) {
@@ -6991,9 +7160,10 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 			p_views[0].render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_SHADOW][RSE::VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME] += int(draws_after) - int(draws_before);
 		}
 	} else {
-		// As filled (and again if a later view's fill grew the buffer and filled it anew with that view's state).
+		// As filled (the mirror kept each view's elements if a later view's fill mapped a new buffer).
 		for (uint32_t i = 0; i < merged_count; i++) {
 			scene_state.curr_gpu_ptr[RENDER_LIST_SECONDARY][render_list_from + i] = capture[i];
+			scene_state.secondary_mirror[render_list_from + i] = capture[i];
 		}
 	}
 	for (uint32_t v = p_count; v < 4; v++) {
@@ -8087,6 +8257,11 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
 		RID bbt = rb_data.is_valid() ? rb->get_back_buffer_texture() : RID();
 		RID texture = peel_screen_bound.is_valid() ? peel_screen_bound : (bbt.is_valid() ? bbt : texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK));
+		if (is_multiview) {
+			// Multiview shaders read color_buffer for it (no peeling there), but the binding stays a texture2D: the
+			// back buffer is an array then.
+			texture = texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK);
+		}
 		u.append_id(texture);
 		uniforms.push_back(u);
 	}
@@ -8196,7 +8371,8 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		return UniformSetCacheRD::get_singleton()->get_cache_vec(scene_shader.visibility_resolve_default_shader_rd, RENDER_PASS_UNIFORM_SET, uniforms);
 	}
 
-	return UniformSetCacheRD::get_singleton()->get_cache_vec(scene_shader.default_shader_rd, RENDER_PASS_UNIFORM_SET, uniforms);
+	// Validated against a multiview variant in a multiview pass: its depth, colour and screen-space buffers are arrays.
+	return UniformSetCacheRD::get_singleton()->get_cache_vec(scene_shader.get_default_shader_rd(is_multiview), RENDER_PASS_UNIFORM_SET, uniforms);
 }
 
 RID RenderForwardClustered::_setup_sdfgi_render_pass_uniform_set(RID p_albedo_texture, RID p_emission_texture, RID p_emission_aniso_texture, RID p_geom_facing_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index) {
@@ -8496,59 +8672,6 @@ void RenderForwardClustered::sdfgi_update(const Ref<RenderSceneBuffers> &p_rende
 		//check for updates
 		sdfgi->update(p_environment, p_world_position);
 	}
-}
-
-int RenderForwardClustered::sdfgi_get_pending_region_count(const Ref<RenderSceneBuffers> &p_render_buffers) const {
-	Ref<RenderSceneBuffersRD> rb = p_render_buffers;
-	ERR_FAIL_COND_V(rb.is_null(), 0);
-
-	if (!rb->has_custom_data(RB_SCOPE_SDFGI)) {
-		return 0;
-	}
-	Ref<RendererRD::GI::SDFGI> sdfgi = rb->get_custom_data(RB_SCOPE_SDFGI);
-
-	int dirty_count = 0;
-	for (const RendererRD::GI::SDFGI::Cascade &c : sdfgi->cascades) {
-		if (c.dirty_regions == RendererRD::GI::SDFGI::Cascade::DIRTY_ALL) {
-			dirty_count++;
-		} else {
-			for (int j = 0; j < 3; j++) {
-				if (c.dirty_regions[j] != 0) {
-					dirty_count++;
-				}
-			}
-		}
-	}
-
-	return dirty_count;
-}
-
-AABB RenderForwardClustered::sdfgi_get_pending_region_bounds(const Ref<RenderSceneBuffers> &p_render_buffers, int p_region) const {
-	AABB bounds;
-	Vector3i from;
-	Vector3i size;
-
-	Ref<RenderSceneBuffersRD> rb = p_render_buffers;
-	ERR_FAIL_COND_V(rb.is_null(), AABB());
-	Ref<RendererRD::GI::SDFGI> sdfgi = rb->get_custom_data(RB_SCOPE_SDFGI);
-	ERR_FAIL_COND_V(sdfgi.is_null(), AABB());
-
-	int c = sdfgi->get_pending_region_data(p_region, from, size, bounds);
-	ERR_FAIL_COND_V(c == -1, AABB());
-	return bounds;
-}
-
-uint32_t RenderForwardClustered::sdfgi_get_pending_region_cascade(const Ref<RenderSceneBuffers> &p_render_buffers, int p_region) const {
-	AABB bounds;
-	Vector3i from;
-	Vector3i size;
-
-	Ref<RenderSceneBuffersRD> rb = p_render_buffers;
-	ERR_FAIL_COND_V(rb.is_null(), -1);
-	Ref<RendererRD::GI::SDFGI> sdfgi = rb->get_custom_data(RB_SCOPE_SDFGI);
-	ERR_FAIL_COND_V(sdfgi.is_null(), -1);
-
-	return sdfgi->get_pending_region_data(p_region, from, size, bounds);
 }
 
 void RenderForwardClustered::GeometryInstanceForwardClustered::_mark_dirty() {

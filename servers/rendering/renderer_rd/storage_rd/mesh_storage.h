@@ -125,6 +125,9 @@ private:
 				RID index_buffer;
 				uint32_t index_buffer_size = 0;
 				RID index_array;
+				// The level's indices are the full mesh's, in order (a plant part's leaves, which thin by record instead): what
+				// is made per triangle of the full mesh (an opacity micromap) serves it too.
+				bool matches_base = false;
 			};
 
 			LOD *lods = nullptr;
@@ -197,6 +200,8 @@ private:
 		AABB custom_aabb;
 		LocalVector<RID> parts; // mesh_set_parts_bounds(): the part MultiMeshes, whose box mesh_get_aabb() adds
 		uint32_t parts_thin_step = 0; // mesh_set_parts_thinning(): 0 none, 1-3 keep 3/4, 1/2, 3/8 per level
+		RID ray_planes; // mesh_set_parts_ray_planes(): the part MultiMesh the path tracer draws in place of far parts
+		float ray_planes_error = 0.0f; // Its error in mesh units, tested as a level's edge length is (ray_planes_take())
 		// No cluster LOD hierarchy (step 5c) for this mesh's surfaces (mesh_set_cluster_lod()).
 		bool cluster_lod_off = false;
 		uint64_t skeleton_aabb_version = 0;
@@ -484,7 +489,11 @@ public:
 	// Stochastic simplification of mesh parts (Cook, Halstead, Planck and Ryu 2007): of p_parts part records, those
 	// kept at level of detail p_level, the count times 3/4, 1/2 or 3/8 per level from level 1 (step 1-3), rounded up,
 	// at least 1. Integer, so the cull fill (multimesh_cull.glsl), the scene shaders and the bounds agree. The kept
-	// records grow by sqrt(parts / kept) about their origin to keep the parts' area.
+	// records grow by sqrt(parts / kept) about their origin to keep the parts' area. p_level counts camera levels only
+	// (parts_thin_level()): a part mesh's shadow-only levels thin nothing.
+	static _FORCE_INLINE_ uint32_t parts_thin_level(uint32_t p_lod, uint32_t p_shadow_only_levels) {
+		return p_lod > p_shadow_only_levels ? p_lod - p_shadow_only_levels : 0u;
+	}
 	static _FORCE_INLINE_ uint32_t parts_thinned(uint32_t p_parts, uint32_t p_step, uint32_t p_level) {
 		if (p_step == 0 || p_parts == 0) {
 			return p_parts;
@@ -502,6 +511,22 @@ public:
 	virtual void mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level) override;
 	// Its parts' thinning step (assembly word bits 30-31): 0 none, 1-3 keep 3/4, 1/2, 3/8 of the part instances per level.
 	uint32_t mesh_get_parts_thin_step(RID p_mesh) const;
+	virtual void mesh_set_parts_ray_planes(RID p_mesh, RID p_planes, float p_error) override;
+	// The MultiMesh of the mesh's parts' far planes, and in r_error their error (mesh_set_parts_ray_planes()); RID() for none.
+	RID mesh_get_parts_ray_planes(RID p_mesh, float &r_error) const;
+	// Whether a record of a mesh whose parts have far planes takes the planes in place of its parts: the planes' error,
+	// scaled by the record as a level's edge length is (mesh_surface_get_lod()), against the screen-space threshold times
+	// RAY_PLANES_PIXELS. The record's parts and its planes test it alike, so exactly one of them traces it.
+	static constexpr float RAY_PLANES_PIXELS = 4.0f;
+	static _FORCE_INLINE_ bool ray_planes_take(float p_error, float p_model_scale, float p_distance_threshold, float p_mesh_lod_threshold) {
+		return p_error > 0.0f && p_mesh_lod_threshold > 0.0f && p_error * p_model_scale <= p_distance_threshold * p_mesh_lod_threshold * RAY_PLANES_PIXELS;
+	}
+	// Whether a record whose material moves a vertex at most p_bound metres (vertex_motion_bound) is traced rigid, its
+	// motion under RAY_PLANES_PIXELS on screen (plant-assemblies.md step 7c): the same screen-space test, at the same
+	// tolerance, as the far planes and the paper's instance merging (NVIDIA, massive dynamic foliage, HPG 2026).
+	static _FORCE_INLINE_ bool motion_rests(float p_bound, float p_lod_bias, float p_distance_threshold, float p_mesh_lod_threshold) {
+		return p_bound >= 0.0f && p_mesh_lod_threshold > 0.0f && p_bound * p_lod_bias <= p_distance_threshold * p_mesh_lod_threshold * RAY_PLANES_PIXELS;
+	}
 	AABB _mesh_get_own_aabb(RID p_mesh, RID p_skeleton);
 	// The rest pose's box, without the custom AABB a vertex-moving shader's owner declares (mesh_get_aabb() returns that
 	// one when set). The GPU-driven cull grows each cluster's sphere by how far the custom box reaches past this.
@@ -598,6 +623,23 @@ public:
 			return 0.0f;
 		}
 		return s->lods[p_lod - 1].edge_length;
+	}
+	// How many of the surface's levels are shadow-only (negative edge lengths; finer than every camera level, so the
+	// first in the list): LOD l is then the (l - that)th camera level past the full mesh, or full detail for shadows.
+	_FORCE_INLINE_ uint32_t mesh_surface_get_shadow_only_lod_count(void *p_surface) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		uint32_t count = 0;
+		while (count < s->lod_count && s->lods[count].edge_length < 0.0f) {
+			count++;
+		}
+		return count;
+	}
+
+	// Whether LOD level p_lod draws the full mesh's triangles in order (level 0 always does): what is made per triangle
+	// of the full mesh (an opacity micromap) serves the level too.
+	_FORCE_INLINE_ bool mesh_surface_lod_matches_base(void *p_surface, uint32_t p_lod) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		return p_lod == 0 || p_lod > s->lod_count || s->lods[p_lod - 1].matches_base;
 	}
 
 	// Indices of LOD level p_lod (1 and up; 0 is the full mesh).
@@ -1128,8 +1170,10 @@ public:
 	struct MultiMeshCullLayout {
 		RID records;
 		RID mesh;
+		// A MultiMesh with instance bones (multimesh_set_bones_per_instance(), rigged trees) culls per drawn instance:
+		// count those, stride over each one's bone records, and test its first (root) record, which places it.
 		uint32_t count = 0; // visible instances
-		uint32_t stride = 0; // vec4s per record
+		uint32_t stride = 0; // vec4s per drawn instance (one record, or its bones' records)
 		uint32_t base = 0; // vec4 where the records the draw reads start
 		uint32_t cull_flags = 0xFFFFFFFF; // vec4 where the state's CULL flags start
 		bool format_2d = false;

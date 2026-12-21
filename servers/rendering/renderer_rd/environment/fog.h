@@ -146,6 +146,8 @@ private:
 		RID base_uniform_set;
 
 		RID params_ubo;
+		// Read as VoxelGI data by a renderer with no RenderBuffersGI (the Mobile renderer): no VoxelGI reaches the fog.
+		RID empty_voxel_gi_buffer;
 
 		enum {
 			VOLUMETRIC_FOG_PROCESS_SHADER_DENSITY,
@@ -389,6 +391,8 @@ public:
 
 	struct VolumetricFogSettings {
 		Vector2i rb_size;
+		// The part of the buffers rendered this frame (dynamic resolution); the per-pixel march covers it. 0: rb_size.
+		Vector2i render_size;
 		double time;
 		bool is_using_radiance_octmap_array;
 		uint32_t max_cluster_elements;
