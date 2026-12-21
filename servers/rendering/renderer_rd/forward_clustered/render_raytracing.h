@@ -1095,6 +1095,7 @@ struct RTRecordSplit {
 	// so it is posed as parts rather than captured, whatever the budget.
 	LocalVector<uint8_t> posed_anyway;
 	uint64_t hash = 0; // Of `captured`: a capture of another set is rebuilt (RTVertexCapture::Stamps::records).
+	uint64_t owner = 0; // The owner MultiMesh's RID id (RenderRaytracing::plant_coverage keys).
 	// Scratch while the budget is worked out: each record's squared distance, and whether it rests whatever the budget.
 	LocalVector<float> distance_squared;
 	LocalVector<uint8_t> rests_anyway;
@@ -1633,6 +1634,12 @@ struct RTViewportState {
 	RID radiance_cache_buffer;
 	// The path queue (binding 60, rendering/pathtracing/path_core 1): sized for path_queue_paths paths, a 16-byte stand-in
 	// (path_queue_paths 0) while unused.
+	// Binding 62: primary-hit coverage per plant record (RenderRaytracing::coverage_*), live while records are counted.
+	RID coverage_buffer;
+	uint32_t coverage_buffer_capacity = 0;
+	bool coverage_live = false;
+	uint32_t coverage_counter_offset = 0; // Byte offset of the counters, after the header.
+	uint32_t coverage_slot_count = 0;
 	RID path_queue_buffer;
 	uint32_t path_queue_paths = 0;
 	uint64_t path_queue_bytes = 0;
@@ -1934,6 +1941,44 @@ private:
 	HashMap<uint64_t, RecordSplit> record_splits; // By owner MultiMesh RID id.
 	uint32_t record_splits_frame = UINT32_MAX;
 	RecordSplit *_record_split_of(const void *p_inst, const RTLodView &p_lod);
+
+public:
+	// Coverage feedback (NVIDIA's forest demo, forest_3/forest_6: docs/ideas/mega-geometry-forest.md item 8): each
+	// traced plant record of a split owner counts the primary hits it took on a quarter pixel grid (binding 62), read
+	// back; an in-view plant that covered under COVERAGE_REST_PIXELS last time (hidden behind others or the ground)
+	// rests from its capture, and wakes again at COVERAGE_WAKE_PIXELS. rendering/pathtracing/coverage_rest.
+	static constexpr uint32_t COVERAGE_REST_PIXELS = 2; // The demo's minimalScreenCoverage / animMinimalScreenCoverage.
+	static constexpr uint32_t COVERAGE_WAKE_PIXELS = 4; // Hysteresis: a plant at the edge would flip its capture set.
+	struct CoverageSlot {
+		uint64_t owner = 0;
+		uint32_t record = 0;
+	};
+	// Gives this frame's geometry entry p_entry (index in geometry_data) p_count counted slots, one per copy group of
+	// p_copy_divisor copies (copy = the hit's instance_record()), for owner p_owner's records p_records[0..p_count).
+	void coverage_register(uint32_t p_entry, uint64_t p_owner, const uint32_t *p_records, uint32_t p_count, uint32_t p_copy_divisor);
+	static bool coverage_wanted();
+
+private:
+	LocalVector<uint32_t> coverage_entry_words; // From coverage_first_entry: per entry its first slot and copy divisor.
+	uint32_t coverage_first_entry = UINT32_MAX;
+	LocalVector<CoverageSlot> coverage_slots; // This frame's slots.
+	struct PlantCoverage {
+		LocalVector<uint16_t> pixels; // Per owner record: covered pixels at the last read-back; UINT16_MAX unmeasured.
+		LocalVector<uint8_t> resting; // Per owner record: 1 while it rests for its coverage (the hysteresis' state).
+		uint32_t frame = 0; // Frame the read-back was traced in.
+	};
+	HashMap<uint64_t, PlantCoverage> plant_coverage; // By owner MultiMesh RID id.
+	HashMap<uint64_t, LocalVector<CoverageSlot>> coverage_pending; // By read-back ticket.
+	struct CoverageReadback {
+		uint64_t ticket = 0;
+		PackedByteArray data;
+	};
+	LocalVector<CoverageReadback> coverage_readbacks;
+	uint64_t coverage_next_ticket = 0;
+	uint32_t coverage_stats_rested = 0; // BERLENGA_COVERAGE_STATS: plants this frame's splits rested for their coverage.
+	static void _on_coverage_read(const PackedByteArray &p_data, uint64_t p_ticket);
+	void _apply_coverage_readbacks();
+	void _upload_coverage(RTViewportState *p_state);
 	// The owner record lists the capture draws read (RTCaptureDraw::record_list), per view.
 	LocalVector<uint32_t> capture_record_words;
 	RID capture_records_buffer;
@@ -2918,6 +2963,8 @@ public:
 	RID rt_get_sky_masked_framebuffer(RenderSceneBuffersRD *p_render_buffers) const; // Sky colour + the mask.
 	// Adds the screen sky, drawn after the trace, times the trace's sky weight to the traced colour.
 	void sky_after_trace_composite(RenderSceneBuffersRD *p_render_buffers);
+	// Reads back the primary-hit coverage the trace counted (coverage_register()), after the trace.
+	void coverage_after_trace(const RenderDataRD *p_render_data);
 
 	// The light cache this frame's trace wrote, for the transparent pass: false when off.
 	bool rt_get_light_cache(const RenderDataRD *p_render_data, RID &r_irradiance, RID &r_direction, float &r_near, float &r_far) const;

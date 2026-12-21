@@ -9,6 +9,15 @@ env_vegetation = env_modules.Clone()
 # GrassField3D's tile fill (docs/ideas/grass.md, stage 3a).
 env_vegetation.GLSL_HEADER("grass_fill.glsl")
 
+# NVIDIA's ommlod OBB-tree card generator (thirdparty/ommlod; proxy generation only), for PlantGenerator.add_ray_cards.
+thirdparty_obj = []
+env_vegetation.Prepend(CPPPATH=["#thirdparty/ommlod/include"])
+env_thirdparty = env_vegetation.Clone()
+env_thirdparty.disable_warnings()
+env_thirdparty.add_source_files(thirdparty_obj, ["#thirdparty/ommlod/src/ommlod_omm.cpp"])
+env.modules_sources += thirdparty_obj
+
 module_obj = []
 env_vegetation.add_source_files(module_obj, "*.cpp")
 env.modules_sources += module_obj
+env.Depends(module_obj, thirdparty_obj)

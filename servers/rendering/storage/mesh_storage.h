@@ -110,6 +110,8 @@ public:
 	virtual void mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level) {}
 	// The MultiMesh of its parts' far planes and their error (RenderingServer.mesh_set_parts_ray_planes); RID() for none.
 	virtual void mesh_set_parts_ray_planes(RID p_mesh, RID p_planes, float p_error) {}
+	// The same for its parts' cards, the level before the planes (RenderingServer.mesh_set_parts_ray_cards).
+	virtual void mesh_set_parts_ray_cards(RID p_mesh, RID p_cards, float p_error) {}
 	// The path tracer may trace its skinned surfaces as rigid bone parts (RenderingServer.mesh_set_rt_bone_parts).
 	virtual void mesh_set_rt_bone_parts(RID p_mesh, bool p_enable) {}
 

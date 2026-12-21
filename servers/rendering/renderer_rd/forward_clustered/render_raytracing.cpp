@@ -847,8 +847,13 @@ void RenderRaytracing::initialize(RenderForwardClustered *p_owner) {
 
 // The renderer that queued the rest live count read-backs (_on_rest_live_counts_read).
 static RenderRaytracing *_rt_rest_owner = nullptr;
+// The renderer that queued the coverage read-backs (_on_coverage_read).
+static RenderRaytracing *_rt_coverage_owner = nullptr;
 
 RenderRaytracing::~RenderRaytracing() {
+	if (_rt_coverage_owner == this) {
+		_rt_coverage_owner = nullptr;
+	}
 	for (KeyValue<RTViewportStateKey, RTViewportState *> &kv : viewport_states) {
 		_free_viewport_state_internal(kv.value);
 	}
@@ -1001,6 +1006,9 @@ void RenderRaytracing::_free_viewport_state_internal(RTViewportState *p_state) {
 	}
 	if (p_state->path_queue_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(p_state->path_queue_buffer);
+	}
+	if (p_state->coverage_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(p_state->coverage_buffer);
 	}
 	if (p_state->caustics_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(p_state->caustics_buffer);
@@ -2082,6 +2090,9 @@ void RenderRaytracing::prepare_frame() {
 	tlas_instances.clear();
 	tlas_transparent_instances.clear();
 	geometry_data.clear();
+	coverage_entry_words.clear();
+	coverage_first_entry = UINT32_MAX;
+	coverage_slots.clear();
 	emissive_candidates.clear();
 	motion_indices.clear();
 	geometry_material_slots.clear();
@@ -3012,6 +3023,19 @@ void RenderRaytracing::_update_capture_budget(const RenderDataRD *p_render_data)
 		split.hash = hash_murmur3_one_64(split.captured.size(), hash) | 1u; // Never 0 (0: no split).
 	}
 	record_splits_frame = frame;
+	// BERLENGA_COVERAGE_STATS=N: every N frames, the plants resting for their primary-hit coverage and the slots counted.
+	static const int coverage_stats_interval = OS::get_singleton()->get_environment("BERLENGA_COVERAGE_STATS").to_int();
+	if (coverage_stats_interval > 0 && frame % uint32_t(coverage_stats_interval) == 0) {
+		uint32_t measured = 0;
+		uint32_t hidden = 0;
+		for (const KeyValue<uint64_t, PlantCoverage> &kv : plant_coverage) {
+			for (uint16_t px : kv.value.pixels) {
+				measured += px != UINT16_MAX ? 1 : 0;
+				hidden += px < COVERAGE_REST_PIXELS ? 1 : 0;
+			}
+		}
+		print_line(vformat("RT coverage: %d plants rest hidden, %d measured (%d under %d px), %d owners, %d slots last frame", coverage_stats_rested, measured, hidden, COVERAGE_REST_PIXELS, plant_coverage.size(), coverage_slots.size()));
+	}
 	static const int mem_stats_interval = OS::get_singleton()->get_environment("RT_MEM_STATS").to_int();
 	if (mem_stats_interval > 0 && frame % uint32_t(mem_stats_interval) == 0) {
 		uint32_t records = 0;
@@ -3044,6 +3068,145 @@ bool RenderRaytracing::_rest_view_sees(const AABB &p_box) const {
 		}
 	}
 	return false;
+}
+
+bool RenderRaytracing::coverage_wanted() {
+	static const bool env_on = OS::get_singleton()->get_environment("RT_COVERAGE_REST") != "0"; // The A/B.
+	return env_on && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/coverage_rest");
+}
+
+void RenderRaytracing::coverage_register(uint32_t p_entry, uint64_t p_owner, const uint32_t *p_records, uint32_t p_count, uint32_t p_copy_divisor) {
+	if (p_count == 0) {
+		return;
+	}
+	if (coverage_first_entry == UINT32_MAX) {
+		coverage_first_entry = p_entry;
+	}
+	ERR_FAIL_COND(p_entry < coverage_first_entry); // Entries are registered as they are pushed, in order.
+	const uint32_t local = p_entry - coverage_first_entry;
+	if (coverage_entry_words.size() < (local + 1) * 2) {
+		const uint32_t old = coverage_entry_words.size();
+		coverage_entry_words.resize((local + 1) * 2);
+		for (uint32_t i = old; i < coverage_entry_words.size(); i++) {
+			coverage_entry_words[i] = UINT32_MAX;
+		}
+	}
+	coverage_entry_words[local * 2] = coverage_slots.size();
+	coverage_entry_words[local * 2 + 1] = p_copy_divisor;
+	for (uint32_t i = 0; i < p_count; i++) {
+		coverage_slots.push_back(CoverageSlot{ p_owner, p_records[i] });
+	}
+}
+
+// Header (raytracing_closest_hit_common_inc.glsl, rt_count_primary_coverage()): the first counted entry's geometry row,
+// the entry count, the slot count, a pad word, then per entry its first slot and copy divisor, then the counters.
+void RenderRaytracing::_upload_coverage(RTViewportState *p_state) {
+	p_state->coverage_live = false;
+	p_state->coverage_slot_count = 0;
+	if (coverage_slots.is_empty() || !coverage_wanted()) {
+		return;
+	}
+	// Per-frame geometry rows follow the persistent ones (finalize_buffers()).
+	const uint32_t row_offset = p_state->persistent && p_state->persistent->active ? p_state->persistent->rows_end : 0;
+	const uint32_t entries = coverage_entry_words.size() / 2;
+	thread_local LocalVector<uint32_t> words;
+	words.resize(4 + entries * 2 + coverage_slots.size());
+	words[0] = row_offset + coverage_first_entry;
+	words[1] = entries;
+	words[2] = coverage_slots.size();
+	words[3] = 0;
+	memcpy(words.ptr() + 4, coverage_entry_words.ptr(), entries * 2 * sizeof(uint32_t));
+	memset(words.ptr() + 4 + entries * 2, 0, coverage_slots.size() * sizeof(uint32_t));
+	_rt_update_or_grow_storage(p_state->coverage_buffer, p_state->coverage_buffer_capacity, words.ptr(), words.size() * sizeof(uint32_t), "RT Coverage");
+	p_state->coverage_live = true;
+	p_state->coverage_counter_offset = (4 + entries * 2) * sizeof(uint32_t);
+	p_state->coverage_slot_count = coverage_slots.size();
+}
+
+void RenderRaytracing::coverage_after_trace(const RenderDataRD *p_render_data) {
+	RTViewportState *state = _get_viewport_state(p_render_data);
+	if (!state || !state->coverage_live || state->coverage_slot_count != coverage_slots.size()) {
+		return;
+	}
+	const uint64_t ticket = coverage_next_ticket++;
+	if (RD::get_singleton()->buffer_get_data_async(state->coverage_buffer, callable_mp_static(&RenderRaytracing::_on_coverage_read).bind(ticket),
+				state->coverage_counter_offset, state->coverage_slot_count * sizeof(uint32_t)) == OK) {
+		_rt_coverage_owner = this;
+		coverage_pending.insert(ticket, coverage_slots);
+	}
+}
+
+// Called by RenderingDevice as it begins a later frame: applied before the next TLAS build.
+void RenderRaytracing::_on_coverage_read(const PackedByteArray &p_data, uint64_t p_ticket) {
+	if (_rt_coverage_owner == nullptr) {
+		return;
+	}
+	CoverageReadback readback;
+	readback.ticket = p_ticket;
+	readback.data = p_data;
+	_rt_coverage_owner->coverage_readbacks.push_back(readback);
+}
+
+// Each counted owner's records: the pixels their entries took (four a hit on the quarter grid), summed over the entries
+// of a record (parts, levels); records with no entry that frame are unmeasured.
+void RenderRaytracing::_apply_coverage_readbacks() {
+	if (coverage_readbacks.is_empty()) {
+		return;
+	}
+	const uint32_t frame = RSG::rasterizer->get_frame_number();
+	for (const CoverageReadback &readback : coverage_readbacks) {
+		LocalVector<CoverageSlot> *slots = coverage_pending.getptr(readback.ticket);
+		if (!slots) {
+			continue;
+		}
+		const uint32_t count = MIN(slots->size(), uint32_t(readback.data.size() / 4));
+		const uint32_t *counts = reinterpret_cast<const uint32_t *>(readback.data.ptr());
+		HashSet<uint64_t> reset;
+		for (uint32_t i = 0; i < count; i++) {
+			const CoverageSlot &slot = (*slots)[i];
+			PlantCoverage *coverage = plant_coverage.getptr(slot.owner);
+			if (!coverage) {
+				coverage = &plant_coverage.insert(slot.owner, PlantCoverage())->value;
+			}
+			if (!reset.has(slot.owner)) {
+				reset.insert(slot.owner);
+				RTInstanceSource owner;
+				RID owner_rid = RID::from_uint64(slot.owner);
+				uint32_t records = 0;
+				if (RendererRD::MeshStorage::get_singleton()->owns_multimesh(owner_rid) && _rt_multimesh_source(owner_rid, owner)) {
+					records = _rt_bone_records(owner_rid) ? _rt_drawn_instances(owner, true).count : owner.count;
+				}
+				coverage->pixels.resize(records);
+				coverage->resting.resize(records);
+				for (uint32_t r = 0; r < records; r++) {
+					coverage->pixels[r] = UINT16_MAX;
+				}
+				if (coverage->frame == 0) {
+					for (uint32_t r = 0; r < records; r++) {
+						coverage->resting[r] = 0;
+					}
+				}
+				coverage->frame = frame;
+			}
+			if (slot.record < coverage->pixels.size()) {
+				uint16_t &px = coverage->pixels[slot.record];
+				const uint32_t sum = (px == UINT16_MAX ? 0u : uint32_t(px)) + counts[i];
+				px = uint16_t(MIN(sum, uint32_t(UINT16_MAX - 1)));
+			}
+		}
+		coverage_pending.erase(readback.ticket);
+	}
+	coverage_readbacks.clear();
+	// Owners not counted for a while (freed, or no longer split): dropped.
+	LocalVector<uint64_t> stale;
+	for (const KeyValue<uint64_t, PlantCoverage> &kv : plant_coverage) {
+		if (frame - kv.value.frame > 120) {
+			stale.push_back(kv.key);
+		}
+	}
+	for (uint64_t owner : stale) {
+		plant_coverage.erase(owner);
+	}
 }
 
 // One split per owner MultiMesh: each owner record's squared distance to the camera (its whole plant's box, parts
@@ -3081,6 +3244,7 @@ RenderRaytracing::RecordSplit *RenderRaytracing::_record_split_of(const void *p_
 		owner = _rt_drawn_instances(owner, true);
 	}
 	split = &record_splits.insert(owner_records.get_id(), RecordSplit())->value;
+	split->owner = owner_records.get_id();
 	split->rests.resize(owner.count);
 	split->rests_anyway.resize(owner.count);
 	split->distance_squared.resize(owner.count);
@@ -3096,6 +3260,11 @@ RenderRaytracing::RecordSplit *RenderRaytracing::_record_split_of(const void *p_
 	}
 	const AABB plant_box = mesh_storage->mesh_get_aabb(owner_mesh);
 	const float rest_distance_squared = rest_view.distance * rest_view.distance;
+	// Its records' primary-hit coverage, when read back for this many records (coverage_register()).
+	PlantCoverage *coverage = coverage_wanted() ? plant_coverage.getptr(split->owner) : nullptr;
+	if (coverage && coverage->pixels.size() != owner.count) {
+		coverage = nullptr;
+	}
 	for (uint32_t r = 0; r < owner.count; r++) {
 		const Transform3D record = inst->transform * _rt_mm_record_transform(owner_data + (owner.current_offset + r) * owner.stride);
 		const AABB box = record.xform(plant_box);
@@ -3107,6 +3276,16 @@ RenderRaytracing::RecordSplit *RenderRaytracing::_record_split_of(const void *p_
 		if (!rests && inst->motion_bound >= 0.0f) {
 			const Vector3 lod_nearest = p_lod.camera.clamp(box.position, box.position + box.size);
 			rests = RendererRD::MeshStorage::motion_rests(inst->motion_bound, inst->lod_bias, lod_nearest.distance_to(p_lod.camera) * p_lod.distance_multiplier, p_lod.threshold);
+		}
+		if (!rests && coverage && coverage->pixels[r] != UINT16_MAX && !rest_view.planes.is_empty() &&
+				box.intersects_convex_shape(rest_view.planes.ptr(), rest_view.planes.size(), rest_view.points, 8)) {
+			// In view, yet it took under two pixels of last traced frame's primary hits: hidden behind other plants or the
+			// ground, its sway can't show (NVIDIA's forest demo stops such a plant's animation the same way). Out of view,
+			// its shadow may still sway in view, which the rule above keeps.
+			const bool was = coverage->resting[r] != 0;
+			rests = coverage->pixels[r] < (was ? COVERAGE_WAKE_PIXELS : COVERAGE_REST_PIXELS);
+			coverage->resting[r] = rests ? 1 : 0;
+			coverage_stats_rested += rests ? 1 : 0;
 		}
 		bool posed = false;
 		static const bool posed_on = OS::get_singleton()->get_environment("RT_BONE_PARTS") != "0"; // The A/B, as below.
@@ -6219,6 +6398,7 @@ RenderRaytracing::CaptureBinding *RenderRaytracing::_commit_binding(const void *
 				capture->records.captured = split->captured;
 				capture->records.rests = split->rests;
 				capture->records.hash = split->hash;
+				capture->records.owner = split->owner;
 			}
 		}
 	}
@@ -8071,6 +8251,7 @@ void RenderRaytracing::finalize_buffers(RTViewportState *p_state) {
 				motion_indices.ptr(), motion_indices.size() * sizeof(int32_t), "RT Motion Index Buffer");
 	}
 	material_table.upload();
+	_upload_coverage(p_state);
 	_rt_update_or_grow_storage(p_state->motion_transform_buffer, p_state->motion_transform_buffer_capacity,
 			motion_transforms.ptr(), motion_transforms.size() * sizeof(RT_InstanceMotionData), "RT Motion Transform Buffer");
 }
@@ -8872,8 +9053,9 @@ private:
 		// BLAS are owner_record_lists[owner_first, owner_first + owner_count); owner_count UINT32_MAX: every one.
 		uint32_t owner_first = 0;
 		uint32_t owner_count = UINT32_MAX;
-		// The parts' far planes (mesh_set_parts_ray_planes()) of the assembly assembly_group: left out when the group's
-		// other parts are captured (a capture holds every owner record, so they trace each record already).
+		// The parts' far planes or cards (mesh_set_parts_ray_planes(), mesh_set_parts_ray_cards()) of the assembly
+		// assembly_group: left out when the group's other parts are captured (a capture holds every owner record, so they
+		// trace each record already).
 		bool ray_planes = false;
 		uint32_t assembly_group = 0;
 		// Far planes of a group of owner records traced as one aggregate (step 7f): source is the group's aggregate
@@ -9970,6 +10152,21 @@ void RTTlasBuilder::_push_part_levels(const Instance &p_inst, const PendingMMSur
 	if (is_planes && !planes_on) {
 		return; // The planes stand in for far parts only, which this view never has.
 	}
+	// The parts' cards (mesh_set_parts_ray_cards(), mega-geometry-forest.md step 5d), the level between the parts and
+	// the planes: a record whose planes fail their test and whose cards pass theirs traces the cards part only.
+	float cards_error = 0.0f;
+	const RID cards = owner_mesh.is_valid() ? mesh_storage->mesh_get_parts_ray_cards(owner_mesh, cards_error) : RID();
+	const bool is_cards = cards.is_valid() && p_inst.assembly_part == cards;
+	const bool cards_on = cards.is_valid() && lod_threshold > 0.0f && !lod_orthogonal && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/mesh_lod_ray_cards");
+	if (is_cards && !cards_on) {
+		return;
+	}
+	enum Band : uint8_t {
+		BAND_PARTS,
+		BAND_CARDS,
+		BAND_PLANES,
+	};
+	const Band own_band = is_planes ? BAND_PLANES : (is_cards ? BAND_CARDS : BAND_PARTS);
 	if (!owner_data || owner.count == 0) {
 		pending_mm_surfaces.push_back(p_pending); // Nothing to enter.
 		return;
@@ -9983,8 +10180,8 @@ void RTTlasBuilder::_push_part_levels(const Instance &p_inst, const PendingMMSur
 	const bool per_record = lod_threshold > 0.0f && !lod_orthogonal && first_level < max_level && mesh_storage->mesh_surface_has_lod(surface);
 	// The records' box as the cull job's: the part records' bounds grown by the deepest level's thinning.
 	const AABB box = per_record ? mesh_storage->multimesh_get_thinned_aabb(p_inst.assembly_part, thin, -1) : AABB();
-	// The planes' test takes the whole plant's box (the owner mesh's, parts included), the same for every part.
-	const AABB plant_box = planes_on ? mesh_storage->mesh_get_aabb(owner_mesh) : AABB();
+	// The planes' and cards' tests take the whole plant's box (the owner mesh's, parts included), the same for every part.
+	const AABB plant_box = (planes_on || cards_on) ? mesh_storage->mesh_get_aabb(owner_mesh) : AABB();
 	const float model_scale = p_inst.lod_model_scale * p_inst.lod_bias;
 	static constexpr uint8_t NOT_TRACED = 0xFF;
 
@@ -10047,16 +10244,21 @@ void RTTlasBuilder::_push_part_levels(const Instance &p_inst, const PendingMMSur
 			continue;
 		}
 		uint32_t level = first_level;
-		if (per_record || planes_on) {
+		if (per_record || planes_on || cards_on) {
 			const Transform3D record = _rt_mm_record_transform(owner_data + (owner.current_offset + r) * owner.stride);
 			const Transform3D record_xform = p_pending.instance_transform * record;
 			// The record's own scale on the mesh's error, as the instance's scale is (lod_model_scale).
 			const float record_scale = MAX(record.basis.get_column(0).length(), MAX(record.basis.get_column(1).length(), record.basis.get_column(2).length()));
-			if (planes_on) {
+			if (planes_on || cards_on) {
 				const AABB plant = record_xform.xform(plant_box);
 				const float plant_gap = Vector3().max(plant.position - lod_camera).max(lod_camera - (plant.position + plant.size)).length();
-				const bool takes_planes = RendererRD::MeshStorage::ray_planes_take(planes_error, model_scale * record_scale, plant_gap * lod_distance_multiplier, lod_threshold);
-				if (takes_planes != is_planes) {
+				Band band = BAND_PARTS;
+				if (planes_on && RendererRD::MeshStorage::ray_planes_take(planes_error, model_scale * record_scale, plant_gap * lod_distance_multiplier, lod_threshold)) {
+					band = BAND_PLANES;
+				} else if (cards_on && RendererRD::MeshStorage::ray_planes_take(cards_error, model_scale * record_scale, plant_gap * lod_distance_multiplier, lod_threshold)) {
+					band = BAND_CARDS;
+				}
+				if (band != own_band) {
 					part_level_scratch[r] = NOT_TRACED;
 					continue;
 				}
@@ -10086,7 +10288,7 @@ void RTTlasBuilder::_push_part_levels(const Instance &p_inst, const PendingMMSur
 		entry.surface_key = p_pending.surface_key * RT_PART_LEVEL_KEYS + level;
 		entry.owner_first = owner_record_lists.size();
 		entry.owner_count = counts[level];
-		entry.ray_planes = is_planes;
+		entry.ray_planes = is_planes || is_cards;
 		for (uint32_t r = 0; r < owner.count; r++) {
 			if (part_level_scratch[r] == level) {
 				owner_record_lists.push_back(r);
@@ -10747,6 +10949,9 @@ bool RTTlasBuilder::_add_merged_mm_surface(const PendingMMSurface &p_pending, co
 		// Split by level (_push_part_levels()): only the owner records at this entry's level.
 		const bool listed = p_pending.owner_count != UINT32_MAX;
 		const uint32_t entries = listed ? p_pending.owner_count : owner.count;
+		// Rested records of a split owner are counted too, so a hidden plant wakes once it shows again.
+		const uint64_t owner_id = p_pending.owner_records.get_id();
+		const bool counted = RenderRaytracing::coverage_wanted() && rt.record_split(p_pending.owner_records) != nullptr;
 		for (uint32_t e = 0; e < entries; e++) {
 			const uint32_t r = listed ? owner_record_lists[p_pending.owner_first + e] : e;
 			geom.instance_data_address = _push_assembly_records(p_pending, r, sources.instance_data);
@@ -10755,6 +10960,9 @@ bool RTTlasBuilder::_add_merged_mm_surface(const PendingMMSurface &p_pending, co
 			const uint32_t facing_flags = _push_tlas_instance(world, merged_sd.blas, p_pending.key, p_pending.transparent, p_pending.raster_mirror);
 			_push_tlas_entry(geom, sources, facing_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha,
 					prev_world != world ? _push_motion_transform(prev_world) : -1);
+			if (counted) {
+				rt.coverage_register(rt.geometry_data.size() - 1, owner_id, &r, 1, UINT32_MAX);
+			}
 		}
 		_record_stats(mark, entries, uint32_t(MIN(uint64_t(merged_sd.geometry.primitive_count) * entries, uint64_t(UINT32_MAX))), merged_sd.geometry.primitive_count);
 		return true;
@@ -10773,6 +10981,11 @@ bool RTTlasBuilder::_add_merged_mm_surface(const PendingMMSurface &p_pending, co
 	const uint32_t facing_flags = _push_tlas_instance(p_pending.instance_transform, merged_sd.blas, p_pending.key, p_pending.transparent, p_pending.raster_mirror);
 	_push_tlas_entry(geom, sources, facing_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha,
 			p_pending.transform_moved ? _push_motion_transform(p_pending.prev_instance_transform) : -1);
+	if (p_pending.record_split && !p_pending.rested_records && p_pending.bake.captured && p_pending.record_split->owner != 0 && !p_pending.record_split->captured.is_empty()) {
+		// A capture of some owner records: copy k (k x kept parts + part, for parts) is the split's k-th captured record.
+		const RenderRaytracing::RecordSplit &split = *p_pending.record_split;
+		rt.coverage_register(rt.geometry_data.size() - 1, split.owner, split.captured.ptr(), split.captured.size(), MAX(p_pending.assembly_parts, 1u));
+	}
 	_record_stats(mark, 1, merged_sd.geometry.primitive_count, merged_sd.geometry.primitive_count);
 	return true;
 }
@@ -10945,6 +11158,8 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 		}
 	}
 	uint32_t posed = 0;
+	// A split owner's resting plants count their primary hits, so a hidden plant wakes once it shows again.
+	const bool counted = resting && resting->owner != 0 && RenderRaytracing::coverage_wanted();
 	uint32_t part_cache_key = 0;
 	uint32_t part_mesh_version = 0;
 	if (bone_part_count > 0) {
@@ -10987,6 +11202,9 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 					}
 					const uint32_t facing_flags = _push_tlas_instance(part_world, ps->blas, p_pending.key, p_pending.transparent, p_pending.raster_mirror);
 					_push_tlas_entry(geom, sources, facing_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha, part_motion);
+					if (counted) {
+						rt.coverage_register(rt.geometry_data.size() - 1, resting->owner, &mi, 1, UINT32_MAX);
+					}
 					record_prims += ps->geometry.primitive_count;
 				}
 				posed++;
@@ -11050,6 +11268,9 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 		}
 		const uint32_t facing_flags = _push_tlas_instance(world, record_surf->blas, p_pending.key, p_pending.transparent, p_pending.raster_mirror);
 		_push_tlas_entry(geom, sources, facing_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha, motion_index);
+		if (counted) {
+			rt.coverage_register(rt.geometry_data.size() - 1, resting->owner, &mi, 1, UINT32_MAX);
+		}
 	}
 
 	if (collect_render_info) {
@@ -11767,6 +11988,8 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 	rest_tile_table.clear();
 	_apply_cage_lod_readbacks();
 	_apply_rest_live_counts();
+	_apply_coverage_readbacks();
+	coverage_stats_rested = 0;
 	const RTPlanContext ctx = _make_plan_context(p_render_data, p_rt_flags, &r_captures);
 	RTTlasBuilder builder(*this, p_render_data, ctx, r_captures, state);
 	for (const RID &blas : cage_blas) {
@@ -13677,6 +13900,16 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		u.binding = 60;
 		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
 		u.append_id(p_state->path_queue_buffer);
+		uniforms.push_back(u);
+	}
+
+	// Binding 62: primary-hit coverage per plant record (coverage_register(), rt_count_primary_coverage()). The zeroed
+	// stand-in holds no entries, so nothing is counted.
+	{
+		RD::Uniform u;
+		u.binding = 62;
+		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		u.append_id(p_state->coverage_live ? p_state->coverage_buffer : RendererRD::MeshStorage::get_singleton()->get_default_rd_storage_buffer());
 		uniforms.push_back(u);
 	}
 

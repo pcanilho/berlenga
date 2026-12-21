@@ -50,6 +50,11 @@ public:
 	// Bakes the mesh's parts onto three crossed opacity-micromap planes, the path tracer's last level of the plant, and
 	// sets them on the mesh (ArrayMesh.ray_planes, ray_planes_error). False when it has no parts or they can't be read.
 	static bool add_ray_planes(const Ref<ArrayMesh> &p_mesh, int p_size = 256);
+	// The level before the planes (step 5d of docs/ideas/mega-geometry-forest.md): the parts split into an OBB tree
+	// (NVIDIA ommlod, as the RTX Mega Geometry forest demo cuts its plants) whose leaves, about five times p_error
+	// across, are each baked onto three crossed planes; sets ArrayMesh.ray_cards and ray_cards_error. False when it has
+	// no parts, they can't be read, or the cards would not trace under half of the parts' triangles.
+	static bool add_ray_cards(const Ref<ArrayMesh> &p_mesh, float p_error, int p_atlas_size = 1024);
 	static Dictionary get_bend_bounds(const Ref<Mesh> &p_mesh, float p_wind_speed = 0.0f);
 	static float get_displacement_bound(const Ref<Mesh> &p_mesh);
 	static void add_impostors(const Ref<Resource> &p_species, float p_range, int p_frames = 8, int p_frame_size = 64);
@@ -548,6 +553,7 @@ private:
 	static Ref<Shader> impostor_shader_filtered; // plant_impostor.cpp: with filtered light.
 	static Ref<Shader> ray_planes_shader; // plant_impostor.cpp: add_ray_planes()' material.
 	static Ref<Shader> _ray_planes_shader();
+	static Ref<ShaderMaterial> _ray_proxy_material(const Ref<Mesh> &p_leaves, float p_tint, bool p_back, int p_width, int p_height, const Vector<uint8_t> &p_albedo, const Vector<uint8_t> &p_normal, const Vector<uint8_t> &p_back_data);
 	static Ref<Shader> _impostor_shader(bool p_filtered_light = false);
 	static Ref<Shader> _plant_shader(bool p_textured, bool p_silk = false, bool p_parts = false);
 	Ref<ShaderMaterial> _silk_material() const;

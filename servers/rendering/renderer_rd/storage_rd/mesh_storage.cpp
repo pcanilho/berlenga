@@ -1514,6 +1514,19 @@ RID MeshStorage::mesh_get_parts_ray_planes(RID p_mesh, float &r_error) const {
 	return mesh ? mesh->ray_planes : RID();
 }
 
+void MeshStorage::mesh_set_parts_ray_cards(RID p_mesh, RID p_cards, float p_error) {
+	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	ERR_FAIL_NULL(mesh);
+	mesh->ray_cards = p_cards;
+	mesh->ray_cards_error = p_cards.is_valid() ? MAX(p_error, 0.0f) : 0.0f;
+}
+
+RID MeshStorage::mesh_get_parts_ray_cards(RID p_mesh, float &r_error) const {
+	const Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	r_error = mesh ? mesh->ray_cards_error : 0.0f;
+	return mesh ? mesh->ray_cards : RID();
+}
+
 uint32_t MeshStorage::mesh_get_parts_thin_step(RID p_mesh) const {
 	const Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	return mesh ? mesh->parts_thin_step : 0;

@@ -2411,6 +2411,7 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("mesh_set_parts", "mesh", "multimeshes"), &RenderingServer::mesh_set_parts);
 	ClassDB::bind_method(D_METHOD("mesh_set_parts_thinning", "mesh", "keep_per_level"), &RenderingServer::mesh_set_parts_thinning);
 	ClassDB::bind_method(D_METHOD("mesh_set_parts_ray_planes", "mesh", "planes", "error"), &RenderingServer::mesh_set_parts_ray_planes);
+	ClassDB::bind_method(D_METHOD("mesh_set_parts_ray_cards", "mesh", "cards", "error"), &RenderingServer::mesh_set_parts_ray_cards);
 	ClassDB::bind_method(D_METHOD("mesh_set_rt_bone_parts", "mesh", "enable"), &RenderingServer::mesh_set_rt_bone_parts);
 	ClassDB::bind_method(D_METHOD("mesh_get_parts", "mesh"), &RenderingServer::mesh_get_parts);
 
@@ -4053,7 +4054,9 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/mesh_lod", false);
 	GLOBAL_DEF("rendering/pathtracing/mesh_lod_per_record", true);
 	GLOBAL_DEF("rendering/pathtracing/mesh_lod_ray_planes", true);
+	GLOBAL_DEF("rendering/pathtracing/mesh_lod_ray_cards", true);
 	GLOBAL_DEF("rendering/pathtracing/mesh_lod_plane_aggregates", true);
+	GLOBAL_DEF("rendering/pathtracing/coverage_rest", true);
 	GLOBAL_DEF("rendering/pathtracing/gpu_tlas_records", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/rr_albedo_guide_flatten", PROPERTY_HINT_RANGE, "0,1,0.05"), 0.0);
 	// Defined here too so the renderers, created before the texture streaming module, read it (modules/texture_streaming).

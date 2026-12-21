@@ -24134,7 +24134,11 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 		mesh->set_parts(parts);
 		if (far_shoots && ray_planes) {
 			// The path tracer's last level past the thinned shoots: three crossed opacity-micromap planes (step 7d).
-			PlantGenerator::add_ray_planes(mesh);
+			// Between them, cards (mega-geometry-forest.md step 5d): the shoots cut into an OBB tree whose leaves each bake
+			// onto three cards, at a quarter of the planes' error (so taken from four times as near).
+			if (PlantGenerator::add_ray_planes(mesh)) {
+				PlantGenerator::add_ray_cards(mesh, mesh->get_ray_planes_error() * 0.25f);
+			}
 		}
 	}
 	shoot_parts = Array();

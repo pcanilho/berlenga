@@ -921,6 +921,9 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			raytracing->sky_after_trace_composite(rb.ptr());
 		}
 
+		// The plants' primary-hit coverage the trace counted, read back for their capture rest (forest demo item 8).
+		raytracing->coverage_after_trace(p_render_data);
+
 		// Copy RT depth (R32F storage image) to D32F depth buffer after tracing.
 		if (rb_data.is_valid() && raytracing->rt_has_depth_texture(rb.ptr())) {
 			RENDER_TIMESTAMP("Copy RT Depth (R32F -> D32F)");

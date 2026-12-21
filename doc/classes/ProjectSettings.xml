@@ -3512,6 +3512,9 @@
 		<member name="rendering/pathtracing/async_shader_compilation" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], path tracing ray hit shaders are compiled asynchronously in the background. This avoids frame stalls when new shader variants are first encountered during rendering. While a shader is compiling, a fallback shader may be used, which can cause temporary visual artifacts. Disable this if you require fully deterministic rendering from the first frame at the cost of potential stalls on shader warm-up.
 		</member>
+		<member name="rendering/pathtracing/coverage_rest" type="bool" setter="" getter="" default="true">
+			If [code]true[/code] and [member rendering/pathtracing/mesh_lod] is on, each plant of a split [MultiMesh] (plants under records, or rigged plants) counts the camera rays that hit it, and a plant in view that took under two pixels of the last traced frame (hidden behind other plants or the ground) rests from its vertex capture until it takes four, as NVIDIA's RTX Mega Geometry forest demo stops animating hidden plants. Hidden, its sway can't show (its shadow, where it falls in view, stops swaying too), while captures, their memory and their builds drop. Read every frame.
+		</member>
 		<member name="rendering/pathtracing/curved_mirror_motion" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the specular motion vectors DLSS Ray Reconstruction receives follow each reflector's curvature: a mirror of curvature [i]k[/i] shows a point at distance [i]d[/i] at virtual depth [i]d / (1 + 2kd)[/i], magnified by the same ratio (thin mirror equation), so reflections in car bodies, chrome and curved panels move at the right speed instead of smearing. Primary surface replacement (the reflected surface's guides standing in for a perfect mirror's) then only runs on mirrors that are flat over the reflection distance. If [code]false[/code], every reflector is treated as a plane. Takes effect on the next frame.
 		</member>
@@ -3639,6 +3642,9 @@
 		</member>
 		<member name="rendering/pathtracing/mesh_lod_plane_aggregates" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] and [member rendering/pathtracing/mesh_lod_ray_planes] is on, the far planes of a [MultiMesh]'s plants are grouped by ground cells of 128 meters, and a whole group far enough for every plant in it to take its planes is traced as one merged acceleration structure instead of one instance per plant, as NVIDIA's RTX Mega Geometry forest demo does with its plant groups. Traced images are the same. Read every frame.
+		</member>
+		<member name="rendering/pathtracing/mesh_lod_ray_cards" type="bool" setter="" getter="" default="true">
+			If [code]true[/code] and [member rendering/pathtracing/mesh_lod] is on, instances of a [MultiMesh] whose mesh has [member ArrayMesh.ray_cards] trace those cards in place of the mesh's parts where the cards' error passes its test and the planes' does not (see [method RenderingServer.mesh_set_parts_ray_cards]). If [code]false[/code], those instances trace their parts. Read every frame.
 		</member>
 		<member name="rendering/pathtracing/mesh_lod_ray_planes" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] and [member rendering/pathtracing/mesh_lod] is on, far instances of a [MultiMesh] whose mesh has [member ArrayMesh.ray_planes] trace those planes in place of the mesh's parts (see [method RenderingServer.mesh_set_parts_ray_planes]). If [code]false[/code], they trace their parts at every distance. Read every frame.

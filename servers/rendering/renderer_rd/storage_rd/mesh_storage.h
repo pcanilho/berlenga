@@ -208,6 +208,8 @@ private:
 		uint32_t parts_thin_step = 0; // mesh_set_parts_thinning(): 0 none, 1-3 keep 3/4, 1/2, 3/8 per level
 		RID ray_planes; // mesh_set_parts_ray_planes(): the part MultiMesh the path tracer draws in place of far parts
 		float ray_planes_error = 0.0f; // Its error in mesh units, tested as a level's edge length is (ray_planes_take())
+		RID ray_cards; // mesh_set_parts_ray_cards(): the part MultiMesh the path tracer draws in place of parts nearer the planes
+		float ray_cards_error = 0.0f; // Its error, tested alike
 		// No cluster LOD hierarchy (step 5c) for this mesh's surfaces (mesh_set_cluster_lod()).
 		bool cluster_lod_off = false;
 		// No clusters at all for surfaces added from now on (mesh_set_no_clusters()).
@@ -541,6 +543,9 @@ public:
 	virtual void mesh_set_parts_ray_planes(RID p_mesh, RID p_planes, float p_error) override;
 	// The MultiMesh of the mesh's parts' far planes, and in r_error their error (mesh_set_parts_ray_planes()); RID() for none.
 	RID mesh_get_parts_ray_planes(RID p_mesh, float &r_error) const;
+	virtual void mesh_set_parts_ray_cards(RID p_mesh, RID p_cards, float p_error) override;
+	// The same for the cards (mesh_set_parts_ray_cards()), the level before the planes.
+	RID mesh_get_parts_ray_cards(RID p_mesh, float &r_error) const;
 	// Whether a record of a mesh whose parts have far planes takes the planes in place of its parts: the planes' error,
 	// scaled by the record as a level's edge length is (mesh_surface_get_lod()), against the screen-space threshold times
 	// RAY_PLANES_PIXELS. The record's parts and its planes test it alike, so exactly one of them traces it.

@@ -98,8 +98,18 @@ worth porting), **skip** (not worth it here, with the reason).
 8. **Previous-frame pixel coverage demotes LOD.** Every single-instance plant counts the pixels its primary hits
    covered last frame; under a threshold it drops a LOD and stops animating (occluded or hidden plants). An adaptive
    budget pulls LOD distances in (to 0.5x) while the instance pool is over 97% full, back under 95%.
-   Fork: **gap** for the coverage test (the fork's rules are distance, screen size, view and shadow reach); the
-   capture budget with hysteresis covers the second.
+   Fork: **ported (step 5c)** for the coverage test (the fork's rules were distance, screen size, view and shadow
+   reach); the capture budget with hysteresis covers the second. What the demo really does (forest_3_register_plants,
+   forest_6_write_instances, raytrace_utils.h `updatePixelCounter`): the beauty raygen adds 4 to a 16-bit counter per
+   TLAS instance at the primary hit (and the first bounce hit) on a 2x2 pixel grid; the counter ping-pongs each
+   frame. Under `animMinimalScreenCoverage` (2 px) a plant keeps its last PTLAS entry (no animation write); under
+   `minimalScreenCoverage` (2 px) a single-node plant drops one LOD and its animation fades out. Fork form: plants of a
+   split owner (RecordSplit: plants under records, rigged plants) count per record into binding 62 (per geometry
+   entry its first slot and copy divisor, so a capture of many plants resolves the hit's copy to its record), read
+   back async; a plant **in the camera's frustum** under 2 px rests from its capture (rigid, as budget-rested plants)
+   until it takes 4 px (hysteresis: a capture set change rebuilds the capture). Out of view the existing
+   shadow-reach rule decides. Primary and first-bounce hits, as the demo. `rendering/pathtracing/coverage_rest` (default on, acts only under mesh_lod),
+   A/B env `RT_COVERAGE_REST=0`, stats `BERLENGA_COVERAGE_STATS=N`.
 
 ### Far field
 
@@ -158,8 +168,15 @@ worth porting), **skip** (not worth it here, with the reason).
 15. **Props blend into the ground.** Scattered rocks and props fade toward the ground colour with distance, and
     inside a contact band (up to 12 cm, noisy edge) shift their mean colour to the ground's while keeping their own
     detail; the ground colour comes from the terrain type's material mixed with the aerial map.
-    Fork: **gap, small**. Not found in the rocks or ground detail code; the fork's rocks carry silt and varnish but no
-    contact band.
+    Fork: **have, richer** (rechecked in step 5e: the first read missed it). RockField3D.ground_blend (default on,
+    ground_blend_height 0.45 m x the stone's own band scale, rock_generator.cpp): over the band the stone takes the
+    ground layer's colour and roughness from the generator's geology, hollows first and proud parts last, with a
+    thinning dust above, a damp darker foot, the band rising on the uphill side, normals turning toward the ground's,
+    following the slope under the stone (custom data packs ground height and slope). The demo's band is 3 to 12 cm
+    with a mean-colour shift that keeps the prop's detail; the fork's already keeps detail by blending per texel by
+    cavity. Nothing to port. (The demo's other half, a fade to the ground's flat colour before a prop shrinks away at its
+    cutoff, belongs to its shrink-out; the fork's stone cells end on a visibility-range fade instead. Whether far
+    stones pop there is a separate look check, not part of this port.)
 16. **Water.** Puddles and open water in the terrain hit shader with measured extinction, wind ripples and foam.
     Fork: **have** (Valence water, puddles, ocean), more complete.
 
@@ -210,3 +227,74 @@ worth porting), **skip** (not worth it here, with the reason).
 Each perf lever stays off until its 4090 A/B; each lands with raster and PT 100% crops against the current look.
 Licence: Apache 2.0 code may be adapted into MPL 2.0 fork files with its notice kept, and credited in the README
 References.
+
+## Step 5d design: intermediate OMM cards (items 6-7)
+
+Source: the demo's `libs/ommlod` (Apache 2.0, NVIDIA 2026; INTEGRATION_NOTES.md, IMPLEMENTATION_NOTES.md,
+include/ommlod.h, src/ommlod_omm.cpp) and its caller src/forest/plant_lod/plant_lod_omm_proxy.cpp.
+
+**What ommlod does.** `ommlod_createOmmProxies` splits a plant's leaf triangles into an OBB tree (PCA principal
+axis, SAH split) until a node holds no more triangles than its cards would, or is under the target card size
+(`targetError x targetOmmScale`, defaults 0.04 x 10). Per leaf node a byte-cost test (source triangles at 42 B
+against 3 card triangles at 64 B plus their micromap and fragment records) either keeps ("flattens") the source
+triangles or replaces them by three cards, one per OBB plane (or 3 quads with `ommlod_OmmFlagQuad`). A card is a
+micromap target: the demo bakes, per micro-triangle, opacity by ray-marching the leaf group's source triangles
+along the card normal inside [minDistance, maxDistance], and per fragment (4^S micro-triangles) a sparse record of
+the leaf hit (UV, normal, AO, material) that the hit shader shades with the real leaf texture (item 7).
+
+**Fork form.** The fork already has the last level (step 7d): three crossed planes per plant, baked on the CPU into
+an albedo / back-light / normal / coverage atlas with crown occlusion (PlantGenerator.add_ray_planes,
+plant_impostor.cpp), opacity from the coverage by the runtime OMM bake, swapped in by RS
+`mesh_set_parts_ray_planes` at their error. Step 5d adds the level between the thinned shoots and those planes:
+1. Vendor `ommlod_omm.cpp` + its headers as thirdparty/ommlod (proxy generation only: no simplifier, skeleton,
+   GPU or CPU bake), with Eigen's 3x3 `SelfAdjointEigenSolver` replaced by Godot's `Basis::diagonalize()` (its
+   only Eigen use). Credit line in README References and COPYRIGHT.txt.
+2. `PlantGenerator.add_ray_cards(mesh, error)`: flattened parts -> `ommlod_createOmmProxies` with
+   `ommlod_OmmFlagQuad` at the level's error; kept source triangles stay as they are (their own materials), each
+   OBB leaf's 3 quads are baked with the step-7d plane baker generalised from the plant box to the leaf's oriented
+   box and its own source triangles (`perSourceTriangleGroup`), into one atlas per plant, tile size from the
+   card's fragment level. Same ray-plane material, so the runtime OMM bake and the crown shade carry over.
+3. RS `mesh_set_parts_ray_cards(mesh, cards_mesh, error)`; `_push_part_levels` picks per record parts, cards or
+   planes by error x scale against the pixel threshold, as it picks planes now.
+4. Per-fragment shading records (item 7) stay out: the atlas keeps the nearest leaf's albedo, normal and back light
+   per texel, at a texel size the card's fragment level sets, which is what a fragment record resolves to. The 4090
+   crops of the 7d planes against the shoots (pc-jobs next-batch-far-trees-pt.md section 3) decide whether the
+   real leaf texture through records is needed.
+Gate: lavapipe stills of a stand at 60-150 m with cards against shoots (mean and 100% crops), traced triangle
+counts, then a 4090 line.
+
+**As built (20 Dec).**
+- thirdparty/ommlod with two patches: Jacobi eigen solve instead of Eigen; no C++ exceptions (Godot builds without).
+- `PlantGenerator.add_ray_cards(mesh, error, atlas_size = 1024)` in plant_impostor.cpp. The OBB tree is cut over
+  the shoots, not every leaf triangle. Each shoot record stands in by 4 of its triangles and goes whole to the leaf
+  most of them land in. On a beech's 7.0 M triangles ommlod took 17 s on one core; this way it takes 3.3 s.
+- Every leaf is baked (ommlod_OmmFlagQuad without node flattening). Its axes come from ommlod's quads, and its box is
+  refitted to its own shoots. Its 3 cards are rectangles through the box centre, not ommlod's enclosing squares: they
+  are textured from an atlas, not micromap-indexed.
+- The bake is add_ray_planes()'s, generalised. The shared parts moved into `CrownLight` (13 sky directions and the
+  leaves' shadow maps) and `_ray_proxy_material()`; the planes' output is unchanged.
+- The cards' own shade among themselves comes from the same 13 shadow maps, drawn from their two-state coverage. A
+  texel's shade is the leaves' visibility over the cards' visibility, as for the planes.
+- Atlas: tiles packed on shelves, each with a 2-texel gutter holding its edge colour and no coverage. The back faces
+  sit in the lower half, as the plane shader reads them.
+- Texel: a quarter of the target error (1 px when the level is taken at 4 px), coarsened until the atlas fits.
+- Level error: the parts' area-weighted mean distance to their leaf's nearest card, or 4 texels if that is larger.
+- Trees call it after add_ray_planes, with a quarter of the planes' error. Stages bumped: plant_sets_v16,
+  plant_variants_v13.
+- Beech (seed 7):
+
+  | | before | after |
+  |---|---|---|
+  | Triangles | 7.0 M parts | 8,034 cards in 1,339 leaves |
+  | Atlas | | 1024x976 |
+  | Texel | | 19 cm (atlas-bound) |
+  | Error | planes 1.55 m | cards 0.76 m |
+  | Bake time | planes 5.4 s | cards 8.3 s |
+
+- At atlas 1024 the cards take over at half the planes' distance. A 2048 atlas would take them over at a quarter,
+  for 4x the texture memory (about 64 MB per tree mesh uncompressed): that is the 4090's call.
+- Renderer: RS `mesh_set_parts_ray_cards` is one more ray-only part under records. `_push_part_levels` picks a band
+  per record: planes if their test passes, else cards if theirs passes, else parts. Captured assemblies drop the
+  cards as they drop the planes. Setting `rendering/pathtracing/mesh_lod_ray_cards` (default on, acts only with
+  mesh_lod).
+
