@@ -54,7 +54,11 @@ void FrameGenerationUI::_dispatch(Mode p_mode, RID p_frame, RID p_second, RID p_
 	RD::Uniform u_frame(RD::UNIFORM_TYPE_IMAGE, 0, Vector<RID>({ p_frame }));
 	RD::Uniform u_second(RD::UNIFORM_TYPE_IMAGE, 0, Vector<RID>({ p_second }));
 
-	RD::get_singleton()->draw_command_begin_label(extract ? "Frame Generation UI Extract" : "Frame Generation HUD-less Capture");
+	if (extract) {
+		RD::get_singleton()->draw_command_begin_label("Frame Generation UI Extract");
+	} else {
+		RD::get_singleton()->draw_command_begin_label("Frame Generation HUD-less Capture");
+	}
 	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
 	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, pipelines[p_mode]);
 	RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(mode_shader, 0, u_frame), 0);
