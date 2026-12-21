@@ -1,3 +1,4 @@
+import glob
 import os
 import platform
 import shutil
@@ -131,6 +132,15 @@ def get_mvk_sdk_path(osname):
                     if os.path.isfile(os.path.join(lib_name, "libMoltenVK.a")):
                         ver_num = ver_comp
                         lib_name_out = os.path.join(os.path.join(dirname, file), "MoltenVK/MoltenVK.xcframework")
+                    else:
+                        # Berlenga: newer SDKs moved the static xcframework again; find it wherever it sits.
+                        for xcf in sorted(
+                            glob.glob(os.path.join(dirname, file, "**", "MoltenVK.xcframework"), recursive=True)
+                        ):
+                            if os.path.isfile(os.path.join(xcf, osname, "libMoltenVK.a")):
+                                ver_num = ver_comp
+                                lib_name_out = xcf
+                                break
 
     return lib_name_out
 
