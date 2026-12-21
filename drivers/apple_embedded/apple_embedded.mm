@@ -165,10 +165,10 @@ void AppleEmbedded::_make_feedback_generators() {
 	if (@available(iOS 17.5, *)) {
 		if (view) {
 			for (int i = 0; i < 5; i++) {
-				impact_generators[i] = [[UIImpactFeedbackGenerator alloc] initWithStyle:styles[i] view:view];
+				impact_generators[i] = [UIImpactFeedbackGenerator feedbackGeneratorWithStyle:styles[i] forView:view];
 			}
-			selection_generator = [[UISelectionFeedbackGenerator alloc] initWithView:view];
-			notification_generator = [[UINotificationFeedbackGenerator alloc] initWithView:view];
+			selection_generator = [UISelectionFeedbackGenerator feedbackGeneratorForView:view];
+			notification_generator = [UINotificationFeedbackGenerator feedbackGeneratorForView:view];
 			return;
 		}
 	}
