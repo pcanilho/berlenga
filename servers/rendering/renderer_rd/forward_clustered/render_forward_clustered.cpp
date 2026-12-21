@@ -1607,7 +1607,7 @@ _FORCE_INLINE_ static uint32_t _indices_to_primitives(RSE::PrimitiveType p_primi
 	static const uint32_t subtractor[RSE::PRIMITIVE_MAX] = { 0, 0, 1, 0, 2 };
 	return (p_indices - subtractor[p_primitive]) / divisor[p_primitive];
 }
-void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, const RenderDataRD *p_render_data, PassMode p_pass_mode, bool p_using_sdfgi, bool p_using_opaque_gi, bool p_using_motion_pass, bool p_append, bool p_alpha_only) {
+void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, const RenderDataRD *p_render_data, PassMode p_pass_mode, bool p_using_sdfgi, bool p_using_opaque_gi, bool p_using_motion_pass, bool p_append, bool p_alpha_only, bool p_screen_overlays_only) {
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 
 	if (p_render_list == RENDER_LIST_OPAQUE) {
@@ -1701,6 +1701,20 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 			const float d = (q - cutout_axis * rel).length();
 			inst->in_camera_cutout = d < cutout_radius + s && rel - s < -0.5f && ab.get_end().y + 0.5f > cutout_floor;
 			cutout_out_of_reach += inst->in_camera_cutout ? 0 : 1;
+		}
+
+		if (p_screen_overlays_only) {
+			// Path-traced transparency: everything but the screen overlays is in the TLAS (render_forward_clustered_pt.cpp).
+			bool has_overlay = false;
+			for (const GeometryInstanceSurfaceDataCache *s = inst->surface_caches; s; s = s->next) {
+				if (s->shader && s->shader->is_screen_overlay()) {
+					has_overlay = true;
+					break;
+				}
+			}
+			if (!has_overlay) {
+				continue;
+			}
 		}
 
 		Vector3 center = inst->transform.origin;
