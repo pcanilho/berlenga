@@ -1581,6 +1581,8 @@ void RenderRaytracing::cleanup_caches() {
 	material_table.reset();
 	custom_material_slots.reset();
 	custom_material_slots_prev.reset();
+	shadow_callable_slots.clear();
+	shadow_callable_clear_frames = 0;
 
 	_free_decal_box_blas();
 	decal_cache.reset();
@@ -6882,6 +6884,45 @@ void RenderRaytracing::_refresh_custom_shader_slots() {
 	SWAP(custom_material_slots, custom_material_slots_prev);
 	custom_material_slots.clear();
 	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
+	// Custom materials traced last frame whose shadow needs their own any-hit (a cut-out, blend or transmitted shadow
+	// that is not BaseMaterial3D's albedo alpha): an inline shadow query hands each of their candidates to a callable.
+	// None: inline shadow rays decide every candidate in the query itself (rendering/pathtracing/inline_shadow_rays_auto).
+	// A material counts for 30 frames after it was last traced, so the choice does not flip with the frames a material
+	// happens to be looked up in (each flip is a pipeline variant switch).
+	for (uint32_t slot : custom_material_slots_prev) {
+		const RTMaterialCacheEntry *entry = _find_material_cache_entry(slot);
+		const RTMaterialData *mat = entry ? entry->ptr : nullptr;
+		if (!mat || !mat->is_custom_shader || mat->rt_sbt_offset == 0 || mat->data.shadow_opacity.albedo) {
+			continue;
+		}
+		const SceneShaderRaytracing::CustomShaderEntry *cse = shader->get_custom_shader_entry(mat->rt_sbt_offset);
+		if (!cse || cse->uses_alpha_clip || cse->needs_full_any_hit || cse->casts_transmitted_shadow) {
+			shadow_callable_slots[slot] = frame;
+		}
+	}
+	for (HashMap<uint32_t, uint32_t>::Iterator it = shadow_callable_slots.begin(); it;) {
+		HashMap<uint32_t, uint32_t>::Iterator next = it;
+		++next;
+		if (frame - it->value > 30u) {
+			shadow_callable_slots.remove(it);
+		}
+		it = next;
+	}
+	const uint32_t callable_materials = shadow_callable_slots.size();
+	// Inline only after 30 refreshes in a row with none: at start-up the first materials traced are often plain ones
+	// (ground, sky) and the grass arrives frames later, and each switch builds another pipeline variant (minutes on a
+	// software device, a hitch on any). Back to traced at once when one appears.
+	shadow_callable_clear_frames = callable_materials == 0 ? shadow_callable_clear_frames + 1 : 0;
+	SceneShaderRaytracing::shadow_callable_materials.set(material_frame_count++ < 2 || (callable_materials == 0 && shadow_callable_clear_frames < 30u) ? UINT32_MAX : callable_materials);
+	{
+		// Logged when the choice changes, so a run shows which shadow rays it timed.
+		static int last_inline = -1;
+		const bool inline_now = SceneShaderRaytracing::use_inline_shadow_rays();
+		if (int(inline_now) != last_inline) {
+			last_inline = int(inline_now);
+			print_line(vformat("Path tracing: shadow rays %s (%d traced custom materials need their own shadow any-hit).", inline_now ? "inline" : "traced", callable_materials));
+		}
+	}
 	for (uint32_t slot : custom_material_slots_prev) {
 		RTMaterialCacheEntry *entry = get_material_cache_entry(slot);
 		if (!entry->ptr || !entry->ptr->is_custom_shader || entry->slot_checked_frame == frame) {
@@ -7222,9 +7263,18 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 		// albedo alpha against the shader's threshold instead of running its any-hit as a callable. Only for a cut-out
 		// that nothing else changes: no other discard (the camera cut-out never runs in the tracer), no medium (its
 		// cut surface filters light), no swept spheres, no intersection shader.
-		// shadow_opacity (threshold and albedo) is set once the render mode and the material's own alpha_scissor_threshold
-		// exist (opacity micromaps on foliage, Mega Geometry branch); until then it stays 0 and every custom cut-out keeps
-		// the shadow callable.
+		mat.shadow_opacity.threshold = 0;
+		mat.shadow_opacity.albedo = 0;
+		{
+			const SceneShaderForwardClustered::ShaderData *sd = static_cast<const SceneShaderForwardClustered::ShaderData *>(material_storage->material_get_shader_data(p_material_rid));
+			// As the 8 Dec opaque-traversal branch had it (lavapipe parity at the noise floor): a cut-out surface is cut or
+			// opaque for shadows, its BACKLIGHT and TRANSMISSION only reach the shadow where it is not cut.
+			if (cse && sd && sd->rt_opacity_albedo && cse->uses_alpha_clip && !cse->bounds_medium && !cse->is_procedural && !sd->hair_strands &&
+					(!sd->uses_discard || sd->discard_only_camera_cutout)) {
+				mat.shadow_opacity.threshold = rt_half(mat_data->alpha_scissor_threshold);
+				mat.shadow_opacity.albedo = 1;
+			}
+		}
 		if (cse && cse->uniform_total_size > 0) {
 			Vector<uint8_t> ubo_data;
 			ubo_data.resize(cse->uniform_total_size);
