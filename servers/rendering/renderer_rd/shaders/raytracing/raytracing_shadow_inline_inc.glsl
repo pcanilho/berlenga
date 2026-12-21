@@ -162,7 +162,8 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 			rt_shadow_call.primitive = uint(RT_RQ_PRIMITIVE(rq, false));
 			rt_shadow_call.bary = RT_RQ_BARYCENTRICS(rq, false);
 			rt_shadow_call.instance_id = rayQueryGetIntersectionInstanceIdEXT(rq, false);
-			rt_shadow_call.flags = rayQueryGetIntersectionFrontFaceEXT(rq, false) ? RT_SHADOW_CALL_FRONT_FACING : 0u;
+			rt_shadow_call.flags = (rayQueryGetIntersectionFrontFaceEXT(rq, false) ? RT_SHADOW_CALL_FRONT_FACING : 0u) |
+					((rt_shadow_input_flags & SHADOW_SIMILAR_MEDIUM_FLAG) != 0u ? RT_SHADOW_CALL_SIMILAR_MEDIUM : 0u);
 #ifdef RT_SHADOW_CALL_COMPACT
 			executeCallableEXT(sbt_record, 1);
 			transmittance = rt_shadow_call.throughput;
