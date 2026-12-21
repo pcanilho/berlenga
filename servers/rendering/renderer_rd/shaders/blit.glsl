@@ -88,6 +88,24 @@ layout(binding = 0) uniform sampler2D src_rt;
 // Keep in sync with `RenderingDeviceCommons::ColorSpace`.
 #define COLOR_SPACE_REC709_LINEAR 0
 #define COLOR_SPACE_REC709_NONLINEAR_SRGB 1
+#define COLOR_SPACE_REC2020_NONLINEAR_ST2084 2
+
+// Rec. 709 to Rec. 2020 primaries, linear light (ITU-R BT.2087-0, section 2). Column-major.
+const mat3 REC709_TO_REC2020 = mat3(
+		vec3(0.627403896, 0.069097289, 0.016391439),
+		vec3(0.329283039, 0.919540395, 0.088013308),
+		vec3(0.043313066, 0.011362316, 0.895595253));
+
+// SMPTE ST 2084 (PQ) inverse EOTF, ITU-R BT.2100-2 table 4. Input is luminance / 10000 cd/m2.
+vec3 linear_to_pq(vec3 y) {
+	const float m1 = 2610.0 / 16384.0;
+	const float m2 = 2523.0 / 4096.0 * 128.0;
+	const float c1 = 3424.0 / 4096.0;
+	const float c2 = 2413.0 / 4096.0 * 32.0;
+	const float c3 = 2392.0 / 4096.0 * 32.0;
+	vec3 ym = pow(max(y, vec3(0.0)), vec3(m1));
+	return pow((c1 + c2 * ym) / (1.0 + c3 * ym), vec3(m2));
+}
 
 vec3 srgb_to_linear(vec3 color) {
 	return mix(pow((color.rgb + vec3(0.055)) * (1.0 / (1.0 + 0.055)), vec3(2.4)), color.rgb * (1.0 / 12.92), lessThan(color.rgb, vec3(0.04045)));
@@ -170,6 +188,21 @@ void main() {
 
 		// Adjust brightness of SDR content to reference luminance.
 		color.rgb *= data.reference_multiplier;
+	} else if (data.target_color_space == COLOR_SPACE_REC2020_NONLINEAR_ST2084) {
+		if (data.source_is_srgb == true) {
+			color.rgb = srgb_to_linear(color.rgb);
+		}
+
+		// Same clip as the scRGB path, so Window.output_max_linear_value stays the true maximum.
+		color.rgb = clamp(color.rgb, vec3(0.0), vec3(data.output_max_value));
+
+		// reference_multiplier maps 1.0 (reference white) to reference luminance / 10000 cd/m2, PQ's unit.
+		color.rgb = linear_to_pq(REC709_TO_REC2020 * (color.rgb * data.reference_multiplier));
+
+		if (data.use_debanding) {
+			// 10-bit target: scale the 8-bit dither down to one 10-bit step.
+			color.rgb += screen_space_dither(gl_FragCoord.xy) * (255.0 / 1023.0);
+		}
 	} else if (data.target_color_space == COLOR_SPACE_REC709_NONLINEAR_SRGB) {
 		// Negative values and values above 1.0 will be clipped by the target,
 		// so no need to clip them here.

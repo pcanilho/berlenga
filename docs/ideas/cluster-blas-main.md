@@ -48,6 +48,11 @@ a fixed pool, Nanite and Mega Geometry 2.0 style), so the API below is shared be
 5. **Cached DAG-level BLASes for static instances** (`blas_caching.md`), only if the far-LOD 4090 line pays: per mesh
    the coarsest N levels (4) built once; each instance's TLAS record points at the level its conservative range test
    allows. Needs the persistent CLAS allocator, which is also what streaming needs, so it goes in here either way.
+   Plain-BLAS version: setting `pathtracing/cluster_lod_static` (off). With cluster AS on, a cached level is a
+   cluster BLAS over CLAS in the pool (PR 531): each page group's clusters are instantiated into scratch with implicit
+   destinations plus `dst_sizes`, `ClasPool::update(loads)` moves them in (resident CLAS never move), and each level's
+   BLAS lists the pool addresses of its cut. Groups are shared by levels (ref counted); levels and surfaces unused for
+   120 frames are freed. Groups over 32 clusters, compressed or non-float32 positions fall back to the plain level.
 
 Partitioned TLAS by cell and BLAS prewarm (`instance_set_streaming_cell`, `instance_set_rt_prewarm`) go with step 1 of
 the geometry path (shared plant geometry), not here.

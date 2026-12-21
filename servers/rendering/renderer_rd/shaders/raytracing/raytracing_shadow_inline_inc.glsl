@@ -33,11 +33,9 @@ layout(location = 1) callableDataEXT RTShadowCallData rt_shadow_call;
 #define RT_SHADOW_QUERY_REFRACTION rt_material_feature(RT_MATERIAL_FEATURE_REFRACTION)
 #endif
 
-// The light let through so far, rounded as the traced shadow ray's payload holds it between any-hits (path_pack(): half
-// floats), so every threshold sees the value the any-hit would.
+// The light let through so far, rounded as the traced shadow ray's payload holds it between any-hits.
 vec3 rt_inline_shadow_payload_round(vec3 p_transmittance) {
-	const vec3 t = clamp(p_transmittance, vec3(0.0), vec3(65504.0));
-	return max(vec3(unpackHalf2x16(packHalf2x16(t.rg)), unpackHalf2x16(packHalf2x16(vec2(t.b, 0.0))).x), vec3(0.0));
+	return rt_shadow_payload_round(p_transmittance);
 }
 
 #if defined(RT_INLINE_SHADOW_CALLABLES) && defined(RT_SHADOW_CALL_BATCH)
@@ -186,7 +184,8 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 		}
 
 		// Hit group 0 (and an rt_opacity_albedo custom shader): StandardMaterial3D alpha, as the any-hit evaluates it.
-		const GeometryData geom = geometries[geometry_idx];
+		GeometryData geom = geometries[geometry_idx];
+		rt_resolve_streamed(geom, RT_RQ_PRIMITIVE(rq, false));
 		const MaterialData mat = rt_entry_material(geometry_idx);
 		const vec2 candidate_bary = RT_RQ_BARYCENTRICS(rq, false);
 		const vec3 bary = vec3(1.0 - candidate_bary.x - candidate_bary.y, candidate_bary.x, candidate_bary.y);
@@ -216,7 +215,7 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 				transmittance *= rt_medium_transmittance(rt_material_medium(mat), hit_t);
 			}
 			transmittance = rt_inline_shadow_payload_round(transmittance);
-			if (max(transmittance.r, max(transmittance.g, transmittance.b)) <= 1e-3) {
+			if (!rt_shadow_transmittance_goes_on(transmittance, p_origin, p_direction, uint(rayQueryGetIntersectionInstanceIdEXT(rq, false)), geometry_idx, uint(RT_RQ_PRIMITIVE(rq, false)))) {
 				rayQueryConfirmIntersectionEXT(rq);
 			}
 			continue;
@@ -245,7 +244,7 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 			if (shadow_alpha < 0.999) {
 				transmittance *= (1.0 - shadow_alpha) * mix(vec3(1.0), hit_tint, shadow_alpha);
 				transmittance = rt_inline_shadow_payload_round(transmittance);
-				if (max(transmittance.r, max(transmittance.g, transmittance.b)) > 1e-3) {
+				if (rt_shadow_transmittance_goes_on(transmittance, p_origin, p_direction, uint(rayQueryGetIntersectionInstanceIdEXT(rq, false)), geometry_idx, uint(RT_RQ_PRIMITIVE(rq, false)))) {
 					continue;
 				}
 			}
