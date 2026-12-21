@@ -2312,7 +2312,8 @@ RTSurfaceData *RenderRaytracing::process_surface_dag_level(
 		uint32_t p_surface_invalidation_counter,
 		uint32_t p_level,
 		LocalVector<RID> &r_dirty_blas_list,
-		bool p_fallback) {
+		bool p_fallback,
+		const RTClusterOmm *p_omm) {
 	void *mesh_surface = static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf)->surface;
 	const RTDagLevels *levels = get_dag_levels(mesh_surface, p_cache_key);
 	if (!levels || (p_level == 0 && !levels->streamed) || p_level > levels->level_count) {
@@ -2371,7 +2372,7 @@ RTSurfaceData *RenderRaytracing::process_surface_dag_level(
 			const uint32_t slot = p_level == 0 ? RTClusters::STATIC_LEAF_LEVEL : p_level - 1;
 			const float threshold = p_level == 0 ? 0.0f : levels->threshold[p_level - 1];
 			const RID blas = clusters.use_static_level(mesh_surface, as_geom.geometry.triangles.vertex_buffer, as_geom.geometry.triangles.vertex_offset, as_geom.geometry.triangles.vertex_stride,
-					slot, threshold, lod, pending, !p_fallback);
+					slot, threshold, lod, pending, !p_fallback, p_omm);
 			if (blas.is_valid() && lod.dag_index_buffer == entry->cluster_dag_index_buffer) {
 				entry->cluster_ptr->blas = blas;
 				// Emissive light sampling picks among the level's own triangles (the ones rays hit), through its table;
@@ -2397,7 +2398,7 @@ RTSurfaceData *RenderRaytracing::process_surface_dag_level(
 					// A streamed level still loading: the nearest coarser level that is built stands in (its pages
 					// are in), as Nanite and vk_lod_clusters draw what is resident.
 					for (uint32_t coarser = p_level + 1; coarser <= levels->level_count; coarser++) {
-						RTSurfaceData *built = process_surface_dag_level(p_surf, p_cache_key, p_mesh_rid_version, p_surface_invalidation_counter, coarser, r_dirty_blas_list, true);
+						RTSurfaceData *built = process_surface_dag_level(p_surf, p_cache_key, p_mesh_rid_version, p_surface_invalidation_counter, coarser, r_dirty_blas_list, true, p_omm);
 						if (built) {
 							return built;
 						}
@@ -2704,7 +2705,14 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 		}
 		cluster_lod.view = p_source.cluster_lod_view;
 		cluster_lod.transform = p_source.cluster_lod_transform;
-		cluster_blas = clusters.use(entry.cluster_instance, p_mesh_surface, lod, entry.owned_vb_full, vertex_count, 1, cluster_omm.serial ? &cluster_omm : nullptr, p_source.swept_spheres ? nullptr : &cluster_lod);
+		// Template builds read micromaps by address, untracked: only one built in an earlier frame.
+		RTClusterOmm hierarchy_omm;
+		if (p_source.omm_hierarchy && p_source.omm_hierarchy->built_frame < rd->get_frames_drawn()) {
+			hierarchy_omm.serial = p_source.omm_hierarchy->serial;
+			hierarchy_omm.micromap = p_source.omm_hierarchy->micromap;
+			hierarchy_omm.index_buffer = p_source.omm_hierarchy->index_buffer;
+		}
+		cluster_blas = clusters.use(entry.cluster_instance, p_mesh_surface, lod, entry.owned_vb_full, vertex_count, 1, cluster_omm.serial ? &cluster_omm : nullptr, p_source.swept_spheres ? nullptr : &cluster_lod, hierarchy_omm.serial ? &hierarchy_omm : nullptr);
 	}
 	// Hit shading reads the triangles the cluster IDs index: the hierarchy's while the copy traces it.
 	if (cluster_blas.is_valid() && entry.cached_cluster_dag != cluster_lod.dag_index_buffer) {
@@ -10309,7 +10317,18 @@ RTSurfaceData *RTTlasBuilder::_process_plan_surface(const Instance &p_inst, cons
 		return surf_data;
 	}
 	if (p_lod & RenderRaytracing::DAG_LOD_FLAG) {
-		RTSurfaceData *level = rt.process_surface_dag_level(surf, p_surface.cache_key, p_surface.mesh_rid_version, p_surface.surface_counter, p_lod & ~RenderRaytracing::DAG_LOD_FLAG, dirty_blas_list);
+		// Alpha-tested surfaces keep a micromap on their cached levels too: one baked over the hierarchy's triangles,
+		// once built in an earlier frame (template builds read it by address, untracked).
+		RTClusterOmm level_omm;
+		if (rt.omm_enabled) {
+			const RTOmmEntry *omm = rt._omm_built(surf, p_surface.surface_counter, rt.touch_material(p_surface.material_slot), p_surface.material_flags, _instance_alpha(p_inst), true);
+			if (omm && omm->built_frame < RD::get_singleton()->get_frames_drawn()) {
+				level_omm.serial = omm->serial;
+				level_omm.micromap = omm->micromap;
+				level_omm.index_buffer = omm->index_buffer;
+			}
+		}
+		RTSurfaceData *level = rt.process_surface_dag_level(surf, p_surface.cache_key, p_surface.mesh_rid_version, p_surface.surface_counter, p_lod & ~RenderRaytracing::DAG_LOD_FLAG, dirty_blas_list, false, level_omm.serial ? &level_omm : nullptr);
 		if (level) {
 			return level;
 		}
@@ -10339,6 +10358,11 @@ RTDeformedGeometrySource RTTlasBuilder::_deformed_source(const Instance &p_inst,
 		source.omm = rt._omm_built(surf, p_surface.surface_counter, rt.touch_material(p_surface.material_slot), p_surface.material_flags, _instance_alpha(p_inst));
 	}
 	if (captured && cluster_lod_view.threshold > 0.0f) {
+		// Its micromap over the hierarchy's triangles, once the surface has a hierarchy and a LOD 0 micromap would be
+		// baked for it (the same material rules).
+		if (rt.omm_enabled && !source.swept_spheres && mesh_storage->mesh_surface_has_cluster_dag(surf->surface) && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/cluster_lod")) {
+			source.omm_hierarchy = rt._omm_built(surf, p_surface.surface_counter, rt.touch_material(p_surface.material_slot), p_surface.material_flags, _instance_alpha(p_inst), true);
+		}
 		source.cluster_lod_view = &cluster_lod_view;
 		source.cluster_lod_transform = p_inst.transform;
 	}

@@ -1051,6 +1051,9 @@ public:
 		uint32_t vertex_stride = 12;
 		uint32_t geometry_index = 0;
 		BitField<AccelerationStructureGeometryFlagBits> geometry_flags = {};
+		// An opacity micromap and its int32 index per triangle of the cluster, as ClusterTemplateRecord's. 0: none.
+		uint64_t opacity_micromap_address = 0;
+		uint64_t opacity_micromap_index_address = 0;
 	};
 
 	// Where a triangle record's varying fields sit, so a compute pass can write records itself (vk_lod_clusters'
@@ -1065,6 +1068,10 @@ public:
 		uint32_t vertex_count_shift = 0;
 		uint32_t index_address_offset = 0;
 		uint32_t vertex_address_offset = 0;
+		// The opacity micromap's address and its index buffer's (0: the record has none). The prototype already says
+		// 32-bit indices 4 bytes apart; a 0 micromap address leaves the cluster without one.
+		uint32_t opacity_micromap_address_offset = 0;
+		uint32_t opacity_micromap_index_address_offset = 0;
 	};
 
 	struct ClusterInstantiateRecord {

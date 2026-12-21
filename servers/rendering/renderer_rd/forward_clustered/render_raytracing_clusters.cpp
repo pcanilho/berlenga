@@ -341,7 +341,7 @@ static _FORCE_INLINE_ uint64_t _rt_dag_key(RID p_index_buffer) {
 	return p_index_buffer.get_id() ^ (0x5A17ull << 48) ^ (1ull << 62);
 }
 
-RTClusterTemplate *RTClusters::_dag_template(void *p_mesh_surface, uint32_t p_vertex_count, uint64_t p_frame, bool p_create) {
+RTClusterTemplate *RTClusters::_dag_template(void *p_mesh_surface, uint32_t p_vertex_count, uint64_t p_frame, bool p_create, const RTClusterOmm *p_omm) {
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	RID index_buffer;
 	uint32_t index_count = 0;
@@ -351,7 +351,7 @@ RTClusterTemplate *RTClusters::_dag_template(void *p_mesh_surface, uint32_t p_ve
 	if (count == 0 || !index_buffer.is_valid() || index_count < 3 || uint32_t(table.size()) < count * RendererRD::MeshStorage::CLUSTER_ROW_SIZE) {
 		return nullptr;
 	}
-	const uint64_t key = _rt_dag_key(index_buffer);
+	const uint64_t key = p_omm ? _rt_dag_key(index_buffer) ^ (hash_murmur3_one_64(p_omm->serial) * 0x9E3779B97F4A7C15ull) : _rt_dag_key(index_buffer);
 	if (RTClusterTemplate **found = templates.getptr(key)) {
 		return *found;
 	}
@@ -370,6 +370,12 @@ RTClusterTemplate *RTClusters::_dag_template(void *p_mesh_surface, uint32_t p_ve
 	t->key = key;
 	t->dag = true;
 	t->dag_index_buffer = index_buffer;
+	if (p_omm) {
+		// Hierarchy cluster c's micromap indices start at its first triangle, as LOD 0 templates' do.
+		t->omm_serial = p_omm->serial;
+		t->omm_micromap = p_omm->micromap;
+		t->omm_index_buffer = p_omm->index_buffer;
+	}
 	t->vertex_count = p_vertex_count;
 	t->triangle_count = index_count / 3;
 	t->index_32_bit = !index_16;
@@ -937,7 +943,7 @@ Error RTClusters::_build_templates() {
 	return err;
 }
 
-RID RTClusters::use(RTClusterInstance *&r_instance, void *p_mesh_surface, uint32_t p_lod, RID p_vertices, uint32_t p_vertex_count, uint32_t p_replicas, const RTClusterOmm *p_omm, RTClusterLod *p_cluster_lod) {
+RID RTClusters::use(RTClusterInstance *&r_instance, void *p_mesh_surface, uint32_t p_lod, RID p_vertices, uint32_t p_vertex_count, uint32_t p_replicas, const RTClusterOmm *p_omm, RTClusterLod *p_cluster_lod, const RTClusterOmm *p_omm_hierarchy) {
 	if (p_cluster_lod) {
 		p_cluster_lod->dag_index_buffer = RID();
 		p_cluster_lod->dag_index_count = 0;
@@ -963,10 +969,11 @@ RID RTClusters::use(RTClusterInstance *&r_instance, void *p_mesh_surface, uint32
 	const RTClusterOmm *omm = (allow_omm && p_lod == 0 && p_omm && p_omm->serial != 0) ? p_omm : nullptr;
 	const uint64_t key = omm ? (index_buffer.get_id() ^ (hash_murmur3_one_64(omm->serial) * 0x9E3779B97F4A7C15ull)) | (1ull << 63) : index_buffer.get_id();
 	RTClusterTemplate *t = nullptr;
-	// The hierarchy's templates, once built; the surface's plain ones until then. Micromaps index the mesh's own
-	// triangle order, so a copy with one keeps it.
-	if (p_cluster_lod && !omm && p_replicas == 1 && p_cluster_lod->view && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/cluster_lod")) {
-		RTClusterTemplate *dag = _dag_template(p_mesh_surface, vertex_count, frame, true);
+	// The hierarchy's templates, once built; the surface's plain ones until then. A LOD 0 micromap indexes the mesh's
+	// own triangle order, so a copy with one keeps LOD 0 until the micromap over the hierarchy's triangles is built.
+	const RTClusterOmm *omm_hierarchy = (allow_omm && p_omm_hierarchy && p_omm_hierarchy->serial != 0) ? p_omm_hierarchy : nullptr;
+	if (p_cluster_lod && (!omm || omm_hierarchy) && p_replicas == 1 && p_cluster_lod->view && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/cluster_lod")) {
+		RTClusterTemplate *dag = _dag_template(p_mesh_surface, vertex_count, frame, true, omm_hierarchy);
 		if (dag) {
 			dag->last_used_frame = frame;
 			if (dag->state == RTClusterTemplate::STATE_BUILT && dag->vertex_count == vertex_count) {
@@ -1200,6 +1207,18 @@ void RTClusters::forget_micromap(uint64_t p_serial) {
 		t->omm_micromap = RID();
 		t->omm_index_buffer = RID();
 		dead_templates.push_back(t);
+	}
+	// Cached levels built with the micromap (use_static_level()) reference it while traced: they go with it, and
+	// their copies take the levels without it at their next use.
+	LocalVector<uint64_t> surfaces;
+	for (const KeyValue<uint64_t, StaticSurface *> &kv : static_surfaces) {
+		if (kv.value->source && kv.value->source->omm_serial == p_serial) {
+			surfaces.push_back(kv.key);
+		}
+	}
+	for (uint64_t key : surfaces) {
+		_static_free_surface(static_surfaces[key]);
+		static_surfaces.erase(key);
 	}
 }
 
@@ -1609,7 +1628,7 @@ bool RTClusters::_static_pool_ready() {
 	return true;
 }
 
-RID RTClusters::use_static_level(void *p_mesh_surface, RID p_vertices, uint32_t p_vertex_offset, uint32_t p_vertex_stride, uint32_t p_level, float p_threshold, RTClusterLod &r_lod, bool &r_pending, bool p_build) {
+RID RTClusters::use_static_level(void *p_mesh_surface, RID p_vertices, uint32_t p_vertex_offset, uint32_t p_vertex_stride, uint32_t p_level, float p_threshold, RTClusterLod &r_lod, bool &r_pending, bool p_build, const RTClusterOmm *p_omm) {
 	r_pending = false;
 	r_lod.dag_index_buffer = RID();
 	r_lod.dag_index_count = 0;
@@ -1628,7 +1647,7 @@ RID RTClusters::use_static_level(void *p_mesh_surface, RID p_vertices, uint32_t 
 	if (!_static_pool_ready()) {
 		return RID();
 	}
-	RTClusterTemplate *t = _dag_template(p_mesh_surface, vertex_count, frame, true);
+	RTClusterTemplate *t = _dag_template(p_mesh_surface, vertex_count, frame, true, allow_omm ? p_omm : nullptr);
 	if (!t) {
 		// No hierarchy, or this frame's template reads are spent.
 		r_pending = mesh_storage->mesh_surface_has_cluster_dag(p_mesh_surface);
@@ -2059,6 +2078,10 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 		Op ops[2]; // Instantiations, page triangles.
 		ops[0].limits.operation = RD::CLUSTER_OPERATION_INSTANTIATE;
 		ops[1].limits.operation = RD::CLUSTER_OPERATION_BUILD_TRIANGLES;
+		// Templates may carry micromaps (their builds allow them): instantiations must say the same. Page loads of
+		// surfaces with a micromap over their hierarchy carry it too (docs/ideas/cluster-opacity-micromaps.md).
+		ops[0].limits.allow_opacity_micromaps = allow_omm;
+		ops[1].limits.allow_opacity_micromaps = allow_omm;
 		// Step 5d: the page loads' records written on the GPU from the pages themselves (vk_lod_clusters'
 		// stream_update_scene), one 32-byte job per group; the host still checks each page cluster against its template.
 		if (page_count > 0 && !page_records_tried) {
@@ -2087,7 +2110,11 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 			positions_address = rd->buffer_get_device_address(static_positions);
 		}
 		const bool gpu_records = page_count > 0 && page_records.is_initialized();
-		if (quantized_vertices > 0 && !gpu_records) {
+		// BERLENGA_PAGE_CLAS_RECORDS_VERIFY=1 (needs cluster acceleration structures, so the 4090): the host also encodes
+		// every GPU-written record and decodes every quantized position, then reads the GPU's back (a stall) and counts
+		// differences, the real loads' end-to-end check of step 5d before it becomes the default.
+		const bool verify_records = gpu_records && OS::get_singleton()->has_environment("BERLENGA_PAGE_CLAS_RECORDS_VERIFY");
+		if (quantized_vertices > 0 && (!gpu_records || verify_records)) {
 			page_positions.reserve(quantized_vertices * 3);
 		}
 		uint64_t gpu_position_vertices = 0;
@@ -2118,6 +2145,14 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 					op.limits.max_total_vertices += cluster.vertex_count;
 				}
 				continue;
+			}
+			// The surface's micromap over its hierarchy, read by address as its templates read it (built an earlier frame).
+			uint64_t omm_address = 0;
+			uint64_t omm_index_address = 0;
+			if (allow_omm && t->omm_serial != 0 && t->omm_micromap.is_valid() && t->omm_index_buffer.is_valid()) {
+				omm_address = rd->micromap_get_device_address(t->omm_micromap);
+				omm_index_address = omm_address ? rd->buffer_get_device_address(t->omm_index_buffer) : 0;
+				omm_address = omm_index_address ? omm_address : 0;
 			}
 			GeometryStreaming::GroupClusters gc;
 			const bool ok = streaming && streaming->get_group_clusters(p.surface->streaming, p.group, gc) && gc.cluster_count == n;
@@ -2151,8 +2186,11 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 						gpu_position_vertices += gc.clusters[c].vertex_count();
 					}
 				}
+				job.opacity_micromap_address = omm_address;
+				job.opacity_micromap_index_address = omm_index_address;
 				page_jobs.push_back(job);
-			} else {
+			}
+			if (!gpu_records || verify_records) {
 				op.records.resize(op.records.size() + uint64_t(n) * record_size);
 			}
 			// The group's table rows: one update when its clusters are consecutive hierarchy clusters (the builder
@@ -2175,7 +2213,7 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 				record.vertex_count = pc.vertex_count();
 				record.index_size = 1;
 				record.index_address = gc.page_address + pc.index_offset;
-				if (gc.header->quantized == 1 && !gpu_records) {
+				if (gc.header->quantized == 1 && (!gpu_records || verify_records)) {
 					const uint32_t cluster_in_page = uint32_t((reinterpret_cast<const uint8_t *>(&pc) - reinterpret_cast<const uint8_t *>(gc.header) - gc.header->clusters_offset) / sizeof(GeometryPageBuilder::PageCluster));
 					ERR_FAIL_COND_V(!GeometryPageBuilder::read_quantized_positions(reinterpret_cast<const uint8_t *>(gc.header), gc.header->size, cluster_in_page, decoded), ERR_BUG);
 					record.vertex_address = positions_address + uint64_t(page_positions.size()) * 4;
@@ -2188,7 +2226,11 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 				}
 				record.vertex_stride = 12;
 				record.geometry_flags.set_flag(RD::ACCELERATION_STRUCTURE_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT);
-				if (!gpu_records) {
+				if (omm_address != 0) {
+					record.opacity_micromap_address = omm_address;
+					record.opacity_micromap_index_address = omm_index_address + uint64_t(cluster.first_triangle) * sizeof(int32_t);
+				}
+				if (!gpu_records || verify_records) {
 					rd->cluster_encode_triangles(record, op.records.ptr() + uint64_t(op.count) * record_size);
 				}
 				op.record_bytes += record_size;
@@ -2210,7 +2252,7 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 				rd->buffer_update(p.surface->page_clusters, 16 + uint64_t(gc.clusters[0].source_cluster) * 16, n * 16, table);
 			}
 		}
-		if (!page_positions.is_empty()) {
+		if (!page_positions.is_empty() && !gpu_records) {
 			// Read by the builds below through their records' addresses: uploaded first, in the same frame.
 			rd->buffer_update(static_positions, 0, uint32_t(page_positions.size() * 4), page_positions.ptr());
 		}
@@ -2240,6 +2282,22 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 			}
 			if (&op == &ops[1] && gpu_records) {
 				page_records.write(page_jobs, static_records, records_at, quantized_vertices > 0 ? static_positions : RID());
+				if (verify_records) {
+					const Vector<uint8_t> got = rd->buffer_get_data(static_records, uint32_t(records_at), uint32_t(op.records.size()));
+					uint32_t record_mismatches = 0;
+					for (uint32_t r = 0; r < op.count; r++) {
+						const uint64_t at = uint64_t(r) * caps.triangle_record_size;
+						record_mismatches += (got.size() < int64_t(at + caps.triangle_record_size) || memcmp(got.ptr() + at, op.records.ptr() + at, caps.triangle_record_size) != 0) ? 1 : 0;
+					}
+					uint32_t position_mismatches = 0;
+					if (!page_positions.is_empty()) {
+						const Vector<uint8_t> positions = rd->buffer_get_data(static_positions, 0, uint32_t(page_positions.size() * 4));
+						for (uint32_t k = 0; k < page_positions.size(); k++) {
+							position_mismatches += (positions.size() < int64_t(k * 4 + 4) || memcmp(positions.ptr() + k * 4, &page_positions[k], 4) != 0) ? 1 : 0;
+						}
+					}
+					print_line(vformat("PAGE_CLAS_RECORDS_VERIFY frame=%d jobs=%d records=%d record_mismatches=%d positions=%d position_mismatches=%d", p_frame, page_jobs.size(), op.count, record_mismatches, page_positions.size() / 3, position_mismatches));
+				}
 			} else {
 				rd->buffer_update(static_records, records_at, uint32_t(op.records.size()), op.records.ptr());
 			}

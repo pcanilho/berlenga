@@ -7960,6 +7960,14 @@ void RenderingDeviceDriverVulkan::cluster_encode_triangles(const ClusterTriangle
 	info.vertexBufferStride = uint16_t(p_record.vertex_stride);
 	info.indexBuffer = p_record.index_address;
 	info.vertexBuffer = p_record.vertex_address;
+	// The index format and stride whether or not there is a micromap (0 disables it), so records written on the GPU
+	// from one prototype need only the two addresses (cluster_get_triangle_record_layout()).
+	info.opacityMicromapIndexType = VK_CLUSTER_ACCELERATION_STRUCTURE_INDEX_FORMAT_32BIT_NV;
+	info.opacityMicromapIndexBufferStride = sizeof(int32_t);
+	if (p_record.opacity_micromap_address != 0) {
+		info.opacityMicromapArray = p_record.opacity_micromap_address;
+		info.opacityMicromapIndexBuffer = p_record.opacity_micromap_index_address;
+	}
 	memcpy(r_dst, &info, sizeof(info));
 #endif
 }
@@ -7993,11 +8001,14 @@ RenderingDeviceDriver::ClusterTriangleRecordLayout RenderingDeviceDriverVulkan::
 	ok = ok && bit_of(probe, vertex_word, layout.vertex_count_shift);
 	ERR_FAIL_COND_V(!ok || triangle_word != vertex_word, ClusterTriangleRecordLayout());
 	static_assert(sizeof(Info) % 4 == 0 && offsetof(Info, indexBuffer) % 4 == 0 && offsetof(Info, vertexBuffer) % 4 == 0);
+	static_assert(offsetof(Info, opacityMicromapArray) % 4 == 0 && offsetof(Info, opacityMicromapIndexBuffer) % 4 == 0);
 	layout.size = sizeof(Info);
 	layout.cluster_id_offset = offsetof(Info, clusterID);
 	layout.counts_offset = triangle_word * 4;
 	layout.index_address_offset = offsetof(Info, indexBuffer);
 	layout.vertex_address_offset = offsetof(Info, vertexBuffer);
+	layout.opacity_micromap_address_offset = offsetof(Info, opacityMicromapArray);
+	layout.opacity_micromap_index_address_offset = offsetof(Info, opacityMicromapIndexBuffer);
 #endif
 	return layout;
 }

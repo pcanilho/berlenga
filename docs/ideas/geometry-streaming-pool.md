@@ -360,6 +360,14 @@ the CPU, uploaded it, and wrote the hit table one 16-byte row per cluster (one `
   past a workgroup's 32 lanes) and compares them byte for byte with `cluster_encode_triangles()`: lavapipe 0 errors.
   The builds themselves need the 4090 (no cluster acceleration structures in the cloud). Precheck runs it with the
   other streaming self-tests ("smoke streaming self-tests").
+- Quantized pages (16 Dec): jobs are 48 bytes; the pass also decodes a quantized cluster's positions into the flush's
+  positions buffer (docs/ideas/geometry-page-quantization.md "As built").
+- End to end on the real loads (16 Dec): `BERLENGA_PAGE_CLAS_RECORDS_VERIFY=1` makes `_flush_static()` also encode
+  every record and decode every quantized position on the host, read the GPU's back after the pass (a stall, check
+  only) and print `PAGE_CLAS_RECORDS_VERIFY ... record_mismatches=N position_mismatches=N`. Needs cluster acceleration
+  structures, so it runs on the 4090 (next-batch-mega-geometry.md, "GPU-written page CLAS records").
+- Default plan: on by default once the 4090 run shows 0 mismatches over a fly-through and stills byte-identical to the
+  host path; the host path stays for devices whose record layout the pass can't patch (layout size 0 or over 64 B).
 
 ## Page files compressed (15 Dec)
 

@@ -24,7 +24,7 @@
 
 // Triangle cluster build records of streamed groups written on the GPU from their resident pages
 // (docs/ideas/geometry-streaming-pool.md "Step 5d"; vk_lod_clusters writes its CLAS build infos the same way in
-// stream_update_scene.comp.glsl). The host sends one 32-byte job per loaded group instead of a driver record per
+// stream_update_scene.comp.glsl). The host sends one 64-byte job per loaded group instead of a driver record per
 // cluster; page_clas_records.glsl copies the driver's prototype record and patches the cluster ID (from the surface's
 // hit table), the counts and the page addresses (RD::ClusterTriangleRecordLayout says where they sit).
 class PageClasRecords {
@@ -41,8 +41,12 @@ public:
 		uint64_t positions_address = 0;
 		uint32_t first_position_vertex = 0;
 		uint32_t quantized = 0;
+		// The surface's opacity micromap over its hierarchy's triangles (docs/ideas/cluster-opacity-micromaps.md), 0
+		// for none, and its index buffer's address: a cluster's indices start at its first triangle (its cluster ID).
+		uint64_t opacity_micromap_address = 0;
+		uint64_t opacity_micromap_index_address = 0;
 	};
-	static_assert(sizeof(Job) == 48);
+	static_assert(sizeof(Job) == 64);
 
 	bool initialize(RenderingDevice *p_rd);
 	void finalize();
@@ -70,7 +74,9 @@ private:
 		uint32_t index_address_word;
 		uint32_t vertex_address_word;
 		uint32_t records_first_word;
-		uint32_t pad[3];
+		uint32_t omm_address_word; // 0: the layout has no micromap fields.
+		uint32_t omm_index_address_word;
+		uint32_t pad;
 	};
 	static_assert(sizeof(PushConstant) == 48);
 
