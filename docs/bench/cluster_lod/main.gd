@@ -11,6 +11,10 @@
 #   --raster          raster instead of path traced
 #   --frames=N        frames before the still (default 240); the last half are timed
 #   --out=PATH        still path (default user://cluster_lod.png)
+#   --tangents        rocks with tangents
+#   --compress        compressed vertex attributes (16-bit positions, axis-angle normal and tangent)
+#   --fly=N           the camera flies 200 m down the rows and back over the first N frames (streaming and level
+#                     pool evictions run), then holds its start position until the still
 # With BERLENGA_CLUSTER_LOD_STATS=1 the engine prints CLUSTER_LOD lines: triangles the cuts trace against full detail
 # (needs cluster acceleration structures; none on lavapipe).
 # Prints CLUSTER_LOD_BENCH frames=.. cpu_ms=.. gpu_ms=.. prims=.. at the end.
@@ -44,6 +48,12 @@ func _rock(segments: int) -> ArrayMesh:
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 	st.create_from(mesh, 0)
 	st.generate_normals()
+	if _args.has("tangents"):
+		st.generate_tangents()
+	if _args.has("compress"):
+		var compressed := ArrayMesh.new()
+		compressed.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, st.commit_to_arrays(), [], {}, Mesh.ARRAY_FLAG_COMPRESS_ATTRIBUTES)
+		return compressed
 	return st.commit()
 
 func _material() -> Material:
@@ -109,7 +119,12 @@ func _ready() -> void:
 	var cpu := 0.0
 	var gpu := 0.0
 	var timed := 0
+	var fly := int(_arg("fly", "0"))
 	for f in frames:
+		if fly > 0:
+			# Out and back: 0 -> 200 m -> 0 over fly frames, then still at the start.
+			var t := clampf(float(f) / float(fly), 0.0, 1.0)
+			cam.position.z = 1.0 - 200.0 * (1.0 - absf(2.0 * t - 1.0))
 		await get_tree().process_frame
 		if f >= frames / 2:
 			cpu += RenderingServer.viewport_get_measured_render_time_cpu(_vp)

@@ -129,7 +129,8 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 		}
 
 		// Hit group 0 (and an rt_opacity_albedo custom shader): StandardMaterial3D alpha, as the any-hit evaluates it.
-		const GeometryData geom = geometries[geometry_idx];
+		GeometryData geom = geometries[geometry_idx];
+		rt_resolve_streamed(geom, RT_RQ_PRIMITIVE(rq, false));
 		const MaterialData mat = rt_entry_material(geometry_idx);
 		const vec2 candidate_bary = RT_RQ_BARYCENTRICS(rq, false);
 		const vec3 bary = vec3(1.0 - candidate_bary.x - candidate_bary.y, candidate_bary.x, candidate_bary.y);
