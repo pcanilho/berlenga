@@ -12,11 +12,11 @@ jobs:
     permissions:
       actions: read
       contents: read
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'self-hosted' && fromJSON('["self-hosted", "macOS"]') || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26]
+        os: [self-hosted]
     timeout-minutes: 300
     env:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
