@@ -174,6 +174,9 @@ peak, half_width, reach, speed, rise, decay)`, read by get_wind_at and the wind 
 can be the map's and every reader (cloth, trees, rain, snow, dust) gets one wind. Squall lines, vehicle
 slipstreams and blast waves all fit it.
 
+**Done 20 Dec 2026:** `WeatherMap3D.add_gust_front` ([gust-fronts.md](gust-fronts.md)); the game's wind moves onto it
+in a game PR.
+
 ### K. Camera cut-out opt-in by default for a project (generic: yes, small)
 
 Every BaseMaterial3D takes part in the cut-out, so a game must reach every material built before its own

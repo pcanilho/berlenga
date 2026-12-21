@@ -426,6 +426,7 @@ public:
 	RID get_cluster_buffer() const;
 	uint32_t get_cluster_size() const;
 	uint32_t get_max_cluster_elements() const;
+	Size2i get_screen_size() const { return screen_size; }
 
 	void set_shared(ClusterBuilderSharedDataRD *p_shared);
 

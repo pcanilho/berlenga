@@ -241,7 +241,8 @@ void main() {
 		float scaled_radius = radius * sqrt(max(dot(model_matrix[0].xyz, model_matrix[0].xyz), max(dot(model_matrix[1].xyz, model_matrix[1].xyz), dot(model_matrix[2].xyz, model_matrix[2].xyz)))) * 1.01 + 1e-4;
 		if (visible && has_bounds && MESH_SINGLE_VIEW_TESTS && bool(draw_call.mesh_flags & MESH_FLAG_HIZ)) {
 			vec3 view_center = (view_matrix * model_matrix * vec4(center, 1.0)).xyz;
-			visible = !mesh_sphere_occluded(view_center, scaled_radius, scene_data_block.data.projection_matrix, scene_data_block.data.viewport_size);
+			// The pyramid covers the pixels the frame drew: the render size's part with dynamic resolution.
+			visible = !mesh_sphere_occluded(view_center, scaled_radius, scene_data_block.data.projection_matrix, scene_data_block.data.viewport_size * vec2(scene_data_block.data.buffer_uv_scale_x, scene_data_block.data.buffer_uv_scale_y));
 		}
 		if (visible && has_bounds && MESH_SINGLE_VIEW_TESTS && bool(draw_call.mesh_flags & MESH_FLAG_HIZ_PREV)) {
 			// Phase 1 of the prepass: last frame's pyramid, seen from last frame's camera. A meshlet it hides is listed
@@ -249,7 +250,8 @@ void main() {
 			mat3x4 pvt = scene_data_block.prev_data.view_matrix;
 			mat4 prev_view_matrix = transpose(mat4(pvt[0], pvt[1], pvt[2], vec4(0.0, 0.0, 0.0, 1.0)));
 			vec3 prev_view_center = (prev_view_matrix * model_matrix * vec4(center, 1.0)).xyz;
-			if (mesh_sphere_occluded(prev_view_center, scaled_radius, scene_data_block.prev_data.projection_matrix, scene_data_block.data.viewport_size)) {
+			// Last frame's pyramid covers last frame's part.
+			if (mesh_sphere_occluded(prev_view_center, scaled_radius, scene_data_block.prev_data.projection_matrix, scene_data_block.data.viewport_size * vec2(scene_data_block.prev_data.buffer_uv_scale_x, scene_data_block.prev_data.buffer_uv_scale_y))) {
 				visible = false;
 				const uint base = draw_call.mesh_recheck_slot * 4;
 				uint entry = atomicAdd(mesh_recheck_args.data[base + 3], 1);

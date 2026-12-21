@@ -293,7 +293,7 @@ void vertex_shader(vec3 vertex_input,
 	mat4 modelview = read_view_matrix * model_matrix;
 #endif
 	mat3 modelview_normal = mat3(read_view_matrix) * model_normal_matrix;
-	vec2 read_viewport_size = scene_data.viewport_size;
+	vec2 read_viewport_size = scene_data.viewport_size * vec2(scene_data.buffer_uv_scale_x, scene_data.buffer_uv_scale_y); // VIEWPORT_SIZE: the rendered part with dynamic resolution
 
 #ifdef POINT_SIZE_USED
 	float point_size = 1.0;
@@ -747,6 +747,14 @@ void vertex_stage_main() {
 		uint rel = parts != 0u ? raw_instance - draw_call.assembly_band_base * parts : raw_instance;
 		uint record_slot = parts != 0u ? draw_call.assembly_band_base + rel / kept : raw_instance;
 		vertex_assembly_part = parts != 0u ? rel % kept : 0u;
+#ifdef MODE_RT_CAPTURE
+		// A capture of some owner records only (plant-assemblies.md step 7c), or of some rigged plants (step 7e): its
+		// slot r is the r-th listed record.
+		uint rt_record_list = rt_capture_params.data[draw_call.instance_index].record_list;
+		if (rt_record_list != 0u) {
+			record_slot = rt_capture_record_lists.data[rt_record_list - 1u + record_slot];
+		}
+#endif
 		vertex_assembly_scale = parts != 0u ? sqrt(float(parts) / float(kept)) : 1.0;
 		uint cull_entry = (sc_multimesh() && cull_list != 0u) ? cull_lists.data[cull_list - 1u + record_slot] : 0u;
 		vertex_instance_index = (sc_multimesh() && cull_list != 0u) ? int(cull_entry & 0xFFFFFFu) : int(record_slot);

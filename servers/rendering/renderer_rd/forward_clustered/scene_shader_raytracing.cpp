@@ -2156,6 +2156,15 @@ bool SceneShaderRaytracing::_prepare_variant_sources(uint32_t p_rt_flags, Varian
 	if (shadow_single_site) {
 		inject_define(sources, "#define RT_SHADOW_SINGLE_SITE\n");
 	}
+	// rendering/pathtracing/shading_normal_adaptation: Iray's shading normal adaption in place of the grazing-angle lerp
+	// (brdf_inc.glsl clampShadingNormal()). Env BERLENGA_PT_SHADING_NORMAL_ADAPT=0/1 overrides it for A/B launches.
+	static const bool shading_normal_adapt = []() {
+		const String env = OS::get_singleton()->get_environment("BERLENGA_PT_SHADING_NORMAL_ADAPT");
+		return env.is_empty() ? bool(GLOBAL_GET("rendering/pathtracing/shading_normal_adaptation")) : env == "1";
+	}();
+	if (shading_normal_adapt) {
+		inject_define(sources, "#define RT_SHADING_NORMAL_ADAPT\n");
+	}
 	// rendering/pathtracing/shadow_resolve_at_end: with the single site, the shadow rays go at the end of the hit.
 	static const bool shadow_resolve_at_end = bool(GLOBAL_GET("rendering/pathtracing/shadow_resolve_at_end"));
 	if (shadow_resolve_at_end) {

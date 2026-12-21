@@ -44,6 +44,7 @@ import android.os.*
 import android.util.Log
 import android.util.TypedValue
 import android.view.*
+import android.view.Display
 import android.widget.FrameLayout
 import androidx.annotation.Keep
 import androidx.annotation.StringRes
@@ -78,6 +79,7 @@ import java.util.concurrent.Callable
 import java.util.concurrent.FutureTask
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import java.util.function.Consumer
 
 /**
  * Core component used to interface with the native layer of the engine.
@@ -145,6 +147,14 @@ class Godot private constructor(val context: Context) {
 
 	val isXrRuntime: Boolean by lazy { hasFeature("xr_runtime") }
 
+	private val hdrSdrRatioListener: Consumer<Display> by lazy {
+		Consumer<Display> { changedDisplay ->
+			if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+				GodotLib.onHdrSdrRatioChanged(changedDisplay.hdrSdrRatio)
+			}
+		}
+	}
+
 	val tts = GodotTTS(context)
 	val directoryAccessHandler = DirectoryAccessHandler(context)
 	val fileAccessHandler = FileAccessHandler(context)
@@ -206,6 +216,8 @@ class Godot private constructor(val context: Context) {
 	private var backgroundColor: Int = Color.BLACK
 	private var orientation = Configuration.ORIENTATION_UNDEFINED
 	var disableGodotSplash = false
+	private var bootSplashSpec: String? = null
+	private var bootSplashView: BootSplashView? = null
 		private set
 
 	internal var containerLayout: FrameLayout? = null
@@ -286,6 +298,11 @@ class Godot private constructor(val context: Context) {
 					newArgs.add(commandLine[i])
 				} else if (hasExtra && commandLine[i] == "--background_color") {
 					setWindowColor(commandLine[i + 1])
+					i++
+				} else if (hasExtra && commandLine[i] == BootSplashView.CMDLINE_ARG) {
+					// Berlenga: draw the engine's boot splash natively until the engine's own takes over.
+					bootSplashSpec = commandLine[i + 1]
+					newArgs.add("--boot-splash-from=0")
 					i++
 				} else if (commandLine[i] == "--disable_godot_splash") {
 					disableGodotSplash = true
@@ -561,6 +578,13 @@ class Godot private constructor(val context: Context) {
 				)
 			}
 
+			// Berlenga: the boot splash over the render view while the engine starts (BootSplashView).
+			if (!isEditorHint() && !isProjectManagerHint()) {
+				bootSplashSpec?.let { spec ->
+					bootSplashView = BootSplashView.create(context, spec)?.also { containerLayout?.addView(it) }
+				}
+			}
+
 			editText.setView(renderView)
 			io.setEdit(editText)
 
@@ -670,8 +694,32 @@ class Godot private constructor(val context: Context) {
 
 		renderView?.onActivityResumed()
 		registerSensorsIfNeeded()
+		registerHdrSdrRatioListenerIfNeeded()
 		for (plugin in pluginRegistry.allPlugins) {
 			plugin.onMainResume()
+		}
+	}
+
+	private fun registerHdrSdrRatioListenerIfNeeded() {
+		if (!resumed || runStatus != RunStatus.STARTED) {
+			return
+		}
+
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+			val display = getActivity()?.display ?: context.display
+			if (display.isHdrSdrRatioAvailable) {
+				display.registerHdrSdrRatioChangedListener(
+					{ runnable -> runOnHostThread(runnable) },
+					hdrSdrRatioListener
+				)
+			}
+		}
+	}
+
+	private fun unregisterHdrSdrRatioListenerIfNeeded() {
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+			val display = getActivity()?.display ?: context.display
+			display.unregisterHdrSdrRatioChangedListener(hdrSdrRatioListener)
 		}
 	}
 
@@ -713,6 +761,7 @@ class Godot private constructor(val context: Context) {
 		}
 		renderView?.onActivityPaused()
 		mSensorManager?.unregisterListener(godotInputHandler)
+		unregisterHdrSdrRatioListenerIfNeeded()
 	}
 
 	fun onStop(host: GodotHost) {
@@ -848,6 +897,12 @@ class Godot private constructor(val context: Context) {
 
 		runOnHostThread {
 			registerSensorsIfNeeded()
+			registerHdrSdrRatioListenerIfNeeded()
+			// The engine's splash draws from the next frame on, in the same place: fade the native one across to it.
+			bootSplashView?.let { view ->
+				view.postDelayed({ view.handOver() }, 100)
+				bootSplashView = null
+			}
 		}
 
 		for (plugin in pluginRegistry.allPlugins) {
