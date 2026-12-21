@@ -8493,7 +8493,19 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::raytracing_pipeline_creat
 	const uint64_t libraries_start_usec = OS::get_singleton()->get_ticks_usec();
 	const uint64_t libraries_built_before = rt_library_build_count.get();
 
+	// A hit group with no shaders has no stage for a library of its own (a library needs at least one stage,
+	// VUID-VkRayTracingPipelineCreateInfoKHR-pLibraryInfo-07999): it is one of the link's own groups instead, and
+	// the group handles are remapped to the caller's order (rt_group_remaps).
+	auto _is_empty = [](const HitGroup &p_hg) {
+		return p_hg.closest_hit_shader_index == UINT32_MAX && p_hg.any_hit_shader_index == UINT32_MAX && p_hg.intersection_shader_index == UINT32_MAX;
+	};
+	uint32_t empty_count = 0;
+	for (uint32_t i = 0; i < p_hit_groups.size(); i++) {
+		empty_count += _is_empty(p_hit_groups[i]) ? 1 : 0;
+	}
+
 	// Hit group libraries, then callable libraries: the link appends library groups in this order, after its own.
+	// Entries of empty hit groups stay null and are left out of the link.
 	LocalVector<RaytracingPipelineID> libraries;
 	libraries.resize(p_hit_groups.size() + p_callable_shader_indices.size());
 	if (_rt_parallel_library_builds()) {
@@ -8506,6 +8518,10 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::raytracing_pipeline_creat
 		HashMap<uint64_t, LocalVector<uint32_t>> by_hash;
 		for (uint32_t i = 0; i < p_hit_groups.size(); i++) {
 			const HitGroup &hg = p_hit_groups[i];
+			if (_is_empty(hg)) {
+				unique_of[i] = UINT32_MAX;
+				continue;
+			}
 			const uint64_t h = hash_murmur3_one_32(hg.intersection_shader_index, hash_murmur3_one_32(hg.any_hit_shader_index, hash_murmur3_one_32(hg.closest_hit_shader_index)));
 			LocalVector<uint32_t> &same_hash = by_hash[h];
 			uint32_t found = UINT32_MAX;
@@ -8530,6 +8546,9 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::raytracing_pipeline_creat
 		};
 		_rt_parallel_for(uniques.size(), build);
 		for (uint32_t i = 0; i < p_hit_groups.size(); i++) {
+			if (unique_of[i] == UINT32_MAX) {
+				continue; // Empty: one of the link's own groups.
+			}
 			libraries[i] = unique_libraries[unique_of[i]];
 			if (!libraries[i]) {
 				return RaytracingPipelineID();
@@ -8537,6 +8556,9 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::raytracing_pipeline_creat
 		}
 	} else {
 		for (uint32_t i = 0; i < p_hit_groups.size(); i++) {
+			if (_is_empty(p_hit_groups[i])) {
+				continue; // One of the link's own groups.
+			}
 			libraries[i] = _rt_get_or_build_hit_group_library(p_shaders, p_hit_groups[i], UINT32_MAX, p_max_trace_recursion_depth, p_layout_defining_shader);
 			if (!libraries[i]) {
 				return RaytracingPipelineID();
@@ -8560,6 +8582,45 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::raytracing_pipeline_creat
 		}
 	}
 
+	// The empty hit groups (the link's own) and the libraries that remain, in the caller's order.
+	LocalVector<HitGroup> own_empty_hit_groups;
+	own_empty_hit_groups.resize(empty_count);
+	if (empty_count > 0) {
+		LocalVector<RaytracingPipelineID> linked_libraries;
+		for (const RaytracingPipelineID &library : libraries) {
+			if (library) {
+				linked_libraries.push_back(library);
+			}
+		}
+		libraries = linked_libraries;
+	}
+	// Caller's group index -> Vulkan group index of the link, given where the link puts raygen and miss groups
+	// (p_general_first: the link's own empty groups, then the general library's raygen and miss groups).
+	const uint32_t raygen_count = p_raygen_shader_indices.size();
+	const uint32_t miss_count = p_miss_shader_indices.size();
+	auto _register_remap = [&](RaytracingPipelineID p_linked, bool p_general_first) {
+		if (!p_linked || empty_count == 0) {
+			return;
+		}
+		LocalVector<uint32_t> group_map;
+		group_map.resize(raygen_count + miss_count + p_hit_groups.size() + p_callable_shader_indices.size());
+		const uint32_t general_at = p_general_first ? empty_count : 0;
+		const uint32_t empty_at = p_general_first ? 0 : raygen_count + miss_count;
+		uint32_t next_empty = empty_at;
+		uint32_t next_library = empty_count + raygen_count + miss_count;
+		for (uint32_t i = 0; i < raygen_count + miss_count; i++) {
+			group_map[i] = general_at + i;
+		}
+		for (uint32_t i = 0; i < p_hit_groups.size(); i++) {
+			group_map[raygen_count + miss_count + i] = _is_empty(p_hit_groups[i]) ? next_empty++ : next_library++;
+		}
+		for (uint32_t i = 0; i < p_callable_shader_indices.size(); i++) {
+			group_map[raygen_count + miss_count + p_hit_groups.size() + i] = next_library++;
+		}
+		MutexLock lock(rt_group_remap_mutex);
+		rt_group_remaps[p_linked.id] = group_map;
+	};
+
 	if (_rt_general_library_enabled()) {
 		// Raygen and miss from a library of their own, cached like the hit groups, so the link compiles nothing:
 		// its groups keep their order (the first library's groups come first, as the link's own groups did).
@@ -8577,14 +8638,16 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::raytracing_pipeline_creat
 			}
 			libraries.insert(0, general);
 			const uint64_t link_start_usec = OS::get_singleton()->get_ticks_usec();
-			const RaytracingPipelineID linked = _rt_pipeline_link(VectorView<PipelineShader>(), VectorView<uint32_t>(), VectorView<uint32_t>(), VectorView<HitGroup>(), libraries, p_max_trace_recursion_depth, p_layout_defining_shader);
+			const RaytracingPipelineID linked = _rt_pipeline_link(VectorView<PipelineShader>(), VectorView<uint32_t>(), VectorView<uint32_t>(), VectorView<HitGroup>(own_empty_hit_groups), libraries, p_max_trace_recursion_depth, p_layout_defining_shader);
 			_rt_link_timing_print(libraries.size(), rt_library_build_count.get() - libraries_built_before, link_start_usec - libraries_start_usec, OS::get_singleton()->get_ticks_usec() - link_start_usec, false);
+			_register_remap(linked, true);
 			return linked;
 		}
 	}
 	const uint64_t link_start_usec = OS::get_singleton()->get_ticks_usec();
-	const RaytracingPipelineID linked = _rt_pipeline_link(own_shaders, own_raygen_indices, own_miss_indices, VectorView<HitGroup>(), libraries, p_max_trace_recursion_depth, p_layout_defining_shader);
+	const RaytracingPipelineID linked = _rt_pipeline_link(own_shaders, own_raygen_indices, own_miss_indices, VectorView<HitGroup>(own_empty_hit_groups), libraries, p_max_trace_recursion_depth, p_layout_defining_shader);
 	_rt_link_timing_print(libraries.size(), rt_library_build_count.get() - libraries_built_before, link_start_usec - libraries_start_usec, OS::get_singleton()->get_ticks_usec() - link_start_usec, own_shaders.size() > 0);
+	_register_remap(linked, false);
 	return linked;
 #else
 	return RaytracingPipelineID();
@@ -8903,6 +8966,10 @@ void RenderingDeviceDriverVulkan::raytracing_pipeline_free(RaytracingPipelineID 
 	}
 #endif
 #if VULKAN_RAYTRACING_ENABLED
+	{
+		MutexLock lock(rt_group_remap_mutex);
+		rt_group_remaps.erase(p_pipeline.id);
+	}
 	vkDestroyPipeline(vk_device, (VkPipeline)p_pipeline.id, nullptr);
 #endif
 }
@@ -8914,8 +8981,22 @@ bool RenderingDeviceDriverVulkan::raytracing_pipeline_get_shader_group_handles(R
 			false,
 			vformat("Data stride (%d) must be greater than or equal to the size of the shader group handles (%d).", p_data_stride_bytes, raytracing_capabilities.shader_group_handle_size));
 
+	// The caller's group order, as the link placed the groups (rt_group_remaps; absent: the same order).
+	LocalVector<uint32_t> group_map;
+	{
+		MutexLock lock(rt_group_remap_mutex);
+		const LocalVector<uint32_t> *found = rt_group_remaps.getptr(p_pipeline.id);
+		if (found) {
+			group_map = *found;
+		}
+	}
 	for (uint32_t i = 0; i < p_group_indices.size(); i++) {
-		VkResult err = device_functions.GetRayTracingShaderGroupHandlesKHR(vk_device, (VkPipeline)p_pipeline.id, p_group_index_offset + p_group_indices[i], 1, raytracing_capabilities.shader_group_handle_size, r_data);
+		uint32_t group = p_group_index_offset + p_group_indices[i];
+		if (!group_map.is_empty()) {
+			ERR_FAIL_UNSIGNED_INDEX_V(group, group_map.size(), false);
+			group = group_map[group];
+		}
+		VkResult err = device_functions.GetRayTracingShaderGroupHandlesKHR(vk_device, (VkPipeline)p_pipeline.id, group, 1, raytracing_capabilities.shader_group_handle_size, r_data);
 		ERR_FAIL_COND_V_MSG(err != VK_SUCCESS, false, vformat("Couldn't get Vulkan raytracing shader group handles (VkResult error %d).", err));
 		r_data += p_data_stride_bytes;
 	}
