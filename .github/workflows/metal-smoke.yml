@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [self-hosted]
+        os: [macos-15, macos-26]
     timeout-minutes: 300
     env:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
