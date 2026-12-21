@@ -25,6 +25,11 @@ on:
         description: Leave the macOS build out (for when hosted macOS runners are unavailable)
         type: boolean
         default: false
+      mac_runner:
+        description: "Machine for the macOS and iOS jobs: hosted (GitHub's macOS runners) or self-hosted (a registered runner labelled self-hosted + macOS, to unblock when hosted Macs are unavailable)"
+        type: choice
+        options: [hosted, self-hosted]
+        default: hosted
       platform_templates:
         description: Build-only runs also build the Web, Android, macOS and iOS export templates (releases always do)
         type: boolean
@@ -273,7 +278,7 @@ jobs:
       contents: read
     needs: check
     if: needs.check.outputs.publish == 'true' && !inputs.skip_macos
-    runs-on: macos-26
+    runs-on: ${{ inputs.mac_runner == 'self-hosted' && fromJSON('["self-hosted", "macOS"]') || 'macos-26' }}
     timeout-minutes: 340
     env:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
@@ -760,7 +765,7 @@ jobs:
       matrix:
         platform: [macos, ios]
     # Single precision only: hosted macOS runners are scarce for this repository.
-    runs-on: macos-26
+    runs-on: ${{ inputs.mac_runner == 'self-hosted' && fromJSON('["self-hosted", "macOS"]') || 'macos-26' }}
     timeout-minutes: 340
     env:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
