@@ -244,7 +244,8 @@ struct ClusterJob {
 	uint count_slot; // the uint in ClusterCounts holding how many commands survived
 	// 1: backface cones, 2: against the depth pyramid, 4: re-culled against it for the colour pass, 8: a lone mesh's
 	// draws carry their cluster's first triangle as their first instance (the visibility resolve's triangle IDs), 16:
-	// clusters small on screen go to the software rasterizer in the camera's prepass (docs/ideas/software-raster.md)
+	// clusters small on screen go to the software rasterizer in the camera's prepass (docs/ideas/software-raster.md), 32:
+	// that split tests each cluster's longest edge from the build (Cluster range.z) instead of the mean-edge estimate
 	uint flags;
 	uint band; // the instance job's LOD band whose list this job reads (its records drawn at this level)
 	uint counters; // first uint in ClusterCounts of the per cluster counts of records it survived in
@@ -299,7 +300,7 @@ struct Cluster {
 	vec4 sphere; // centre, radius
 	vec4 cone; // axis, cutoff (cos of the half angle)
 	vec4 apex;
-	uvec4 range; // first index, index count
+	uvec4 range; // first index, index count, longest triangle edge (float bits, mesh units; 0: not stored)
 	// Step 5c, cluster LOD: the bounds of the cluster's own group and of the finer group it was simplified from, and
 	// their errors (x: own, FLT_MAX when nothing coarser exists; y: finer, -1 for original geometry).
 	vec4 self_sphere;
@@ -683,6 +684,10 @@ void main() {
 		bool in_front = dot(cj.planes[0].xyz, centre) - cj.planes[0].w < -radius;
 		float radius_px = radius * cj.sw_pixel_scale / max(depth, 1e-6);
 		float edge_px = radius_px * sqrt(6.2831853 / float(max(c.range.y / 3u, 1u)));
+		if ((cj.flags & 32u) != 0u && c.range.z != 0u) {
+			// Nanite's test: the cluster's longest edge, projected at the cluster's nearest depth (conservative).
+			edge_px = uintBitsToFloat(c.range.z) * scale * cj.sw_pixel_scale / max(depth - radius, 1e-6);
+		}
 		if (in_front && radius_px <= SW_RASTER_MAX_CLUSTER_RADIUS_PX && edge_px <= cj.sw_max_edge) {
 			uint at = atomicAdd(sw_list.header[0], 1u);
 			if (at < sw_list.header[3]) {
