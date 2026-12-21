@@ -1760,6 +1760,11 @@ ProjectSettings::ProjectSettings() {
 
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "audio/general/ios/session_category", PROPERTY_HINT_ENUM, "Ambient,Multi Route,Play and Record,Playback,Record,Solo Ambient"), 0);
 	GLOBAL_DEF("audio/general/ios/mix_with_others", false);
+	// Android audio focus at startup (servers/audio/audio_session.h). Ambient takes no focus, as before.
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "audio/general/android/session_category", PROPERTY_HINT_ENUM, "Ambient,Multi Route,Play and Record,Playback,Record,Solo Ambient"), 0);
+	GLOBAL_DEF("audio/general/android/duck_others", false);
+	GLOBAL_DEF("audio/general/mobile/silence_bus_on_other_audio", "Music");
+	GLOBAL_DEF("audio/general/mobile/pause_on_headphones_unplugged", false);
 
 	_add_builtin_input_map();
 

@@ -48,6 +48,7 @@
 #include "drivers/sdl/joypad_sdl.h"
 #endif
 #include "main/main.h"
+#include "servers/audio/audio_session.h"
 #include "servers/camera/camera_server.h"
 
 #import <AVFoundation/AVFAudio.h>
@@ -758,8 +759,151 @@ void OS_AppleEmbedded::vibrate_handheld(int p_duration_ms, float p_amplitude) {
 
 		apple_embedded->vibrate_haptic_engine((float)p_duration_ms / 1000.f, p_amplitude);
 	} else {
-		// iOS <13 does not support duration for vibration
+		// No Core Haptics (iPad): the system vibration has no duration.
 		AudioServicesPlaySystemSound(kSystemSoundID_Vibrate);
+	}
+}
+
+uint32_t OS_AppleEmbedded::get_haptics_capabilities() const {
+	return apple_embedded ? apple_embedded->haptics_get_capabilities() : 0;
+}
+
+bool OS_AppleEmbedded::haptics_is_low_power_mode() const {
+	return apple_embedded && apple_embedded->is_low_power_mode();
+}
+
+void OS_AppleEmbedded::haptics_prepare() {
+	if (apple_embedded) {
+		apple_embedded->haptics_prepare();
+	}
+}
+
+bool OS_AppleEmbedded::haptics_play_preset(int p_preset, float p_scale) {
+	return apple_embedded && apple_embedded->haptics_play_preset(p_preset, p_scale);
+}
+
+bool OS_AppleEmbedded::haptics_play_pattern(int p_id, const HapticPattern &p_pattern, float p_scale) {
+	return apple_embedded && apple_embedded->haptics_play_pattern(p_id, p_pattern, p_scale);
+}
+
+void OS_AppleEmbedded::haptics_set_parameters(int p_id, float p_intensity_scale, float p_sharpness_offset) {
+	if (apple_embedded) {
+		apple_embedded->haptics_set_parameters(p_id, p_intensity_scale, p_sharpness_offset);
+	}
+}
+
+void OS_AppleEmbedded::haptics_stop(int p_id) {
+	if (apple_embedded) {
+		apple_embedded->haptics_stop(p_id);
+	}
+}
+
+void OS_AppleEmbedded::haptics_stop_all() {
+	if (apple_embedded) {
+		apple_embedded->haptics_stop_all();
+	}
+}
+
+// Audio session (servers/audio/audio_session.h).
+
+void OS_AppleEmbedded::apply_audio_session_category(int p_category, uint32_t p_options) {
+	AVAudioSessionCategory category = AVAudioSessionCategoryAmbient;
+	AVAudioSessionCategoryOptions options = 0;
+	if (p_options & AudioSession::OPTION_MIX_WITH_OTHERS) {
+		options |= AVAudioSessionCategoryOptionMixWithOthers;
+	}
+	if (p_options & AudioSession::OPTION_DUCK_OTHERS) {
+		options |= AVAudioSessionCategoryOptionDuckOthers;
+	}
+	switch (p_category) {
+		case AudioSession::CATEGORY_MULTI_ROUTE:
+			category = AVAudioSessionCategoryMultiRoute;
+			break;
+		case AudioSession::CATEGORY_PLAY_AND_RECORD:
+			category = AVAudioSessionCategoryPlayAndRecord;
+			options |= AVAudioSessionCategoryOptionDefaultToSpeaker;
+			options |= AVAudioSessionCategoryOptionAllowBluetoothA2DP;
+			options |= AVAudioSessionCategoryOptionAllowAirPlay;
+			break;
+		case AudioSession::CATEGORY_PLAYBACK:
+			category = AVAudioSessionCategoryPlayback;
+			break;
+		case AudioSession::CATEGORY_RECORD:
+			category = AVAudioSessionCategoryRecord;
+			break;
+		case AudioSession::CATEGORY_SOLO_AMBIENT:
+			category = AVAudioSessionCategorySoloAmbient;
+			break;
+		default:
+			break;
+	}
+	NSError *error = nil;
+	[[AVAudioSession sharedInstance] setCategory:category withOptions:options error:&error];
+	if (error) {
+		ERR_PRINT(vformat("AudioSession: could not set the category: %s", String::utf8(error.localizedDescription.UTF8String)));
+	}
+}
+
+void OS_AppleEmbedded::audio_session_set_category(int p_category, uint32_t p_options) {
+	apply_audio_session_category(p_category, p_options);
+}
+
+bool OS_AppleEmbedded::audio_session_is_other_audio_playing() const {
+	return [AVAudioSession sharedInstance].otherAudioPlaying;
+}
+
+int OS_AppleEmbedded::audio_session_get_output_route() const {
+	NSArray<AVAudioSessionPortDescription *> *outputs = [AVAudioSession sharedInstance].currentRoute.outputs;
+	if (outputs.count == 0) {
+		return AudioSession::ROUTE_UNKNOWN;
+	}
+	const AVAudioSessionPort port = outputs.firstObject.portType;
+	if ([port isEqualToString:AVAudioSessionPortBuiltInSpeaker]) {
+		return AudioSession::ROUTE_SPEAKER;
+	}
+	if ([port isEqualToString:AVAudioSessionPortBuiltInReceiver]) {
+		return AudioSession::ROUTE_RECEIVER;
+	}
+	if ([port isEqualToString:AVAudioSessionPortHeadphones]) {
+		return AudioSession::ROUTE_WIRED_HEADPHONES;
+	}
+	if ([port isEqualToString:AVAudioSessionPortBluetoothA2DP] || [port isEqualToString:AVAudioSessionPortBluetoothLE] || [port isEqualToString:AVAudioSessionPortBluetoothHFP]) {
+		return AudioSession::ROUTE_BLUETOOTH;
+	}
+	if ([port isEqualToString:AVAudioSessionPortAirPlay]) {
+		return AudioSession::ROUTE_AIRPLAY_CAST;
+	}
+	if ([port isEqualToString:AVAudioSessionPortUSBAudio]) {
+		return AudioSession::ROUTE_USB;
+	}
+	if ([port isEqualToString:AVAudioSessionPortHDMI]) {
+		return AudioSession::ROUTE_HDMI;
+	}
+	return AudioSession::ROUTE_OTHER;
+}
+
+void OS_AppleEmbedded::audio_session_set_output_paused(bool p_paused) {
+	audio_output_paused = p_paused;
+	if (p_paused) {
+		audio_driver.stop();
+	} else if (is_focused) {
+		audio_driver.start();
+	}
+}
+
+void OS_AppleEmbedded::on_media_services_reset() {
+	// Apple: after a media services reset, set the session up again and rebuild audio objects.
+	AudioSession *session = AudioSession::get_singleton();
+	if (session) {
+		apply_audio_session_category(session->get_category(), session->get_category_options());
+	}
+	audio_driver.finish();
+	if (audio_driver.init() != OK) {
+		ERR_PRINT("AudioSession: could not restart the audio driver after a media services reset.");
+		return;
+	}
+	if (is_focused && !audio_output_paused) {
+		audio_driver.start();
 	}
 }
 
@@ -798,6 +942,10 @@ void OS_AppleEmbedded::on_focus_out() {
 		[GDTAppDelegateService.viewController.godotView stopRendering];
 
 		audio_driver.stop();
+
+		// Haptics stop with the app (Apple: Core Haptics stops in the background anyway; this also ends
+		// patterns when the app only loses focus).
+		haptics_stop_all();
 	}
 }
 
@@ -815,7 +963,9 @@ void OS_AppleEmbedded::on_focus_in() {
 
 		[GDTAppDelegateService.viewController.godotView startRendering];
 
-		audio_driver.start();
+		if (!audio_output_paused) {
+			audio_driver.start();
+		}
 	}
 }
 

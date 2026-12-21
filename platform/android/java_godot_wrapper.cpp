@@ -72,6 +72,19 @@ GodotJavaWrapper::GodotJavaWrapper(JNIEnv *p_env, jobject p_godot_native_bridge)
 	_get_ca_certificates = p_env->GetMethodID(godot_native_bridge_class, "getCACertificates", "()Ljava/lang/String;");
 	_init_input_devices = p_env->GetMethodID(godot_native_bridge_class, "initInputDevices", "()V");
 	_vibrate = p_env->GetMethodID(godot_native_bridge_class, "vibrate", "(II)V");
+	_haptics_device_info = p_env->GetMethodID(godot_native_bridge_class, "hapticsDeviceInfo", "()[I");
+	_haptics_power_save = p_env->GetMethodID(godot_native_bridge_class, "hapticsIsPowerSaveMode", "()Z");
+	_haptics_play_composition = p_env->GetMethodID(godot_native_bridge_class, "hapticsPlayComposition", "(I[I[F[II)Z");
+	_haptics_play_envelope = p_env->GetMethodID(godot_native_bridge_class, "hapticsPlayEnvelope", "(IF[F[F[II)Z");
+	_haptics_play_waveform = p_env->GetMethodID(godot_native_bridge_class, "hapticsPlayWaveform", "(I[J[II)Z");
+	_haptics_perform_feedback = p_env->GetMethodID(godot_native_bridge_class, "hapticsPerformFeedback", "(I)Z");
+	_haptics_stop = p_env->GetMethodID(godot_native_bridge_class, "hapticsStop", "(I)V");
+	_haptics_stop_all = p_env->GetMethodID(godot_native_bridge_class, "hapticsStopAll", "()V");
+	_audio_session_start = p_env->GetMethodID(godot_native_bridge_class, "audioSessionStart", "(II)V");
+	_audio_session_set_category = p_env->GetMethodID(godot_native_bridge_class, "audioSessionSetCategory", "(II)V");
+	_audio_session_on_resume = p_env->GetMethodID(godot_native_bridge_class, "audioSessionOnResume", "()V");
+	_audio_session_is_other_audio_playing = p_env->GetMethodID(godot_native_bridge_class, "audioSessionIsOtherAudioPlaying", "()Z");
+	_audio_session_get_output_route = p_env->GetMethodID(godot_native_bridge_class, "audioSessionGetOutputRoute", "()I");
 	_get_input_fallback_mapping = p_env->GetMethodID(godot_native_bridge_class, "getInputFallbackMapping", "()Ljava/lang/String;");
 	_on_godot_setup_completed = p_env->GetMethodID(godot_native_bridge_class, "onGodotSetupCompleted", "()V");
 	_on_godot_main_loop_started = p_env->GetMethodID(godot_native_bridge_class, "onGodotMainLoopStarted", "()V");
@@ -479,6 +492,157 @@ void GodotJavaWrapper::vibrate(int p_duration_ms, float p_amplitude) {
 
 		env->CallVoidMethod(godot_native_bridge, _vibrate, p_duration_ms, j_amplitude);
 	}
+}
+
+static jintArray _to_jint_array(JNIEnv *p_env, const PackedInt32Array &p_array) {
+	jintArray out = p_env->NewIntArray(p_array.size());
+	p_env->SetIntArrayRegion(out, 0, p_array.size(), (const jint *)p_array.ptr());
+	return out;
+}
+
+static jfloatArray _to_jfloat_array(JNIEnv *p_env, const PackedFloat32Array &p_array) {
+	jfloatArray out = p_env->NewFloatArray(p_array.size());
+	p_env->SetFloatArrayRegion(out, 0, p_array.size(), (const jfloat *)p_array.ptr());
+	return out;
+}
+
+Vector<int> GodotJavaWrapper::haptics_device_info() {
+	Vector<int> info;
+	if (_haptics_device_info) {
+		JNIEnv *env = get_jni_env();
+		ERR_FAIL_NULL_V(env, info);
+		jintArray arr = (jintArray)env->CallObjectMethod(godot_native_bridge, _haptics_device_info);
+		if (arr) {
+			const jsize n = env->GetArrayLength(arr);
+			info.resize(n);
+			env->GetIntArrayRegion(arr, 0, n, (jint *)info.ptrw());
+			env->DeleteLocalRef(arr);
+		}
+	}
+	return info;
+}
+
+bool GodotJavaWrapper::haptics_is_power_save_mode() {
+	if (_haptics_power_save) {
+		JNIEnv *env = get_jni_env();
+		ERR_FAIL_NULL_V(env, false);
+		return env->CallBooleanMethod(godot_native_bridge, _haptics_power_save);
+	}
+	return false;
+}
+
+bool GodotJavaWrapper::haptics_play_composition(int p_id, const PackedInt32Array &p_primitives, const PackedFloat32Array &p_scales, const PackedInt32Array &p_delays_ms, int p_usage) {
+	if (!_haptics_play_composition) {
+		return false;
+	}
+	JNIEnv *env = get_jni_env();
+	ERR_FAIL_NULL_V(env, false);
+	jintArray primitives = _to_jint_array(env, p_primitives);
+	jfloatArray scales = _to_jfloat_array(env, p_scales);
+	jintArray delays = _to_jint_array(env, p_delays_ms);
+	const bool ok = env->CallBooleanMethod(godot_native_bridge, _haptics_play_composition, p_id, primitives, scales, delays, p_usage);
+	env->DeleteLocalRef(primitives);
+	env->DeleteLocalRef(scales);
+	env->DeleteLocalRef(delays);
+	return ok;
+}
+
+bool GodotJavaWrapper::haptics_play_envelope(int p_id, float p_initial_sharpness, const PackedFloat32Array &p_intensities, const PackedFloat32Array &p_sharpnesses, const PackedInt32Array &p_durations_ms, int p_usage) {
+	if (!_haptics_play_envelope) {
+		return false;
+	}
+	JNIEnv *env = get_jni_env();
+	ERR_FAIL_NULL_V(env, false);
+	jfloatArray intensities = _to_jfloat_array(env, p_intensities);
+	jfloatArray sharpnesses = _to_jfloat_array(env, p_sharpnesses);
+	jintArray durations = _to_jint_array(env, p_durations_ms);
+	const bool ok = env->CallBooleanMethod(godot_native_bridge, _haptics_play_envelope, p_id, p_initial_sharpness, intensities, sharpnesses, durations, p_usage);
+	env->DeleteLocalRef(intensities);
+	env->DeleteLocalRef(sharpnesses);
+	env->DeleteLocalRef(durations);
+	return ok;
+}
+
+bool GodotJavaWrapper::haptics_play_waveform(int p_id, const PackedInt64Array &p_timings_ms, const PackedInt32Array &p_amplitudes, int p_usage) {
+	if (!_haptics_play_waveform) {
+		return false;
+	}
+	JNIEnv *env = get_jni_env();
+	ERR_FAIL_NULL_V(env, false);
+	jlongArray timings = env->NewLongArray(p_timings_ms.size());
+	env->SetLongArrayRegion(timings, 0, p_timings_ms.size(), (const jlong *)p_timings_ms.ptr());
+	jintArray amplitudes = _to_jint_array(env, p_amplitudes);
+	const bool ok = env->CallBooleanMethod(godot_native_bridge, _haptics_play_waveform, p_id, timings, amplitudes, p_usage);
+	env->DeleteLocalRef(timings);
+	env->DeleteLocalRef(amplitudes);
+	return ok;
+}
+
+bool GodotJavaWrapper::haptics_perform_feedback(int p_preset) {
+	if (_haptics_perform_feedback) {
+		JNIEnv *env = get_jni_env();
+		ERR_FAIL_NULL_V(env, false);
+		return env->CallBooleanMethod(godot_native_bridge, _haptics_perform_feedback, p_preset);
+	}
+	return false;
+}
+
+void GodotJavaWrapper::haptics_stop(int p_id) {
+	if (_haptics_stop) {
+		JNIEnv *env = get_jni_env();
+		ERR_FAIL_NULL(env);
+		env->CallVoidMethod(godot_native_bridge, _haptics_stop, p_id);
+	}
+}
+
+void GodotJavaWrapper::haptics_stop_all() {
+	if (_haptics_stop_all) {
+		JNIEnv *env = get_jni_env();
+		ERR_FAIL_NULL(env);
+		env->CallVoidMethod(godot_native_bridge, _haptics_stop_all);
+	}
+}
+
+void GodotJavaWrapper::audio_session_start(int p_category, int p_options) {
+	if (_audio_session_start) {
+		JNIEnv *env = get_jni_env();
+		ERR_FAIL_NULL(env);
+		env->CallVoidMethod(godot_native_bridge, _audio_session_start, p_category, p_options);
+	}
+}
+
+void GodotJavaWrapper::audio_session_set_category(int p_category, int p_options) {
+	if (_audio_session_set_category) {
+		JNIEnv *env = get_jni_env();
+		ERR_FAIL_NULL(env);
+		env->CallVoidMethod(godot_native_bridge, _audio_session_set_category, p_category, p_options);
+	}
+}
+
+void GodotJavaWrapper::audio_session_on_resume() {
+	if (_audio_session_on_resume) {
+		JNIEnv *env = get_jni_env();
+		ERR_FAIL_NULL(env);
+		env->CallVoidMethod(godot_native_bridge, _audio_session_on_resume);
+	}
+}
+
+bool GodotJavaWrapper::audio_session_is_other_audio_playing() {
+	if (_audio_session_is_other_audio_playing) {
+		JNIEnv *env = get_jni_env();
+		ERR_FAIL_NULL_V(env, false);
+		return env->CallBooleanMethod(godot_native_bridge, _audio_session_is_other_audio_playing);
+	}
+	return false;
+}
+
+int GodotJavaWrapper::audio_session_get_output_route() {
+	if (_audio_session_get_output_route) {
+		JNIEnv *env = get_jni_env();
+		ERR_FAIL_NULL_V(env, 0);
+		return env->CallIntMethod(godot_native_bridge, _audio_session_get_output_route);
+	}
+	return 0;
 }
 
 int GodotJavaWrapper::create_new_godot_instance(const List<String> &args) {
