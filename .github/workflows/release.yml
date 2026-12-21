@@ -297,13 +297,20 @@ jobs:
           key: release-macos-editor|${{ needs.check.outputs.sha }}
           restore-keys: release-macos-editor|
 
-      - name: Tool cache on a self-hosted Mac
-        # setup-python installs into /Users/runner/hostedtoolcache unless told otherwise, which only exists on hosted Macs.
-        if: inputs.mac_runner == 'self-hosted'
-        run: echo "AGENT_TOOLSDIRECTORY=$RUNNER_TOOL_CACHE" >> "$GITHUB_ENV"
-
       - name: Setup Python and SCons
+        if: inputs.mac_runner != 'self-hosted'
         uses: ./.github/actions/godot-deps
+
+      - name: Setup Python and SCons (self-hosted Mac)
+        # setup-python's macOS installer only writes to /Users/runner/hostedtoolcache, which exists on hosted Macs
+        # alone, so a self-hosted Mac uses its own python3 in a virtual environment.
+        if: inputs.mac_runner == 'self-hosted'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet scons==4.10.1
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/venv/bin/python" -c "import sys; print(sys.version)"
+          echo ::add-matcher::misc/utility/problem-matchers.json
 
       - name: Setup Vulkan SDK
         run: sh misc/scripts/install_vulkan_sdk_macos.sh
@@ -788,13 +795,20 @@ jobs:
           key: release-${{ matrix.platform }}-templates|${{ needs.check.outputs.sha }}
           restore-keys: release-${{ matrix.platform }}-templates|
 
-      - name: Tool cache on a self-hosted Mac
-        # setup-python installs into /Users/runner/hostedtoolcache unless told otherwise, which only exists on hosted Macs.
-        if: inputs.mac_runner == 'self-hosted'
-        run: echo "AGENT_TOOLSDIRECTORY=$RUNNER_TOOL_CACHE" >> "$GITHUB_ENV"
-
       - name: Setup Python and SCons
+        if: inputs.mac_runner != 'self-hosted'
         uses: ./.github/actions/godot-deps
+
+      - name: Setup Python and SCons (self-hosted Mac)
+        # setup-python's macOS installer only writes to /Users/runner/hostedtoolcache, which exists on hosted Macs
+        # alone, so a self-hosted Mac uses its own python3 in a virtual environment.
+        if: inputs.mac_runner == 'self-hosted'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet scons==4.10.1
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/venv/bin/python" -c "import sys; print(sys.version)"
+          echo ::add-matcher::misc/utility/problem-matchers.json
 
       - name: Setup Vulkan SDK
         run: sh misc/scripts/install_vulkan_sdk_macos.sh
