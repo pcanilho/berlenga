@@ -4147,6 +4147,9 @@
 			- [code]d3d12[/code], Direct3D 12 from native drivers. If [member rendering/rendering_device/fallback_to_d3d12] is enabled, this is used as a fallback if Vulkan is not supported.
 			[b]Note:[/b] Starting with Godot 4.6, new projects are configured by default to use [code]d3d12[/code] on Windows. Projects created before Godot 4.6 keep [code]vulkan[/code] for compatibility reasons, but it is recommended to switch them manually to [code]d3d12[/code].
 		</member>
+		<member name="rendering/rendering_device/engine_order" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the commands of each render graph level (which are independent of each other) are ordered so that the frame changes between copy, draw and compute work as few times as possible, chosen over the whole frame rather than level by level. On NVIDIA GPUs before Blackwell each such change on one queue (a subchannel switch) makes the front end wait for the GPU to go idle. Frames are unchanged. Followed at run time. [code]RD_GRAPH_STATS=1[/code] prints the changes per frame with this order and with the per-level type order. The environment variable [code]RD_ENGINE_ORDER[/code] ([code]0[/code] or [code]1[/code]) overrides this setting.
+		</member>
 		<member name="rendering/rendering_device/fallback_to_d3d12" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the Forward+ renderer will fall back to Direct3D 12 if Vulkan is not supported. The fallback is always attempted regardless of this setting if Vulkan driver support was disabled at compile time.
 			[b]Note:[/b] This setting is implemented only on Windows.

@@ -10164,6 +10164,9 @@ void RenderingDevice::_update_recording_settings() {
 	if (frame_overlap_settings_follow) {
 		draw_graph.set_frame_overlap(GLOBAL_GET("rendering/rendering_device/async_compute_frame_overlap"));
 	}
+	if (engine_order_settings_follow) {
+		draw_graph.set_engine_order(GLOBAL_GET("rendering/rendering_device/engine_order"));
+	}
 }
 
 uint32_t RenderingDevice::_dispose_count(int p_frame) const {
@@ -10940,6 +10943,10 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 		const String overlap_env = OS::get_singleton()->get_environment("RD_FRAME_OVERLAP");
 		draw_graph.set_frame_overlap(overlap_env.is_empty() ? bool(GLOBAL_GET("rendering/rendering_device/async_compute_frame_overlap")) : overlap_env.to_int() != 0);
 		frame_overlap_settings_follow = overlap_env.is_empty();
+		// Fewest copy/draw/dispatch changes per frame (barrier-load.md): RD_ENGINE_ORDER=0/1 overrides the setting.
+		const String engine_order_env = OS::get_singleton()->get_environment("RD_ENGINE_ORDER");
+		draw_graph.set_engine_order(engine_order_env.is_empty() ? bool(GLOBAL_GET("rendering/rendering_device/engine_order")) : engine_order_env.to_int() != 0);
+		engine_order_settings_follow = engine_order_env.is_empty();
 		// Without an environment override both follow their settings at run time too, so an A/B can switch them
 		// between shots of one launch (two launches differ by more than the switch: the scene's own phases).
 		recording_settings_follow = parallel_recording_env.is_empty();
