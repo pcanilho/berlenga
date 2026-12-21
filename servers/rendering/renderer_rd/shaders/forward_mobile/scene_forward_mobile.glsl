@@ -2082,7 +2082,20 @@ void main() {
 
 #endif // USE_LIGHTMAP
 
-	// skipping ssao, do we remove ssao totally?
+#if !defined(MODE_RENDER_DEPTH) && !defined(MODE_RENDER_MOTION_VECTORS)
+	// Screen-space ambient occlusion from the depth prepass, combined as Forward+ does: it darkens ambient light, and
+	// direct light by ssao_light_affect.
+	if (sc_use_ssao()) {
+		vec2 ao_uv = screen_uv * vec2(scene_data.buffer_uv_scale_x, scene_data.buffer_uv_scale_y);
+#ifdef USE_MULTIVIEW
+		half ssao = half(texture(sampler2DArray(ao_buffer, SAMPLER_LINEAR_CLAMP), vec3(ao_uv, ViewIndex)).r);
+#else
+		half ssao = half(texture(sampler2D(ao_buffer, SAMPLER_LINEAR_CLAMP), ao_uv).r);
+#endif
+		ao = min(ao, ssao);
+		ao_light_affect = mix(ao_light_affect, max(ao_light_affect, half(scene_data.ssao_light_affect)), half(scene_data.ssao_ao_affect));
+	}
+#endif
 
 	uint reflection_probe_count = sc_reflection_probes(8);
 	if (reflection_probe_count > 0) {

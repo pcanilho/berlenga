@@ -29,8 +29,8 @@
 /**************************************************************************/
 
 #include "render_scene_data_rd.h"
-#include "core/config/project_settings.h"
 
+#include "core/config/project_settings.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
@@ -154,8 +154,8 @@ void RenderSceneDataRD::update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw 
 	ubo.volumetric_fog_sampling = volumetric_fog_sampling;
 	ubo.buffer_uv_scale[0] = buffer_uv_scale.x;
 	ubo.buffer_uv_scale[1] = buffer_uv_scale.y;
-	ubo.buffer_uv_scale_pad[0] = 0.0f;
-	ubo.buffer_uv_scale_pad[1] = 0.0f;
+	ubo.ssao_light_affect = ssao_light_affect;
+	ubo.ssao_ao_affect = ssao_ao_affect;
 
 	ubo.shadow_atlas_pixel_size[0] = shadow_atlas_pixel_size.x;
 	ubo.shadow_atlas_pixel_size[1] = shadow_atlas_pixel_size.y;
