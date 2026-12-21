@@ -314,9 +314,15 @@ void main() {
 	ivec2 pixel = ivec2(gl_FragCoord.xy);
 	uvec2 id = texelFetch(usampler2D(visibility_ids_texture, SAMPLER_NEAREST_CLAMP), pixel, 0).xy;
 	uint instance = (id.x & 0xFFFFFFu) - 1u;
-	// A GPU-culled MultiMesh record (y bit 31) carries no full primitive: drawn forward, never here.
+	// A GPU-culled MultiMesh record (y bit 31) carries no full primitive: drawn forward, never here. Bit 30: a pixel the
+	// software rasterizer drew (software_raster.glsl), whose normal and roughness the prepass did not write: the
+	// normal-roughness resolve (MODE_RENDER_NORMAL_ROUGHNESS) takes only those.
+#ifdef MODE_RENDER_NORMAL_ROUGHNESS
+	bool mine = id.x != 0u && (id.y & 0xC0000000u) == 0x40000000u && visibility_resolve_elements.data[instance].material == draw_call.instance_index;
+#else
 	bool mine = id.x != 0u && (id.y & 0x80000000u) == 0u && visibility_resolve_elements.data[instance].material == draw_call.instance_index;
-	uvec2 key = mine ? uvec2(instance, id.y) : uvec2(0xFFFFFFFFu);
+#endif
+	uvec2 key = mine ? uvec2(instance, id.y & 0x3FFFFFFFu) : uvec2(0xFFFFFFFFu);
 
 	uvec2 quad_keys[4];
 	quad_keys[0] = subgroupQuadBroadcast(key, 0u);
@@ -326,7 +332,9 @@ void main() {
 	if (quad_keys[0].x == 0xFFFFFFFFu && quad_keys[1].x == 0xFFFFFFFFu && quad_keys[2].x == 0xFFFFFFFFu && quad_keys[3].x == 0xFFFFFFFFu) {
 		discard; // the whole quad: no derivative needs it
 	}
-#if defined(MODE_SEPARATE_SPECULAR)
+#if defined(MODE_RENDER_NORMAL_ROUGHNESS)
+	vec4 own_normal_roughness = vec4(0.0);
+#elif defined(MODE_SEPARATE_SPECULAR)
 	vec4 own_diffuse = vec4(0.0);
 	vec4 own_specular = vec4(0.0);
 #else
@@ -347,7 +355,9 @@ void main() {
 		visibility_resolve_triangle(k.x, k.y, gl_FragCoord.xy);
 		fragment_shader(scene_data_block.data);
 		if (all(equal(k, key))) {
-#if defined(MODE_SEPARATE_SPECULAR)
+#if defined(MODE_RENDER_NORMAL_ROUGHNESS)
+			own_normal_roughness = normal_roughness_output_buffer;
+#elif defined(MODE_SEPARATE_SPECULAR)
 			own_diffuse = diffuse_buffer;
 			own_specular = specular_buffer;
 #else
@@ -361,7 +371,9 @@ void main() {
 	if (!mine) {
 		discard; // another material's pixel: it only lent its lane to the quad's derivatives
 	}
-#if defined(MODE_SEPARATE_SPECULAR)
+#if defined(MODE_RENDER_NORMAL_ROUGHNESS)
+	normal_roughness_output_buffer = own_normal_roughness;
+#elif defined(MODE_SEPARATE_SPECULAR)
 	diffuse_buffer = own_diffuse;
 	specular_buffer = own_specular;
 #else
