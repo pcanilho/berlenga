@@ -1,0 +1,64 @@
+# Berlenga: runs a release run's macOS editor on a macOS runner with each renderer and GPU driver, to check native
+# Metal (and MoltenVK for comparison). Test branch only; not on main.
+name: Metal smoke
+on:
+  push:
+    branches: [claude/metal-smoke]
+
+permissions: {}
+
+env:
+  RUN_ID: "50806400463"
+
+jobs:
+  metal:
+    permissions:
+      actions: read
+      contents: read
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the editor
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos
+          path: dl
+          run-id: ${{ env.RUN_ID }}
+          github-token: ${{ github.token }}
+
+      - name: Unpack
+        run: |
+          ditto -x -k dl/berlenga-macos-universal-*.zip ed
+          ls -la ed/Berlenga.app/Contents/MacOS
+          sw_vers; system_profiler SPDisplaysDataType | head -30
+
+      - name: Run each driver and renderer
+        run: |
+          G=$PWD/ed/Berlenga.app/Contents/MacOS/Godot
+          P=$PWD/misc/ci/metal_smoke
+          mkdir -p out
+          "$G" --headless --path "$P" --import > out/import.log 2>&1 || true
+          run() {
+            name=$1; shift
+            SMOKE_OUT=$PWD/out/$name.png timeout 300 "$G" --path "$P" --verbose "$@" > out/$name.log 2>&1
+            echo "== $name exit $?"
+            grep -E "METAL_SMOKE|Metal [0-9]|Vulkan [0-9]|ERROR|Device #|Using Device" out/$name.log | head -15
+          }
+          run default
+          run metal_forward_plus --rendering-driver metal --rendering-method forward_plus
+          run metal_mobile --rendering-driver metal --rendering-method mobile
+          run moltenvk_forward_plus --rendering-driver vulkan --rendering-method forward_plus
+          run compatibility --rendering-method gl_compatibility
+          ls -la out
+
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: metal-smoke
+          path: out
