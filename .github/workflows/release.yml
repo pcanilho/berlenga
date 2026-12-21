@@ -297,6 +297,11 @@ jobs:
           key: release-macos-editor|${{ needs.check.outputs.sha }}
           restore-keys: release-macos-editor|
 
+      - name: Tool cache on a self-hosted Mac
+        # setup-python installs into /Users/runner/hostedtoolcache unless told otherwise, which only exists on hosted Macs.
+        if: inputs.mac_runner == 'self-hosted'
+        run: echo "AGENT_TOOLSDIRECTORY=$RUNNER_TOOL_CACHE" >> "$GITHUB_ENV"
+
       - name: Setup Python and SCons
         uses: ./.github/actions/godot-deps
 
@@ -782,6 +787,11 @@ jobs:
           path: ${{ env.SCONS_CACHE }}
           key: release-${{ matrix.platform }}-templates|${{ needs.check.outputs.sha }}
           restore-keys: release-${{ matrix.platform }}-templates|
+
+      - name: Tool cache on a self-hosted Mac
+        # setup-python installs into /Users/runner/hostedtoolcache unless told otherwise, which only exists on hosted Macs.
+        if: inputs.mac_runner == 'self-hosted'
+        run: echo "AGENT_TOOLSDIRECTORY=$RUNNER_TOOL_CACHE" >> "$GITHUB_ENV"
 
       - name: Setup Python and SCons
         uses: ./.github/actions/godot-deps
