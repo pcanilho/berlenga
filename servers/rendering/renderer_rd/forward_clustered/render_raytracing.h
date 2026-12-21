@@ -39,6 +39,7 @@
 #include "core/templates/vector.h"
 #include "servers/rendering/renderer_rd/bindless_block.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_capture.h"
+#include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_clusters.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_debug.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_plan.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_tet_cage.h"
@@ -100,7 +101,7 @@ namespace RendererSceneRenderImplementation {
 class RenderForwardClustered;
 class SceneShaderRaytracing;
 
-// Must match GLSL GeometryData (std430, 160 bytes, 8-byte alignment).
+// Must match GLSL GeometryData (std430, 168 bytes, 8-byte alignment).
 struct alignas(8) RT_GeometryData {
 	uint64_t vertex_buffer_address;
 	uint64_t attribute_buffer_address;
@@ -143,8 +144,12 @@ struct alignas(8) RT_GeometryData {
 	// The CUSTOM0-3 vertex attributes in the attribute buffer: bits 0-7 byte offset of the first present one, then per
 	// attribute 4 bits (bit 3 present, bits 0-2 its RSE::ArrayCustomFormat). Packed by rt_pack_custom_layout().
 	uint32_t custom_layout;
+	// A cached LOD level built from streamed geometry pages (docs/ideas/geometry-streaming-pool.md "Step 5b"): its
+	// clusters' page table (RTClusterLod::page_clusters_address), which hit shaders with RT_STREAMED_CLUSTERS read
+	// the hit triangle's attributes through. 0 for everything else.
+	uint64_t streamed_clusters_address;
 };
-static_assert(sizeof(RT_GeometryData) == 160, "RT_GeometryData must be 160 bytes for std430");
+static_assert(sizeof(RT_GeometryData) == 168, "RT_GeometryData must be 168 bytes for std430");
 
 // Marks an absent field in RT_GeometryData::instance_data_layout.
 static constexpr uint32_t RT_INSTANCE_DATA_FIELD_NONE = 0xFF;
@@ -822,6 +827,9 @@ enum {
 	// record table names the row's tile slot in the rest tile table (RaytracingParams::rt_rest_tiles), which gives the
 	// hit the copy (the tile's live list), its instance data and its RT_REST_TRANSFORM.
 	RT_GEOM_FLAG_REST_VARIANT = 4096u,
+	// A cluster LOD hierarchy copy whose surface streams (rendering/streaming/hit_streaming): closest hits report the
+	// group they hit (RTClusters::register_streamed_geometry(), rt_geometry_hit_report()).
+	RT_GEOM_FLAG_STREAMED_HIERARCHY = 8192u,
 	// A mesh part under MultiMesh records (RenderingServer.mesh_set_parts): instance_data_address is its
 	// RTAssemblyRecords, which gives the hit its part record (colour, INSTANCE_CUSTOM) and its owner record
 	// (ASSEMBLY_CUSTOM). The copy index (primitive / instance_data_primitive_divisor) is the part record, or with
@@ -1025,6 +1033,12 @@ struct RTDeformedGeometrySource {
 	// A built opacity micromap of the surface's LOD 0 triangles (captured surfaces, render_raytracing_omm.cpp): the
 	// capture keeps the mesh's triangle order, so the classic BLAS carries it.
 	RTOmmEntry *omm = nullptr;
+	// The built micromap over the surface's cluster LOD hierarchy triangles (RTOmmKey::hierarchy): with it, a copy
+	// with a LOD 0 micromap may trace its hierarchy's cut too (RTClusters::use()).
+	RTOmmEntry *omm_hierarchy = nullptr;
+	// Cluster LOD (RTClusterLod): the frame's view and the instance's transform; no view, no cut.
+	const RTClusterLodView *cluster_lod_view = nullptr;
+	Transform3D cluster_lod_transform;
 
 	// False for static surfaces, which are traced from their mesh buffers.
 	bool is_deformed() const { return captured || current_vb.is_valid(); }
@@ -1118,6 +1132,7 @@ struct RTDeformedCacheEntry {
 	uint32_t cached_lod = 0; // The mesh LOD level owned_ib holds (RTDeformedGeometrySource::lod).
 	uint64_t cached_buffer_id = 0; // RID id of the deformed vertex buffer at the time of build.
 	uint64_t cached_omm_serial = 0; // RTOmmEntry::serial the BLAS carries, 0 for none.
+	RID cached_cluster_dag; // The cluster LOD hierarchy's index buffer owned_ib copies (RTClusterLod), else invalid.
 	bool blas_built_once = false; // True once the BLAS has been fully built; subsequent ticks can refit.
 
 	RID owned_vb_full;
@@ -1145,6 +1160,10 @@ struct RTDeformedCacheEntry {
 	uint32_t lss_point_count = 0;
 	uint32_t lss_segment_count = 0;
 	bool lss_checked = false; // The surface's index layout was checked (since its last BLAS rebuild).
+
+	// Cluster BLAS rebuilt every frame (RTClusters), or null: ptr->blas is then that cluster BLAS's view, owned by
+	// RTClusters and never freed as a plain BLAS.
+	RTClusterInstance *cluster_instance = nullptr;
 };
 
 // A surface whose raster vertex() output is captured for the path tracer this frame.
@@ -1295,6 +1314,9 @@ struct RTMergedMMEntry {
 	// The capture budget's estimate of this entry's per-copy geometry (_update_capture_budget's formula: LOD 0, 20 B a
 	// vertex, 64 B a triangle, per copy), against which the measured bytes calibrate the budget.
 	uint64_t estimate_bytes = 0;
+	// Cluster BLAS rebuilt every frame (RTClusters), or null: blas is then that cluster BLAS's view, owned by
+	// RTClusters and never freed as a plain BLAS.
+	RTClusterInstance *cluster_instance = nullptr;
 };
 
 // Surface of one geometry instance of a base resource: a camera-dependent merged MultiMesh surface (the bake
@@ -1337,9 +1359,12 @@ struct RTOmmKey {
 	uint32_t albedo_alpha = 0;
 	uint32_t threshold = 0;
 	uint32_t opaque_unknown = 0; // 1: the shader may cut elsewhere (render_mode rt_opacity_albedo), opaque is unknown-opaque.
+	// 1: over the surface's cluster LOD hierarchy triangles (MeshStorage::mesh_surface_get_cluster_dag's index buffer)
+	// instead of LOD 0's, for the hierarchy's cluster templates (docs/ideas/cluster-opacity-micromaps.md "Hierarchy").
+	uint32_t hierarchy = 0;
 
 	bool operator==(const RTOmmKey &p_other) const {
-		return mesh_id == p_other.mesh_id && surface_index == p_other.surface_index && surface_counter == p_other.surface_counter && texture_id == p_other.texture_id &&
+		return hierarchy == p_other.hierarchy && mesh_id == p_other.mesh_id && surface_index == p_other.surface_index && surface_counter == p_other.surface_counter && texture_id == p_other.texture_id &&
 				uv_scale[0] == p_other.uv_scale[0] && uv_scale[1] == p_other.uv_scale[1] && uv_offset[0] == p_other.uv_offset[0] && uv_offset[1] == p_other.uv_offset[1] &&
 				albedo_alpha == p_other.albedo_alpha && threshold == p_other.threshold && opaque_unknown == p_other.opaque_unknown;
 	}
@@ -1356,6 +1381,7 @@ struct RTOmmKey {
 		h = hash_murmur3_one_32(p_key.albedo_alpha, h);
 		h = hash_murmur3_one_32(p_key.threshold, h);
 		h = hash_murmur3_one_32(p_key.opaque_unknown, h);
+		h = hash_murmur3_one_32(p_key.hierarchy, h);
 		return hash_fmix32(h);
 	}
 };
@@ -1714,6 +1740,33 @@ class RenderRaytracing {
 	Vector<RTCacheEntry *> surface_chunks;
 	// Coarser levels of static surfaces, keyed (surface cache key << 8) | level; see process_surface_lod.
 	HashMap<uint64_t, RTCacheEntry> surface_lod_cache;
+	// Cached cuts of static surfaces' cluster LOD hierarchies (rendering/pathtracing/cluster_lod_static): per surface
+	// the levels' object-space error thresholds, and per (surface, level) a BLAS over that cut's own index buffer. See
+	// get_dag_levels() and process_surface_dag_level().
+public:
+	static constexpr uint32_t DAG_MAX_LEVELS = 8;
+	static constexpr uint32_t DAG_LOD_FLAG = 0x40; // _surface_lod's code for a cached hierarchy level (low bits: level).
+	struct RTDagLevels {
+		RID dag_index_buffer; // The hierarchy these levels were cut from (a rebuilt mesh has a new one).
+		uint32_t level_count = 0; // Coarser levels; level 0 is the mesh itself.
+		float threshold[DAG_MAX_LEVELS] = {};
+		uint32_t triangles[DAG_MAX_LEVELS] = {};
+		bool streamed = false; // Path traced pages: level 0 (the leaves) is a cached level built from pages too.
+	};
+
+private:
+	struct RTDagLevelEntry {
+		RTCacheEntry cache;
+		RID index_buffer;
+		// With cluster acceleration structures: the level as a cluster BLAS of RTClusters' pool (not owned), hit
+		// shading reading the hierarchy's own index buffer. cluster_unsupported: the mesh can't (compressed positions).
+		RTSurfaceData *cluster_ptr = nullptr;
+		RID cluster_dag_index_buffer;
+		bool cluster_unsupported = false;
+	};
+	HashMap<uint32_t, RTDagLevels> dag_levels;
+	HashMap<uint64_t, RTDagLevelEntry> dag_level_cache;
+	void _free_dag_level(RTDagLevelEntry &r_entry);
 	uint32_t surface_evict_cursor = 0; // Next surface_chunks chunk _evict_surfaces checks.
 	HashSet<uint32_t> captured_surface_keys; // Static cache keys of surfaces traced through a capture; their bare BLAS goes once unused.
 	Vector<RTMaterialCacheEntry *> material_chunks;
@@ -2366,6 +2419,10 @@ private:
 	void _free_mesh_group(const RTMeshGroupKey &p_key);
 
 	// Opacity micromaps (render_raytracing_omm.cpp), with rendering/pathtracing/opacity_micromaps.
+	// Cluster acceleration structures (render_raytracing_clusters.cpp), with
+	// rendering/pathtracing/cluster_acceleration_structures.
+	RTClusters clusters;
+
 	bool omm_enabled = false;
 	float omm_scale = 2.0f;
 	uint32_t omm_max_level = 10;
@@ -2426,9 +2483,10 @@ private:
 	// The micromap for surface p_surf (a RenderForwardClustered::GeometryInstanceSurfaceDataCache) traced with
 	// p_material on a TLAS entry with p_material_flags and p_instance_alpha; queued for its bake when new. Null when the alpha test is not
 	// the plain hit group 0 one the bake follows.
-	RTOmmEntry *_omm_request(const void *p_surf, uint32_t p_surface_counter, const RTMaterialData *p_material, uint32_t p_material_flags, float p_instance_alpha);
+	// p_hierarchy: the micromap over the surface's cluster LOD hierarchy triangles (RTOmmKey::hierarchy).
+	RTOmmEntry *_omm_request(const void *p_surf, uint32_t p_surface_counter, const RTMaterialData *p_material, uint32_t p_material_flags, float p_instance_alpha, bool p_hierarchy = false);
 	// The built micromap of _omm_request, or null.
-	RTOmmEntry *_omm_built(const void *p_surf, uint32_t p_surface_counter, const RTMaterialData *p_material, uint32_t p_material_flags, float p_instance_alpha);
+	RTOmmEntry *_omm_built(const void *p_surf, uint32_t p_surface_counter, const RTMaterialData *p_material, uint32_t p_material_flags, float p_instance_alpha, bool p_hierarchy = false);
 	// p_plain's surface traced with the micromap of _omm_built when it has one, else p_plain.
 	RTSurfaceData *_omm_surface(const void *p_surf, uint32_t p_surface_counter, const RTMaterialData *p_material, uint32_t p_material_flags, float p_instance_alpha, RTSurfaceData *p_plain, LocalVector<RID> &r_dirty_blas_list);
 	static void _omm_attach(const RTOmmEntry *p_entry, RD::AccelerationStructureGeometry &r_geometry);
@@ -2645,6 +2703,18 @@ private:
 			uint32_t p_surface_invalidation_counter,
 			uint32_t p_lod,
 			LocalVector<RID> &r_dirty_blas_list);
+	// The cached levels of a static surface's cluster LOD hierarchy, or nullptr when it has none (or none coarser).
+	const RTDagLevels *get_dag_levels(void *p_mesh_surface, uint32_t p_cache_key);
+	// A static surface at a cached cut of its hierarchy (level 1 and up), shared by the instances tracing it.
+	RTSurfaceData *process_surface_dag_level(
+			const void *p_surf,
+			uint32_t p_cache_key,
+			uint32_t p_mesh_rid_version,
+			uint32_t p_surface_invalidation_counter,
+			uint32_t p_level,
+			LocalVector<RID> &r_dirty_blas_list,
+			bool p_fallback = false, // p_fallback: only a level already built, nothing asked for.
+			const RTClusterOmm *p_omm = nullptr); // The hierarchy's micromap its CLAS carry (RTClusters::use_static_level).
 	void _evict_surface_lods(uint32_t p_frame);
 	void _evict_surfaces(uint32_t p_frame);
 	RTCacheEntry *_find_surface_cache_entry(uint32_t p_index) const;

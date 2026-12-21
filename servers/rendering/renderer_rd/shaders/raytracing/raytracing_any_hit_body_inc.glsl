@@ -33,6 +33,7 @@
 		return; // Ordinary opaque shadow candidate: accept immediately.
 	}
 	GeometryData geom = geometries[geometry_idx];
+	rt_resolve_streamed(geom, uint(RT_HIT_PRIMITIVE_ID));
 	MaterialData mat = rt_entry_material(geometry_idx);
 	// A custom shader that bounds a medium (TRANSMISSION and IOR) and cuts its outline with ALPHA_SCISSOR (water's
 	// shoreline): decided once its fragment has run (below), where it passes the light through its medium as an
@@ -93,8 +94,9 @@
 			// Leaving the medium of IOR, ABSORPTION and SCATTERING: its extinction from the shaded point on.
 			shadow_ps.throughput *= exp(-(max(absorption, vec3(0.0)) + max(scattering, vec3(0.0))) * RT_HIT_T);
 		}
+		const bool goes_on = rt_shadow_transmittance_goes_on(shadow_ps.throughput, RT_WORLD_RAY_ORIGIN, RT_WORLD_RAY_DIRECTION, uint(RT_INSTANCE_ID), geometry_idx, uint(RT_HIT_PRIMITIVE_ID));
 		path_pack(payload, shadow_ps);
-		if (max(shadow_ps.throughput.r, max(shadow_ps.throughput.g, shadow_ps.throughput.b)) > 1e-3) {
+		if (goes_on) {
 			RT_AH_IGNORE;
 		}
 		return;
@@ -130,8 +132,9 @@
 			// taken straight, without the bend of refraction (transmit shadows).
 			shadow_ps.throughput *= rt_medium_transmittance(rt_material_medium(mat), RT_HIT_T);
 		}
+		const bool goes_on = rt_shadow_transmittance_goes_on(shadow_ps.throughput, RT_WORLD_RAY_ORIGIN, RT_WORLD_RAY_DIRECTION, uint(RT_INSTANCE_ID), geometry_idx, uint(RT_HIT_PRIMITIVE_ID));
 		path_pack(payload, shadow_ps);
-		if (max(shadow_ps.throughput.r, max(shadow_ps.throughput.g, shadow_ps.throughput.b)) > 1e-3) {
+		if (goes_on) {
 			RT_AH_IGNORE;
 		}
 		return;
@@ -174,8 +177,9 @@
 		if (shadow_alpha < 0.999) {
 			PathState shadow_ps = path_unpack(payload);
 			shadow_ps.throughput *= (1.0 - shadow_alpha) * mix(vec3(1.0), hit_tint, shadow_alpha);
+			const bool goes_on = rt_shadow_transmittance_goes_on(shadow_ps.throughput, RT_WORLD_RAY_ORIGIN, RT_WORLD_RAY_DIRECTION, uint(RT_INSTANCE_ID), geometry_idx, uint(RT_HIT_PRIMITIVE_ID));
 			path_pack(payload, shadow_ps);
-			if (max(shadow_ps.throughput.r, max(shadow_ps.throughput.g, shadow_ps.throughput.b)) > 1e-3) {
+			if (goes_on) {
 				RT_AH_IGNORE;
 			}
 		}

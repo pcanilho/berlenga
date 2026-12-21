@@ -661,7 +661,45 @@ uint16_t SceneShaderForwardClustered::ShaderData::_get_shader_version(PipelineVe
 	}
 }
 
-uint16_t SceneShaderForwardClustered::ShaderData::get_mesh_shader_version(PipelineVersion p_pipeline_version, uint32_t p_color_pass_flags) {
+uint16_t SceneShaderForwardClustered::ShaderData::get_mesh_shader_version(PipelineVersion p_pipeline_version, uint32_t p_color_pass_flags, bool p_pages) {
+	if (!p_pages) {
+		return _get_mesh_shader_version(p_pipeline_version, p_color_pass_flags); // No dual paraboloid or multiview.
+	}
+	// Page draws also cover the omni lights' dual paraboloid halves and multiview (XR) passes.
+	if (p_pipeline_version == PIPELINE_VERSION_DEPTH_PASS_DP) {
+		return SHADER_VERSION_MESH_PAGES_DEPTH_PASS_DP;
+	}
+	PipelineVersion base = p_pipeline_version;
+	uint32_t flags = p_color_pass_flags;
+	bool multiview = false;
+	switch (p_pipeline_version) {
+		case PIPELINE_VERSION_DEPTH_PASS_MULTIVIEW:
+			base = PIPELINE_VERSION_DEPTH_PASS;
+			multiview = true;
+			break;
+		case PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_MULTIVIEW:
+			base = PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS;
+			multiview = true;
+			break;
+		case PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI_MULTIVIEW:
+			base = PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI;
+			multiview = true;
+			break;
+		case PIPELINE_VERSION_COLOR_PASS:
+			multiview = (flags & PIPELINE_COLOR_PASS_FLAG_MULTIVIEW) != 0;
+			flags &= ~uint32_t(PIPELINE_COLOR_PASS_FLAG_MULTIVIEW);
+			break;
+		default:
+			break;
+	}
+	const uint16_t version = _get_mesh_shader_version(base, flags);
+	if (version == 0) {
+		return 0;
+	}
+	return version - SHADER_VERSION_MESH_DEPTH_PASS + (multiview ? SHADER_VERSION_MESH_PAGES_MULTIVIEW_DEPTH_PASS : SHADER_VERSION_MESH_PAGES_DEPTH_PASS);
+}
+
+uint16_t SceneShaderForwardClustered::ShaderData::_get_mesh_shader_version(PipelineVersion p_pipeline_version, uint32_t p_color_pass_flags) {
 	if (p_pipeline_version != PIPELINE_VERSION_COLOR_PASS && (p_color_pass_flags & PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS)) {
 		// A prepass that writes motion vectors (PR 441 step 3h) has no mesh-shader variant: vertex path.
 		return 0;
@@ -937,7 +975,7 @@ void SceneShaderForwardClustered::ShaderData::_create_pipeline(PipelineKey p_pip
 	sc.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_BOOL;
 	specialization_constants.push_back(sc);
 
-	RID shader_rid = p_pipeline_key.mesh_shading ? _get_shader_variant(get_mesh_shader_version(p_pipeline_key.version, p_pipeline_key.color_pass_flags)) : get_shader_variant(p_pipeline_key.version, p_pipeline_key.color_pass_flags, p_pipeline_key.ubershader);
+	RID shader_rid = p_pipeline_key.mesh_shading ? _get_shader_variant(get_mesh_shader_version(p_pipeline_key.version, p_pipeline_key.color_pass_flags, p_pipeline_key.mesh_shading == 2)) : get_shader_variant(p_pipeline_key.version, p_pipeline_key.color_pass_flags, p_pipeline_key.ubershader);
 	ERR_FAIL_COND(shader_rid.is_null());
 
 	// PIPELINE_MEM_LOG=1 in the environment: one line per pipeline compiled, with its time, the process's resident
@@ -1424,6 +1462,20 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 			}
 			shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_MESH, version, false));
 		}
+		// SHADER_VERSION_MESH_PAGES_DEPTH_PASS to SHADER_VERSION_MESH_PAGES_SEVEN_MAX: the same, reading streamed pages.
+		DEV_ASSERT(shader_versions.size() == SHADER_VERSION_MESH_MAX);
+		for (int i = SHADER_VERSION_MESH_DEPTH_PASS; i < SHADER_VERSION_MESH_MAX; i++) {
+			const String text = String::utf8(shader_versions[i].text.get_data()) + "#define MESH_PAGES\n";
+			shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_MESH_PAGES, text, false));
+		}
+		// SHADER_VERSION_MESH_PAGES_DEPTH_PASS_DP, then the seven page versions in multiview.
+		shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_MESH_PAGES, mesh_define + "#define MODE_RENDER_DEPTH\n#define MODE_DUAL_PARABOLOID\n#define MESH_PAGES\n", false));
+		DEV_ASSERT(shader_versions.size() == SHADER_VERSION_MESH_PAGES_MULTIVIEW_DEPTH_PASS);
+		for (int i = SHADER_VERSION_MESH_DEPTH_PASS; i < SHADER_VERSION_MESH_MAX; i++) {
+			const String text = String::utf8(shader_versions[i].text.get_data()) + "#define USE_MULTIVIEW\n#define MESH_PAGES\n";
+			shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_MESH_PAGES_MULTIVIEW, text, false));
+		}
+		DEV_ASSERT(shader_versions.size() == SHADER_VERSION_MESH_PAGES_MAX);
 
 		Vector<uint64_t> dynamic_buffers;
 		dynamic_buffers.push_back(ShaderRD::DynamicBuffer::encode(RenderForwardClustered::RENDER_PASS_UNIFORM_SET, 2));
