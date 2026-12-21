@@ -33,27 +33,36 @@ class FrameGenerationUI {
 	enum Mode {
 		MODE_CAPTURE,
 		MODE_EXTRACT,
+		MODE_CAPTURE_PQ,
+		MODE_EXTRACT_PQ,
 		MODE_MAX
 	};
 
 	struct PushConstant {
 		int32_t size[2];
-		int32_t pad[2];
+		float output_max_value;
+		float reference_multiplier;
 	};
 
 	FrameGenerationUiShaderRD shader;
 	RID shader_version;
 	RID pipelines[MODE_MAX];
 
-	void _dispatch(Mode p_mode, RID p_frame, RID p_hudless, RID p_ui, const Size2i &p_size);
+	void _dispatch(Mode p_mode, RID p_frame, RID p_second, RID p_ui, RID p_hudless_pq, const Size2i &p_size, float p_output_max_value, float p_reference_multiplier);
 
 public:
 	FrameGenerationUI();
 	~FrameGenerationUI();
 
-	// p_frame is the render target's colour (RGBA8 UNORM, storage); p_hudless and p_ui have its size and format.
+	// SDR: p_frame is the render target's colour (RGBA8 UNORM, storage); p_hudless and p_ui have its size and format.
 	void capture_hudless(RID p_frame, RID p_hudless, const Size2i &p_size);
 	void extract_ui(RID p_frame, RID p_hudless, RID p_ui, const Size2i &p_size);
+
+	// HDR10 back buffer: p_frame is the HDR 2D render target (RGBA16F linear), p_scene an RGBA16F copy of the
+	// frame before the canvas, p_hudless an RGB10A2 and p_ui an RGBA8 buffer. Both tagged buffers get PQ code
+	// values, encoded with the screen's output maximum and reference luminance / 10000 cd/m2 (see blit.glsl).
+	void capture_scene_pq(RID p_frame, RID p_scene, const Size2i &p_size);
+	void extract_ui_pq(RID p_frame, RID p_scene, RID p_hudless, RID p_ui, const Size2i &p_size, float p_output_max_value, float p_reference_multiplier);
 };
 
 } // namespace RendererRD
