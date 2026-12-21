@@ -67,6 +67,22 @@ bool rt_call_front_facing = true;
 #endif
 #define RT_RQ_GEOMETRY_IDX(m_rq, m_committed) uint(rayQueryGetIntersectionInstanceCustomIndexEXT(m_rq, m_committed) + rayQueryGetIntersectionGeometryIndexEXT(m_rq, m_committed))
 
+#ifdef RT_CLUSTERS
+// Cluster BLASes (RTX Mega Geometry, render_raytracing_clusters.cpp): a cluster's ID is the index of its first
+// triangle in the geometry (copy r of a merge adds r times the surface's triangle count), so the triangle's index
+// is the primitive within its cluster plus that. Plain BLASes report gl_ClusterIDNoneNV (-1).
+#extension GL_NV_cluster_acceleration_structure : require
+#if defined(RT_STAGE_CLOSEST_HIT) || defined(RT_STAGE_ANY_HIT)
+#define RT_GL_PRIMITIVE_ID (gl_PrimitiveID + max(gl_ClusterIDNV, 0))
+#endif
+#define RT_RQ_TRIANGLE_PRIMITIVE(m_rq, m_committed) (rayQueryGetIntersectionPrimitiveIndexEXT(m_rq, m_committed) + max(rayQueryGetIntersectionClusterIdNV(m_rq, m_committed), 0))
+#else
+#define RT_RQ_TRIANGLE_PRIMITIVE(m_rq, m_committed) rayQueryGetIntersectionPrimitiveIndexEXT(m_rq, m_committed)
+#endif
+#ifndef RT_GL_PRIMITIVE_ID
+#define RT_GL_PRIMITIVE_ID gl_PrimitiveID
+#endif
+
 #ifdef RT_LSS
 // Linear swept spheres (strand hair on devices that have them, render_raytracing.cpp): segment j of a strand
 // surface is the round tube around triangles 4j..4j+3 of its two crossed strips (four vertices a point, the
@@ -81,11 +97,11 @@ vec2 rt_lss_barycentrics(float p_u) {
 }
 // Ray query candidates and commits that are swept spheres, as their strip triangle.
 #define RT_RQ_IS_TRIANGLE(m_rq) (rayQueryGetIntersectionTypeEXT(m_rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT || rayQueryIsLSSHitNV(m_rq, false))
-#define RT_RQ_PRIMITIVE(m_rq, m_committed) (rayQueryIsLSSHitNV(m_rq, m_committed) ? rt_lss_triangle(rayQueryGetIntersectionPrimitiveIndexEXT(m_rq, m_committed), rayQueryGetIntersectionLSSHitValueNV(m_rq, m_committed)) : rayQueryGetIntersectionPrimitiveIndexEXT(m_rq, m_committed))
+#define RT_RQ_PRIMITIVE(m_rq, m_committed) (rayQueryIsLSSHitNV(m_rq, m_committed) ? rt_lss_triangle(rayQueryGetIntersectionPrimitiveIndexEXT(m_rq, m_committed), rayQueryGetIntersectionLSSHitValueNV(m_rq, m_committed)) : RT_RQ_TRIANGLE_PRIMITIVE(m_rq, m_committed))
 #define RT_RQ_BARYCENTRICS(m_rq, m_committed) (rayQueryIsLSSHitNV(m_rq, m_committed) ? rt_lss_barycentrics(rayQueryGetIntersectionLSSHitValueNV(m_rq, m_committed)) : rayQueryGetIntersectionBarycentricsEXT(m_rq, m_committed))
 #else
 #define RT_RQ_IS_TRIANGLE(m_rq) (rayQueryGetIntersectionTypeEXT(m_rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT)
-#define RT_RQ_PRIMITIVE(m_rq, m_committed) rayQueryGetIntersectionPrimitiveIndexEXT(m_rq, m_committed)
+#define RT_RQ_PRIMITIVE(m_rq, m_committed) RT_RQ_TRIANGLE_PRIMITIVE(m_rq, m_committed)
 #define RT_RQ_BARYCENTRICS(m_rq, m_committed) rayQueryGetIntersectionBarycentricsEXT(m_rq, m_committed)
 #endif
 
@@ -246,6 +262,7 @@ bool rt_debug_keeps_transparency(int p_vis_mode) {
 #define RT_PARAM_GROUND_BEACH_SCAN_HEIGHT 123
 #define RT_PARAM_TEXTURE_MIPMAP_BIAS 125 // the render buffers' sampler mipmap bias (bindings 16-27)
 #define RT_PARAM_DLSS_RR_CURVED_MIRRORS 126 // 1: specular motion and surface replacement follow mirror curvature
+#define RT_PARAM_SHADOW_ROULETTE 127 // shadow_transmittance_roulette: light share below which shadow rays play roulette (0 = off)
 #define RT_VIS_MIRROR_GUIDES 31
 
 // ============================================================================

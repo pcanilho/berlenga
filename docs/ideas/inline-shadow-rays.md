@@ -410,3 +410,26 @@ done). Inline is kept for scenes whose non-opaque casters are hit group 0 or rt_
 
 1. If the PC A/B shows callables or the inline loop raising closest-hit register pressure: a pipeline with
    recursion depth 1 and an explicit stack size where no procedural or swept-sphere caster is in the scene.
+
+## Lavapipe crash with shadow callables (21 Dec)
+
+The trees bench stands (`--stands --plot=0 --far=400 --spp=1`, with or without `--wind`) segfault on lavapipe (Mesa
+25.2.8) on the first traced frame after the pipeline rebuild adds the materials' hit groups. The fault is in
+llvmpipe's generated code, a local array read at a negative index. It needs a custom material's any-hit run as a shadow
+callable from inside the ray query loop (`executeCallableEXT` in `rt_inline_shadow_transmittance()`): with
+`rendering/pathtracing/inline_shadow_callables=false` the same run renders and exits, and the Vulkan validation layers
+report nothing on that path. Lavapipe 25.2 keeps outgoing callable and ray payloads in the same variable mode as
+locals, so across its stage-as-function calls a payload and the caller's locals can land on the same memory. Mesa
+reworked exactly that on 6 Nov 2026 (MR 44523, "nir: Use a separate mode for outgoing ray payloads"; lavapipe now lowers
+`nir_var_shader_call_data_out` into each stage's frame). It is in Mesa main (27.0-devel), not yet in a release, and
+not yet run here on a fixed lavapipe. Not an engine fault: GPUs are unaffected.
+
+In the cloud, run PT benches that hit custom-material casters through callables with
+`rendering/pathtracing/inline_shadow_callables=false` (an `override.cfg` beside the project). The image does not
+change: candidates of custom hit groups are then traced through the pipeline (see the header of
+`raytracing_shadow_inline_inc.glsl`). Drop it once the cloud image ships a Mesa with MR 44523.
+
+The same validation run found one engine spec violation, now fixed: an empty hit group (no shaders: pending slots, the
+sentinel) was built as a pipeline library with no stages (VUID-VkRayTracingPipelineCreateInfoKHR-pLibraryInfo-07999).
+Empty hit groups are now the link's own groups, and `raytracing_pipeline_get_shader_group_handles()` maps the caller's
+group order onto the link's. Trees bench with callables off: validation clean, frame byte-identical to main.
