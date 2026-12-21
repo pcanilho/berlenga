@@ -3254,6 +3254,12 @@
 		<member name="rendering/gpu_driven/shadow_thinning" type="bool" setter="" getter="" default="true">
 			Coverage-preserving thinning of blade MultiMeshes in directional shadow maps (see [method RenderingServer.multimesh_set_shadow_thinning]). Read every frame.
 		</member>
+		<member name="rendering/gpu_driven/software_raster" type="bool" setter="" getter="" default="false">
+			If [code]true[/code] (with [member rendering/forward_clustered/visibility_resolve] and [member rendering/gpu_driven/cluster_culling] on), the camera's depth pre-pass rasterizes the clusters of static opaque meshes whose triangles are small on screen (see [member rendering/gpu_driven/software_raster_max_edge_px]) in a compute pass into a 64-bit visibility buffer instead of drawing them, as Nanite does, and the visibility resolve shades them. Small triangles waste most of a hardware rasterizer's work on 2x2 quads and per-triangle setup. Needs 64-bit buffer atomics. Not used with MSAA, several views or in reflection probes. Read every frame.
+		</member>
+		<member name="rendering/gpu_driven/software_raster_max_edge_px" type="float" setter="" getter="" default="2.0">
+			The longest mean triangle edge, in pixels, of a cluster that [member rendering/gpu_driven/software_raster] rasterizes in compute; larger clusters are drawn by the hardware rasterizer. Read every frame.
+		</member>
 		<member name="rendering/gpu_driven/visible_record_filter" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] (with [member rendering/gpu_driven/multimesh_culling] on), the camera's depth pre-pass also writes triangle IDs, and the opaque and motion vector color passes draw only the GPU-culled [MultiMesh] instances that kept at least one pixel of the pre-pass. The others would fail the depth test in every pixel, so the picture does not change. Used only when the pre-pass already writes normals and roughness (SSAO, SSIL, SSR, SDFGI or a shader reading the normal buffer), and not with MSAA, VoxelGI, in reflection probes or with several views. Read every frame.
 		</member>

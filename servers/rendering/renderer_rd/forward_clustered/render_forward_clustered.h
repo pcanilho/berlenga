@@ -52,6 +52,8 @@
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/multimesh_cull.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/oit_resolve.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/shadow_receiver_mask.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/forward_clustered/software_raster.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/forward_clustered/software_raster_emit.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/visibility_stats.glsl.gen.h"
 
 #ifdef METAL_ENABLED
@@ -245,7 +247,7 @@ protected:
 
 	void _update_render_base_uniform_set();
 	RID _setup_sdfgi_render_pass_uniform_set(RID p_albedo_texture, RID p_emission_texture, RID p_emission_aniso_texture, RID p_geom_facing_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index);
-	RID _setup_render_pass_uniform_set(RenderListType p_render_list, const RenderDataRD *p_render_data, RID p_radiance_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index, bool p_use_directional_shadow_atlas = false, bool p_visibility_resolve = false);
+	RID _setup_render_pass_uniform_set(RenderListType p_render_list, const RenderDataRD *p_render_data, RID p_radiance_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index, bool p_use_directional_shadow_atlas = false, bool p_visibility_resolve = false, bool p_writes_normal_roughness = false);
 
 	struct RenderListParameters;
 	struct GeometryInstanceSurfaceDataCache;
@@ -360,6 +362,9 @@ protected:
 		// elements are left out of the colour pass and resolved after it, in the same draw list.
 		const uint32_t *visibility_resolve_keys = nullptr;
 		RID visibility_resolve_uniform_set; // the render pass set with the IDs and the element table
+		// The camera's normal-roughness prepass: each element's specialization, for the software rasterizer's
+		// normal-roughness resolve (visibility_resolve.prepass_specialization).
+		SceneShaderForwardClustered::ShaderSpecialization *prepass_specialization_out = nullptr;
 
 		RenderListParameters(GeometryInstanceSurfaceDataCache **p_elements, RenderElementInfo *p_element_info, int p_element_count, bool p_reverse_cull, PassMode p_pass_mode, uint32_t p_color_pass_flags, bool p_no_gi, bool p_use_directional_soft_shadows, RID p_render_pass_uniform_set, bool p_force_wireframe = false, const Vector2 &p_uv_offset = Vector2(), float p_lod_distance_multiplier = 0.0, float p_screen_mesh_lod_threshold = 0.0, uint32_t p_view_count = 1, uint32_t p_element_offset = 0, SceneShaderForwardClustered::ShaderSpecialization p_base_specialization = {}, bool p_use_material_feedback = false) {
 			elements = p_elements;
@@ -399,6 +404,8 @@ protected:
 		// (bit 16, which only particles use for their trail).
 		INSTANCE_DATA_FLAGS_SHADOW_VIEW_SHIFT = 0,
 		INSTANCE_DATA_FLAG_SHADOW_VIEW_FROM_CULL = 1 << 16,
+		// A lone mesh's cluster draws carry their first triangle as their first instance (INSTANCE_FLAGS_CLUSTER_TRIANGLE_BASE).
+		INSTANCE_DATA_FLAG_CLUSTER_TRIANGLE_BASE = 1 << 17,
 		INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT = 1 << 2,
 		INSTANCE_DATA_FLAGS_DYNAMIC = 1 << 3,
 		INSTANCE_DATA_FLAGS_NON_UNIFORM_SCALE = 1 << 4,
@@ -1462,7 +1469,10 @@ protected:
 			float lod_eye[4]; // xyz: the main camera, w: the LOD distance multiplier
 			uint32_t drawn_bits; // two-phase prepass (flag 4): a bit per record slot x cluster phase 1 drew; 0xFFFFFFFF: none
 			float displacement; // how far a vertex can move past the rest box (the mesh's custom AABB), mesh units
-			uint32_t pad_c[2];
+			// Flag 8: a lone mesh's draws carry their cluster's first triangle as first instance (visibility resolve IDs).
+			// Flag 16: its small clusters go to the software rasterizer (docs/ideas/software-raster.md), sized by these.
+			float sw_pixel_scale; // pixels a world unit covers at view depth 1
+			float sw_max_edge; // rendering/gpu_driven/software_raster_max_edge_px
 		};
 		static_assert(sizeof(ClusterJob) == 240);
 		RID pipeline_cluster;
@@ -1496,6 +1506,13 @@ protected:
 		bool view_camera_free = false;
 		Vector3 view_origin; // the view's own position (the light's, in a shadow)
 		bool cluster_supported = false;
+		// Software rasterizer (docs/ideas/software-raster.md): the clusters the camera's prepass culls append
+		// (multimesh_cull.glsl binding 15), and per cluster job its SOFTWARE_RASTER_JOB_UINTS (software_raster.glsl).
+		RID sw_list_buffer;
+		uint32_t sw_list_capacity = 0; // clusters
+		uint32_t sw_list_needed = 0;
+		RID sw_job_buffer; // cluster_job_capacity jobs
+		LocalVector<uint32_t> sw_job_data;
 	} mm_cull;
 
 	static bool _mm_cull_stats_enabled();
@@ -1588,6 +1605,9 @@ protected:
 		bool active = false; // this frame's camera render resolves
 		LocalVector<uint32_t> keys; // per opaque element: its batch + 1, 0: drawn forward
 		LocalVector<SceneShaderForwardClustered::ShaderSpecialization> element_specialization; // set by the colour pass
+		// Set by the camera's normal-roughness prepass for the software rasterizer's normal-roughness resolve.
+		LocalVector<SceneShaderForwardClustered::ShaderSpecialization> prepass_specialization;
+		bool prepared = false; // _visibility_resolve_prepare() ran for this render (the software rasterizer's)
 		LocalVector<Batch> batches;
 		LocalVector<uint32_t> table; // VisibilityResolveElement per opaque element (visibility_resolve_inc.glsl)
 		RID table_buffer;
@@ -1600,6 +1620,45 @@ protected:
 	static bool _region_is_rendered_part(const RenderDataRD *p_render_data, const Ref<RenderSceneBuffersRD> &p_render_buffers);
 	void _dynamic_render_size_hold(Ref<RenderSceneBuffersRD> p_render_buffers, const RenderDataRD *p_render_data, const char *p_reason, bool p_screen_reads_scaled = false);
 	void _visibility_resolve_draw(RD::DrawListID p_draw_list, RD::FramebufferFormatID p_framebuffer_format, const RenderListParameters *p_params);
+	void _visibility_resolve_draw_normal_roughness(RD::DrawListID p_draw_list, RD::FramebufferFormatID p_framebuffer_format, RID p_uniform_set);
+
+	// Software rasterizer for small triangles (docs/ideas/software-raster.md, rendering/gpu_driven/software_raster): in
+	// the camera's prepass the clusters of resolvable static meshes that are small on screen are rasterized in compute
+	// (software_raster.glsl) into a 64-bit visibility buffer started from the hardware prepass's depth; an emit pass
+	// writes what they won into the depth and triangle IDs, the normal-roughness resolve their normals, and the colour
+	// pass's visibility resolve shades them.
+	struct SoftwareRaster {
+		SoftwareRasterShaderRD shader;
+		RID shader_version;
+		RID pipeline_seed;
+		RID pipeline_raster;
+		SoftwareRasterEmitShaderRD emit_shader;
+		RID emit_version;
+		HashMap<RD::FramebufferFormatID, RID> emit_pipelines;
+		bool initialized = false;
+		bool supported = false;
+		bool view = false; // the camera's opaque list is being filled with software raster jobs
+		bool active = false; // this render has software raster jobs
+		float pixel_scale = 0.0f;
+		float max_edge = 2.0f;
+		uint32_t jobs = 0;
+		uint32_t clusters = 0; // clusters of this render's jobs (the list's worst case)
+		RID vis_buffer;
+		Size2i vis_size;
+		bool stats_pending = false;
+	} software_raster;
+	static constexpr uint32_t SOFTWARE_RASTER_JOB_UINTS = 16;
+	static constexpr uint32_t SOFTWARE_RASTER_MAX_CLUSTERS = (1u << 25) - 1; // the visibility buffer's 25 bit slot
+	bool _software_raster_initialize();
+	void _software_raster_begin(const RenderDataRD *p_render_data, bool p_resolve_wanted, bool p_reverse_cull);
+	bool _software_raster_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_cluster_job, uint32_t p_element, uint32_t &r_instance_flags);
+	void _software_raster_run(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers, RID p_depth_texture, RID p_normal_roughness, RID p_resolve_uniform_set);
+	void _software_raster_stats_print();
+	// The checks the visibility resolve makes on an opaque element (_visibility_resolve_prepare()), and its element table
+	// entry (VISIBILITY_RESOLVE_ELEMENT_UINTS; the key words left 0): false when it is drawn forward. p_cluster_ids: the
+	// lone mesh draws by clusters with their first triangle as first instance, so the IDs index its cluster buffer.
+	bool _visibility_resolve_element_ok(const GeometryInstanceSurfaceDataCache *p_surface, bool p_uses_lightmap);
+	bool _visibility_resolve_element_fill(const GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, bool p_cluster_ids, uint32_t *r_entry);
 
 	struct VisibilityStats {
 		VisibilityStatsShaderRD shader;
