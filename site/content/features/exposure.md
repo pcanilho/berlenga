@@ -2,7 +2,7 @@
 title: "Exposure"
 weight: 30
 group: "Path tracing"
-summary: "Histogram metering, dark-scene key, local exposure."
+summary: "Histogram metering, dark-scene key, local exposure, HDR output."
 ---
 
 - **Histogram metering** (`rendering/camera/auto_exposure/metering`): lamps in view no longer darken the scene.
@@ -13,3 +13,4 @@ summary: "Histogram metering, dark-scene key, local exposure."
   ![A mountain valley at midday with natural vignetting off and on, raster](media/exposure-vignetting.jpg)
 
   *Natural vignetting, 24 mm physical camera, raster: the centre is unchanged and the corners darken.*
+- **HDR output** (`display/window/hdr/output_encoding`): HDR on Windows, Linux (Wayland), macOS, iOS and Android; HDR10 output keeps frame generation running in HDR.

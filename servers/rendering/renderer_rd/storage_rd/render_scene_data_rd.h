@@ -76,6 +76,11 @@ public:
 	// SHADOW_TEXEL (docs/ideas/grass-shadow-lod.md): the world size of one texel of the directional cascade this shadow
 	// pass draws (2 / (projection x scale * drawn width)); 0 outside directional shadow passes.
 	float shadow_texel = 0.0;
+	// The Mobile renderer's froxel fog (docs/ideas/mobile-volumetric-fog.md): the scene shader's lookup into the fog
+	// volume. Forward+ keeps these in its own implementation data and leaves them 0.
+	float volumetric_fog_inv_length = 0.0;
+	float volumetric_fog_detail_spread = 0.0;
+	uint32_t volumetric_fog_sampling = 0; // RSE::EnvironmentVolumetricFogSampling
 
 	uint32_t directional_light_count = 0;
 	float dual_paraboloid_side = 0.0;
@@ -101,6 +106,9 @@ public:
 	float time_step;
 
 	uint32_t frame_number = 0; ///< Monotonic frame counter, unlike taa_frame_count which wraps with the jitter cycle.
+	// Dynamic resolution: the rendered part of the screen-space buffers in UV (render size / internal size).
+	Vector2 buffer_uv_scale = Vector2(1, 1);
+	Vector2 prev_buffer_uv_scale = Vector2(1, 1); // last frame's buffer_uv_scale, in the previous-frame UBO
 
 	virtual Transform3D get_cam_transform() const override;
 	virtual Projection get_cam_projection() const override;
@@ -225,7 +233,13 @@ private:
 		float fog_height_start; // m; the exponential height fog starts this far along the ray.
 
 		float shadow_texel; // SHADOW_TEXEL: a directional shadow pass's texel in world units; 0 in other passes.
-		float shadow_texel_pad[3];
+		// Mobile's froxel fog lookup (volumetric_fog_* above); 0 in Forward+.
+		float volumetric_fog_inv_length;
+		float volumetric_fog_detail_spread;
+		uint32_t volumetric_fog_sampling;
+
+		float buffer_uv_scale[2]; // dynamic resolution: render size / internal size (scene_data_inc.glsl)
+		float buffer_uv_scale_pad[2];
 	};
 
 	struct UBODATA {

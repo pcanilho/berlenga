@@ -507,6 +507,13 @@ SSEffects::~SSEffects() {
 
 /* SS Downsampler */
 
+// Dynamic resolution (docs/ideas/dynamic-resolution.md): the part of the full-size buffers rendered this frame. The
+// effects keep their texel sizes (the textures') and dispatch over this part; their view reconstruction divides by its
+// share of the buffer (NDC_to_view_mul / scale), so a texture UV in the part maps to the view's 0..1.
+static Size2i _ss_rendered(const Size2i &p_full, const Size2i &p_render) {
+	return (p_render.x > 0 && p_render.y > 0) ? p_render.min(p_full) : p_full;
+}
+
 void SSEffects::downsample_depth(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_view, const Projection &p_projection) {
 	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
 	ERR_FAIL_NULL(uniform_set_cache);
@@ -618,6 +625,9 @@ void SSEffects::downsample_depth(Ref<RenderSceneBuffersRD> p_render_buffers, uin
 	}
 	RD::get_singleton()->compute_list_set_push_constant(compute_list, &ss_effects.downsample_push_constant, sizeof(SSEffectsDownsamplePushConstant));
 
+	// Over the part rendered this frame (dynamic resolution); the texture keeps the full size.
+	const Size2i rendered = _ss_rendered(full_screen_size, p_render_buffers->get_render_size());
+	size = Size2i((rendered.x + 1) / 2, (rendered.y + 1) / 2);
 	if (use_half_size) {
 		size = Size2i(size.x >> 1, size.y >> 1).maxi(1);
 	}
@@ -671,13 +681,15 @@ void SSEffects::gather_ssil(RD::ComputeListID p_compute_list, const RID *p_ssil_
 		RD::get_singleton()->compute_list_set_push_constant(p_compute_list, &ssil.gather_push_constant, sizeof(SSILGatherPushConstant));
 
 		Size2i size;
-		// Calculate size same way as we created the buffer
+		// Calculate size same way as we created the buffer, over the part rendered this frame (all of it without
+		// dynamic resolution).
+		const Size2i rendered = _ss_rendered(p_settings.full_screen_size, p_settings.render_size);
 		if (ssil_half_size) {
-			size.x = (p_settings.full_screen_size.x + 3) / 4;
-			size.y = (p_settings.full_screen_size.y + 3) / 4;
+			size.x = (rendered.x + 3) / 4;
+			size.y = (rendered.y + 3) / 4;
 		} else {
-			size.x = (p_settings.full_screen_size.x + 1) / 2;
-			size.y = (p_settings.full_screen_size.y + 1) / 2;
+			size.x = (rendered.x + 1) / 2;
+			size.y = (rendered.y + 1) / 2;
 		}
 
 		RD::get_singleton()->compute_list_dispatch_threads(p_compute_list, size.x, size.y, 1);
@@ -751,9 +763,38 @@ void SSEffects::screen_space_indirect_lighting(Ref<RenderSceneBuffersRD> p_rende
 		edges_slices[i] = p_render_buffers->get_texture_slice(RB_SCOPE_SSIL, RB_EDGES, p_view * 4 + i, 0);
 	}
 
+	// Dynamic resolution: the part of the buffers rendered this frame and last frame, and their shares of them.
+	const Size2i rendered = _ss_rendered(p_settings.full_screen_size, p_settings.render_size);
+	const Vector2 rendered_share = Vector2(rendered) / Vector2(p_settings.full_screen_size);
+	const Vector2 prev_share = Vector2(_ss_rendered(p_settings.full_screen_size, p_settings.prev_render_size)) / Vector2(p_settings.full_screen_size);
+	const Size2i rendered_half = ssil_half_size ? Size2i((rendered.x + 7) / 8, (rendered.y + 7) / 8) : Size2i((rendered.x + 3) / 4, (rendered.y + 3) / 4);
+	const Size2i rendered_buffer = ssil_half_size ? Size2i((rendered.x + 3) / 4, (rendered.y + 3) / 4) : Size2i((rendered.x + 1) / 2, (rendered.y + 1) / 2);
+
 	//Store projection info before starting the compute list
 	SSILProjectionUniforms projection_uniforms;
-	store_camera(p_last_projection, projection_uniforms.inv_last_frame_projection_matrix);
+	{
+		// The reprojection takes the view's NDC: from this frame's texture UV (in the rendered part) in, to last frame's
+		// texture UV (in last frame's part) out. Identity both sides without dynamic resolution.
+		Projection to_view;
+		to_view.columns[0][0] = 1.0 / rendered_share.x;
+		to_view.columns[1][1] = 1.0 / rendered_share.y;
+		to_view.columns[3][0] = 1.0 / rendered_share.x - 1.0;
+		to_view.columns[3][1] = 1.0 / rendered_share.y - 1.0;
+		Projection to_texture;
+		to_texture.columns[0][0] = prev_share.x;
+		to_texture.columns[1][1] = prev_share.y;
+		to_texture.columns[3][0] = prev_share.x - 1.0;
+		to_texture.columns[3][1] = prev_share.y - 1.0;
+		const bool full = rendered_share == Vector2(1, 1) && prev_share == Vector2(1, 1);
+		store_camera(full ? p_last_projection : to_texture * p_last_projection * to_view, projection_uniforms.inv_last_frame_projection_matrix);
+		// Last frame's texels end half a texel inside its part (the colour is read at mip 5, so this only keeps the
+		// lookup centre inside; 1 without dynamic resolution keeps the read unclamped).
+		const Vector2 last_uv_max = prev_share == Vector2(1, 1) ? Vector2(1, 1) : prev_share - Vector2(0.5, 0.5) / Vector2(p_settings.full_screen_size);
+		projection_uniforms.last_uv_max[0] = last_uv_max.x;
+		projection_uniforms.last_uv_max[1] = last_uv_max.y;
+		projection_uniforms.pad[0] = 0.0;
+		projection_uniforms.pad[1] = 0.0;
+	}
 
 	RD::get_singleton()->buffer_update(ssil.projection_uniform_buffer, 0, sizeof(SSILProjectionUniforms), &projection_uniforms);
 
@@ -766,8 +807,11 @@ void SSEffects::screen_space_indirect_lighting(Ref<RenderSceneBuffersRD> p_rende
 	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
 	{
 		RD::get_singleton()->draw_command_begin_label("Gather Samples");
+		// screen_size stays the whole screen: the shader turns texture UVs into pixels with it.
 		ssil.gather_push_constant.screen_size[0] = p_settings.full_screen_size.x;
 		ssil.gather_push_constant.screen_size[1] = p_settings.full_screen_size.y;
+		ssil.gather_push_constant.rendered_size[0] = rendered.x;
+		ssil.gather_push_constant.rendered_size[1] = rendered.y;
 
 		ssil.gather_push_constant.half_screen_pixel_size[0] = 2.0 / p_settings.full_screen_size.x;
 		ssil.gather_push_constant.half_screen_pixel_size[1] = 2.0 / p_settings.full_screen_size.y;
@@ -779,8 +823,9 @@ void SSEffects::screen_space_indirect_lighting(Ref<RenderSceneBuffersRD> p_rende
 		ssil.gather_push_constant.half_screen_pixel_size_x025[1] = ssil.gather_push_constant.half_screen_pixel_size[1] * 0.75;
 		float tan_half_fov_x = 1.0 / p_projection.columns[0][0];
 		float tan_half_fov_y = 1.0 / p_projection.columns[1][1];
-		ssil.gather_push_constant.NDC_to_view_mul[0] = tan_half_fov_x * 2.0;
-		ssil.gather_push_constant.NDC_to_view_mul[1] = tan_half_fov_y * -2.0;
+		// Texture UV in the rendered part to the view's 0..1 (generate_ssao()).
+		ssil.gather_push_constant.NDC_to_view_mul[0] = tan_half_fov_x * 2.0 / rendered_share.x;
+		ssil.gather_push_constant.NDC_to_view_mul[1] = tan_half_fov_y * -2.0 / rendered_share.y;
 		ssil.gather_push_constant.NDC_to_view_add[0] = tan_half_fov_x * -1.0;
 		ssil.gather_push_constant.NDC_to_view_add[1] = tan_half_fov_y;
 		ssil.gather_push_constant.z_near = p_projection.get_z_near();
@@ -804,7 +849,7 @@ void SSEffects::screen_space_indirect_lighting(Ref<RenderSceneBuffersRD> p_rende
 		ssil.gather_push_constant.neg_inv_radius = -1.0 / ssil.gather_push_constant.radius;
 		ssil.gather_push_constant.normal_rejection_amount = p_settings.normal_rejection;
 
-		ssil.gather_push_constant.load_counter_avg_div = 9.0 / float((p_ssil_buffers.half_buffer_width) * (p_ssil_buffers.half_buffer_height) * 255);
+		ssil.gather_push_constant.load_counter_avg_div = 9.0 / float((rendered_half.x) * (rendered_half.y) * 255);
 		ssil.gather_push_constant.adaptive_sample_limit = ssil_adaptive_target;
 
 		ssil.gather_push_constant.quality = MAX(0, ssil_quality - 1);
@@ -894,7 +939,7 @@ void SSEffects::screen_space_indirect_lighting(Ref<RenderSceneBuffersRD> p_rende
 			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(gen_imp_shader, 0, u_ssil_pong_with_sampler), 0);
 			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(gen_imp_shader, 1, u_importance_map), 1);
 			RD::get_singleton()->compute_list_set_push_constant(compute_list, &ssil.importance_map_push_constant, sizeof(SSILImportanceMapPushConstant));
-			RD::get_singleton()->compute_list_dispatch_threads(compute_list, p_ssil_buffers.half_buffer_width, p_ssil_buffers.half_buffer_height, 1);
+			RD::get_singleton()->compute_list_dispatch_threads(compute_list, rendered_half.x, rendered_half.y, 1);
 			RD::get_singleton()->compute_list_add_barrier(compute_list);
 
 			// process Importance Map A
@@ -906,7 +951,7 @@ void SSEffects::screen_space_indirect_lighting(Ref<RenderSceneBuffersRD> p_rende
 			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(proc_imp_shader_a, 0, u_importance_map_with_sampler), 0);
 			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(proc_imp_shader_a, 1, u_importance_map_pong), 1);
 			RD::get_singleton()->compute_list_set_push_constant(compute_list, &ssil.importance_map_push_constant, sizeof(SSILImportanceMapPushConstant));
-			RD::get_singleton()->compute_list_dispatch_threads(compute_list, p_ssil_buffers.half_buffer_width, p_ssil_buffers.half_buffer_height, 1);
+			RD::get_singleton()->compute_list_dispatch_threads(compute_list, rendered_half.x, rendered_half.y, 1);
 			RD::get_singleton()->compute_list_add_barrier(compute_list);
 
 			// process Importance Map B
@@ -918,7 +963,7 @@ void SSEffects::screen_space_indirect_lighting(Ref<RenderSceneBuffersRD> p_rende
 			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(proc_imp_shader_b, 1, u_importance_map), 1);
 			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, ssil.counter_uniform_set, 2);
 			RD::get_singleton()->compute_list_set_push_constant(compute_list, &ssil.importance_map_push_constant, sizeof(SSILImportanceMapPushConstant));
-			RD::get_singleton()->compute_list_dispatch_threads(compute_list, p_ssil_buffers.half_buffer_width, p_ssil_buffers.half_buffer_height, 1);
+			RD::get_singleton()->compute_list_dispatch_threads(compute_list, rendered_half.x, rendered_half.y, 1);
 			RD::get_singleton()->compute_list_add_barrier(compute_list);
 
 			RD::get_singleton()->draw_command_end_label(); // Importance Map
@@ -989,8 +1034,9 @@ void SSEffects::screen_space_indirect_lighting(Ref<RenderSceneBuffersRD> p_rende
 				RD::get_singleton()->compute_list_set_push_constant(compute_list, &ssil.blur_push_constant, sizeof(SSILBlurPushConstant));
 
 				// Use the size of the actual buffer we're processing here or we won't cover the entire image.
-				int x_groups = p_ssil_buffers.buffer_width;
-				int y_groups = p_ssil_buffers.buffer_height;
+				// Only the texels of the part rendered this frame (all of them without dynamic resolution).
+				int x_groups = rendered_buffer.x;
+				int y_groups = rendered_buffer.y;
 
 				RD::get_singleton()->compute_list_dispatch_threads(compute_list, x_groups, y_groups, 1);
 			}
@@ -1036,7 +1082,7 @@ void SSEffects::screen_space_indirect_lighting(Ref<RenderSceneBuffersRD> p_rende
 
 		RD::get_singleton()->compute_list_set_push_constant(compute_list, &ssil.interleave_push_constant, sizeof(SSILInterleavePushConstant));
 
-		RD::get_singleton()->compute_list_dispatch_threads(compute_list, p_settings.full_screen_size.x, p_settings.full_screen_size.y, 1);
+		RD::get_singleton()->compute_list_dispatch_threads(compute_list, rendered.x, rendered.y, 1);
 		RD::get_singleton()->draw_command_end_label(); // Interleave
 	}
 
@@ -1086,13 +1132,14 @@ void SSEffects::gather_ssao(RD::ComputeListID p_compute_list, const RID *p_ao_sl
 		RD::get_singleton()->compute_list_set_push_constant(p_compute_list, &ssao.gather_push_constant, sizeof(SSAOGatherPushConstant));
 
 		Size2i size;
-		// Make sure we use the same size as with which our buffer was created
+		// The deinterleaved buffers' texels covering the part rendered this frame (all of them without dynamic resolution).
+		const Size2i rendered = _ss_rendered(p_settings.full_screen_size, p_settings.render_size);
 		if (ssao_half_size) {
-			size.x = (p_settings.full_screen_size.x + 3) / 4;
-			size.y = (p_settings.full_screen_size.y + 3) / 4;
+			size.x = (rendered.x + 3) / 4;
+			size.y = (rendered.y + 3) / 4;
 		} else {
-			size.x = (p_settings.full_screen_size.x + 1) / 2;
-			size.y = (p_settings.full_screen_size.y + 1) / 2;
+			size.x = (rendered.x + 1) / 2;
+			size.y = (rendered.y + 1) / 2;
 		}
 
 		RD::get_singleton()->compute_list_dispatch_threads(p_compute_list, size.x, size.y, 1);
@@ -1152,6 +1199,12 @@ void SSEffects::generate_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, SSAORe
 		ao_pong_slices[i] = p_render_buffers->get_texture_slice(RB_SCOPE_SSAO, RB_DEINTERLEAVED_PONG, p_view * 4 + i, 0);
 	}
 
+	// Dynamic resolution: the part of the buffers rendered this frame, and its share of them.
+	const Size2i rendered = _ss_rendered(p_settings.full_screen_size, p_settings.render_size);
+	const Vector2 rendered_share = Vector2(rendered) / Vector2(p_settings.full_screen_size);
+	const Size2i rendered_half = ssao_half_size ? Size2i((rendered.x + 7) / 8, (rendered.y + 7) / 8) : Size2i((rendered.x + 3) / 4, (rendered.y + 3) / 4);
+	const Size2i rendered_buffer = ssao_half_size ? Size2i((rendered.x + 3) / 4, (rendered.y + 3) / 4) : Size2i((rendered.x + 1) / 2, (rendered.y + 1) / 2);
+
 	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
 	memset(&ssao.gather_push_constant, 0, sizeof(SSAOGatherPushConstant));
 	/* FIRST PASS */
@@ -1164,8 +1217,8 @@ void SSEffects::generate_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, SSAORe
 	// Sample SSAO
 	{
 		RD::get_singleton()->draw_command_begin_label("Gather Samples");
-		ssao.gather_push_constant.screen_size[0] = p_settings.full_screen_size.x;
-		ssao.gather_push_constant.screen_size[1] = p_settings.full_screen_size.y;
+		ssao.gather_push_constant.screen_size[0] = rendered.x;
+		ssao.gather_push_constant.screen_size[1] = rendered.y;
 
 		ssao.gather_push_constant.half_screen_pixel_size[0] = 2.0 / p_settings.full_screen_size.x;
 		ssao.gather_push_constant.half_screen_pixel_size[1] = 2.0 / p_settings.full_screen_size.y;
@@ -1177,8 +1230,9 @@ void SSEffects::generate_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, SSAORe
 		ssao.gather_push_constant.half_screen_pixel_size_x025[1] = ssao.gather_push_constant.half_screen_pixel_size[1] * 0.75;
 		float tan_half_fov_x = 1.0 / p_projection.columns[0][0];
 		float tan_half_fov_y = 1.0 / p_projection.columns[1][1];
-		ssao.gather_push_constant.NDC_to_view_mul[0] = tan_half_fov_x * 2.0;
-		ssao.gather_push_constant.NDC_to_view_mul[1] = tan_half_fov_y * -2.0;
+		// Texture UV in the rendered part to the view's 0..1: divided by the part's share (1 without dynamic resolution).
+		ssao.gather_push_constant.NDC_to_view_mul[0] = tan_half_fov_x * 2.0 / rendered_share.x;
+		ssao.gather_push_constant.NDC_to_view_mul[1] = tan_half_fov_y * -2.0 / rendered_share.y;
 		ssao.gather_push_constant.NDC_to_view_add[0] = tan_half_fov_x * -1.0;
 		ssao.gather_push_constant.NDC_to_view_add[1] = tan_half_fov_y;
 		ssao.gather_push_constant.is_orthogonal = p_projection.is_orthogonal();
@@ -1202,7 +1256,7 @@ void SSEffects::generate_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, SSAORe
 		ssao.gather_push_constant.inv_radius_near_limit = 1.0f / radius_near_limit;
 		ssao.gather_push_constant.neg_inv_radius = -1.0 / ssao.gather_push_constant.radius;
 
-		ssao.gather_push_constant.load_counter_avg_div = 9.0 / float((p_ssao_buffers.half_buffer_width) * (p_ssao_buffers.half_buffer_height) * 255);
+		ssao.gather_push_constant.load_counter_avg_div = 9.0 / float((rendered_half.x) * (rendered_half.y) * 255);
 		ssao.gather_push_constant.adaptive_sample_limit = ssao_adaptive_target;
 
 		ssao.gather_push_constant.detail_intensity = p_settings.detail;
@@ -1283,7 +1337,7 @@ void SSEffects::generate_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, SSAORe
 			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(gen_imp_shader, 1, u_importance_map), 1);
 
 			RD::get_singleton()->compute_list_set_push_constant(compute_list, &ssao.importance_map_push_constant, sizeof(SSAOImportanceMapPushConstant));
-			RD::get_singleton()->compute_list_dispatch_threads(compute_list, p_ssao_buffers.half_buffer_width, p_ssao_buffers.half_buffer_height, 1);
+			RD::get_singleton()->compute_list_dispatch_threads(compute_list, rendered_half.x, rendered_half.y, 1);
 			RD::get_singleton()->compute_list_add_barrier(compute_list);
 
 			//process importance map A
@@ -1297,7 +1351,7 @@ void SSEffects::generate_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, SSAORe
 			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(proc_imp_shader_a, 1, u_importance_map_pong), 1);
 
 			RD::get_singleton()->compute_list_set_push_constant(compute_list, &ssao.importance_map_push_constant, sizeof(SSAOImportanceMapPushConstant));
-			RD::get_singleton()->compute_list_dispatch_threads(compute_list, p_ssao_buffers.half_buffer_width, p_ssao_buffers.half_buffer_height, 1);
+			RD::get_singleton()->compute_list_dispatch_threads(compute_list, rendered_half.x, rendered_half.y, 1);
 			RD::get_singleton()->compute_list_add_barrier(compute_list);
 
 			//process Importance Map B
@@ -1310,7 +1364,7 @@ void SSEffects::generate_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, SSAORe
 			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(proc_imp_shader_b, 1, u_importance_map), 1);
 			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, ssao.counter_uniform_set, 2);
 			RD::get_singleton()->compute_list_set_push_constant(compute_list, &ssao.importance_map_push_constant, sizeof(SSAOImportanceMapPushConstant));
-			RD::get_singleton()->compute_list_dispatch_threads(compute_list, p_ssao_buffers.half_buffer_width, p_ssao_buffers.half_buffer_height, 1);
+			RD::get_singleton()->compute_list_dispatch_threads(compute_list, rendered_half.x, rendered_half.y, 1);
 			RD::get_singleton()->compute_list_add_barrier(compute_list);
 
 			RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, ssao.pipelines[SSAO_GATHER_ADAPTIVE].get_rid());
@@ -1378,7 +1432,7 @@ void SSEffects::generate_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, SSAORe
 				}
 				RD::get_singleton()->compute_list_set_push_constant(compute_list, &ssao.blur_push_constant, sizeof(SSAOBlurPushConstant));
 
-				RD::get_singleton()->compute_list_dispatch_threads(compute_list, p_ssao_buffers.buffer_width, p_ssao_buffers.buffer_height, 1);
+				RD::get_singleton()->compute_list_dispatch_threads(compute_list, rendered_buffer.x, rendered_buffer.y, 1);
 			}
 
 			RD::get_singleton()->compute_list_add_barrier(compute_list);
@@ -1421,7 +1475,7 @@ void SSEffects::generate_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, SSAORe
 
 		RD::get_singleton()->compute_list_set_push_constant(compute_list, &ssao.interleave_push_constant, sizeof(SSAOInterleavePushConstant));
 
-		RD::get_singleton()->compute_list_dispatch_threads(compute_list, p_settings.full_screen_size.x, p_settings.full_screen_size.y, 1);
+		RD::get_singleton()->compute_list_dispatch_threads(compute_list, rendered.x, rendered.y, 1);
 		RD::get_singleton()->draw_command_end_label(); // Interleave
 	}
 	RD::get_singleton()->draw_command_end_label(); //SSAO
@@ -1483,6 +1537,15 @@ void SSEffects::screen_space_reflection(Ref<RenderSceneBuffersRD> p_render_buffe
 	ERR_FAIL_NULL(material_storage);
 
 	uint32_t view_count = p_render_buffers->get_view_count();
+
+	// Dynamic resolution: the part of the buffers rendered this frame (all of them without it). Every pass runs over
+	// that part as if it were the whole screen; the main pass reads last frame's colour in last frame's part.
+	const Size2i internal_size = p_render_buffers->get_internal_size();
+	const Size2i rendered = _ss_rendered(internal_size, p_render_buffers->get_render_size());
+	const Size2i prev_rendered = _ss_rendered(internal_size, p_render_buffers->get_prev_render_size());
+	const bool rendered_full = rendered == internal_size;
+	const Size2i ssr_rendered = rendered_full ? p_ssr_buffers.size : (ssr_half_size ? rendered / 2 : rendered).maxi(1);
+	const Vector2 last_uv_scale = prev_rendered == internal_size ? Vector2(1, 1) : Vector2(prev_rendered) / Vector2(internal_size);
 	{
 		// Store some scene data in a UBO, in the near future we will use a UBO shared with other shaders
 		ScreenSpaceReflectionSceneData scene_data;
@@ -1517,14 +1580,16 @@ void SSEffects::screen_space_reflection(Ref<RenderSceneBuffersRD> p_render_buffe
 
 		for (uint32_t v = 0; v < view_count; v++) {
 			ScreenSpaceReflectionDownsamplePushConstant push_constant;
-			push_constant.screen_size[0] = p_ssr_buffers.size.width;
-			push_constant.screen_size[1] = p_ssr_buffers.size.height;
+			push_constant.screen_size[0] = ssr_rendered.width;
+			push_constant.screen_size[1] = ssr_rendered.height;
+			push_constant.pad[0] = 0;
+			push_constant.pad[1] = 0;
 
 			RID source_depth_texture = p_render_buffers->get_depth_texture(v);
 			RID dest_depth_texture = p_render_buffers->get_texture_slice(RB_SCOPE_SSR, RB_HIZ, v, 0);
 			RID dest_normal_roughness_texture = p_render_buffers->get_texture_slice(RB_SCOPE_SSR, RB_NORMAL_ROUGHNESS, v, 0);
 
-			Size2i parent_size = RD::get_singleton()->texture_size(source_depth_texture);
+			Size2i parent_size = rendered_full ? RD::get_singleton()->texture_size(source_depth_texture) : rendered;
 			bool is_width_odd = (parent_size.width % 2) != 0;
 			bool is_height_odd = (parent_size.height % 2) != 0;
 
@@ -1563,7 +1628,7 @@ void SSEffects::screen_space_reflection(Ref<RenderSceneBuffersRD> p_render_buffe
 		for (uint32_t v = 0; v < view_count; v++) {
 			RID src_texture = p_render_buffers->get_depth_texture(v);
 			RID dest_texture = p_render_buffers->get_texture_slice(RB_SCOPE_SSR, RB_HIZ, v, 0);
-			p_copy_effects.copy_depth_to_rect(src_texture, dest_texture, Rect2i(Vector2i(), p_ssr_buffers.size));
+			p_copy_effects.copy_depth_to_rect(src_texture, dest_texture, Rect2i(Vector2i(), ssr_rendered));
 		}
 
 		RD::get_singleton()->draw_command_end_label();
@@ -1574,8 +1639,10 @@ void SSEffects::screen_space_reflection(Ref<RenderSceneBuffersRD> p_render_buffe
 	for (uint32_t v = 0; v < view_count; v++) {
 		for (uint32_t m = 1; m < p_ssr_buffers.mipmaps; m++) {
 			ScreenSpaceReflectionHizPushConstant push_constant;
-			push_constant.screen_size[0] = MAX(1, p_ssr_buffers.size.width >> m);
-			push_constant.screen_size[1] = MAX(1, p_ssr_buffers.size.height >> m);
+			push_constant.screen_size[0] = MAX(1, ssr_rendered.width >> m);
+			push_constant.screen_size[1] = MAX(1, ssr_rendered.height >> m);
+			push_constant.pad[0] = 0;
+			push_constant.pad[1] = 0;
 
 			RID source;
 
@@ -1587,7 +1654,7 @@ void SSEffects::screen_space_reflection(Ref<RenderSceneBuffersRD> p_render_buffe
 
 			RID dest = p_render_buffers->get_texture_slice(RB_SCOPE_SSR, RB_HIZ, v, m);
 
-			Size2i parent_size = RD::get_singleton()->texture_size(source);
+			Size2i parent_size = rendered_full ? RD::get_singleton()->texture_size(source) : Size2i(MAX(1, ssr_rendered.width >> (m - 1)), MAX(1, ssr_rendered.height >> (m - 1)));
 			bool is_width_odd = (parent_size.width % 2) != 0;
 			bool is_height_odd = (parent_size.height % 2) != 0;
 
@@ -1630,8 +1697,8 @@ void SSEffects::screen_space_reflection(Ref<RenderSceneBuffersRD> p_render_buffe
 		RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, ssr.ssr_pipeline.get_rid());
 
 		ScreenSpaceReflectionPushConstant push_constant;
-		push_constant.screen_size[0] = p_ssr_buffers.size.width;
-		push_constant.screen_size[1] = p_ssr_buffers.size.height;
+		push_constant.screen_size[0] = ssr_rendered.width;
+		push_constant.screen_size[1] = ssr_rendered.height;
 		push_constant.mipmaps = p_ssr_buffers.mipmaps;
 		push_constant.num_steps = p_max_steps;
 		push_constant.curve_fade_in = p_fade_in;
@@ -1639,6 +1706,9 @@ void SSEffects::screen_space_reflection(Ref<RenderSceneBuffersRD> p_render_buffe
 		push_constant.depth_tolerance = p_tolerance;
 		push_constant.orthogonal = p_projections[v].is_orthogonal();
 		push_constant.view_index = v;
+		push_constant.pad = 0;
+		push_constant.last_uv_scale[0] = last_uv_scale.x;
+		push_constant.last_uv_scale[1] = last_uv_scale.y;
 
 		RID last_frame_texture = p_render_buffers->get_texture_slice(RB_SCOPE_SSLF, RB_LAST_FRAME, v, 0);
 		if (ssr_half_size && RD::get_singleton()->texture_size(last_frame_texture) != p_ssr_buffers.size) {
@@ -1660,7 +1730,7 @@ void SSEffects::screen_space_reflection(Ref<RenderSceneBuffersRD> p_render_buffe
 		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(ssr_shader, 0, u_last_frame, u_hiz, u_normal_roughness, u_ssr, u_mip_level, u_scene_data), 0);
 
 		RD::get_singleton()->compute_list_set_push_constant(compute_list, &push_constant, sizeof(push_constant));
-		RD::get_singleton()->compute_list_dispatch_threads(compute_list, p_ssr_buffers.size.width, p_ssr_buffers.size.height, 1);
+		RD::get_singleton()->compute_list_dispatch_threads(compute_list, ssr_rendered.width, ssr_rendered.height, 1);
 
 		RD::get_singleton()->compute_list_end();
 	}
@@ -1677,6 +1747,14 @@ void SSEffects::screen_space_reflection(Ref<RenderSceneBuffersRD> p_render_buffe
 			push_constant.screen_size[0] = MAX(1, p_ssr_buffers.size.width >> m);
 			push_constant.screen_size[1] = MAX(1, p_ssr_buffers.size.height >> m);
 			push_constant.mip_level = m;
+			push_constant.pad = 0;
+			// The whole level without dynamic resolution (0 = no clamp); otherwise its rendered texels.
+			const Size2i level_rendered = rendered_full ? Size2i() : Size2i(MAX(1, ssr_rendered.width >> m), MAX(1, ssr_rendered.height >> m));
+			const Size2i source_rendered = rendered_full ? Size2i() : Size2i(MAX(1, ssr_rendered.width >> (m - 1)), MAX(1, ssr_rendered.height >> (m - 1)));
+			push_constant.rendered_size[0] = level_rendered.width;
+			push_constant.rendered_size[1] = level_rendered.height;
+			push_constant.source_rendered_size[0] = source_rendered.width;
+			push_constant.source_rendered_size[1] = source_rendered.height;
 
 			RID source = p_render_buffers->get_texture_slice(RB_SCOPE_SSR, RB_SSR, v, m - 1);
 			RID dest = p_render_buffers->get_texture_slice(RB_SCOPE_SSR, RB_SSR, v, m);
@@ -1689,7 +1767,7 @@ void SSEffects::screen_space_reflection(Ref<RenderSceneBuffersRD> p_render_buffe
 			RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, ssr.filter_pipeline.get_rid());
 			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(filter_shader, 0, u_source, u_dest), 0);
 			RD::get_singleton()->compute_list_set_push_constant(compute_list, &push_constant, sizeof(push_constant));
-			RD::get_singleton()->compute_list_dispatch_threads(compute_list, push_constant.screen_size[0], push_constant.screen_size[1], 1);
+			RD::get_singleton()->compute_list_dispatch_threads(compute_list, rendered_full ? push_constant.screen_size[0] : level_rendered.width, rendered_full ? push_constant.screen_size[1] : level_rendered.height, 1);
 
 			RD::get_singleton()->compute_list_end();
 		}
@@ -1707,11 +1785,11 @@ void SSEffects::screen_space_reflection(Ref<RenderSceneBuffersRD> p_render_buffe
 
 			RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, ssr.resolve_pipeline.get_rid());
 
-			Vector2i internal_size = p_render_buffers->get_internal_size();
-
 			ScreenSpaceReflectionResolvePushConstant push_constant;
-			push_constant.screen_size[0] = internal_size.x;
-			push_constant.screen_size[1] = internal_size.y;
+			push_constant.screen_size[0] = rendered.x;
+			push_constant.screen_size[1] = rendered.y;
+			push_constant.rendered_half_size[0] = rendered_full ? 0 : ssr_rendered.x;
+			push_constant.rendered_half_size[1] = rendered_full ? 0 : ssr_rendered.y;
 
 			RID depth_texture = p_render_buffers->get_depth_texture(v);
 			RID depth_half_texture = p_render_buffers->get_texture_slice(RB_SCOPE_SSR, RB_HIZ, v, 0);
@@ -1730,7 +1808,7 @@ void SSEffects::screen_space_reflection(Ref<RenderSceneBuffersRD> p_render_buffe
 			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(resolve_shader, 0, u_depth, u_normal_roughness, u_depth_half, u_normal_roughness_half, u_ssr, u_mip_level, u_output), 0);
 
 			RD::get_singleton()->compute_list_set_push_constant(compute_list, &push_constant, sizeof(push_constant));
-			RD::get_singleton()->compute_list_dispatch_threads(compute_list, internal_size.width, internal_size.height, 1);
+			RD::get_singleton()->compute_list_dispatch_threads(compute_list, rendered.width, rendered.height, 1);
 
 			RD::get_singleton()->compute_list_end();
 		}
@@ -1754,7 +1832,7 @@ void SSEffects::sss_set_scale(float p_scale, float p_depth_scale) {
 	sss_depth_scale = p_depth_scale;
 }
 
-void SSEffects::sub_surface_scattering(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_diffuse, RID p_depth, const Projection &p_camera, const Size2i &p_screen_size) {
+void SSEffects::sub_surface_scattering(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_diffuse, RID p_depth, const Projection &p_camera, const Size2i &p_screen_size, const Size2i &p_render_size) {
 	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
 	ERR_FAIL_NULL(uniform_set_cache);
 	MaterialStorage *material_storage = MaterialStorage::get_singleton();
@@ -1780,8 +1858,14 @@ void SSEffects::sub_surface_scattering(Ref<RenderSceneBuffersRD> p_render_buffer
 		sss.push_constant.camera_z_near = p_camera.get_z_near();
 		sss.push_constant.orthogonal = p_camera.is_orthogonal();
 		sss.push_constant.unit_size = unit_size;
-		sss.push_constant.screen_size[0] = p_screen_size.x;
-		sss.push_constant.screen_size[1] = p_screen_size.y;
+		// Dynamic resolution: the passes run over the rendered part as if it were the screen, reading the buffers at
+		// its share (the whole screen and 1 without it).
+		const Size2i rendered = _ss_rendered(p_screen_size, p_render_size);
+		sss.push_constant.screen_size[0] = rendered.x;
+		sss.push_constant.screen_size[1] = rendered.y;
+		sss.push_constant.uv_scale[0] = rendered == p_screen_size ? 1.0f : float(rendered.x) / float(p_screen_size.x);
+		sss.push_constant.uv_scale[1] = rendered == p_screen_size ? 1.0f : float(rendered.y) / float(p_screen_size.y);
+		sss.push_constant.pad = 0;
 		sss.push_constant.vertical = false;
 		sss.push_constant.scale = sss_scale;
 		sss.push_constant.depth_scale = sss_depth_scale;
@@ -1803,7 +1887,7 @@ void SSEffects::sub_surface_scattering(Ref<RenderSceneBuffersRD> p_render_buffer
 
 		RD::get_singleton()->compute_list_set_push_constant(compute_list, &sss.push_constant, sizeof(SubSurfaceScatteringPushConstant));
 
-		RD::get_singleton()->compute_list_dispatch_threads(compute_list, p_screen_size.width, p_screen_size.height, 1);
+		RD::get_singleton()->compute_list_dispatch_threads(compute_list, rendered.width, rendered.height, 1);
 
 		RD::get_singleton()->compute_list_add_barrier(compute_list);
 
@@ -1816,7 +1900,7 @@ void SSEffects::sub_surface_scattering(Ref<RenderSceneBuffersRD> p_render_buffer
 		sss.push_constant.vertical = true;
 		RD::get_singleton()->compute_list_set_push_constant(compute_list, &sss.push_constant, sizeof(SubSurfaceScatteringPushConstant));
 
-		RD::get_singleton()->compute_list_dispatch_threads(compute_list, p_screen_size.width, p_screen_size.height, 1);
+		RD::get_singleton()->compute_list_dispatch_threads(compute_list, rendered.width, rendered.height, 1);
 
 		RD::get_singleton()->compute_list_end();
 	}

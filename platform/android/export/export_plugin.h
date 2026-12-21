@@ -177,6 +177,8 @@ class EditorExportPlatformAndroid : public EditorExportPlatform {
 
 	void _fix_themes_xml(const Ref<EditorExportPreset> &p_preset);
 
+	bool _get_boot_splash_spec(const Ref<EditorExportPreset> &p_preset, String *r_spec, Vector<uint8_t> *r_png) const;
+
 	void _fix_manifest(const Ref<EditorExportPreset> &p_preset, Vector<uint8_t> &p_manifest, bool p_give_internet);
 
 	static String _get_keystore_path(const Ref<EditorExportPreset> &p_preset, bool p_debug);

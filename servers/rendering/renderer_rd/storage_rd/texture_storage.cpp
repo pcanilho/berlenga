@@ -41,6 +41,7 @@
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
+#include "servers/rendering/rendering_context_driver.h"
 #include "servers/rendering/rendering_server_globals.h"
 
 using namespace RendererRD;
@@ -4435,6 +4436,10 @@ void TextureStorage::_clear_render_target(RenderTarget *rt) {
 		RD::get_singleton()->free_rid(rt->fg_ui);
 		rt->fg_ui = RID();
 	}
+	if (rt->fg_scene.is_valid()) {
+		RD::get_singleton()->free_rid(rt->fg_scene);
+		rt->fg_scene = RID();
+	}
 	rt->fg_captured = false;
 
 	rt->color = RID();
@@ -4680,17 +4685,19 @@ bool TextureStorage::render_target_frame_generation_capture_hudless(RID p_render
 		return false;
 	}
 	// The HUD-less and UI buffers must match the backbuffer in size and colour space (Streamline DLSS-G guide):
-	// an 8-bit render target blitted 1:1 to the window. HDR 2D (a linear target converted at the blit), 2D MSAA
-	// (the canvas draws into another buffer), a transparent window, overrides and stereo are left untagged, which
-	// frame generation also accepts (it then works from the backbuffer alone, as before).
+	// an 8-bit render target blitted 1:1 to the window, or an HDR 2D target (RGBA16F linear) on an HDR10 screen,
+	// whose buffers are then PQ-encoded like the back buffer. HDR 2D on any other screen (SDR, or scRGB, which
+	// DLSS-G does not take), 2D MSAA (the canvas draws into another buffer), a transparent window, overrides and
+	// stereo are left untagged, which frame generation also accepts (it then works from the backbuffer alone).
+	const bool screen_pq = rt->use_hdr && RD::get_singleton()->screen_get_color_space(p_screen) == RD::COLOR_SPACE_REC2020_NONLINEAR_ST2084;
 	const char *skip = nullptr;
-	if (rt->use_hdr) {
-		skip = "HDR 2D";
+	if (rt->use_hdr && !screen_pq) {
+		skip = "HDR 2D without an HDR10 screen";
 	} else if (rt->msaa != RSE::VIEWPORT_MSAA_DISABLED) {
 		skip = "2D MSAA";
 	} else if (rt->is_transparent) {
 		skip = "transparent background";
-	} else if (rt->overridden.color.is_valid() || rt->view_count != 1 || !rt->color.is_valid() || rt->color_format != RD::DATA_FORMAT_R8G8B8A8_UNORM) {
+	} else if (rt->overridden.color.is_valid() || rt->view_count != 1 || !rt->color.is_valid() || rt->color_format != (screen_pq ? RD::DATA_FORMAT_R16G16B16A16_SFLOAT : RD::DATA_FORMAT_R8G8B8A8_UNORM)) {
 		skip = "render target override, stereo or not 8-bit";
 	} else if (RD::get_singleton()->screen_get_width(p_screen) != rt->size.width || RD::get_singleton()->screen_get_height(p_screen) != rt->size.height) {
 		skip = "viewport size differs from the window's";
@@ -4700,25 +4707,48 @@ bool TextureStorage::render_target_frame_generation_capture_hudless(RID p_render
 		return false;
 	}
 
-	if (!rt->fg_hudless.is_valid() || !rt->fg_ui.is_valid()) {
+	if (rt->fg_pq != screen_pq) {
+		// The screen moved between SDR and HDR10: the buffers change format.
+		RID *buffers[3] = { &rt->fg_hudless, &rt->fg_ui, &rt->fg_scene };
+		for (RID *buffer : buffers) {
+			if (buffer->is_valid()) {
+				RD::get_singleton()->free_rid(*buffer);
+				*buffer = RID();
+			}
+		}
+		rt->fg_pq = screen_pq;
+	}
+
+	auto create_buffer = [&](RID &r_buffer, RD::DataFormat p_format, const char *p_name) {
+		if (r_buffer.is_valid()) {
+			return;
+		}
 		RD::TextureFormat tf;
-		tf.format = RD::DATA_FORMAT_R8G8B8A8_UNORM;
+		tf.format = p_format;
 		tf.width = rt->size.width;
 		tf.height = rt->size.height;
 		tf.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT;
-		if (!rt->fg_hudless.is_valid()) {
-			rt->fg_hudless = RD::get_singleton()->texture_create(tf, RD::TextureView());
-			RD::get_singleton()->set_resource_name(rt->fg_hudless, "Frame Generation HUD-less");
-		}
-		if (!rt->fg_ui.is_valid()) {
-			rt->fg_ui = RD::get_singleton()->texture_create(tf, RD::TextureView());
-			RD::get_singleton()->set_resource_name(rt->fg_ui, "Frame Generation UI");
-		}
+		r_buffer = RD::get_singleton()->texture_create(tf, RD::TextureView());
+		RD::get_singleton()->set_resource_name(r_buffer, p_name);
+	};
+	// The UI buffer stays 8-bit in both cases: the guide warns against 10-bit (2-bit alpha) UI buffers.
+	create_buffer(rt->fg_ui, RD::DATA_FORMAT_R8G8B8A8_UNORM, "Frame Generation UI");
+	create_buffer(rt->fg_hudless, screen_pq ? RD::DATA_FORMAT_A2B10G10R10_UNORM_PACK32 : RD::DATA_FORMAT_R8G8B8A8_UNORM, "Frame Generation HUD-less");
+	if (screen_pq) {
+		create_buffer(rt->fg_scene, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, "Frame Generation HUD-less Linear");
 	}
 	if (!frame_generation_ui) {
 		frame_generation_ui = memnew(FrameGenerationUI);
 	}
-	frame_generation_ui->capture_hudless(rt->color, rt->fg_hudless, rt->size);
+	if (screen_pq) {
+		// Encoded with the values blit_render_targets_to_screen uses for this screen, so the PQ code values match.
+		RenderingContextDriver *context_driver = RD::get_singleton()->get_context_driver();
+		rt->fg_output_max_value = context_driver->window_get_output_max_linear_value(p_screen);
+		rt->fg_reference_multiplier = context_driver->window_get_hdr_output_reference_luminance(p_screen) / 10000.0f;
+		frame_generation_ui->capture_scene_pq(rt->color, rt->fg_scene, rt->size);
+	} else {
+		frame_generation_ui->capture_hudless(rt->color, rt->fg_hudless, rt->size);
+	}
 	rt->fg_captured = true;
 	return true;
 }
@@ -4737,7 +4767,11 @@ void TextureStorage::render_target_frame_generation_tag_ui(RID p_render_target) 
 	}
 	rt->fg_captured = false;
 	ERR_FAIL_NULL(frame_generation_ui);
-	frame_generation_ui->extract_ui(rt->color, rt->fg_hudless, rt->fg_ui, rt->size);
+	if (rt->fg_pq) {
+		frame_generation_ui->extract_ui_pq(rt->color, rt->fg_scene, rt->fg_hudless, rt->fg_ui, rt->size, rt->fg_output_max_value, rt->fg_reference_multiplier);
+	} else {
+		frame_generation_ui->extract_ui(rt->color, rt->fg_hudless, rt->fg_ui, rt->size);
+	}
 	if (DLSSEffect::frame_generation_ui_wanted()) {
 		DLSSEffect::tag_frame_generation_ui(rt->fg_hudless, rt->fg_ui);
 	}

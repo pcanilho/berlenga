@@ -403,6 +403,142 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 	}
 }
 
+// Dynamic resolution, after Unreal's heuristic ("Dynamic Resolution", Epic docs; docs/ideas/dynamic-resolution.md).
+// The viewport's GPU time (its begin/end timestamps, a few frames late) is averaged over the last frames; GPU pixel cost
+// is taken as proportional to the area, so the scale that meets the budget is the old one times sqrt(budget / time).
+// A change is applied only past a threshold and a settling period; three frames well over the budget drop at once
+// (Unreal's panic). After each change the history restarts and the first samples, rendered before it, are skipped.
+// The render buffers keep their size: only the part rendered to moves, so no history is lost.
+void RendererViewport::_update_dynamic_resolution(Viewport *p_viewport) {
+	Ref<RenderSceneBuffers> rb = p_viewport->render_buffers;
+	if (rb.is_null()) {
+		return;
+	}
+	const Size2i internal = p_viewport->internal_size;
+	Viewport::DynamicResolution &d = p_viewport->dynres;
+
+	// The path traced view (phase 1) and the Forward+ raster view (phase 2) under DLSS; a frame using a feature that
+	// does not take a render size yet raises the render buffers' hold (is_dynamic_render_size_blocked()).
+	// Tests (BERLENGA_DYNRES_FORCE="scale[,scale...][@frames]"): the render size follows the listed scales of the
+	// internal size, each held for that many frames (32 by default), whatever the timings and the upscaler, so the
+	// path can be checked where no DLSS runs (the output then shows the render size's part in its top left).
+	static Vector<float> force_scales;
+	static uint32_t force_period = 32;
+	static const bool force = [&]() {
+		const String spec = OS::get_singleton()->get_environment("BERLENGA_DYNRES_FORCE");
+		if (spec.is_empty()) {
+			return false;
+		}
+		const String list = spec.get_slicec('@', 0);
+		if (spec.contains_char('@')) {
+			force_period = (uint32_t)MAX(spec.get_slicec('@', 1).to_int(), 1);
+		}
+		for (int i = 0; i < list.get_slice_count(","); i++) {
+			force_scales.push_back(CLAMP(list.get_slicec(',', i).to_float(), 0.1f, 1.0f));
+		}
+		return !force_scales.is_empty();
+	}();
+	// The upscaler must take an input subrect: DLSS (sl::Extent on its inputs, dlss.cpp).
+	const bool wanted = (force || GLOBAL_GET_CACHED(bool, "rendering/scaling_3d/dynamic_resolution")) && rb->supports_dynamic_render_size() &&
+			!rb->is_dynamic_render_size_blocked() && (force || p_viewport->scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLSS) &&
+			p_viewport->view_count == 1 && internal.x > 0 && internal.y > 0;
+	if (!wanted) {
+		if (d.active) {
+			d = Viewport::DynamicResolution();
+		}
+		rb->set_render_size(internal);
+		return;
+	}
+	if (!d.active) {
+		d = Viewport::DynamicResolution();
+		d.active = true;
+	}
+
+	if (force) {
+		const float scale = force_scales[(d.frames_since_change++ / force_period) % force_scales.size()];
+		if (scale != d.scale) {
+			print_line(vformat("DYNRES forced scale %.3f -> %.3f", d.scale, scale));
+			d.scale = scale;
+		}
+		Size2i size = internal;
+		if (scale < 1.0f) {
+			size.x = MAX(int(Math::round(float(internal.x) * scale * 0.5f)) * 2, 2);
+			size.y = MAX(int(Math::round(float(internal.y) * scale * 0.5f)) * 2, 2);
+		}
+		rb->set_render_size(size);
+		return;
+	}
+
+	// Frames rendered at the old size are still in flight when the size changes: skip that many samples.
+	static constexpr uint32_t SKIP_AFTER_CHANGE = 3;
+	static constexpr uint32_t MIN_SAMPLES = 4;
+	static constexpr uint32_t CHANGE_PERIOD = 8; // frames between changes (r.DynamicRes.MinResolutionChangePeriod)
+	static constexpr float CHANGE_THRESHOLD = 0.02f; // relative scale change below which nothing moves
+	static constexpr uint32_t PANIC_FRAMES = 3; // r.DynamicRes.MaxConsecutiveOverbudgetGPUFrameCount
+	static constexpr float PANIC_MARGIN = 1.1f;
+
+	const float target_fps = MAX(GLOBAL_GET_CACHED(float, "rendering/scaling_3d/dynamic_resolution_target_fps"), 1.0f);
+	const float headroom = CLAMP(GLOBAL_GET_CACHED(float, "rendering/scaling_3d/dynamic_resolution_headroom"), 0.0f, 0.9f);
+	float min_scale = CLAMP(GLOBAL_GET_CACHED(float, "rendering/scaling_3d/dynamic_resolution_min_scale"), 0.1f, 1.0f);
+#ifdef STREAMLINE_ENABLED
+	if (p_viewport->scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLSS) {
+		// Never below what the upscaler's current mode accepts (DLSS guide 3.2.2: min and max are inclusive).
+		const Vector2i dlss_min = StreamlineContext::get().dlss_min_render_size(p_viewport->size.width, p_viewport->size.height, internal.x, internal.y, p_viewport->dlss_path_traced);
+		if (dlss_min.x > 0 && dlss_min.y > 0) {
+			min_scale = MAX(min_scale, MAX(float(dlss_min.x) / float(internal.x), float(dlss_min.y) / float(internal.y)));
+		}
+	}
+#endif
+	min_scale = MIN(min_scale, 1.0f);
+	const float budget_ms = 1000.0f / target_fps * (1.0f - headroom);
+
+	bool panic = false;
+	if (p_viewport->time_gpu_end > p_viewport->time_gpu_begin && p_viewport->time_gpu_end != d.last_gpu_end) {
+		d.last_gpu_end = p_viewport->time_gpu_end;
+		const float ms = float(double((p_viewport->time_gpu_end - p_viewport->time_gpu_begin) / 1000) / 1000.0);
+		if (d.skip > 0) {
+			d.skip--;
+		} else {
+			d.gpu_ms[d.next] = ms;
+			d.next = (d.next + 1) % Viewport::DynamicResolution::HISTORY;
+			d.samples = MIN(d.samples + 1, Viewport::DynamicResolution::HISTORY);
+			d.over_budget_frames = ms > budget_ms * PANIC_MARGIN ? d.over_budget_frames + 1 : 0;
+			panic = d.over_budget_frames >= PANIC_FRAMES;
+			d.last_ms = ms;
+		}
+	}
+	d.frames_since_change++;
+
+	if (d.samples >= MIN_SAMPLES && (panic || d.frames_since_change >= CHANGE_PERIOD)) {
+		float mean = 0.0f;
+		for (uint32_t i = 0; i < d.samples; i++) {
+			mean += d.gpu_ms[i];
+		}
+		mean /= float(d.samples);
+		const float ms = panic ? d.last_ms : mean;
+		const float wanted_scale = CLAMP(d.scale * Math::sqrt(budget_ms / MAX(ms, 0.001f)), min_scale, 1.0f);
+		if (Math::abs(wanted_scale - d.scale) > CHANGE_THRESHOLD * d.scale || (wanted_scale == 1.0f && d.scale < 1.0f) || (wanted_scale == min_scale && d.scale > min_scale)) {
+			if (OS::get_singleton()->get_environment("BERLENGA_DYNRES_LOG") == "1" || OS::get_singleton()->is_stdout_verbose()) {
+				print_line(vformat("DYNRES scale %.3f -> %.3f gpu_ms %.2f budget %.2f%s", d.scale, wanted_scale, ms, budget_ms, panic ? " panic" : ""));
+			}
+			d.scale = wanted_scale;
+			d.frames_since_change = 0;
+			d.samples = 0;
+			d.next = 0;
+			d.over_budget_frames = 0;
+			d.skip = SKIP_AFTER_CHANGE;
+		}
+	}
+
+	// Same aspect as the internal size; even sizes keep the upscaler's 2x2 quads whole.
+	Size2i size = internal;
+	if (d.scale < 1.0f) {
+		size.x = MAX(int(Math::round(float(internal.x) * d.scale * 0.5f)) * 2, 2);
+		size.y = MAX(int(Math::round(float(internal.y) * d.scale * 0.5f)) * 2, 2);
+	}
+	rb->set_render_size(size);
+}
+
 void RendererViewport::_draw_3d(Viewport *p_viewport) {
 #ifndef _3D_DISABLED
 	RENDER_TIMESTAMP("> Render 3D Scene");
@@ -441,6 +577,7 @@ void RendererViewport::_draw_3d(Viewport *p_viewport) {
 			_configure_3d_render_buffers(p_viewport);
 		}
 	}
+	_update_dynamic_resolution(p_viewport);
 	RSG::scene->render_camera(p_viewport->render_buffers, p_viewport->camera, p_viewport->scenario, p_viewport->self, p_viewport->internal_size, p_viewport->jitter_phase_count, screen_mesh_lod_threshold, p_viewport->shadow_atlas, xr_interface, p_viewport->window_output_max_value, &p_viewport->render_info);
 
 	RENDER_TIMESTAMP("< Render 3D Scene");
@@ -448,7 +585,7 @@ void RendererViewport::_draw_3d(Viewport *p_viewport) {
 }
 
 void RendererViewport::_draw_viewport(Viewport *p_viewport) {
-	if (p_viewport->measure_render_time) {
+	if (p_viewport->measure_render_time || p_viewport->dynres.active) {
 		String rt_id = "vp_begin_" + itos(p_viewport->self.get_id());
 		RSG::utilities->capture_timestamp(rt_id);
 		timestamp_vp_map[rt_id] = p_viewport->self;
@@ -884,7 +1021,7 @@ void RendererViewport::_draw_viewport(Viewport *p_viewport) {
 		RSG::texture_storage->render_target_frame_generation_tag_ui(p_viewport->render_target);
 	}
 
-	if (p_viewport->measure_render_time) {
+	if (p_viewport->measure_render_time || p_viewport->dynres.active) {
 		String rt_id = "vp_end_" + itos(p_viewport->self.get_id());
 		RSG::utilities->capture_timestamp(rt_id);
 		timestamp_vp_map[rt_id] = p_viewport->self;
