@@ -62,9 +62,11 @@ jobs:
           P=$PWD/misc/ci/metal_smoke
           mkdir -p out
           "$G" --headless --path "$P" --import > out/import.log 2>&1 || true
+          set +e
           run() {
             name=$1; shift
-            SMOKE_OUT=$PWD/out/$name.png timeout 300 "$G" --path "$P" --verbose "$@" > out/$name.log 2>&1
+            # macOS has no coreutils timeout: perl's alarm kills a hung run after 300 s.
+            SMOKE_OUT=$PWD/out/$name.png perl -e 'alarm shift; exec @ARGV' 300 "$G" --path "$P" --verbose "$@" > out/$name.log 2>&1
             echo "== $name exit $?"
             grep -E "METAL_SMOKE|Metal [0-9]|Vulkan [0-9]|ERROR|Device #|Using Device" out/$name.log | head -15
           }
