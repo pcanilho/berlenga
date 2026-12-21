@@ -498,6 +498,29 @@ enum
 	meshopt_SimplifyVertex_Priority = 1 << 2,
 };
 
+/* NVIDIA BEGIN */
+/**
+ * Version of the edge collapse record patch; 2 records each wedge of a seam or complex vertex.
+ * Consumers that rely on the per-wedge records check it at compile time.
+ */
+#define MESHOPT_NVIDIA_RECORD_VERSION 2
+
+/**
+ * Edge collapse record for simplification.
+ * When requested via specific APIs, simplification can fill an array of these records
+ * to describe which edges contracted and their corresponding simplification error.
+ * Indices are in the input vertex space, with meshopt_SimplifySparse as well: each wedge of a seam or complex vertex gets its own record,
+ * and position duplicates are never merged by a record of their own.
+ * v1 can be ~0u to indicate a vertex pruned as part of a component removal.
+ */
+struct meshopt_EdgeCollapseRecord
+{
+    unsigned int v0;
+    unsigned int v1;
+    float error;
+};
+/* NVIDIA END */
+
 /**
  * Mesh simplifier
  * Reduces the number of triangles in the mesh, attempting to preserve mesh appearance as much as possible
@@ -515,6 +538,16 @@ enum
  * result_error can be NULL; when it's not NULL, it will contain the resulting (relative/absolute) error after simplification
  */
 MESHOPTIMIZER_API size_t meshopt_simplify(unsigned int* destination, const unsigned int* indices, size_t index_count, const float* vertex_positions, size_t vertex_count, size_t vertex_positions_stride, size_t target_index_count, float target_error, unsigned int options, float* result_error);
+
+/* NVIDIA BEGIN */
+/**
+ * Experimental: Mesh simplifier with edge collapse recording
+ * Same as meshopt_simplify, but also outputs per-collapse/pruned records into out_records if provided
+ * out_records can be NULL; when it's not NULL, out_records_count will contain the number of records written
+ * out_records_capacity of vertex_count always suffices (each vertex is recorded at most once); records past the capacity are dropped
+ */
+MESHOPTIMIZER_EXPERIMENTAL size_t meshopt_simplifyWithRecord(unsigned int* destination, const unsigned int* indices, size_t index_count, const float* vertex_positions, size_t vertex_count, size_t vertex_positions_stride, size_t target_index_count, float target_error, unsigned int options, float* result_error, struct meshopt_EdgeCollapseRecord* out_records, size_t out_records_capacity, size_t* out_records_count);
+/* NVIDIA END */
 
 /**
  * Mesh simplifier with attribute metric
@@ -1522,6 +1555,17 @@ inline size_t meshopt_simplify(T* destination, const T* indices, size_t index_co
 	return meshopt_simplify(out.data, in.data, index_count, vertex_positions, vertex_count, vertex_positions_stride, target_index_count, target_error, options, result_error);
 }
 
+/* NVIDIA BEGIN */
+template <typename T>
+inline size_t meshopt_simplifyWithRecord(T* destination, const T* indices, size_t index_count, const float* vertex_positions, size_t vertex_count, size_t vertex_positions_stride, size_t target_index_count, float target_error, unsigned int options, float* result_error, meshopt_EdgeCollapseRecord* out_records, size_t out_records_capacity, size_t* out_records_count)
+{
+    meshopt_IndexAdapter<T> in(NULL, indices, index_count);
+    meshopt_IndexAdapter<T> out(destination, NULL, index_count);
+
+    return meshopt_simplifyWithRecord(out.data, in.data, index_count, vertex_positions, vertex_count, vertex_positions_stride, target_index_count, target_error, options, result_error, out_records, out_records_capacity, out_records_count);
+}
+/* NVIDIA END */
+
 template <typename T>
 inline size_t meshopt_simplifyWithAttributes(T* destination, const T* indices, size_t index_count, const float* vertex_positions, size_t vertex_count, size_t vertex_positions_stride, const float* vertex_attributes, size_t vertex_attributes_stride, const float* attribute_weights, size_t attribute_count, const unsigned char* vertex_lock, size_t target_index_count, float target_error, unsigned int options, float* result_error)
 {
@@ -1700,6 +1744,7 @@ inline size_t meshopt_remesh(float* destination, size_t max_triangle_count, cons
 
 /**
  * Copyright (c) 2016-2026 Arseny Kapoulkine
+ * Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES.
  *
  * Permission is hereby granted, free of charge, to any person
  * obtaining a copy of this software and associated documentation
@@ -1721,4 +1766,11 @@ inline size_t meshopt_remesh(float* destination, size_t max_triangle_count, cons
  * WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
  * FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
  * OTHER DEALINGS IN THE SOFTWARE.
+ *
+ * SPDX-FileCopyrightText: Copyright (c) 2016-2026 Arseny Kapoulkine
+ * SPDX-License-Identifier: MIT
+ *
+ * Modifications by NVIDIA are licensed Apache 2.0:
+ * SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-License-Identifier: Apache-2.0
  */

@@ -762,6 +762,9 @@ Files extracted from upstream repository:
 Patches:
 
 - `0001-clusterlod-abort.patch` (Berlenga: an output callback returning `clodAbort` stops `clodBuild`, so a cancelled mesh cluster build stops early)
+- `0002-edge-collapse-record.patch` (from https://github.com/nvpro-samples/vk_forest_ray_tracing `external/meshoptimizer`,
+  2c1831f8, NVIDIA's modifications under Apache-2.0, ported from meshoptimizer 1.0 to 1.3): `meshopt_simplifyWithRecord`
+  records every edge collapse and pruned vertex, for ommlod's feature-preserving simplifier
 
 
 ## mingw-std-threads
@@ -946,7 +949,8 @@ Files extracted from upstream repository:
 
 - `libs/ommlod/LICENSE` as `LICENSE.txt`
 - `libs/ommlod/include/ommlod.h`, `libs/ommlod/include/ommlod_gpu_types.h`
-- `libs/ommlod/src/ommlod_omm.cpp`, `libs/ommlod/src/ommlod_internal.h`, `libs/ommlod/src/ommlod_math.h`
+- `libs/ommlod/src/ommlod_omm.cpp`, `libs/ommlod/src/ommlod_simplifier.cpp`, `libs/ommlod/src/ommlod_internal.h`,
+  `libs/ommlod/src/ommlod_math.h`
 
 Patches:
 
@@ -954,6 +958,7 @@ Patches:
   Eigen, its only use of Eigen.
 - `0002-no-exceptions.patch` (Berlenga): builds without C++ exceptions, as Godot does (the entry points' catch of
   `std::bad_alloc` is left out then).
+- `0003-simplifier-no-exceptions.patch` (Berlenga): the same for `ommlod_simplifier.cpp`.
 
 
 ## openxr

@@ -88,3 +88,64 @@ transmission, so we are past the paper there.
 7. **RT-MLAS: design note only.** No 4090 benefit. Revisit if a cross-vendor extension appears.
 
 Recommended order: 1, then 3, then 2 after the step 4 numbers; 4 with 1; 5-7 as GPU lines only.
+
+## As built: proposal 1, plant levels that keep their cover (21 Dec)
+
+Paulo picked "All, in ranked order", then, after the measurement below, "Width-keeping stem levels".
+
+**What the paper's simplifier is.** NVIDIA's code (`libs/ommlod/src/ommlod_simplifier.cpp` with a patched
+meshoptimizer, `meshopt_simplifyWithRecord`) runs meshoptimizer once to its end and records every collapse. A first
+walk of each triangle's collapse chain finds the error at which each connected piece vanishes; every collapse above
+3% of that is undone. So a piece never loses more than detail far finer than itself.
+
+**Where the fork lost cover.** Trees were already safe: wood is simplified piece by piece within half its radius,
+and leaves are thinned with area kept (Cook et al. 2007). `PlantGenerator`'s herbs were not. Their non-leaf
+surfaces (stems, flowers, heads) took `ImporterMesh::generate_lods`, meshoptimizer with pruning. Probe
+`/tmp/flod` (cloud): each level is rasterised at its own switch distance (1 px = its error, 4x4 samples, three axes)
+against the full mesh. Stem cover at the first and last levels:
+
+| Species | Before, first level | Before, last level |
+|---|---|---|
+| horsetail | 74% | 0% |
+| fern | 82% | 5% |
+| bracken | 88% | 12% |
+| yarrow | 88% | 12% |
+
+**The paper's rule alone** keeps all of that cover, but it never simplifies a thin tube. On those ten species the
+far stems and flowers carried 29,356 triangles against 3,061.
+
+**As built** (`PlantGenerator::_feature_lods`):
+
+- Stems, the tubes `_add_stem` and `_add_stem_along` build, get their own levels:
+  - Rings are dropped where the centre line and radius stay within half the level's error (Douglas-Peucker).
+  - Once the error reaches half the radius, five sides become three. This is TreeGenerator's rule for wood.
+  - The three-sided stem is widened to the same mean width. For a convex section the mean width is its perimeter
+    over pi (Cauchy's formula), so cover seen from around the stem is kept. Its vertices are appended to the
+    surface and used only by those levels.
+- Everything else takes the paper's contraction or the importer's own simplification (normals weighted, copies
+  welded within 60 degrees, no pruning), whichever keeps the area with fewer triangles.
+  - No level may keep under 95% of the area. The paper's contraction alone lost 22% of heather petals at 0.03 mm.
+- `BERLENGA_PLANT_LODS=meshopt` restores the importer's chain for A/B.
+- Stages are now `plant_sets_v17` and `plant_variants_v14`.
+
+**Probe after:**
+- Stem cover stays between 92% and 110% at every level, on every species.
+- Petals and heads keep 98% to 100%.
+- Horsetail stems go 9,110 -> 2,112 triangles, bracken 3,040 -> 510.
+
+**Stills** (plants bench `--close=P --patch --far=25 --raster --taa`, lavapipe 1920x1080, against the same view with
+`mesh_lod/lod_change/threshold_pixels=0`):
+
+- Green cover matches full detail:
+  - Timothy: 1,405 px against 1,402 (the old chain had 1,359).
+  - Yarrow, without TAA: 8,302 against 8,369 (the old chain had 7,571, 9.5% short).
+- PSNR on 4x-averaged frames:
+  - Yarrow: 57.9 dB, against 58.8 for the old chain.
+  - Timothy: 53.8 dB, against 60.4.
+  - Timothy without shadows: 62.7 dB, against 67.0.
+- At 100% the crops read the same.
+- The lower PSNR comes from stems sitting up to the level's error off their full-detail line. The new levels spend
+  Godot's 1 px budget where the old chain's measured errors left it unused. Switching levels in 4x and 8x later
+  gave 64.9 and 65.6 dB (shadows off), at about the old chain's triangle total. So the levels follow the engine's
+  1 px contract as they are.
+- The path tracer traces LOD 0, so it does not change (`rendering/pathtracing/mesh_lod` off by default). Checked: yarrow patch at 25 m, 4 spp, new against old chain 107.8 dB.

@@ -281,6 +281,15 @@ private:
 		PackedInt32Array organs; // Per vertex: the basal organ it belongs to (0: the plant as a whole).
 		PackedColorArray colors; // Ambient occlusion guess, multiplies the albedo.
 		PackedInt32Array indices;
+		// The stems _add_stem() and _add_stem_along() built: their rings, for the stems' own distance levels (_feature_lods()).
+		struct Tube {
+			int first_vertex = 0;
+			int rings = 0;
+			int sides = 0;
+			int first_index = 0;
+			int index_count = 0;
+		};
+		LocalVector<Tube> tubes;
 	};
 	struct CardSurface {
 		int surface = -1; // Index in the ImporterMesh.
@@ -292,6 +301,7 @@ private:
 	};
 	bool _card_lods(const Builder &p_builder, CardSurface &r_cards) const;
 	static Ref<ArrayMesh> _ray_proxy(const Ref<ImporterMesh> &p_mesh, float &r_feature_size);
+	static Dictionary _feature_lods(Array &r_arrays, const LocalVector<Builder::Tube> &p_tubes);
 	// Shadow-only levels for the mesh's shadow mesh (leaves and stems merged sideways to the shadow texel).
 	static Ref<ArrayMesh> _shadow_texel_mesh(const Ref<ImporterMesh> &p_im, const Ref<ArrayMesh> &p_mesh);
 		enum Surface {

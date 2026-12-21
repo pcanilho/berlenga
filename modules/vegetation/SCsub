@@ -9,12 +9,14 @@ env_vegetation = env_modules.Clone()
 # GrassField3D's tile fill (docs/ideas/grass.md, stage 3a).
 env_vegetation.GLSL_HEADER("grass_fill.glsl")
 
-# NVIDIA's ommlod OBB-tree card generator (thirdparty/ommlod; proxy generation only), for PlantGenerator.add_ray_cards.
+# NVIDIA's ommlod (thirdparty/ommlod): the OBB-tree card generator for PlantGenerator.add_ray_cards and the
+# feature-preserving simplifier for plant distance levels (on meshoptimizer's edge collapse records, patch 0002).
 thirdparty_obj = []
 env_vegetation.Prepend(CPPPATH=["#thirdparty/ommlod/include"])
 env_thirdparty = env_vegetation.Clone()
 env_thirdparty.disable_warnings()
-env_thirdparty.add_source_files(thirdparty_obj, ["#thirdparty/ommlod/src/ommlod_omm.cpp"])
+env_thirdparty.Prepend(CPPPATH=["#thirdparty/meshoptimizer"])
+env_thirdparty.add_source_files(thirdparty_obj, ["#thirdparty/ommlod/src/ommlod_omm.cpp", "#thirdparty/ommlod/src/ommlod_simplifier.cpp"])
 env.modules_sources += thirdparty_obj
 
 module_obj = []
