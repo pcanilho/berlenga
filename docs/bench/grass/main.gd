@@ -71,6 +71,8 @@ extends Node3D
 #                    and an 8 m headland, one at stem elongation drilled across, one harvested stubble
 #                    with the combine's straw swaths; meadow round them, kept out of the fields
 #   --fields=stubble the same, from 1.7 m at the stubble's edge, over its swaths
+#   --clusters=0|1   animated plants traced from cluster BLASes rebuilt every frame (RTX Mega Geometry; default 1,
+#                    where the GPU has them) or from refitted BLASes under the update budget (0)
 #   --frames=N       frames before the capture (default 20; path traced, more until no surface waits for its first capture)
 #   --grass-density=N  blades per m2 of the tall grass near the camera (default: the field's, 120)
 #   --sun-yaw=D      sun heading in degrees (default 150, against the light; -30 lights the view from behind)
@@ -80,7 +82,7 @@ extends Node3D
 #   --ambient=K      the sky light's energy times K
 #   --sun-energy=E   the sun's energy (1; a scene's may be brighter)
 #   --shadow-max=M   the sun's shadow distance (default 100; a landscape's is thousands of metres)
-#   env GRASS_DIAG=noshadow|nosun|nograss|notrample|novf|vf1|nounder|bounce0|ssaa|ssao|fsr2: lighting diagnostics (grass.md, "Light inside the sward")
+#   env GRASS_DIAG=noshadow|nosun|nograss|notrample|novf|vf1|nounder|bounce0|ssaa|nossao|fsr2: lighting diagnostics (grass.md, "Light inside the sward")
 #   --flower-drifts=0  meadow flowers without their drifts (VegetationField3D.flower_drifts): the before frame
 #   --cpu-fill       build grass tiles on the CPU instead of the GPU fill (grass.md, stage 3a)
 #   --litter-wind=x,z  downwind lean of the leaf drift (VegetationField3D.litter_wind), e.g. 0.6,0
@@ -207,6 +209,8 @@ var realtime := 0.0 # --realtime[=S]: 1 spp, DLSS from S of the output, the fram
 # a 64 spp still after it (frozen, --pt-scale=1) give same-moment stills against a reference.
 var pt_scale := 1.0
 var time_frames := 240
+var time_ci := 0.0 # --time-ci=TOL: see _timing_settled()
+var _time_frames_set := false # --time-frames given (command line or shot): a fixed window
 var frame_gen := false
 var frame_gen_multiplier := 2
 var reflex_mode := -1
@@ -709,10 +713,14 @@ func _ready() -> void:
 			flood = Vector2(float(fp[0]), float(fp[1]) if fp.size() > 1 else 10.0)
 		elif a.begins_with("--spp="): spp = int(a.substr(6))
 		elif a.begins_with("--pt-debug="): pt_debug = int(a.substr(11))
+		elif a.begins_with("--clusters="): ProjectSettings.set_setting("rendering/pathtracing/cluster_acceleration_structures", a.substr(11) != "0")
 		elif a == "--realtime": realtime = 0.5
 		elif a.begins_with("--realtime="): realtime = float(a.substr(11))
 		elif a.begins_with("--pt-scale="): pt_scale = float(a.substr(11))
-		elif a.begins_with("--time-frames="): time_frames = int(a.substr(14))
+		elif a.begins_with("--time-frames="):
+			time_frames = int(a.substr(14))
+			_time_frames_set = true
+		elif a.begins_with("--time-ci="): time_ci = float(a.substr(10))
 		elif a == "--raster-time": raster_time = 8
 		elif a.begins_with("--raster-time="): raster_time = int(a.substr(14))
 		elif a == "--fg": frame_gen = true
@@ -1139,6 +1147,7 @@ void fragment() {
 	ALBEDO = a;
 	ROUGHNESS = 0.95;
 	SPECULAR = spec;
+	AO = grass_ground_ao(wp); // The sky through the sward over it (raster only).
 }
 """
 	gm.shader = gs
@@ -1263,10 +1272,16 @@ void fragment() {
 	if OS.get_environment("GRASS_DIAG").contains("ssaa"):
 		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
 		get_viewport().scaling_3d_scale = 2.0
-	# ssao: a normal-roughness prepass, as the game's raster tier has; fsr2: FSR 2 from half scale, so moving plants
-	# draw in the motion pass as with any upscaler (the visible-record filter's lavapipe check, gpu-driven-plants.md 5j).
-	if OS.get_environment("GRASS_DIAG").contains("ssao"):
-		env.ssao_enabled = true
+	# Raster stills run with SSAO, as the game's raster tier does (SSAO and SSR are raster only); nossao: without it.
+	# fsr2: FSR 2 from half scale, so moving plants draw in the motion pass as with any upscaler (the visible-record
+	# filter's lavapipe check, gpu-driven-plants.md 5j).
+	env.ssao_enabled = raster and not OS.get_environment("GRASS_DIAG").contains("nossao")
+	if OS.get_environment("GRASS_SSAO") != "":
+		# GRASS_SSAO=intensity,power: the AO's strength and curve (Environment defaults 2 and 1.5; 1,1 is the plain
+		# visibility a visibility-bitmask scan measures, BERLENGA_SSAO_BITMASK=1).
+		var sp := OS.get_environment("GRASS_SSAO").split(",")
+		env.ssao_intensity = float(sp[0])
+		env.ssao_power = float(sp[1]) if sp.size() > 1 else 1.0
 	if OS.get_environment("GRASS_DIAG").contains("fsr2"):
 		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR2
 		get_viewport().scaling_3d_scale = 0.5
@@ -4797,7 +4812,7 @@ func _load_shots(p_path: String) -> bool:
 	if test or far_match or not clip.is_empty():
 		push_error("--shots: not with --test, --far-match or --clip (one-run features)")
 		return false
-	_shot_cmd = {"raster": raster, "taa": get_viewport().use_taa, "spp": spp, "frames": frames, "out": out, "realtime": realtime, "time-frames": time_frames, "fg": frame_gen, "fg-mult": frame_gen_multiplier, "reflex": reflex_mode, "pt-scale": pt_scale}
+	_shot_cmd = {"raster": raster, "taa": get_viewport().use_taa, "spp": spp, "frames": frames, "out": out, "realtime": realtime, "time-frames": time_frames, "fg": frame_gen, "fg-mult": frame_gen_multiplier, "reflex": reflex_mode, "pt-scale": pt_scale, "time-frames-set": _time_frames_set}
 	for a in OS.get_cmdline_user_args():
 		for key in ["sr-preset", "rr-preset"]:
 			if a.begins_with("--%s=" % key):
@@ -4888,6 +4903,7 @@ func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 		_frame_gen_params(2 if fg_mult == 1 else fg_mult, reflex)
 		get_viewport().frame_generation = frame_gen
 	time_frames = int(p_shot.get("time-frames", _shot_cmd["time-frames"]))
+	_time_frames_set = p_shot.has("time-frames") or bool(_shot_cmd["time-frames-set"])
 	pt_scale = float(p_shot.get("pt-scale", _shot_cmd["pt-scale"]))
 	if _shot_i > 0:
 		_apply_shot_scene(p_shot)
@@ -4948,6 +4964,30 @@ func _next_shot() -> void:
 
 
 # --realtime: wall time of live frames (the wind keeps moving, so captures, cages and refits run as in a game).
+# --time-ci=TOL: a timed window that never set its frame count (--time-frames on the command line or the shot line)
+# stops once its median is known to TOL (0.01 = 1%): from 64 frames, every 16, it stops when the median's 95%
+# distribution-free interval (order statistics n/2 -+ 0.98 sqrt(n)) is within TOL of the median and the two halves'
+# medians agree within 2 TOL (no trend left). The default window stays the maximum. Between-repeat drift in one launch
+# (meadow 14 Dec: 9.7% across five "on" repeats) is far larger than what the frames past that point add (under 3%), so
+# the time is better spent on interleaved repeats (Kalibera and Jones, "Rigorous Benchmarking in Reasonable Time",
+# ISMM 2013: repeat at the level with the most variance). Spikes and p95 reads must keep a fixed --time-frames.
+static func _timing_settled(p_ms: PackedFloat64Array, p_tol: float) -> bool:
+	var n := p_ms.size()
+	if p_tol <= 0.0 or n < 64 or n % 16 != 0:
+		return false
+	var s := p_ms.duplicate()
+	s.sort()
+	var m := s[n / 2]
+	var h := 0.98 * sqrt(float(n))
+	var lo := s[maxi(0, int(n / 2.0 - h))]
+	var hi := s[mini(n - 1, int(ceil(n / 2.0 + h)))]
+	var a := p_ms.slice(0, n / 2)
+	var b := p_ms.slice(n / 2)
+	a.sort()
+	b.sort()
+	return (hi - lo) * 0.5 < p_tol * m and absf(a[a.size() / 2] - b[b.size() / 2]) < 2.0 * p_tol * m
+
+
 func _time_realtime() -> void:
 	# The weather sky's bakes first (WeatherMap3D.get_sky_not_ready_reasons(): without them the clouds cost about twice
 	# as much, which put a warm-up into the first ~20 s of every timed window), then 64 frames for its reprojection
@@ -4979,6 +5019,9 @@ func _time_realtime() -> void:
 		if grass and grass.get_tile_builds() != tb:
 			print("GRASS_TILE_BUILDS frame %d: %s more (near, ring, shell), %.1f ms" % [i, str(grass.get_tile_builds() - tb), ms[ms.size() - 1]])
 			tb = grass.get_tile_builds()
+		if not _time_frames_set and _timing_settled(ms, time_ci):
+			print("GRASS_TIME_CI settled at %d of %d frames (tol %.3f)" % [ms.size(), time_frames, time_ci])
+			break
 	# Every frame's time, in order: a pattern (every other frame slow, a run of slow frames) tells hitches apart.
 	var each := PackedStringArray()
 	for v in ms:

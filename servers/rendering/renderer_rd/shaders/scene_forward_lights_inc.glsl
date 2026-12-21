@@ -160,7 +160,7 @@ void light_compute(hvec3 N, hvec3 L, hvec3 V, half A, hvec3 light_color, bool is
 #undef inv_projection_matrix
 #define inv_projection_matrix scene_data_block.data.inv_projection_matrix
 
-	vec2 read_viewport_size = scene_data_block.data.viewport_size;
+	vec2 read_viewport_size = scene_data_block.data.viewport_size * vec2(scene_data_block.data.buffer_uv_scale_x, scene_data_block.data.buffer_uv_scale_y); // VIEWPORT_SIZE: the rendered part with dynamic resolution
 
 #ifdef LIGHT_BACKLIGHT_USED
 	vec3 backlight_highp = vec3(backlight);
@@ -1203,7 +1203,7 @@ void light_process_area(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 #undef inv_projection_matrix
 #define inv_projection_matrix scene_data_block.data.inv_projection_matrix
 
-	vec2 read_viewport_size = scene_data_block.data.viewport_size;
+	vec2 read_viewport_size = scene_data_block.data.viewport_size * vec2(scene_data_block.data.buffer_uv_scale_x, scene_data_block.data.buffer_uv_scale_y); // VIEWPORT_SIZE: the rendered part with dynamic resolution
 
 #ifdef LIGHT_BACKLIGHT_USED
 	vec3 backlight_highp = vec3(backlight);

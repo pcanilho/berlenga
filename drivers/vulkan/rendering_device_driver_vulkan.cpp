@@ -1272,6 +1272,7 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 		if (enabled_device_extension_names.has(VK_EXT_MESH_SHADER_EXTENSION_NAME)) {
 			mesh_shader_capabilities.supported = mesh_shader_features.meshShader;
 			mesh_shader_capabilities.task_supported = mesh_shader_features.meshShader && mesh_shader_features.taskShader;
+			mesh_shader_capabilities.multiview_supported = mesh_shader_features.meshShader && mesh_shader_features.multiviewMeshShader && multiview_capabilities.is_supported;
 		}
 		if (enabled_device_extension_names.has(VK_NV_CLUSTER_ACCELERATION_STRUCTURE_EXTENSION_NAME)) {
 			cluster_capabilities.supported = acceleration_structure_features.accelerationStructure && raytracing_capabilities.raytracing_pipeline_support &&
@@ -1513,6 +1514,7 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 			cluster_capabilities.instantiate_record_size = sizeof(VkClusterAccelerationStructureInstantiateClusterInfoNV);
 			cluster_capabilities.bottom_level_record_size = sizeof(VkClusterAccelerationStructureBuildClustersBottomLevelInfoNV);
 			cluster_capabilities.move_record_size = sizeof(VkClusterAccelerationStructureMoveObjectsInfoNV);
+			cluster_capabilities.triangle_record_size = sizeof(VkClusterAccelerationStructureBuildTriangleClusterInfoNV);
 			// A cluster of zero means the device can't build any.
 			if (cluster_capabilities.max_triangles_per_cluster == 0 || cluster_capabilities.max_vertices_per_cluster < 3) {
 				cluster_capabilities.supported = false;
@@ -1535,7 +1537,7 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 			}
 			mesh.preferred_mesh_work_group_invocations = mesh_shader_properties.maxPreferredMeshWorkGroupInvocations;
 			mesh.preferred_task_work_group_invocations = mesh_shader_properties.maxPreferredTaskWorkGroupInvocations;
-			print_verbose(vformat("- Vulkan mesh shading supported: up to %d vertices and %d primitives a mesh workgroup, task stage %s.", mesh.max_output_vertices, mesh.max_output_primitives, mesh.task_supported ? "yes" : "no"));
+			print_verbose(vformat("- Vulkan mesh shading supported: up to %d vertices and %d primitives a mesh workgroup, task stage %s, multiview %s.", mesh.max_output_vertices, mesh.max_output_primitives, mesh.task_supported ? "yes" : "no", mesh.multiview_supported ? "yes" : "no"));
 		}
 
 	}
@@ -1766,6 +1768,7 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 		mesh_shader_features.pNext = create_info_next;
 		mesh_shader_features.meshShader = VK_TRUE;
 		mesh_shader_features.taskShader = mesh_shader_capabilities.task_supported;
+		mesh_shader_features.multiviewMeshShader = mesh_shader_capabilities.multiview_supported;
 		create_info_next = &mesh_shader_features;
 	}
 
@@ -1934,6 +1937,12 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 			device_functions.GetRayTracingShaderGroupHandlesKHR = PFN_vkGetRayTracingShaderGroupHandlesKHR(functions.GetDeviceProcAddr(vk_device, "vkGetRayTracingShaderGroupHandlesKHR"));
 			device_functions.CmdTraceRaysKHR = PFN_vkCmdTraceRaysKHR(functions.GetDeviceProcAddr(vk_device, "vkCmdTraceRaysKHR"));
 			device_functions.GetRayTracingShaderGroupStackSizeKHR = PFN_vkGetRayTracingShaderGroupStackSizeKHR(functions.GetDeviceProcAddr(vk_device, "vkGetRayTracingShaderGroupStackSizeKHR"));
+		}
+
+		if (enabled_device_extension_names.has(VK_EXT_MESH_SHADER_EXTENSION_NAME)) {
+			device_functions.CmdDrawMeshTasksEXT = PFN_vkCmdDrawMeshTasksEXT(functions.GetDeviceProcAddr(vk_device, "vkCmdDrawMeshTasksEXT"));
+			device_functions.CmdDrawMeshTasksIndirectEXT = PFN_vkCmdDrawMeshTasksIndirectEXT(functions.GetDeviceProcAddr(vk_device, "vkCmdDrawMeshTasksIndirectEXT"));
+			device_functions.CmdDrawMeshTasksIndirectCountEXT = PFN_vkCmdDrawMeshTasksIndirectCountEXT(functions.GetDeviceProcAddr(vk_device, "vkCmdDrawMeshTasksIndirectCountEXT"));
 		}
 
 		if (enabled_device_extension_names.has(VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME)) {
@@ -4072,6 +4081,34 @@ struct FormatCandidate {
 	RDD::ColorSpace rdd_colorspace;
 };
 
+// HDR10 (BT.2100 PQ, Rec. 2020, 10-bit) swap chain candidates. Both packings are listed because drivers expose
+// one or the other (NVIDIA on Windows: A2B10G10R10; Android: A2B10G10R10; some AMD/Mesa: A2R10G10B10).
+static void _push_hdr10_candidates(FixedVector<FormatCandidate, 8> &r_candidates) {
+	r_candidates.push_back({ VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_COLOR_SPACE_HDR10_ST2084_EXT, RDD::COLOR_SPACE_REC2020_NONLINEAR_ST2084 });
+	r_candidates.push_back({ VK_FORMAT_A2R10G10B10_UNORM_PACK32, VK_COLOR_SPACE_HDR10_ST2084_EXT, RDD::COLOR_SPACE_REC2020_NONLINEAR_ST2084 });
+}
+
+// Which HDR encoding the swap chain asks for first (display/window/hdr/output_encoding). Auto picks HDR10 when
+// DLSS Frame Generation can run on this device, since DLSS-G does not take scRGB FP16 back buffers (Streamline
+// DLSS-G programming guide, section 11.0), and on Android, whose HDR surfaces offer no linear Rec. 709.
+// Otherwise scRGB FP16 stays first: it keeps more precision and is what the Windows compositor blends in.
+static bool _hdr_output_prefers_hdr10() {
+	const int encoding = GLOBAL_GET_CACHED(int, "display/window/hdr/output_encoding");
+	if (encoding == 1) {
+		return false;
+	}
+	if (encoding == 2) {
+		return true;
+	}
+#ifdef ANDROID_ENABLED
+	return true;
+#elif defined(STREAMLINE_ENABLED)
+	return !Engine::get_singleton()->is_editor_hint() && Streamline::get_singleton() && Streamline::get_singleton()->get_capability(STREAMLINE_CAPABILITY_DLSS_G);
+#else
+	return false;
+#endif
+}
+
 bool RenderingDeviceDriverVulkan::_determine_swap_chain_format(RenderingContextDriver::SurfaceID p_surface, VkFormat &r_format, VkColorSpaceKHR &r_color_space, RDD::ColorSpace &r_rdd_color_space) {
 	DEV_ASSERT(p_surface != 0);
 
@@ -4107,8 +4144,13 @@ bool RenderingDeviceDriverVulkan::_determine_swap_chain_format(RenderingContextD
 	bool hdr_output_requested = context_driver->surface_get_hdr_output_enabled(p_surface);
 
 	// Determine which formats to prefer based on the requested capabilities.
-	FixedVector<FormatCandidate, 6> preferred_formats;
+	FixedVector<FormatCandidate, 8> preferred_formats;
 	if (hdr_output_requested) {
+		// Not where the window system manages the colour space (Wayland): it is told scRGB, not PQ.
+		const bool prefer_hdr10 = colorspace_supported && !context_driver->is_colorspace_externally_managed() && _hdr_output_prefers_hdr10();
+		if (prefer_hdr10) {
+			_push_hdr10_candidates(preferred_formats);
+		}
 		// Our preferred HDR format is 16-bit float + extended linear.
 		if (context_driver->is_colorspace_externally_managed()) {
 			// When the colorspace is managed externally to the driver we need to disable its color management.
@@ -4641,6 +4683,10 @@ RDD::DataFormat RenderingDeviceDriverVulkan::swap_chain_get_format(SwapChainID p
 			return DATA_FORMAT_R8G8B8A8_UNORM;
 		case VK_FORMAT_R16G16B16A16_SFLOAT:
 			return DATA_FORMAT_R16G16B16A16_SFLOAT;
+		case VK_FORMAT_A2R10G10B10_UNORM_PACK32:
+			return DATA_FORMAT_A2R10G10B10_UNORM_PACK32;
+		case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
+			return DATA_FORMAT_A2B10G10R10_UNORM_PACK32;
 		default:
 			DEV_ASSERT(false && "Unknown swap chain format.");
 			return DATA_FORMAT_MAX;
@@ -4687,8 +4733,12 @@ bool RenderingDeviceDriverVulkan::swap_chain_get_hdr_output_supported(SwapChainI
 	bool colorspace_supported = context_driver->is_colorspace_supported();
 
 	// Determine which formats to prefer based on the requested capabilities.
-	// Our preferred HDR format is 16-bit float + extended linear.
-	FixedVector<FormatCandidate, 2> hdr_formats;
+	// Our preferred HDR format is 16-bit float + extended linear; HDR10 counts too (frame generation, Android).
+	FixedVector<FormatCandidate, 8> hdr_formats;
+	// Not where the window system manages the colour space (Wayland): it is told scRGB, not PQ.
+	if (colorspace_supported && !context_driver->is_colorspace_externally_managed()) {
+		_push_hdr10_candidates(hdr_formats);
+	}
 	if (context_driver->is_colorspace_externally_managed()) {
 		// When the colorspace is managed externally to the driver we need to disable its color management.
 		// The colorspace which disables color management is VK_COLOR_SPACE_PASS_THROUGH_EXT.
@@ -6544,20 +6594,20 @@ void RenderingDeviceDriverVulkan::command_render_draw_indirect_count(CommandBuff
 
 void RenderingDeviceDriverVulkan::command_render_draw_mesh_tasks(CommandBufferID p_cmd_buffer, uint32_t p_x, uint32_t p_y, uint32_t p_z) {
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
-	vkCmdDrawMeshTasksEXT(command_buffer->vk_command_buffer, p_x, p_y, p_z);
+	device_functions.CmdDrawMeshTasksEXT(command_buffer->vk_command_buffer, p_x, p_y, p_z);
 }
 
 void RenderingDeviceDriverVulkan::command_render_draw_mesh_tasks_indirect(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, uint32_t p_draw_count, uint32_t p_stride) {
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	const BufferInfo *buf_info = (const BufferInfo *)p_indirect_buffer.id;
-	vkCmdDrawMeshTasksIndirectEXT(command_buffer->vk_command_buffer, buf_info->vk_buffer, p_offset, p_draw_count, p_stride);
+	device_functions.CmdDrawMeshTasksIndirectEXT(command_buffer->vk_command_buffer, buf_info->vk_buffer, p_offset, p_draw_count, p_stride);
 }
 
 void RenderingDeviceDriverVulkan::command_render_draw_mesh_tasks_indirect_count(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, BufferID p_count_buffer, uint64_t p_count_buffer_offset, uint32_t p_max_draw_count, uint32_t p_stride) {
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	const BufferInfo *indirect_buf_info = (const BufferInfo *)p_indirect_buffer.id;
 	const BufferInfo *count_buf_info = (const BufferInfo *)p_count_buffer.id;
-	vkCmdDrawMeshTasksIndirectCountEXT(command_buffer->vk_command_buffer, indirect_buf_info->vk_buffer, p_offset, count_buf_info->vk_buffer, p_count_buffer_offset, p_max_draw_count, p_stride);
+	device_functions.CmdDrawMeshTasksIndirectCountEXT(command_buffer->vk_command_buffer, indirect_buf_info->vk_buffer, p_offset, count_buf_info->vk_buffer, p_count_buffer_offset, p_max_draw_count, p_stride);
 }
 
 const RDD::MeshShaderCapabilities &RenderingDeviceDriverVulkan::get_mesh_shader_capabilities() {
@@ -7834,7 +7884,13 @@ static void _cluster_vk_inputs(const RDD::ClusterOperationLimits &p_limits, Clus
 	r_inputs.triangles.maxTotalVertexCount = p_limits.max_total_vertices;
 	// Lossless positions: the traced triangles are exactly the mesh's.
 	r_inputs.triangles.minPositionTruncateBitCount = 0;
-	r_inputs.info.opType = p_limits.operation == RDD::CLUSTER_OPERATION_BUILD_TEMPLATES ? VK_CLUSTER_ACCELERATION_STRUCTURE_OP_TYPE_BUILD_TRIANGLE_CLUSTER_TEMPLATE_NV : VK_CLUSTER_ACCELERATION_STRUCTURE_OP_TYPE_INSTANTIATE_TRIANGLE_CLUSTER_NV;
+	if (p_limits.operation == RDD::CLUSTER_OPERATION_BUILD_TEMPLATES) {
+		r_inputs.info.opType = VK_CLUSTER_ACCELERATION_STRUCTURE_OP_TYPE_BUILD_TRIANGLE_CLUSTER_TEMPLATE_NV;
+	} else if (p_limits.operation == RDD::CLUSTER_OPERATION_BUILD_TRIANGLES) {
+		r_inputs.info.opType = VK_CLUSTER_ACCELERATION_STRUCTURE_OP_TYPE_BUILD_TRIANGLE_CLUSTER_NV;
+	} else {
+		r_inputs.info.opType = VK_CLUSTER_ACCELERATION_STRUCTURE_OP_TYPE_INSTANTIATE_TRIANGLE_CLUSTER_NV;
+	}
 	r_inputs.info.opInput.pTriangleClusters = &r_inputs.triangles;
 }
 
@@ -7890,6 +7946,73 @@ void RenderingDeviceDriverVulkan::cluster_encode_template(const ClusterTemplateR
 	}
 	memcpy(r_dst, &info, sizeof(info));
 #endif
+}
+
+void RenderingDeviceDriverVulkan::cluster_encode_triangles(const ClusterTriangleRecord &p_record, uint8_t *r_dst) {
+#if VULKAN_RAYTRACING_ENABLED
+	VkClusterAccelerationStructureBuildTriangleClusterInfoNV info = {};
+	info.clusterID = p_record.cluster_id;
+	info.triangleCount = p_record.triangle_count;
+	info.vertexCount = p_record.vertex_count;
+	info.positionTruncateBitCount = 0; // Lossless, as the templates.
+	info.indexType = p_record.index_size == 1 ? VK_CLUSTER_ACCELERATION_STRUCTURE_INDEX_FORMAT_8BIT_NV : (p_record.index_size == 4 ? VK_CLUSTER_ACCELERATION_STRUCTURE_INDEX_FORMAT_32BIT_NV : VK_CLUSTER_ACCELERATION_STRUCTURE_INDEX_FORMAT_16BIT_NV);
+	info.baseGeometryIndexAndGeometryFlags.geometryIndex = p_record.geometry_index;
+	info.baseGeometryIndexAndGeometryFlags.geometryFlags = _cluster_vk_geometry_flags(p_record.geometry_flags);
+	info.indexBufferStride = uint16_t(p_record.index_size);
+	info.vertexBufferStride = uint16_t(p_record.vertex_stride);
+	info.indexBuffer = p_record.index_address;
+	info.vertexBuffer = p_record.vertex_address;
+	// The index format and stride whether or not there is a micromap (0 disables it), so records written on the GPU
+	// from one prototype need only the two addresses (cluster_get_triangle_record_layout()).
+	info.opacityMicromapIndexType = VK_CLUSTER_ACCELERATION_STRUCTURE_INDEX_FORMAT_32BIT_NV;
+	info.opacityMicromapIndexBufferStride = sizeof(int32_t);
+	if (p_record.opacity_micromap_address != 0) {
+		info.opacityMicromapArray = p_record.opacity_micromap_address;
+		info.opacityMicromapIndexBuffer = p_record.opacity_micromap_index_address;
+	}
+	memcpy(r_dst, &info, sizeof(info));
+#endif
+}
+
+RenderingDeviceDriver::ClusterTriangleRecordLayout RenderingDeviceDriverVulkan::cluster_get_triangle_record_layout() {
+	ClusterTriangleRecordLayout layout;
+#if VULKAN_RAYTRACING_ENABLED
+	using Info = VkClusterAccelerationStructureBuildTriangleClusterInfoNV;
+	// The counts are C bit fields after clusterFlags: find their word and bits from the struct itself.
+	auto bit_of = [](const Info &p_info, uint32_t &r_word, uint32_t &r_shift) {
+		const uint32_t *words = reinterpret_cast<const uint32_t *>(&p_info);
+		for (uint32_t w = 0; w < sizeof(Info) / 4; w++) {
+			if (words[w] != 0) {
+				r_word = w;
+				r_shift = 0;
+				while (((words[w] >> r_shift) & 1u) == 0) {
+					r_shift++;
+				}
+				return true;
+			}
+		}
+		return false;
+	};
+	Info probe = {};
+	probe.triangleCount = 1;
+	uint32_t triangle_word = 0;
+	uint32_t vertex_word = 0;
+	bool ok = bit_of(probe, triangle_word, layout.triangle_count_shift);
+	probe = {};
+	probe.vertexCount = 1;
+	ok = ok && bit_of(probe, vertex_word, layout.vertex_count_shift);
+	ERR_FAIL_COND_V(!ok || triangle_word != vertex_word, ClusterTriangleRecordLayout());
+	static_assert(sizeof(Info) % 4 == 0 && offsetof(Info, indexBuffer) % 4 == 0 && offsetof(Info, vertexBuffer) % 4 == 0);
+	static_assert(offsetof(Info, opacityMicromapArray) % 4 == 0 && offsetof(Info, opacityMicromapIndexBuffer) % 4 == 0);
+	layout.size = sizeof(Info);
+	layout.cluster_id_offset = offsetof(Info, clusterID);
+	layout.counts_offset = triangle_word * 4;
+	layout.index_address_offset = offsetof(Info, indexBuffer);
+	layout.vertex_address_offset = offsetof(Info, vertexBuffer);
+	layout.opacity_micromap_address_offset = offsetof(Info, opacityMicromapArray);
+	layout.opacity_micromap_index_address_offset = offsetof(Info, opacityMicromapIndexBuffer);
+#endif
+	return layout;
 }
 
 void RenderingDeviceDriverVulkan::cluster_encode_instantiate(const ClusterInstantiateRecord &p_record, uint8_t *r_dst) {
@@ -7958,6 +8081,8 @@ void RenderingDeviceDriverVulkan::command_build_clusters(CommandBufferID p_cmd_b
 	uint32_t record_size = cluster_capabilities.instantiate_record_size;
 	if (p_build.limits.operation == CLUSTER_OPERATION_BUILD_TEMPLATES) {
 		record_size = cluster_capabilities.template_record_size;
+	} else if (p_build.limits.operation == CLUSTER_OPERATION_BUILD_TRIANGLES) {
+		record_size = cluster_capabilities.triangle_record_size;
 	} else if (p_build.limits.operation == CLUSTER_OPERATION_BUILD_BOTTOM_LEVEL) {
 		record_size = cluster_capabilities.bottom_level_record_size;
 	} else if (p_build.limits.operation == CLUSTER_OPERATION_MOVE_OBJECTS) {
@@ -8190,7 +8315,19 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::raytracing_pipeline_creat
 	const uint64_t libraries_start_usec = OS::get_singleton()->get_ticks_usec();
 	const uint64_t libraries_built_before = rt_library_build_count.get();
 
+	// A hit group with no shaders has no stage for a library of its own (a library needs at least one stage,
+	// VUID-VkRayTracingPipelineCreateInfoKHR-pLibraryInfo-07999): it is one of the link's own groups instead, and
+	// the group handles are remapped to the caller's order (rt_group_remaps).
+	auto _is_empty = [](const HitGroup &p_hg) {
+		return p_hg.closest_hit_shader_index == UINT32_MAX && p_hg.any_hit_shader_index == UINT32_MAX && p_hg.intersection_shader_index == UINT32_MAX;
+	};
+	uint32_t empty_count = 0;
+	for (uint32_t i = 0; i < p_hit_groups.size(); i++) {
+		empty_count += _is_empty(p_hit_groups[i]) ? 1 : 0;
+	}
+
 	// Hit group libraries, then callable libraries: the link appends library groups in this order, after its own.
+	// Entries of empty hit groups stay null and are left out of the link.
 	LocalVector<RaytracingPipelineID> libraries;
 	libraries.resize(p_hit_groups.size() + p_callable_shader_indices.size());
 	if (_rt_parallel_library_builds()) {
@@ -8203,6 +8340,10 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::raytracing_pipeline_creat
 		HashMap<uint64_t, LocalVector<uint32_t>> by_hash;
 		for (uint32_t i = 0; i < p_hit_groups.size(); i++) {
 			const HitGroup &hg = p_hit_groups[i];
+			if (_is_empty(hg)) {
+				unique_of[i] = UINT32_MAX;
+				continue;
+			}
 			const uint64_t h = hash_murmur3_one_32(hg.intersection_shader_index, hash_murmur3_one_32(hg.any_hit_shader_index, hash_murmur3_one_32(hg.closest_hit_shader_index)));
 			LocalVector<uint32_t> &same_hash = by_hash[h];
 			uint32_t found = UINT32_MAX;
@@ -8227,6 +8368,9 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::raytracing_pipeline_creat
 		};
 		_rt_parallel_for(uniques.size(), build);
 		for (uint32_t i = 0; i < p_hit_groups.size(); i++) {
+			if (unique_of[i] == UINT32_MAX) {
+				continue; // Empty: one of the link's own groups.
+			}
 			libraries[i] = unique_libraries[unique_of[i]];
 			if (!libraries[i]) {
 				return RaytracingPipelineID();
@@ -8234,6 +8378,9 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::raytracing_pipeline_creat
 		}
 	} else {
 		for (uint32_t i = 0; i < p_hit_groups.size(); i++) {
+			if (_is_empty(p_hit_groups[i])) {
+				continue; // One of the link's own groups.
+			}
 			libraries[i] = _rt_get_or_build_hit_group_library(p_shaders, p_hit_groups[i], UINT32_MAX, p_max_trace_recursion_depth, p_layout_defining_shader);
 			if (!libraries[i]) {
 				return RaytracingPipelineID();
@@ -8257,6 +8404,45 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::raytracing_pipeline_creat
 		}
 	}
 
+	// The empty hit groups (the link's own) and the libraries that remain, in the caller's order.
+	LocalVector<HitGroup> own_empty_hit_groups;
+	own_empty_hit_groups.resize(empty_count);
+	if (empty_count > 0) {
+		LocalVector<RaytracingPipelineID> linked_libraries;
+		for (const RaytracingPipelineID &library : libraries) {
+			if (library) {
+				linked_libraries.push_back(library);
+			}
+		}
+		libraries = linked_libraries;
+	}
+	// Caller's group index -> Vulkan group index of the link, given where the link puts raygen and miss groups
+	// (p_general_first: the link's own empty groups, then the general library's raygen and miss groups).
+	const uint32_t raygen_count = p_raygen_shader_indices.size();
+	const uint32_t miss_count = p_miss_shader_indices.size();
+	auto _register_remap = [&](RaytracingPipelineID p_linked, bool p_general_first) {
+		if (!p_linked || empty_count == 0) {
+			return;
+		}
+		LocalVector<uint32_t> group_map;
+		group_map.resize(raygen_count + miss_count + p_hit_groups.size() + p_callable_shader_indices.size());
+		const uint32_t general_at = p_general_first ? empty_count : 0;
+		const uint32_t empty_at = p_general_first ? 0 : raygen_count + miss_count;
+		uint32_t next_empty = empty_at;
+		uint32_t next_library = empty_count + raygen_count + miss_count;
+		for (uint32_t i = 0; i < raygen_count + miss_count; i++) {
+			group_map[i] = general_at + i;
+		}
+		for (uint32_t i = 0; i < p_hit_groups.size(); i++) {
+			group_map[raygen_count + miss_count + i] = _is_empty(p_hit_groups[i]) ? next_empty++ : next_library++;
+		}
+		for (uint32_t i = 0; i < p_callable_shader_indices.size(); i++) {
+			group_map[raygen_count + miss_count + p_hit_groups.size() + i] = next_library++;
+		}
+		MutexLock lock(rt_group_remap_mutex);
+		rt_group_remaps[p_linked.id] = group_map;
+	};
+
 	if (_rt_general_library_enabled()) {
 		// Raygen and miss from a library of their own, cached like the hit groups, so the link compiles nothing:
 		// its groups keep their order (the first library's groups come first, as the link's own groups did).
@@ -8274,14 +8460,16 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::raytracing_pipeline_creat
 			}
 			libraries.insert(0, general);
 			const uint64_t link_start_usec = OS::get_singleton()->get_ticks_usec();
-			const RaytracingPipelineID linked = _rt_pipeline_link(VectorView<PipelineShader>(), VectorView<uint32_t>(), VectorView<uint32_t>(), VectorView<HitGroup>(), libraries, p_max_trace_recursion_depth, p_layout_defining_shader);
+			const RaytracingPipelineID linked = _rt_pipeline_link(VectorView<PipelineShader>(), VectorView<uint32_t>(), VectorView<uint32_t>(), VectorView<HitGroup>(own_empty_hit_groups), libraries, p_max_trace_recursion_depth, p_layout_defining_shader);
 			_rt_link_timing_print(libraries.size(), rt_library_build_count.get() - libraries_built_before, link_start_usec - libraries_start_usec, OS::get_singleton()->get_ticks_usec() - link_start_usec, false);
+			_register_remap(linked, true);
 			return linked;
 		}
 	}
 	const uint64_t link_start_usec = OS::get_singleton()->get_ticks_usec();
-	const RaytracingPipelineID linked = _rt_pipeline_link(own_shaders, own_raygen_indices, own_miss_indices, VectorView<HitGroup>(), libraries, p_max_trace_recursion_depth, p_layout_defining_shader);
+	const RaytracingPipelineID linked = _rt_pipeline_link(own_shaders, own_raygen_indices, own_miss_indices, VectorView<HitGroup>(own_empty_hit_groups), libraries, p_max_trace_recursion_depth, p_layout_defining_shader);
 	_rt_link_timing_print(libraries.size(), rt_library_build_count.get() - libraries_built_before, link_start_usec - libraries_start_usec, OS::get_singleton()->get_ticks_usec() - link_start_usec, own_shaders.size() > 0);
+	_register_remap(linked, false);
 	return linked;
 #else
 	return RaytracingPipelineID();
@@ -8600,6 +8788,10 @@ void RenderingDeviceDriverVulkan::raytracing_pipeline_free(RaytracingPipelineID 
 	}
 #endif
 #if VULKAN_RAYTRACING_ENABLED
+	{
+		MutexLock lock(rt_group_remap_mutex);
+		rt_group_remaps.erase(p_pipeline.id);
+	}
 	vkDestroyPipeline(vk_device, (VkPipeline)p_pipeline.id, nullptr);
 #endif
 }
@@ -8611,8 +8803,22 @@ bool RenderingDeviceDriverVulkan::raytracing_pipeline_get_shader_group_handles(R
 			false,
 			vformat("Data stride (%d) must be greater than or equal to the size of the shader group handles (%d).", p_data_stride_bytes, raytracing_capabilities.shader_group_handle_size));
 
+	// The caller's group order, as the link placed the groups (rt_group_remaps; absent: the same order).
+	LocalVector<uint32_t> group_map;
+	{
+		MutexLock lock(rt_group_remap_mutex);
+		const LocalVector<uint32_t> *found = rt_group_remaps.getptr(p_pipeline.id);
+		if (found) {
+			group_map = *found;
+		}
+	}
 	for (uint32_t i = 0; i < p_group_indices.size(); i++) {
-		VkResult err = device_functions.GetRayTracingShaderGroupHandlesKHR(vk_device, (VkPipeline)p_pipeline.id, p_group_index_offset + p_group_indices[i], 1, raytracing_capabilities.shader_group_handle_size, r_data);
+		uint32_t group = p_group_index_offset + p_group_indices[i];
+		if (!group_map.is_empty()) {
+			ERR_FAIL_UNSIGNED_INDEX_V(group, group_map.size(), false);
+			group = group_map[group];
+		}
+		VkResult err = device_functions.GetRayTracingShaderGroupHandlesKHR(vk_device, (VkPipeline)p_pipeline.id, group, 1, raytracing_capabilities.shader_group_handle_size, r_data);
 		ERR_FAIL_COND_V_MSG(err != VK_SUCCESS, false, vformat("Couldn't get Vulkan raytracing shader group handles (VkResult error %d).", err));
 		r_data += p_data_stride_bytes;
 	}

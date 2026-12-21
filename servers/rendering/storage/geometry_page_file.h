@@ -34,7 +34,7 @@
 class GeometryPageFile {
 public:
 	static constexpr uint32_t MAGIC = 0x46474542; // "BEGF"
-	static constexpr uint32_t VERSION = 1;
+	static constexpr uint32_t VERSION = 2; // 2: pages zstd-compressed when that makes them smaller.
 
 	struct FileHeader {
 		uint32_t magic = MAGIC;
@@ -49,8 +49,8 @@ public:
 
 	struct PageEntry {
 		uint64_t offset = 0;
-		uint32_t size = 0;
-		uint32_t pad = 0;
+		uint32_t size = 0; // Bytes in the file.
+		uint32_t raw_size = 0; // The page's own size when stored zstd-compressed; 0: stored as it is.
 	};
 	static_assert(sizeof(PageEntry) == 16);
 

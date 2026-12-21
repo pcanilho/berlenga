@@ -451,6 +451,8 @@ public:
 
 	FUNC2(mesh_set_custom_aabb, RID, const AABB &)
 	FUNC2(mesh_set_cluster_lod, RID, bool)
+	FUNC2(mesh_set_cluster_foliage, RID, bool)
+	FUNC2R(PackedStringArray, mesh_bake_geometry_pages, RID, const String &)
 	FUNC1RC(AABB, mesh_get_custom_aabb, RID)
 
 	FUNC2(mesh_set_path, RID, const String &)
@@ -1012,6 +1014,7 @@ public:
 	FUNC2(mesh_set_parts, RID, const TypedArray<RID> &)
 	FUNC1RC(TypedArray<RID>, mesh_get_parts, RID)
 	FUNC2(mesh_set_parts_thinning, RID, float)
+	FUNC3(mesh_set_parts_ray_planes, RID, RID, float)
 
 	FUNC2(instance_set_base, RID, RID)
 	FUNC2(instance_set_scenario, RID, RID)
@@ -1046,6 +1049,7 @@ public:
 	FUNC2(instance_geometry_set_cast_shadows_setting, RID, RSE::ShadowCastingSetting)
 	FUNC2(instance_geometry_set_shadow_renderers, RID, BitField<RSE::ShadowRenderer>)
 	FUNC2(instance_geometry_set_rt_blas_update, RID, RSE::RTBlasUpdate)
+	FUNC2(instance_set_rt_rest_variants, RID, const TypedArray<RID> &)
 	FUNC2(instance_geometry_set_material_override, RID, RID)
 	FUNC2(instance_geometry_set_material_overlay, RID, RID)
 

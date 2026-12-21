@@ -121,8 +121,31 @@ materials.
 - Lavapipe, 640x360, 54 dense spheres + one near sphere + ground, TAA off, SSAO on, one frame each:
   cluster LOD on, edge 2 px: 126 clusters in software, 1 pixel differs (1/255) from software raster off.
   Cluster LOD off, every cluster that fits (BERLENGA_SW_RASTER_ALL=1): 2,641 clusters, 1 pixel differs (1/255).
-- Not built yet: vertices shared through shared memory per cluster (each thread transforms its three corners),
-  MultiMesh records, streamed page pairs (PR 546), a per-cluster longest-edge bound from the build.
+- Not built yet: MultiMesh records, streamed page pairs (PR 546).
+
+## Vertex reuse (16 Dec 2026, off by default)
+
+Each thread used to fetch and transform its triangle's three corners, so a cluster of 128 triangles did 384 transforms
+for at most 128 distinct vertices.
+- Latest sources first: CuRast (Schuetz et al., EGSR 2026) still transforms per triangle and names "independently
+  processing potentially shared vertices multiple times" as a cost, pointing at Nanite's per-vertex shared-memory pass
+  as the improvement. Nanite (UE 5.7 source walkthrough, 2026) and NVIDIA's vk_lod_clusters
+  (`render_raster_clusters_sw.comp.glsl`, `s_vertices`) both transform the cluster's own vertex list into shared memory,
+  barrier, then rasterize one triangle per thread from local indices. Both need the cluster's local vertex list from
+  the build; deduplicating at run time in shared memory (a hash per workgroup) is not what either does.
+- As built: `_mesh_cluster_local_data()` (mesh_storage.cpp) runs after either cluster build (flat levels and the LOD
+  hierarchy), on the worker: per cluster its distinct vertex indices in first-use order (at most 128, else the cluster
+  keeps the per-corner path), and per triangle one uint of three 8-bit local corners plus the list length. Stored in a
+  device-addressable buffer per level, `triangles + indices` uints (about 1.3x the cluster index buffer), only when
+  `rendering/gpu_driven/software_raster` and `software_raster_vertex_reuse` are on as meshes load
+  (env `BERLENGA_SW_RASTER_VERTEX_REUSE=0/1`). The job carries its address (uints 9-11).
+- `software_raster.glsl`: if the cluster has a list, threads transform `lv = tid, tid + 128, ...` into shared
+  `s_window` / `s_depth` / `s_behind`, `barrier()`, then each triangle reads its three corners from shared memory. The
+  per-vertex maths is the same function as before, so the image does not change.
+- Lavapipe, 640x360, the 54-sphere scene, every cluster in software (2,641 clusters): Software Raster stage median
+  10.19 -> 8.57 ms and 10.80 -> 8.71 ms (two pairs, -16% / -19%), on vs off byte-identical. Cluster LOD on (126
+  clusters listed): byte-identical, stage time unchanged (fixed seed and emit costs dominate). The 4090 decides
+  (pc-jobs/next-batch-sw-vertex-reuse.md).
 
 ## Sources
 
@@ -134,3 +157,17 @@ materials.
 - Epic Games, "Nanite GPU Driven Materials", GDC 2024.
 - Pineda, "A Parallel Algorithm for Polygon Rasterization", SIGGRAPH 1988.
 - Burns and Hunt, "The Visibility Buffer", JCGT 2013.
+
+## Longest-edge split (16 Dec 2026, off by default)
+
+The split estimated a cluster's mean triangle edge from its projected radius and triangle count (a disc of T
+triangles). Nanite keeps each cluster's edge length from the build (FPackedCluster `LODErrorAndEdgeLength`) and sends a
+cluster to hardware once that edge, projected, passes `r.Nanite.MinPixelsPerEdgeHW` (32 px by default).
+- As built: both cluster builders store the cluster's longest triangle edge (mesh units, float bits) in the table row's
+  `range.z` (0: not stored, the estimate stays). With `rendering/gpu_driven/software_raster_edge_bound` (env
+  `BERLENGA_SW_RASTER_EDGE_BOUND`, cluster job flag 32) the cull projects it at the cluster's nearest depth
+  (`depth - radius`) and compares it with `software_raster_max_edge_px`, which then means the longest edge.
+- Lavapipe, 54-sphere scene, image unchanged either way (1 px 1/255). Cluster LOD off: 2,609 -> 2,580 clusters listed at
+  2 px. Cluster LOD on: at 2 px the longest edges of the hierarchy's clusters are all longer, 126 -> 0 listed; at 4 /
+  8 / 16 px 127 / 158 / 163. The threshold for the longest edge is therefore not the mean-edge 2 px; the 4090 job
+  sweeps 2-32 px on the valley rocks before any default.

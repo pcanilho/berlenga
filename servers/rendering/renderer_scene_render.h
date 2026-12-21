@@ -32,6 +32,8 @@
 
 #include "core/math/projection.h"
 #include "core/object/message_queue.h"
+#include "core/templates/hash_map.h"
+#include "core/templates/local_vector.h"
 #include "core/templates/paged_array.h"
 #include "servers/rendering/renderer_geometry_instance.h"
 #include "servers/rendering/rendering_server_types.h"
@@ -277,6 +279,9 @@ public:
 	int environment_get_pathtracing_max_bounces(RID p_env) const;
 	RSE::PathtracingDenoiser environment_get_pathtracing_denoiser(RID p_env) const;
 	virtual bool pathtracing_is_used(RID p_env, RID p_viewport) const { return false; }
+	// False when the path tracer draws only its screen overlays from the culled raster list (traced transparency):
+	// the cull then leaves out the raster-only work (pairing, occlusion buffer).
+	virtual bool pathtracing_uses_raster_list() const { return true; }
 	// A raster frame that traces its diffuse GI (docs/ideas/raster-selective-rt-tier.md): the culler gathers the
 	// ray-traced instance lists for it but keeps the raster shadow work.
 	virtual bool raytraced_gi_is_used(RID p_env, RID p_viewport) const { return false; }
@@ -376,6 +381,9 @@ public:
 		const PagedArray<RenderGeometryInstance *> *instances = nullptr;
 		const PagedArray<RID> *lights = nullptr;
 		const PagedArray<RID> *decals = nullptr;
+		// instance_set_rt_rest_variants(): per variant set key (RenderGeometryInstanceBase::rt_rest_variant_set), its
+		// variants' geometry instances in order, null where one was freed. They are also listed in instances.
+		const HashMap<uint64_t, LocalVector<RenderGeometryInstance *>> *rest_variant_sets = nullptr;
 	};
 
 	struct CameraData {

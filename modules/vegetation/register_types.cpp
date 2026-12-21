@@ -82,6 +82,7 @@ void initialize_vegetation_module(ModuleInitializationLevel p_level) {
 		{ "grass_ground_view", "vec4" },
 		{ "grass_ground_dry", "vec4" },
 		{ "grass_ground_params", "vec4" },
+		{ "grass_canopy", "vec4" },
 		{ "crop_ground_map", "sampler2D" },
 		{ "crop_ground_plots", "sampler2D" },
 		{ "crop_ground_rect", "vec4" },

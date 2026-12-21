@@ -1193,7 +1193,24 @@ bool godotShadesBackfacingLight(MaterialProperties material) {
 // direct light NEE, denoiser G-buffers) so the indirect lobe and direct
 // lighting agree.
 float3 clampShadingNormal(float3 shading_n, float3 geometry_n, float3 V, float threshold) {
-#if RT_SHADING_NORMAL_CLAMP_ENABLED
+#ifdef RT_SHADING_NORMAL_ADAPT
+	// rendering/pathtracing/shading_normal_adaptation: Iray's local shading normal adaption (Keller et al. 2017, "The Iray
+	// Light Transport Simulation and Rendering System", appendix A.3). The shading normal stays as the material gave it
+	// while its mirror reflection of V leaves above the geometric surface; only where it would go below is the reflection
+	// pulled up to just above the tangent plane (its direction across the plane kept) and the normal made the half
+	// vector of V and that reflection. Unlike the lerp below it keeps normal maps and bent normals (grass blades' fold,
+	// a far sward's ground normal) at grazing views, where most far surfaces are seen, and it matches raster there.
+	const float lift = 0.01f; // sin of the least angle the adapted reflection keeps above the plane
+	float3 R = reflect(-V, shading_n);
+	float r_up = dot(R, geometry_n);
+	if (r_up >= lift || dot(V, geometry_n) <= 0.0f) {
+		return shading_n;
+	}
+	float3 r_flat = R - r_up * geometry_n;
+	float flat_len = length(r_flat);
+	float3 R_up = flat_len > 1e-6f ? r_flat * (sqrt(1.0f - lift * lift) / flat_len) + geometry_n * lift : geometry_n;
+	return normalize(V + R_up);
+#elif RT_SHADING_NORMAL_CLAMP_ENABLED
 	float NdotV_geo = dot(geometry_n, V);
 	if (NdotV_geo >= threshold) {
 		return shading_n;

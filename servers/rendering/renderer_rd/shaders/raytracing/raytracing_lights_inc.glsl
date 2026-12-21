@@ -751,7 +751,7 @@ vec3 lights_trace_shadow_ray_pipeline(vec3 origin, vec3 direction, float max_dis
 	shadow_ps.bsdf_pdf = 0.0;
 	shadow_ps.radiance = vec3(0.0);
 	shadow_ps.throughput = vec3(1.0);
-	shadow_ps.packed_bounces_flags = set_shadow_ray(0u);
+	shadow_ps.packed_bounces_flags = set_shadow_ray(rt_shadow_input_flags);
 	shadow_ps.rng_state = rng_state;
 	shadow_ps.hit_t = 0.0;
 	shadow_ps.offset_normal = vec3(0.0, 0.0, 1.0);
@@ -778,7 +778,7 @@ vec3 lights_trace_shadow_ray_pipeline(vec3 origin, vec3 direction, float max_dis
 	shadow_ps.bsdf_pdf = 0.0;
 	shadow_ps.radiance = vec3(0.0);
 	shadow_ps.throughput = vec3(1.0);
-	shadow_ps.packed_bounces_flags = set_shadow_ray(0u);
+	shadow_ps.packed_bounces_flags = set_shadow_ray(rt_shadow_input_flags);
 	shadow_ps.rng_state = rng_state;
 	shadow_ps.hit_t = 0.0;
 	shadow_ps.offset_normal = vec3(0.0, 0.0, 1.0);
@@ -1176,9 +1176,10 @@ bool light_reuse_enabled() {
 	if ((RT_FLAGS & RT_FLAG_LIGHT_REUSE_ENABLED) == 0u || get_rt_param(RT_PARAM_LIGHT_REUSE) < 0.5) {
 		return false;
 	}
-	uint pixels = RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y;
-	return rt_light_reuse.data[2] == RT_LAUNCH_SIZE.x && rt_light_reuse.data[3] == RT_LAUNCH_SIZE.y &&
-			uint(rt_light_reuse.data.length()) >= RT_LIGHT_REUSE_HEADER + 2u * pixels * RT_LIGHT_REUSE_STRIDE;
+	// Laid out on the reuse grid (rt_reuse_grid(), the allocation's size), this frame's render size inside it.
+	const uvec2 grid = rt_reuse_grid();
+	return rt_light_reuse.data[2] == grid.x && rt_light_reuse.data[3] == grid.y && all(lessThanEqual(RT_LAUNCH_SIZE.xy, grid)) &&
+			uint(rt_light_reuse.data.length()) >= RT_LIGHT_REUSE_HEADER + 2u * grid.x * grid.y * RT_LIGHT_REUSE_STRIDE;
 }
 
 uint light_reuse_state() {
@@ -1186,8 +1187,8 @@ uint light_reuse_state() {
 }
 
 uint light_reuse_base(uint p_slot, ivec2 p_pixel) {
-	uint pixels = RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y;
-	return RT_LIGHT_REUSE_HEADER + (p_slot * pixels + uint(p_pixel.y) * RT_LAUNCH_SIZE.x + uint(p_pixel.x)) * RT_LIGHT_REUSE_STRIDE;
+	const uvec2 grid = rt_reuse_grid();
+	return RT_LIGHT_REUSE_HEADER + (p_slot * grid.x * grid.y + rt_reuse_index(p_pixel)) * RT_LIGHT_REUSE_STRIDE;
 }
 
 LightReservoir light_reuse_load(uint p_slot, ivec2 p_pixel) {
@@ -1216,7 +1217,7 @@ void light_reuse_store(uint p_slot, ivec2 p_pixel, LightReservoir r) {
 // Last frame's reservoir at p_pixel, if its surface matches this one (seen where it was last
 // frame), with its light renumbered for this frame.
 bool light_reuse_load_prev(ivec2 p_pixel, vec3 p_pos, vec3 N, float p_eye_dist, out LightReservoir r) {
-	if (any(lessThan(p_pixel, ivec2(0))) || any(greaterThanEqual(p_pixel, ivec2(RT_LAUNCH_SIZE.xy)))) {
+	if (!rt_prev_inside(p_pixel)) {
 		return false;
 	}
 	r = light_reuse_load(1u - (light_reuse_state() & 1u), p_pixel);
@@ -1256,7 +1257,7 @@ bool lights_select_reused(vec3 hit_pos, vec3 N, uint instance_layers, uint p_reg
 	// Last frame's: this surface's own reservoir, then neighbours'.
 	if ((state & 2u) != 0u) {
 		float eye_dist = max(distance(light_reuse_eye, hit_pos), 0.01);
-		vec2 prev_px = vec2(pixel) + 0.5 + light_reuse_motion * vec2(RT_LAUNCH_SIZE.xy);
+		vec2 prev_px = rt_prev_pixel(pixel, light_reuse_motion);
 		LightReservoir r;
 		if (light_reuse_load_prev(ivec2(floor(prev_px)), light_reuse_prev_pos, N, eye_dist, r)) {
 			r.M = min(r.M, RT_LIGHT_REUSE_M_CAP);
@@ -1361,7 +1362,7 @@ void lights_reuse_carry(vec3 hit_pos, vec3 N) {
 	r.M = 0u;
 	if ((state & 2u) != 0u) {
 		float eye_dist = max(distance(light_reuse_eye, hit_pos), 0.01);
-		vec2 prev_px = vec2(pixel) + 0.5 + light_reuse_motion * vec2(RT_LAUNCH_SIZE.xy);
+		vec2 prev_px = rt_prev_pixel(pixel, light_reuse_motion);
 		if (!light_reuse_load_prev(ivec2(floor(prev_px)), light_reuse_prev_pos, N, eye_dist, r)) {
 			r.light = ~0u;
 			r.W = 0.0;

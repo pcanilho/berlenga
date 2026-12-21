@@ -41,10 +41,14 @@ bool GeometryPagePool::initialize(RenderingDevice *p_rd, PageSource p_source, vo
 		creation_bits.set_flag(RenderingDevice::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
 		creation_bits.set_flag(RenderingDevice::BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT);
 	}
-	buffer = rd->storage_buffer_create(uint32_t(buffer_size), {}, 0, creation_bits);
+	const bool device_address = creation_bits.has_flag(RenderingDevice::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
+	// Room to align slot 0 (see slot_base): a dedicated allocation is aligned already, a suballocated one is not.
+	const uint64_t allocation_size = buffer_size + (device_address ? PAGE_BYTES : 0);
+	buffer = rd->storage_buffer_create(uint32_t(allocation_size), {}, 0, creation_bits);
 	ERR_FAIL_COND_V_MSG(buffer.is_null(), false, vformat("Could not create the %d MB geometry pool.", int64_t(buffer_size / (1024 * 1024))));
 	rd->set_resource_name(buffer, "Geometry pool"); // RD memory categories: geometry_pool.
-	address = creation_bits.has_flag(RenderingDevice::BUFFER_CREATION_DEVICE_ADDRESS_BIT) ? rd->buffer_get_device_address(buffer) : 0;
+	address = device_address ? rd->buffer_get_device_address(buffer) : 0;
+	slot_base = address != 0 ? ((address + PAGE_BYTES - 1) & ~uint64_t(PAGE_BYTES - 1)) - address : 0;
 
 	GeometryPageResidency::Settings settings;
 	settings.slot_count = uint32_t(buffer_size / PAGE_BYTES);
@@ -61,6 +65,7 @@ void GeometryPagePool::finalize() {
 	buffer = RID();
 	buffer_size = 0;
 	address = 0;
+	slot_base = 0;
 }
 
 GeometryPagePool::Frame GeometryPagePool::process() {
@@ -83,6 +88,6 @@ GeometryPagePool::Frame GeometryPagePool::process() {
 
 void GeometryPagePool::upload(uint32_t p_slot, const uint8_t *p_data, uint32_t p_size) {
 	ERR_FAIL_COND(buffer.is_null() || p_size == 0 || p_size > PAGE_BYTES);
-	ERR_FAIL_COND(get_slot_offset(p_slot) + PAGE_BYTES > buffer_size);
+	ERR_FAIL_COND((uint64_t(p_slot) + 1) * PAGE_BYTES > buffer_size);
 	rd->buffer_update(buffer, uint32_t(get_slot_offset(p_slot)), p_size, p_data);
 }

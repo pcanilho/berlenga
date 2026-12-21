@@ -45,6 +45,7 @@
 #include "servers/rendering/renderer_rd/page_feedback_rd.h"
 #include "servers/rendering/renderer_rd/pipeline_cache_rd.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
+#include "servers/rendering/renderer_rd/storage_rd/geometry_page_raster.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/best_fit_normal.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/depth_pyramid.glsl.gen.h"
@@ -676,7 +677,7 @@ protected:
 
 	// Two-layer refraction (depth peeling): draws the screen-reading surfaces behind the front ones into the scene
 	// and into a second screen copy beside the opaque one, so the transparent pass's refraction (water, glass) shows them.
-	void _render_refraction_second_layer(const RenderDataRD *p_render_data, const Ref<RenderSceneBuffersRD> &p_rb, const Ref<RenderBufferDataForwardClustered> &p_rb_data, RID p_radiance_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_color_pass_flags, bool p_reverse_cull, const SceneShaderForwardClustered::ShaderSpecialization &p_base_specialization, bool p_no_fog, const Size2i &p_screen_size, const Color &p_default_bg_color);
+	void _render_refraction_second_layer(const RenderDataRD *p_render_data, const Ref<RenderSceneBuffersRD> &p_rb, const Ref<RenderBufferDataForwardClustered> &p_rb_data, RID p_radiance_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_color_pass_flags, bool p_reverse_cull, const SceneShaderForwardClustered::ShaderSpecialization &p_base_specialization, bool p_no_fog, const Size2i &p_screen_size, const Color &p_default_bg_color, float p_frag_coord_scale = 1.0f);
 	uint32_t _setup_environment(const RenderDataRD *p_render_data, bool p_no_fog, const Size2i &p_screen_size, const Size2 &p_viewport_size, const Color &p_default_bg_color, bool p_opaque_render_buffers = false, bool p_apply_alpha_multiplier = false, bool p_pancake_shadows = false, float p_frag_coord_scale = 1.0f);
 	void _setup_voxelgis(const PagedArray<RID> &p_voxelgis);
 	void _setup_lightmaps(const RenderDataRD *p_render_data, const PagedArray<RID> &p_lightmaps, const Transform3D &p_cam_transform);
@@ -700,6 +701,7 @@ protected:
 		uint32_t repeat;
 		uint32_t cull_command; // 1 + the culled indirect draw command (MultiMeshCull), 0: drawn directly.
 		uint32_t cluster_job; // 1 + the first cluster job (one per band in cluster_bands, in order), 0: none.
+		uint32_t page_job; // 1 + the GeometryPageRaster job drawing it from streamed pages, 0: none.
 	};
 
 	static_assert(std::is_trivially_destructible_v<RenderElementInfo>);
@@ -711,7 +713,7 @@ protected:
 	void _render_list_with_draw_list(RenderListParameters *p_params, RID p_framebuffer, BitField<RD::DrawFlags> p_draw_flags = RD::DRAW_DEFAULT_ALL, const Vector<Color> &p_clear_color_values = Vector<Color>(), float p_clear_depth_value = 0.0, uint32_t p_clear_stencil_value = 0, const Rect2 &p_region = Rect2());
 
 	void _fill_instance_data(RenderListType p_render_list, int *p_render_info = nullptr, uint32_t p_offset = 0, int32_t p_max_elements = -1, bool p_update_buffer = true);
-	void _fill_render_list(RenderListType p_render_list, const RenderDataRD *p_render_data, PassMode p_pass_mode, bool p_using_sdfgi = false, bool p_using_opaque_gi = false, bool p_using_motion_pass = false, bool p_append = false, bool p_alpha_only = false);
+	void _fill_render_list(RenderListType p_render_list, const RenderDataRD *p_render_data, PassMode p_pass_mode, bool p_using_sdfgi = false, bool p_using_opaque_gi = false, bool p_using_motion_pass = false, bool p_append = false, bool p_alpha_only = false, bool p_screen_overlays_only = false);
 
 	HashMap<Size2i, RID> sdfgi_framebuffer_size_cache;
 
@@ -838,6 +840,7 @@ protected:
 		RID assembly_part;
 		uint32_t assembly = 0;
 		bool assembly_single_owner = false; // set_assembly_single_owner()
+		bool ray_only = false; // set_ray_only(): the path tracer's only, never in a raster list
 		uint32_t assembly_group = 0; // set_assembly_group()
 		bool dither_fade = false; // fading this frame and drawn opaque, dithered (_fill_render_list)
 
@@ -892,6 +895,7 @@ protected:
 		virtual void set_softshadow_projector_pairing(bool p_softshadow, bool p_projector) override;
 		virtual void set_assembly_part(RID p_part_multimesh) override;
 		virtual void set_assembly_single_owner(bool p_enable) override;
+		virtual void set_ray_only(bool p_enable) override { ray_only = p_enable; }
 		virtual void set_assembly_group(uint32_t p_group) override { assembly_group = p_group; }
 
 		void age_out_motion(uint64_t p_frame);
@@ -1214,7 +1218,8 @@ public:
 	struct DepthPyramid {
 		RID texture; // all levels; slices via the render buffers
 		Size2i size; // level 0 (power of two per axis)
-		Vector2 screen_texels; // the depth buffer's size / 2: level-0 texels across the screen
+		Vector2 screen_texels; // the drawn depth's size / 2: level-0 texels across the screen (the render size's part with dynamic resolution)
+		Size2i internal_size; // the render buffers' size when built: the texture is theirs only while it matches
 		uint32_t levels = 0;
 		Projection view_projection; // jittered, depth-corrected: clip z / w is the depth the prepass wrote
 		uint64_t frame = 0; // RSG::rasterizer->get_frame_number() of the build; 0: never built
@@ -1514,6 +1519,13 @@ protected:
 
 	static bool _mm_cull_stats_enabled();
 	void _mm_cull_begin(const RenderDataRD *p_render_data);
+
+	// Streamed geometry drawn from its resident pages (docs/ideas/geometry-streaming-pool.md, step 4): this render's
+	// traversal (null: rendering/streaming/raster_pages off, or no mesh shading), its view and jobs.
+	RendererRD::GeometryPageRaster *page_raster = nullptr;
+	void _pages_set_view(const Projection &p_projection, const Transform3D &p_transform, float p_view_height, float p_z_near);
+	uint32_t _pages_element(GeometryInstanceSurfaceDataCache *p_surface);
+	void _pages_dispatch();
 	void _mm_cull_set_view(const Projection &p_projection, const Transform3D &p_transform, bool p_shadow, const RenderSceneDataRD *p_scene_data);
 	void _mm_cull_clear_view() { mm_cull.view_valid = false; }
 	// A shadow view's cull state (_mm_cull_set_view() and the receiver mask), kept for a multi-view job.
@@ -1614,6 +1626,8 @@ protected:
 	static constexpr uint32_t VISIBILITY_RESOLVE_ELEMENT_UINTS = 48; // 192 bytes
 	bool _visibility_resolve_wanted(const RenderDataRD *p_render_data, bool p_reflection_probe, bool p_voxelgi, Ref<RenderSceneBuffersRD> p_render_buffers);
 	void _visibility_resolve_prepare(const RenderDataRD *p_render_data);
+	static bool _region_is_rendered_part(const RenderDataRD *p_render_data, const Ref<RenderSceneBuffersRD> &p_render_buffers);
+	void _dynamic_render_size_hold(Ref<RenderSceneBuffersRD> p_render_buffers, const RenderDataRD *p_render_data, const char *p_reason, bool p_screen_reads_scaled = false);
 	void _visibility_resolve_draw(RD::DrawListID p_draw_list, RD::FramebufferFormatID p_framebuffer_format, const RenderListParameters *p_params);
 	void _visibility_resolve_draw_normal_roughness(RD::DrawListID p_draw_list, RD::FramebufferFormatID p_framebuffer_format, RID p_uniform_set);
 
@@ -1638,6 +1652,8 @@ protected:
 		float max_edge = 2.0f;
 		uint32_t jobs = 0;
 		uint32_t clusters = 0; // clusters of this render's jobs (the list's worst case)
+		uint32_t reuse_jobs = 0; // jobs with per-cluster vertex lists (vertex reuse)
+		bool edge_bound = false; // the split tests each cluster's longest edge (cluster job flag 32)
 		RID vis_buffer;
 		Size2i vis_size;
 		bool stats_pending = false;
@@ -1746,9 +1762,6 @@ public:
 	/* SDFGI UPDATE */
 
 	virtual void sdfgi_update(const Ref<RenderSceneBuffers> &p_render_buffers, RID p_environment, const Vector3 &p_world_position) override;
-	virtual int sdfgi_get_pending_region_count(const Ref<RenderSceneBuffers> &p_render_buffers) const override;
-	virtual AABB sdfgi_get_pending_region_bounds(const Ref<RenderSceneBuffers> &p_render_buffers, int p_region) const override;
-	virtual uint32_t sdfgi_get_pending_region_cascade(const Ref<RenderSceneBuffers> &p_render_buffers, int p_region) const override;
 	RID sdfgi_get_ubo() const { return gi.sdfgi_ubo; }
 
 	/* GEOMETRY INSTANCE */

@@ -376,6 +376,10 @@ void Fog::free_fog_shader() {
 	if (volumetric_fog.params_ubo.is_valid()) {
 		RD::get_singleton()->free_rid(volumetric_fog.params_ubo);
 	}
+	if (volumetric_fog.empty_voxel_gi_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(volumetric_fog.empty_voxel_gi_buffer);
+		volumetric_fog.empty_voxel_gi_buffer = RID();
+	}
 	if (volumetric_fog.default_shader.is_valid()) {
 		material_storage->shader_free(volumetric_fog.default_shader);
 	}
@@ -747,8 +751,9 @@ void Fog::volumetric_fog_update(const VolumetricFogSettings &p_settings, const P
 			Projection correction;
 			correction.set_depth_correction(true);
 			RendererRD::MaterialStorage::store_camera((correction * p_cam_projection).inverse(), params.inv_projection);
-			params.screen_size[0] = p_settings.rb_size.x;
-			params.screen_size[1] = p_settings.rb_size.y;
+			const Vector2i pixel_size = p_settings.render_size.x > 0 && p_settings.render_size.y > 0 ? p_settings.render_size : p_settings.rb_size;
+			params.screen_size[0] = pixel_size.x;
+			params.screen_size[1] = pixel_size.y;
 			params.frame = RSG::rasterizer->get_frame_number();
 			params.pad = 0;
 		}
@@ -1077,7 +1082,14 @@ void Fog::volumetric_fog_update(const VolumetricFogSettings &p_settings, const P
 			RD::Uniform u;
 			u.uniform_type = RD::UNIFORM_TYPE_UNIFORM_BUFFER;
 			u.binding = 12;
-			u.append_id(p_settings.voxel_gi_buffer);
+			if (p_settings.voxel_gi_buffer.is_valid()) {
+				u.append_id(p_settings.voxel_gi_buffer);
+			} else {
+				if (volumetric_fog.empty_voxel_gi_buffer.is_null()) {
+					volumetric_fog.empty_voxel_gi_buffer = RD::get_singleton()->uniform_buffer_create(sizeof(GI::VoxelGIData) * GI::MAX_VOXEL_GI_INSTANCES);
+				}
+				u.append_id(volumetric_fog.empty_voxel_gi_buffer);
+			}
 			uniforms.push_back(u);
 			copy_uniforms.push_back(u);
 		}
@@ -1087,7 +1099,7 @@ void Fog::volumetric_fog_update(const VolumetricFogSettings &p_settings, const P
 			u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
 			u.binding = 13;
 			for (int i = 0; i < RendererRD::GI::MAX_VOXEL_GI_INSTANCES; i++) {
-				u.append_id(p_settings.rbgi->voxel_gi_textures[i]);
+				u.append_id(p_settings.rbgi.is_valid() ? p_settings.rbgi->voxel_gi_textures[i] : texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_3D_WHITE));
 			}
 			uniforms.push_back(u);
 			copy_uniforms.push_back(u);

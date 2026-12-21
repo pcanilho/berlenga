@@ -101,6 +101,12 @@ public:
 
 	virtual void mesh_set_custom_aabb(RID p_mesh, const AABB &p_aabb) = 0;
 	virtual void mesh_set_cluster_lod(RID p_mesh, bool p_enable) {} // GPU-driven cluster LOD hierarchy (Forward+ only).
+	virtual void mesh_set_cluster_foliage(RID p_mesh, bool p_enable) {} // Foliage hierarchy for geometry pages (Forward+ only).
+	// Where an exported game finds the page files its export packed (GeometryPagesExportPlugin); the editor writes there.
+	static constexpr const char *GEOMETRY_PAGES_SHIPPED_DIR = "res://.godot/geometry_pages";
+	// Writes the geometry page files the mesh's streamed surfaces would use into p_dir (built now where missing) and
+	// returns their paths; none when geometry streaming is off or the renderer has none (Forward+ only).
+	virtual PackedStringArray mesh_bake_geometry_pages(RID p_mesh, const String &p_dir) { return PackedStringArray(); }
 	virtual AABB mesh_get_custom_aabb(RID p_mesh) const = 0;
 	virtual AABB mesh_get_aabb(RID p_mesh, RID p_skeleton = RID()) = 0;
 	// The mesh's parts (RenderingServer.mesh_set_parts), whose box in mesh space mesh_get_aabb() includes, grown by
@@ -108,6 +114,8 @@ public:
 	virtual void mesh_set_parts_bounds(RID p_mesh, const Vector<RID> &p_multimeshes) {}
 	// The share of its parts' instances kept per level of detail (RenderingServer.mesh_set_parts_thinning).
 	virtual void mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level) {}
+	// The MultiMesh of its parts' far planes and their error (RenderingServer.mesh_set_parts_ray_planes); RID() for none.
+	virtual void mesh_set_parts_ray_planes(RID p_mesh, RID p_planes, float p_error) {}
 
 	virtual void mesh_set_path(RID p_mesh, const String &p_path) = 0;
 	virtual String mesh_get_path(RID p_mesh) const = 0;

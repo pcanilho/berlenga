@@ -13,6 +13,10 @@ layout(push_constant, std430) uniform Params {
 	ivec2 screen_size;
 	uint mip_level;
 	int pad;
+	// Dynamic resolution: the texels of this level and of the source level that the frame rendered (both 0 without
+	// it, which samples the whole level).
+	ivec2 rendered_size;
+	ivec2 source_rendered_size;
 }
 params;
 
@@ -102,6 +106,12 @@ vec4 apply_gaus_vert(ivec2 local) {
 }
 
 vec4 get_sample(ivec2 pixel_pos) {
+	if (params.rendered_size.x > 0) {
+		// As if this level and the source were the rendered part's size: clamped to its last texel, scaled by the
+		// rendered parts' ratio, and placed in the source texture.
+		vec2 source_pos = (vec2(clamp(pixel_pos, ivec2(0), params.rendered_size - 1)) + 0.5) * vec2(params.source_rendered_size) / vec2(params.rendered_size);
+		return textureLod(source, source_pos / vec2(textureSize(source, 0)), 0);
+	}
 	return textureLod(source, (vec2(pixel_pos) + 0.5) / params.screen_size, 0);
 }
 

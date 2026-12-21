@@ -787,6 +787,14 @@ void RenderingDevice::cluster_encode_template(const ClusterTemplateRecord &p_rec
 	driver->cluster_encode_template(p_record, r_dst);
 }
 
+void RenderingDevice::cluster_encode_triangles(const ClusterTriangleRecord &p_record, uint8_t *r_dst) {
+	driver->cluster_encode_triangles(p_record, r_dst);
+}
+
+RenderingDevice::ClusterTriangleRecordLayout RenderingDevice::cluster_get_triangle_record_layout() {
+	return driver->cluster_get_triangle_record_layout();
+}
+
 void RenderingDevice::cluster_encode_instantiate(const ClusterInstantiateRecord &p_record, uint8_t *r_dst) {
 	driver->cluster_encode_instantiate(p_record, r_dst);
 }
@@ -812,6 +820,8 @@ Error RenderingDevice::cluster_build(const ClusterBuildInfo &p_build) {
 	uint32_t record_size = caps.instantiate_record_size;
 	if (p_build.limits.operation == CLUSTER_OPERATION_BUILD_TEMPLATES) {
 		record_size = caps.template_record_size;
+	} else if (p_build.limits.operation == CLUSTER_OPERATION_BUILD_TRIANGLES) {
+		record_size = caps.triangle_record_size;
 	} else if (p_build.limits.operation == CLUSTER_OPERATION_BUILD_BOTTOM_LEVEL) {
 		record_size = caps.bottom_level_record_size;
 	} else if (p_build.limits.operation == CLUSTER_OPERATION_MOVE_OBJECTS) {
@@ -10026,6 +10036,7 @@ void RenderingDevice::_log_memory_report() {
 	uint64_t cat_geometry_pool = 0; // docs/ideas/geometry-streaming-pool.md
 	uint64_t cat_geometry_root = 0;
 	uint64_t cat_clas_pool = 0; // Persistent CLAS of streamed groups: acceleration structures kept in a buffer.
+	uint64_t cat_level_blas_pool = 0; // Cached cluster LOD level BLASes (rendering/streaming/level_blas_pool_mb).
 	uint64_t cat_unattributed = 0;
 	uint64_t cat_other_buffers = 0;
 	for (const Entry &e : entries) {
@@ -10037,6 +10048,8 @@ void RenderingDevice::_log_memory_report() {
 			cat_geometry_root += e.size;
 		} else if (name.begins_with("CLAS pool")) {
 			cat_clas_pool += e.size;
+		} else if (name.begins_with("Level BLAS pool")) {
+			cat_level_blas_pool += e.size;
 		} else if (name.begins_with("Mesh ") || name.begins_with("Skeleton")) {
 			cat_mesh += e.size;
 		} else if (name.begins_with("MultiMesh")) {
@@ -10080,10 +10093,10 @@ void RenderingDevice::_log_memory_report() {
 		uint32_t block_count = 0;
 		driver->get_allocator_memory_info(allocation_bytes, allocation_count, block_bytes, block_count);
 		const int64_t scratch_staging = int64_t(buffer_memory.get()) - int64_t(owned_bytes);
-		print_line(vformat("RD memory categories (MB, frame %d): process=%.1f outside_allocator=%.1f allocator_free=%.1f render_targets=%.1f textures=%.1f blas=%.1f blas_captured=%.1f tlas=%.1f rt_geometry=%.1f mesh=%.1f multimesh=%.1f pt_state=%.1f scratch_staging=%.1f other_buffers=%.1f unattributed=%.1f geometry_pool=%.1f geometry_root=%.1f clas_pool=%.1f",
+		print_line(vformat("RD memory categories (MB, frame %d): process=%.1f outside_allocator=%.1f allocator_free=%.1f render_targets=%.1f textures=%.1f blas=%.1f blas_captured=%.1f tlas=%.1f rt_geometry=%.1f mesh=%.1f multimesh=%.1f pt_state=%.1f scratch_staging=%.1f other_buffers=%.1f unattributed=%.1f geometry_pool=%.1f geometry_root=%.1f clas_pool=%.1f level_blas_pool=%.1f",
 				int64_t(frames_drawn), video_usage * mb, (int64_t(video_usage) - int64_t(block_bytes)) * mb, (int64_t(block_bytes) - int64_t(allocation_bytes)) * mb,
 				render_buffer_bytes * mb, other_bytes * mb, cat_blas * mb, cat_blas_captured * mb, cat_tlas * mb, cat_rt_geometry * mb, cat_mesh * mb, cat_multimesh * mb,
-				cat_pt_state * mb, scratch_staging * mb, cat_other_buffers * mb, cat_unattributed * mb, cat_geometry_pool * mb, cat_geometry_root * mb, cat_clas_pool * mb));
+				cat_pt_state * mb, scratch_staging * mb, cat_other_buffers * mb, cat_unattributed * mb, cat_geometry_pool * mb, cat_geometry_root * mb, cat_clas_pool * mb, cat_level_blas_pool * mb));
 	}
 
 	// Acceleration structures grouped the same way, with how many of each group live in compacted storage.
@@ -10150,6 +10163,9 @@ void RenderingDevice::_update_recording_settings() {
 	}
 	if (frame_overlap_settings_follow) {
 		draw_graph.set_frame_overlap(GLOBAL_GET("rendering/rendering_device/async_compute_frame_overlap"));
+	}
+	if (engine_order_settings_follow) {
+		draw_graph.set_engine_order(GLOBAL_GET("rendering/rendering_device/engine_order"));
 	}
 }
 
@@ -10927,6 +10943,10 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 		const String overlap_env = OS::get_singleton()->get_environment("RD_FRAME_OVERLAP");
 		draw_graph.set_frame_overlap(overlap_env.is_empty() ? bool(GLOBAL_GET("rendering/rendering_device/async_compute_frame_overlap")) : overlap_env.to_int() != 0);
 		frame_overlap_settings_follow = overlap_env.is_empty();
+		// Fewest copy/draw/dispatch changes per frame (barrier-load.md): RD_ENGINE_ORDER=0/1 overrides the setting.
+		const String engine_order_env = OS::get_singleton()->get_environment("RD_ENGINE_ORDER");
+		draw_graph.set_engine_order(engine_order_env.is_empty() ? bool(GLOBAL_GET("rendering/rendering_device/engine_order")) : engine_order_env.to_int() != 0);
+		engine_order_settings_follow = engine_order_env.is_empty();
 		// Without an environment override both follow their settings at run time too, so an A/B can switch them
 		// between shots of one launch (two launches differ by more than the switch: the scene's own phases).
 		recording_settings_follow = parallel_recording_env.is_empty();

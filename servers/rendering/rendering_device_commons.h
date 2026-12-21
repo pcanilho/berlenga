@@ -319,6 +319,9 @@ public:
 	enum ColorSpace {
 		COLOR_SPACE_REC709_LINEAR,
 		COLOR_SPACE_REC709_NONLINEAR_SRGB,
+		// HDR10: BT.2100 PQ (SMPTE ST 2084) over Rec. 2020 primaries, 10-bit UNORM. Needed by DLSS Frame Generation
+		// (no scRGB FP16 support) and by Android HDR surfaces (no linear Rec. 709).
+		COLOR_SPACE_REC2020_NONLINEAR_ST2084,
 		COLOR_SPACE_MAX,
 	};
 
@@ -993,6 +996,9 @@ public:
 		// (cluster_encode_move()). Streaming builds a group's CLAS into scratch, where their real size shows, then
 		// moves them into a persistent pool (nvpro vk_lod_clusters clas_allocation.md).
 		CLUSTER_OPERATION_MOVE_OBJECTS,
+		// Builds CLAS straight from triangles (cluster_encode_triangles()), no template: streamed geometry builds a
+		// group's clusters from its page when the page arrives (nvpro vk_lod_clusters streaming).
+		CLUSTER_OPERATION_BUILD_TRIANGLES,
 	};
 
 	// The bounds of one cluster operation: the size query's input, and the build's (which must not exceed what
@@ -1034,6 +1040,40 @@ public:
 		uint64_t opacity_micromap_index_address = 0;
 	};
 
+	// CLUSTER_OPERATION_BUILD_TRIANGLES: one CLAS from its own triangles and float3 positions.
+	struct ClusterTriangleRecord {
+		uint32_t cluster_id = 0; // gl_ClusterIDNV of the hits.
+		uint32_t triangle_count = 0;
+		uint32_t vertex_count = 0; // The indices address vertices 0 .. vertex_count - 1 from vertex_address.
+		uint32_t index_size = 2; // Bytes per index: 1, 2 or 4.
+		uint64_t index_address = 0; // triangle_count * 3 indices.
+		uint64_t vertex_address = 0; // float3 positions.
+		uint32_t vertex_stride = 12;
+		uint32_t geometry_index = 0;
+		BitField<AccelerationStructureGeometryFlagBits> geometry_flags = {};
+		// An opacity micromap and its int32 index per triangle of the cluster, as ClusterTemplateRecord's. 0: none.
+		uint64_t opacity_micromap_address = 0;
+		uint64_t opacity_micromap_index_address = 0;
+	};
+
+	// Where a triangle record's varying fields sit, so a compute pass can write records itself (vk_lod_clusters'
+	// stream_update_scene writes its build infos on the GPU): a prototype from cluster_encode_triangles() with
+	// cluster_id, the counts and both addresses 0, then each field patched. Offsets are bytes, multiples of 4; the
+	// counts are bit fields of the 32-bit word at counts_offset; the addresses are little-endian uint64 (two words).
+	struct ClusterTriangleRecordLayout {
+		uint32_t size = 0; // 0: unsupported.
+		uint32_t cluster_id_offset = 0;
+		uint32_t counts_offset = 0;
+		uint32_t triangle_count_shift = 0;
+		uint32_t vertex_count_shift = 0;
+		uint32_t index_address_offset = 0;
+		uint32_t vertex_address_offset = 0;
+		// The opacity micromap's address and its index buffer's (0: the record has none). The prototype already says
+		// 32-bit indices 4 bytes apart; a 0 micromap address leaves the cluster without one.
+		uint32_t opacity_micromap_address_offset = 0;
+		uint32_t opacity_micromap_index_address_offset = 0;
+	};
+
 	struct ClusterInstantiateRecord {
 		uint32_t cluster_id_offset = 0;
 		uint32_t geometry_index_offset = 0;
@@ -1052,6 +1092,7 @@ public:
 	struct MeshShaderCapabilities {
 		bool supported = false; // Mesh stage.
 		bool task_supported = false;
+		bool multiview_supported = false; // Mesh and task stages in multiview render passes (multiviewMeshShader).
 		uint32_t max_output_vertices = 0;
 		uint32_t max_output_primitives = 0;
 		uint32_t max_mesh_work_group_invocations = 0;
@@ -1079,6 +1120,7 @@ public:
 		uint32_t instantiate_record_size = 0;
 		uint32_t bottom_level_record_size = 0;
 		uint32_t move_record_size = 0;
+		uint32_t triangle_record_size = 0;
 	};
 
 	/**************/

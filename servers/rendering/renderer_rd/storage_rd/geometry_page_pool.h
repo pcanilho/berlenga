@@ -47,8 +47,11 @@ public:
 private:
 	RenderingDevice *rd = nullptr;
 	RID buffer;
-	uint64_t buffer_size = 0;
-	uint64_t address = 0; // Device address of slot 0, 0 without buffer device addresses.
+	uint64_t buffer_size = 0; // Bytes of the slots (the buffer holds up to PAGE_BYTES more, see slot_base).
+	uint64_t address = 0; // Device address of the buffer, 0 without buffer device addresses.
+	// Offset of slot 0 in the buffer: residency words keep a group's index in the low bits of its page's address, so
+	// every slot's address must be PAGE_BYTES aligned. A small pool may be suballocated at any 256 byte offset.
+	uint64_t slot_base = 0;
 	GeometryPageResidency residency;
 	PageSource source = nullptr;
 	void *source_userdata = nullptr;
@@ -63,9 +66,10 @@ public:
 	GeometryPageResidency &get_residency() { return residency; }
 	const GeometryPageResidency &get_residency() const { return residency; }
 	RID get_buffer() const { return buffer; }
-	uint64_t get_slot_offset(uint32_t p_slot) const { return uint64_t(p_slot) * PAGE_BYTES; }
+	uint64_t get_slot_offset(uint32_t p_slot) const { return slot_base + uint64_t(p_slot) * PAGE_BYTES; } // In the buffer.
 	uint64_t get_slot_address(uint32_t p_slot) const { return address != 0 ? address + get_slot_offset(p_slot) : 0; }
 	uint64_t get_size() const { return buffer_size; }
+	uint64_t get_address() const { return address; } // Of the buffer (not slot 0); 0 without buffer device addresses.
 
 	// Plans this frame's loads and evictions after the requests and touches, and uploads the loaded pages into their
 	// slots (RD orders the uploads before the frame's draws). The caller patches its residency table from the plan.

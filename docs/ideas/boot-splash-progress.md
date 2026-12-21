@@ -209,3 +209,33 @@ Built:
 - After the splash nothing changes: compiles happen on the spot as before, and one still in the background is waited for.
 - Left: a game's own long `_ready()` still blocks the main thread; the frame before it names the step. A loading thread
   like Unreal's would need the splash drawn off the main thread.
+
+## Android, from the first frame (20 Dec 2026)
+
+Asked: "Do we have an android export template? If not, please do it using our loading screen design." The template
+existed and ran the engine's splash, but the first second or two of a launch were Android's: the system splash
+(the app icon on its background colour) while the process starts and `Main::setup` runs, then the engine's one-shot
+boot blit while `Main::setup2` creates the renderer. The ring only appeared once the main loop ran.
+
+What others do, checked 20 Dec:
+
+- **Android 12+ SplashScreen API** ([developer.android.com, Splash screens](https://developer.android.com/develop/ui/views/launch/splash-screen)):
+  every app gets a system splash from launch until its first frame; the theme sets its background colour
+  (`windowSplashScreenBackground`) and icon (`windowSplashScreenAnimatedIcon`), and the app's first frame replaces it.
+- **Godot** keeps the system splash up until the engine runs (`--disable_godot_splash`) or shows the boot image blit.
+
+Built:
+
+- `BootSplashView` (Kotlin, in the Android library) draws the engine's splash in window pixels over the render view
+  from the Activity's first frame: the same image and stretch rect, the ring and its breathing lamp head at the start
+  of the turn (or the empty two-segment line for a custom image), and the caption STARTING ENGINE, as the Web page
+  names the same step. When the main loop starts, the engine's splash is drawing underneath in the same place, and the
+  view fades across to it (350 ms) and removes itself.
+- The engine starts with `--boot-splash-from=0`: nothing is measured before it, so the ring carries on from its
+  start, and the line does not fade in a second time (`BootSplash::carried_on`).
+- The export writes `--boot_splash_android <#bg>,<stretch>,<filter>,<default mark>` to the command line and the
+  splash image to `assets/_bs_.png` when `application/boot_splash/show_progress` is on (default). The system splash
+  then has no icon and, in Gradle builds, the boot splash colour, so the player sees one splash. A splash icon or
+  colour set in the preset still wins; the legacy (non-Gradle) build keeps the launcher icon's background colour for
+  the system splash, which it cannot change.
+- `splash_screen/disable_godot_boot_splash` keeps Godot's behaviour (the system splash until the engine runs).

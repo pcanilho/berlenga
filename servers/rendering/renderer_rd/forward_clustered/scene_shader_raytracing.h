@@ -365,6 +365,9 @@ public:
 	// rendering/pathtracing/curved_mirror_motion: Ray Reconstruction's specular motion and primary surface replacement
 	// follow the mirror's curvature (raytracing_closest_hit_common_inc.glsl, rt_hit_curvature()).
 	static constexpr int RT_PARAM_DLSS_RR_CURVED_MIRRORS = 126;
+	// rendering/pathtracing/shadow_transmittance_roulette: the light a shadow ray carries through back-lit, glass and
+	// blended casters, below which Russian roulette decides whether it goes on (0 = off: filtered down to 1e-3).
+	static constexpr int RT_PARAM_SHADOW_ROULETTE = 127;
 	// With no weather map, the rain RainFall3D falls (weather_rain_fallback.x, mm/h liquid): the rings' rain then.
 	static constexpr int RT_PARAM_RAIN_FALLBACK = 87;
 	// Footsteps and splashes in the ground's standing water (water_impacts, water_impact_info): the impacts' texture
@@ -385,6 +388,10 @@ public:
 	static uint32_t compute_scene_elision_flags();
 	// Procedural (intersection shader) instances alive, for RT_FLAG_SCENE_NO_SHADOW_FALLBACK.
 	static inline SafeNumeric<uint32_t> procedural_instance_count{ 0u };
+	// Custom materials traced last frame whose shadow runs their own any-hit (RenderRaytracing::_refresh_custom_shader_slots),
+	// for rendering/pathtracing/inline_shadow_rays_auto. Unknown (UINT32_MAX) until the first traced frames, and while none
+	// has been seen for fewer than 30 refreshes in a row.
+	static inline SafeNumeric<uint32_t> shadow_callable_materials{ UINT32_MAX };
 
 	static bool is_debug_vis_mode(int p_debug_mode) { return p_debug_mode != 0 && p_debug_mode != RT_DEBUG_TIMING_HEATMAP; }
 	static RSE::PathtracingDenoiser get_effective_denoiser(RID p_environment);
@@ -619,6 +626,7 @@ public:
 	// Shadow rays as inline ray queries (RT_FLAG_RAY_QUERY_SHADOWS_ENABLED).
 	static bool use_inline_shadow_rays();
 	static bool _shadow_callables_enabled();
+	static int _shadow_call_batch();
 	// Shadow rays let the hardware accept opaque geometry (rendering/pathtracing/opaque_shadow_traversal, read once):
 	// only surfaces opaque to every ray, shadow rays included, get the opaque geometry flag.
 	static bool opaque_shadow_traversal();
