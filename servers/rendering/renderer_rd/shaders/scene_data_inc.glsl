@@ -102,6 +102,12 @@ struct SceneData {
 	float volumetric_fog_detail_spread;
 	uint volumetric_fog_sampling;
 
+	// Dynamic resolution (docs/ideas/dynamic-resolution.md): the rendered part of the screen-space buffers in UV
+	// (render size / internal size); screen UV (the view's 0..1) times it reads them. 1 without dynamic resolution.
+	float buffer_uv_scale_x;
+	float buffer_uv_scale_y;
+	float buffer_uv_scale_pad0;
+	float buffer_uv_scale_pad1;
 	// DISPLACEMENT_SPACING on raster dice draws (INSTANCE_FLAGS_DICED): metres per metre of distance from the main
 	// camera, plus a flat term for orthogonal views; 0 when nothing is diced.
 	float dice_spacing_per_metre;

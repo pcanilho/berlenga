@@ -110,6 +110,9 @@ public:
 	float time_step;
 
 	uint32_t frame_number = 0; ///< Monotonic frame counter, unlike taa_frame_count which wraps with the jitter cycle.
+	// Dynamic resolution: the rendered part of the screen-space buffers in UV (render size / internal size).
+	Vector2 buffer_uv_scale = Vector2(1, 1);
+	Vector2 prev_buffer_uv_scale = Vector2(1, 1); // last frame's buffer_uv_scale, in the previous-frame UBO
 
 	virtual Transform3D get_cam_transform() const override;
 	virtual Projection get_cam_projection() const override;
@@ -239,6 +242,8 @@ private:
 		float volumetric_fog_detail_spread;
 		uint32_t volumetric_fog_sampling;
 
+		float buffer_uv_scale[2]; // dynamic resolution: render size / internal size (scene_data_inc.glsl)
+		float buffer_uv_scale_pad[2];
 		float dice_spacing_per_metre; // DISPLACEMENT_SPACING on raster dice draws (see dice_spacing_per_metre above)
 		float dice_spacing;
 		float dice_pad[2];

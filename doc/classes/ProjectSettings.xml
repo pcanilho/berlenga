@@ -3763,6 +3763,9 @@
 		<member name="rendering/pathtracing/shadow_ray_skip_unlit" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the path tracer traces no shadow ray toward a light that would add nothing to the point even if nothing were in the way (a lamp behind the surface, outside the material's lobe). The image is the same. If [code]false[/code], every light sample traces its shadow ray first. Changing this setting requires a restart.
 		</member>
+		<member name="rendering/pathtracing/shading_normal_adaptation" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], the path tracer keeps a surface's shading normal (normal maps, bent normals) at grazing views and only adapts it where its mirror reflection of the view would go below the surface, as NVIDIA Iray does. If [code]false[/code], below a geometric angle the shading normal is blended back towards the geometric normal, which flattens normal-mapped detail on surfaces seen at a grazing angle. Changing this setting requires a restart.
+		</member>
 		<member name="rendering/pathtracing/shadow_resolve_at_end" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] and [member rendering/pathtracing/shadow_single_site] is on, the closest hit shader traces its queued shadow rays at its very end, after it has picked the next ray, rather than straight after the light samples. Only the path's own state then has to be kept across the shadow rays, not the surface and its material. The rays are the same; only the order of the random numbers changes. Changing this setting requires a restart.
 		</member>
@@ -4202,6 +4205,18 @@
 			The number of descriptors per pool. Godot's Vulkan backend uses linear pools for descriptors that will be created and destroyed within a single frame. Instead of destroying every single descriptor every frame, they all can be destroyed at once by resetting the pool they belong to.
 			A larger number is more efficient up to a limit, after that it will only waste RAM (maximum efficiency is achieved when there is no more than 1 pool per frame). A small number could end up with one pool per descriptor, which negatively impacts performance.
 			[b]Note:[/b] Changing this property requires a restart to take effect.
+		</member>
+		<member name="rendering/scaling_3d/dynamic_resolution" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], a path-traced view upscaled by DLSS lowers and raises the size it renders at, frame to frame, to hold [member rendering/scaling_3d/dynamic_resolution_target_fps]. The render buffers keep the size [member rendering/scaling_3d/scale] gives them; each frame renders into part of them, so no history is lost when the size moves. Frames that use a feature that needs the whole size (transparent shaders reading the screen or depth texture, compositor effects, MSAA, depth of field) render at the whole size.
+		</member>
+		<member name="rendering/scaling_3d/dynamic_resolution_headroom" type="float" setter="" getter="" default="0.05">
+			The share of the frame time budget kept free by [member rendering/scaling_3d/dynamic_resolution].
+		</member>
+		<member name="rendering/scaling_3d/dynamic_resolution_min_scale" type="float" setter="" getter="" default="0.5">
+			The smallest render size [member rendering/scaling_3d/dynamic_resolution] goes down to, as a share of the render buffers' size. DLSS's own minimum for its mode also applies.
+		</member>
+		<member name="rendering/scaling_3d/dynamic_resolution_target_fps" type="float" setter="" getter="" default="60.0">
+			The frame rate [member rendering/scaling_3d/dynamic_resolution] holds, from the GPU time of the view.
 		</member>
 		<member name="rendering/scaling_3d/fsr_sharpness" type="float" setter="" getter="" default="0.2">
 			Determines how sharp the upscaled image will be when using the FSR upscaling mode. Sharpness halves with every whole number. Values go from 0.0 (sharpest) to 2.0. Values above 2.0 won't make a visible difference.

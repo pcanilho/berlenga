@@ -1260,7 +1260,7 @@ void RenderRaytracing::sky_after_trace_composite(RenderSceneBuffersRD *p_render_
 		return;
 	}
 	RD *rd = RD::get_singleton();
-	const Size2i size = p_render_buffers->get_internal_size();
+	const Size2i size = p_render_buffers->get_render_size(); // dynamic resolution: the part traced this frame
 
 	thread_local LocalVector<RD::Uniform> uniforms;
 	uniforms.clear();
@@ -14379,6 +14379,6 @@ void RenderRaytracing::copy_output_texture(const RenderDataRD *p_render_data) {
 	for (uint32_t v = 0; v < rb->get_view_count(); v++) {
 		RID src = rt_get_texture(rb.ptr());
 		RID dst = rb->get_internal_texture(v);
-		owner->copy_effects->copy_to_rect(src, dst, Rect2i(0, 0, rb->get_internal_size().x, rb->get_internal_size().y), false, false, false, false, false, true);
+		owner->copy_effects->copy_to_rect(src, dst, Rect2i(Point2i(), rb->get_render_size()), false, false, false, false, false, true);
 	}
 }

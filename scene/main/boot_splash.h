@@ -87,6 +87,9 @@ private:
 	// Share of the loading segment already shown by the page before the engine ran (the Web export's HTML splash,
 	// passed as --boot-splash-from=<fraction>). The splash then carries on from there, with no fade-in.
 	double page_share = 0.0;
+	// Something drew this splash before the engine ran (the Web page, or Android's native splash view with
+	// --boot-splash-from=0), so the line is already showing and must not fade in again.
+	bool carried_on = false;
 	double _after_page(double p_fraction) const { return page_share + (1.0 - page_share) * p_fraction; }
 
 	uint64_t start_usec = 0;

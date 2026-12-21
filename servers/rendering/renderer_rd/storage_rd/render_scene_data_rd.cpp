@@ -152,6 +152,10 @@ void RenderSceneDataRD::update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw 
 	ubo.volumetric_fog_inv_length = volumetric_fog_inv_length;
 	ubo.volumetric_fog_detail_spread = volumetric_fog_detail_spread;
 	ubo.volumetric_fog_sampling = volumetric_fog_sampling;
+	ubo.buffer_uv_scale[0] = buffer_uv_scale.x;
+	ubo.buffer_uv_scale[1] = buffer_uv_scale.y;
+	ubo.buffer_uv_scale_pad[0] = 0.0f;
+	ubo.buffer_uv_scale_pad[1] = 0.0f;
 	ubo.dice_spacing_per_metre = dice_spacing_per_metre;
 	ubo.dice_spacing = dice_spacing;
 	ubo.dice_pad[0] = 0.0f;
@@ -301,6 +305,8 @@ void RenderSceneDataRD::update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw 
 	if (calculate_motion_vectors) {
 		// Q : Should we make a complete copy or should we define a separate UBO with just the components we need?
 		memcpy(&prev_ubo, &ubo, sizeof(UBO));
+		prev_ubo.buffer_uv_scale[0] = prev_buffer_uv_scale.x;
+		prev_ubo.buffer_uv_scale[1] = prev_buffer_uv_scale.y;
 
 		Projection prev_correction;
 		prev_correction.set_depth_correction(true);

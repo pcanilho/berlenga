@@ -293,7 +293,7 @@ void vertex_shader(vec3 vertex_input,
 	mat4 modelview = read_view_matrix * model_matrix;
 #endif
 	mat3 modelview_normal = mat3(read_view_matrix) * model_normal_matrix;
-	vec2 read_viewport_size = scene_data.viewport_size;
+	vec2 read_viewport_size = scene_data.viewport_size * vec2(scene_data.buffer_uv_scale_x, scene_data.buffer_uv_scale_y); // VIEWPORT_SIZE: the rendered part with dynamic resolution
 
 #ifdef POINT_SIZE_USED
 	float point_size = 1.0;

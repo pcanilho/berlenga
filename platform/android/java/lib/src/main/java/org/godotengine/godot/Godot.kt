@@ -206,6 +206,8 @@ class Godot private constructor(val context: Context) {
 	private var backgroundColor: Int = Color.BLACK
 	private var orientation = Configuration.ORIENTATION_UNDEFINED
 	var disableGodotSplash = false
+	private var bootSplashSpec: String? = null
+	private var bootSplashView: BootSplashView? = null
 		private set
 
 	internal var containerLayout: FrameLayout? = null
@@ -286,6 +288,11 @@ class Godot private constructor(val context: Context) {
 					newArgs.add(commandLine[i])
 				} else if (hasExtra && commandLine[i] == "--background_color") {
 					setWindowColor(commandLine[i + 1])
+					i++
+				} else if (hasExtra && commandLine[i] == BootSplashView.CMDLINE_ARG) {
+					// Berlenga: draw the engine's boot splash natively until the engine's own takes over.
+					bootSplashSpec = commandLine[i + 1]
+					newArgs.add("--boot-splash-from=0")
 					i++
 				} else if (commandLine[i] == "--disable_godot_splash") {
 					disableGodotSplash = true
@@ -559,6 +566,13 @@ class Godot private constructor(val context: Context) {
 							ViewGroup.LayoutParams.MATCH_PARENT
 					)
 				)
+			}
+
+			// Berlenga: the boot splash over the render view while the engine starts (BootSplashView).
+			if (!isEditorHint() && !isProjectManagerHint()) {
+				bootSplashSpec?.let { spec ->
+					bootSplashView = BootSplashView.create(context, spec)?.also { containerLayout?.addView(it) }
+				}
 			}
 
 			editText.setView(renderView)
@@ -848,6 +862,11 @@ class Godot private constructor(val context: Context) {
 
 		runOnHostThread {
 			registerSensorsIfNeeded()
+			// The engine's splash draws from the next frame on, in the same place: fade the native one across to it.
+			bootSplashView?.let { view ->
+				view.postDelayed({ view.handOver() }, 100)
+				bootSplashView = null
+			}
 		}
 
 		for (plugin in pluginRegistry.allPlugins) {
