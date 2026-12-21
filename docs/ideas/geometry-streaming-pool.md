@@ -212,3 +212,33 @@ Unblocked by main's RD cluster acceleration structures (#527). Built on the clou
 - No sparse buffers or pool growth: fixed pools, quality scaling instead.
 - No voxel far foliage (Unreal 5.9 Nanite Foliage): later step of the geometry path.
 - Skinned and captured surfaces keep today's per-frame cluster rebuilds; streaming covers static hierarchies first.
+
+## Step 4 plan, raster reads pages in the mesh stage (15 Dec)
+
+Waits for PR 441 and the mesh shading series (raster-mesh-shader-clusters.md, "On PR 441's head") on main, and for
+the cluster BLAS owner's surface wiring (page files 0001-0003, cluster BLAS branch). Checked against nvpro
+vk_lod_clusters (4 Dec 2026: `traversal.glsl`, `render_raster_clusters.mesh.glsl`, raster_twopass_culling.md) and
+Nanite (Karis 2021; UE 5.7 notes). Both draw a GPU-made cluster list with a mesh shader that reads each cluster from
+streamed memory by device address; Nanite and vk_lod_clusters pass rejected nodes and clusters from the first to the
+second occlusion pass (reject lists) instead of traversing twice.
+
+1. **Traversal (compute, per view).** For each visible instance of a streamed surface, walk its groups from the roots:
+   a cluster draws when its own error projects under the threshold and its group's parent error does not (the same
+   cut as the path tracer's, one threshold per view, quality scaling 85/70 as today). Only resident groups (64-bit
+   word) are entered; closure under parents means the coarsest resident ancestor always exists. Missing groups append
+   (surface, group, error/threshold) to the request buffer the residency already reads. Output: a cluster list
+   (instance, page slot, cluster in page) and indirect mesh task counts.
+2. **Task stage.** One lane per listed cluster: frustum, normal cone and Hi-Z (PR 441's pyramid, phase 1/2 as the
+   meshlet path), using the cluster's sphere and cone. Pages gain them: PageCluster grows to 32 bytes (sphere, cone
+   axis + cutoff packed); GeometryPageBuilder/GeometryPageFile version 2.
+3. **Mesh stage.** Page address = pool base + slot x 128 KB. Positions are float3 at `stream_offsets[0]`; normal/tangent
+   and attributes keep the surface's formats; triangles are u8 local indices at `index_offset`. The mesh fetch include
+   (scene_forward_clustered_mesh_fetch_inc.glsl) gets a page branch: same vertex() code, different base addresses
+   and index reads. Foliage pages read their per-cluster dilated positions the same way.
+4. **Shadows.** The same traversal per shadow view, error threshold in the light's projection.
+5. **Two-pass occlusion with reject lists**, as vk_lod_clusters and Nanite: phase 1 records occluded groups and a
+   per-group bitmask of occluded clusters; phase 2 tests only those against the new pyramid.
+
+Gate: raster stills streamed vs resident with a pool that holds every page and threshold 0 are byte-identical; then
+the 4090 A/B (pool 8 MB vs resident) at 100% crop. Streamed surfaces never take the vertex path once their full
+buffers are freed, so devices without mesh shading keep the resident buffers (geometry_streaming stays off there).

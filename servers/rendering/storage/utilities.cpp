@@ -30,6 +30,8 @@
 
 #include "utilities.h"
 
+#include "core/templates/local_vector.h"
+
 void Dependency::changed_notify(DependencyChangedNotification p_notification) {
 	for (const KeyValue<DependencyTracker *, uint32_t> &E : instances) {
 		if (E.key->changed_callback) {
@@ -39,9 +41,17 @@ void Dependency::changed_notify(DependencyChangedNotification p_notification) {
 }
 
 void Dependency::deleted_notify(const RID &p_rid) {
+	// A callback can free other trackers of this dependency (an instance losing its mesh frees the instances that draw
+	// the mesh's parts, RendererSceneCull::_instance_update_parts()), which erases them from `instances` mid-walk:
+	// walk a copy, and call only the trackers still registered.
+	LocalVector<DependencyTracker *> trackers;
+	trackers.reserve(instances.size());
 	for (const KeyValue<DependencyTracker *, uint32_t> &E : instances) {
-		if (E.key->deleted_callback) {
-			E.key->deleted_callback(p_rid, E.key);
+		trackers.push_back(E.key);
+	}
+	for (DependencyTracker *tracker : trackers) {
+		if (instances.has(tracker) && tracker->deleted_callback) {
+			tracker->deleted_callback(p_rid, tracker);
 		}
 	}
 	for (const KeyValue<DependencyTracker *, uint32_t> &E : instances) {

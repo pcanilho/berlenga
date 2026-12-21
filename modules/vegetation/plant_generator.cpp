@@ -22,31 +22,30 @@
 #include "vegetation_field_3d.h"
 #include "grass_field_3d.h"
 #include "vegetation_fire.h"
+#include "plant_species.h"
 #include "vegetation_light.h"
 
-#include "scene/resources/surface_tool.h"
-#include "plant_species.h"
-
-#include "modules/weather/weather_map_3d.h"
-#include "modules/world/world_contracts.h"
-
-#include "core/math/face3.h"
-#include "core/math/geometry_3d.h"
-#include "core/object/class_db.h"
-#include "core/object/worker_thread_pool.h"
-#include "core/templates/safe_refcount.h"
-#include "core/os/os.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/io/marshalls.h"
 #include "core/io/resource_loader.h"
 #include "core/io/resource_saver.h"
+#include "core/math/face3.h"
+#include "core/math/geometry_3d.h"
+#include "core/object/class_db.h"
+#include "core/object/worker_thread_pool.h"
 #include "core/os/mutex.h"
-#include "modules/terrain_deform/world_cache.h"
-#include "scene/resources/material.h"
-#include "servers/rendering/rendering_server.h"
+#include "core/os/os.h"
+#include "core/templates/safe_refcount.h"
 #include "scene/resources/3d/importer_mesh.h"
+#include "scene/resources/material.h"
 #include "scene/resources/multimesh.h"
+#include "scene/resources/surface_tool.h"
+#include "servers/rendering/rendering_server.h"
+
+#include "modules/terrain_deform/world_cache.h"
+#include "modules/weather/weather_map_3d.h"
+#include "modules/world/world_contracts.h"
 
 static const float GOLDEN_ANGLE = 2.39996323f; // 137.5 degrees, Vogel (1979).
 
@@ -1246,7 +1245,6 @@ PlantGenerator::FrondSeason PlantGenerator::_frond_season(float p_emerge, float 
 // flowers, and its leaves yellow and die down by early summer (Shirreffs 1985).
 float PlantGenerator::get_presence(Preset p_preset, const Dictionary &p_season) {
 	if (is_mushroom(p_preset)) {
-
 		return _mushroom_presence(p_preset, p_season);
 	}
 	if (is_silk(p_preset)) {
@@ -3647,7 +3645,6 @@ static float tex_noise(float p_x, float p_y, uint32_t p_seed) {
 	fy = fy * fy * (3.0f - 2.0f * fy);
 	const float a = tex_hash(ix, iy, p_seed);
 	const float b = tex_hash(ix + 1, iy, p_seed);
-
 
 	const float c = tex_hash(ix, iy + 1, p_seed);
 	const float d = tex_hash(ix + 1, iy + 1, p_seed);
@@ -7876,7 +7873,7 @@ float weather_wetness_at(vec3 p_world_pos) {
 	code += BaseMaterial3D::get_frost_sampling_code();
 	code += R"(
 
-global uniform vec4 grass_wind; // xy: fallback wind (m/s, x and z), z: the grass's response (rad per m/s).
+global uniform vec4 grass_wind; // xy: fallback wind (m/s, x and z), z: GrassField3D.wind_response (0.12: the measured bend).
 
 vec3 plant_air_wind(vec3 wp, float h) {
 	if (weather_map_rect.z > 0.0) {
@@ -7888,8 +7885,18 @@ vec3 plant_air_wind(vec3 wp, float h) {
 		return vec3(0.0);
 	}
 	vec2 d = w / s;
-	float phase = dot(wp.xz, d) * 0.12 - TIME * s * 0.12;
-	float g = 1.0 + 0.45 * sin(phase) + 0.2 * sin(phase * 2.7 + dot(wp.xz, vec2(-d.y, d.x)) * 0.2);
+	// No weather map: the along-wind gusts as GrassField3D's vegetation_kaimal_gusts() (the same code): four waves
+	// spanning the Kaimal spectrum (L 56.7 m, as the weather's gust waves) at the canopy top's turbulence intensity 0.3
+	// (Finnigan 2000), frozen in the flow and carried at the mean wind (Taylor).
+	float al = dot(wp.xz, d);
+	float g = 1.0;
+	float n = 0.02;
+	for (int i = 0; i < 4; i++) {
+		float x = n * 56.7 / max(s, 0.3);
+		float f = 4.0 * x / pow(1.0 + 6.0 * x, 5.0 / 3.0);
+		g += 0.3 * sqrt(2.0 * f * 1.0986) * cos(6.2832 * n * (al / max(s, 0.3) - TIME) + float(i) * 2.1);
+		n *= 3.0;
+	}
 	return vec3(w.x, 0.0, w.y) * g;
 }
 
@@ -7919,11 +7926,11 @@ struct MakeSetJob {
 // a later launch loads the same meshes, textures and species instead of growing them again. A set is stored as a
 // binary resource file (the engine's own .res: shared sub-resources once, images and mesh arrays as raw bytes), its
 // bytes kept by the cache, compressed. Bump the stage name when what a set holds changes shape without a rebuild.
-const char *SET_STAGE = "plant_sets_v7"; // v7: tree far meshes carry the shoots' part materials (trees.md 9j); v6: tree shaders keyed for sharing, TreeGenerator stands (v5: mesh stats metadata; v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
+const char *SET_STAGE = "plant_sets_v15"; // v15: ray planes two-sided with the crown's own shade, crown tone from shader defaults (v13 on that branch); v14: tree rigs carry RIG_ATTACH (branches ride their parent's bend as far as the fork); v13 taken by a branch; v12: rigged trees carry tree_bone_reach (TreeWind3D motion bounds); v11: bamboo twigs as instanced parts by default; v10: part MultiMeshes keep rt_merged (MultiMesh.rt_merged); v9: tree far meshes as instanced shoots, thinned with distance; v8: part shaders read ASSEMBLY_MATRIX (mesh parts under MultiMesh records); v7: tree far meshes carry the shoots' part materials (trees.md 9j); v6: tree shaders keyed for sharing, TreeGenerator stands (v5: mesh stats metadata; v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
 // One generator's variants (generate_variants called on its own, as scenes and benches build their species), keyed by
 // the generator's stored properties and the count (docs/ideas/scene-cache.md). Not inside a set job: the set is the
 // piece there.
-const char *VARIANTS_STAGE = "plant_variants_v4"; // v4: mesh stats metadata (v3: stored tree sources; v2: shadow texel levels).
+const char *VARIANTS_STAGE = "plant_variants_v12"; // v12: ray planes two-sided with the crown's own shade (v10 on that branch); v11: tree rigs carry RIG_ATTACH; v10 taken by a branch; v9: rigged trees carry tree_bone_reach; v8: bamboo twigs as instanced parts by default; v7: part MultiMeshes keep rt_merged; v6: tree far meshes as instanced shoots; v5: part shaders read ASSEMBLY_MATRIX; v4: mesh stats metadata (v3: stored tree sources; v2: shadow texel levels).
 thread_local bool in_set_job = false;
 BinaryMutex set_save_mutex; // The saver names shared sub-resources (the plant shaders) as it writes: one at a time.
 
@@ -8063,10 +8070,32 @@ void set_share_shaders(const Variant &p_value, HashMap<String, Ref<Shader>> &r_b
 						sm->set_shader(*live);
 					}
 				}
+				if (p_replace && sm->get_shader().is_valid()) {
+					// Process-wide textures (the trees' bark and moss) as the live ones, not this set's copy.
+					List<PropertyInfo> uniforms;
+					sm->get_shader()->get_shader_uniform_list(&uniforms);
+					for (const PropertyInfo &u : uniforms) {
+						const Ref<Texture2D> tex = sm->get_shader_parameter(u.name);
+						const Ref<Texture2D> live = TreeGenerator::shared_texture_for_loaded(tex);
+						if (live.is_valid() && live != tex) {
+							sm->set_shader_parameter(u.name, live);
+						}
+					}
+				}
 				set_share_shaders(sm->get_next_pass(), r_by_code, p_replace, r_seen);
 				return;
 			}
 			if (Material *m = Object::cast_to<Material>(o)) {
+				if (BaseMaterial3D *bm = Object::cast_to<BaseMaterial3D>(o); bm && p_replace) {
+					for (int t = 0; t < BaseMaterial3D::TEXTURE_MAX; t++) {
+						const BaseMaterial3D::TextureParam param = BaseMaterial3D::TextureParam(t);
+						const Ref<Texture2D> tex = bm->get_texture(param);
+						const Ref<Texture2D> live = TreeGenerator::shared_texture_for_loaded(tex);
+						if (live.is_valid() && live != tex) {
+							bm->set_texture(param, live);
+						}
+					}
+				}
 				set_share_shaders(m->get_next_pass(), r_by_code, p_replace, r_seen);
 				return;
 			}
@@ -8076,6 +8105,16 @@ void set_share_shaders(const Variant &p_value, HashMap<String, Ref<Shader>> &r_b
 				}
 				if (ArrayMesh *am = Object::cast_to<ArrayMesh>(o)) {
 					set_share_shaders(am->get_shadow_mesh(), r_by_code, p_replace, r_seen);
+					// The far mesh's ray planes (their shader is one per process, like the plant shaders) and its
+					// instanced parts.
+					set_share_shaders(am->get_ray_planes(), r_by_code, p_replace, r_seen);
+					set_share_shaders(am->get_parts(), r_by_code, p_replace, r_seen);
+				}
+				// Materials kept on the mesh (the far tree's shoot bark, tree_shoot_bark).
+				List<StringName> mesh_metas;
+				mesh->get_meta_list(&mesh_metas);
+				for (const StringName &mn : mesh_metas) {
+					set_share_shaders(mesh->get_meta(mn), r_by_code, p_replace, r_seen);
 				}
 				return;
 			}
@@ -8102,7 +8141,7 @@ void set_share_shaders(const Variant &p_value, HashMap<String, Ref<Shader>> &r_b
 } // namespace
 
 // The live plant shaders for a set loaded from the cache (one compile per shader code), as make_sets shares them.
-static void share_live_shaders(Variant &p_set, Ref<Shader> (&p_shaders)[5], const Ref<Shader> &p_impostor) {
+static void share_live_shaders(Variant &p_set, Ref<Shader> (&p_shaders)[5], const Ref<Shader> &p_impostor, const Ref<Shader> &p_planes) {
 	HashMap<String, Ref<Shader>> by_code;
 	for (const Ref<Shader> &sh : p_shaders) {
 		if (sh.is_valid()) {
@@ -8112,6 +8151,7 @@ static void share_live_shaders(Variant &p_set, Ref<Shader> (&p_shaders)[5], cons
 	if (p_impostor.is_valid()) {
 		by_code.insert(p_impostor->get_code(), p_impostor);
 	}
+	by_code.insert(p_planes->get_code(), p_planes); // the ray planes' (add_ray_planes)
 	HashSet<ObjectID> seen;
 	set_share_shaders(p_set, by_code, true, seen);
 }
@@ -8127,7 +8167,7 @@ Variant PlantGenerator::_set_cached(const char *p_method, const Array &p_args, V
 		_plant_shader(true);
 		_plant_shader(false, true);
 		_impostor_shader();
-		share_live_shaders(out, shaders, impostor_shader);
+		share_live_shaders(out, shaders, impostor_shader, _ray_planes_shader());
 		return out;
 	}
 	in_set_job = !name.is_empty();
@@ -8265,6 +8305,8 @@ Array PlantGenerator::make_sets(const Array &p_calls) {
 		if (impostor_shader.is_valid()) {
 			by_code.insert(impostor_shader->get_code(), impostor_shader);
 		}
+		const Ref<Shader> planes = _ray_planes_shader();
+		by_code.insert(planes->get_code(), planes);
 		HashSet<ObjectID> seen;
 		for (const MakeSetJob &job : jobs) {
 			if (!job.from_cache) {
@@ -8318,7 +8360,12 @@ uniform vec3 base_color : source_color = vec3(1.0);
 uniform vec3 backlight_color : source_color = vec3(0.0);
 uniform float roughness = 0.7;
 uniform vec3 dead_color : source_color = vec3(0.36, 0.24, 0.11);
-uniform float stiffness = 1.0; // Over the grass: 1 bends as much, 2 half as much.
+uniform float stiffness = 1.0; // Over the grass: 1 bends as much, 2 half as much (trample and snow; not the wind).
+// The wind's bend (docs/ideas/plant-generator.md, "Wind from measured values"): the lean (rad, tip offset over height) as
+// wind_bend U^2 with U at the plant's top (drag quadratic in the wind), or wind_lin U for a crown that streamlines
+// (wind_lin > 0). PlantGenerator sets both from measurements; the default is the measured herb (alfalfa).
+uniform float wind_bend = 0.0021;
+uniform float wind_lin = 0.0;
 uniform float height = 0.3; // The plant's height, for the wind profile and the flutter.
 uniform float sway_hz = 1.0; // The plant's first natural frequency (PlantGenerator::_sway_of()).
 uniform float sway_damping = 0.15; // Its damping ratio.
@@ -8326,16 +8373,14 @@ uniform float sway_damping = 0.15; // Its damping ratio.
 // the bend its parts take at rigid_weight, with no leaf card swing or flutter. Its motion is then one rotation, which
 // a path tracer carries in the instance (or a one-tet cage) instead of capturing every vertex. Off by default.
 uniform bool rigid_sway = false;
+// Card reduction (plant_pose()): off where the mesh is thinned by other means, and always off when the cluster page
+// fetch draws it (IN_CLUSTER_PAGES), whose coverage-bound cut already drops and grows clusters to keep the area.
+uniform bool card_reduction = true;
 uniform float rigid_weight = 0.6;
 #ifdef PLANT_PARTS
-// Instanced parts: the plant's frame (basis columns, its scale included) and its custom, set on each part's node.
-// To become the ASSEMBLY_MATRIX and ASSEMBLY_CUSTOM built-ins with mesh_set_parts (parts drawn under MultiMesh records,
-// on PR 441's GPU-driven path); PLANT_M and PLANT_C are the only readers.
-instance uniform vec3 assembly_origin;
-instance uniform vec3 assembly_basis_x;
-instance uniform vec3 assembly_basis_y;
-instance uniform vec3 assembly_basis_z;
-instance uniform vec4 assembly_custom;
+// Instanced parts: the plant's frame (its scale included) and custom are its owner's, the ASSEMBLY_MATRIX and
+// ASSEMBLY_CUSTOM built-ins (RenderingServer.mesh_set_parts: the plant's node, or its MultiMesh record); PLANT_M and
+// PLANT_C are the only readers.
 #else
 #define PLANT_M MODEL_MATRIX
 #define PLANT_C INSTANCE_CUSTOM
@@ -8463,15 +8508,245 @@ vec3 rotate_about(vec3 v, vec3 axis, float a) {
 	return v * cos(a) + cross(axis, v) * sin(a) + axis * dot(axis, v) * (1.0 - cos(a));
 }
 
+// The resonant sway's amplitude (rad) at wind speed ws: Davenport's resonant part, as GrassField3D's
+// grass_weather_wind(): the Kaimal along-wind spectral density at f0 (integral length 56.7 / U, as the weather's gust
+// waves) over the oscillator's band pi f0 / (4 zeta). Turbulence intensity from the weather (0.3 without one:
+// Finnigan 2000, canopy top). Times the plant's response, capped.
+// The lean at wind speed ws (rad) and its slope (rad per m/s, what a gust of 1 m/s adds), scaled by
+// GrassField3D.wind_response over its measured default 0.12.
+float plant_lean(float ws) {
+	float sc = grass_wind.z > 0.0 ? grass_wind.z / 0.12 : 1.0;
+	return sc * (wind_lin > 0.0 ? wind_lin * ws : wind_bend * ws * ws);
+}
+float plant_lean_slope(float ws) {
+	float sc = grass_wind.z > 0.0 ? grass_wind.z / 0.12 : 1.0;
+	return sc * (wind_lin > 0.0 ? wind_lin : 2.0 * wind_bend * ws);
+}
+
+float plant_sway_amp(float ws) {
+	float resp = plant_lean_slope(ws);
+	float f0 = sway_hz;
+	float zeta = sway_damping;
+	float ti = weather_map_rect.z > 0.0 && weather_wind_info.z > 0.0 ? weather_wind_info.z : 0.3;
+	float sigma = ti * ws;
+	float lu = 56.7 / max(ws, 0.3);
+	float density = sigma * sigma * 4.0 * lu / pow(1.0 + 6.0 * f0 * lu, 5.0 / 3.0);
+	float res = sqrt(density * 3.1416 * f0 / (4.0 * zeta));
+	return min(res * resp, 0.6); // A guard: a third of the way to flat.
+}
+
+// Once per plant per frame, in compute (docs/ideas/gpu-driven-plants.md): everything vertex() reads at the plant's
+// root, so no vertex works it out again in every pass. The same formulas as vertex()'s own fallback below.
+// 0: the wind in the plant's frame, the far scale. 1: the ground opened under it, the snow's press. 2: the fire's
+// state (x, z), the resonant sway's amplitude.
+void instance_state() {
+	vec3 root = MODEL_MATRIX[3].xyz;
+	vec3 lw = inverse(mat3(MODEL_MATRIX)) * plant_wind(root, max(height, 0.05)); // At the top: the measured laws are in U(h).
+	float far_scale = INSTANCE_CUSTOM.y > 0.0 ? vegetation_far_scale(INSTANCE_CUSTOM, length(root - MAIN_CAM_INV_VIEW_MATRIX[3].xyz)) : 1.0;
+	STATE_0 = vec4(lw, far_scale);
+	STATE_1 = vec4(grass_ground_opened(root.xz), snow_press(snow_pack_at(root), stiffness));
+	vec4 fire_v = fire_state_at(root.xz);
+	STATE_2 = vec4(fire_v.x, fire_v.z, plant_sway_amp(length(lw.xz)), 0.0);
+}
+
+// The plant's pose (card reduction, leaf and branch wind, the bend, trample, snow, sway, far scale, fire, ruts) at a
+// time, from that time's half of the instance state: for this frame's VERTEX and NORMAL and, in the motion pass's one
+// call (docs/ideas/gpu-driven-plants.md, step 3g), last frame's position. Work that does not change between frames
+// (hashes, the trample map's reads, the rest pose) is the same expression in both, so the compiler keeps one.
+vec3 plant_pose(vec3 v, inout vec3 n, float time, bool st, vec4 s0, vec4 s1, vec4 s2, vec3 cam_w, mat4 model, vec4 custom0, vec2 uv2, vec4 icustom) {
+	// Card reduction (docs/ideas/vegetation-lod-streaming.md): as a leaf card shrinks below a few
+	// pixels, cards drop out in rank order, shrinking to their pivot, and the survivors grow to
+	// keep the covered area (SpeedTree leaf reduction, Nanite Preserve Area). The mesh's LODs drop
+	// a card's triangles only once it is gone here. Projected size at a 1080p, 60 degree view from
+	// the main camera, so shadows match.
+	if (custom0.w >= 1.0) {
+		vec3 pivot = custom0.xyz;
+		float card_len = floor(custom0.w) * 0.001 * length(model[0].xyz);
+		float rank = fract(custom0.w);
+		float d = max(length((model * vec4(pivot, 1.0)).xyz - cam_w), 0.01);
+		float keep = clamp(card_len / d * 935.0 / 4.0, 0.125, 1.0);
+		float sc = (card_reduction && !IN_CLUSTER_PAGES) ? smoothstep(rank, rank + 0.1, keep * 1.1) * inversesqrt(keep) : 1.0;
+		v = pivot + (v - pivot) * sc;
+		// Wind in levels, slowest at the stem, fastest at the leaf (SpeedTree's games wind; Unreal's Pivot Painter 2:
+		// trunk, branch, leaf). The plant's main bend below moves the whole plant; here the leaves move within it, with
+		// measured values (Tadrist et al. 2018, a 3 m cherry in a wind tunnel; Tadrist et al. 2015, Ficus leaves):
+		// - branch: a spray's leaves (cards within about 0.35 m share a phase) swing together about their bases near
+		//   the branch mode, 1 Hz (0.8 to 1.3), the amplitude growing as U^(11/6) (their appendix B), 0.1 rad at 6 m/s;
+		// - flutter: each leaf twists about its midrib by torsional galloping near its torsion frequency (6 Hz cherry,
+		//   8 to 14 Hz Ficus; 6 to 10 Hz here, faster for smaller leaves), starting at Uc = 1.35 m/s and saturating
+		//   about 30 percent above it at about pi/4 (Ficus at 5 m/s); damping 3 to 8 percent, so two tones at
+		//   f (1 -+ 0.05) beat. A little bending about the across-wind axis at the same rate.
+		// Each card turns rigidly about its base (Crysis's detail bending, Sousa, GPU Gems 3, 16).
+		if (uv2.x > 0.0 && !rigid_sway) {
+			vec3 lw = st ? s0.xyz : inverse(mat3(model)) * plant_wind(model[3].xyz, max(height * 0.66, 0.05));
+			float lws = length(lw.xz);
+			if (lws > 0.3) {
+				vec3 cell = floor(pivot / 0.35);
+				float bph = fract(sin(dot(cell, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+				float lph = fract(sin(dot(pivot, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+				float ab = min(0.1 * pow(lws / 6.0, 11.0 / 6.0), 0.25);
+				float fb = 0.8 + 0.5 * bph;
+				float tb = time * 6.2832 * fb + 6.2832 * bph;
+				float fl = (6.0 + 4.0 * lph) * clamp(sqrt(0.1 / max(card_len, 0.01)), 0.8, 1.4);
+				float tl = time * 6.2832 * fl + 6.2832 * lph;
+				float on = smoothstep(1.35, 1.35 * 1.3, lws);
+				float fl2 = 0.5 * (sin(tl * 0.95) + sin(tl * 1.05 + 1.3));
+				vec3 across = normalize(vec3(-lw.z, 0.0, lw.x));
+				vec3 rel_l = v - pivot;
+				float a1 = ab * (sin(tb) + 0.3 * sin(2.1 * tb + 1.3)) + on * 0.1 * fl2;
+				rel_l = rotate_about(rel_l, across, a1);
+				n = rotate_about(n, across, a1);
+				vec3 stalk = length(rel_l) > 1e-5 ? normalize(rel_l) : vec3(0.0, 1.0, 0.0);
+				float a2 = on * 0.785 * 0.5 * (sin(tl * 0.95 + 0.9) + sin(tl * 1.05 + 2.4));
+				rel_l = rotate_about(rel_l, stalk, a2);
+				n = rotate_about(n, stalk, a2);
+				v = pivot + rel_l;
+			}
+		}
+	}
+	float w = rigid_sway ? rigid_weight : clamp(uv2.x, 0.0, 1.0);
+	vec3 root = model[3].xyz;
+	mat3 to_local = inverse(mat3(model));
+	vec3 rest_world = (model * vec4(v, 1.0)).xyz;
+	// Ruts, digs and puddles (mud round 6): a light print lays the plant down, a rut or standing water takes it.
+	vec3 go = st ? s1.xyz : grass_ground_opened(root.xz);
+	float plant_rnd = fract(sin(dot(root.xz, vec2(12.9898, 78.233))) * 43758.5453);
+	if (w > 0.0) {
+		vec3 wind = st ? s0.xyz : to_local * plant_wind(root, max(height, 0.05));
+		vec2 wl = wind.xz;
+		float ws = length(wl);
+		vec2 off = ws > 1e-4 ? wl / ws * min(plant_lean(ws), 1.1) : vec2(0.0);
+		// Bodies: the trample field lays the plant down along the push, replacing the wind where
+		// it is set. Each basal organ (a frond, a cane, a tiller) turns about its own base, whose
+		// place uv2.y carries; the push's direction comes from the field at that base and at this
+		// part, its strength from whichever is pressed harder.
+		float turns = floor(uv2.y);
+		float dist = rigid_sway ? 0.0 : (uv2.y - turns) * 2.0;
+		float ha = (turns + 0.5) / 1024.0 * 6.2831853;
+		vec3 pivot = vec3(cos(ha) * dist, 0.0, sin(ha) * dist);
+		vec3 rel = v - pivot;
+		vec2 hd = rel.xz; // The way this part reaches out from its base.
+		float hl = length(hd);
+		hd = hl > 1e-4 ? hd / hl : vec2(0.0);
+		float upright = max(rel.y, 0.0) / max(max(rel.y, 0.0) + hl, 1e-4);
+		if (rigid_sway) {
+			upright = 1.0; // Pressed as one body too: laid along the push, no part swung about its own base.
+		}
+		float press = 0.0;
+		vec2 push = vec2(0.0);
+		if (grass_trample_rect.z > 0.0) {
+			vec2 pw = (model * vec4(pivot, 1.0)).xz;
+			vec2 ub = (pw - grass_trample_rect.xy) / grass_trample_rect.zw;
+			vec2 uv = (rest_world.xz - grass_trample_rect.xy) / grass_trample_rect.zw;
+			vec2 tb = textureLod(grass_trample_map, ub, 0.0).rg * float(all(greaterThan(ub, vec2(0.0))) && all(lessThan(ub, vec2(1.0))));
+			vec2 tv = textureLod(grass_trample_map, uv, 0.0).rg * float(all(greaterThan(uv, vec2(0.0))) && all(lessThan(uv, vec2(1.0))));
+			press = smoothstep(0.0, 1.0, min(max(length(tb), length(tv)), 1.0));
+			vec2 b = tb * 2.0 + tv;
+			if (press > 1e-3 && length(b) > 1e-4) {
+				push = normalize((to_local * vec3(b.x, 0.0, b.y)).xz) * 1.2 / max(sqrt(stiffness), 0.3);
+			}
+		}
+		if (go.x > press) {
+			// Pressed into the ground: laid over its own way, as a wheel or boot leaves a plant.
+			float ga = plant_rnd * 6.2831853;
+			press = go.x;
+			push = normalize((to_local * vec3(cos(ga), 0.0, sin(ga))).xz) * 1.2 / max(sqrt(stiffness), 0.3);
+		}
+		// Snow (docs/ideas/world-links.md): a settled pack's weight bows the plant down and out, each part
+		// over its own side, till it lies under the snow; it rises again as the pack melts.
+		float snow_p = st ? s1.w : snow_press(snow_pack_at(root), stiffness);
+		if (snow_p > press) {
+			float ga = plant_rnd * 6.2831853;
+			vec2 own = normalize((to_local * vec3(cos(ga), 0.0, sin(ga))).xz);
+			press = snow_p;
+			push = (hl > 1e-4 ? hd : own) * 1.2 / max(sqrt(stiffness), 0.3);
+		}
+		// Sway: on top of the mean lean, each organ rocks as a damped oscillator at its own measured natural frequency
+		// (sway_hz, sway_damping: see PlantGenerator::_sway_of()), driven by the turbulence (plant_sway_amp()), as two
+		// waves at f0 (1 -+ zeta) whose beating is the lightly damped plant's gusty envelope. Across the wind about half
+		// as much as along it (Moore and Maguire 2004).
+		if (ws > 1e-4) {
+			vec2 wd = wl / ws;
+			vec2 org = (model * vec4(pivot, 1.0)).xz;
+			float ph = fract(sin(dot(org, vec2(12.9898, 78.233))) * 43758.5453) * 6.2831853;
+			float f0 = sway_hz;
+			float zeta = sway_damping;
+			float t = time * 6.2831853 * f0;
+			float along = cos(t * (1.0 - zeta) + ph) + cos(t * (1.0 + zeta) + 2.1 + ph);
+			float acr = cos(t * (1.0 - 0.7 * zeta) + 1.3 + 1.7 * ph) + cos(t * (1.0 + 0.8 * zeta) + 0.4 + 1.7 * ph);
+			off += (wd * along + vec2(-wd.y, wd.x) * 0.5 * acr) * (st ? s2.z : plant_sway_amp(ws));
+		}
+		// Upright parts lean about their base along the push (or the wind). Parts that spread out
+		// (fronds, arching canes, rosette leaves) cannot be leaned sideways without rolling them
+		// over: they are laid down by the push's outward share and swung about their base by its
+		// sideways share.
+		float out_share = dot(push, hd);
+		vec2 side = push - out_share * hd;
+		out_share = abs(out_share); // Pressed down and outwards, never folded back over its base.
+		vec2 lean = mix(off, mix(hd * out_share, push, upright), press);
+		float ang = min(length(lean), 1.3) * w;
+		float rest_y = v.y;
+		if (ang > 1e-4) {
+			vec3 axis = normalize(cross(vec3(0.0, 1.0, 0.0), vec3(lean.x, 0.0, lean.y)));
+			rel = rotate_about(rel, axis, ang);
+			n = rotate_about(n, axis, ang);
+		}
+		float swing = press * (1.0 - upright) * dot(side, vec2(-hd.y, hd.x)) * 0.6 * w;
+		if (abs(swing) > 1e-4) {
+			rel = rotate_about(rel, vec3(0.0, -1.0, 0.0), swing);
+			n = rotate_about(n, vec3(0.0, -1.0, 0.0), swing);
+		}
+		v = pivot + rel;
+		// Spreading parts laid down past flat would go under the ground (not in rigid sway: one body, one rotation).
+		if (!rigid_sway) {
+			v.y = max(v.y, min(rest_y, 0.01 * w));
+		}
+		// No hand-set flutter on top (it had no measurement behind it): the leaves' own flutter is the cards' measured
+		// torsion above (Tadrist et al. 2015, 2018), the plant's motion the measured bend and sway.
+	}
+	// Far distance (docs/ideas/plant-generator.md, stage 6): VegetationField3D gives each instance
+	// its blue-noise rank among the plants kept there (x) and its species' range (y). The share
+	// kept falls from 1 at 35% of the range to 0 at the range, or with a far tail (far_reach) from
+	// half the range with the square of the distance; a plant shrinks to nothing as the share
+	// passes its rank, and the survivors grow to hold the cover (Horizon Zero Dawn's thinning by
+	// rank, Ghost of Tsushima's widening). Measured from the main camera, so
+	// shadow and other passes thin the same plants; the ground's colour takes over (vegetation_far()).
+	if (icustom.y > 0.0) {
+		v *= st ? s0.w : vegetation_far_scale(icustom, length(model[3].xyz - cam_w));
+	}
+	// Fire (vegetation_fire.h): a herb under the flame shrivels towards its base as it burns.
+	vec4 fire_v = st ? vec4(s2.x, 0.0, s2.y, 0.0) : fire_state_at(model[3].xz);
+	if (fire_v.x > 0.0) {
+		float b = fire_v.x * (1.0 - smoothstep(0.7, 1.3, height / max(fire_v.z, 0.02)));
+		v *= vec3(mix(1.0, 0.75, b), mix(1.0, 0.3, b), mix(1.0, 0.75, b));
+	}
+	// Torn out where the soil opened (a dither by the plant, so a rut's edge thins), and standing on the dented ground.
+	v *= 1.0 - step(plant_rnd, 0.97 * go.y + 0.02) * step(1e-3, go.y);
+	v -= to_local * vec3(0.0, go.z, 0.0);
+	return v;
+}
+
 void vertex() {
 #ifdef PLANT_PARTS
 	// Instanced parts (ArrayMesh.parts, PlantGenerator::_assemble_with_parts): MODEL_MATRIX is the plant's frame times
-	// this part's record. The plant's own frame and custom come from the assembly uniforms on the part's node; the
+	// this part's record. The plant's own frame and custom are its owner's (ASSEMBLY_MATRIX, ASSEMBLY_CUSTOM); the
 	// part's vertex is shaped in the plant's space, as a grown leaf's, and put back in the record's after.
-	mat4 PLANT_M = mat4(vec4(assembly_basis_x, 0.0), vec4(assembly_basis_y, 0.0), vec4(assembly_basis_z, 0.0), vec4(assembly_origin, 1.0));
+	mat4 PLANT_M = ASSEMBLY_MATRIX;
 	mat4 part_m = inverse(PLANT_M) * MODEL_MATRIX;
-	vec4 PLANT_C = assembly_custom;
+	vec4 PLANT_C = ASSEMBLY_CUSTOM;
 	vec4 PLANT_CUSTOM0 = vec4((part_m * vec4(CUSTOM0.xyz, 1.0)).xyz, CUSTOM0.w);
+	// A part's record sits at the part, not at the plant's root, so what instance_state() worked out at its
+	// MODEL_MATRIX is not the plant's: a part works its per-plant values out here.
+	bool st = false;
+	bool prev_st = false;
+	vec3 rest_v = (part_m * vec4(VERTEX, 1.0)).xyz;
+	vec3 rest_n = normalize(mat3(part_m) * NORMAL);
+#else
+	// Per-plant values from instance_state() when this frame's pass wrote them, else worked out here.
+	bool st = INSTANCE_STATE_VALID;
+	bool prev_st = INSTANCE_STATE_PREVIOUS_VALID;
+	vec3 rest_v = VERTEX;
+	vec3 rest_n = NORMAL;
 #endif
 	// The path tracer's any-hit (IN_ANY_HIT: a shadow ray through the leaves, which it lets through by their colour and
 	// back light) needs only the plant's tone and light here: the hit is already where raster draws it, so none of the
@@ -8496,198 +8771,28 @@ void vertex() {
 		v_tone *= mix(vec3(1.0), vec3(1.10, 1.22, 0.84), clamp(flush, 0.0, 1.0) * light_response);
 	}
 	if (!IN_ANY_HIT) {
-#ifdef PLANT_PARTS
-		VERTEX = (part_m * vec4(VERTEX, 1.0)).xyz;
-		NORMAL = normalize(mat3(part_m) * NORMAL);
-#endif
-		// Card reduction (docs/ideas/vegetation-lod-streaming.md): as a leaf card shrinks below a few
-		// pixels, cards drop out in rank order, shrinking to their pivot, and the survivors grow to
-		// keep the covered area (SpeedTree leaf reduction, Nanite Preserve Area). The mesh's LODs drop
-		// a card's triangles only once it is gone here. Projected size at a 1080p, 60 degree view from
-		// the main camera, so shadows match.
-		if (PLANT_CUSTOM0.w >= 1.0) {
-			vec3 pivot = PLANT_CUSTOM0.xyz;
-			float card_len = floor(PLANT_CUSTOM0.w) * 0.001 * length(PLANT_M[0].xyz);
-			float rank = fract(PLANT_CUSTOM0.w);
-			float d = max(length((PLANT_M * vec4(pivot, 1.0)).xyz - MAIN_CAM_INV_VIEW_MATRIX[3].xyz), 0.01);
-			float keep = clamp(card_len / d * 935.0 / 4.0, 0.125, 1.0);
-			float sc = smoothstep(rank, rank + 0.1, keep * 1.1) * inversesqrt(keep);
-			VERTEX = pivot + (VERTEX - pivot) * sc;
-			// Wind in levels, slowest at the stem, fastest at the leaf (SpeedTree's games wind; Unreal's Pivot Painter 2:
-			// trunk, branch, leaf). The plant's main bend below moves the whole plant; here the leaves move within it, with
-			// measured values (Tadrist et al. 2018, a 3 m cherry in a wind tunnel; Tadrist et al. 2015, Ficus leaves):
-			// - branch: a spray's leaves (cards within about 0.35 m share a phase) swing together about their bases near
-			//   the branch mode, 1 Hz (0.8 to 1.3), the amplitude growing as U^(11/6) (their appendix B), 0.1 rad at 6 m/s;
-			// - flutter: each leaf twists about its midrib by torsional galloping near its torsion frequency (6 Hz cherry,
-			//   8 to 14 Hz Ficus; 6 to 10 Hz here, faster for smaller leaves), starting at Uc = 1.35 m/s and saturating
-			//   about 30 percent above it at about pi/4 (Ficus at 5 m/s); damping 3 to 8 percent, so two tones at
-			//   f (1 -+ 0.05) beat. A little bending about the across-wind axis at the same rate.
-			// Each card turns rigidly about its base (Crysis's detail bending, Sousa, GPU Gems 3, 16).
-			if (UV2.x > 0.0 && !rigid_sway) {
-				vec3 lw = inverse(mat3(PLANT_M)) * plant_wind(PLANT_M[3].xyz, max(height * 0.66, 0.05));
-				float lws = length(lw.xz);
-				if (lws > 0.3) {
-					vec3 cell = floor(pivot / 0.35);
-					float bph = fract(sin(dot(cell, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
-					float lph = fract(sin(dot(pivot, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
-					float ab = min(0.1 * pow(lws / 6.0, 11.0 / 6.0), 0.25);
-					float fb = 0.8 + 0.5 * bph;
-					float tb = TIME * 6.2832 * fb + 6.2832 * bph;
-					float fl = (6.0 + 4.0 * lph) * clamp(sqrt(0.1 / max(card_len, 0.01)), 0.8, 1.4);
-					float tl = TIME * 6.2832 * fl + 6.2832 * lph;
-					float on = smoothstep(1.35, 1.35 * 1.3, lws);
-					float fl2 = 0.5 * (sin(tl * 0.95) + sin(tl * 1.05 + 1.3));
-					vec3 across = normalize(vec3(-lw.z, 0.0, lw.x));
-					vec3 rel_l = VERTEX - pivot;
-					float a1 = ab * (sin(tb) + 0.3 * sin(2.1 * tb + 1.3)) + on * 0.1 * fl2;
-					rel_l = rotate_about(rel_l, across, a1);
-					NORMAL = rotate_about(NORMAL, across, a1);
-					vec3 stalk = length(rel_l) > 1e-5 ? normalize(rel_l) : vec3(0.0, 1.0, 0.0);
-					float a2 = on * 0.785 * 0.5 * (sin(tl * 0.95 + 0.9) + sin(tl * 1.05 + 2.4));
-					rel_l = rotate_about(rel_l, stalk, a2);
-					NORMAL = rotate_about(NORMAL, stalk, a2);
-					VERTEX = pivot + rel_l;
-				}
-			}
-		}
-		float w = rigid_sway ? rigid_weight : clamp(UV2.x, 0.0, 1.0);
-		vec3 root = PLANT_M[3].xyz;
-		mat3 to_local = inverse(mat3(PLANT_M));
-		vec3 rest_world = (PLANT_M * vec4(VERTEX, 1.0)).xyz;
-		// Ruts, digs and puddles (mud round 6): a light print lays the plant down, a rut or standing water takes it.
-		vec3 go = grass_ground_opened(root.xz);
-		float plant_rnd = fract(sin(dot(root.xz, vec2(12.9898, 78.233))) * 43758.5453);
-		if (w > 0.0) {
-			float resp = (grass_wind.z > 0.0 ? grass_wind.z : 0.12) / max(stiffness, 0.05);
-			vec3 wind = to_local * plant_wind(root, max(height * 0.66, 0.05));
-			vec2 wl = wind.xz;
-			float ws = length(wl);
-			vec2 off = ws > 1e-4 ? wl / ws * min(ws * resp, 1.1) : vec2(0.0);
-			// Bodies: the trample field lays the plant down along the push, replacing the wind where
-			// it is set. Each basal organ (a frond, a cane, a tiller) turns about its own base, whose
-			// place UV2.y carries; the push's direction comes from the field at that base and at this
-			// part, its strength from whichever is pressed harder.
-			float turns = floor(UV2.y);
-			float dist = rigid_sway ? 0.0 : (UV2.y - turns) * 2.0;
-			float ha = (turns + 0.5) / 1024.0 * 6.2831853;
-			vec3 pivot = vec3(cos(ha) * dist, 0.0, sin(ha) * dist);
-			vec3 rel = VERTEX - pivot;
-			vec2 hd = rel.xz; // The way this part reaches out from its base.
-			float hl = length(hd);
-			hd = hl > 1e-4 ? hd / hl : vec2(0.0);
-			float upright = max(rel.y, 0.0) / max(max(rel.y, 0.0) + hl, 1e-4);
-			if (rigid_sway) {
-				upright = 1.0; // Pressed as one body too: laid along the push, no part swung about its own base.
-			}
-			float press = 0.0;
-			vec2 push = vec2(0.0);
-			if (grass_trample_rect.z > 0.0) {
-				vec2 pw = (PLANT_M * vec4(pivot, 1.0)).xz;
-				vec2 ub = (pw - grass_trample_rect.xy) / grass_trample_rect.zw;
-				vec2 uv = (rest_world.xz - grass_trample_rect.xy) / grass_trample_rect.zw;
-				vec2 tb = textureLod(grass_trample_map, ub, 0.0).rg * float(all(greaterThan(ub, vec2(0.0))) && all(lessThan(ub, vec2(1.0))));
-				vec2 tv = textureLod(grass_trample_map, uv, 0.0).rg * float(all(greaterThan(uv, vec2(0.0))) && all(lessThan(uv, vec2(1.0))));
-				press = smoothstep(0.0, 1.0, min(max(length(tb), length(tv)), 1.0));
-				vec2 b = tb * 2.0 + tv;
-				if (press > 1e-3 && length(b) > 1e-4) {
-					push = normalize((to_local * vec3(b.x, 0.0, b.y)).xz) * 1.2 / max(sqrt(stiffness), 0.3);
-				}
-			}
-			if (go.x > press) {
-				// Pressed into the ground: laid over its own way, as a wheel or boot leaves a plant.
-				float ga = plant_rnd * 6.2831853;
-				press = go.x;
-				push = normalize((to_local * vec3(cos(ga), 0.0, sin(ga))).xz) * 1.2 / max(sqrt(stiffness), 0.3);
-			}
-			// Snow (docs/ideas/world-links.md): a settled pack's weight bows the plant down and out, each part
-			// over its own side, till it lies under the snow; it rises again as the pack melts.
-			float snow_p = snow_press(snow_pack_at(root), stiffness);
-			if (snow_p > press) {
-				float ga = plant_rnd * 6.2831853;
-				vec2 own = normalize((to_local * vec3(cos(ga), 0.0, sin(ga))).xz);
-				press = snow_p;
-				push = (hl > 1e-4 ? hd : own) * 1.2 / max(sqrt(stiffness), 0.3);
-			}
-			// Sway: on top of the mean lean, each organ rocks as a damped oscillator at its own measured natural frequency
-			// (sway_hz, sway_damping: see PlantGenerator::_sway_of()), driven by the turbulence. Davenport's resonant part, as
-			// GrassField3D's grass_weather_wind(): the Kaimal along-wind spectral density at f0 (integral length 56.7 / U, as
-			// the weather's gust waves) over the oscillator's band pi f0 / (4 zeta), as two waves at f0 (1 -+ zeta) whose
-			// beating is the lightly damped plant's gusty envelope. Turbulence intensity from the weather (0.3 without one:
-			// Finnigan 2000, canopy top). Across the wind about half as much as along it (Moore and Maguire 2004).
-			if (ws > 1e-4) {
-				vec2 wd = wl / ws;
-				vec2 org = (PLANT_M * vec4(pivot, 1.0)).xz;
-				float ph = fract(sin(dot(org, vec2(12.9898, 78.233))) * 43758.5453) * 6.2831853;
-				float f0 = sway_hz;
-				float zeta = sway_damping;
-				float ti = weather_map_rect.z > 0.0 && weather_wind_info.z > 0.0 ? weather_wind_info.z : 0.3;
-				float sigma = ti * ws;
-				float lu = 56.7 / max(ws, 0.3);
-				float density = sigma * sigma * 4.0 * lu / pow(1.0 + 6.0 * f0 * lu, 5.0 / 3.0);
-				float res = sqrt(density * 3.1416 * f0 / (4.0 * zeta));
-				float t = TIME * 6.2831853 * f0;
-				float along = cos(t * (1.0 - zeta) + ph) + cos(t * (1.0 + zeta) + 2.1 + ph);
-				float acr = cos(t * (1.0 - 0.7 * zeta) + 1.3 + 1.7 * ph) + cos(t * (1.0 + 0.8 * zeta) + 0.4 + 1.7 * ph);
-				off += (wd * along + vec2(-wd.y, wd.x) * 0.5 * acr) * min(res * resp, 0.6);
-			}
-			// Upright parts lean about their base along the push (or the wind). Parts that spread out
-			// (fronds, arching canes, rosette leaves) cannot be leaned sideways without rolling them
-			// over: they are laid down by the push's outward share and swung about their base by its
-			// sideways share.
-			float out_share = dot(push, hd);
-			vec2 side = push - out_share * hd;
-			out_share = abs(out_share); // Pressed down and outwards, never folded back over its base.
-			vec2 lean = mix(off, mix(hd * out_share, push, upright), press);
-			float ang = min(length(lean), 1.3) * w;
-			float rest_y = VERTEX.y;
-			if (ang > 1e-4) {
-				vec3 axis = normalize(cross(vec3(0.0, 1.0, 0.0), vec3(lean.x, 0.0, lean.y)));
-				rel = rotate_about(rel, axis, ang);
-				NORMAL = rotate_about(NORMAL, axis, ang);
-			}
-			float swing = press * (1.0 - upright) * dot(side, vec2(-hd.y, hd.x)) * 0.6 * w;
-			if (abs(swing) > 1e-4) {
-				rel = rotate_about(rel, vec3(0.0, -1.0, 0.0), swing);
-				NORMAL = rotate_about(NORMAL, vec3(0.0, -1.0, 0.0), swing);
-			}
-			VERTEX = pivot + rel;
-			// Spreading parts laid down past flat would go under the ground (not in rigid sway: one body, one rotation).
-			if (!rigid_sway) {
-				VERTEX.y = max(VERTEX.y, min(rest_y, 0.01 * w));
-			}
-			// Leaf flutter: a few millimetres along the normal, out of phase across the plant.
-			float ph = dot(rest_world, vec3(7.1, 3.3, 5.7));
-			if (!rigid_sway) {
-				VERTEX += NORMAL * sin(TIME * (6.0 + 3.0 * fract(ph)) + ph) * 0.004 * w * clamp(ws * 0.2, 0.0, 1.0) * clamp(height * 4.0, 0.3, 1.5);
-			}
-		}
-		// Far distance (docs/ideas/plant-generator.md, stage 6): VegetationField3D gives each instance
-		// its blue-noise rank among the plants kept there (x) and its species' range (y). The share
-		// kept falls from 1 at 35% of the range to 0 at the range, or with a far tail (far_reach) from
-		// half the range with the square of the distance; a plant shrinks to nothing as the share
-		// passes its rank, and the survivors grow to hold the cover (Horizon Zero Dawn's thinning by
-		// rank, Ghost of Tsushima's widening). Measured from the main camera, so
-		// shadow and other passes thin the same plants; the ground's colour takes over (vegetation_far()).
-		if (PLANT_C.y > 0.0) {
-			VERTEX *= vegetation_far_scale(PLANT_C, length(PLANT_M[3].xyz - MAIN_CAM_INV_VIEW_MATRIX[3].xyz));
-		}
-		// Fire (vegetation_fire.h): a herb under the flame shrivels towards its base as it burns.
-		vec4 fire_v = fire_state_at(PLANT_M[3].xz);
-		if (fire_v.x > 0.0) {
-			float b = fire_v.x * (1.0 - smoothstep(0.7, 1.3, height / max(fire_v.z, 0.02)));
-			VERTEX *= vec3(mix(1.0, 0.75, b), mix(1.0, 0.3, b), mix(1.0, 0.75, b));
-		}
-		// Torn out where the soil opened (a dither by the plant, so a rut's edge thins), and standing on the dented ground.
-		VERTEX *= 1.0 - step(plant_rnd, 0.97 * go.y + 0.02) * step(1e-3, go.y);
-		VERTEX -= to_local * vec3(0.0, go.z, 0.0);
-		v_world = (PLANT_M * vec4(VERTEX, 1.0)).xyz;
-		v_geo_n = normalize(mat3(PLANT_M) * NORMAL);
+		vec3 n = rest_n;
+		vec3 pose = plant_pose(rest_v, n, TIME, st, INSTANCE_STATE_0, INSTANCE_STATE_1, INSTANCE_STATE_2, MAIN_CAM_INV_VIEW_MATRIX[3].xyz, PLANT_M, PLANT_CUSTOM0, UV2, PLANT_C);
+		v_world = (PLANT_M * vec4(pose, 1.0)).xyz;
+		v_geo_n = normalize(mat3(PLANT_M) * n);
 #ifdef PLANT_PARTS
 		mat4 part_inv = inverse(part_m);
-		VERTEX = (part_inv * vec4(VERTEX, 1.0)).xyz;
-		NORMAL = normalize(mat3(part_inv) * NORMAL);
+		VERTEX = (part_inv * vec4(pose, 1.0)).xyz;
+		NORMAL = normalize(mat3(part_inv) * n);
+#else
+		VERTEX = pose;
+		NORMAL = n;
 #endif
-	} // !IN_ANY_HIT
+		// Last frame's position in this one call (step 3g), from last frame's half of the state and camera.
+		if (PREVIOUS_VERTEX_WANTED) {
+			vec3 prev_n = rest_n;
+			vec3 prev = plant_pose(rest_v, prev_n, PREV_TIME, prev_st, INSTANCE_STATE_PREVIOUS_0, INSTANCE_STATE_PREVIOUS_1, INSTANCE_STATE_PREVIOUS_2, PREVIOUS_MAIN_CAM_INV_VIEW_MATRIX[3].xyz, PLANT_M, PLANT_CUSTOM0, UV2, PLANT_C);
+#ifdef PLANT_PARTS
+			prev = (part_inv * vec4(prev, 1.0)).xyz;
+#endif
+			PREVIOUS_VERTEX = prev;
+		}
+	}
 }
 
 void fragment() {
@@ -8839,6 +8944,7 @@ void PlantGenerator::free_shaders() {
 	shaders[4].unref();
 	impostor_shader.unref();
 	impostor_shader_filtered.unref();
+	ray_planes_shader.unref();
 }
 
 // Climber leaves for the trees' vines, one leaf per mesh (docs/ideas/plant-generator.md,
@@ -10550,10 +10656,28 @@ Ref<ArrayMesh> PlantGenerator::_assemble_mesh(TypedArray<Array> *r_arrays) {
 			mat->set_shader_parameter("sway_hz", CLAMP(hz, 0.3f, 4.0f));
 			mat->set_shader_parameter("sway_damping", damping);
 		}
-		// Stiffer the bigger and woodier: bramble canes and bracken stipes barely lean in the wind. Bamboo from the
-		// culm above: crown drag F = 0.5 rho Cd A U^2 with Cd 0.1 (tree crowns, Kerzenmacher and Gardiner 1998) on
-		// about 12 m2 of crown, 35 N at 7 m/s, at 10 m on EI 2.1e4 N m2 tilts the top F L^2 / (2 EI) = 0.084 rad, the
-		// response 0.012 rad per m/s (linear in U: Vogel exponent about -1, Vogel 1989): 0.12 / 0.012 = 10.
+		// The wind's bend (docs/ideas/plant-generator.md, "Wind from measured values"; Paulo 15 Dec: all vegetation
+		// wind from measured data). A stem's lean is its drag moment over its stiffness (Dupont et al. 2010, JFM 652,
+		// Eq. 2.2): quadratic in the wind at the canopy top.
+		// - Herbs (and every plant with no measurement of its own) as alfalfa, measured: tip motion 0.0232 of the
+		//   height (standard deviation) at 2.9 m/s, the wind's own 0.65 of its mean (Dupont et al. 2010, Table 2,
+		//   against Py et al. 2006's field records): lean = k U^2 with 2 k U (0.65 U) = 0.0232, k = 0.0021.
+		// - Grasses, sedges and rushes as wheat: the same canopy drag (Cd 0.2, LAI 3 for both, Dupont et al. 2010,
+		//   Table 1) on the measured stem stiffness, 0.41 N/m against alfalfa's 0.17 (Py, de Langre and Moulia 2006,
+		//   JFM 568, Table 1): k = 0.0021 x 0.17 / 0.41 = 0.00087.
+		// - Bamboo, a crown that streamlines (drag about linear in U: Vogel exponent about -1, Vogel 1989): crown drag
+		//   F = 0.5 rho Cd A U^2 with Cd 0.1 (tree crowns, Kerzenmacher and Gardiner 1998) on about 12 m2 of crown, 35 N
+		//   at 7 m/s, at 10 m on EI 2.1e4 N m2 tilts the top F L^2 / (2 EI) = 0.084 rad: 0.012 rad per m/s.
+		// - Mats on the ground (mosses, crusts, litter, mushrooms, floating leaves, stonecrop): no stem to bend.
+		// Height drops out within a group: the stiffness goes as m f0^2 h (Dupont et al. 2010, Eq. 2.3) with f0 ~ h^-1/2
+		// (de Langre 2019), so k does not change with the plant's size.
+		{
+			const bool mat_plant = preset == PRESET_MOSS || preset == PRESET_FEATHER_MOSS || preset == PRESET_PINCUSHION_MOSS || preset == PRESET_SOIL_CRUST || preset == PRESET_FIRE_MOSS || preset == PRESET_CHARRED_STEMS || preset == PRESET_LEAF_LITTER || preset == PRESET_NEEDLE_LITTER || preset == PRESET_TWIGS || preset == PRESET_WATER_LILY || preset == PRESET_STONECROP || preset == PRESET_RIVER_MOSS || preset == PRESET_LIVERWORT || preset == PRESET_SPHAGNUM || is_mushroom(preset);
+			const bool grass_like = preset == PRESET_SEDGE || preset == PRESET_NODDING_SEDGE || preset == PRESET_COCKSFOOT || preset == PRESET_TIMOTHY || preset == PRESET_DRY_GRASS || preset == PRESET_REED || preset == PRESET_SILVER_GRASS || preset == PRESET_PASPALUM || preset == PRESET_CATTAIL || preset == PRESET_RUSH || preset == PRESET_COTTONGRASS || preset == PRESET_MARRAM || preset == PRESET_LYME_GRASS || preset == PRESET_ALPINE_SEDGE || preset == PRESET_CORD_GRASS || preset == PRESET_YORKSHIRE_FOG || preset == PRESET_FALSE_OAT_GRASS || preset == PRESET_MEADOW_FOXTAIL || preset == PRESET_TUFTED_HAIR_GRASS || preset == PRESET_ESPARTO || preset == PRESET_THATCHING_GRASS || preset == PRESET_BURNT_TUSSOCK || preset == PRESET_GRAZED_LAWN;
+			mat->set_shader_parameter("wind_bend", mat_plant ? 0.0f : (grass_like ? 0.0021f * 0.17f / 0.41f : 0.0021f));
+			mat->set_shader_parameter("wind_lin", preset == PRESET_BAMBOO ? 0.012f : 0.0f);
+		}
+		// Trample and snow (not the wind): stiffer the bigger and woodier, bramble canes and bracken stipes.
 		mat->set_shader_parameter("stiffness", preset == PRESET_BAMBOO ? 10.0f : (preset == PRESET_BRAMBLE ? 4.0f : (preset == PRESET_RASPBERRY || preset == PRESET_JUTE_RASPBERRY ? 3.0f : (preset == PRESET_BRACKEN || preset == PRESET_CATTAIL || preset == PRESET_MARRAM || preset == PRESET_SEA_HOLLY || preset == PRESET_CORD_GRASS || preset == PRESET_GLASSWORT ? 2.5f : (preset == PRESET_MOSS || preset == PRESET_FEATHER_MOSS || preset == PRESET_PINCUSHION_MOSS || preset == PRESET_SOIL_CRUST || preset == PRESET_FIRE_MOSS || preset == PRESET_CHARRED_STEMS || preset == PRESET_LEAF_LITTER || preset == PRESET_NEEDLE_LITTER || preset == PRESET_TWIGS || preset == PRESET_WATER_LILY || preset == PRESET_STONECROP || preset == PRESET_RIVER_MOSS || preset == PRESET_LIVERWORT || preset == PRESET_SPHAGNUM || is_mushroom(preset) ? 50.0f : 1.5f)))));
 		im->add_surface(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), Dictionary(), mat, names[s]);
 	}
@@ -10590,6 +10714,47 @@ Ref<ArrayMesh> PlantGenerator::_assemble_mesh(TypedArray<Array> *r_arrays) {
 		im = out;
 	}
 	Ref<ArrayMesh> mesh = im->get_mesh();
+	static const bool proxy_stats = OS::get_singleton()->has_environment("BERLENGA_RAY_PROXY_STATS");
+	if (ray_proxies && !card_surfaces.is_empty() && (proxy_stats || mesh->has_method("set_ray_proxy_mesh"))) {
+		float feature = 0.0f;
+		Ref<ArrayMesh> proxy = _ray_proxy(im, feature);
+		if (proxy_stats && proxy.is_valid()) {
+			// Triangles and one-sided area per surface, plant and stand-in (docs/ideas/plant-ray-proxies.md, validation).
+			auto measure = [](const Array &p_arrays, const PackedInt32Array &p_indices, int &r_tris) {
+				const PackedVector3Array v = p_arrays[Mesh::ARRAY_VERTEX];
+				float area = 0.0f;
+				for (int t = 0; t + 2 < p_indices.size(); t += 3) {
+					area += 0.5f * (v[p_indices[t + 1]] - v[p_indices[t]]).cross(v[p_indices[t + 2]] - v[p_indices[t]]).length();
+				}
+				r_tris = p_indices.size() / 3;
+				return area;
+			};
+			String line = vformat("RAY_PROXY preset=%d feature_m=%.3f", int(preset), feature);
+			for (int i = 0; i < im->get_surface_count(); i++) {
+				const Array a = im->get_surface_arrays(i);
+				int tris = 0;
+				const float area = measure(a, a[Mesh::ARRAY_INDEX], tris);
+				int ptris = 0;
+				float parea = 0.0f;
+				for (int j = 0; j < proxy->get_surface_count(); j++) {
+					if (proxy->surface_get_name(j) == im->get_surface_name(i)) {
+						const Array pa = proxy->surface_get_arrays(j);
+						parea = measure(pa, pa[Mesh::ARRAY_INDEX], ptris);
+					}
+				}
+				line += vformat(" %s:%d->%d tris,%.4f->%.4f m2", im->get_surface_name(i), tris, ptris, area, parea);
+			}
+			print_line(line);
+		}
+		// Mega Geometry's ArrayMesh.ray_proxy_mesh (docs/ideas/plant-ray-proxies-rt.md, on its branch): by name, so
+		// this builds without it and does nothing until it is in. The mesh holds the stand-in and saves it with itself.
+		if (proxy.is_valid() && mesh->has_method("set_ray_proxy_mesh")) {
+			mesh->call("set_ray_proxy_mesh", proxy);
+			if (mesh->has_method("set_ray_proxy_size")) {
+				mesh->call("set_ray_proxy_size", feature);
+			}
+		}
+	}
 	if (mesh.is_valid()) {
 		// What VegetationField3D reads from the mesh, from the arrays still here (no GPU read back when it sets up).
 		TypedArray<Array> surface_arrays;
@@ -10612,6 +10777,189 @@ Ref<ArrayMesh> PlantGenerator::_assemble_mesh(TypedArray<Array> *r_arrays) {
 		b = Builder();
 	}
 	return mesh;
+}
+
+// The plant's stand-in for wide secondary rays (docs/ideas/plant-ray-proxies.md): static, made once, shared by every
+// instance. Leaf cards (the surfaces _card_lods() ranked) keep the quarter ranked first, each grown about its pivot so
+// together they cover the area all the cards did (stochastic simplification of aggregate detail, Cook et al. 2007; the
+// plant shader's own card reduction, which keeps a quarter where a card spans a pixel), on their coarsest LOD that still
+// holds every one of them. Other surfaces take their coarsest LOD whose error is within the largest card and which
+// keeps their area to 5%. That card
+// length is the detail the stand-in leaves out (r_feature_size): the ray tracer uses it only where rays cannot resolve
+// a leaf. No cards: no stand-in (the plant's few big leaves are its shape).
+Ref<ArrayMesh> PlantGenerator::_ray_proxy(const Ref<ImporterMesh> &p_mesh, float &r_feature_size) {
+	constexpr float KEEP = 0.25f;
+	const float grow = 1.0f / Math::sqrt(KEEP);
+	r_feature_size = 0.0f;
+	const int surfaces = p_mesh->get_surface_count();
+	for (int i = 0; i < surfaces; i++) {
+		const Array arrays = p_mesh->get_surface_arrays(i);
+		const PackedFloat32Array custom = arrays[Mesh::ARRAY_CUSTOM0];
+		for (int v = 0; v + 3 < custom.size(); v += 4) {
+			if (custom[v + 3] >= 1.0f) {
+				r_feature_size = MAX(r_feature_size, Math::floor(custom[v + 3]) * 0.001f);
+			}
+		}
+	}
+	if (r_feature_size <= 0.0f) {
+		return Ref<ArrayMesh>();
+	}
+	Ref<ArrayMesh> proxy;
+	proxy.instantiate();
+	auto area_of = [](const PackedVector3Array &p_verts, const PackedInt32Array &p_indices) {
+		float area = 0.0f;
+		for (int t = 0; t + 2 < p_indices.size(); t += 3) {
+			area += 0.5f * (p_verts[p_indices[t + 1]] - p_verts[p_indices[t]]).cross(p_verts[p_indices[t + 2]] - p_verts[p_indices[t]]).length();
+		}
+		return area;
+	};
+	for (int i = 0; i < surfaces; i++) {
+		Array arrays = p_mesh->get_surface_arrays(i);
+		const PackedVector3Array verts = arrays[Mesh::ARRAY_VERTEX];
+		const int nv = verts.size();
+		PackedFloat32Array custom = arrays[Mesh::ARRAY_CUSTOM0];
+		const bool cards = custom.size() == nv * 4 && nv > 0;
+		const PackedInt32Array full = arrays[Mesh::ARRAY_INDEX];
+		auto kept = [&](int p_vertex) {
+			return custom[p_vertex * 4 + 3] >= 1.0f && Math::fmod(custom[p_vertex * 4 + 3], 1.0f) < KEEP;
+		};
+		PackedInt32Array chosen = full;
+		float grow_cards = grow;
+		if (cards) {
+			// The cards to keep, by their pivot vertex position (each card's vertices share it).
+			HashSet<Vector3> wanted;
+			for (int t = 0; t < full.size(); t++) {
+				if (kept(full[t])) {
+					wanted.insert(Vector3(custom[full[t] * 4], custom[full[t] * 4 + 1], custom[full[t] * 4 + 2]));
+				}
+			}
+			for (int l = 0; l < p_mesh->get_surface_lod_count(i); l++) {
+				const PackedInt32Array lod = p_mesh->get_surface_lod_indices(i, l);
+				HashSet<Vector3> found;
+				for (int t = 0; t < lod.size(); t++) {
+					if (kept(lod[t])) {
+						found.insert(Vector3(custom[lod[t] * 4], custom[lod[t] * 4 + 1], custom[lod[t] * 4 + 2]));
+					}
+				}
+				if (found.size() == wanted.size() && lod.size() < chosen.size()) {
+					chosen = lod;
+				}
+			}
+			PackedInt32Array survivors;
+			for (int t = 0; t + 2 < chosen.size(); t += 3) {
+				if (kept(chosen[t]) && kept(chosen[t + 1]) && kept(chosen[t + 2])) {
+					survivors.push_back(chosen[t]);
+					survivors.push_back(chosen[t + 1]);
+					survivors.push_back(chosen[t + 2]);
+				}
+			}
+			// The survivors' growth, so the kept cards cover the area all of them did (Cook et al. 2007 scale by the
+			// share kept, 1 / sqrt(1/4) in expectation; here the exact ratio, since a plant with a few dozen cards of
+			// very different sizes drifts far from the expectation).
+			const float kept_area = area_of(verts, survivors);
+			if (kept_area > 0.0f) {
+				grow_cards = Math::sqrt(area_of(verts, full) / kept_area);
+			}
+			chosen = survivors;
+		} else {
+			// The coarsest LOD within the largest card that still keeps the surface's area to 5%: meshoptimizer collapses
+			// whole twigs narrower than its error, and a stand-in that loses them leaks the light they block.
+			const float full_area = area_of(verts, full);
+			for (int l = 0; l < p_mesh->get_surface_lod_count(i); l++) {
+				const PackedInt32Array lod = p_mesh->get_surface_lod_indices(i, l);
+				if (p_mesh->get_surface_lod_size(i, l) <= r_feature_size && lod.size() < chosen.size() && lod.size() >= 3 && area_of(verts, lod) >= 0.95f * full_area) {
+					chosen = lod;
+				}
+			}
+		}
+		if (chosen.size() < 3) {
+			continue;
+		}
+		// Compact to the vertices the kept triangles use.
+		LocalVector<int> remap;
+		remap.resize(nv);
+		for (int v = 0; v < nv; v++) {
+			remap[v] = -1;
+		}
+		LocalVector<int> order;
+		PackedInt32Array indices;
+		indices.resize(chosen.size());
+		for (int t = 0; t < chosen.size(); t++) {
+			const int v = chosen[t];
+			if (remap[v] < 0) {
+				remap[v] = order.size();
+				order.push_back(v);
+			}
+			indices.set(t, remap[v]);
+		}
+		const int nk = order.size();
+		Array out;
+		out.resize(Mesh::ARRAY_MAX);
+		for (int a = 0; a < Mesh::ARRAY_MAX; a++) {
+			const Variant &src = arrays[a];
+			switch (src.get_type()) {
+				case Variant::PACKED_VECTOR3_ARRAY: {
+					const PackedVector3Array in = src;
+					PackedVector3Array o;
+					o.resize(nk);
+					for (int k = 0; k < nk; k++) {
+						o.set(k, in[order[k]]);
+					}
+					out[a] = o;
+				} break;
+				case Variant::PACKED_VECTOR2_ARRAY: {
+					const PackedVector2Array in = src;
+					PackedVector2Array o;
+					o.resize(nk);
+					for (int k = 0; k < nk; k++) {
+						o.set(k, in[order[k]]);
+					}
+					out[a] = o;
+				} break;
+				case Variant::PACKED_COLOR_ARRAY: {
+					const PackedColorArray in = src;
+					PackedColorArray o;
+					o.resize(nk);
+					for (int k = 0; k < nk; k++) {
+						o.set(k, in[order[k]]);
+					}
+					out[a] = o;
+				} break;
+				case Variant::PACKED_FLOAT32_ARRAY: {
+					const PackedFloat32Array in = src;
+					const int stride = in.size() / MAX(nv, 1);
+					PackedFloat32Array o;
+					o.resize(nk * stride);
+					for (int k = 0; k < nk; k++) {
+						for (int c = 0; c < stride; c++) {
+							o.set(k * stride + c, in[order[k] * stride + c]);
+						}
+					}
+					out[a] = o;
+				} break;
+				default:
+					break; // Indices below; no bones or blend shapes on plants.
+			}
+		}
+		if (cards) {
+			// Survivors grown about their pivots; the card ranks cleared, so the plant shader never shrinks them again.
+			PackedVector3Array pv = out[Mesh::ARRAY_VERTEX];
+			PackedFloat32Array pc = out[Mesh::ARRAY_CUSTOM0];
+			for (int k = 0; k < nk; k++) {
+				const Vector3 pivot(pc[k * 4], pc[k * 4 + 1], pc[k * 4 + 2]);
+				pv.set(k, pivot + (pv[k] - pivot) * grow_cards);
+				pc.set(k * 4 + 3, 0.0f);
+			}
+			out[Mesh::ARRAY_VERTEX] = pv;
+			out[Mesh::ARRAY_CUSTOM0] = pc;
+		}
+		out[Mesh::ARRAY_INDEX] = indices;
+		const uint64_t flags = cards ? uint64_t(Mesh::ARRAY_CUSTOM_RGBA_FLOAT) << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT : 0;
+		proxy->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, out, TypedArray<Array>(), Dictionary(), flags);
+		proxy->surface_set_material(proxy->get_surface_count() - 1, p_mesh->get_surface_material(i));
+		proxy->surface_set_name(proxy->get_surface_count() - 1, p_mesh->get_surface_name(i));
+	}
+	return proxy->get_surface_count() > 0 ? proxy : Ref<ArrayMesh>();
 }
 
 // The plant with its instanced parts (part_protos): each prototype assembled as a mesh of its own with the plant's leaf
@@ -10736,6 +11084,13 @@ Ref<ArrayMesh> PlantGenerator::_assemble_with_parts() {
 // every record, with the part's material. For bakes that read the mesh's own triangles (the far impostor); the mesh
 // itself when it has none.
 Ref<ArrayMesh> PlantGenerator::flatten_parts(const Ref<Mesh> &p_mesh) {
+	return flatten_parts_sampled(p_mesh, 0);
+}
+
+// p_max_records > 0: each part's first records only, grown about their origin by sqrt(records / kept) so the leaf area
+// stays (the renderer's thinning, mesh_set_parts_thinning(): a tree's shoot records are stored in random order, so the
+// first ones are a fair sample). Part surfaces keep their names ("leaves", "bark"), which the field's numbers read.
+Ref<ArrayMesh> PlantGenerator::flatten_parts_sampled(const Ref<Mesh> &p_mesh, int p_max_records, TypedArray<Array> *r_arrays) {
 	const Ref<ArrayMesh> am = p_mesh;
 	if (am.is_null() || am->get_parts().is_empty()) {
 		return p_mesh;
@@ -10750,7 +11105,11 @@ Ref<ArrayMesh> PlantGenerator::flatten_parts(const Ref<Mesh> &p_mesh) {
 			a[Mesh::ARRAY_CUSTOM0] = Variant();
 		}
 		out->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, a, Array(), Dictionary(), c0);
+		if (r_arrays) {
+			r_arrays->push_back(a);
+		}
 		out->surface_set_material(i, p_mesh->surface_get_material(i));
+		out->surface_set_name(i, am->surface_get_name(i));
 	}
 	for (int k = 0; k < parts.size(); k++) {
 		const Ref<MultiMesh> mm = parts[k];
@@ -10759,7 +11118,13 @@ Ref<ArrayMesh> PlantGenerator::flatten_parts(const Ref<Mesh> &p_mesh) {
 			continue;
 		}
 		const PackedFloat32Array buf = RS::get_singleton()->multimesh_get_buffer(mm->get_rid());
-		const int count = buf.size() / 12;
+		const int stride = mm->get_transform_format() == MultiMesh::TRANSFORM_3D ? 12 + (mm->is_using_colors() ? 4 : 0) + (mm->is_using_custom_data() ? 4 : 0) : 0;
+		if (stride == 0) {
+			continue;
+		}
+		const int all = buf.size() / stride;
+		const int count = p_max_records > 0 ? MIN(all, p_max_records) : all;
+		const float grow = count > 0 ? Math::sqrt(float(all) / float(count)) : 1.0f;
 		for (int si = 0; si < pm->get_surface_count(); si++) {
 			const Array a = pm->surface_get_arrays(si);
 			const PackedVector3Array pv = a[Mesh::ARRAY_VERTEX];
@@ -10773,8 +11138,9 @@ Ref<ArrayMesh> PlantGenerator::flatten_parts(const Ref<Mesh> &p_mesh) {
 			PackedColorArray c;
 			PackedInt32Array ix;
 			for (int r = 0; r < count; r++) {
-				const float *b = buf.ptr() + r * 12;
-				const Transform3D t(b[0], b[1], b[2], b[4], b[5], b[6], b[8], b[9], b[10], b[3], b[7], b[11]);
+				const float *b = buf.ptr() + r * stride;
+				Transform3D t(b[0], b[1], b[2], b[4], b[5], b[6], b[8], b[9], b[10], b[3], b[7], b[11]);
+				t.basis *= grow;
 				const int first = v.size();
 				for (int q = 0; q < pv.size(); q++) {
 					v.push_back(t.xform(pv[q]));
@@ -10801,15 +11167,29 @@ Ref<ArrayMesh> PlantGenerator::flatten_parts(const Ref<Mesh> &p_mesh) {
 			arr.resize(Mesh::ARRAY_MAX);
 			arr[Mesh::ARRAY_VERTEX] = v;
 			arr[Mesh::ARRAY_NORMAL] = n;
-			arr[Mesh::ARRAY_TEX_UV] = uv;
-			arr[Mesh::ARRAY_TEX_UV2] = uv2;
-			arr[Mesh::ARRAY_COLOR] = c;
+			// Only the attributes the part mesh has (an empty array is read as a present one of the wrong size).
+			if (uv.size() == v.size()) {
+				arr[Mesh::ARRAY_TEX_UV] = uv;
+			}
+			if (uv2.size() == v.size()) {
+				arr[Mesh::ARRAY_TEX_UV2] = uv2;
+			}
+			if (c.size() == v.size()) {
+				arr[Mesh::ARRAY_COLOR] = c;
+			}
 			arr[Mesh::ARRAY_INDEX] = ix;
 			if (has_c0) {
 				arr[Mesh::ARRAY_CUSTOM0] = c0;
 			}
 			out->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arr, Array(), Dictionary(), has_c0 ? uint64_t(Mesh::ARRAY_CUSTOM_RGBA_FLOAT) << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT : 0);
+			if (r_arrays) {
+				r_arrays->push_back(arr);
+			}
 			out->surface_set_material(out->get_surface_count() - 1, pm->surface_get_material(si));
+			const Ref<ArrayMesh> pam = pm;
+			if (pam.is_valid()) {
+				out->surface_set_name(out->get_surface_count() - 1, pam->surface_get_name(si));
+			}
 		}
 	}
 	return out;
@@ -10835,7 +11215,7 @@ TypedArray<ArrayMesh> PlantGenerator::generate_variants(int p_count) {
 			_plant_shader(true);
 			_plant_shader(false, true);
 			_impostor_shader();
-			share_live_shaders(loaded, shaders, impostor_shader);
+			share_live_shaders(loaded, shaders, impostor_shader, _ray_planes_shader());
 			TypedArray<ArrayMesh> out;
 			out.assign(Array(loaded));
 			return out;
@@ -11200,19 +11580,19 @@ TypedArray<Resource> PlantGenerator::make_floor(FloorStand p_stand, int p_varian
 		case FLOOR_BEECH:
 			// Deep shade, deep leaf litter, a sparse herb layer: woodruff, wood sorrel, anemone.
 			set = LocalVector<FloorSpec>({ gap_bramble, gap_foxglove, fern, seedling,
-				{ P::PRESET_WOODRUFF, 0.3f, 0.1f, 0.9f, 0.9f, 1.2f, 4.0f, 0.3f, 0.5f, 1.0f, 0.15f, 0.0f, 0.5f, 20.0f },
-				{ P::PRESET_WOOD_ANEMONE, 0.25f, 0.08f, 0.9f, 0.9f, 1.2f, 5.0f, 0.3f, 0.4f, 1.0f, 0.15f, 0.0f, 0.6f, 20.0f },
-				violet, herb_robert, sorrel, pincushion, moss, twigs, leaves, needles });
+					{ P::PRESET_WOODRUFF, 0.3f, 0.1f, 0.9f, 0.9f, 1.2f, 4.0f, 0.3f, 0.5f, 1.0f, 0.15f, 0.0f, 0.5f, 20.0f },
+					{ P::PRESET_WOOD_ANEMONE, 0.25f, 0.08f, 0.9f, 0.9f, 1.2f, 5.0f, 0.3f, 0.4f, 1.0f, 0.15f, 0.0f, 0.6f, 20.0f },
+					violet, herb_robert, sorrel, pincushion, moss, twigs, leaves, needles });
 			set[2].density = 0.35f; // Few ferns under beech.
 			set[3].density = 0.8f; // Beech seedlings carpet the floor.
 			break;
 		case FLOOR_OAK_MIXED:
 			// More light: a rich herb layer, bramble and ivy carpets, anemone, male fern.
 			set = LocalVector<FloorSpec>({ gap_bramble, gap_bracken, gap_foxglove, fern, seedling,
-				{ P::PRESET_IVY, 0.6f, 0.0f, 0.9f, 0.9f, 1.3f, 6.0f, 0.45f, 0.3f, 1.0f, 0.15f, 0.0f, 0.6f, 25.0f },
-				{ P::PRESET_WOOD_ANEMONE, 0.25f, 0.08f, 0.9f, 0.9f, 1.2f, 6.0f, 0.4f, 0.3f, 1.0f, 0.15f, 0.0f, 0.6f, 20.0f },
-				{ P::PRESET_WOODRUFF, 0.3f, 0.1f, 0.7f, 0.9f, 1.2f, 4.0f, 0.2f, 0.5f, 1.0f, 0.15f, 0.0f, 0.5f, 20.0f },
-				violet, herb_robert, ground_ivy, pincushion, moss, twigs, leaves, needles });
+					{ P::PRESET_IVY, 0.6f, 0.0f, 0.9f, 0.9f, 1.3f, 6.0f, 0.45f, 0.3f, 1.0f, 0.15f, 0.0f, 0.6f, 25.0f },
+					{ P::PRESET_WOOD_ANEMONE, 0.25f, 0.08f, 0.9f, 0.9f, 1.2f, 6.0f, 0.4f, 0.3f, 1.0f, 0.15f, 0.0f, 0.6f, 20.0f },
+					{ P::PRESET_WOODRUFF, 0.3f, 0.1f, 0.7f, 0.9f, 1.2f, 4.0f, 0.2f, 0.5f, 1.0f, 0.15f, 0.0f, 0.5f, 20.0f },
+					violet, herb_robert, ground_ivy, pincushion, moss, twigs, leaves, needles });
 			set[0].shade_max = 0.9f; // Bramble runs under oak, not only in gaps.
 			set[0].patch_cover = 0.5f;
 			break;
@@ -11225,8 +11605,8 @@ TypedArray<Resource> PlantGenerator::make_floor(FloorStand p_stand, int p_varian
 		case FLOOR_SUBALPINE:
 			// Larch and spruce near the tree line: bilberry and heather, few herbs.
 			set = LocalVector<FloorSpec>({ fern, seedling, bilberry,
-				{ P::PRESET_HEATHER, 0.45f, 0.15f, 0.9f, 0.9f, 1.3f, 8.0f, 0.5f, 0.0f, 0.6f, 0.15f, 0.0f, 1.0f, 30.0f },
-				sorrel, moss, twigs, needles });
+					{ P::PRESET_HEATHER, 0.45f, 0.15f, 0.9f, 0.9f, 1.3f, 8.0f, 0.5f, 0.0f, 0.6f, 0.15f, 0.0f, 1.0f, 30.0f },
+					sorrel, moss, twigs, needles });
 			set[0].density = 0.3f;
 			set[2].density = 1.0f;
 			set[2].patch_cover = 0.8f;
@@ -11235,9 +11615,9 @@ TypedArray<Resource> PlantGenerator::make_floor(FloorStand p_stand, int p_varian
 		case FLOOR_PINE_HEATH:
 			// Open pine crowns: bilberry, heather and wavy hair-grass, bracken in the gaps.
 			set = LocalVector<FloorSpec>({ gap_bracken, seedling, bilberry,
-				{ P::PRESET_HEATHER, 0.45f, 0.15f, 0.9f, 0.9f, 1.3f, 8.0f, 0.55f, 0.0f, 0.7f, 0.15f, 0.0f, 1.0f, 30.0f },
-				{ P::PRESET_DRY_GRASS, 0.3f, 0.0f, 0.7f, 0.7f, 1.1f, 6.0f, 0.45f, 0.0f, 0.8f, 0.15f, 0.0f, 1.0f, 15.0f },
-				pincushion, moss, twigs, needles });
+					{ P::PRESET_HEATHER, 0.45f, 0.15f, 0.9f, 0.9f, 1.3f, 8.0f, 0.55f, 0.0f, 0.7f, 0.15f, 0.0f, 1.0f, 30.0f },
+					{ P::PRESET_DRY_GRASS, 0.3f, 0.0f, 0.7f, 0.7f, 1.1f, 6.0f, 0.45f, 0.0f, 0.8f, 0.15f, 0.0f, 1.0f, 15.0f },
+					pincushion, moss, twigs, needles });
 			set[1].density = 0.25f;
 			set[2].density = 1.0f;
 			set[2].patch_cover = 0.7f;
@@ -11265,18 +11645,18 @@ TypedArray<Resource> PlantGenerator::make_floor(FloorStand p_stand, int p_varian
 		case FLOOR_RIPARIAN:
 			// Alder and willow on wet ground: nettle, sedge, rush, ferns.
 			set = LocalVector<FloorSpec>({ { P::PRESET_NETTLE, 0.5f, 0.15f, 0.9f, 0.9f, 1.3f, 6.0f, 0.55f, 0.0f, 0.9f, 0.15f, 0.0f, 1.0f, 35.0f },
-				fern,
-				{ P::PRESET_SEDGE, 0.35f, 0.1f, 0.9f, 0.9f, 1.4f, 5.0f, 0.5f, 0.0f, 1.0f, 0.15f, 0.0f, 1.0f, 25.0f, 15.0f },
-				{ P::PRESET_RUSH, 0.6f, 0.2f, 0.7f, 0.9f, 1.2f, 5.0f, 0.4f, 0.0f, 0.8f, 0.15f, 0.0f, 1.0f, 30.0f, 8.0f },
-				ground_ivy, moss, twigs, leaves });
+					fern,
+					{ P::PRESET_SEDGE, 0.35f, 0.1f, 0.9f, 0.9f, 1.4f, 5.0f, 0.5f, 0.0f, 1.0f, 0.15f, 0.0f, 1.0f, 25.0f, 15.0f },
+					{ P::PRESET_RUSH, 0.6f, 0.2f, 0.7f, 0.9f, 1.2f, 5.0f, 0.4f, 0.0f, 0.8f, 0.15f, 0.0f, 1.0f, 30.0f, 8.0f },
+					ground_ivy, moss, twigs, leaves });
 			break;
 		case FLOOR_HEDGEROW:
 			// Hedge bottoms: bramble, nettle, ivy, foxglove, fern.
 			set = LocalVector<FloorSpec>({ gap_bramble,
-				{ P::PRESET_NETTLE, 0.5f, 0.15f, 0.8f, 0.9f, 1.3f, 5.0f, 0.45f, 0.0f, 0.9f, 0.15f, 0.0f, 1.0f, 35.0f },
-				gap_foxglove, fern,
-				{ P::PRESET_IVY, 0.6f, 0.0f, 0.9f, 0.9f, 1.3f, 5.0f, 0.5f, 0.2f, 1.0f, 0.15f, 0.0f, 1.0f, 25.0f },
-				violet, herb_robert, ground_ivy, twigs, leaves });
+					{ P::PRESET_NETTLE, 0.5f, 0.15f, 0.8f, 0.9f, 1.3f, 5.0f, 0.45f, 0.0f, 0.9f, 0.15f, 0.0f, 1.0f, 35.0f },
+					gap_foxglove, fern,
+					{ P::PRESET_IVY, 0.6f, 0.0f, 0.9f, 0.9f, 1.3f, 5.0f, 0.5f, 0.2f, 1.0f, 0.15f, 0.0f, 1.0f, 25.0f },
+					violet, herb_robert, ground_ivy, twigs, leaves });
 			set[0].shade_max = 0.95f;
 			set[0].density = 1.0f;
 			set[0].patch_cover = 0.7f;
@@ -11286,8 +11666,8 @@ TypedArray<Resource> PlantGenerator::make_floor(FloorStand p_stand, int p_varian
 			// ephemerals (trout lily, spring beauty: anemone-like, here wood anemone), ferns,
 			// wood sorrel, maple seedlings by the thousand.
 			set = LocalVector<FloorSpec>({ gap_bramble, fern, seedling,
-				{ P::PRESET_WOOD_ANEMONE, 0.25f, 0.08f, 0.9f, 0.9f, 1.2f, 6.0f, 0.45f, 0.3f, 1.0f, 0.15f, 0.0f, 0.6f, 20.0f },
-				violet, sorrel, moss, twigs, leaves, needles });
+					{ P::PRESET_WOOD_ANEMONE, 0.25f, 0.08f, 0.9f, 0.9f, 1.2f, 6.0f, 0.45f, 0.3f, 1.0f, 0.15f, 0.0f, 0.6f, 20.0f },
+					violet, sorrel, moss, twigs, leaves, needles });
 			set[1].density = 0.8f;
 			set[1].patch_cover = 0.55f;
 			set[2].density = 0.9f;
@@ -11941,6 +12321,8 @@ void PlantGenerator::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_stem_color", "color"), &PlantGenerator::set_stem_color);
 	ClassDB::bind_method(D_METHOD("get_stem_color"), &PlantGenerator::get_stem_color);
 	ClassDB::bind_method(D_METHOD("set_lods", "enabled"), &PlantGenerator::set_lods);
+	ClassDB::bind_method(D_METHOD("set_ray_proxies", "enabled"), &PlantGenerator::set_ray_proxies);
+	ClassDB::bind_method(D_METHOD("get_ray_proxies"), &PlantGenerator::get_ray_proxies);
 	ClassDB::bind_method(D_METHOD("get_lods"), &PlantGenerator::get_lods);
 	ClassDB::bind_method(D_METHOD("set_bamboo_parts", "enabled"), &PlantGenerator::set_bamboo_parts);
 	ClassDB::bind_method(D_METHOD("get_bamboo_parts"), &PlantGenerator::get_bamboo_parts);
@@ -11959,6 +12341,7 @@ void PlantGenerator::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "bank_face", PROPERTY_HINT_RANGE, "0.6,1.55,0.01,radians_as_degrees"), "set_bank_face", "get_bank_face");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "size", PROPERTY_HINT_RANGE, "0.1,4,0.01"), "set_size", "get_size");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "lods"), "set_lods", "get_lods");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ray_proxies"), "set_ray_proxies", "get_ray_proxies");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "bamboo_parts"), "set_bamboo_parts", "get_bamboo_parts");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "leaf_wear", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_leaf_wear", "get_leaf_wear");
 	ClassDB::bind_method(D_METHOD("set_litter_leaves", "leaves"), &PlantGenerator::set_litter_leaves);
@@ -12169,7 +12552,9 @@ void PlantGenerator::_bind_methods() {
 	BIND_ENUM_CONSTANT(CLIMBER_IVY_ADULT);
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("make_impostor", "mesh", "frames", "frame_size"), &PlantGenerator::make_impostor, DEFVAL(8), DEFVAL(64));
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("flatten_parts", "mesh"), &PlantGenerator::flatten_parts);
+	ClassDB::bind_static_method("PlantGenerator", D_METHOD("add_ray_planes", "mesh", "size"), &PlantGenerator::add_ray_planes, DEFVAL(256));
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("get_bend_bounds", "mesh", "wind_speed"), &PlantGenerator::get_bend_bounds, DEFVAL(0.0f));
+	ClassDB::bind_static_method("PlantGenerator", D_METHOD("get_displacement_bound", "mesh"), &PlantGenerator::get_displacement_bound);
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("add_impostors", "species", "range", "frames", "frame_size"), &PlantGenerator::add_impostors, DEFVAL(8), DEFVAL(64));
 	BIND_ENUM_CONSTANT(FLOOR_BEECH);
 	BIND_ENUM_CONSTANT(FLOOR_OAK_MIXED);

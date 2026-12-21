@@ -578,6 +578,8 @@ out highp vec4 prev_clip_position;
 /* clang-format on */
 invariant gl_Position;
 
+vec3 previous_vertex_unused; // PREVIOUS_VERTEX: no one-call motion vectors in this renderer.
+
 void vertex_shader(vec4 vertex_angle_attrib_input,
 		vec3 compressed_aabb_size_input,
 		vec3 compressed_aabb_position_input,
@@ -1070,6 +1072,9 @@ void main() {
 #else
 #define IN_SHADOW_PASS false
 #endif
+// BAKE_OUTPUT0..3 have no bake pass here (render_material()'s, Forward+ only): written and dropped.
+vec4 bake_output_unused;
+uvec2 page_feedback_unused; // PAGE_FEEDBACK: Forward+ only
 
 #define FLAGS_NON_UNIFORM_SCALE (1 << 4)
 

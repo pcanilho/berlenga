@@ -1244,6 +1244,7 @@ bool SceneShaderRaytracing::_preprocess_shader(RID p_material, bool p_is_procedu
 	actions.usage_flag_pointers["SCENE_DEPTH"] = &uses_scene_depth;
 	bool uses_instance_custom = false;
 	actions.usage_flag_pointers["INSTANCE_CUSTOM"] = &uses_instance_custom;
+	actions.usage_flag_pointers["ASSEMBLY_CUSTOM"] = &uses_instance_custom; // The owner record's, read the same way.
 	bool uses_custom_attribs = false;
 	actions.usage_flag_pointers["CUSTOM0"] = &uses_custom_attribs;
 	actions.usage_flag_pointers["CUSTOM1"] = &uses_custom_attribs;
@@ -1410,6 +1411,14 @@ bool SceneShaderRaytracing::is_pipeline_bundle_complete(uint32_t p_rt_flags) {
 uint32_t SceneShaderRaytracing::ir_pass_flags(uint32_t p_rt_flags) {
 	// The passes read no sample count; hybrids follow RT_FLAG_IR_ENHANCED, which p_rt_flags already carries.
 	return (p_rt_flags & ~(RT_SAMPLE_MODE_MASK << RT_SAMPLE_MODE_SHIFT)) | RT_FLAG_IR_PASSES;
+}
+
+uint32_t SceneShaderRaytracing::path_camera_flags(uint32_t p_rt_flags) {
+	return (p_rt_flags & ~(RT_SAMPLE_MODE_MASK << RT_SAMPLE_MODE_SHIFT)) | RT_FLAG_PATH_CORE;
+}
+
+uint32_t SceneShaderRaytracing::path_bounce_flags(uint32_t p_rt_flags) {
+	return path_camera_flags(p_rt_flags) | (1u << RT_SAMPLE_MODE_SHIFT);
 }
 
 // Scene-feature prediction (docs/ideas/pipeline-precompilation.md, "Cold start: link once").
@@ -1678,6 +1687,7 @@ const VertexBuiltinDependency vertex_builtin_dependencies[] = {
 	{ "EYE_OFFSET", RTVertexCapture::DEP_CAMERA },
 	{ "VIEW_INDEX", RTVertexCapture::DEP_CAMERA },
 	{ "MODEL_MATRIX", RTVertexCapture::DEP_MODEL_TRANSFORM },
+	{ "ASSEMBLY_MATRIX", RTVertexCapture::DEP_MODEL_TRANSFORM },
 	{ "MODEL_NORMAL_MATRIX", RTVertexCapture::DEP_MODEL_TRANSFORM },
 	{ "NODE_POSITION_WORLD", RTVertexCapture::DEP_MODEL_TRANSFORM },
 	{ "NODE_POSITION_VIEW", RTVertexCapture::DEP_CAMERA | RTVertexCapture::DEP_MODEL_TRANSFORM },
@@ -2153,6 +2163,15 @@ bool SceneShaderRaytracing::_prepare_variant_sources(uint32_t p_rt_flags, Varian
 	static const bool shadow_single_site = bool(GLOBAL_GET("rendering/pathtracing/shadow_single_site"));
 	if (shadow_single_site) {
 		inject_define(sources, "#define RT_SHADOW_SINGLE_SITE\n");
+	}
+	// rendering/pathtracing/shading_normal_adaptation: Iray's shading normal adaption in place of the grazing-angle lerp
+	// (brdf_inc.glsl clampShadingNormal()). Env BERLENGA_PT_SHADING_NORMAL_ADAPT=0/1 overrides it for A/B launches.
+	static const bool shading_normal_adapt = []() {
+		const String env = OS::get_singleton()->get_environment("BERLENGA_PT_SHADING_NORMAL_ADAPT");
+		return env.is_empty() ? bool(GLOBAL_GET("rendering/pathtracing/shading_normal_adaptation")) : env == "1";
+	}();
+	if (shading_normal_adapt) {
+		inject_define(sources, "#define RT_SHADING_NORMAL_ADAPT\n");
 	}
 	// rendering/pathtracing/shadow_resolve_at_end: with the single site, the shadow rays go at the end of the hit.
 	static const bool shadow_resolve_at_end = bool(GLOBAL_GET("rendering/pathtracing/shadow_resolve_at_end"));
@@ -3584,6 +3603,10 @@ void SceneShaderRaytracing::init(const String p_defines) {
 
 		actions.renames["MODEL_MATRIX"] = "read_model_matrix";
 		actions.renames["MODEL_NORMAL_MATRIX"] = "model_normal_matrix";
+		// A part's TLAS entry is its owner (or the owner's record) over the part's merged records
+		// (RenderingServer.mesh_set_parts): its object-to-world, before a merged record's own transform is folded in.
+		actions.renames["ASSEMBLY_MATRIX"] = "assembly_matrix";
+		actions.renames["ASSEMBLY_CUSTOM"] = "assembly_custom";
 		actions.renames["VIEW_MATRIX"] = "read_view_matrix";
 		actions.renames["INV_VIEW_MATRIX"] = "inv_view_matrix";
 		actions.renames["PROJECTION_MATRIX"] = "projection_matrix";
@@ -3630,11 +3653,34 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		// shader hides from the camera with it (discard or ALPHA unless IN_SHADOW_PASS) still shadows and
 		// bounces light, as it still casts into the shadow maps in raster.
 		actions.renames["IN_SHADOW_PASS"] = "rt_in_shadow_pass";
+		actions.renames["SHADOW_TEXEL"] = "0.0"; // Traced shadows need no per-texel caster thinning.
 		actions.renames["PREVIOUS_FRAME"] = "false";
+		// No instance state here (docs/ideas/gpu-driven-plants.md): vertex() works the values out itself.
+		for (int i = 0; i < 4; i++) {
+			actions.renames["INSTANCE_STATE_" + itos(i)] = "vec4(0.0)";
+		}
+		actions.renames["INSTANCE_STATE_VALID"] = "false";
+		// No one-call motion vectors here (step 3g): PREVIOUS_VERTEX goes to a dummy.
+		actions.renames["PREVIOUS_VERTEX"] = "rt_previous_vertex";
+		actions.renames["PREVIOUS_VERTEX_WANTED"] = "false";
+		actions.renames["PREVIOUS_MAIN_CAM_INV_VIEW_MATRIX"] = "inv_view_matrix";
+		for (int i = 0; i < 4; i++) {
+			actions.renames["INSTANCE_STATE_PREVIOUS_" + itos(i)] = "vec4(0.0)";
+		}
+		actions.renames["INSTANCE_STATE_PREVIOUS_VALID"] = "false";
 		actions.renames["IN_PATH_TRACER"] = "true";
+		actions.renames["IN_BAKE_PASS"] = "false";
+		actions.renames["IN_RAY_TRACING"] = "true";
+		actions.renames["IN_DEPTH_ONLY_PASS"] = "false";
+		actions.renames["BAKE_OUTPUT0"] = "bake_output_unused";
+		actions.renames["BAKE_OUTPUT1"] = "bake_output_unused";
+		actions.renames["BAKE_OUTPUT2"] = "bake_output_unused";
+		actions.renames["BAKE_OUTPUT3"] = "bake_output_unused";
+		actions.renames["PAGE_FEEDBACK"] = "page_feedback_unused";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "false";
 		actions.renames["IN_ANY_HIT"] = "rt_in_any_hit"; // raytracing_custom_globals_inc.glsl
-		actions.renames["IN_RT_REST"] = "false"; // Hits run vertex() on the copy's own instance data.
+		actions.renames["IN_RT_REST"] = "rt_in_rest"; // A rested copy's hit runs vertex() on its own record at rest.
+		actions.renames["IN_CLUSTER_PAGES"] = "false"; // Until the cluster page fetch draws (geometry streaming step 4).
 		actions.renames["FRONT_FACING"] = "rt_front_facing";
 		actions.renames["RAY_IS_PRIMARY"] = "rt_ray_is_primary(payload.packed_bounces_flags)";
 		actions.renames["RAY_IS_SHADOW"] = "is_shadow_ray(payload.packed_bounces_flags)";

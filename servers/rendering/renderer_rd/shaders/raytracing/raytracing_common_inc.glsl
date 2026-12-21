@@ -27,6 +27,14 @@ layout(push_constant, std430) uniform RTLaunchBand {
 	uint orca_width_seed;
 	// The RT GI tier's variable rate: the history length at which a block counts as full (0: variable rate off).
 	uint hgi_full_len;
+	// Dynamic resolution (rendering/scaling_3d/dynamic_resolution, docs/ideas/dynamic-resolution.md): the frame is
+	// traced at a render size that can change every frame inside buffers allocated once at the largest (the internal
+	// size), as Unreal's view rect inside its buffer extent. The per-pixel stores that outlive the frame (light and
+	// indirect reuse reservoirs) are laid out on that allocation's grid, width in the low 16 bits and height in the
+	// high 16, so last frame's are still where it left them after a size change; 0: the launch size.
+	uint reuse_grid;
+	// Last frame's render size, packed the same way, for reprojecting into last frame's reservoirs; 0: this frame's.
+	uint prev_size;
 }
 rt_launch_band;
 // sample_end of the dispatch that only resolves the radiance cache (raygen, before the trace's bands).
@@ -36,6 +44,13 @@ rt_launch_band;
 #define RT_PASS_IR_PAIR 2u // indirect light reuse, the paired spatial shifts
 #define RT_PASS_IR_SPATIAL 3u // indirect light reuse, spatial and shading
 #define RT_PASS_IR_REPLAY 4u // ReSTIR PT random replay: hit shaders sample the BSDF only (raytracing_restir_pt_inc.glsl)
+// rendering/pathtracing/path_core 1, one dispatch per bounce (docs/ideas/pt-core-occupancy.md, Form A): the path core's
+// camera variant traces each camera segment and parks the path in the path queue (binding 60), its bounce variant takes
+// every parked path one segment further per dispatch, and the camera variant then finishes them (any segments past the
+// bounce dispatches, the radiance cache's training, the pixel's output). See RT_FLAG_PATH_CORE.
+#define RT_PASS_PATH_CAMERA 5u
+#define RT_PASS_PATH_BOUNCE 6u
+#define RT_PASS_PATH_FINISH 7u
 // Whether this launch is the trace, known at compile time: the reuse passes run only in their own variant
 // (RT_FLAG_IR_PASSES), so rt_launch_band.pass is read only there, to pick the pass.
 #define RT_IN_TRACE ((RT_FLAGS & RT_FLAG_IR_PASSES) == 0u)
@@ -66,6 +81,31 @@ uvec2 rt_launch_pixel() {
 }
 #define RT_LAUNCH_ID uvec3(rt_launch_pixel(), gl_LaunchIDEXT.z)
 #define RT_LAUNCH_SIZE uvec3(rt_launch_band.orca_phase == 1u ? (rt_launch_band.orca_width_seed & 0xffffu) : gl_LaunchSizeEXT.x, rt_launch_band.height, gl_LaunchSizeEXT.z)
+// The grid of the reservoirs that outlive the frame (RTLaunchBand.reuse_grid): a pixel's index is y * width + x, and
+// a slot holds width * height pixels, whatever this frame's render size.
+uvec2 rt_reuse_grid() {
+	return rt_launch_band.reuse_grid == 0u ? RT_LAUNCH_SIZE.xy : uvec2(rt_launch_band.reuse_grid & 0xffffu, rt_launch_band.reuse_grid >> 16u);
+}
+uint rt_reuse_index(ivec2 p_pixel) {
+	return uint(p_pixel.y) * rt_reuse_grid().x + uint(p_pixel.x);
+}
+// Last frame's render size (RTLaunchBand.prev_size).
+uvec2 rt_prev_size() {
+	return rt_launch_band.prev_size == 0u ? RT_LAUNCH_SIZE.xy : uvec2(rt_launch_band.prev_size & 0xffffu, rt_launch_band.prev_size >> 16u);
+}
+// Where p_pixel's surface was last frame in last frame's pixels, from its motion (screen UV, rt_motion_vector()): the
+// same UV at last frame's render size when that differs from this frame's (dynamic resolution).
+vec2 rt_prev_pixel(ivec2 p_pixel, vec2 p_motion) {
+	const uvec2 prev = rt_prev_size();
+	if (all(equal(prev, RT_LAUNCH_SIZE.xy))) {
+		return vec2(p_pixel) + 0.5 + p_motion * vec2(RT_LAUNCH_SIZE.xy);
+	}
+	return ((vec2(p_pixel) + 0.5) / vec2(RT_LAUNCH_SIZE.xy) + p_motion) * vec2(prev);
+}
+// Whether p_pixel lies inside last frame's render size.
+bool rt_prev_inside(ivec2 p_pixel) {
+	return all(greaterThanEqual(p_pixel, ivec2(0))) && all(lessThan(p_pixel, ivec2(rt_prev_size())));
+}
 
 #define SHADER_IS_SRGB false
 
@@ -92,6 +132,15 @@ uvec2 rt_launch_pixel() {
 #define RT_FLAG_SCENE_NO_SHADOW_FALLBACK (1u << 20) // No procedural or swept-sphere caster: no traced shadow fallback.
 // rendering/pathtracing/indirect_reuse_enhanced (rt_ir_enhanced()): the Enhanced rules and hybrids compiled in.
 #define RT_FLAG_IR_ENHANCED (1u << 24)
+// rendering/pathtracing/path_core 1: the path core's own raygen variants. Ray generation only: hit stages are specialized
+// with it (and the sample mode) cleared, so both share the trace variant's hit groups. The trace's own variant (bit clear)
+// compiles the path queue out, so the megakernel is unchanged. In the path core's variants one sample a pixel is implied
+// and the sample mode field picks the raygen instead: 0 the camera and finish passes, 1 the bounce passes, whose raygen
+// compiles the camera segment's code out so they run at their own register count. Each test is one comparison (lavapipe
+// fails to link a specialization constant expression that joins two tests with a logical operator, 9 Dec).
+#define RT_FLAG_PATH_CORE (1u << 25)
+#define RT_PATH_CORE_VARIANT ((RT_FLAGS & RT_FLAG_PATH_CORE) != 0u)
+#define RT_PATH_BOUNCE_VARIANT ((RT_FLAGS & (RT_FLAG_PATH_CORE | (3u << 26))) == (RT_FLAG_PATH_CORE | (1u << 26)))
 #define RT_SCENE_ELIDES(m_flag) ((RT_FLAGS & (m_flag)) != 0u)
 
 // Unified TLAS masks: bit 0 = opaque camera lane, bit 1 = transparent camera
@@ -111,7 +160,7 @@ uvec2 rt_launch_pixel() {
 #define RT_SAMPLE_MODE_SHIFT 26u
 #define RT_SAMPLE_MODE_MASK 0x3u
 #define RT_SAMPLE_MODE_DYNAMIC 3u
-#define RT_GET_SAMPLE_MODE() ((RT_FLAGS >> RT_SAMPLE_MODE_SHIFT) & RT_SAMPLE_MODE_MASK)
+#define RT_GET_SAMPLE_MODE() (RT_PATH_CORE_VARIANT ? 0u : ((RT_FLAGS >> RT_SAMPLE_MODE_SHIFT) & RT_SAMPLE_MODE_MASK))
 #define RT_GET_SAMPLE_COUNT() (RT_GET_SAMPLE_MODE() == RT_SAMPLE_MODE_DYNAMIC \
 				? max(1u, uint(get_rt_param(RT_PARAM_SAMPLE_COUNT)))          \
 				: (1u << RT_GET_SAMPLE_MODE()))
@@ -164,6 +213,10 @@ layout(set = 0, binding = 6, std140) uniform RaytracingParams {
 	// The cage record table's address (x low, y high) and the TLAS index of the cage block's first record (z): a cage
 	// tet entry shared by a MultiMesh's records (FLAG_CAGE_RECORD) finds the hit's record there.
 	uvec4 rt_cage_records;
+	// The rest tile table's address (x low, y high): per slot 8 words, the tile's instance data address (2), its
+	// layout, its rest records' address (2), the cage record table index of its first row and its live list's first
+	// word in the rest records. FLAG_REST_VARIANT entries read it.
+	uvec4 rt_rest_tiles;
 };
 
 float get_rt_param(uint idx) {

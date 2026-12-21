@@ -188,11 +188,19 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 	StorageBufferCapabilities storage_buffer_capabilities;
 	RenderingShaderContainerFormatVulkan shader_container_format;
 	bool buffer_device_address_support = false;
+	bool draw_indirect_count_support = false;
+	// Mesa lavapipe (up to at least 25.2 and main, Dec 2026): handle_draw_indirect() in lvp_execute.c never clears the
+	// count buffer the previous vkCmdDraw*IndirectCount left in its pipe_draw_indirect_info, so a plain indirect draw
+	// after a count draw in the same command buffer draws min(that stale count, drawCount) times: none when it is 0.
+	// Plain indirect draws there go through the count path with a count that never limits (lavapipe_count_ones).
+	bool lavapipe_stale_indirect_count = false;
+	BufferID lavapipe_count_ones;
 	bool vulkan_memory_model_support = false;
 	bool vulkan_memory_model_device_scope_support = false;
 	AccelerationStructureCapabilities acceleration_structure_capabilities;
 	OpacityMicromapCapabilities opacity_micromap_capabilities;
 	ClusterAccelerationStructureCapabilities cluster_capabilities;
+	MeshShaderCapabilities mesh_shader_capabilities;
 	bool ray_query_support = false;
 	RaytracingCapabilities raytracing_capabilities;
 	DescriptorIndexingCapabilities descriptor_indexing_capabilities;
@@ -729,6 +737,9 @@ public:
 	virtual void command_render_draw_indexed_indirect_count(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, BufferID p_count_buffer, uint64_t p_count_buffer_offset, uint32_t p_max_draw_count, uint32_t p_stride) override final;
 	virtual void command_render_draw_indirect(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, uint32_t p_draw_count, uint32_t p_stride) override final;
 	virtual void command_render_draw_indirect_count(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, BufferID p_count_buffer, uint64_t p_count_buffer_offset, uint32_t p_max_draw_count, uint32_t p_stride) override final;
+	virtual void command_render_draw_mesh_tasks(CommandBufferID p_cmd_buffer, uint32_t p_x, uint32_t p_y, uint32_t p_z) override final;
+	virtual void command_render_draw_mesh_tasks_indirect(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, uint32_t p_draw_count, uint32_t p_stride) override final;
+	virtual void command_render_draw_mesh_tasks_indirect_count(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, BufferID p_count_buffer, uint64_t p_count_buffer_offset, uint32_t p_max_draw_count, uint32_t p_stride) override final;
 
 	// Buffer binding.
 	virtual void command_render_bind_vertex_buffers(CommandBufferID p_cmd_buffer, uint32_t p_binding_count, const BufferID *p_buffers, const uint64_t *p_offsets, uint64_t p_dynamic_offsets) override final;
@@ -831,6 +842,7 @@ public:
 	virtual MicromapID micromap_create(BufferID p_storage, uint64_t p_size, VectorView<MicromapUsage> p_usages) override final;
 	virtual void micromap_free(MicromapID p_micromap) override final;
 	virtual const ClusterAccelerationStructureCapabilities &get_cluster_acceleration_structure_capabilities() override final;
+	virtual const MeshShaderCapabilities &get_mesh_shader_capabilities() override final;
 	virtual void cluster_get_build_sizes(const ClusterOperationLimits &p_limits, uint64_t &r_size, uint64_t &r_scratch_size) override final;
 	virtual void cluster_encode_template(const ClusterTemplateRecord &p_record, uint8_t *r_dst) override final;
 	virtual void cluster_encode_instantiate(const ClusterInstantiateRecord &p_record, uint8_t *r_dst) override final;
@@ -921,6 +933,11 @@ private:
 		}
 	};
 	HashMap<RTGeneralLibraryKey, RaytracingPipelineID> rt_general_library_cache; // Under rt_hit_group_library_cache_mutex.
+	// Linked pipelines whose Vulkan group order differs from the caller's (raygen, miss, hit groups, callables):
+	// empty hit groups are the link's own groups, since a library needs at least one stage
+	// (VUID-VkRayTracingPipelineCreateInfoKHR-pLibraryInfo-07999). Caller's group index -> Vulkan group index.
+	HashMap<uint64_t, LocalVector<uint32_t>> rt_group_remaps; // Under rt_group_remap_mutex.
+	Mutex rt_group_remap_mutex;
 	Mutex rt_hit_group_library_cache_mutex; // raytracing_pipeline_create() can run off the render thread (async compile lane) concurrently with other callers (e.g. bootstrap builds).
 
 	bool _rt_parallel_library_builds() const;

@@ -30,8 +30,10 @@
 
 #pragma once
 
+#include "core/object/worker_thread_pool.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/rid_owner.h"
+#include "core/templates/safe_refcount.h"
 #include "core/templates/self_list.h"
 #include "servers/rendering/renderer_compositor.h"
 #include "servers/rendering/renderer_rd/shaders/skeleton.glsl.gen.h"
@@ -40,6 +42,8 @@
 #include "servers/rendering/storage/utilities.h"
 
 namespace RendererRD {
+
+struct MeshletJob;
 
 class MeshStorage : public RendererMeshStorage {
 public:
@@ -121,10 +125,27 @@ private:
 				RID index_buffer;
 				uint32_t index_buffer_size = 0;
 				RID index_array;
+				// The level's indices are the full mesh's, in order (a plant part's leaves, which thin by record instead): what
+				// is made per triangle of the full mesh (an opacity micromap) serves it too.
+				bool matches_base = false;
 			};
 
 			LOD *lods = nullptr;
 			uint32_t lod_count = 0;
+
+			// Clusters (docs/ideas/gpu-driven-plants.md, step 5): per level (0 the full mesh, then each LOD, while they
+			// stay big), the level's triangles in cluster order in a second index buffer, and a table of the clusters
+			// for culling per cluster on the GPU. Only for big triangle meshes.
+			struct ClusterLevel {
+				RID index_buffer;
+				RID index_array;
+				RID table; // 64 bytes per cluster: sphere, cone axis and cutoff, cone apex, first index and count
+				uint32_t count = 0;
+			};
+			ClusterLevel *cluster_levels = nullptr;
+			uint32_t cluster_level_count = 0;
+			bool cluster_dag = false; // level 0 is a cluster LOD hierarchy (step 5c), standing for every LOD
+			uint64_t cluster_build = 0; // the worker build whose result this surface waits for (0: none)
 
 			AABB aabb;
 
@@ -142,6 +163,18 @@ private:
 			RID material;
 
 			uint32_t rt_invalidation_counter = 0; // Bump on geometry changes for RT cache invalidation.
+
+			// Meshlets for the mesh shading raster path, built on a worker after the surface is added
+			// (docs/ideas/raster-mesh-shader-clusters.md). meshlet_lods[0] is the full index buffer, then one
+			// range per LOD. Empty until built, and dropped for good when the geometry is edited in place.
+			struct MeshletRange {
+				uint32_t offset = 0; // First meshlet record.
+				uint32_t count = 0;
+			};
+			RID meshlet_buffer;
+			uint64_t meshlet_address = 0;
+			LocalVector<MeshletRange> meshlet_lods;
+			struct MeshletJob *meshlet_job = nullptr;
 
 			uint32_t render_index = 0;
 			uint64_t render_pass = 0;
@@ -165,6 +198,12 @@ private:
 
 		AABB aabb;
 		AABB custom_aabb;
+		LocalVector<RID> parts; // mesh_set_parts_bounds(): the part MultiMeshes, whose box mesh_get_aabb() adds
+		uint32_t parts_thin_step = 0; // mesh_set_parts_thinning(): 0 none, 1-3 keep 3/4, 1/2, 3/8 per level
+		RID ray_planes; // mesh_set_parts_ray_planes(): the part MultiMesh the path tracer draws in place of far parts
+		float ray_planes_error = 0.0f; // Its error in mesh units, tested as a level's edge length is (ray_planes_take())
+		// No cluster LOD hierarchy (step 5c) for this mesh's surfaces (mesh_set_cluster_lod()).
+		bool cluster_lod_off = false;
 		uint64_t skeleton_aabb_version = 0;
 		RID skeleton_aabb_rid;
 
@@ -183,6 +222,15 @@ private:
 	mutable RID_Owner<Mesh, true> mesh_owner;
 
 	uint64_t rt_invalidation_version = 0;
+
+	/* MESHLETS */
+
+	bool meshlets_enabled = false;
+	LocalVector<Mesh::Surface *> meshlet_pending;
+	void _meshlets_request(Mesh::Surface *p_surface, const RenderingServerTypes::SurfaceData &p_data);
+	void _meshlets_drop(Mesh::Surface *p_surface);
+	static void _meshlets_build_job(void *p_job);
+
 	uint32_t _next_rt_invalidation_counter() { return uint32_t(++rt_invalidation_version); }
 
 	/* Mesh Instance API */
@@ -215,6 +263,7 @@ private:
 				weight_update_list(this), array_update_list(this) {}
 	};
 
+	Vector<RD::VertexAttribute> _mesh_surface_vertex_attributes(uint64_t p_surface_format, uint64_t p_input_mask, bool p_instanced_surface, bool p_input_motion_vectors, bool p_point_size_emulated, uint32_t &r_position_stride);
 	RD::VertexFormatID _mesh_surface_generate_vertex_format(uint64_t p_surface_format, uint64_t p_input_mask, bool p_instanced_surface, bool p_input_motion_vectors, bool p_point_size_emulated, uint32_t &r_position_stride);
 	void _mesh_surface_generate_version_for_input_mask(Mesh::Surface::Version &v, Mesh::Surface *s, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, MeshInstance::Surface *mis = nullptr, uint32_t p_current_buffer = 0, uint32_t p_previous_buffer = 0);
 	void _mesh_surface_clear(Mesh *p_mesh, int p_surface);
@@ -234,12 +283,16 @@ private:
 
 	struct MultiMesh {
 		RID mesh;
+		float shadow_thin_width = 0.0f; // multimesh_set_shadow_thinning(): 0 none
+		float shadow_thin_keep_min = 1.0f;
 		int instances = 0;
 		RSE::MultimeshTransformFormat xform_format = RSE::MULTIMESH_TRANSFORM_3D;
 		bool uses_colors = false;
 		bool uses_custom_data = false;
 		int visible_instances = -1;
 		AABB aabb;
+		// The farthest any record's mesh reaches from the record's origin (its basis applied to the mesh's box corners).
+		float reach = 0.0f;
 		AABB custom_aabb;
 		bool aabb_dirty = false;
 		bool buffer_set = false;
@@ -269,8 +322,18 @@ private:
 
 		RID buffer; //storage buffer
 		RID uniform_set_3d;
+		// Mesh parts drawn under these records (RenderingServer.mesh_set_parts): per part MultiMesh, the set 2 of its
+		// draws, these records and state beside the part's records (binding 2). Freed with either buffer by RD.
+		HashMap<RID, RID> assembly_uniform_sets;
 		RID uniform_set_2d;
 		RID command_buffer; //used if indirect setting is used
+		// Instance state (docs/ideas/gpu-driven-plants.md): what a material's instance_state() writes in compute each
+		// frame, bound beside the records (set 2, binding 1). Header vec4, then this frame's half, then the previous.
+		RID state_buffer;
+		uint32_t state_per = 0; // vec4s per record
+		uint64_t state_frame = UINT64_MAX; // Frame the state was last written in.
+		RID state_compute_set; // The records and the state, for the compute pass (uniform set of its set 1).
+		RID cull_compute_set; // The records alone, for the culling pass (docs/ideas/gpu-driven-plants.md, step 2).
 
 		bool dirty = false;
 		MultiMesh *dirty_list = nullptr;
@@ -418,8 +481,56 @@ public:
 
 	virtual void mesh_set_custom_aabb(RID p_mesh, const AABB &p_aabb) override;
 	virtual AABB mesh_get_custom_aabb(RID p_mesh) const override;
+	virtual void mesh_set_cluster_lod(RID p_mesh, bool p_enable) override;
 
 	virtual AABB mesh_get_aabb(RID p_mesh, RID p_skeleton = RID()) override;
+	// Its parts' box (RenderingServer.mesh_set_parts) in mesh space, merged into mesh_get_aabb().
+	virtual void mesh_set_parts_bounds(RID p_mesh, const Vector<RID> &p_multimeshes) override;
+	// Stochastic simplification of mesh parts (Cook, Halstead, Planck and Ryu 2007): of p_parts part records, those
+	// kept at level of detail p_level, the count times 3/4, 1/2 or 3/8 per level from level 1 (step 1-3), rounded up,
+	// at least 1. Integer, so the cull fill (multimesh_cull.glsl), the scene shaders and the bounds agree. The kept
+	// records grow by sqrt(parts / kept) about their origin to keep the parts' area. p_level counts camera levels only
+	// (parts_thin_level()): a part mesh's shadow-only levels thin nothing.
+	static _FORCE_INLINE_ uint32_t parts_thin_level(uint32_t p_lod, uint32_t p_shadow_only_levels) {
+		return p_lod > p_shadow_only_levels ? p_lod - p_shadow_only_levels : 0u;
+	}
+	static _FORCE_INLINE_ uint32_t parts_thinned(uint32_t p_parts, uint32_t p_step, uint32_t p_level) {
+		if (p_step == 0 || p_parts == 0) {
+			return p_parts;
+		}
+		const uint32_t mul = p_step == 1 ? 192u : (p_step == 2 ? 128u : 96u);
+		uint32_t parts = p_parts;
+		for (uint32_t i = 0; i < p_level && parts > 1; i++) {
+			parts = (parts * mul + 255u) >> 8u;
+		}
+		return parts;
+	}
+	// A part MultiMesh's box grown by what its records reach past it when thinning at p_level (or any level, -1) scales
+	// them about their origin (parts_thinned()).
+	AABB multimesh_get_thinned_aabb(RID p_multimesh, uint32_t p_step, int p_level);
+	virtual void mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level) override;
+	// Its parts' thinning step (assembly word bits 30-31): 0 none, 1-3 keep 3/4, 1/2, 3/8 of the part instances per level.
+	uint32_t mesh_get_parts_thin_step(RID p_mesh) const;
+	virtual void mesh_set_parts_ray_planes(RID p_mesh, RID p_planes, float p_error) override;
+	// The MultiMesh of the mesh's parts' far planes, and in r_error their error (mesh_set_parts_ray_planes()); RID() for none.
+	RID mesh_get_parts_ray_planes(RID p_mesh, float &r_error) const;
+	// Whether a record of a mesh whose parts have far planes takes the planes in place of its parts: the planes' error,
+	// scaled by the record as a level's edge length is (mesh_surface_get_lod()), against the screen-space threshold times
+	// RAY_PLANES_PIXELS. The record's parts and its planes test it alike, so exactly one of them traces it.
+	static constexpr float RAY_PLANES_PIXELS = 4.0f;
+	static _FORCE_INLINE_ bool ray_planes_take(float p_error, float p_model_scale, float p_distance_threshold, float p_mesh_lod_threshold) {
+		return p_error > 0.0f && p_mesh_lod_threshold > 0.0f && p_error * p_model_scale <= p_distance_threshold * p_mesh_lod_threshold * RAY_PLANES_PIXELS;
+	}
+	// Whether a record whose material moves a vertex at most p_bound metres (vertex_motion_bound) is traced rigid, its
+	// motion under RAY_PLANES_PIXELS on screen (plant-assemblies.md step 7c): the same screen-space test, at the same
+	// tolerance, as the far planes and the paper's instance merging (NVIDIA, massive dynamic foliage, HPG 2026).
+	static _FORCE_INLINE_ bool motion_rests(float p_bound, float p_lod_bias, float p_distance_threshold, float p_mesh_lod_threshold) {
+		return p_bound >= 0.0f && p_mesh_lod_threshold > 0.0f && p_bound * p_lod_bias <= p_distance_threshold * p_mesh_lod_threshold * RAY_PLANES_PIXELS;
+	}
+	AABB _mesh_get_own_aabb(RID p_mesh, RID p_skeleton);
+	// The rest pose's box, without the custom AABB a vertex-moving shader's owner declares (mesh_get_aabb() returns that
+	// one when set). The GPU-driven cull grows each cluster's sphere by how far the custom box reaches past this.
+	AABB mesh_get_rest_aabb(RID p_mesh) const;
 	virtual void mesh_set_shadow_mesh(RID p_mesh, RID p_shadow_mesh) override;
 
 	virtual void mesh_set_path(RID p_mesh, const String &p_path) override;
@@ -474,6 +585,28 @@ public:
 		return surface->vertex_count;
 	}
 
+	_FORCE_INLINE_ bool mesh_surface_has_cluster_dag(void *p_surface) const {
+		return reinterpret_cast<Mesh::Surface *>(p_surface)->cluster_dag;
+	}
+
+	// 64-byte rows of 5a grew to carry 5c's LOD bounds: multimesh_cull.glsl's Cluster.
+	static constexpr uint32_t CLUSTER_ROW_SIZE = 112;
+
+	// Step 5's clusters of a level (0 the full mesh, i + 1 LOD i), if it has them (index array of the reordered
+	// triangles, table, count).
+	_FORCE_INLINE_ uint32_t mesh_surface_get_clusters(void *p_surface, uint32_t p_lod, RID &r_index_array, RID &r_table) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		if (s->cluster_dag) {
+			p_lod = 0; // The hierarchy picks its own detail per cluster.
+		}
+		if (p_lod >= s->cluster_level_count) {
+			return 0;
+		}
+		r_index_array = s->cluster_levels[p_lod].index_array;
+		r_table = s->cluster_levels[p_lod].table;
+		return s->cluster_levels[p_lod].count;
+	}
+
 	_FORCE_INLINE_ bool mesh_surface_has_lod(void *p_surface) const {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
 		return s->lod_count > 0;
@@ -491,6 +624,23 @@ public:
 		}
 		return s->lods[p_lod - 1].edge_length;
 	}
+	// How many of the surface's levels are shadow-only (negative edge lengths; finer than every camera level, so the
+	// first in the list): LOD l is then the (l - that)th camera level past the full mesh, or full detail for shadows.
+	_FORCE_INLINE_ uint32_t mesh_surface_get_shadow_only_lod_count(void *p_surface) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		uint32_t count = 0;
+		while (count < s->lod_count && s->lods[count].edge_length < 0.0f) {
+			count++;
+		}
+		return count;
+	}
+
+	// Whether LOD level p_lod draws the full mesh's triangles in order (level 0 always does): what is made per triangle
+	// of the full mesh (an opacity micromap) serves the level too.
+	_FORCE_INLINE_ bool mesh_surface_lod_matches_base(void *p_surface, uint32_t p_lod) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		return p_lod == 0 || p_lod > s->lod_count || s->lods[p_lod - 1].matches_base;
+	}
 
 	// Indices of LOD level p_lod (1 and up; 0 is the full mesh).
 	_FORCE_INLINE_ uint32_t mesh_surface_get_lod_index_count(void *p_surface, uint32_t p_lod) const {
@@ -507,6 +657,14 @@ public:
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
 		return s->aabb;
 	}
+
+	struct VertexFetch {
+		RID buffer; // Invalid: the location's default buffer.
+		uint32_t offset = 0; // Bytes to the first vertex's value.
+		uint32_t stride = 0;
+		RD::DataFormat format = RD::DATA_FORMAT_MAX;
+	};
+	void mesh_surface_get_vertex_fetch(void *p_surface, VertexFetch r_fetch[RSE::ARRAY_CUSTOM3 + 1]);
 
 	_FORCE_INLINE_ uint64_t mesh_surface_get_format(void *p_surface) {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
@@ -596,13 +754,18 @@ public:
 		}
 	}
 
-	_FORCE_INLINE_ uint32_t mesh_surface_get_lod(void *p_surface, float p_model_scale, float p_distance_threshold, float p_mesh_lod_threshold, uint32_t &r_index_count) const {
+	// A level with a negative edge length is shadow-only (RenderingServer::mesh_create_surface_data_from_arrays()):
+	// shadow passes (p_shadow) take it at its absolute error, every other pass skips it.
+	_FORCE_INLINE_ uint32_t mesh_surface_get_lod(void *p_surface, float p_model_scale, float p_distance_threshold, float p_mesh_lod_threshold, uint32_t &r_index_count, bool p_shadow = false) const {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
 
 		int32_t current_lod = -1;
 		r_index_count = s->index_count;
 		for (uint32_t i = 0; i < s->lod_count; i++) {
-			float screen_size = s->lods[i].edge_length * p_model_scale / p_distance_threshold;
+			if (s->lods[i].edge_length < 0.0f && !p_shadow) {
+				continue;
+			}
+			float screen_size = Math::abs(s->lods[i].edge_length) * p_model_scale / p_distance_threshold;
 			if (screen_size > p_mesh_lod_threshold) {
 				break;
 			}
@@ -777,6 +940,55 @@ public:
 	virtual void mesh_instance_set_canvas_item_transform(RID p_mesh_instance, const Transform2D &p_transform) override;
 	virtual void update_mesh_instances() override;
 
+	/* CLUSTERS (docs/ideas/gpu-driven-plants.md, step 5): built on a worker, attached on the render thread */
+
+	struct ClusterBuildLevel {
+		Vector<uint8_t> indices;
+		Vector<uint8_t> table;
+		uint32_t count = 0;
+	};
+	struct ClusterBuild {
+		RID mesh;
+		uint32_t surface = 0;
+		uint64_t id = 0;
+		RenderingServerTypes::SurfaceData data; // copy-on-write copies of the surface's arrays
+		bool index_16 = false;
+		uint32_t min_triangles = 0;
+		bool lod = false;
+		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
+		SafeFlag cancelled; // Its surface went, or the server is closing: the build stops at its next check.
+		// Results.
+		bool dag = false;
+		LocalVector<ClusterBuildLevel> levels;
+	};
+	// Builds wait here (main thread only) until a worker slot frees: at most _cluster_builds_running_max() run at
+	// once, so a scene that makes and frees meshes faster than the workers finish holds only the arrays of meshes
+	// still alive (a waiting build of a freed surface is dropped at once, its arrays with it).
+	LocalVector<ClusterBuild *> cluster_build_queue;
+	LocalVector<ClusterBuild *> cluster_builds; // submitted to the worker pool
+	uint64_t cluster_build_next = 1;
+	static void _cluster_build_task(void *p_build);
+	static void _cluster_build_run(ClusterBuild *p_build);
+	void _cluster_builds_submit();
+	void _surface_free_clusters(Mesh::Surface &r_surface);
+	// Attaches the builds the workers finished (from the renderer, once per frame).
+	void process_cluster_builds();
+
+	// Uploads finished meshlet builds. Called once a frame.
+	void meshlets_process();
+	bool meshlets_is_enabled() const { return meshlets_enabled; }
+	// Meshlets of a surface at a LOD (0 = full detail, 1.. = the surface LODs). False while not built.
+	_FORCE_INLINE_ bool mesh_surface_get_meshlets(void *p_surface, uint32_t p_lod, uint64_t &r_address, uint32_t &r_offset, uint32_t &r_count) const {
+		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
+		if (s->meshlet_address == 0 || p_lod >= s->meshlet_lods.size()) {
+			return false;
+		}
+		r_address = s->meshlet_address;
+		r_offset = s->meshlet_lods[p_lod].offset;
+		r_count = s->meshlet_lods[p_lod].count;
+		return true;
+	}
+
 	/* MULTIMESH API */
 
 	bool owns_multimesh(RID p_rid) { return multimesh_owner.owns(p_rid); }
@@ -805,6 +1017,8 @@ public:
 	virtual RID _multimesh_get_command_buffer_rd_rid(RID p_multimesh) const override;
 	virtual RID _multimesh_get_buffer_rd_rid(RID p_multimesh) const override;
 	virtual void _multimesh_mark_buffer_rd_changed(RID p_multimesh) override;
+	virtual void _multimesh_set_buffer_range(RID p_multimesh, int p_first_instance, const Vector<float> &p_buffer) override;
+	virtual void multimesh_set_shadow_thinning(RID p_multimesh, float p_blade_width, float p_keep_min) override;
 	virtual void _multimesh_set_bones_per_instance(RID p_multimesh, int p_bones) override;
 	virtual int _multimesh_get_bones_per_instance(RID p_multimesh) const override;
 	virtual void _multimesh_set_rt_instanced(RID p_multimesh, bool p_instanced) override;
@@ -928,6 +1142,50 @@ public:
 		return mm ? mm->buffer : RID();
 	}
 
+	// Instance state (docs/ideas/gpu-driven-plants.md). A zeroed header: no state, vertex() works its values out itself.
+	RID instance_state_dummy_buffer;
+	_FORCE_INLINE_ RID get_instance_state_dummy_buffer() const { return instance_state_dummy_buffer; }
+
+	struct MultiMeshStateLayout {
+		RID records;
+		RID state;
+		uint32_t count = 0;
+		uint32_t stride = 0; // vec4s per record
+		uint32_t color_offset = 0xFFFFFFFF; // vec4 within a record
+		uint32_t custom_offset = 0xFFFFFFFF;
+		uint32_t current_base = 0; // vec4 where this frame's records start
+		uint32_t previous_base = 0;
+		uint32_t per = 0;
+		bool format_2d = false;
+	};
+	// Makes sure the MultiMesh holds a state buffer of p_per vec4s per record (0: none). Its 3D uniform set is made
+	// again when the buffer changes, and the MultiMesh's dependents are told.
+	void multimesh_set_instance_state(RID p_multimesh, uint32_t p_per, bool p_cull = false);
+	// True once per frame: the caller writes the state for p_frame.
+	bool multimesh_claim_instance_state(RID p_multimesh, uint64_t p_frame);
+	bool multimesh_get_instance_state_layout(RID p_multimesh, MultiMeshStateLayout &r_layout);
+	RID multimesh_get_instance_state_compute_set(RID p_multimesh, RID p_shader, uint32_t p_set);
+
+	// MultiMesh culling (docs/ideas/gpu-driven-plants.md, step 2): where the drawn half of the records sits.
+	struct MultiMeshCullLayout {
+		RID records;
+		RID mesh;
+		// A MultiMesh with instance bones (multimesh_set_bones_per_instance(), rigged trees) culls per drawn instance:
+		// count those, stride over each one's bone records, and test its first (root) record, which places it.
+		uint32_t count = 0; // visible instances
+		uint32_t stride = 0; // vec4s per drawn instance (one record, or its bones' records)
+		uint32_t base = 0; // vec4 where the records the draw reads start
+		uint32_t cull_flags = 0xFFFFFFFF; // vec4 where the state's CULL flags start
+		bool format_2d = false;
+		float shadow_thin_width = 0.0f; // multimesh_set_shadow_thinning()
+		float shadow_thin_keep_min = 1.0f;
+	};
+	bool multimesh_get_cull_layout(RID p_multimesh, MultiMeshCullLayout &r_layout);
+	RID multimesh_get_cull_compute_set(RID p_multimesh, RID p_shader, uint32_t p_set);
+	// The buffers that set binds (the batched cull reaches them by address, bounded by their sizes in vec4s: device
+	// addresses have no robust access); r_states invalid when it has none.
+	bool multimesh_get_cull_buffers(RID p_multimesh, RID &r_records, RID &r_states, uint32_t &r_records_vec4s, uint32_t &r_states_vec4s) const;
+
 	_FORCE_INLINE_ RID multimesh_get_3d_uniform_set(RID p_multimesh, RID p_shader, uint32_t p_set) const {
 		MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 		if (multimesh == nullptr) {
@@ -943,11 +1201,28 @@ public:
 			u.binding = 0;
 			u.append_id(multimesh->buffer);
 			uniforms.push_back(u);
+			RD::Uniform us;
+			us.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+			us.binding = 1;
+			us.append_id(multimesh->state_buffer.is_valid() ? multimesh->state_buffer : instance_state_dummy_buffer);
+			uniforms.push_back(us);
+			RD::Uniform ua;
+			ua.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+			ua.binding = 2;
+			ua.append_id(instance_state_dummy_buffer);
+			uniforms.push_back(ua);
 			multimesh->uniform_set_3d = RD::get_singleton()->uniform_set_create(uniforms, p_shader, p_set);
 		}
 
 		return multimesh->uniform_set_3d;
 	}
+
+	// The set 2 of a mesh part drawn under p_multimesh's records (RenderingServer.mesh_set_parts): the records and their
+	// state as multimesh_get_3d_uniform_set(), the part MultiMesh's records at binding 2.
+	RID multimesh_get_3d_assembly_uniform_set(RID p_multimesh, RID p_part, RID p_shader, uint32_t p_set) const;
+	// How a part MultiMesh's records read under another's (the scene shaders' draw_call.assembly word): its records,
+	// vec4s per record, colour and custom data bits. 0 when it can't be drawn as parts (not 3D, no records, too many).
+	uint32_t multimesh_get_assembly_word(RID p_part) const;
 
 	_FORCE_INLINE_ RID multimesh_get_2d_uniform_set(RID p_multimesh, RID p_shader, uint32_t p_set) const {
 		MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
@@ -1012,6 +1287,16 @@ public:
 			u.binding = 0;
 			u.append_id(skeleton->buffer);
 			uniforms.push_back(u);
+			RD::Uniform us;
+			us.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+			us.binding = 1;
+			us.append_id(instance_state_dummy_buffer);
+			uniforms.push_back(us);
+			RD::Uniform ua;
+			ua.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+			ua.binding = 2; // Mesh parts' records (multimesh_get_3d_assembly_uniform_set()).
+			ua.append_id(instance_state_dummy_buffer);
+			uniforms.push_back(ua);
 			skeleton->uniform_set_3d = RD::get_singleton()->uniform_set_create(uniforms, p_shader, p_set);
 		}
 

@@ -496,6 +496,66 @@ void RendererSceneCull::scenario_set_compositor(RID p_scenario, RID p_compositor
 	scenario->compositor = p_compositor;
 }
 
+void RendererSceneCull::_bake_material_cull(Scenario *p_scenario, RID p_material, const AABB &p_aabb, PagedArray<RenderGeometryInstance *> &r_instances) {
+	struct CullBake {
+		RID material;
+		PagedArray<RenderGeometryInstance *> *instances = nullptr;
+		_FORCE_INLINE_ bool operator()(void *p_data) {
+			Instance *instance = (Instance *)p_data;
+			if (!instance->visible || !((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) || !instance->base_data) {
+				return false;
+			}
+			if (material.is_valid() && instance->material_override != material) {
+				return false;
+			}
+			InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(instance->base_data);
+			if (geom->geometry_instance) {
+				instances->push_back(geom->geometry_instance);
+			}
+			return false;
+		}
+	};
+
+	CullBake cull;
+	cull.material = p_material;
+	cull.instances = &r_instances;
+	p_scenario->indexers[Scenario::INDEXER_GEOMETRY].aabb_query(p_aabb, cull);
+}
+
+void RendererSceneCull::scenario_bake_material(RID p_scenario, RID p_material, const AABB &p_aabb, const Transform3D &p_camera, const Projection &p_projection, RID p_framebuffer, const Rect2i &p_region) {
+	Scenario *scenario = scenario_owner.get_or_null(p_scenario);
+	ERR_FAIL_NULL(scenario);
+	ERR_FAIL_COND(p_framebuffer.is_null());
+
+	update_dirty_instances();
+
+	PagedArray<RenderGeometryInstance *> instances;
+	instances.set_page_pool(&geometry_instance_cull_page_pool);
+	_bake_material_cull(scenario, p_material, p_aabb, instances);
+	// Drawn even with nothing in it: the pass clears the region.
+	scene_render->render_material(p_camera, p_projection, true, instances, p_framebuffer, p_region, true);
+	instances.reset();
+}
+
+bool RendererSceneCull::scenario_bake_material_is_ready(RID p_scenario, RID p_material, const AABB &p_aabb) {
+	Scenario *scenario = scenario_owner.get_or_null(p_scenario);
+	ERR_FAIL_NULL_V(scenario, false);
+
+	update_dirty_instances();
+
+	PagedArray<RenderGeometryInstance *> instances;
+	instances.set_page_pool(&geometry_instance_cull_page_pool);
+	_bake_material_cull(scenario, p_material, p_aabb, instances);
+	const bool ready = scene_render->material_bake_is_ready(instances);
+	instances.reset();
+	return ready;
+}
+
+void RendererSceneCull::scenario_bake_material_prepare(RID p_framebuffer) {
+	ERR_FAIL_COND(p_framebuffer.is_null());
+	scene_render->material_bake_prepare(p_framebuffer);
+}
+
 void RendererSceneCull::scenario_set_fallback_environment(RID p_scenario, RID p_environment) {
 	Scenario *scenario = scenario_owner.get_or_null(p_scenario);
 	ERR_FAIL_NULL(scenario);
@@ -551,7 +611,13 @@ void RendererSceneCull::scenario_add_viewport_visibility_mask(RID p_scenario, RI
 
 /* INSTANCING API */
 
-void RendererSceneCull::_instance_queue_update(Instance *p_instance, bool p_update_aabb, bool p_update_dependencies) const {
+void RendererSceneCull::_instance_queue_update(Instance *p_instance, bool p_update_aabb, bool p_update_dependencies, bool p_pose) const {
+	// Pose writes alone (bones within the motion bound) leave cached shadows be; anything else queued with them does not.
+	if (!p_pose) {
+		p_instance->update_pose_only = false;
+	} else if (!p_instance->update_item.in_list()) {
+		p_instance->update_pose_only = true;
+	}
 	if (p_update_aabb) {
 		p_instance->update_aabb = true;
 	}
@@ -759,6 +825,7 @@ void RendererSceneCull::instance_set_base(RID p_instance, RID p_base) {
 				geom->geometry_instance->set_layer_mask(instance->layer_mask);
 				geom->geometry_instance->set_pivot_data(instance->sorting_offset, instance->use_aabb_center);
 				geom->geometry_instance->set_lod_bias(instance->lod_bias);
+				geom->geometry_instance->set_motion_bound(instance->vertex_motion_bound);
 				geom->geometry_instance->set_transparency(instance->transparency);
 				geom->geometry_instance->set_use_baked_light(instance->baked_light);
 				geom->geometry_instance->set_use_dynamic_gi(instance->dynamic_gi);
@@ -766,6 +833,12 @@ void RendererSceneCull::instance_set_base(RID p_instance, RID p_base) {
 				geom->geometry_instance->set_instance_shader_uniforms_offset(instance->instance_uniforms.location());
 				_geometry_instance_set_shadow_casting(geom->geometry_instance, instance);
 				geom->geometry_instance->set_rt_blas_update(instance->rt_blas_update);
+				geom->geometry_instance->set_rt_rest_variant_set(instance->rt_rest_variant_set);
+				geom->geometry_instance->set_rt_rest_variant_source(instance->rt_rest_variant_source);
+				geom->geometry_instance->set_assembly_part(instance->assembly_part);
+				geom->geometry_instance->set_assembly_single_owner(instance->assembly_single_owner);
+				geom->geometry_instance->set_ray_only(instance->ray_only);
+				geom->geometry_instance->set_assembly_group(instance->assembly_group);
 				if (instance->lightmap_sh.size() == 9) {
 					geom->geometry_instance->set_lightmap_capture(instance->lightmap_sh.ptr());
 				}
@@ -854,34 +927,59 @@ void RendererSceneCull::instance_set_base(RID p_instance, RID p_base) {
 /* MESH PARTS */
 
 // A mesh's parts (plant assemblies, docs/ideas/plant-assemblies.md): MultiMeshes in mesh space that every instance of the
-// mesh draws with its own state. Each part is an internal instance of its MultiMesh, so raster and the path tracer
-// treat it as any MultiMesh node (a part MultiMesh set rt_merged is one BLAS shared by every instance of the mesh). Its
-// instance uniform assembly_origin is the owner's origin: a part's MODEL_MATRIX includes its record's transform, so a
-// part shader can't read where the plant stands otherwise.
+// mesh draws with its own state. Each part is an internal instance: of the part MultiMesh for a single instance of the
+// mesh (a part MultiMesh set rt_merged is one BLAS shared by every instance of the mesh), or of the owner's MultiMesh
+// with the part set on it (RenderGeometryInstance::set_assembly_part()) for a MultiMesh of the mesh, where each record
+// draws every part record (one draw per part, GPU-culled by record). Shaders read the owner's frame and custom data as
+// ASSEMBLY_MATRIX and ASSEMBLY_CUSTOM: a part's MODEL_MATRIX includes its part record's transform.
 void RendererSceneCull::_instance_update_parts(Instance *p_instance) {
 	for (const RID &part : p_instance->part_instances) {
 		free(part);
 	}
 	p_instance->part_instances.clear();
-	if (p_instance->base_type != RSE::INSTANCE_MESH) {
-		return;
+	p_instance->parts_mesh = RID();
+	if (p_instance->assembly_part.is_valid() || p_instance->assembly_single_owner) {
+		return; // A part has no parts of its own.
 	}
-	const Vector<RID> *parts = mesh_parts.getptr(p_instance->base);
+	_instance_set_assembly_group(p_instance, 0);
+	RID mesh;
+	if (p_instance->base_type == RSE::INSTANCE_MESH) {
+		mesh = p_instance->base;
+	} else if (p_instance->base_type == RSE::INSTANCE_MULTIMESH && scene_render->geometry_instance_supports_assembly_parts()) {
+		mesh = RSG::mesh_storage->multimesh_get_mesh(p_instance->base);
+	}
+	p_instance->parts_mesh = mesh;
+	const Vector<RID> *parts = mesh.is_valid() ? mesh_parts.getptr(mesh) : nullptr;
 	if (!parts) {
 		return;
 	}
-	for (const RID &mm : *parts) {
+	const bool under_records = p_instance->base_type == RSE::INSTANCE_MULTIMESH;
+	const uint32_t group = MAX(uint32_t(p_instance->self.get_id()), 1u);
+	_instance_set_assembly_group(p_instance, group);
+	// Under records, the parts' far planes (mesh_set_parts_ray_planes()) are one more part, drawn by the path tracer only.
+	Vector<RID> drawn = *parts;
+	const RID *planes = under_records ? mesh_ray_planes.getptr(mesh) : nullptr;
+	if (planes) {
+		drawn.push_back(*planes);
+	}
+	for (int i = 0; i < drawn.size(); i++) {
+		const RID mm = drawn[i];
 		if (RSG::utilities->get_base_type(mm) != RSE::INSTANCE_MULTIMESH) {
 			continue;
 		}
 		const RID part = instance_allocate();
 		instance_initialize(part);
-		instance_set_base(part, mm);
+		Instance *part_instance = instance_owner.get_or_null(part);
+		// Before the base: the geometry instance takes them when created.
+		part_instance->assembly_part = under_records ? mm : RID();
+		part_instance->assembly_single_owner = !under_records;
+		part_instance->ray_only = planes && i == drawn.size() - 1;
+		part_instance->assembly_group = group;
+		instance_set_base(part, under_records ? p_instance->base : mm);
 		instance_set_layer_mask(part, p_instance->layer_mask);
 		instance_set_pivot_data(part, p_instance->sorting_offset, p_instance->use_aabb_center);
 		instance_geometry_set_transparency(part, p_instance->transparency);
 		instance_set_transform(part, p_instance->transform);
-		_part_set_frame(part, p_instance->transform);
 		for (const KeyValue<StringName, Variant> &kv : p_instance->part_shader_parameters) {
 			instance_geometry_set_shader_parameter(part, kv.key, kv.value);
 		}
@@ -905,30 +1003,66 @@ void RendererSceneCull::_instance_update_parts(Instance *p_instance) {
 	}
 }
 
-// The owner's frame for part shaders: assembly_origin and the basis columns assembly_basis_x/y/z (scale included, for a
-// plant tilted to the ground or scaled), as instance shader parameters.
-void RendererSceneCull::_part_set_frame(RID p_part, const Transform3D &p_owner) {
-	instance_geometry_set_shader_parameter(p_part, SNAME("assembly_origin"), p_owner.origin);
-	instance_geometry_set_shader_parameter(p_part, SNAME("assembly_basis_x"), p_owner.basis.get_column(0));
-	instance_geometry_set_shader_parameter(p_part, SNAME("assembly_basis_y"), p_owner.basis.get_column(1));
-	instance_geometry_set_shader_parameter(p_part, SNAME("assembly_basis_z"), p_owner.basis.get_column(2));
+void RendererSceneCull::_instance_set_assembly_group(Instance *p_instance, uint32_t p_group) {
+	p_instance->assembly_group = p_group;
+	if ((1 << p_instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK && p_instance->base_data) {
+		InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(p_instance->base_data);
+		if (geom->geometry_instance) {
+			geom->geometry_instance->set_assembly_group(p_group);
+		}
+	}
 }
 
 void RendererSceneCull::mesh_set_parts(RID p_mesh, const TypedArray<RID> &p_multimeshes) {
 	Vector<RID> parts;
+	Vector<RID> bounds;
 	for (int i = 0; i < p_multimeshes.size(); i++) {
-		parts.push_back(p_multimeshes[i]);
+		const RID mm = p_multimeshes[i];
+		parts.push_back(mm);
+		if (RSG::utilities->get_base_type(mm) == RSE::INSTANCE_MULTIMESH) {
+			bounds.push_back(mm);
+		}
 	}
 	if (parts.is_empty()) {
 		mesh_parts.erase(p_mesh);
 	} else {
 		mesh_parts[p_mesh] = parts;
 	}
+	// The mesh's bounds hold its parts, so a MultiMesh of it culls (and its parts with it) by the whole plant.
+	RSG::mesh_storage->mesh_set_parts_bounds(p_mesh, bounds);
+	_mesh_parts_changed(p_mesh);
+}
+
+void RendererSceneCull::mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level) {
+	RSG::mesh_storage->mesh_set_parts_thinning(p_mesh, p_keep_per_level);
+	if (mesh_parts.has(p_mesh)) {
+		_mesh_parts_changed(p_mesh);
+	}
+}
+
+void RendererSceneCull::mesh_set_parts_ray_planes(RID p_mesh, RID p_planes, float p_error) {
+	const bool valid = p_planes.is_valid() && p_error > 0.0f && RSG::utilities->get_base_type(p_planes) == RSE::INSTANCE_MULTIMESH;
+	if (valid) {
+		mesh_ray_planes[p_mesh] = p_planes;
+	} else {
+		mesh_ray_planes.erase(p_mesh);
+	}
+	RSG::mesh_storage->mesh_set_parts_ray_planes(p_mesh, valid ? p_planes : RID(), valid ? p_error : 0.0f);
+	if (mesh_parts.has(p_mesh)) {
+		_mesh_parts_changed(p_mesh);
+	}
+}
+
+void RendererSceneCull::_mesh_parts_changed(RID p_mesh) {
 	// Instances already drawing the mesh take the new parts.
 	const LocalVector<RID> owned = instance_owner.get_owned_list();
 	for (const RID &rid : owned) {
 		Instance *instance = instance_owner.get_or_null(rid);
-		if (instance && instance->base_type == RSE::INSTANCE_MESH && instance->base == p_mesh) {
+		if (instance && instance->parts_mesh == p_mesh) {
+			_instance_update_parts(instance);
+		} else if (instance && instance->base_type == RSE::INSTANCE_MESH && instance->base == p_mesh) {
+			_instance_update_parts(instance);
+		} else if (instance && instance->base_type == RSE::INSTANCE_MULTIMESH && !instance->assembly_part.is_valid() && !instance->assembly_single_owner && RSG::mesh_storage->multimesh_get_mesh(instance->base) == p_mesh) {
 			_instance_update_parts(instance);
 		}
 	}
@@ -947,6 +1081,7 @@ TypedArray<RID> RendererSceneCull::mesh_get_parts(RID p_mesh) const {
 
 void RendererSceneCull::mesh_parts_free(RID p_mesh) {
 	mesh_parts.erase(p_mesh);
+	mesh_ray_planes.erase(p_mesh);
 }
 
 void RendererSceneCull::instance_set_scenario(RID p_instance, RID p_scenario) {
@@ -1135,7 +1270,6 @@ void RendererSceneCull::instance_set_transform(RID p_instance, const Transform3D
 	ERR_FAIL_NULL(instance);
 	for (const RID &part : instance->part_instances) { // Mesh parts follow their instance (mesh_set_parts).
 		instance_set_transform(part, p_transform);
-		_part_set_frame(part, p_transform);
 	}
 
 	if (instance->transform == p_transform) {
@@ -1557,6 +1691,72 @@ void RendererSceneCull::_instance_update_shadow_casting(Instance *p_instance) {
 	_instance_queue_update(p_instance, false, true);
 }
 
+void RendererSceneCull::instance_set_rt_rest_variants(RID p_instance, const TypedArray<RID> &p_variants) {
+	Instance *instance = instance_owner.get_or_null(p_instance);
+	ERR_FAIL_NULL(instance);
+	Vector<RID> variants;
+	variants.resize(p_variants.size());
+	uint64_t key = 0;
+	for (int i = 0; i < p_variants.size(); i++) {
+		const RID rid = p_variants[i];
+		ERR_FAIL_COND_MSG(!instance_owner.owns(rid), "Rest variants must be instance RIDs.");
+		variants.write[i] = rid;
+		key = hash_murmur3_one_64(rid.get_id(), key);
+	}
+	key = variants.is_empty() ? 0 : MAX(key, uint64_t(1));
+	_rt_rest_variant_set_unref(instance->rt_rest_variant_set);
+	if (key != 0) {
+		RTRestVariantSet &set = rt_rest_variant_sets[key];
+		if (set.refs++ == 0) {
+			set.variants = variants;
+		}
+		// Each variant's own geometry is captured once with IN_RT_REST and traced only through the linked copies.
+		for (const RID &rid : variants) {
+			Instance *variant = instance_owner.get_or_null(rid);
+			variant->rt_rest_variant_source = true;
+			if ((1 << variant->base_type) & RSE::INSTANCE_GEOMETRY_MASK && variant->base_data) {
+				static_cast<InstanceGeometryData *>(variant->base_data)->geometry_instance->set_rt_rest_variant_source(true);
+			}
+		}
+	}
+	instance->rt_rest_variant_set = key;
+	if ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK && instance->base_data) {
+		static_cast<InstanceGeometryData *>(instance->base_data)->geometry_instance->set_rt_rest_variant_set(key);
+	}
+}
+
+void RendererSceneCull::_rt_rest_variant_set_unref(uint64_t p_key) {
+	if (p_key == 0) {
+		return;
+	}
+	RTRestVariantSet *set = rt_rest_variant_sets.getptr(p_key);
+	ERR_FAIL_NULL(set);
+	if (--set->refs == 0) {
+		rt_rest_variant_sets.erase(p_key);
+	}
+}
+
+// The geometry instances of every linked variant set, in order (null where a variant was freed): the path tracer
+// captures them with IN_RT_REST and traces the linked copies over them. Hidden, so the cull never lists them itself.
+void RendererSceneCull::_rt_resolve_rest_variant_sets(PagedArray<RenderGeometryInstance *> &r_rt_instances) {
+	rt_rest_variant_frame_sets.clear();
+	for (const KeyValue<uint64_t, RTRestVariantSet> &E : rt_rest_variant_sets) {
+		LocalVector<RenderGeometryInstance *> &resolved = rt_rest_variant_frame_sets[E.key];
+		resolved.resize(E.value.variants.size());
+		for (int i = 0; i < E.value.variants.size(); i++) {
+			const Instance *variant = instance_owner.get_or_null(E.value.variants[i]);
+			RenderGeometryInstance *geometry = nullptr;
+			if (variant && variant->base_type == RSE::INSTANCE_MULTIMESH && variant->base_data) {
+				geometry = static_cast<const InstanceGeometryData *>(variant->base_data)->geometry_instance;
+			}
+			resolved[i] = geometry;
+			if (geometry) {
+				r_rt_instances.push_back(geometry);
+			}
+		}
+	}
+}
+
 void RendererSceneCull::instance_geometry_set_rt_blas_update(RID p_instance, RSE::RTBlasUpdate p_update) {
 	Instance *instance = instance_owner.get_or_null(p_instance);
 	ERR_FAIL_NULL(instance);
@@ -1709,6 +1909,7 @@ void RendererSceneCull::_update_instance_visibility_dependencies(Instance *p_ins
 		vd.position = p_instance->transformed_aabb.get_center();
 		vd.array_index = p_instance->array_index;
 		vd.fade_mode = p_instance->visibility_range_fade_mode;
+		vd.record_slack = _visibility_record_slack(p_instance);
 
 		p_instance->scenario->instance_visibility.insert(vd, p_instance->visibility_dependencies_depth);
 	}
@@ -1789,6 +1990,12 @@ void RendererSceneCull::instance_geometry_set_motion_bound(RID p_instance, float
 	}
 	instance->vertex_motion_bound = p_metres;
 	instance->version++;
+	if ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK && instance->base_data) {
+		InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(instance->base_data);
+		if (geom->geometry_instance) {
+			geom->geometry_instance->set_motion_bound(p_metres);
+		}
+	}
 }
 
 void RendererSceneCull::instance_geometry_bump_motion_version(RID p_instance) {
@@ -1863,7 +2070,12 @@ void RendererSceneCull::instance_geometry_get_shader_parameter_list(RID p_instan
 }
 
 void RendererSceneCull::_update_instance(Instance *p_instance) const {
-	p_instance->version++;
+	// A new pose within the motion bound is sway, as a swaying material's: the caster's version (its cached pages'
+	// signature) and its moved frame stay (_shadow_caster_moving() then decides by the bound and the texel).
+	const bool pose_only = p_instance->update_pose_only && _pose_sway(p_instance);
+	if (!pose_only) {
+		p_instance->version++;
+	}
 
 	// When not using interpolation the transform is used straight.
 	const Transform3D *instance_xform = &p_instance->transform;
@@ -1986,12 +2198,12 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 			// still casters' part, which it stays among.
 			const uint64_t frame = Engine::get_singleton()->get_frames_drawn();
 			const bool placing = frame - p_instance->placed_frame <= SHADOW_PLACED_FRAMES;
-			if (!placing) {
+			if (!placing && !pose_only) {
 				p_instance->shadow_moved_frame = frame;
 			}
 			// Its mesh, materials or visibility changed, not (only) its transform: its shadow is not what was drawn,
 			// wherever it stands relative to a light.
-			const bool changed_not_moved = p_instance->update_dependencies || !p_instance->update_aabb;
+			const bool changed_not_moved = !pose_only && (p_instance->update_dependencies || !p_instance->update_aabb);
 			for (const Instance *E : geom->lights) {
 				if (!_casts_into(E->base, p_instance->layer_mask)) {
 					continue;
@@ -2150,7 +2362,9 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 	}
 
 	if (p_instance->visibility_index != -1) {
-		p_instance->scenario->instance_visibility[p_instance->visibility_index].position = p_instance->transformed_aabb.get_center();
+		InstanceVisibilityData &vd = p_instance->scenario->instance_visibility[p_instance->visibility_index];
+		vd.position = p_instance->transformed_aabb.get_center();
+		vd.record_slack = _visibility_record_slack(p_instance);
 	}
 
 	//move instance and repair
@@ -2880,8 +3094,10 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 			cull.shadows[p_shadow_index].cascades[i].bias_scale = bias_range;
 			cull.shadows[p_shadow_index].cascades[i].range_begin = z_max;
 			cull.shadows[p_shadow_index].cascades[i].uv_scale = uv_scale;
-			// What samples this cascade: the view depths it covers, with the split before it, which blends into it.
-			cull.shadows[p_shadow_index].cascades[i].receiver_near = i > 0 ? distances[i - 1] : 0.0;
+			// What samples this cascade: the view depths it covers, and those of the cascade before it that blend into
+			// it. The soft shadows (a light with a size) blend over the whole cascade before (smoothstep from its near
+			// split); the hard filter (and the mobile renderer) over its last tenth; without blend_splits none.
+			cull.shadows[p_shadow_index].cascades[i].receiver_near = i == 0 ? 0.0 : (!overlap ? distances[i] : (RSG::light_storage->light_get_param(p_instance->base, RSE::LIGHT_PARAM_SIZE) > 0.0f ? distances[i - 1] : distances[i] * real_t(0.9)));
 			cull.shadows[p_shadow_index].cascades[i].receiver_far = distances[i + 1];
 			cull.shadows[p_shadow_index].cascades[i].soft_expand = soft_shadow_expand;
 		}
@@ -2934,6 +3150,11 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 		// A cascade kept for the next frame serves receivers that frame's camera may not see: only what is drawn
 		// for this frame alone is culled to its receivers (a cached cascade's moving casters, not its still layer).
 		cascade.masked = cull.receiver_mask && !(every_other && i >= from);
+		// The nearest cascade unmasked on the GPU by default: in the meadow it still lost a few lit blade tips
+		// (docs/ideas/shadow-receiver-cull-fog.md, results), for a tenth of the cut.
+		cascade.gpu_masked = cull.receiver_mask_gpu && !(every_other && i >= from) && i >= GLOBAL_GET_CACHED(int, "rendering/lights_and_shadows/directional_shadow/cull_hidden_casters_gpu_first_cascade");
+		// PR 443's masked already covers a cached cascade's moving casters (its candidates); no separate pass.
+		cascade.moving_masked = false;
 		if ((uint32_t)i < cull.shadows[p_shadow_index].drawn_cascade_count) {
 			k.projection = cascade.projection;
 			k.transform = cascade.transform;
@@ -2962,7 +3183,7 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 // A caster into a cached positional shadow: among the moving ones if it changed lately, is
 // skinned or morphed, is particles or has an animated material; else among the still ones.
 // The moving set's signature tells when one starts or stops moving.
-// With a texel size (a cached cascade), a caster animated by its material alone whose vertices stay within
+// With a texel size (a cached cascade), a caster animated by its material alone (or by bone poses, _pose_sway()) whose vertices stay within
 // vertex_motion_bound of rest counts as still when the most it can move between two frames (twice the bound)
 // stays under half a texel: its cached shadow then differs from a redrawn one by less than the map resolves.
 bool RendererSceneCull::_shadow_caster_moving(const Instance *p_instance, uint64_t p_frame, real_t p_texel_size) {
@@ -2970,7 +3191,7 @@ bool RendererSceneCull::_shadow_caster_moving(const Instance *p_instance, uint64
 	if (p_frame - p_instance->shadow_moved_frame < SHADOW_MOVING_FRAMES || p_instance->base_type == RSE::INSTANCE_PARTICLES || p_instance->mesh_instance.is_valid()) {
 		return true;
 	}
-	if (!geom->material_is_animated) {
+	if (!geom->material_is_animated && !_pose_sway(p_instance)) {
 		return false;
 	}
 	return !(p_instance->vertex_motion_bound >= 0.0f && p_texel_size > 0.0 && 4.0 * p_instance->vertex_motion_bound < p_texel_size);
@@ -3857,7 +4078,12 @@ void RendererSceneCull::render_camera(const Ref<RenderSceneBuffers> &p_render_bu
 			}
 		}
 
-		jitter = camera_jitter_array[RSG::rasterizer->get_frame_number() % p_jitter_phase_count] / p_viewport_size;
+		// In pixels of the size rendered this frame (dynamic resolution renders part of the buffers).
+		Size2 jitter_size = p_viewport_size;
+		if (p_render_buffers.is_valid() && p_render_buffers->get_render_size().x > 0) {
+			jitter_size = Size2(p_render_buffers->get_render_size());
+		}
+		jitter = camera_jitter_array[RSG::rasterizer->get_frame_number() % p_jitter_phase_count] / jitter_size;
 		taa_frame_count = float(RSG::rasterizer->get_frame_number() % p_jitter_phase_count);
 	}
 
@@ -4011,6 +4237,14 @@ void RendererSceneCull::_visibility_cull(const VisibilityCullData &cull_data, ui
 	}
 }
 
+float RendererSceneCull::_visibility_record_slack(const Instance *p_instance) const {
+	// Below 64 records the renderer fades the whole MultiMesh as before (RenderForwardClustered::_mm_cull_record_ranges()).
+	if (p_instance->base_type != RSE::INSTANCE_MULTIMESH || p_instance->visibility_range_fade_mode != RSE::VISIBILITY_RANGE_FADE_SELF || p_instance->base.is_null() || RSG::mesh_storage->multimesh_get_instance_count(p_instance->base) < 64) {
+		return 0.0f;
+	}
+	return float(p_instance->transformed_aabb.size.length()) * 0.5f;
+}
+
 template <bool p_fade_check>
 int RendererSceneCull::_visibility_range_check(InstanceVisibilityData &r_vis_data, const Vector3 &p_camera_pos, uint64_t p_viewport_mask) {
 	float dist = p_camera_pos.distance_to(r_vis_data.position);
@@ -4022,6 +4256,11 @@ int RendererSceneCull::_visibility_range_check(InstanceVisibilityData &r_vis_dat
 	if (fade_mode == RSE::VISIBILITY_RANGE_FADE_DISABLED && !(p_viewport_mask & r_vis_data.viewport_state)) {
 		begin_offset = -begin_offset;
 		end_offset = -end_offset;
+	}
+	if (visibility_record_ranges) {
+		// Its records pick their own form on the GPU: keep the cell while any record may be in range.
+		begin_offset -= r_vis_data.record_slack;
+		end_offset += r_vis_data.record_slack;
 	}
 
 	if (r_vis_data.range_end > 0.0f && dist > r_vis_data.range_end + end_offset) {
@@ -4076,11 +4315,19 @@ void RendererSceneCull::_scene_cull_threaded(uint32_t p_thread, CullData *cull_d
 // deepest receiver point from the light; a caster stays if, somewhere under its light-space rectangle, a receiver
 // lies deeper than its nearest point. The receivers count only for the cascades whose view depths they reach,
 // and grow by the soft shadows' blocker search and a texel, so the frame is the same with it on or off.
-void RendererSceneCull::_cull_hidden_shadow_casters(const Transform3D &p_cam_transform) {
+void RendererSceneCull::_cull_hidden_shadow_casters(const Transform3D &p_cam_transform, const Projection &p_cam_projection) {
 	static constexpr int GRID = 64;
 	const Vector3 cam_origin = p_cam_transform.origin;
 	const Vector3 forward = -p_cam_transform.basis.get_column(2).normalized();
 	const Vector3 forward_abs = forward.abs();
+	const Vector3 right = p_cam_transform.basis.get_column(0).normalized();
+	const Vector3 up = p_cam_transform.basis.get_column(1).normalized();
+	const Vector3 right_abs = right.abs();
+	const Vector3 up_abs = up.abs();
+	// The frustum's slopes across and up (an off-centre projection's shift included); negative: orthographic, cut in
+	// depth only.
+	const real_t slope_x = p_cam_projection.is_orthogonal() ? -1.0 : (1.0 + Math::abs(p_cam_projection.columns[2][0])) / p_cam_projection.columns[0][0];
+	const real_t slope_y = p_cam_projection.is_orthogonal() ? -1.0 : (1.0 + Math::abs(p_cam_projection.columns[2][1])) / p_cam_projection.columns[1][1];
 	const LocalVector<AABB> &receivers = scene_cull_result.shadow_receivers;
 	thread_local LocalVector<float> grid;
 	grid.resize(GRID * GRID);
@@ -4103,6 +4350,11 @@ void RendererSceneCull::_cull_hidden_shadow_casters(const Transform3D &p_cam_tra
 			const real_t texel_y = half_y * 2.0 / GRID;
 			// Each receiver grows by the soft shadows' widest blocker search and a texel either way (the filter, the
 			// normal offset and the caster's own rounding to texels).
+			// View space (right, up, forward) to light space, its absolute values for extents.
+			Basis view_to_light_abs = to_light.basis * Basis(right, up, forward);
+			for (int a = 0; a < 3; a++) {
+				view_to_light_abs.rows[a] = view_to_light_abs.rows[a].abs();
+			}
 			const real_t grow_x = c.soft_expand + texel_x;
 			const real_t grow_y = c.soft_expand + texel_y;
 			for (float &g : grid) {
@@ -4110,15 +4362,37 @@ void RendererSceneCull::_cull_hidden_shadow_casters(const Transform3D &p_cam_tra
 			}
 			bool any = false;
 			for (const AABB &r : receivers) {
-				const Vector3 center = r.get_center();
+				// Only the part of the receiver the camera sees at this cascade's view depths: its view-space bounds cut
+				// to them and to the frustum's width there, so a box far larger than the view (terrain, a weather volume)
+				// marks that slab of the view, not the whole grid.
+				const Vector3 rel = r.get_center() - cam_origin;
 				const Vector3 extent = r.size * 0.5;
-				const real_t view = forward.dot(center - cam_origin);
-				const real_t view_extent = forward_abs.dot(extent);
-				if (view + view_extent < c.receiver_near || view - view_extent > c.receiver_far) {
+				const Vector3 cv(right.dot(rel), up.dot(rel), forward.dot(rel));
+				const Vector3 ev(right_abs.dot(extent), up_abs.dot(extent), forward_abs.dot(extent));
+				const real_t z0 = MAX(cv.z - ev.z, c.receiver_near);
+				const real_t z1 = MIN(cv.z + ev.z, c.receiver_far);
+				if (z0 > z1) {
 					continue;
 				}
-				const Vector3 lc = to_light.xform(center);
-				const Vector3 le = to_light_abs.xform(extent);
+				real_t vx0 = cv.x - ev.x;
+				real_t vx1 = cv.x + ev.x;
+				real_t vy0 = cv.y - ev.y;
+				real_t vy1 = cv.y + ev.y;
+				if (slope_x >= 0.0) {
+					const real_t reach_x = slope_x * MAX(z1, real_t(0.0));
+					const real_t reach_y = slope_y * MAX(z1, real_t(0.0));
+					vx0 = MAX(vx0, -reach_x);
+					vx1 = MIN(vx1, reach_x);
+					vy0 = MAX(vy0, -reach_y);
+					vy1 = MIN(vy1, reach_y);
+					if (vx0 > vx1 || vy0 > vy1) {
+						continue;
+					}
+				}
+				const Vector3 vc((vx0 + vx1) * 0.5, (vy0 + vy1) * 0.5, (z0 + z1) * 0.5);
+				const Vector3 ve((vx1 - vx0) * 0.5, (vy1 - vy0) * 0.5, (z1 - z0) * 0.5);
+				const Vector3 lc = to_light.xform(cam_origin + right * vc.x + up * vc.y + forward * vc.z);
+				const Vector3 le = view_to_light_abs.xform(ve);
 				const int x0 = int(Math::floor((lc.x - le.x - grow_x + half_x) / texel_x));
 				const int x1 = int(Math::floor((lc.x + le.x + grow_x + half_x) / texel_x));
 				const int y0 = int(Math::floor((lc.y - le.y - grow_y + half_y) / texel_y));
@@ -4134,6 +4408,57 @@ void RendererSceneCull::_cull_hidden_shadow_casters(const Transform3D &p_cam_tra
 					}
 				}
 				any = true;
+			}
+			// Volumetric fog reads this cascade in the air of its view depths, up to the fog's length: that part of the
+			// view frustum, cut into tiles across and slices deep, each marked as its box (no depth here to stop at).
+			const real_t fog_far = MIN(c.receiver_far, cull.receiver_fog_length);
+			const real_t fog_near = MAX(c.receiver_near, p_cam_projection.get_z_near());
+			if (fog_far > fog_near) {
+				static constexpr int TILES = 8;
+				static constexpr int SLICES = 4;
+				const real_t z_near = p_cam_projection.get_z_near();
+				// The view-space x and y of a clip-space x and y at view depth d (an off-centre projection too). The
+				// fog's frustum starts at the near plane's size at the camera: d + z_near covers it.
+				const auto at = [&](real_t p_nx, real_t p_ny, real_t p_d) -> Vector3 {
+					const real_t d = p_d + z_near;
+					const real_t vx = (p_nx + p_cam_projection.columns[2][0]) * d / p_cam_projection.columns[0][0];
+					const real_t vy = (p_ny + p_cam_projection.columns[2][1]) * d / p_cam_projection.columns[1][1];
+					return cam_origin + right * vx + up * vy + forward * p_d;
+				};
+				for (int s = 0; s < SLICES; s++) {
+					// Geometric slices: as wide as they are far.
+					const real_t d0 = fog_near * Math::pow(fog_far / fog_near, real_t(s) / SLICES);
+					const real_t d1 = fog_near * Math::pow(fog_far / fog_near, real_t(s + 1) / SLICES);
+					for (int ty = 0; ty < TILES; ty++) {
+						for (int tx = 0; tx < TILES; tx++) {
+							AABB box;
+							for (int k = 0; k < 8; k++) {
+								const real_t nx = real_t(tx + (k & 1)) * (2.0 / TILES) - 1.0;
+								const real_t ny = real_t(ty + ((k >> 1) & 1)) * (2.0 / TILES) - 1.0;
+								const Vector3 p = at(nx, ny, (k & 4) ? d1 : d0);
+								if (k == 0) {
+									box = AABB(p, Vector3());
+								} else {
+									box.expand_to(p);
+								}
+							}
+							const Vector3 lc = to_light.xform(box.get_center());
+							const Vector3 le = to_light_abs.xform(box.size * 0.5);
+							const int x0 = MAX(int(Math::floor((lc.x - le.x - grow_x + half_x) / texel_x)), 0);
+							const int x1 = MIN(int(Math::floor((lc.x + le.x + grow_x + half_x) / texel_x)), GRID - 1);
+							const int y0 = MAX(int(Math::floor((lc.y - le.y - grow_y + half_y) / texel_y)), 0);
+							const int y1 = MIN(int(Math::floor((lc.y + le.y + grow_y + half_y) / texel_y)), GRID - 1);
+							const float deepest = -(lc.z - le.z);
+							for (int y = y0; y <= y1; y++) {
+								float *row = grid.ptr() + y * GRID;
+								for (int x = x0; x <= x1; x++) {
+									row[x] = MAX(row[x], deepest);
+									any = true;
+								}
+							}
+						}
+					}
+				}
 			}
 			// A cached cascade's candidates are its moving casters; its still layer is drawn whole.
 			PagedArray<RenderGeometryInstance *> &out = c.cached ? scene_cull_result.directional_shadows[j].cascade_dynamic_instances[k] : scene_cull_result.directional_shadows[j].cascade_geometry_instances[k];
@@ -4775,6 +5100,10 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 		scene_render->sdfgi_update(p_render_buffers, p_environment, camera_position); //update conditions for SDFGI (whether its used or not)
 	}
 
+	// MultiMeshes fading themselves pick each record's form on the GPU (RenderForwardClustered::_mm_cull_element(), the
+	// same conditions): the camera's raster views, not path traced, not reflection probes, one view.
+	visibility_record_ranges = GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_visibility_range") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_culling") && p_reflection_probe.is_null() && p_camera_data->view_count == 1 && !scene_render->pathtracing_is_used(p_environment, p_viewport);
+
 	RENDER_TIMESTAMP("Update Visibility Dependencies");
 
 	if (scenario->instance_visibility.get_bin_count() > 0) {
@@ -4833,9 +5162,15 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 	}
 
 	// The directional casters whose shadows fall only where the camera sees nothing are left out
-	// (_cull_hidden_shadow_casters): not for the volumetric fog, which reads the shadows along the view rays.
-	cull.receiver_mask = !cull.rt_enabled && GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/directional_shadow/cull_hidden_casters") &&
-			!(scene_render->is_environment(p_environment) && scene_render->environment_get_volumetric_fog_enabled(p_environment));
+	// (_cull_hidden_shadow_casters). Volumetric fog reads the shadows along the view rays, in front of the depth
+	// (docs/ideas/shadow-receiver-cull-fog.md): the CPU's mask counts all the camera's air up to the fog's length, the
+	// GPU's (per MultiMesh record) the froxels the screen reads. Neither with cull_hidden_casters_in_fog off.
+	const bool fog = scene_render->is_environment(p_environment) && scene_render->environment_get_volumetric_fog_enabled(p_environment);
+	const bool hidden_casters = !cull.rt_enabled && GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/directional_shadow/cull_hidden_casters");
+	const bool in_fog = !fog || (GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/directional_shadow/cull_hidden_casters_in_fog") && !p_camera_data->main_projection.is_orthogonal());
+	cull.receiver_mask = hidden_casters && in_fog;
+	cull.receiver_mask_gpu = hidden_casters && in_fog;
+	cull.receiver_fog_length = fog ? real_t(scene_render->environment_get_volumetric_fog_length(p_environment)) : 0.0;
 
 	Vector<RID> directional_lights;
 	// directional lights
@@ -4938,7 +5273,7 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 			_scene_cull(cull_data, scene_cull_result, cull_from, cull_to);
 		}
 		if (cull.receiver_mask) {
-			_cull_hidden_shadow_casters(p_camera_data->main_transform);
+			_cull_hidden_shadow_casters(p_camera_data->main_transform, p_camera_data->main_projection);
 		}
 
 #ifdef DEBUG_CULL_TIME
@@ -4978,6 +5313,10 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 				RendererSceneRender::RenderShadowData &rsd = render_shadow_data[max_shadows_used];
 				rsd.light = cull.shadows[i].light_instance;
 				rsd.pass = j;
+				rsd.receiver_masked = c.gpu_masked || c.moving_masked;
+				rsd.receiver_near = c.receiver_near;
+				rsd.receiver_far = c.receiver_far;
+				rsd.soft_expand = c.soft_expand;
 				rsd.instances.merge_unordered(scene_cull_result.directional_shadows[i].cascade_geometry_instances[j]);
 				if (c.cached && light && cull.rt_enabled) {
 					// Path tracing draws no shadow map: the layer is not kept up to date, so it starts over after.
@@ -5157,6 +5496,10 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 	rt_cull.instances = &scene_cull_result.rt_geometry_instances;
 	rt_cull.lights = &scene_cull_result.rt_light_instances;
 	rt_cull.decals = &scene_cull_result.rt_decal_instances;
+	if (!rt_rest_variant_sets.is_empty() && scene_cull_result.rt_geometry_instances.size() > 0) {
+		_rt_resolve_rest_variant_sets(scene_cull_result.rt_geometry_instances);
+		rt_cull.rest_variant_sets = &rt_rest_variant_frame_sets;
+	}
 
 	RENDER_TIMESTAMP("Render 3D Scene");
 	scene_render->render_scene(p_render_buffers, p_camera_data, prev_camera_data, scene_cull_result.geometry_instances, scene_cull_result.light_instances, scene_cull_result.reflections, scene_cull_result.voxel_gi_instances, scene_cull_result.decals, scene_cull_result.lightmaps, scene_cull_result.fog_volumes, p_environment, camera_attributes, p_compositor, p_shadow_atlas, occluders_tex, p_reflection_probe.is_valid() ? RID() : scenario->reflection_atlas, p_reflection_probe, p_reflection_probe_pass, p_screen_mesh_lod_threshold, render_shadow_data, max_shadows_used, render_sdfgi_data, cull.sdfgi.region_count, p_window_output_max_value, &sdfgi_update_data, r_render_info, &rt_cull, p_viewport);
@@ -5177,6 +5520,7 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 		render_shadow_data[i].build_layer = -1;
 		render_shadow_data[i].cached = false;
 		render_shadow_data[i].static_redraw = true;
+		render_shadow_data[i].receiver_masked = false;
 	}
 	max_shadows_used = 0;
 
@@ -5669,6 +6013,10 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance) const {
 	}
 
 	if (p_instance->update_dependencies) {
+		// A MultiMesh given another mesh draws that mesh's parts (mesh_set_parts), made in update().
+		if (p_instance->base_type == RSE::INSTANCE_MULTIMESH && !p_instance->assembly_part.is_valid() && !p_instance->assembly_single_owner && scene_render->geometry_instance_supports_assembly_parts() && RSG::mesh_storage->multimesh_get_mesh(p_instance->base) != p_instance->parts_mesh) {
+			parts_refresh.push_back(p_instance->self);
+		}
 		p_instance->dependency_tracker.update_begin();
 
 		if (p_instance->base.is_valid()) {
@@ -5842,6 +6190,7 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance) const {
 			}
 
 			geom->material_is_animated = is_animated;
+			p_instance->pose_records = p_instance->base_type == RSE::INSTANCE_MULTIMESH && RSG::mesh_storage->multimesh_get_bones_per_instance(p_instance->base) > 1;
 
 			if (p_instance->instance_uniforms.materials_finish(p_instance->self)) {
 				geom->geometry_instance->set_instance_shader_uniforms_offset(p_instance->instance_uniforms.location());
@@ -5868,6 +6217,7 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance) const {
 	p_instance->teleported = false;
 	p_instance->update_aabb = false;
 	p_instance->update_dependencies = false;
+	p_instance->update_pose_only = false;
 }
 
 void RendererSceneCull::update_dirty_instances() const {
@@ -5892,6 +6242,21 @@ void RendererSceneCull::update() {
 	}
 	scene_render->update();
 	update_dirty_instances();
+	if (!parts_refresh.is_empty()) {
+		LocalVector<RID> refresh;
+		refresh.resize(parts_refresh.size());
+		for (uint32_t i = 0; i < parts_refresh.size(); i++) {
+			refresh[i] = parts_refresh[i];
+		}
+		parts_refresh.clear();
+		for (const RID &rid : refresh) {
+			Instance *instance = instance_owner.get_or_null(rid);
+			if (instance && instance->base_type == RSE::INSTANCE_MULTIMESH && RSG::mesh_storage->multimesh_get_mesh(instance->base) != instance->parts_mesh) {
+				_instance_update_parts(instance);
+			}
+		}
+		update_dirty_instances();
+	}
 	render_particle_colliders();
 }
 
@@ -5941,6 +6306,8 @@ bool RendererSceneCull::free(RID p_rid) {
 		}
 
 		instance_geometry_set_lightmap(p_rid, RID(), Rect2(), 0);
+		_rt_rest_variant_set_unref(instance->rt_rest_variant_set);
+		instance->rt_rest_variant_set = 0;
 		instance_set_scenario(p_rid, RID());
 		instance_set_base(p_rid, RID());
 		instance_geometry_set_material_override(p_rid, RID());

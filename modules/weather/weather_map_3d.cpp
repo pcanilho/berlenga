@@ -41,6 +41,8 @@
 #include "servers/physics_3d/physics_server_3d.h"
 #include "servers/rendering/rendering_server.h"
 
+#include <cmath>
+
 WeatherMap3D *WeatherMap3D::active = nullptr;
 
 namespace {
@@ -1922,6 +1924,7 @@ void WeatherMap3D::_notification(int p_what) {
 			const double dt = get_physics_process_delta_time();
 			const double wdt = dt * time_scale;
 			WEATHER_TIMED("advance", _advance(wdt, dt));
+			_step_gust_fronts(dt);
 			// The live air's departure from the climate, averaged over about a month of weather time.
 			if (climate.is_valid() && wdt > 0.0 && !air_follows_climate) {
 				const WeatherSeason::Climate c = _season_climate();
@@ -2073,7 +2076,7 @@ Vector3 WeatherMap3D::get_wind_at(Vector3 p_position, float p_height_above_groun
 	if (wave_clouds && mountain_waves.derived && h > zi) {
 		mean.y += get_mountain_wave_velocity_at(p_position) * Math::smoothstep(zi, zi + 300.0f, h);
 	}
-	return mean + gust + _vortex_wind_at(p_position, h) + _drainage_wind_at(p_position, h);
+	return mean + gust + _vortex_wind_at(p_position, h) + _gust_front_wind_at(p_position, h) + _drainage_wind_at(p_position, h);
 }
 
 // Wind vortices: a Rankine vortex round each (Tratt, Hecht, Catling et al. 2003, "In situ measurement of dust devil
@@ -2190,6 +2193,155 @@ void WeatherMap3D::remove_vortex(int p_id) {
 	}
 }
 
+// GUST FRONTS (docs/ideas/gust-fronts.md). The outflow's profile with height (Wood, Kwok, Motteram and Fletcher 2001):
+// u / u_max = 1.55 (z / delta)^(1/6) [1 - erf(0.70 z / delta)], its nose at z = 0.18 delta; scaled to 1 at 10 m (the map's
+// reference height), or at the nose when that is lower (a shallow front: a train's slipstream).
+static float _wood_profile(float p_x) {
+	return p_x <= 0.0f ? 0.0f : 1.55f * Math::pow(p_x, 1.0f / 6.0f) * (1.0f - std::erf(0.70f * p_x));
+}
+
+float WeatherMap3D::gust_front_profile(float p_height, float p_depth) {
+	const float d = MAX(p_depth, 0.01f);
+	const float ref = MIN(10.0f, 0.1836f * d);
+	return _wood_profile(MAX(p_height, 0.0f) / d) / _wood_profile(ref / d);
+}
+
+Vector3 WeatherMap3D::_gust_front_wind_at(const Vector3 &p_position, float p_height) const {
+	const Vector<GustFront> list = gust_fronts; // a whole list for readers on other threads (copy-on-write)
+	if (list.is_empty()) {
+		return Vector3();
+	}
+	const double now = gust_front_clock;
+	Vector3 r_wind;
+	for (const GustFront &f : list) {
+		const Vector2 rel(p_position.x - f.origin.x, p_position.z - f.origin.z);
+		const float along = rel.dot(f.direction);
+		if (along < 0.0f || along > f.reach) {
+			continue;
+		}
+		const float since = float(now - f.t0) - along / f.speed; // since the leading edge got here
+		if (since <= 0.0f) {
+			continue;
+		}
+		// Xhelaj, Burlando and Solari 2020: a linear rise, then an exponential decay.
+		const float env = since < f.rise ? since / f.rise : Math::exp(-(since - f.rise) / f.decay);
+		const float across = (rel - f.direction * along).length();
+		const float fade = Math::exp(-0.5f * across * across / (f.half_width * f.half_width)) * (1.0f - Math::smoothstep(0.6f * f.reach, f.reach, along));
+		const float u = f.peak * env * fade * gust_front_profile(p_height, f.depth);
+		r_wind += Vector3(f.direction.x, 0.0f, f.direction.y) * u;
+	}
+	return r_wind;
+}
+
+Vector3 WeatherMap3D::get_gust_front_wind_at(const Vector3 &p_position, float p_height_above_ground) const {
+	return _gust_front_wind_at(p_position, p_height_above_ground);
+}
+
+int WeatherMap3D::add_gust_front(const Vector3 &p_origin, const Vector2 &p_direction, float p_peak, float p_half_width, float p_reach, float p_speed, float p_rise, float p_decay, float p_depth, float p_age) {
+	GustFront f;
+	f.id = next_gust_front_id++;
+	f.origin = p_origin;
+	f.direction = p_direction.length_squared() > 1e-12f ? p_direction.normalized() : Vector2(1, 0);
+	f.peak = p_peak;
+	f.half_width = MAX(p_half_width, 0.1f);
+	f.reach = MAX(p_reach, 0.1f);
+	f.speed = MAX(p_speed, 0.1f);
+	f.rise = MAX(p_rise, 0.01f);
+	f.decay = MAX(p_decay, 0.01f);
+	f.depth = MAX(p_depth, 0.1f);
+	f.t0 = gust_front_clock - double(MAX(p_age, 0.0f));
+	gust_fronts.push_back(f);
+	_publish_gust_fronts();
+	return f.id;
+}
+
+void WeatherMap3D::remove_gust_front(int p_id) {
+	for (int i = 0; i < gust_fronts.size(); i++) {
+		if (gust_fronts[i].id == p_id) {
+			gust_fronts.remove_at(i);
+			_publish_gust_fronts();
+			return;
+		}
+	}
+}
+
+void WeatherMap3D::clear_gust_fronts() {
+	if (!gust_fronts.is_empty()) {
+		gust_fronts.clear();
+		_publish_gust_fronts();
+	}
+}
+
+// The fronts' clock runs in real time (a front is an event of seconds to minutes, not of the weather's own clock); a
+// spent front (past reach / speed + rise + 6 decay, under 0.25% of its peak) goes.
+void WeatherMap3D::_step_gust_fronts(double p_dt) {
+	gust_front_clock += p_dt;
+	if (gust_fronts.is_empty()) {
+		if (gust_fronts_published) {
+			_publish_gust_fronts();
+		}
+		return;
+	}
+	bool spent = false;
+	for (const GustFront &f : gust_fronts) {
+		spent = spent || gust_front_clock - f.t0 > double(f.reach / f.speed + f.rise + 6.0f * f.decay);
+	}
+	if (spent) {
+		Vector<GustFront> live;
+		for (const GustFront &f : gust_fronts) {
+			if (gust_front_clock - f.t0 <= double(f.reach / f.speed + f.rise + 6.0f * f.decay)) {
+				live.push_back(f);
+			}
+		}
+		gust_fronts = live;
+	}
+	_publish_gust_fronts();
+}
+
+// The four fronts nearest the camera to the shaders, three vec4 each: (origin x, z, direction x, z), (peak, half width,
+// reach, speed), (rise, decay, depth, age). Set every physics frame while one lives (the age moves), zeros once after.
+void WeatherMap3D::_publish_gust_fronts() {
+	if (!publish_shader_globals || active != this) {
+		return;
+	}
+	static const StringName names[4][3] = {
+		{ "weather_gust_front_0a", "weather_gust_front_0b", "weather_gust_front_0c" },
+		{ "weather_gust_front_1a", "weather_gust_front_1b", "weather_gust_front_1c" },
+		{ "weather_gust_front_2a", "weather_gust_front_2b", "weather_gust_front_2c" },
+		{ "weather_gust_front_3a", "weather_gust_front_3b", "weather_gust_front_3c" },
+	};
+	int pick[4] = { -1, -1, -1, -1 };
+	float best[4] = { 1e30f, 1e30f, 1e30f, 1e30f };
+	const Vector3 at = _follow_position();
+	for (int i = 0; i < gust_fronts.size(); i++) {
+		// Distance to the front's path (its line from the origin), so a long front passing the camera counts as near.
+		const GustFront &f = gust_fronts[i];
+		const Vector2 rel(at.x - f.origin.x, at.z - f.origin.z);
+		const float along = CLAMP(rel.dot(f.direction), 0.0f, f.reach);
+		float d = (rel - f.direction * along).length_squared();
+		int k = i;
+		for (int j = 0; j < 4; j++) {
+			if (d < best[j]) {
+				SWAP(d, best[j]);
+				SWAP(k, pick[j]);
+			}
+		}
+	}
+	for (int i = 0; i < 4; i++) {
+		Vector4 a, b, c;
+		if (pick[i] >= 0) {
+			const GustFront &f = gust_fronts[pick[i]];
+			a = Vector4(f.origin.x, f.origin.z, f.direction.x, f.direction.y);
+			b = Vector4(f.peak, f.half_width, f.reach, f.speed);
+			c = Vector4(f.rise, f.decay, f.depth, float(gust_front_clock - f.t0));
+		}
+		_set_global(names[i][0], a, RSE::GLOBAL_VAR_TYPE_VEC4);
+		_set_global(names[i][1], b, RSE::GLOBAL_VAR_TYPE_VEC4);
+		_set_global(names[i][2], c, RSE::GLOBAL_VAR_TYPE_VEC4);
+	}
+	gust_fronts_published = !gust_fronts.is_empty();
+}
+
 void WeatherMap3D::get_wind_parts(Vector3 p_position, float p_height_above_ground, Vector3 &r_mean, Vector2 &r_along, float &r_sigma) const {
 	const float z0 = MAX(cur_roughness, 1e-5f);
 	const Vector2 xz(p_position.x, p_position.z);
@@ -2217,6 +2369,7 @@ void WeatherMap3D::get_wind_parts(Vector3 p_position, float p_height_above_groun
 		r_mean.y += get_mountain_wave_velocity_at(p_position) * Math::smoothstep(zi, zi + 300.0f, h);
 	}
 	r_mean += _vortex_wind_at(p_position, h);
+	r_mean += _gust_front_wind_at(p_position, h);
 	const float speed = m10.length();
 	r_along = speed > 1e-3f ? m10 / speed : cur_wind_direction;
 	r_sigma = speed < 1e-3f ? 0.0f : MAX(gust_intensity, 0.0f) * SIGMA_U_PER_USTAR * KARMAN / Math::log(10.0f / z0) * speed * Math::sqrt(f) * gust_scale;
@@ -5943,6 +6096,18 @@ String WeatherMap3D::get_wind_shader_code() {
 	c += "global uniform vec4 weather_vortex_2;\n";
 	c += "global uniform vec4 weather_vortex_3;\n";
 	c += "global uniform vec4 weather_vortex_up;\n"; // their updrafts
+	c += "global uniform vec4 weather_gust_front_0a;\n"; // gust fronts (add_gust_front), the four nearest the camera: (origin x, z, direction x, z), (peak, half width, reach, speed), (rise, decay, depth, age)
+	c += "global uniform vec4 weather_gust_front_0b;\n";
+	c += "global uniform vec4 weather_gust_front_0c;\n";
+	c += "global uniform vec4 weather_gust_front_1a;\n";
+	c += "global uniform vec4 weather_gust_front_1b;\n";
+	c += "global uniform vec4 weather_gust_front_1c;\n";
+	c += "global uniform vec4 weather_gust_front_2a;\n";
+	c += "global uniform vec4 weather_gust_front_2b;\n";
+	c += "global uniform vec4 weather_gust_front_2c;\n";
+	c += "global uniform vec4 weather_gust_front_3a;\n";
+	c += "global uniform vec4 weather_gust_front_3b;\n";
+	c += "global uniform vec4 weather_gust_front_3c;\n";
 	c += "\n";
 	c += WeatherTerrainWind::get_shader_code();
 	c += "float weather_open_profile(float z, float z0) {\n";
@@ -6103,6 +6268,38 @@ String WeatherMap3D::get_wind_shader_code() {
 	c += "	return weather_vortex(wp, h, weather_vortex_0, weather_vortex_up.x) + weather_vortex(wp, h, weather_vortex_1, weather_vortex_up.y)\n";
 	c += "			+ weather_vortex(wp, h, weather_vortex_2, weather_vortex_up.z) + weather_vortex(wp, h, weather_vortex_3, weather_vortex_up.w);\n";
 	c += "}\n\n";
+	c += "// One gust front (WeatherMap3D._gust_front_wind_at, the same field; docs/ideas/gust-fronts.md).\n";
+	c += "float weather_erf(float x) {\n"; // Abramowitz and Stegun 7.1.26 (error under 1.5e-7)
+	c += "	float t = 1.0 / (1.0 + 0.3275911 * abs(x));\n";
+	c += "	float y = 1.0 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * exp(-x * x);\n";
+	c += "	return sign(x) * y;\n";
+	c += "}\n\n";
+	c += "float weather_wood_profile(float x) {\n";
+	c += "	return x <= 0.0 ? 0.0 : 1.55 * pow(x, 1.0 / 6.0) * (1.0 - weather_erf(0.70 * x));\n";
+	c += "}\n\n";
+	c += "vec3 weather_gust_front(vec3 wp, float h, vec4 a, vec4 b, vec4 c) {\n";
+	c += "	if (b.x == 0.0) {\n";
+	c += "		return vec3(0.0);\n";
+	c += "	}\n";
+	c += "	vec2 rel = wp.xz - a.xy;\n";
+	c += "	float along = dot(rel, a.zw);\n";
+	c += "	float since = c.w - along / b.w;\n";
+	c += "	if (along < 0.0 || along > b.z || since <= 0.0) {\n";
+	c += "		return vec3(0.0);\n";
+	c += "	}\n";
+	c += "	float env = since < c.x ? since / c.x : exp(-(since - c.x) / c.y);\n";
+	c += "	float across = length(rel - a.zw * along);\n";
+	c += "	float fade = exp(-0.5 * across * across / (b.y * b.y)) * (1.0 - smoothstep(0.6 * b.z, b.z, along));\n";
+	c += "	float ref = min(10.0, 0.1836 * c.z);\n";
+	c += "	float prof = weather_wood_profile(max(h, 0.0) / c.z) / weather_wood_profile(ref / c.z);\n";
+	c += "	return vec3(a.z, 0.0, a.w) * (b.x * env * fade * prof);\n";
+	c += "}\n\n";
+	c += "vec3 weather_gust_fronts(vec3 wp, float h) {\n";
+	c += "	return weather_gust_front(wp, h, weather_gust_front_0a, weather_gust_front_0b, weather_gust_front_0c)\n";
+	c += "			+ weather_gust_front(wp, h, weather_gust_front_1a, weather_gust_front_1b, weather_gust_front_1c)\n";
+	c += "			+ weather_gust_front(wp, h, weather_gust_front_2a, weather_gust_front_2b, weather_gust_front_2c)\n";
+	c += "			+ weather_gust_front(wp, h, weather_gust_front_3a, weather_gust_front_3b, weather_gust_front_3c);\n";
+	c += "}\n\n";
 	c += "vec3 weather_wind(vec3 wp, float height) {\n";
 	c += "	if (weather_map_rect.z <= 0.0 || weather_map_rect.w <= 0.0) {\n";
 	c += "		return vec3(0.0); // no WeatherMap3D: no wind\n";
@@ -6126,7 +6323,7 @@ String WeatherMap3D::get_wind_shader_code() {
 	c += "		mean = weather_terrain_wind(t, m, z);\n";
 	c += "		gs = length(m) > 1e-4 ? length(mean.xz) / length(m) : 1.0;\n";
 	c += "	}\n";
-	c += "	return mean + (weather_gust(wp, m10) + weather_eddy(wp, z, weather_wind_info.z * length(m10))) * (sqrt(f) * gs) + weather_vortices(wp, z);\n";
+	c += "	return mean + (weather_gust(wp, m10) + weather_eddy(wp, z, weather_wind_info.z * length(m10))) * (sqrt(f) * gs) + weather_vortices(wp, z) + weather_gust_fronts(wp, z);\n";
 	c += "}\n\n";
 	c += "// Height above the ground under a world point: the terrain the wind sampled, else weather_ground_height.\n";
 	c += "float weather_height_above_ground(vec3 wp) {\n";
@@ -6134,6 +6331,32 @@ String WeatherMap3D::get_wind_shader_code() {
 	c += "	return wp.y - (g > -1e8 ? g : weather_ground_height);\n";
 	c += "}\n";
 	return c;
+}
+
+// A wind speed (m/s) that nothing the wind bends feels above, for motion bounds (cached sun shadows,
+// GeometryInstance3D.vertex_motion_bound): the fastest cell's mean wind at 10 m (or the set wind before the cells
+// exist), plus three standard deviations of the turbulent gusts (gust_sigma_scale, the shaders' relative sigma) and
+// three of the gust patches (gust_patch_strength), added rather than combined so it holds where both peak together,
+// plus the fastest vortex's swirl.
+float WeatherMap3D::get_wind_speed_bound() const {
+	float top = MAX(cur_wind_speed, wind_speed);
+	if (origin_valid) {
+		const float *w = cell_wind.ptr();
+		const int n = cell_wind.size() / 2;
+		for (int i = 0; i < n; i++) {
+			top = MAX(top, Vector2(w[i * 2 + 0], w[i * 2 + 1]).length());
+		}
+	}
+	float swirl = 0.0f;
+	for (const Vortex &v : vortices) {
+		swirl = MAX(swirl, v.swirl);
+	}
+	// The fronts add along their own directions, so they sum: each at its nose (the profile's peak, 0.18 depth).
+	float fronts = 0.0f;
+	for (const GustFront &f : gust_fronts) {
+		fronts += Math::abs(f.peak) * gust_front_profile(0.1836f * f.depth, f.depth);
+	}
+	return top * (1.0f + 3.0f * (gust_sigma_scale + gust_patch_strength)) + swirl + fronts;
 }
 
 void WeatherMap3D::_bind_methods() {
@@ -6153,6 +6376,7 @@ void WeatherMap3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_ground_height"), &WeatherMap3D::get_ground_height);
 	ClassDB::bind_method(D_METHOD("set_wind_speed", "speed"), &WeatherMap3D::set_wind_speed);
 	ClassDB::bind_method(D_METHOD("get_wind_speed"), &WeatherMap3D::get_wind_speed);
+	ClassDB::bind_method(D_METHOD("get_wind_speed_bound"), &WeatherMap3D::get_wind_speed_bound);
 	ClassDB::bind_method(D_METHOD("set_wind_direction", "direction"), &WeatherMap3D::set_wind_direction);
 	ClassDB::bind_method(D_METHOD("get_wind_direction"), &WeatherMap3D::get_wind_direction);
 	ClassDB::bind_method(D_METHOD("set_roughness_length", "z0"), &WeatherMap3D::set_roughness_length);
@@ -6264,6 +6488,12 @@ void WeatherMap3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_vortex", "id", "position", "radius", "swirl", "updraft"), &WeatherMap3D::set_vortex);
 	ClassDB::bind_method(D_METHOD("remove_vortex", "id"), &WeatherMap3D::remove_vortex);
 	ClassDB::bind_method(D_METHOD("get_vortex_count"), &WeatherMap3D::get_vortex_count);
+	ClassDB::bind_method(D_METHOD("add_gust_front", "origin", "direction", "peak", "half_width", "reach", "speed", "rise", "decay", "depth", "age"), &WeatherMap3D::add_gust_front, DEFVAL(2000.0f), DEFVAL(10000.0f), DEFVAL(15.0f), DEFVAL(60.0f), DEFVAL(130.0f), DEFVAL(400.0f), DEFVAL(0.0f));
+	ClassDB::bind_method(D_METHOD("remove_gust_front", "id"), &WeatherMap3D::remove_gust_front);
+	ClassDB::bind_method(D_METHOD("clear_gust_fronts"), &WeatherMap3D::clear_gust_fronts);
+	ClassDB::bind_method(D_METHOD("get_gust_front_count"), &WeatherMap3D::get_gust_front_count);
+	ClassDB::bind_method(D_METHOD("get_gust_front_wind_at", "position", "height_above_ground"), &WeatherMap3D::get_gust_front_wind_at, DEFVAL(10.0f));
+	ClassDB::bind_static_method("WeatherMap3D", D_METHOD("gust_front_profile", "height", "depth"), &WeatherMap3D::gust_front_profile);
 	ClassDB::bind_method(D_METHOD("get_vortex_wind_at", "position", "height_above_ground"), &WeatherMap3D::get_vortex_wind_at, DEFVAL(10.0f));
 	ClassDB::bind_method(D_METHOD("clear_storms"), &WeatherMap3D::clear_storms);
 	ClassDB::bind_method(D_METHOD("set_smoke_haze", "enabled"), &WeatherMap3D::set_smoke_haze);

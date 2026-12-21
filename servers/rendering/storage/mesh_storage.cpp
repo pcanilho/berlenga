@@ -30,6 +30,8 @@
 
 #include "mesh_storage.h"
 
+RendererMeshStorage::MeshletFuncs RendererMeshStorage::meshlet_funcs;
+
 #include "core/config/engine.h"
 #include "core/math/transform_interpolator.h"
 
@@ -270,6 +272,12 @@ RID RendererMeshStorage::multimesh_get_buffer_rd_rid(RID p_multimesh) const {
 
 void RendererMeshStorage::multimesh_mark_buffer_rd_changed(RID p_multimesh) {
 	_multimesh_mark_buffer_rd_changed(p_multimesh);
+}
+
+void RendererMeshStorage::multimesh_set_buffer_range(RID p_multimesh, int p_first_instance, const Vector<float> &p_buffer) {
+	MultiMeshInterpolator *mmi = _multimesh_get_interpolator(p_multimesh);
+	ERR_FAIL_COND_MSG(mmi && mmi->interpolated, "multimesh_set_buffer_range() does not support physics interpolated MultiMeshes; use multimesh_set_buffer().");
+	_multimesh_set_buffer_range(p_multimesh, p_first_instance, p_buffer);
 }
 
 void RendererMeshStorage::multimesh_set_bones_per_instance(RID p_multimesh, int p_bones) {

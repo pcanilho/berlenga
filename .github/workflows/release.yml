@@ -33,6 +33,14 @@ on:
         description: Windows editor with NVIDIA Nsight Aftermath GPU crash dumps (build-only runs; run it with --generate-spirv-debug-info)
         type: boolean
         default: false
+      codegen:
+        description: "Windows editor code generation (build-only runs): none, lto (whole program), pgo_generate (instrumented, for a training run), pgo_use (optimised with a trained profile)"
+        type: choice
+        options: [none, lto, pgo_generate, pgo_use]
+        default: none
+      pgo_profile_url:
+        description: "pgo_use: https URL of the trained profile zip (.pgd + .pgc files + commit.txt), on Gitea"
+        default: ""
   schedule:
     - cron: "0 6 * * 1"
 
@@ -44,7 +52,7 @@ permissions: {}
 # commit's test (bisects queue several at once). A newer release replacing a waiting one is
 # fine, since the check job builds main as it is when it starts.
 concurrency:
-  group: ${{ inputs.build_only && format('release-test-{0}{1}', inputs.ref, inputs.aftermath && '-aftermath' || '') || 'release' }}
+  group: ${{ inputs.build_only && format('release-test-{0}{1}{2}', inputs.ref, inputs.aftermath && '-aftermath' || '', (inputs.codegen && inputs.codegen != 'none') && format('-{0}', inputs.codegen) || '') || 'release' }}
   cancel-in-progress: false
 
 env:
@@ -149,6 +157,35 @@ jobs:
       - name: PhysX, Blast and Flow SDKs
         uses: ./.github/actions/physx-sdk
 
+      - name: Trained profile (pgo_use)
+        if: inputs.build_only && inputs.codegen == 'pgo_use'
+        shell: pwsh
+        env:
+          PROFILE_URL: ${{ inputs.pgo_profile_url }}
+          GITEA_TOKEN: ${{ secrets.GITEA_LFS_TOKEN }}
+          SHA: ${{ needs.check.outputs.sha }}
+        run: |
+          # The zip from the training run (docs/ideas/missing-techniques-dec2026.md, "Profile-guided builds"):
+          # the instrumented build's .pgd files, the .pgc files the runs wrote, and commit.txt. A profile only fits
+          # the commit and flags it was generated with, so a different commit stops here.
+          if (-not $env:PROFILE_URL) { throw "pgo_use needs pgo_profile_url" }
+          $h = @{}
+          if ($env:GITEA_TOKEN) { $h["Authorization"] = "token $env:GITEA_TOKEN" }
+          Invoke-WebRequest -Uri $env:PROFILE_URL -Headers $h -OutFile pgo.zip
+          New-Item -ItemType Directory -Force bin | Out-Null
+          Expand-Archive pgo.zip -DestinationPath pgo
+          $commit = (Get-Content pgo/commit.txt -Raw).Trim()
+          if ($commit -ne $env:SHA) { throw "profile is for $commit, this build is $env:SHA" }
+          Copy-Item pgo/*.pgd, pgo/*.pgc bin/
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $pgomgr = Get-ChildItem "$vs\VC\Tools\MSVC" -Recurse -Filter pgomgr.exe | Where-Object { $_.FullName -like "*Hostx64\x64*" } | Select-Object -First 1
+          Get-ChildItem bin -Filter *.pgd | ForEach-Object {
+            $pgcs = Get-ChildItem bin -Filter "$($_.BaseName)!*.pgc"
+            Write-Host "$($_.Name): $($pgcs.Count) runs"
+            foreach ($c in $pgcs) { & $pgomgr.FullName /merge $c.FullName $_.FullName; if ($LASTEXITCODE) { throw "pgomgr failed" } }
+            & $pgomgr.FullName /summary $_.FullName | Select-Object -First 20
+          }
+
       - name: Build
         shell: bash
         run: |
@@ -156,7 +193,30 @@ jobs:
           # A crash-dump build (device loss, GPU hangs): the dump names the shader and line each warp was on.
           # Only for build-only runs, so no release ever ships it.
           if [ "${{ inputs.aftermath && inputs.build_only }}" = "true" ]; then extra="use_aftermath=yes"; fi
-          scons platform=windows target=editor precision=$PRECISION optimize=speed lto=none debug_symbols=no accesskit=no d3d12=no $extra cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
+          # Code generation trials, build-only runs only, until the 4090 shows the gain (missing-techniques-dec2026.md).
+          lto=none
+          if [ "${{ inputs.build_only }}" = "true" ]; then
+            case "${{ inputs.codegen }}" in
+              lto) lto=full ;;
+              pgo_generate) lto=full; extra="$extra pgo=generate" ;;
+              pgo_use) lto=full; extra="$extra pgo=use" ;;
+            esac
+          fi
+          scons platform=windows target=editor precision=$PRECISION optimize=speed lto=$lto debug_symbols=no accesskit=no d3d12=no $extra cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
+
+      - name: Instrumented build runtime (pgo_generate)
+        if: inputs.build_only && inputs.codegen == 'pgo_generate'
+        shell: pwsh
+        env:
+          SHA: ${{ needs.check.outputs.sha }}
+        run: |
+          # pgort140.dll must sit beside the instrumented editor; the .pgd files and commit.txt travel in the zip so
+          # the trained profile can be sent back with them.
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $rt = Get-ChildItem "$vs\VC\Tools\MSVC" -Recurse -Filter pgort140.dll | Where-Object { $_.FullName -like "*Hostx64\x64*" } | Select-Object -First 1
+          Copy-Item $rt.FullName bin/
+          Set-Content bin/commit.txt $env:SHA
+          Get-ChildItem bin -Filter *.pgd | ForEach-Object { Write-Host $_.Name }
 
       - name: Aftermath runtime library
         if: inputs.aftermath && inputs.build_only
@@ -194,6 +254,7 @@ jobs:
           # PhysX module runtime libraries (Blast, Flow), copied next to the editor by the module's SCsub.
           Get-ChildItem bin -Filter *.dll | Copy-Item -Destination pkg/
           if (Test-Path bin/GFSDK_Aftermath_LICENSE.txt) { Copy-Item bin/GFSDK_Aftermath_LICENSE.txt pkg/ }
+          if (Test-Path bin/commit.txt) { Copy-Item bin/*.pgd, bin/commit.txt pkg/ }
           Compress-Archive -Path pkg/* -DestinationPath "berlenga-windows-x86_64$tag-$short.zip"
           $editor = (Get-FileHash "bin/$exe" -Algorithm SHA256).Hash
           $console = (Get-FileHash "bin/$con" -Algorithm SHA256).Hash
@@ -313,9 +374,9 @@ jobs:
           key: release-linux-${{ matrix.arch }}-editor-${{ matrix.precision }}|${{ needs.check.outputs.sha }}
           restore-keys: release-linux-${{ matrix.arch }}-editor-${{ matrix.precision }}|
 
+      - uses: ./.github/actions/apt-update
       - name: Install build dependencies
         run: |
-          sudo apt-get update
           sudo apt-get install -y build-essential pkg-config libx11-dev libxcursor-dev libxinerama-dev libgl1-mesa-dev libglu1-mesa-dev libasound2-dev libpulse-dev libudev-dev libxi-dev libxrandr-dev libwayland-dev wayland-protocols libwayland-bin
 
       - name: Setup Python and SCons
@@ -413,10 +474,11 @@ jobs:
           key: release-${{ matrix.b.platform }}-${{ matrix.b.arch }}-${{ matrix.b.target }}-${{ matrix.precision }}|${{ needs.check.outputs.sha }}
           restore-keys: release-${{ matrix.b.platform }}-${{ matrix.b.arch }}-${{ matrix.b.target }}-${{ matrix.precision }}|
 
+      - uses: ./.github/actions/apt-update
+        if: matrix.b.platform == 'linuxbsd'
       - name: Install build dependencies
         if: matrix.b.platform == 'linuxbsd'
         run: |
-          sudo apt-get update
           sudo apt-get install -y build-essential pkg-config libx11-dev libxcursor-dev libxinerama-dev libgl1-mesa-dev libglu1-mesa-dev libasound2-dev libpulse-dev libudev-dev libxi-dev libxrandr-dev libwayland-dev wayland-protocols libwayland-bin
 
       - name: Setup Python and SCons

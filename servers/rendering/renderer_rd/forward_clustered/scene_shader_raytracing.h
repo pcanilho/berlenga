@@ -110,6 +110,10 @@ public:
 		// rendering/pathtracing/indirect_reuse_enhanced, with indirect_reuse: the Enhanced rules and the hybrid shift are
 		// compiled in only then (off, the trace's hit shader is about a sixth smaller).
 		RT_FLAG_IR_ENHANCED = (1 << 24),
+		// rendering/pathtracing/path_core 1 (docs/ideas/pt-core-occupancy.md, Form A): the path core's raygen variants, the
+		// sample mode field picking camera/finish (0) or bounce (1) (path_camera_flags(), path_bounce_flags()). Ray
+		// generation only (RT_HIT_STAGE_FLAGS_MASK), so they share the trace variant's hit groups; only raygens compile.
+		RT_FLAG_PATH_CORE = (1 << 25),
 		// The ray-traced GI tier's gather (docs/ideas/raster-selective-rt-tier.md): raygen traces one diffuse ray per
 		// block from the raster G-buffer instead of a camera path (scene_raytracing_raygen.glsl, RT_HYBRID_GI).
 		RT_FLAG_HYBRID_GI = (1 << 23),
@@ -137,15 +141,20 @@ public:
 
 	static_assert(RT_SAMPLE_MODE_SHIFT + 2 == RT_MAX_BOUNCES_SHIFT && RT_MAX_BOUNCES_SHIFT + 4 == 32, "Sample mode and bounces occupy the top 6 bits.");
 	static_assert(RT_MAX_BOUNCES_LIMIT <= RT_MAX_BOUNCES_MASK, "Bounce limit must fit the bounce field.");
-	static_assert(uint32_t(RT_FLAG_IR_ENHANCED) < (1u << RT_SAMPLE_MODE_SHIFT), "Feature flags must stay below the sample mode field; update when adding flags.");
+	static_assert(uint32_t(RT_FLAG_PATH_CORE) < (1u << RT_SAMPLE_MODE_SHIFT), "Feature flags must stay below the sample mode field; update when adding flags.");
 	// The bits of rt_flags the hit stages (closest hit, any hit, intersection) are specialized on: all but the sample
 	// mode, which only the ray generation shader reads (RT_GET_SAMPLE_MODE/COUNT in raytracing_common_inc.glsl). A
 	// sample count change then leaves every hit group as it was, and only the ray generation shader compiles again.
-	constexpr static uint32_t RT_HIT_STAGE_FLAGS_MASK = ~(RT_SAMPLE_MODE_MASK << RT_SAMPLE_MODE_SHIFT);
+	// RT_FLAG_PATH_CORE is raygen-only as well: the bounce variant shares the trace variant's hit groups.
+	constexpr static uint32_t RT_HIT_STAGE_FLAGS_MASK = ~((RT_SAMPLE_MODE_MASK << RT_SAMPLE_MODE_SHIFT) | uint32_t(RT_FLAG_PATH_CORE));
 
 	// The reuse passes' variant of a traced variant p_rt_flags (render_forward_clustered_pt.cpp): sample mode cleared,
 	// RT_FLAG_IR_PASSES set.
 	static uint32_t ir_pass_flags(uint32_t p_rt_flags);
+	// The path core's variants of a traced variant p_rt_flags (rendering/pathtracing/path_core 1): RT_FLAG_PATH_CORE set,
+	// the sample mode field 0 for the camera and finish passes' raygen, 1 for the bounce passes'.
+	static uint32_t path_camera_flags(uint32_t p_rt_flags);
+	static uint32_t path_bounce_flags(uint32_t p_rt_flags);
 
 	// RT pipeline limits (must match GLSL payload/hit attribute struct sizes).
 	// 1: primary/bounce from raygen

@@ -3548,6 +3548,13 @@ void TreeGenerator::_fit_trunk_allometry() {
 		{ PRESET_SILVER_FIR, 0.8278f, 0.6948f, -0.1366f, 0.4239f }, // Abies alba, n 534.
 		{ PRESET_ROWAN, 0.3818f, 0.7431f, -0.3534f, 0.4621f }, // Sorbus aucuparia, n 45.
 		{ PRESET_HORNBEAM, 0.5009f, 0.7246f, -0.1744f, 0.5470f }, // Carpinus betulus, n 9011.
+		// Hazel, a multi-stemmed shrub: the thickest stem's base diameter on the shrub's height, from Pajtik et al. 2025
+		// (Forest Ecosystems 13:100316, Table 2, 30 shrubs 1.5-7.9 m): woody mass on height (e^(-1.368 + 2.727 ln h),
+		// lambda 1.132) set equal to woody mass on the thickest stem's base diameter (e^(-6.674 + 2.442 ln d0) in mm,
+		// lambda 1.388) gives ln h = 0.1910 + 0.8955 ln d0 (cm), the mean shrub (6.9 cm at 6.8 m; measured 1.5-10.8 cm).
+		// Measured at the stem base, so at 1.3 m it bounds the stem from above. No crown bound: a shrub's crown rests
+		// on all its stems, not on the thickest.
+		{ PRESET_HAZEL, 0.1910f, 0.8955f, 0.0f, 0.0f },
 		// No measured fit for these: their genus's European species stands in (trees.md 8j lists the gap).
 		{ PRESET_RED_OAK, -0.5239f, 0.7163f, -1.4370f, 0.8157f },
 		{ PRESET_WHITE_OAK, -0.5239f, 0.7163f, -1.4370f, 0.8157f },
@@ -3600,7 +3607,7 @@ void TreeGenerator::_fit_trunk_allometry() {
 		}
 	}
 	float r_crown = 0.0f;
-	if (!reach.is_empty()) {
+	if (!reach.is_empty() && row->calpha > 0.0f) {
 		reach.sort();
 		const float cr = reach[MIN(int(reach.size()) - 1, int(0.95f * float(reach.size())))];
 		r_crown = 0.01f * Math::exp((Math::log(MAX(cr, 0.1f)) - row->ca) / row->calpha) * 0.5f;
@@ -6334,6 +6341,7 @@ float TreeGenerator::bark_height(BarkKind p_kind, float p_around, float p_along,
 
 TreeGenerator::BarkSet TreeGenerator::shared_bark_sets[BARK_MAX + 1];
 Mutex TreeGenerator::shared_bark_mutex;
+Ref<Texture2D> TreeGenerator::loaded_bark_textures[(TreeGenerator::BARK_MAX + 1) * 3];
 
 bool TreeGenerator::_shared_bark_get(int p_slot, BarkSet &r_set) {
 	MutexLock lock(shared_bark_mutex);
@@ -6344,11 +6352,46 @@ bool TreeGenerator::_shared_bark_get(int p_slot, BarkSet &r_set) {
 	return true;
 }
 
-void TreeGenerator::_shared_bark_put(int p_slot, const BarkSet &p_set) {
+// The first set built for a slot is the process's; a generator that built one at the same time takes it instead, so
+// every set made in the process, on the workers or one after another, holds the same textures. Textures from a set
+// loaded earlier in the process (shared_texture_for_loaded) stand in for the built ones, so loaded and built sets
+// share them too. Each texture carries its slot and channel (_tree_bark_texture), which survive the world cache.
+void TreeGenerator::_shared_bark_put(int p_slot, BarkSet &r_set) {
 	MutexLock lock(shared_bark_mutex);
-	if (shared_bark_sets[p_slot].albedo.is_null()) {
-		shared_bark_sets[p_slot] = p_set;
+	if (shared_bark_sets[p_slot].albedo.is_valid()) {
+		r_set = shared_bark_sets[p_slot];
+		return;
 	}
+	Ref<Texture2D> *tex[3] = { &r_set.albedo, &r_set.normal, &r_set.roughness };
+	for (int k = 0; k < 3; k++) {
+		const Ref<Texture2D> &loaded = loaded_bark_textures[p_slot * 3 + k];
+		if (loaded.is_valid()) {
+			*tex[k] = loaded;
+		} else if (tex[k]->is_valid()) {
+			(*tex[k])->set_meta(SNAME("_tree_bark_texture"), p_slot * 3 + k);
+		}
+	}
+	shared_bark_sets[p_slot] = r_set;
+}
+
+Ref<Texture2D> TreeGenerator::shared_texture_for_loaded(const Ref<Texture2D> &p_loaded) {
+	if (p_loaded.is_null() || !p_loaded->has_meta(SNAME("_tree_bark_texture"))) {
+		return Ref<Texture2D>();
+	}
+	const int key = p_loaded->get_meta(SNAME("_tree_bark_texture"));
+	if (key < 0 || key >= (BARK_MAX + 1) * 3) {
+		return Ref<Texture2D>();
+	}
+	MutexLock lock(shared_bark_mutex);
+	const BarkSet &live = shared_bark_sets[key / 3];
+	const Ref<Texture2D> built = key % 3 == 0 ? live.albedo : (key % 3 == 1 ? live.normal : live.roughness);
+	if (built.is_valid()) {
+		return built;
+	}
+	if (loaded_bark_textures[key].is_null()) {
+		loaded_bark_textures[key] = p_loaded;
+	}
+	return loaded_bark_textures[key];
 }
 
 const TreeGenerator::BarkSet &TreeGenerator::_bark_set(BarkKind p_kind) {
@@ -17795,6 +17838,7 @@ PackedFloat32Array TreeGenerator::_rig_data() const {
 		o[RIG_DIR_Z] = rb.dir.z;
 		o[RIG_GROUP] = float(b == 0 ? 0 : rb.group);
 		o[RIG_MASS] = float(rb.m0);
+		o[RIG_ATTACH] = rb.attach;
 	}
 	return d;
 }
@@ -18558,6 +18602,127 @@ void TreeGenerator::_cliff_turn(Builder &r_b) const {
 		}
 	}
 }
+
+// Shadow-only wood levels (docs/ideas/tree-shadow-levels.md): a tree's camera chain starts at 5 cm, so the near sun
+// cascades (texels 1.5-3 cm) drew its full wood, bark relief and all: a stand beech's 863 thousand bark triangles
+// against 22 thousand at 5 cm. These levels are drawn by shadow passes only (negative keys, the surface's own
+// vertices), at the near cascades' texels: the relief left out (millimetres deep, under a texel) and each piece of
+// wood simplified within a quarter of the level's error and half its radius (the wood shades itself); no wood is dropped at the
+// finer level, only twigs under 3 mm across (as the shrubs' first level) at the coarser. Fortnite's virtual shadow
+// maps draw hidden shadow proxies for its trees (Epic, Virtual Shadow Maps in Fortnite Battle Royale Chapter 4, 2023);
+// these keep the tree's own shape instead.
+// A thin shoot's tube at a shadow level: its rings along the axis simplified within p_tolerance (Douglas and Peucker
+// 1973 on the rings' centres and radii, as _build_tree() simplifies thin shoots against a quarter of their radius),
+// each kept pair of rings joined by the tube's own quads on its own vertices. A twig is narrower than a near cascade's
+// texel, so its shadow is a line: its axis may move by the level's error where its cross-section may not, and
+// meshoptimizer, which only knows the surface, either keeps every ring (error under half the radius) or collapses the
+// tube. Appends to r_indices and returns true when the part is one plain tube (_tube(): rings of p_sides + 1 vertices
+// from its first vertex, two triangles a side between rings, nothing else), else leaves it alone.
+static bool _tube_axis_shadow_level(const PackedVector3Array &p_verts, const PackedInt32Array &p_indices, const Vector4i &p_part, float p_tolerance, PackedInt32Array &r_indices) {
+	const int index_count = p_part.y;
+	const int vertex_count = p_part.w;
+	int sides = 0;
+	int rings = 0;
+	for (int s = 3; s <= 24 && sides == 0; s++) {
+		if (vertex_count % (s + 1) != 0) {
+			continue;
+		}
+		const int r = vertex_count / (s + 1);
+		if (r >= 3 && index_count == 6 * (r - 1) * s) {
+			sides = s;
+			rings = r;
+		}
+	}
+	if (sides == 0) {
+		return false;
+	}
+	const int base = p_part.z;
+	const int32_t *idx = p_indices.ptr() + p_part.x;
+	// The part must be exactly the tube's quads, in _tube()'s order, wound either way (_build_mesh() flips the bark to
+	// Godot's clockwise front faces before the LODs are made).
+	const bool flipped = idx[1] != base + 1;
+	for (int r = 0; r < rings - 1; r++) {
+		for (int s = 0; s < sides; s++) {
+			const int a = base + r * (sides + 1) + s;
+			const int b = a + sides + 1;
+			const int32_t *q = idx + (r * sides + s) * 6;
+			const int e1 = flipped ? b : a + 1, e2 = flipped ? a + 1 : b, e4 = flipped ? b : b + 1, e5 = flipped ? b + 1 : b;
+			if (q[0] != a || q[1] != e1 || q[2] != e2 || q[3] != a + 1 || q[4] != e4 || q[5] != e5) {
+				return false;
+			}
+		}
+	}
+	LocalVector<Vector3> centre;
+	LocalVector<float> radius;
+	centre.resize(rings);
+	radius.resize(rings);
+	for (int r = 0; r < rings; r++) {
+		Vector3 c;
+		for (int s = 0; s < sides; s++) {
+			c += p_verts[base + r * (sides + 1) + s];
+		}
+		c /= float(sides);
+		float rad = 0.0f;
+		for (int s = 0; s < sides; s++) {
+			rad += p_verts[base + r * (sides + 1) + s].distance_to(c);
+		}
+		centre[r] = c;
+		radius[r] = rad / float(sides);
+	}
+	LocalVector<uint8_t> keep;
+	keep.resize(rings);
+	for (int r = 0; r < rings; r++) {
+		keep[r] = 0;
+	}
+	keep[0] = keep[rings - 1] = 1;
+	LocalVector<Vector2i> todo;
+	todo.push_back(Vector2i(0, rings - 1));
+	while (!todo.is_empty()) {
+		const Vector2i span = todo[todo.size() - 1];
+		todo.resize(todo.size() - 1);
+		const Vector3 a = centre[span.x], b = centre[span.y];
+		const float len2 = a.distance_squared_to(b);
+		int worst = -1;
+		float worst_e = 0.0f;
+		for (int i = span.x + 1; i < span.y; i++) {
+			const float t = len2 > 1e-12f ? CLAMP((centre[i] - a).dot(b - a) / len2, 0.0f, 1.0f) : 0.0f;
+			// Each surface point moves by at most the axis' move plus the radius' change.
+			const float e = centre[i].distance_to(a.lerp(b, t)) + Math::abs(radius[i] - Math::lerp(radius[span.x], radius[span.y], t));
+			if (e > worst_e) {
+				worst_e = e;
+				worst = i;
+			}
+		}
+		if (worst >= 0 && worst_e > p_tolerance) {
+			keep[worst] = 1;
+			todo.push_back(Vector2i(span.x, worst));
+			todo.push_back(Vector2i(worst, span.y));
+		}
+	}
+	int prev = 0;
+	for (int r = 1; r < rings; r++) {
+		if (!keep[r]) {
+			continue;
+		}
+		for (int s = 0; s < sides; s++) {
+			const int a = base + prev * (sides + 1) + s;
+			const int b = base + r * (sides + 1) + s;
+			r_indices.push_back(a);
+			r_indices.push_back(flipped ? b : a + 1);
+			r_indices.push_back(flipped ? a + 1 : b);
+			r_indices.push_back(a + 1);
+			r_indices.push_back(flipped ? b : b + 1);
+			r_indices.push_back(flipped ? b + 1 : b);
+		}
+		prev = r;
+	}
+	return true;
+}
+
+static const TreeLod TREE_SHADOW_LODS[] = {
+	{ 0.012f, 1.0f, 0.0f },
+	{ 0.025f, 1.0f, 0.0015f },
+};
 
 Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 	struct SpiralGuard {
@@ -22161,8 +22326,11 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 	// Instanced shoots (trees.md 9j): a broadleaf's near mesh, grown upright in the open or in a stand. Trees turned,
 	// sheared or burnt as a whole, palms and rigged trees keep their leaves as geometry; clipped and grove shrubs' shoots
 	// lean out by clump (below).
-	shoots_on = shoot_instancing && near_build && !needles && !rigged && !skip_lods && material_source.is_valid() &&
-			material_source->has_meta(SNAME("tree_shoot_leaves")) && !palm_preset(preset) && cliff_angle <= 0.0f &&
+	// Far meshes (near split off, far_leaves) take shoots too (Paulo's pick 14 Dec, thinning bands): their part materials
+	// are made with the mesh's own (below), and their records thin with distance (ArrayMesh.parts_thinning).
+	const bool far_shoots = !near_build && far_leaves && far_lod1;
+	shoots_on = shoot_instancing && (far_shoots || (near_build && material_source.is_valid() && material_source->has_meta(SNAME("tree_shoot_leaves")))) &&
+			!needles && !rigged && !skip_lods && !palm_preset(preset) && cliff_angle <= 0.0f &&
 			fire_years < 0.0f && !fallen && !fallen_branch && stilt_height <= 0.0f && !stone.on && beaver_now != BEAVER_GNAWED;
 	if (shoots_on) {
 		int leafy_nodes = 0;
@@ -22531,14 +22699,15 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			p.r += shoot_sites[k].r;
 			p.count++;
 		}
-		const Ref<ShaderMaterial> shoot_material = material_source->get_meta(SNAME("tree_shoot_leaves"));
+		// A far mesh's part materials are made with its own, after the geometry (shoot_parts: set there).
+		const Ref<ShaderMaterial> shoot_material = far_shoots ? Ref<ShaderMaterial>() : Ref<ShaderMaterial>(material_source->get_meta(SNAME("tree_shoot_leaves")));
 		// The shoots' twigs as parts too, their tubes in the prototypes (some 70% of a glade beech's near bark was the
 		// shoots' own tubes): the tube at the band's mean radius (a tree's twigs are one radius, a fork's second 0.8 of
 		// it), drawn by the bark's part material, which tints it and slides its tile by its place in the tree as the bark
 		// does (_tube's macro_tint and twist, in the shader). Kept per shoot where the bark's per-vertex work reaches
 		// twigs: bark lost (snags, _bare_amount) and flood silt under the waterline (_silt_at).
-		const Ref<Material> twig_material = material_source->has_meta(SNAME("tree_shoot_bark")) ? Ref<Material>(material_source->get_meta(SNAME("tree_shoot_bark"))) : Ref<Material>();
-		bool twig_parts = twig_material.is_valid() && _bare_amount() <= 0.0f;
+		const Ref<Material> twig_material = (!far_shoots && material_source->has_meta(SNAME("tree_shoot_bark"))) ? Ref<Material>(material_source->get_meta(SNAME("tree_shoot_bark"))) : Ref<Material>();
+		bool twig_parts = (far_shoots || twig_material.is_valid()) && _bare_amount() <= 0.0f;
 		if (twig_parts && flood_height > 0.0f && !nodes.is_empty()) {
 			for (int k = 0; k < ns && twig_parts; k++) {
 				twig_parts = shoot_sites[k].base.y - nodes[0].start.y > flood_height + 0.3f;
@@ -22636,16 +22805,31 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 					p.leaf_occ.push_back(Vector4(sum.x / part.w, sum.y / part.w, sum.z / part.w, la));
 				}
 			}
-			Dictionary lods = skip_lods ? Dictionary() : _leaf_lods(pb);
 			Dictionary kept;
-			for (const KeyValue<Variant, Variant> &kv : lods) {
-				if (PackedInt32Array(kv.value).size() < pb.indices.size()) {
-					kept[kv.key] = kv.value;
+			if (far_shoots) {
+				// A far mesh's shoots thin by record (stochastic simplification, Cook et al. 2007; mesh_set_parts_thinning
+				// halves them per level, as TREE_LODS' leaf keep 0.5, 0.27, 0.15, 0.08, 0.04 does a grown far mesh's), so
+				// each prototype keeps all its leaves at every level of the tree's ladder: the levels set where.
+				for (const TreeLod &level : tree_lods(false)) {
+					kept[level.error] = pb.indices;
 				}
+			} else {
+				const Dictionary lods = skip_lods ? Dictionary() : _leaf_lods(pb);
+				for (const KeyValue<Variant, Variant> &kv : lods) {
+					if (PackedInt32Array(kv.value).size() < pb.indices.size()) {
+						kept[kv.key] = kv.value;
+					}
+				}
+			}
+			// The prototype's origin at its leaves' centre: a thinned record grows about it (mesh_set_parts_thinning), so
+			// the kept shoots fill out where the dropped ones were instead of reaching past the crown.
+			PackedVector3Array proto_verts = pb.verts;
+			for (Vector3 &v : proto_verts) {
+				v -= p.centre;
 			}
 			Array arrays;
 			arrays.resize(Mesh::ARRAY_MAX);
-			arrays[Mesh::ARRAY_VERTEX] = pb.verts;
+			arrays[Mesh::ARRAY_VERTEX] = proto_verts;
 			arrays[Mesh::ARRAY_NORMAL] = pb.normals;
 			arrays[Mesh::ARRAY_TEX_UV] = pb.uvs;
 			arrays[Mesh::ARRAY_COLOR] = pb.colors;
@@ -22658,17 +22842,19 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			p.mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), kept, 0);
 			p.mesh->surface_set_name(0, "leaves");
 			p.mesh->surface_set_material(0, shoot_material);
-			if (twig_parts) {
-				const float tr = float(p.r / p.count);
+			const float proto_r = float(p.r / p.count);
+			// A far mesh leaves out the twigs under its twig floor (FAR_TWIG_RADIUS, the bark below).
+			if (twig_parts && !(far_shoots && proto_r < (light_far_meshes ? TREE_LODS[0].min_radius : FAR_TWIG_RADIUS))) {
+				const float tr = proto_r;
 				Builder tb;
 				tb.use_tangents = bark.use_tangents;
 				pts.clear();
 				rad.clear();
-				pts.push_back(Vector3());
+				pts.push_back(-p.centre);
 				rad.push_back(tr);
-				pts.push_back(p.mid);
+				pts.push_back(p.mid - p.centre);
 				rad.push_back(tr * 0.8f);
-				pts.push_back(p.tip);
+				pts.push_back(p.tip - p.centre);
 				rad.push_back(tr * 0.5f);
 				Vector4i part;
 				tb.begin(part);
@@ -22698,7 +22884,14 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 				// The bark's index LODs drop a tube at the first level thicker than it (_bark_lods): the part's twig
 				// goes there too (a degenerate triangle).
 				Dictionary tlods;
-				if (!skip_lods) {
+				if (far_shoots) {
+					// Every level of the leaves' ladder, so the twig's surface takes the leaves' level and thins with them.
+					bool dropped = false;
+					for (const TreeLod &level : tree_lods(false)) {
+						dropped = dropped || tr < level.min_radius;
+						tlods[level.error] = dropped ? PackedInt32Array({ 0, 0, 0 }) : tb.indices;
+					}
+				} else if (!skip_lods) {
 					for (const TreeLod &level : tree_lods(is_shrub(preset) && !far_leaves, preset == PRESET_GORSE)) {
 						if (tr < level.min_radius) {
 							tlods[level.error] = PackedInt32Array({ 0, 0, 0 });
@@ -22818,6 +23011,15 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			for (uint32_t j = 0; j < xf[k].size(); j++) {
 				const Vector3 b = bend_of[k].is_empty() ? Vector3() : bend_of[k][j];
 				custom[j] = Color(b.x, b.y, b.z, occ_of[k][j]);
+				xf[k][j] = xf[k][j] * Transform3D(Basis(), protos[k].centre); // The prototype's origin at its centre.
+			}
+			// In random order (Fisher-Yates, seeded per tree and prototype), so the first records at any count are a fair
+			// sample: a far mesh's thinning keeps a prefix (mesh_set_parts_thinning).
+			RandomPCG shuffle(uint64_t(seed) * 7919u + uint64_t(k) * 104729u + 3u);
+			for (uint32_t j = xf[k].size(); j > 1; j--) {
+				const uint32_t o = shuffle.rand() % j;
+				SWAP(xf[k][j - 1], xf[k][o]);
+				SWAP(custom[j - 1], custom[o]);
 			}
 			// Traced as one merged structure that every tree of the variant shares, as the grown leaves were, not as a
 			// top-level entry per shoot of every tree (some 170,000 a glade beech).
@@ -23059,9 +23261,15 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 				const float rq = MAX(nodes[q].radius, params[PARAM_TIP_RADIUS]);
 				const double ei = double(WOOD_MODULUS) * Math::PI * double(rq) * rq * rq * rq * 0.25;
 				comp += double(nodes[q].length) * moment(q, mid, rb.dir) / ei;
+				rb.bend_profile.push_back(Vector2(axis_offset[q] + nodes[q].length - s0, float(comp)));
 			}
 			if (q0 >= 0 && m_base > 1e-9 && comp > 0.0) {
 				rb.compliance = comp / m_base;
+				for (Vector2 &e : rb.bend_profile) {
+					e.y = float(double(e.y) / comp);
+				}
+			} else {
+				rb.bend_profile.clear();
 			}
 		}
 		// The root plate turns under the stem's foot (trees.md 8k). Detter et al. 2023 (Forests 14:533; 280 trees
@@ -23086,6 +23294,51 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			const double ei = double(WOOD_MODULUS) * Math::PI * double(r) * r * r * r * 0.25;
 			const double stem_c = rb.compliance > 0.0 ? rb.compliance : double(MAX(rb.length, 0.05f)) / (2.0 * ei);
 			rb.compliance = stem_c + 1.0 / k_root;
+			// The plate's tilt carries everything on the stem whole; the stem's own bend grows along it.
+			const double plate = (1.0 / k_root) / rb.compliance;
+			for (Vector2 &e : rb.bend_profile) {
+				e.y = float(plate + (1.0 - plate) * double(e.y));
+			}
+			rb.bend_profile.insert(0, Vector2(0.0f, float(plate)));
+		}
+		// Where each bone forks off its parent, the share of the parent's bend it inherits: a branch rides its parent's
+		// rotation at the fork, not at the parent's tip (Euler-Bernoulli: the slope at s is the integral of M / E I from
+		// the base to s), as beam models of trees join their branches (Kerzenmacher and Gardiner 1998, Sellier and
+		// Fourcaud 2005). Joined at the base joint whole, three stems forking within a metre of each other each took the
+		// others' full bends, and an oak's limb tips moved a metre in a 10 m/s wind while its trunk top moved 16 cm.
+		// A bone with no profile (no axis) is a tapering-free beam under a load at its tip: 2 E I / L is its stiffness,
+		// and its slope at s is (2 s L - s^2) / L^2 of the tip's.
+		for (uint32_t b = 1; b < rig.size(); b++) {
+			RigBone &rb = rig[b];
+			if (rb.parent <= 0) {
+				continue;
+			}
+			const RigBone &pb = rig[rb.parent];
+			const float len = MAX(pb.length, 1e-4f);
+			const float s = CLAMP((rb.pivot - pb.pivot).dot(pb.dir), 0.0f, len);
+			if (s >= len - 1e-3f) {
+				rb.attach = 1.0f;
+				continue;
+			}
+			if (pb.bend_profile.is_empty()) {
+				const float x = s / len;
+				rb.attach = 2.0f * x - x * x;
+				continue;
+			}
+			// Linear between the profile's points (the share at a node's end), from 0 at the pivot.
+			float prev_s = 0.0f;
+			float prev_v = 0.0f;
+			float share = pb.bend_profile[pb.bend_profile.size() - 1].y;
+			for (const Vector2 &e : pb.bend_profile) {
+				if (s <= e.x) {
+					const float t = e.x > prev_s + 1e-6f ? (s - prev_s) / (e.x - prev_s) : 1.0f;
+					share = Math::lerp(prev_v, float(e.y), CLAMP(t, 0.0f, 1.0f));
+					break;
+				}
+				prev_s = e.x;
+				prev_v = e.y;
+			}
+			rb.attach = CLAMP(share, 0.0f, 1.0f);
 		}
 	}
 
@@ -23170,9 +23423,34 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 	PackedVector3Array bark_profile_verts;
 	PackedColorArray bark_profile_colors;
 	Builder glaze_ice; // The glaze's ice (glaze_mm > 0), built from the finished bark.
+	// Each bone's reach: the furthest vertex skinned to it (any weight), from its pivot, in tree space. TreeWind3D bounds
+	// how far a pose moves the tree's vertices from it (tree_bone_reach), with no read-back of the mesh.
+	PackedFloat32Array bone_reach;
+	if (rigged) {
+		bone_reach.resize(rig.size());
+		bone_reach.fill(0.0f);
+	}
+	auto add_bone_reach = [&](const Builder &p_b) {
+		const int nv = p_b.verts.size();
+		if (bone_reach.is_empty() || p_b.bones.size() != nv * 4 || p_b.weights.size() != nv * 4) {
+			return;
+		}
+		float *reach = bone_reach.ptrw();
+		for (int v = 0; v < nv; v++) {
+			for (int k = 0; k < 4; k++) {
+				const int bone = p_b.bones[v * 4 + k];
+				if (p_b.weights[v * 4 + k] > 0.0f && bone >= 0 && bone < bone_reach.size()) {
+					reach[bone] = MAX(reach[bone], p_b.verts[v].distance_to(rig[bone].pivot));
+				}
+			}
+		}
+	};
 	for (int s = 0; s < 10; s++) {
 		Builder &b = *builders[s];
-		if (b.indices.is_empty()) {
+		// A far mesh whose leaves are all shoots (parts) still makes the leaf material, for the shoots and the near mesh
+		// (tree_shoot_leaves), with no leaf surface of its own.
+		const bool shoot_materials_only = s == 1 && b.indices.is_empty() && far_shoots && !shoot_parts.is_empty() && !needles && !rigged;
+		if (b.indices.is_empty() && !shoot_materials_only) {
 			continue;
 		}
 		bool crown_occ_surface = false;
@@ -23185,380 +23463,383 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 				SWAP(iw[i + 1], iw[i + 2]);
 			}
 		}
+		bool lichen_uv2 = false; // The bark's lichen in UV2 (below).
 		bool bark_custom = false;
 		if (s == 0) {
 			_peel_bark(b);
 			bark_custom = _bare_amount() > 0.0f || !b.wound.is_empty() || !b.wood_char.is_empty() || _cork_strip_age() >= 0.0f || flood_height > 0.0f;
 		}
-		Array arrays;
-		arrays.resize(Mesh::ARRAY_MAX);
-		arrays[Mesh::ARRAY_VERTEX] = b.verts;
-		arrays[Mesh::ARRAY_NORMAL] = b.normals;
-		arrays[Mesh::ARRAY_TEX_UV] = b.uvs;
-		arrays[Mesh::ARRAY_COLOR] = b.colors;
-		// Index LODs (the renderer picks one per instance by screen-space error): thin twigs and
-		// then limbs drop out of the bark, and leaves are stochastically pruned with the survivors
-		// enlarged to keep the crown's leaf area (Cook, Halstead, Planck and Ryu, Stochastic
-		// Simplification of Aggregate Detail, SIGGRAPH 2007). Real leaves at every level, never
-		// cards, so shadows and path-traced rays still meet foliage; the path tracer uses LOD 0.
-		Dictionary lods;
-		if (!skip_lods) {
-			if (s == 0) {
-				lods = _bark_lods(b);
-			} else if (s == 1) {
-				lods = _leaf_lods(b);
-				if (far_leaves && far_lod1) {
-					_promote_lod1(b, lods);
-				}
-			} else if (s == 3 || s == 6) {
-				lods = _leaf_lods(b, false);
-			} else if (s == 8) {
-				// Crown parts (5n): mistletoe balls and brooms are seen from far; cones, catkins
-				// and keys are centimetres across, LOD 0 only.
-				bool scatter = false;
-				for (uint32_t i = 0; i < b.part_size.size() && !scatter; i++) {
-					scatter = b.part_size[i] < 0.0f;
-				}
-				if (scatter) {
-					// A shrub's flowers and pods (sized negative) thin stochastically as leaves do,
-					// survivors grown about their base by 1/sqrt(keep) (Cook et al. 2007); the other
-					// parts before big_end stay whole, those after it are LOD 0 only.
-					const int full = b.indices.size();
-					for (const TreeLod &level : tree_lods(is_shrub(preset) && !far_leaves, preset == PRESET_GORSE)) {
-						const float grow = 1.0f / Math::sqrt(level.keep);
-						PackedInt32Array idx;
-						for (uint32_t i = 0; i < b.parts.size(); i++) {
-							const Vector4i pt = b.parts[i];
-							if (pt.x >= crown_big_end) {
-								continue;
-							}
-							if (b.part_size[i] >= 0.0f) {
-								for (int k = 0; k < pt.y; k++) {
-									idx.push_back(b.indices[pt.x + k]);
-								}
-								continue;
-							}
-							const float u = float((uint32_t(i) * 2654435761u) >> 8) / 16777216.0f;
-							if (u >= level.keep) {
-								continue;
-							}
-							const int v0 = b.verts.size();
-							const Vector3 pivot = b.verts[pt.z];
-							for (int v = 0; v < pt.w; v++) {
-								b.verts.push_back(pivot + (b.verts[pt.z + v] - pivot) * grow);
-								b.normals.push_back(b.normals[pt.z + v]);
-								b.uvs.push_back(b.uvs[pt.z + v]);
-								b.colors.push_back(b.colors[pt.z + v]);
-								for (int k = 0; k < 4; k++) {
-									b.bones.push_back(b.bones[(pt.z + v) * 4 + k]);
-									b.weights.push_back(b.weights[(pt.z + v) * 4 + k]);
-								}
-							}
-							for (int k = 0; k < pt.y; k++) {
-								idx.push_back(b.indices[pt.x + k] - pt.z + v0);
-							}
-						}
-						if (idx.size() >= full) {
-							continue;
-						}
-						if (idx.is_empty()) {
-							idx.push_back(0);
-							idx.push_back(0);
-							idx.push_back(0);
-						}
-						lods[level.error] = idx;
-					}
+		if (!shoot_materials_only) {
+			Array arrays;
+			arrays.resize(Mesh::ARRAY_MAX);
+			arrays[Mesh::ARRAY_VERTEX] = b.verts;
+			arrays[Mesh::ARRAY_NORMAL] = b.normals;
+			arrays[Mesh::ARRAY_TEX_UV] = b.uvs;
+			arrays[Mesh::ARRAY_COLOR] = b.colors;
+			// Index LODs (the renderer picks one per instance by screen-space error): thin twigs and
+			// then limbs drop out of the bark, and leaves are stochastically pruned with the survivors
+			// enlarged to keep the crown's leaf area (Cook, Halstead, Planck and Ryu, Stochastic
+			// Simplification of Aggregate Detail, SIGGRAPH 2007). Real leaves at every level, never
+			// cards, so shadows and path-traced rays still meet foliage; the path tracer uses LOD 0.
+			Dictionary lods;
+			if (!skip_lods) {
+				if (s == 0) {
+					lods = _bark_lods(b);
+				} else if (s == 1) {
+					lods = _leaf_lods(b);
 					if (far_leaves && far_lod1) {
-						// A far mesh starts at the first thinned level, as its leaves do (8d).
 						_promote_lod1(b, lods);
 					}
-				} else if (!crown_units.is_empty()) {
-					// Mistletoe (trees.md 9d): a ball is hundreds of stems and leaves, and it stayed whole at every level (46
-					// thousand triangles on a heavily infected Scots pine at 400 m, three quarters of the tree there; hero
-					// aerial, 2 Dec). A ball now thins as the tree does: its stems leave by the bark's radius per level
-					// (the inner bare stems, hidden by the leafy shell from outside), its berries (9 mm) with LOD 0 as the
-					// other centimetre parts, and its leaves are pruned stochastically with the survivors grown by
-					// 1/sqrt(keep) about their base (Cook et al. 2007), so the ball keeps its leaf area and colour.
-					// Brooms and the other big parts stay whole; the small parts after big_end are LOD 0 only.
-					const int full = b.indices.size();
-					const int vbase = b.verts.size();
-					const bool skinned = b.bones.size() >= vbase * 4 && b.weights.size() >= vbase * 4;
-					for (const TreeLod &level : tree_lods(is_shrub(preset) && !far_leaves, preset == PRESET_GORSE)) {
-						const float grow = 1.0f / Math::sqrt(level.keep);
-						PackedInt32Array idx;
-						int pos = 0;
-						auto whole = [&](int p_to) {
-							for (int k = pos; k < p_to; k++) {
-								idx.push_back(b.indices[k]);
-							}
-						};
-						for (uint32_t ui = 0; ui < crown_units.size(); ui++) {
-							const CrownUnit &u = crown_units[ui];
-							if (u.i0 >= crown_big_end) {
-								break;
-							}
-							whole(u.i0);
-							pos = u.i0 + u.in;
-							if (u.kind == 2 || (u.kind == 0 && u.r < level.min_radius)) {
-								continue;
-							}
-							if (u.kind == 0) {
-								for (int k = u.i0; k < u.i0 + u.in; k++) {
-									idx.push_back(b.indices[k]);
+				} else if (s == 3 || s == 6) {
+					lods = _leaf_lods(b, false);
+				} else if (s == 8) {
+					// Crown parts (5n): mistletoe balls and brooms are seen from far; cones, catkins
+					// and keys are centimetres across, LOD 0 only.
+					bool scatter = false;
+					for (uint32_t i = 0; i < b.part_size.size() && !scatter; i++) {
+						scatter = b.part_size[i] < 0.0f;
+					}
+					if (scatter) {
+						// A shrub's flowers and pods (sized negative) thin stochastically as leaves do,
+						// survivors grown about their base by 1/sqrt(keep) (Cook et al. 2007); the other
+						// parts before big_end stay whole, those after it are LOD 0 only.
+						const int full = b.indices.size();
+						for (const TreeLod &level : tree_lods(is_shrub(preset) && !far_leaves, preset == PRESET_GORSE)) {
+							const float grow = 1.0f / Math::sqrt(level.keep);
+							PackedInt32Array idx;
+							for (uint32_t i = 0; i < b.parts.size(); i++) {
+								const Vector4i pt = b.parts[i];
+								if (pt.x >= crown_big_end) {
+									continue;
 								}
-								continue;
-							}
-							// A fixed hash per leaf, so each level's survivors are a subset of the level before.
-							const float h = float((ui * 2654435761u) >> 8) / 16777216.0f;
-							if (h >= level.keep) {
-								continue;
-							}
-							const int nv = b.verts.size();
-							const Vector3 pivot = b.verts[u.v0];
-							for (int v = 0; v < u.vn; v++) {
-								b.verts.push_back(pivot + (b.verts[u.v0 + v] - pivot) * grow);
-								b.normals.push_back(b.normals[u.v0 + v]);
-								b.uvs.push_back(b.uvs[u.v0 + v]);
-								b.colors.push_back(b.colors[u.v0 + v]);
-								if (skinned) {
-									for (int q = 0; q < 4; q++) {
-										b.bones.push_back(b.bones[(u.v0 + v) * 4 + q]);
-										b.weights.push_back(b.weights[(u.v0 + v) * 4 + q]);
+								if (b.part_size[i] >= 0.0f) {
+									for (int k = 0; k < pt.y; k++) {
+										idx.push_back(b.indices[pt.x + k]);
+									}
+									continue;
+								}
+								const float u = float((uint32_t(i) * 2654435761u) >> 8) / 16777216.0f;
+								if (u >= level.keep) {
+									continue;
+								}
+								const int v0 = b.verts.size();
+								const Vector3 pivot = b.verts[pt.z];
+								for (int v = 0; v < pt.w; v++) {
+									b.verts.push_back(pivot + (b.verts[pt.z + v] - pivot) * grow);
+									b.normals.push_back(b.normals[pt.z + v]);
+									b.uvs.push_back(b.uvs[pt.z + v]);
+									b.colors.push_back(b.colors[pt.z + v]);
+									for (int k = 0; k < 4; k++) {
+										b.bones.push_back(b.bones[(pt.z + v) * 4 + k]);
+										b.weights.push_back(b.weights[(pt.z + v) * 4 + k]);
 									}
 								}
+								for (int k = 0; k < pt.y; k++) {
+									idx.push_back(b.indices[pt.x + k] - pt.z + v0);
+								}
 							}
-							for (int k = u.i0; k < u.i0 + u.in; k++) {
-								idx.push_back(b.indices[k] - u.v0 + nv);
+							if (idx.size() >= full) {
+								continue;
 							}
-						}
-						whole(crown_big_end);
-						if (idx.size() >= full) {
-							continue;
-						}
-						if (idx.is_empty()) {
-							idx.push_back(0);
-							idx.push_back(0);
-							idx.push_back(0);
-						}
-						lods[level.error] = idx;
-					}
-					if (far_leaves && far_lod1) {
-						// A far mesh starts at the first level (8d), as its leaves do.
-						_promote_lod1(b, lods);
-					}
-				} else if (crown_big_end < b.indices.size()) {
-					PackedInt32Array keep;
-					if (crown_big_end > 0) {
-						keep = b.indices.slice(0, crown_big_end);
-					} else {
-						keep.push_back(0);
-						keep.push_back(0);
-						keep.push_back(0);
-					}
-					if (far_leaves && far_lod1 && !skip_lods) {
-						// A far mesh starts at the first level (8d): the centimetre parts (fruit, cones) are LOD 0 only.
-						// Their vertices go too (the big parts come first), so no vertex is left unreferenced.
-						int vend = 0;
-						for (uint32_t i = 0; i < b.parts.size(); i++) {
-							if (b.parts[i].x < crown_big_end) {
-								vend = MAX(vend, b.parts[i].z + b.parts[i].w);
+							if (idx.is_empty()) {
+								idx.push_back(0);
+								idx.push_back(0);
+								idx.push_back(0);
 							}
+							lods[level.error] = idx;
 						}
-						if (crown_big_end <= 0) {
-							// Nothing seen from far: no surface at all (an all-degenerate surface threw the path
-							// tracer's colours onto the crown as specks).
-							continue;
+						if (far_leaves && far_lod1) {
+							// A far mesh starts at the first thinned level, as its leaves do (8d).
+							_promote_lod1(b, lods);
 						}
-						b.indices = keep;
-						b.verts.resize(vend);
-						b.normals.resize(vend);
-						b.uvs.resize(vend);
-						b.colors.resize(vend);
-						if (b.bones.size() >= vend * 4) {
-							b.bones.resize(vend * 4);
-							b.weights.resize(vend * 4);
+					} else if (!crown_units.is_empty()) {
+						// Mistletoe (trees.md 9d): a ball is hundreds of stems and leaves, and it stayed whole at every level (46
+						// thousand triangles on a heavily infected Scots pine at 400 m, three quarters of the tree there; hero
+						// aerial, 2 Dec). A ball now thins as the tree does: its stems leave by the bark's radius per level
+						// (the inner bare stems, hidden by the leafy shell from outside), its berries (9 mm) with LOD 0 as the
+						// other centimetre parts, and its leaves are pruned stochastically with the survivors grown by
+						// 1/sqrt(keep) about their base (Cook et al. 2007), so the ball keeps its leaf area and colour.
+						// Brooms and the other big parts stay whole; the small parts after big_end are LOD 0 only.
+						const int full = b.indices.size();
+						const int vbase = b.verts.size();
+						const bool skinned = b.bones.size() >= vbase * 4 && b.weights.size() >= vbase * 4;
+						for (const TreeLod &level : tree_lods(is_shrub(preset) && !far_leaves, preset == PRESET_GORSE)) {
+							const float grow = 1.0f / Math::sqrt(level.keep);
+							PackedInt32Array idx;
+							int pos = 0;
+							auto whole = [&](int p_to) {
+								for (int k = pos; k < p_to; k++) {
+									idx.push_back(b.indices[k]);
+								}
+							};
+							for (uint32_t ui = 0; ui < crown_units.size(); ui++) {
+								const CrownUnit &u = crown_units[ui];
+								if (u.i0 >= crown_big_end) {
+									break;
+								}
+								whole(u.i0);
+								pos = u.i0 + u.in;
+								if (u.kind == 2 || (u.kind == 0 && u.r < level.min_radius)) {
+									continue;
+								}
+								if (u.kind == 0) {
+									for (int k = u.i0; k < u.i0 + u.in; k++) {
+										idx.push_back(b.indices[k]);
+									}
+									continue;
+								}
+								// A fixed hash per leaf, so each level's survivors are a subset of the level before.
+								const float h = float((ui * 2654435761u) >> 8) / 16777216.0f;
+								if (h >= level.keep) {
+									continue;
+								}
+								const int nv = b.verts.size();
+								const Vector3 pivot = b.verts[u.v0];
+								for (int v = 0; v < u.vn; v++) {
+									b.verts.push_back(pivot + (b.verts[u.v0 + v] - pivot) * grow);
+									b.normals.push_back(b.normals[u.v0 + v]);
+									b.uvs.push_back(b.uvs[u.v0 + v]);
+									b.colors.push_back(b.colors[u.v0 + v]);
+									if (skinned) {
+										for (int q = 0; q < 4; q++) {
+											b.bones.push_back(b.bones[(u.v0 + v) * 4 + q]);
+											b.weights.push_back(b.weights[(u.v0 + v) * 4 + q]);
+										}
+									}
+								}
+								for (int k = u.i0; k < u.i0 + u.in; k++) {
+									idx.push_back(b.indices[k] - u.v0 + nv);
+								}
+							}
+							whole(crown_big_end);
+							if (idx.size() >= full) {
+								continue;
+							}
+							if (idx.is_empty()) {
+								idx.push_back(0);
+								idx.push_back(0);
+								idx.push_back(0);
+							}
+							lods[level.error] = idx;
 						}
-						if (b.tangents.size() >= vend * 4) {
-							b.tangents.resize(vend * 4);
+						if (far_leaves && far_lod1) {
+							// A far mesh starts at the first level (8d), as its leaves do.
+							_promote_lod1(b, lods);
 						}
-					} else {
+					} else if (crown_big_end < b.indices.size()) {
+						PackedInt32Array keep;
+						if (crown_big_end > 0) {
+							keep = b.indices.slice(0, crown_big_end);
+						} else {
+							keep.push_back(0);
+							keep.push_back(0);
+							keep.push_back(0);
+						}
+						if (far_leaves && far_lod1 && !skip_lods) {
+							// A far mesh starts at the first level (8d): the centimetre parts (fruit, cones) are LOD 0 only.
+							// Their vertices go too (the big parts come first), so no vertex is left unreferenced.
+							int vend = 0;
+							for (uint32_t i = 0; i < b.parts.size(); i++) {
+								if (b.parts[i].x < crown_big_end) {
+									vend = MAX(vend, b.parts[i].z + b.parts[i].w);
+								}
+							}
+							if (crown_big_end <= 0) {
+								// Nothing seen from far: no surface at all (an all-degenerate surface threw the path
+								// tracer's colours onto the crown as specks).
+								continue;
+							}
+							b.indices = keep;
+							b.verts.resize(vend);
+							b.normals.resize(vend);
+							b.uvs.resize(vend);
+							b.colors.resize(vend);
+							if (b.bones.size() >= vend * 4) {
+								b.bones.resize(vend * 4);
+								b.weights.resize(vend * 4);
+							}
+							if (b.tangents.size() >= vend * 4) {
+								b.tangents.resize(vend * 4);
+							}
+						} else {
+							lods[TREE_LODS[0].error] = keep;
+						}
+					}
+				} else if (s == 5 || s == 7) {
+					// Broken wood: a few hundred triangles a break, seen from every distance; a root
+					// plate's soil a few thousand.
+				} else if (s == 4) {
+					// Fungi are a few thousand triangles at most: one level, seen from every distance.
+					// The lichen strands after them (millimetre threads, sub-pixel past a few metres)
+					// are LOD 0 only, as the moss shell.
+					if (fungi_index_end < b.indices.size()) {
+						PackedInt32Array keep;
+						if (fungi_index_end > 0) {
+							keep = b.indices.slice(0, fungi_index_end);
+						} else {
+							keep.push_back(0);
+							keep.push_back(0);
+							keep.push_back(0);
+						}
 						lods[TREE_LODS[0].error] = keep;
 					}
+				} else {
+					// The moss shell is LOD 0 only (and the path tracer's); coarser levels keep the tint.
+					PackedInt32Array none;
+					none.push_back(0);
+					none.push_back(0);
+					none.push_back(0);
+					lods[TREE_LODS[0].error] = none;
 				}
-			} else if (s == 5 || s == 7) {
-				// Broken wood: a few hundred triangles a break, seen from every distance; a root
-				// plate's soil a few thousand.
-			} else if (s == 4) {
-				// Fungi are a few thousand triangles at most: one level, seen from every distance.
-				// The lichen strands after them (millimetre threads, sub-pixel past a few metres)
-				// are LOD 0 only, as the moss shell.
-				if (fungi_index_end < b.indices.size()) {
-					PackedInt32Array keep;
-					if (fungi_index_end > 0) {
-						keep = b.indices.slice(0, fungi_index_end);
-					} else {
-						keep.push_back(0);
-						keep.push_back(0);
-						keep.push_back(0);
+			}
+			if (s == 0) {
+				// LOD 0 draws the relief tubes in place of the plain ones they cover.
+				// A far mesh with its near mesh split off (trees.md 8d) leaves out the leaf twigs under
+				// a millimetre (FAR_TWIG_RADIUS): a fraction of a pixel past the near range, and a
+				// shrub's bulk (lentisk 700k of its 930k bark triangles). The near mesh keeps them.
+				const bool far_twigs = far_leaves && far_lod1 && !skip_lods;
+				// It also draws the plain tubes, not the displaced relief: past the near range (60 m by default) a
+				// centimetre of bark relief is a tenth of a pixel, and the relief was most of a far mesh's triangles (an
+				// oleaster 2.4M of its bark). The near mesh, swapped in inside that range for raster and path tracer
+				// alike, keeps the relief.
+				// The twigs between a millimetre and a centimetre stay: under a pixel each, but en masse they shade the
+				// crown's inside, and without them an oleaster's crown lit up grey-blue in the path tracer (19 Nov).
+				float twig_floor = light_far_meshes ? TREE_LODS[0].min_radius : FAR_TWIG_RADIUS;
+				auto skip_part = [&](uint32_t i) {
+					if (far_twigs) {
+						return b.part_role[i] == Builder::ROLE_RELIEF || (b.part_role[i] == Builder::ROLE_ALL && b.part_size[i] < twig_floor);
 					}
-					lods[TREE_LODS[0].error] = keep;
-				}
-			} else {
-				// The moss shell is LOD 0 only (and the path tracer's); coarser levels keep the tint.
-				PackedInt32Array none;
-				none.push_back(0);
-				none.push_back(0);
-				none.push_back(0);
-				lods[TREE_LODS[0].error] = none;
-			}
-		}
-		if (s == 0) {
-			// LOD 0 draws the relief tubes in place of the plain ones they cover.
-			// A far mesh with its near mesh split off (trees.md 8d) leaves out the leaf twigs under
-			// a millimetre (FAR_TWIG_RADIUS): a fraction of a pixel past the near range, and a
-			// shrub's bulk (lentisk 700k of its 930k bark triangles). The near mesh keeps them.
-			const bool far_twigs = far_leaves && far_lod1 && !skip_lods;
-			// It also draws the plain tubes, not the displaced relief: past the near range (60 m by default) a
-			// centimetre of bark relief is a tenth of a pixel, and the relief was most of a far mesh's triangles (an
-			// oleaster 2.4M of its bark). The near mesh, swapped in inside that range for raster and path tracer
-			// alike, keeps the relief.
-			// The twigs between a millimetre and a centimetre stay: under a pixel each, but en masse they shade the
-			// crown's inside, and without them an oleaster's crown lit up grey-blue in the path tracer (19 Nov).
-			float twig_floor = light_far_meshes ? TREE_LODS[0].min_radius : FAR_TWIG_RADIUS;
-			auto skip_part = [&](uint32_t i) {
-				if (far_twigs) {
-					return b.part_role[i] == Builder::ROLE_RELIEF || (b.part_role[i] == Builder::ROLE_ALL && b.part_size[i] < twig_floor);
-				}
-				return b.part_role[i] == Builder::ROLE_PLAIN;
-			};
-			bool any_plain = false;
-			for (uint32_t i = 0; i < b.parts.size(); i++) {
-				any_plain = any_plain || skip_part(i);
-			}
-			if (any_plain) {
-				PackedInt32Array full;
-				full.resize(b.indices.size());
-				int at = 0, from = 0;
-				int32_t *fw = full.ptrw();
+					return b.part_role[i] == Builder::ROLE_PLAIN;
+				};
+				bool any_plain = false;
 				for (uint32_t i = 0; i < b.parts.size(); i++) {
-					const Vector4i &pt = b.parts[i];
-					if (!skip_part(i)) {
+					any_plain = any_plain || skip_part(i);
+				}
+				if (any_plain) {
+					PackedInt32Array full;
+					full.resize(b.indices.size());
+					int at = 0, from = 0;
+					int32_t *fw = full.ptrw();
+					for (uint32_t i = 0; i < b.parts.size(); i++) {
+						const Vector4i &pt = b.parts[i];
+						if (!skip_part(i)) {
+							continue;
+						}
+						// Keep everything up to this part, then skip it.
+						memcpy(fw + at, b.indices.ptr() + from, sizeof(int32_t) * (pt.x - from));
+						at += pt.x - from;
+						from = pt.x + pt.y;
+					}
+					memcpy(fw + at, b.indices.ptr() + from, sizeof(int32_t) * (b.indices.size() - from));
+					at += b.indices.size() - from;
+					full.resize(at);
+					b.indices = full;
+				}
+			}
+			if (s == 0 && _lichen_amount() > 0.0f) {
+				for (uint32_t i = 0; i < b.part_uv2.size() && !lichen_uv2; i++) {
+					lichen_uv2 = b.part_uv2[i].x > 0.0f;
+				}
+			}
+			bool char_uv2 = false;
+			if (s == 0) {
+				for (uint32_t v = 0; v < b.wood_char.size() && !char_uv2; v++) {
+					char_uv2 = b.wood_char[v] > 0.0f;
+				}
+			}
+			const bool silt_uv2 = s == 0 && flood_height > 0.0f && !fallen && !fallen_branch;
+			if (lichen_uv2 || char_uv2 || silt_uv2) {
+				PackedVector2Array uv2;
+				uv2.resize(b.verts.size());
+				Vector2 *u2 = uv2.ptrw();
+				for (int v = 0; v < uv2.size(); v++) {
+					u2[v] = Vector2();
+				}
+				for (uint32_t i = 0; i < b.parts.size(); i++) {
+					const Vector4 &m = b.part_uv2[i];
+					if (m.x <= 0.0f) {
 						continue;
 					}
-					// Keep everything up to this part, then skip it.
-					memcpy(fw + at, b.indices.ptr() + from, sizeof(int32_t) * (pt.x - from));
-					at += pt.x - from;
-					from = pt.x + pt.y;
-				}
-				memcpy(fw + at, b.indices.ptr() + from, sizeof(int32_t) * (b.indices.size() - from));
-				at += b.indices.size() - from;
-				full.resize(at);
-				b.indices = full;
-			}
-		}
-		bool lichen_uv2 = false;
-		if (s == 0 && _lichen_amount() > 0.0f) {
-			for (uint32_t i = 0; i < b.part_uv2.size() && !lichen_uv2; i++) {
-				lichen_uv2 = b.part_uv2[i].x > 0.0f;
-			}
-		}
-		bool char_uv2 = false;
-		if (s == 0) {
-			for (uint32_t v = 0; v < b.wood_char.size() && !char_uv2; v++) {
-				char_uv2 = b.wood_char[v] > 0.0f;
-			}
-		}
-		const bool silt_uv2 = s == 0 && flood_height > 0.0f && !fallen && !fallen_branch;
-		if (lichen_uv2 || char_uv2 || silt_uv2) {
-			PackedVector2Array uv2;
-			uv2.resize(b.verts.size());
-			Vector2 *u2 = uv2.ptrw();
-			for (int v = 0; v < uv2.size(); v++) {
-				u2[v] = Vector2();
-			}
-			for (uint32_t i = 0; i < b.parts.size(); i++) {
-				const Vector4 &m = b.part_uv2[i];
-				if (m.x <= 0.0f) {
-					continue;
-				}
-				const Vector4i &pt = b.parts[i];
-				for (int v = pt.z; v < pt.z + pt.w; v++) {
-					u2[v] = Vector2(b.uvs[v].x * m.x + m.z, b.uvs[v].y * m.y + m.w);
-				}
-			}
-			for (const Vector2i &ep : b.extra_part) {
-				const Vector4 &m = b.part_uv2[ep.y];
-				if (m.x > 0.0f && ep.x < uv2.size()) {
-					u2[ep.x] = Vector2(b.uvs[ep.x].x * m.x + m.z, b.uvs[ep.x].y * m.y + m.w);
-				}
-			}
-			// Charred wood (trees.md 5ar): v = -(0.5 + 1.5 char); lichen UV2 is never negative, and lichen grows on
-			// bark, not on these bare vertices.
-			for (uint32_t v = 0; v < b.wood_char.size() && int(v) < uv2.size(); v++) {
-				if (b.wood_char[v] > 0.0f) {
-					u2[v] = Vector2(u2[v].x, -(0.5f + 1.5f * CLAMP(b.wood_char[v], 0.0f, 1.0f)));
-				}
-			}
-			// Flood silt (trees.md 5av): u = -(0.5 + 1.5 silt), on the bark under the waterline (no lichen there).
-			if (silt_uv2) {
-				for (int v = 0; v < uv2.size() && v < b.verts.size(); v++) {
-					const float sw = _silt_at(b.verts[v], v < b.normals.size() ? b.normals[v] : Vector3(0, 1, 0));
-					if (sw > 0.0f) {
-						u2[v] = Vector2(-(0.5f + 1.5f * CLAMP(sw, 0.0f, 1.0f)), u2[v].y);
+					const Vector4i &pt = b.parts[i];
+					for (int v = pt.z; v < pt.z + pt.w; v++) {
+						u2[v] = Vector2(b.uvs[v].x * m.x + m.z, b.uvs[v].y * m.y + m.w);
 					}
 				}
-			}
-			arrays[Mesh::ARRAY_TEX_UV2] = uv2;
-		}
-		if (s == 0 && far_leaves && far_lod1 && !skip_lods) {
-			// The far mesh's left-out twigs: drop their vertices too.
-			PackedVector2Array uv2 = arrays[Mesh::ARRAY_TEX_UV2];
-			_compact_vertices(b, lods, uv2.size() == b.verts.size() ? &uv2 : nullptr);
-			if (!uv2.is_empty()) {
+				for (const Vector2i &ep : b.extra_part) {
+					const Vector4 &m = b.part_uv2[ep.y];
+					if (m.x > 0.0f && ep.x < uv2.size()) {
+						u2[ep.x] = Vector2(b.uvs[ep.x].x * m.x + m.z, b.uvs[ep.x].y * m.y + m.w);
+					}
+				}
+				// Charred wood (trees.md 5ar): v = -(0.5 + 1.5 char); lichen UV2 is never negative, and lichen grows on
+				// bark, not on these bare vertices.
+				for (uint32_t v = 0; v < b.wood_char.size() && int(v) < uv2.size(); v++) {
+					if (b.wood_char[v] > 0.0f) {
+						u2[v] = Vector2(u2[v].x, -(0.5f + 1.5f * CLAMP(b.wood_char[v], 0.0f, 1.0f)));
+					}
+				}
+				// Flood silt (trees.md 5av): u = -(0.5 + 1.5 silt), on the bark under the waterline (no lichen there).
+				if (silt_uv2) {
+					for (int v = 0; v < uv2.size() && v < b.verts.size(); v++) {
+						const float sw = _silt_at(b.verts[v], v < b.normals.size() ? b.normals[v] : Vector3(0, 1, 0));
+						if (sw > 0.0f) {
+							u2[v] = Vector2(-(0.5f + 1.5f * CLAMP(sw, 0.0f, 1.0f)), u2[v].y);
+						}
+					}
+				}
 				arrays[Mesh::ARRAY_TEX_UV2] = uv2;
 			}
-		}
-		{
-			// A level no smaller than the base it simplifies (the base lost its plain tubes, far
-			// twigs or LOD 0 leaves after the levels were cut) is rejected by the renderer with an
-			// error; it would draw the same anyway.
-			Dictionary kept;
-			for (const KeyValue<Variant, Variant> &kv : lods) {
-				if (PackedInt32Array(kv.value).size() < b.indices.size()) {
-					kept[kv.key] = kv.value;
+			if (s == 0 && far_leaves && far_lod1 && !skip_lods) {
+				// The far mesh's left-out twigs: drop their vertices too.
+				PackedVector2Array uv2 = arrays[Mesh::ARRAY_TEX_UV2];
+				_compact_vertices(b, lods, uv2.size() == b.verts.size() ? &uv2 : nullptr);
+				if (!uv2.is_empty()) {
+					arrays[Mesh::ARRAY_TEX_UV2] = uv2;
 				}
 			}
-			lods = kept;
-		}
-		arrays[Mesh::ARRAY_VERTEX] = b.verts;
-		arrays[Mesh::ARRAY_NORMAL] = b.normals;
-		arrays[Mesh::ARRAY_TEX_UV] = b.uvs;
-		arrays[Mesh::ARRAY_COLOR] = b.colors;
-		arrays[Mesh::ARRAY_INDEX] = b.indices;
-		uint64_t surface_flags = compress_vertices ? Mesh::ARRAY_FLAG_COMPRESS_ATTRIBUTES : 0;
-		if (s == 1 && crown_occlusion > 0.0f && leaf_flutter > 0.0f && !fallen && !fallen_branch) {
-			// The crown's own shade of the sky, for raster (trees.md 5bl): CUSTOM0.r, read by the leaf shader as AO.
-			const PackedByteArray occ = _crown_occlusion(b, shoot_occluders.is_empty() ? nullptr : &shoot_occluders);
-			if (occ.size() == b.verts.size() * 4) {
-				arrays[Mesh::ARRAY_CUSTOM0] = occ;
-				surface_flags |= uint64_t(Mesh::ARRAY_CUSTOM_RGBA8_UNORM) << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT;
-				crown_occ_surface = true;
+			{
+				// A level no smaller than the base it simplifies (the base lost its plain tubes, far
+				// twigs or LOD 0 leaves after the levels were cut) is rejected by the renderer with an
+				// error; it would draw the same anyway.
+				Dictionary kept;
+				for (const KeyValue<Variant, Variant> &kv : lods) {
+					if (PackedInt32Array(kv.value).size() < b.indices.size()) {
+						kept[kv.key] = kv.value;
+					}
+				}
+				lods = kept;
 			}
-		}
-		if (b.use_tangents && b.tangents.size() == b.verts.size() * 4) {
-			arrays[Mesh::ARRAY_TANGENT] = b.tangents;
-		}
-		if (rigged) {
-			arrays[Mesh::ARRAY_BONES] = b.bones;
-			arrays[Mesh::ARRAY_WEIGHTS] = b.weights;
-		}
-		mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), lods, surface_flags);
-		if (s == 0 && glaze_mm > 0.0f) {
-			_glaze_build(b, glaze_ice);
-		}
-		if (s == 0) {
-			bark_profile_verts = b.verts;
-			bark_profile_colors = b.colors;
+			arrays[Mesh::ARRAY_VERTEX] = b.verts;
+			arrays[Mesh::ARRAY_NORMAL] = b.normals;
+			arrays[Mesh::ARRAY_TEX_UV] = b.uvs;
+			arrays[Mesh::ARRAY_COLOR] = b.colors;
+			arrays[Mesh::ARRAY_INDEX] = b.indices;
+			uint64_t surface_flags = compress_vertices ? Mesh::ARRAY_FLAG_COMPRESS_ATTRIBUTES : 0;
+			if (s == 1 && crown_occlusion > 0.0f && leaf_flutter > 0.0f && !fallen && !fallen_branch) {
+				// The crown's own shade of the sky, for raster (trees.md 5bl): CUSTOM0.r, read by the leaf shader as AO.
+				const PackedByteArray occ = _crown_occlusion(b, shoot_occluders.is_empty() ? nullptr : &shoot_occluders);
+				if (occ.size() == b.verts.size() * 4) {
+					arrays[Mesh::ARRAY_CUSTOM0] = occ;
+					surface_flags |= uint64_t(Mesh::ARRAY_CUSTOM_RGBA8_UNORM) << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT;
+					crown_occ_surface = true;
+				}
+			}
+			if (b.use_tangents && b.tangents.size() == b.verts.size() * 4) {
+				arrays[Mesh::ARRAY_TANGENT] = b.tangents;
+			}
+			if (rigged) {
+				arrays[Mesh::ARRAY_BONES] = b.bones;
+				arrays[Mesh::ARRAY_WEIGHTS] = b.weights;
+				add_bone_reach(b);
+			}
+			mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), lods, surface_flags);
+			if (s == 0 && glaze_mm > 0.0f) {
+				_glaze_build(b, glaze_ice);
+			}
+			if (s == 0) {
+				bark_profile_verts = b.verts;
+				bark_profile_colors = b.colors;
+			}
 		}
 		if (material_source.is_valid()) {
 			// A near mesh shares its far mesh's materials: the same shaders and batches, and no
@@ -23618,6 +23899,13 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 				if (Ref<ShaderMaterial>(pm).is_valid()) {
 					Ref<ShaderMaterial>(pm)->set_shader_parameter("bark_tube_spiral", tube_spiral);
 					mesh->set_meta(SNAME("tree_shoot_bark"), pm);
+					// This far mesh's own shoots' twigs.
+					for (int k = 0; far_shoots && k < shoot_parts.size(); k += 2) {
+						const Ref<ArrayMesh> proto = shoot_parts[k];
+						if (proto.is_valid() && proto->get_surface_count() > 1) {
+							proto->surface_set_material(1, pm);
+						}
+					}
 				}
 			}
 			if (lichen_uv2 || bark_custom || bark_scan_strength[preset] > 0.0f) {
@@ -23769,14 +24057,18 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 					m->set_backlight(Color(0.55f, 0.85f, 0.35f).linear_to_srgb());
 				}
 			}
-			mesh->surface_set_name(mesh->get_surface_count() - 1, needles ? "needles" : "leaves");
+			if (!shoot_materials_only) {
+				mesh->surface_set_name(mesh->get_surface_count() - 1, needles ? "needles" : "leaves");
+			}
 		}
 		if ((s == 1 && !needles) || s == 3) {
 			const Ref<Material> lm = _flutter_material(m, s == 3 ? 0.05f : params[PARAM_LEAF_SIZE]);
 			if (s == 1 && crown_occ_surface && Ref<ShaderMaterial>(lm).is_valid()) {
 				Ref<ShaderMaterial>(lm)->set_shader_parameter("crown_occlusion_on", 1.0f);
 			}
-			mesh->surface_set_material(mesh->get_surface_count() - 1, lm);
+			if (!shoot_materials_only) {
+				mesh->surface_set_material(mesh->get_surface_count() - 1, lm);
+			}
 			if (rigged) {
 				static_materials.push_back(_flutter_material(twin(m), s == 3 ? 0.05f : params[PARAM_LEAF_SIZE]));
 			}
@@ -23788,6 +24080,13 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 					sm->set_shader_parameter("shoot_parts", 1.0f);
 					sm->set_shader_parameter("crown_occlusion_on", crown_occlusion > 0.0f ? 1.0f : 0.0f);
 					mesh->set_meta(SNAME("tree_shoot_leaves"), sm);
+					// This far mesh's own shoots' leaves.
+					for (int k = 0; far_shoots && k < shoot_parts.size(); k += 2) {
+						const Ref<ArrayMesh> proto = shoot_parts[k];
+						if (proto.is_valid() && proto->get_surface_count() > 0) {
+							proto->surface_set_material(0, sm);
+						}
+					}
 				}
 			}
 		} else if (s == 1) {
@@ -23816,6 +24115,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 		}
 	}
 	if (!glaze_ice.indices.is_empty()) {
+		add_bone_reach(glaze_ice);
 		_glaze_surface(mesh, glaze_ice, material_source, static_materials);
 	}
 	if (rigged && static_materials.size() == mesh->get_surface_count()) {
@@ -23828,7 +24128,14 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 		for (int k = 1; k < shoot_parts.size(); k += 2) {
 			parts.push_back(shoot_parts[k]);
 		}
+		// A far mesh's shoots thin with distance: half of them per level of detail, as a grown far mesh's leaves
+		// (TREE_LODS' keep), the kept ones grown to keep the leaf area (Cook et al. 2007).
+		mesh->set_parts_thinning(far_shoots ? 0.5f : 1.0f);
 		mesh->set_parts(parts);
+		if (far_shoots && ray_planes) {
+			// The path tracer's last level past the thinned shoots: three crossed opacity-micromap planes (step 7d).
+			PlantGenerator::add_ray_planes(mesh);
+		}
 	}
 	shoot_parts = Array();
 	shoot_sites.clear();
@@ -23884,7 +24191,8 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 		mesh->set_meta(SNAME("tree_ice_storm"), Vector2(ice_storm_years, float(ice_damage)));
 	}
 	if (far_thinning && !near_build && decay_class == 0 && !fallen && !fallen_branch && height >= 5.0f) {
-		const Ref<ArrayMesh> hull = _crown_hull(mesh);
+		// A far mesh's shoots (parts) are read laid out flat, a fair sample of each part's records (area kept).
+		const Ref<ArrayMesh> hull = _crown_hull(mesh->get_parts().is_empty() ? mesh : PlantGenerator::flatten_parts_sampled(mesh, 4096));
 		if (hull.is_valid()) {
 			mesh->set_meta(SNAME("tree_far_hull"), hull);
 		}
@@ -23899,6 +24207,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 	}
 	if (rigged) {
 		mesh->set_meta(SNAME("tree_rig"), _rig_data());
+		mesh->set_meta(SNAME("tree_bone_reach"), bone_reach);
 		// The crown's spread (95th percentile of the leaves' reach), for the snow it holds (TreeWind3D; trees.md 5al).
 		mesh->set_meta(SNAME("tree_crown_radius"), crown_radius);
 		const LocalVector<CapSite> merged = _merged_cap_sites();
@@ -23949,14 +24258,30 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 	return mesh;
 }
 
+
 Dictionary TreeGenerator::_bark_lods(const Builder &p_bark) const {
 	Dictionary lods;
 	const int s_full_count = p_bark.indices.size();
 	LocalVector<float> positions;
+	// Trees only: shrubs already start at 5.4 mm, and a far mesh starts at its first thinned level.
+	LocalVector<TreeLod> levels;
+	const bool shadow_levels = !is_shrub(preset) && !far_leaves;
+	if (shadow_levels) {
+		for (const TreeLod &level : TREE_SHADOW_LODS) {
+			levels.push_back(level);
+		}
+	}
+	const int shadow_count = levels.size();
 	for (const TreeLod &level : tree_lods(is_shrub(preset) && !far_leaves, preset == PRESET_GORSE)) {
+		levels.push_back(level);
+	}
+	float last_shadow_error = 0.0f;
+	for (uint32_t li = 0; li < levels.size(); li++) {
+		const TreeLod &level = levels[li];
+		const bool shadow_only = int(li) < shadow_count;
 		PackedInt32Array idx;
 		for (uint32_t i = 0; i < p_bark.parts.size(); i++) {
-			if (p_bark.part_size[i] < level.min_radius || p_bark.part_role[i] == Builder::ROLE_RELIEF) {
+			if (p_bark.part_size[i] < level.min_radius || (p_bark.part_role[i] == Builder::ROLE_RELIEF)) {
 				continue;
 			}
 			const Vector4i &pt = p_bark.parts[i];
@@ -23967,7 +24292,7 @@ Dictionary TreeGenerator::_bark_lods(const Builder &p_bark) const {
 		if (idx.is_empty()) {
 			break;
 		}
-		if (SurfaceTool::simplify_func && level.error >= 0.05f) {
+		if (SurfaceTool::simplify_func && (level.error >= 0.05f || shadow_only)) {
 			// The kept wood simplified within the level's error (meshoptimizer, as Godot's scene importer builds its
 			// LODs; Kapoulkine, meshoptimizer, after Garland and Heckbert 1997): dropping the thin wood alone left every
 			// kept limb at full rings and sides, and a stand beech drew 110 thousand bark triangles at 400 m, 51
@@ -23986,11 +24311,24 @@ Dictionary TreeGenerator::_bark_lods(const Builder &p_bark) const {
 			PackedInt32Array simplified;
 			LocalVector<unsigned int> out;
 			for (uint32_t i = 0; i < p_bark.parts.size(); i++) {
-				if (p_bark.part_size[i] < level.min_radius || p_bark.part_role[i] == Builder::ROLE_RELIEF) {
+				if (p_bark.part_size[i] < level.min_radius || (p_bark.part_role[i] == Builder::ROLE_RELIEF)) {
 					continue;
 				}
 				const Vector4i &pt = p_bark.parts[i];
-				const float err = MIN(level.error, 0.5f * p_bark.part_size[i]);
+				// A shadow level's wood also shades itself: its surface may move only a quarter of the level's error from the
+				// drawn bark. At the full error the trunks' self-shadow moved (stand bench inside view, 25.61 -> 25.57 dB
+				// against a 16384 px shadow map; at a quarter 25.61, the same as without the levels).
+				const float err = MIN(shadow_only ? 0.25f * level.error : level.error, 0.5f * p_bark.part_size[i]);
+				// Thin shoots (under a centimetre of radius): their rings along the axis within the level's whole error
+				// (_tube_axis_shadow_level()). A twig is thinner than the cascade's texel, so its shadow is a line that may
+				// move by the error; the quarter above is for wood that shades itself (beech stand, 15 Dec: 62.73 M ->
+				// 61.57 M shadow triangles, 25.617 -> 25.615 dB against the ground truth).
+				if (shadow_only && p_bark.part_size[i] < 0.01f) {
+					const bool hit = _tube_axis_shadow_level(p_bark.verts, p_bark.indices, pt, level.error, simplified);
+					if (hit) {
+						continue;
+					}
+				}
 				out.resize(pt.y);
 				float got = 0.0f;
 				size_t n = pt.y;
@@ -24014,7 +24352,13 @@ Dictionary TreeGenerator::_bark_lods(const Builder &p_bark) const {
 		if (idx.size() >= (s_full_count)) {
 			continue; // Nothing to drop at this level (deadwood keeps only thick wood).
 		}
-		lods[level.error] = idx;
+		if (shadow_only && last_shadow_error > 0.0f && idx.size() >= PackedInt32Array(lods[-last_shadow_error]).size() * 9 / 10) {
+			continue; // Under a tenth fewer than the finer shadow level: not worth its index buffer.
+		}
+		if (shadow_only) {
+			last_shadow_error = level.error;
+		}
+		lods[shadow_only ? -level.error : level.error] = idx;
 	}
 	return lods;
 }
@@ -24376,14 +24720,14 @@ uniform float wood_scan_strength = 0.0;
 	// without a MultiMesh instance's own transform (every tree of a field read the field's origin).
 	if (p_parts) {
 		// A part's twig (instanced shoots, trees.md 9j; RenderingServer.mesh_set_parts): the tree's foot from its owner
-		// (MODEL_MATRIX is the owner's times the record's), and the bark's world variation that _tube bakes into a
-		// tube's colour and UVs (macro_tint, twist) worked here at the vertex's place in the tree, with the same noise.
+		// (ASSEMBLY_MATRIX; MODEL_MATRIX is the owner's times the part record's), and the bark's world variation that
+		// _tube bakes into a tube's colour and UVs (macro_tint, twist) worked here at the vertex's place in the tree,
+		// with the same noise.
 		code = code.insert(vx + String("void vertex() {").length(), R"(
-	bark_tree_y = assembly_origin.y;
-	bark_scan_off = fract(assembly_origin.xz * vec2(0.1373, 0.0917));
+	bark_tree_y = ASSEMBLY_MATRIX[3].y;
+	bark_scan_off = fract(ASSEMBLY_MATRIX[3].xz * vec2(0.1373, 0.0917));
 	{
-		vec3 bark_w = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz - assembly_origin;
-		vec3 bark_p = inverse(mat3(assembly_basis_x, assembly_basis_y, assembly_basis_z)) * bark_w;
+		vec3 bark_p = (inverse(ASSEMBLY_MATRIX) * (MODEL_MATRIX * vec4(VERTEX, 1.0))).xyz;
 		float bark_b = bark_moss_noise(bark_p * 1.3 + vec3(3.3, 0.0, 9.1), 0x6d616372u);
 		float bark_wt = bark_moss_noise(bark_p * 0.7 + vec3(5.9, 0.0, 1.7), 0x6d616373u) - 0.5;
 		float bark_k = mix(0.88, 1.12, bark_b);
@@ -24391,11 +24735,7 @@ uniform float wood_scan_strength = 0.0;
 		UV.x += 0.6 * (bark_moss_noise(bark_p * 0.45 + vec3(2.7, 0.0, 6.1), 0x74776973u) - 0.5) + bark_tube_spiral * bark_p.y;
 	}
 )");
-		const String parts_code = R"(instance uniform vec3 assembly_origin;
-instance uniform vec3 assembly_basis_x;
-instance uniform vec3 assembly_basis_y;
-instance uniform vec3 assembly_basis_z;
-uniform float bark_tube_spiral = 0.0;
+		const String parts_code = R"(uniform float bark_tube_spiral = 0.0;
 // TreeGenerator's bark_hash and moss_noise (value noise on the integer lattice), bit for bit.
 float bark_hash_l(int p_x, int p_y, uint p_salt) {
 	uint h = uint(p_x) * 374761393u + uint(p_y) * 668265263u + p_salt * 2246822519u;
@@ -24669,7 +25009,7 @@ vec3 plant_wind(vec3 wp, float h) {
 		}
 		wind += l + "\n";
 	}
-	const String uniforms = "uniform float flutter_amount = 1.0;\nuniform float flutter_size = 0.1;\nuniform float leaf_cols = 1.0;\nuniform float shoot_parts = 0.0;\ninstance uniform vec3 assembly_origin;\n";
+	const String uniforms = "uniform float flutter_amount = 1.0;\nuniform float flutter_size = 0.1;\nuniform float leaf_cols = 1.0;\nuniform float shoot_parts = 0.0;\n";
 	const String body = R"(
 	// The crown's shade of the sky (TreeGenerator._crown_occlusion, trees.md 5bl): CUSTOM0.r, or a placed shoot's
 	// INSTANCE_CUSTOM.w (instanced shoots, trees.md 9j).
@@ -24681,12 +25021,12 @@ vec3 plant_wind(vec3 wp, float h) {
 		NORMAL = normalize(mix(dot(NORMAL, clump_out) < 0.0 ? -NORMAL : NORMAL, clump_out, 0.55));
 	}
 	// The tree's foot and scale for the fire, from the vertex stage (a MultiMesh instance's transform is in
-	// MODEL_MATRIX only here). A shoot takes the tree's foot from its owner (assembly_origin, one value for all of
+	// MODEL_MATRIX only here). A shoot takes the tree's foot from its owner (ASSEMBLY_MATRIX, one value for all of
 	// a tree's shoots: rebuilt from each record's own transform it fell either side of the tree hashes' cell edges
-	// by float error, and a tree's shoots took two crown tones). It is placed unscaled, so its MODEL_MATRIX scales as
-	// the tree's.
-	vec3 tree_root = shoot_parts > 0.5 ? assembly_origin : MODEL_MATRIX[3].xyz;
-	leaf_tree = vec4(tree_root, pow(abs(determinant(mat3(MODEL_MATRIX))), 1.0 / 3.0));
+	// by float error, and a tree's shoots took two crown tones; a whole tree's ASSEMBLY_MATRIX is its MODEL_MATRIX).
+	// The tree's scale from ASSEMBLY_MATRIX too: a far mesh's thinned shoot grows (mesh_set_parts_thinning).
+	vec3 tree_root = ASSEMBLY_MATRIX[3].xyz;
+	leaf_tree = vec4(tree_root, pow(abs(determinant(mat3(ASSEMBLY_MATRIX))), 1.0 / 3.0));
 	// Per-tree crown tone (trees.md 5bm), hashed here because a MultiMesh instance's own transform is in
 	// MODEL_MATRIX only in the vertex stage.
 	crown_tone = vec3(1.0);
@@ -24703,7 +25043,10 @@ vec3 plant_wind(vec3 wp, float h) {
 	{
 		// Leaf flutter (TreeGenerator::_flutter_material).
 		vec3 fw = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-		float fs = length(plant_wind(fw, max(fw.y - tree_root.y, 1.0)));
+		float fh = max(fw.y - tree_root.y, 1.0);
+		// The wind's speed once per tree per frame (instance_state() below), else worked out here. A shoot's record
+		// sits at the shoot, not the tree's foot, so instance_state() would sample the wind at the wrong heights.
+		float fs = (INSTANCE_STATE_VALID && shoot_parts < 0.5) ? tree_wind_speed(INSTANCE_STATE_0, fh) : length(plant_wind(fw, fh));
 		// Measured leaf flutter (trees.md 8i): leaves start to flutter at about 1.4 to 4 m/s (Tadrist et al. 2015, 2018)
 		// and flutter at 6 to 14 Hz, small leaves fastest (frequency scales as the inverse of the blade's length at a
 		// given wind, de Langre 2008); each leaf its own rate within about 15 per cent.
@@ -24924,7 +25267,31 @@ float fire_age_years(vec2 xz) {
 	return a > 0.0 ? a * 2.0 : -1.0;
 }
 )";
-	code = code.insert(vx, uniforms + "uniform float leaf_underside = 0.0;\nuniform float leaf_dead_tint = 1.0;\nuniform float crown_occlusion_on = 0.0;\nuniform float crown_tint_variation = 1.0;\nvarying float crown_occ;\nvarying vec3 crown_tone;\nvarying vec4 leaf_tree;\n" + wind + VegetationFire::SHADER_CODE + VegetationFire::MORTALITY_CODE + FIRE_AGE_CODE + "\n");
+	// The leaves' wind once per tree per frame, in compute (docs/ideas/gpu-driven-plants.md, step 1 for trees): the
+	// speed over the tree's root at four heights a factor 3.3 apart (1 to 36 m), read back by height along the log
+	// profile. As Unreal 5.7's Dynamic Wind samples its wind per bone, not per vertex; a leaf keeps its own phase and
+	// rate. The four samples go in STATE_0.
+	const String state_code = R"(
+const float TREE_WIND_STEP = 3.3;
+void instance_state() {
+	vec3 root = MODEL_MATRIX[3].xyz;
+	vec4 s;
+	float h = 1.0;
+	for (int i = 0; i < 4; i++) {
+		s[i] = length(plant_wind(root + vec3(0.0, h, 0.0), h));
+		h *= TREE_WIND_STEP;
+	}
+	STATE_0 = s;
+}
+
+float tree_wind_speed(vec4 s, float h) {
+	float x = clamp(log(h) / log(TREE_WIND_STEP), 0.0, 3.0);
+	float i = min(floor(x), 2.0);
+	float t = x - i;
+	return i < 0.5 ? mix(s.x, s.y, t) : (i < 1.5 ? mix(s.y, s.z, t) : mix(s.z, s.w, t));
+}
+)";
+	code = code.insert(vx, uniforms + "uniform float leaf_underside = 0.0;\nuniform float leaf_dead_tint = 1.0;\nuniform float crown_occlusion_on = 0.0;\nuniform float crown_tint_variation = 1.0;\nvarying float crown_occ;\nvarying vec3 crown_tone;\nvarying vec4 leaf_tree;\n" + wind + state_code + VegetationFire::SHADER_CODE + VegetationFire::MORTALITY_CODE + FIRE_AGE_CODE + "\n");
 	// The path tracer: flutter is a raster motion of millimetres; the traced leaves keep their
 	// shape and follow the bones. A static tree is traced from its rest mesh (no capture), a
 	// rigged one is captured only when its bones move (as the plain material was), never because
@@ -27141,6 +27508,7 @@ Dictionary TreeGenerator::_source_state() const {
 	s["needle_sprays"] = needle_sprays;
 	s["skip_lods"] = skip_lods;
 	s["shoot_instancing"] = shoot_instancing;
+	s["ray_planes"] = ray_planes;
 	s["bark_relief"] = bark_relief;
 	s["rigged"] = rigged;
 	s["decay_class"] = decay_class;
@@ -27272,6 +27640,7 @@ void TreeGenerator::_restore_source_state(const Dictionary &p_state) {
 	needle_sprays = p_state.get("needle_sprays", needle_sprays);
 	skip_lods = p_state.get("skip_lods", skip_lods);
 	shoot_instancing = p_state.get("shoot_instancing", shoot_instancing);
+	ray_planes = p_state.get("ray_planes", ray_planes);
 	bark_relief = p_state.get("bark_relief", bark_relief);
 	rigged = p_state.get("rigged", rigged);
 	decay_class = p_state.get("decay_class", decay_class);
@@ -27423,6 +27792,7 @@ void TreeGenerator::_copy_generation_state(const TreeGenerator &p_from) {
 	needle_sprays = p_from.needle_sprays;
 	skip_lods = p_from.skip_lods;
 	shoot_instancing = p_from.shoot_instancing;
+	ray_planes = p_from.ray_planes;
 	bark_relief = p_from.bark_relief;
 	rigged = p_from.rigged;
 	decay_class = p_from.decay_class;
@@ -30901,6 +31271,8 @@ void TreeGenerator::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_near_leaf_detail"), &TreeGenerator::get_near_leaf_detail);
 	ClassDB::bind_method(D_METHOD("set_shoot_instancing", "on"), &TreeGenerator::set_shoot_instancing);
 	ClassDB::bind_method(D_METHOD("get_shoot_instancing"), &TreeGenerator::get_shoot_instancing);
+	ClassDB::bind_method(D_METHOD("set_ray_planes", "on"), &TreeGenerator::set_ray_planes);
+	ClassDB::bind_method(D_METHOD("get_ray_planes"), &TreeGenerator::get_ray_planes);
 	ClassDB::bind_method(D_METHOD("set_far_lod1", "enabled"), &TreeGenerator::set_far_lod1);
 	ClassDB::bind_method(D_METHOD("get_far_lod1"), &TreeGenerator::get_far_lod1);
 	ClassDB::bind_method(D_METHOD("request_near_mesh", "key", "variant"), &TreeGenerator::request_near_mesh);
@@ -31017,6 +31389,7 @@ void TreeGenerator::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "near_leaf_range", PROPERTY_HINT_RANGE, "0,200,0.5,suffix:m"), "set_near_leaf_range", "get_near_leaf_range");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "near_leaf_detail"), "set_near_leaf_detail", "get_near_leaf_detail");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "shoot_instancing"), "set_shoot_instancing", "get_shoot_instancing");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ray_planes"), "set_ray_planes", "get_ray_planes");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "far_lod1"), "set_far_lod1", "get_far_lod1");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "light_far_meshes"), "set_light_far_meshes", "get_light_far_meshes");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "forest_spacing", PROPERTY_HINT_RANGE, "1,20,0.1,suffix:m"), "set_forest_spacing", "get_forest_spacing");
@@ -31186,6 +31559,7 @@ void TreeGenerator::_bind_methods() {
 	BIND_ENUM_CONSTANT(RIG_DIR_Z);
 	BIND_ENUM_CONSTANT(RIG_GROUP);
 	BIND_ENUM_CONSTANT(RIG_MASS);
+	BIND_ENUM_CONSTANT(RIG_ATTACH);
 	BIND_ENUM_CONSTANT(PHYLLOTAXIS_ALTERNATE);
 	BIND_ENUM_CONSTANT(PHYLLOTAXIS_OPPOSITE);
 	BIND_ENUM_CONSTANT(PHYLLOTAXIS_WHORLED);

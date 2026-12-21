@@ -35,6 +35,13 @@ extends Node3D
 #   --boulders=D     rockfall blocks below cliffs at density D (default 1, 0 none), grey stand-ins
 #   --no-far         no rock far tier (big stones and landmarks to 4 km), the before frame
 #   --rocks=off      no RockField3D stones (--boulder-standins: grey spheres where the generator puts boulders); --rocks-area=M builds the stones in M m round the camera (1200)
+#   --no-clusters    rendering/gpu_driven/cluster_culling off: big meshes drawn whole, not by surviving clusters (A/B)
+#   --no-color-occlusion  rendering/gpu_driven/color_pass_occlusion off: the colour pass draws all the prepass drew (A/B)
+#   --no-prepass-occlusion  rendering/gpu_driven/prepass_occlusion off: the prepass draws every GPU-culled record in one phase (A/B)
+#   --no-visible-record-filter  rendering/gpu_driven/visible_record_filter off: colour and motion passes draw every culled record the prepass drew, seen or not (A/B)
+#   --no-shadow-receiver-mask  rendering/gpu_driven/shadow_receiver_mask off: shadow cascades draw every GPU-culled record their frustum holds (A/B)
+#   --no-motion-previous-vertex  rendering/gpu_driven/motion_previous_vertex off: the motion pass runs vertex() twice (A/B)
+#   --no-cluster-lod rendering/gpu_driven/cluster_lod off: big meshes by their discrete LODs, whole (A/B)
 #   --stone-plants=0 no crevice plants (PlantGenerator.make_stones) between the stones
 #   --far-blend [--far-start=M]   TerrainMaterial3D's far blend over a test plant cover map
 #   --lake-pick=high  the lake views and checks use the highest lake (default the biggest)
@@ -282,6 +289,20 @@ func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		var kv := a.trim_prefix("--").split("=", true, 1)
 		args[kv[0]] = kv[1] if kv.size() > 1 else "1"
+	if args.has("no-clusters"):
+		ProjectSettings.set_setting("rendering/gpu_driven/cluster_culling", false)
+	if args.has("no-color-occlusion"):
+		ProjectSettings.set_setting("rendering/gpu_driven/color_pass_occlusion", false)
+	if args.has("no-prepass-occlusion"):
+		ProjectSettings.set_setting("rendering/gpu_driven/prepass_occlusion", false)
+	if args.has("no-visible-record-filter"):
+		ProjectSettings.set_setting("rendering/gpu_driven/visible_record_filter", false)
+	if args.has("no-shadow-receiver-mask"):
+		ProjectSettings.set_setting("rendering/gpu_driven/shadow_receiver_mask", false)
+	if args.has("no-motion-previous-vertex"):
+		ProjectSettings.set_setting("rendering/gpu_driven/motion_previous_vertex", false)
+	if args.has("no-cluster-lod"):
+		ProjectSettings.set_setting("rendering/gpu_driven/cluster_lod", false)
 	if args.has("shots") and not _load_shots():
 		get_tree().quit(2)
 		return
@@ -3897,6 +3918,11 @@ func _build_weather() -> void:
 		_frame_gen_params(2 if fg_multiplier == 1 else fg_multiplier, int(args.get("reflex", "-1")))
 		get_viewport().frame_generation = args.has("fg")
 		_dlss_presets(OS.get_cmdline_user_args())
+		# The launch's own scale (the first shot's --realtime, if any, was merged into args above).
+		var base_rt := String((_shot_base if not _shots.is_empty() else args).get("realtime", "1"))
+		_realtime_scale0 = 0.5 if OS.get_cmdline_user_args().has("--realtime") or base_rt == "1" else float(base_rt)
+		if not _shots.is_empty():
+			_shot_dlss(_shots[0])
 	env.pathtracing_samples_per_pixel = 1 if args.has("realtime") else int(args.get("spp", "16"))
 	env.pathtracing_max_bounces = 2
 	var we := WorldEnvironment.new()
@@ -11225,7 +11251,15 @@ func _rockfall_cam() -> void:
 # Each later shot moves the camera, re-sets the light and sky, waits for every stream round the new camera
 # (cover, forest, landscape LODs, stones, near trees, path tracer surfaces) and draws its frames, as a launch would.
 const SHOT_KEYS := ["cam", "look", "fov", "pitch", "heading", "time", "cloud-cover", "sky-params", "weather-props",
-		"raster", "taa", "aa", "spp", "spp-frames", "frames", "out", "pt-wait-max", "set"]
+		"raster", "taa", "aa", "spp", "spp-frames", "frames", "out", "pt-wait-max", "set",
+		"realtime", "sr-preset", "rr-preset", "time-frames"]
+# With --realtime on the command line (DLSS on), a shot may also give --realtime=S (its DLSS scale; else the launch's),
+# --sr-preset=X / --rr-preset=X (its DLSS presets; else the driver's default '?', once any shot has set one) and
+# --time-frames=N (time that shot's live frames as --realtime times the first shot: a REALTIME line in its log part).
+# DLSS scale and presets are per-frame options, so A/Bs of scale or model share one launch, one world and one settle.
+var _shot_now := {}
+var _realtime_scale0 := 0.5
+var _shot_presets_touched := false
 # --set=<setting>:<value> (repeatable) on a shot line: a project setting the renderer reads every frame, set for that
 # shot and put back after it (an A/B within one launch, as the grass bench's shots; restart settings need their own
 # launch). Each shot's log starts with "LANDSCAPE_SHOT i of N out=PATH" for tools/split_shot_log.py.
@@ -11304,6 +11338,7 @@ func _more_shots() -> void:
 		print("LANDSCAPE_SHOT %d of %d out=%s" % [si + 1, _shots.size(), args.get("out", "")])
 		_log("shot %d of %d: %s" % [si + 1, _shots.size(), str(_shots[si])])
 		_apply_shot_sets(_shots[si])
+		_shot_dlss(_shots[si])
 		await _shot_setup()
 		_log("shot %d set up in %d s" % [si + 1, (Time.get_ticks_msec() - t0) / 1000])
 		await _shot_capture()
@@ -11338,7 +11373,8 @@ func _shot_setup() -> void:
 	var raster := args.has("raster")
 	var aa: bool = raster and args.get("aa", "1") != "0"
 	env.pathtracing_enabled = not raster
-	env.pathtracing_samples_per_pixel = int(args.get("spp", "16"))
+	# Under --realtime every shot traces 1 spp, as the launch's first shot does (DLSS RR accumulates over frames).
+	env.pathtracing_samples_per_pixel = 1 if args.has("realtime") else int(args.get("spp", "16"))
 	get_viewport().use_taa = aa or args.has("taa")
 	get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_SMAA if aa else Viewport.SCREEN_SPACE_AA_DISABLED
 	var cp := cam.global_position
@@ -11426,10 +11462,59 @@ func _shot_capture() -> void:
 			nb += 1
 		if nb > 0:
 			_log("near tree meshes: waited %d frames" % nb)
+	if _shot_now.has("time-frames") and args.has("realtime"):
+		await _time_realtime()
 	await RenderingServer.frame_post_draw
 	var out: String = args["out"]
 	get_viewport().get_texture().get_image().save_png(out)
 	_log("saved %s (%d primitives in the frame)" % [out, int(Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME))])
+
+
+# A shot's DLSS scale and presets (see SHOT_KEYS). Only under a --realtime launch (DLSS on); a launch without it
+# keeps its scale whatever the shot says.
+func _shot_dlss(p_shot: Dictionary) -> void:
+	_shot_now = p_shot
+	if not args.has("realtime") or get_viewport().scaling_3d_mode != Viewport.SCALING_3D_MODE_DLSS:
+		return
+	var rs := String(p_shot.get("realtime", ""))
+	var scale := float(rs) if rs != "" and rs != "1" else _realtime_scale0
+	if get_viewport().scaling_3d_scale != scale:
+		get_viewport().scaling_3d_scale = scale
+		_log("shot DLSS scale %.3f" % scale)
+	if not Engine.has_singleton("Streamline"):
+		return
+	if not (p_shot.has("sr-preset") or p_shot.has("rr-preset") or _shot_presets_touched):
+		return
+	_shot_presets_touched = true
+	var sl = Engine.get_singleton("Streamline")
+	for kv in [["sr-preset", "STREAMLINE_PARAM_DLSS_PRESET"], ["rr-preset", "STREAMLINE_PARAM_DLSS_RR_PRESET"]]:
+		var v := String(p_shot.get(kv[0], "?"))
+		sl.set_parameter(ClassDB.class_get_integer_constant("Streamline", kv[1]), v)
+		print("DLSS_PRESET --%s=%s" % [kv[0], v])
+
+
+# --time-ci=TOL: a timed window that never set its frame count (--time-frames on the command line or the shot line)
+# stops once its median is known to TOL (0.01 = 1%): from 64 frames, every 16, it stops when the median's 95%
+# distribution-free interval (order statistics n/2 -+ 0.98 sqrt(n)) is within TOL of the median and the two halves'
+# medians agree within 2 TOL (no trend left). The default window stays the maximum. Between-repeat drift in one launch
+# (meadow 14 Dec: 9.7% across five "on" repeats) is far larger than what the frames past that point add (under 3%), so
+# the time is better spent on interleaved repeats (Kalibera and Jones, "Rigorous Benchmarking in Reasonable Time",
+# ISMM 2013: repeat at the level with the most variance). Spikes and p95 reads must keep a fixed --time-frames.
+static func _timing_settled(p_ms: PackedFloat64Array, p_tol: float) -> bool:
+	var n := p_ms.size()
+	if p_tol <= 0.0 or n < 64 or n % 16 != 0:
+		return false
+	var s := p_ms.duplicate()
+	s.sort()
+	var m := s[n / 2]
+	var h := 0.98 * sqrt(float(n))
+	var lo := s[maxi(0, int(n / 2.0 - h))]
+	var hi := s[mini(n - 1, int(ceil(n / 2.0 + h)))]
+	var a := p_ms.slice(0, n / 2)
+	var b := p_ms.slice(n / 2)
+	a.sort()
+	b.sort()
+	return (hi - lo) * 0.5 < p_tol * m and absf(a[a.size() / 2] - b[b.size() / 2]) < 2.0 * p_tol * m
 
 
 # --realtime: wall time of live frames (wind, water and weather keep running, as in a game).
@@ -11453,6 +11538,9 @@ func _time_realtime() -> void:
 		split["render_cpu"].append(RenderingServer.viewport_get_measured_render_time_cpu(vp_rid))
 		split["setup_cpu"].append(RenderingServer.get_frame_setup_time_cpu())
 		split["gpu"].append(RenderingServer.viewport_get_measured_render_time_gpu(vp_rid))
+		if not args.has("time-frames") and _timing_settled(ms, float(args.get("time-ci", "0"))):
+			_log("REALTIME time-ci settled at %d frames (tol %s)" % [ms.size(), args["time-ci"]])
+			break
 	var parts := PackedStringArray()
 	for k in split:
 		var v: PackedFloat64Array = split[k].duplicate()

@@ -11,14 +11,22 @@ struct RTCaptureDraw {
 	vec4 dead_position; // xyz in capture space.
 	uint rest_position_offset; // In uints; written with RT_CAPTURE_FLAG_REST.
 	uint rest_tbn_offset; // In uints.
+	// A capture of some owner records only (plant-assemblies.md step 7c): 1 + its list's first word in
+	// rt_capture_record_lists; 0: the draw's record slots are the owner records.
+	uint record_list;
 	uint pad0;
-	uint pad1;
 };
 
 #define RT_CAPTURE_FLAG_NORMAL (1u << 0)
 #define RT_CAPTURE_FLAG_TANGENT (1u << 1)
 // A second block in the same layout holds the vertex() inputs, the rest pose the hit re-runs vertex() on.
 #define RT_CAPTURE_FLAG_REST (1u << 2)
+// IN_RT_REST is true in this draw: the rest variants of a material (render_mode rt_vertex_rest_variants), captured
+// once, and the record pass, which reads each copy's RT_REST_VARIANT and RT_REST_TRANSFORM.
+#define RT_CAPTURE_FLAG_IN_REST (1u << 3)
+// The rest record pass: vertex 0 of each copy writes 16 words at position_offset + copy * 16, its RT_REST_TRANSFORM's
+// rows then RT_REST_VARIANT, and nothing else is written (render_raytracing.cpp, _collect_rest_records).
+#define RT_CAPTURE_FLAG_RECORDS (1u << 4)
 
 // Indexed by draw_call.instance_index so the push constant layout stays untouched.
 layout(set = RT_CAPTURE_UNIFORM_SET, binding = 0, std430) restrict readonly buffer RTCaptureParams {
@@ -30,6 +38,12 @@ layout(set = RT_CAPTURE_UNIFORM_SET, binding = 1, std430) restrict writeonly buf
 	uint data[];
 }
 rt_capture_output;
+
+// The owner record lists of captures of some owner records only (RTCaptureDraw::record_list).
+layout(set = RT_CAPTURE_UNIFORM_SET, binding = 2, std430) restrict readonly buffer RTCaptureRecords {
+	uint data[];
+}
+rt_capture_record_lists;
 
 uint rt_capture_pack_unorm2(vec2 p_value) {
 	uvec2 v = uvec2(clamp(ivec2(p_value * 65535.0), ivec2(0), ivec2(0xFFFF)));
@@ -53,6 +67,28 @@ vec2 rt_capture_tangent_to_oct(vec3 p_t, float p_sign) {
 	o.y = o.y * 0.5 + 0.5;
 	o.y = p_sign >= 0.0 ? o.y : 1.0 - o.y;
 	return o;
+}
+
+bool rt_capture_in_rest() {
+	return bool(rt_capture_params.data[draw_call.instance_index].flags & RT_CAPTURE_FLAG_IN_REST);
+}
+
+bool rt_capture_records() {
+	return bool(rt_capture_params.data[draw_call.instance_index].flags & RT_CAPTURE_FLAG_RECORDS);
+}
+
+// A negative p_variant (or p_culled) drops the copy from the rested tile.
+void rt_capture_store_record(int p_variant, mat4 p_transform, bool p_culled) {
+	if (uint(VERTEX_INDEX) == 0u) {
+		uint base = rt_capture_params.data[draw_call.instance_index].position_offset + uint(INSTANCE_INDEX) * 16u;
+		for (uint r = 0u; r < 3u; r++) {
+			for (uint c = 0u; c < 4u; c++) {
+				rt_capture_output.data[base + r * 4u + c] = floatBitsToUint(p_transform[c][r]);
+			}
+		}
+		rt_capture_output.data[base + 12u] = p_culled || p_variant < 0 ? 0xFFFFFFFFu : uint(p_variant);
+	}
+	gl_PointSize = 1.0;
 }
 
 vec3 rt_capture_transform_dir(RTCaptureDraw p_draw, vec3 p_dir) {
@@ -94,7 +130,9 @@ void rt_capture_store_block(RTCaptureDraw p_draw, uint p_idx, uint p_position_of
 // The p_rest_* inputs are vertex()'s inputs taken to view space by the transform raster applies after vertex().
 void rt_capture_store(vec3 p_vertex, vec3 p_normal, vec3 p_tangent, vec3 p_binormal, vec3 p_rest_vertex, vec3 p_rest_normal, vec3 p_rest_tangent, vec3 p_rest_binormal, bool p_culled) {
 	RTCaptureDraw draw = rt_capture_params.data[draw_call.instance_index];
-	uint idx = uint(INSTANCE_INDEX) * draw.vertex_count + uint(VERTEX_INDEX);
+	// The drawn instance, not its record (INSTANCE_INDEX): a mesh part under MultiMesh records draws records x part
+	// records instances, each its own copy in the capture.
+	uint idx = uint(RAW_INSTANCE_INDEX) * draw.vertex_count + uint(VERTEX_INDEX);
 
 	rt_capture_store_block(draw, idx, draw.position_offset, draw.tbn_offset, p_vertex, p_normal, p_tangent, p_binormal, p_culled);
 	if (bool(draw.flags & RT_CAPTURE_FLAG_REST)) {

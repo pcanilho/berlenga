@@ -431,6 +431,32 @@ What stays on the CPU per tile: the candidate list, the rules grid and the Multi
 Moving candidates to the GPU would need compaction and a count the CPU does not have; not worth
 it until the PC shows the remaining cost matters. GPU time per tile needs the PC.
 
+### GPU grass per frame, checked again (6 Dec 2026)
+
+Asked whether to switch to Ghost of Tsushima's scheme (no stored blades, regenerated every frame). Newest sources:
+Ghost of Yotei (Sucker Punch tech deep dive, PlayStation Blog, Oct 2025: the same compute renderer, twice the grass,
+compute jobs cull, allocate and fill draw records), UE 5.7 runtime GPU PCG grass (Epic docs, "Using PCG with GPU
+processing"; a 2025 GPU PCG grass replacement reported 15 to 60 fps). SIGGRAPH 2026 Advances has no grass talk.
+Not adopted: the path tracer needs stored records (regenerating them every frame rebuilds the merged BLAS, and blades
+off screen would leave reflections and shadows), and the per-frame gains are already here: 3a writes blades from the
+ground data on the GPU, `instance_state()` CULL drops the thinned blades, and the GPU MultiMesh cull (frustum,
+occlusion, LOD bands, shadow receiver mask; gpu-driven-plants.md) works per blade every frame.
+
+What remained was the main thread's tile build. Measured on the cloud (bench `--test`, initial build of the whole
+tall field, profile by section): candidate list 153 ms, rules grid 16 ms, GPU dispatch per tile 154 ms (storage
+buffer, uniform set, compute list; lavapipe, which inflates it), node and MultiMesh 6 ms.
+
+- Built: the candidate list 2.9x faster (153 -> 53 ms; undercoat 13.3 -> 7.8 ms), the same blades (634,250 and
+  219,807, the CPU comparison unchanged at 0.984 and 1.000; meadow raster frame bit-identical). A rocky tile tested
+  every blade against the hashed 4 m obstacle grid; `VegetationObstaclePatch` indexes the rocks over the tile on a
+  dense 1 m grid once and gives the same answers (same float steps). The blue-noise block's symmetry hash is taken
+  once a 64-cell block, not per blade.
+- Tried and dropped: the candidate rows and the rules grid on WorkerThreadPool with the main thread waiting
+  (PlaceSetup pattern). Same blades, but slower on the cloud's 4 cores (110 vs 74 ms for the fill test): the pool is
+  shared with the other fields' placement and lavapipe.
+- Next, only if the PC shows tile crossings in the frame time (GRASS_REALTIME 95th percentile): one dispatch for all
+  tiles built in a frame (one input buffer and compute list), the GPU cost lavapipe inflates most.
+
 ## Light inside the sward (raster against the path tracer)
 
 Asked for: raster grass darkening inside the sward the way the path tracer shows it. Measured
@@ -469,6 +495,42 @@ What we found and changed:
   much light reaches the blades a shadow map puts in shadow: the path tracer's light between
   blades (bounces, translucent shadow rays) against the raster's none. A measured fix needs the
   PC (denoised frames, more bounces) before guessing a fill term.
+
+## Sky light in the gaps (raster against the path tracer, 16 Dec 2026)
+
+Asked for: raster grass self-shadowing near the camera to match the path tracer (the reference), no visual loss, far
+bands untouched (the far side is the shadow thread's). Bench meadow stills on lavapipe, 480x270, band means of the right
+half in display space (AgX), + where raster is lighter than the path tracer (4 spp).
+
+What it is not: the sun's shadow map. The sun's depth bias is 0.1% of each cascade's depth range times the blur, about
+6.6 shadow texels in every cascade (10 cm in the first); with none near goes +38% to +29%, capped at one texel (as Unity
+URP sizes it; Unreal's virtual shadow maps keep no constant bias at all) +32%, and with texels 5x finer as well +27%.
+The normal bias changes nothing. With the sun OFF raster was still +58% near and +36% mid, far within 1-5%: the gap is
+sky light, in the gaps between the near blades (near black in the path tracer, mid green in raster: the undercoat, the
+blade feet and the ground under them took almost the whole sky). Tall blades alone (`--layers=0`) show the same +52%,
+and no single leaf-area scale fits it (near wants 5x, mid and far 1.5x): it is the layers and the ground, not the
+per-blade constant (k 0.8 checks against the leaf-angle integral: 0.68 to 0.81 for L 0.5 to 1, vertical to chi 0.5).
+
+What changed (all raster only, as AO; the path tracer meets the blades):
+
+- Cumulative leaf area over every layer (Monsi and Saeki 1953, summed over the species of a mixed stand): the
+  undercoat's blades also sit under the main field's leaves (`overstory_lai`: its leaf area x patch cover x the share
+  above the undercoat's mid-height).
+- The ground under the sward: `grass_ground_ao()` in the ground shader code, exp(-sum k sqrt(1 - s) L) over the fields
+  drawn there (global `grass_canopy`, from `GrassField3D._publish_canopy()`), fading out with each field's band so the
+  far ground, a lit bake of the blades, keeps its colour. TerrainMaterial3D multiplies it into its sky occlusion on the
+  turf; the bench ground uses it.
+- The bench's raster stills run with SSAO (the game's raster tier has it; `GRASS_DIAG=nossao` without).
+
+Results: against the path tracer, old raster -> new: sun in front near +38% -> +30%, mid +21% -> +16%, far
+-1.5% -> -1.9%, far hill +3.6% -> +2.0%; sun off near +62% -> +39%, mid +39% -> +25%, far hill +6.9% -> +0.4%; sun behind
+(`--sun-yaw=-30`, the sky a smaller share) near +25% -> +24%, far unchanged. With the screen-space sun shadows on as
+well (PR 497): near +7%, mid +4% (sun in front), near +7%, mid +6% (behind).
+
+Tried and left: specular occlusion from AO (Lagarde and de Rousiers 2014) moved near 4 points; the sun's bias (above);
+a global leaf-area scale (darkens the far hill 12%). Still open: what the gaps keep. Godot's SSAO assumes thick
+surfaces; visibility-bitmask GTAO (Therrien, Levesque and Gilet 2023, arXiv 2301.11376) treats each sample as a slab of
+given thickness, which suits blades; that is the raster thread's pass.
 
 ## Gusts rolling over meadows (research)
 
@@ -696,6 +758,18 @@ Findings (19 Nov):
   the highlight as streaks down their length (mean 40.4), the fibre look. Shipped along the blade, with the fold at the
   mid vein (NORMAL_MAP, flat tilted halves; fades with fwidth(UV.x) and v_soft, so only close blades show it).
 
+Footprint in the path tracer (16 Dec): raster fades the fibre sheen, the mid-vein fold and the veins as a blade drops
+under a few pixels wide (fwidth(UV.x)); hit shaders have no screen derivatives (fwidth is about zero there), so the path
+tracer kept the full sheen at every distance and far grass came out brighter than raster (shadow thread: far +12%, far
+hill +23% with the shading-normal adaptation on). The blade's half width as drawn (its face plus the view-facing
+widening, times its scale) is now packed into the salt varying (the shader is at the 32-varying limit), and a path-traced
+hit takes fw = RAY_PATH_FOOTPRINT / blade width: the ray cone's width on the blade (Akenine-Moller et al. 2021),
+widened after a diffuse bounce, the same measure the terrain's bounce level of detail uses. Grass bench 480x270, sun in
+front, PT 4 spp against raster: with the adaptation on far hill +6.7% to -1.7%, far -0.1% to -3.3%; mid and near drop
+8 and 6 points, since raster's own sheen is fully faded in every band at this size (raster with fibre_shading 0 is the
+same frame within 0.1%). Sun off: unchanged. The cone's width is taken on the surface (over cos to the geometric
+normal), so at grazing views it fades a little earlier than raster.
+
 ## References
 
 - Wohllaib, Procedural Grass in Ghost of Tsushima, GDC 2021.
@@ -785,8 +859,13 @@ Interface (render mode `rt_vertex_rest_variants` on the meadow material, the pat
   the canonical variant that `GrassField3D.get_rest_variant_custom()` names (captured once, at identity). On a real
   record, vertex() draws that blade's own rest pose: every effect the world's maps hold (snow press, ruts, dormancy,
   storm lodging, deer beds, flood combing, fire, hay, snowmelt mats, grazing, fairy rings, terracettes, climate, burn
-  regrowth), without wind, trampling or view facing. Flattening is in the rest pose by construction, with no map list
-  for the engine to keep in step.
+  regrowth), without wind or trampling. Flattening is in the rest pose by construction, with no map list for the
+  engine to keep in step.
+- View facing stays (15 Dec): without it the far sward lost its cover. Blades seen edge-on are lines, the darker
+  ground shows, and the far hillside came out 8 to 17% darker in raster and 6 to 27% in the path tracer (PR 536
+  check, lavapipe). At rest the widening is taken from the blade's base, so it is one shear along the record's x
+  axis. The records depend on the main camera, so the record pass refreshes them as it moves; far away the angle
+  changes slowly.
 - vertex() writes `RT_REST_VARIANT` (int, negative: no record, the blade is gone) and `RT_REST_TRANSFORM` (mat4, the
   record's own frame), so the traced copy is tile transform x record x RT_REST_TRANSFORM over that variant's BLAS. In
   other passes both are throwaway locals.

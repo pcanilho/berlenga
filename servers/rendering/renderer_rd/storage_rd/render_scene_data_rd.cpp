@@ -29,6 +29,7 @@
 /**************************************************************************/
 
 #include "render_scene_data_rd.h"
+#include "core/config/project_settings.h"
 
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
@@ -147,6 +148,14 @@ void RenderSceneDataRD::update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw 
 	ubo.frame_number = frame_number;
 	ubo.fog_height_falloff = 0.0f;
 	ubo.fog_height_start = 0.0f;
+	ubo.shadow_texel = shadow_pass ? shadow_texel : 0.0f;
+	ubo.volumetric_fog_inv_length = volumetric_fog_inv_length;
+	ubo.volumetric_fog_detail_spread = volumetric_fog_detail_spread;
+	ubo.volumetric_fog_sampling = volumetric_fog_sampling;
+	ubo.buffer_uv_scale[0] = buffer_uv_scale.x;
+	ubo.buffer_uv_scale[1] = buffer_uv_scale.y;
+	ubo.buffer_uv_scale_pad[0] = 0.0f;
+	ubo.buffer_uv_scale_pad[1] = 0.0f;
 
 	ubo.shadow_atlas_pixel_size[0] = shadow_atlas_pixel_size.x;
 	ubo.shadow_atlas_pixel_size[1] = shadow_atlas_pixel_size.y;
@@ -167,7 +176,9 @@ void RenderSceneDataRD::update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw 
 	ubo.opaque_prepass_threshold = opaque_prepass_threshold;
 	ubo.flags |= material_uv2_mode ? SCENE_DATA_FLAGS_USE_UV2_MATERIAL : 0;
 	ubo.flags |= shadow_pass ? SCENE_DATA_FLAGS_IN_SHADOW_PASS : 0;
+	ubo.flags |= bake_pass ? SCENE_DATA_FLAGS_BAKE_PASS : 0;
 	ubo.flags |= peel_flags;
+	ubo.flags |= GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/motion_previous_vertex") ? SCENE_DATA_FLAGS_MOTION_PREVIOUS_VERTEX : 0;
 
 	if (p_debug_mode == RSE::VIEWPORT_DEBUG_DRAW_UNSHADED) {
 		ubo.flags |= SCENE_DATA_FLAGS_USE_AMBIENT_LIGHT;
@@ -290,6 +301,8 @@ void RenderSceneDataRD::update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw 
 	if (calculate_motion_vectors) {
 		// Q : Should we make a complete copy or should we define a separate UBO with just the components we need?
 		memcpy(&prev_ubo, &ubo, sizeof(UBO));
+		prev_ubo.buffer_uv_scale[0] = prev_buffer_uv_scale.x;
+		prev_ubo.buffer_uv_scale[1] = prev_buffer_uv_scale.y;
 
 		Projection prev_correction;
 		prev_correction.set_depth_correction(true);
@@ -320,6 +333,9 @@ void RenderSceneDataRD::update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw 
 
 	uniform_buffer = p_uniform_buffer;
 	RD::get_singleton()->buffer_update(uniform_buffer, 0, sizeof(UBODATA), &ubo);
+	if (scene_data_out) {
+		memcpy(scene_data_out, &ubo, sizeof(UBO));
+	}
 }
 
 RID RenderSceneDataRD::get_uniform_buffer() const {

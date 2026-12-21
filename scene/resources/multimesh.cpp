@@ -354,6 +354,11 @@ bool MultiMesh::is_using_colors() const {
 	return use_colors;
 }
 
+void MultiMesh::set_rt_merged(bool p_enable) {
+	rt_merged = p_enable;
+	RS::get_singleton()->multimesh_set_rt_merged(multimesh, p_enable);
+}
+
 void MultiMesh::set_use_custom_data(bool p_enable) {
 	ERR_FAIL_COND_MSG(instance_count > 0, "Instance count must be 0 to toggle whether custom data is used.");
 	use_custom_data = p_enable;
@@ -378,6 +383,8 @@ void MultiMesh::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_use_colors", "enable"), &MultiMesh::set_use_colors);
 	ClassDB::bind_method(D_METHOD("is_using_colors"), &MultiMesh::is_using_colors);
 	ClassDB::bind_method(D_METHOD("set_use_custom_data", "enable"), &MultiMesh::set_use_custom_data);
+	ClassDB::bind_method(D_METHOD("set_rt_merged", "enable"), &MultiMesh::set_rt_merged);
+	ClassDB::bind_method(D_METHOD("is_rt_merged"), &MultiMesh::is_rt_merged);
 	ClassDB::bind_method(D_METHOD("is_using_custom_data"), &MultiMesh::is_using_custom_data);
 	ClassDB::bind_method(D_METHOD("set_transform_format", "format"), &MultiMesh::set_transform_format);
 	ClassDB::bind_method(D_METHOD("get_transform_format"), &MultiMesh::get_transform_format);
@@ -418,6 +425,7 @@ void MultiMesh::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "bones_per_instance", PROPERTY_HINT_RANGE, "1,255,1"), "set_bones_per_instance", "get_bones_per_instance");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "mesh", PROPERTY_HINT_RESOURCE_TYPE, Mesh::get_class_static()), "set_mesh", "get_mesh");
 	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, "buffer", PROPERTY_HINT_NONE), "set_buffer", "get_buffer");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "rt_merged"), "set_rt_merged", "is_rt_merged");
 
 #ifndef DISABLE_DEPRECATED
 	// Kept for compatibility from 3.x to 4.0.

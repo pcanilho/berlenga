@@ -163,6 +163,13 @@ public:
 		compilation_tasks.insert(p_key_hash, task_id);
 	}
 
+	// Whether a compilation of this pipeline was ever started (precompiled or requested by an earlier draw). A draw that
+	// waits for a pipeline nothing submitted is a precompilation miss (PIPELINE_STALL_LOG).
+	bool was_compilation_submitted(uint32_t p_key_hash) {
+		MutexLock local_lock(local_mutex);
+		return compilation_set.has(p_key_hash);
+	}
+
 	void wait_for_pipeline(uint32_t p_key_hash) {
 		WorkerThreadPool::TaskID task_id_to_wait = WorkerThreadPool::INVALID_TASK_ID;
 
@@ -184,6 +191,19 @@ public:
 		if (task_id_to_wait != WorkerThreadPool::INVALID_TASK_ID) {
 			WorkerThreadPool::get_singleton()->wait_for_task_completion(task_id_to_wait);
 		}
+	}
+
+	// Whether get_pipeline() would return without waiting: the pipeline is compiled (or failed to). If not, its
+	// compilation is queued at high priority (nothing happens if it already is) and this never waits.
+	bool is_pipeline_ready(const Key &p_key, uint32_t p_key_hash, RSE::PipelineSource p_source) {
+		if (hash_map.has(p_key_hash)) {
+			return true;
+		}
+		if (_add_new_pipelines_to_map() && hash_map.has(p_key_hash)) {
+			return true;
+		}
+		compile_pipeline(p_key, p_key_hash, p_source, true);
+		return false;
 	}
 
 	// Retrieve a pipeline. It'll return an empty pipeline if it's not available yet, but it'll be guaranteed to succeed if 'wait for compilation' is true and stall as necessary. Source is just an optional number to aid debugging.

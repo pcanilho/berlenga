@@ -1,2 +1,0 @@
-### Changed
-- DLSS: the Super Resolution preset is a player setting. `rendering/streamline/dlss_preset` offers only the models the DLSS runtime runs (`?` NVIDIA's pick per mode, `F`, `J`, `K`, `L`, `M`) and Ray Reconstruction's `?`, `D`, `E`, `F`; `Streamline.set_parameter` changes either at runtime (applies next frame) and refuses other letters with a warning; `Streamline.get_super_resolution_state()` reports `preset` and `ray_reconstruction_preset`.

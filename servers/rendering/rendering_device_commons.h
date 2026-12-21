@@ -599,6 +599,8 @@ public:
 		SHADER_STAGE_CLOSEST_HIT,
 		SHADER_STAGE_MISS,
 		SHADER_STAGE_INTERSECTION,
+		SHADER_STAGE_TASK, // Mesh shading (VK_EXT_mesh_shader): an optional task stage, then the mesh stage.
+		SHADER_STAGE_MESH,
 		SHADER_STAGE_CALLABLE,
 		SHADER_STAGE_MAX,
 		SHADER_STAGE_VERTEX_BIT = (1 << SHADER_STAGE_VERTEX),
@@ -611,6 +613,8 @@ public:
 		SHADER_STAGE_CLOSEST_HIT_BIT = (1 << SHADER_STAGE_CLOSEST_HIT),
 		SHADER_STAGE_MISS_BIT = (1 << SHADER_STAGE_MISS),
 		SHADER_STAGE_INTERSECTION_BIT = (1 << SHADER_STAGE_INTERSECTION),
+		SHADER_STAGE_TASK_BIT = (1 << SHADER_STAGE_TASK),
+		SHADER_STAGE_MESH_BIT = (1 << SHADER_STAGE_MESH),
 		SHADER_STAGE_CALLABLE_BIT = (1 << SHADER_STAGE_CALLABLE),
 	};
 
@@ -1043,6 +1047,24 @@ public:
 		uint64_t cluster_addresses = 0; // cluster_count uint64 CLAS addresses.
 	};
 
+	// Mesh shading (VK_EXT_mesh_shader): render pipelines whose geometry comes from task and mesh stages, drawn with
+	// draw_list_draw_mesh_tasks*() instead of vertex arrays.
+	struct MeshShaderCapabilities {
+		bool supported = false; // Mesh stage.
+		bool task_supported = false;
+		uint32_t max_output_vertices = 0;
+		uint32_t max_output_primitives = 0;
+		uint32_t max_mesh_work_group_invocations = 0;
+		uint32_t max_task_work_group_invocations = 0;
+		uint32_t max_task_payload_size = 0;
+		uint32_t max_mesh_work_group_total_count = 0; // Of one draw.
+		uint32_t max_task_work_group_total_count = 0;
+		uint32_t max_mesh_work_group_count[3] = {};
+		uint32_t max_task_work_group_count[3] = {};
+		uint32_t preferred_mesh_work_group_invocations = 0;
+		uint32_t preferred_task_work_group_invocations = 0;
+	};
+
 	struct ClusterAccelerationStructureCapabilities {
 		bool supported = false; // The device has the extension; ray-tracing pipelines then opt into cluster BLASes.
 		uint32_t max_vertices_per_cluster = 0;
@@ -1167,6 +1189,8 @@ public:
 		SUPPORTS_RAYTRACING_INVOCATION_REORDER,
 		SUPPORTS_RAYTRACING_LINEAR_SWEPT_SPHERES,
 		SUPPORTS_COMPUTE_SHADER_DERIVATIVES,
+		// Indirect draws whose count the GPU writes (Vulkan 1.2 drawIndirectCount).
+		SUPPORTS_DRAW_INDIRECT_COUNT,
 	};
 
 	enum SubgroupOperations {

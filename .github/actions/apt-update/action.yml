@@ -1,0 +1,19 @@
+name: apt-get update without the runner's Microsoft source
+description: >-
+  Drops every apt source under /etc/apt/sources.list.d that names packages.microsoft.com, then runs apt-get update.
+  The hosted Ubuntu images ship that source (microsoft-prod, azure-cli) for tools no job here installs; since Dec 2026 it
+  answers 403 "no longer signed", which makes apt-get update exit 100. Nothing we install comes from it.
+
+runs:
+  using: composite
+  steps:
+    - name: apt-get update (Microsoft source dropped)
+      shell: bash
+      run: |
+        set -euo pipefail
+        mapfile -t ms < <(sudo grep -rlF packages.microsoft.com /etc/apt/sources.list.d/ 2>/dev/null || true)
+        if ((${#ms[@]})); then
+          echo "Dropping apt sources that name packages.microsoft.com: ${ms[*]}"
+          sudo rm -f -- "${ms[@]}"
+        fi
+        sudo apt-get update -q

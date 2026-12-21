@@ -98,6 +98,12 @@
 				Every triangle drawn now, chunks and quadtree tiles, in global space, three points each (inner diagonals as the plain layout). For crack tests.
 			</description>
 		</method>
+		<method name="get_virtual_texture" qualifiers="const">
+			<return type="TerrainVirtualTexture" />
+			<description>
+				The ground material's runtime virtual texture while this landscape owns it ([code]rendering/terrain/virtual_texture/enabled[/code], a [TerrainMaterial3D] as [member material]), else [code]null[/code].
+			</description>
+		</method>
 		<method name="get_height" qualifiers="const">
 			<return type="float" />
 			<param index="0" name="global_position" type="Vector3" />
