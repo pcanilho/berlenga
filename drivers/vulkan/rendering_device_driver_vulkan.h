@@ -154,6 +154,12 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 		PFN_vkCmdTraceRaysKHR CmdTraceRaysKHR = nullptr;
 		PFN_vkGetRayTracingShaderGroupStackSizeKHR GetRayTracingShaderGroupStackSizeKHR = nullptr;
 
+		// Mesh shading (VK_EXT_mesh_shader). Loaded per device like the other extension commands: a static MoltenVK
+		// (macOS, iOS) does not export them, so a direct call fails to link there.
+		PFN_vkCmdDrawMeshTasksEXT CmdDrawMeshTasksEXT = nullptr;
+		PFN_vkCmdDrawMeshTasksIndirectEXT CmdDrawMeshTasksIndirectEXT = nullptr;
+		PFN_vkCmdDrawMeshTasksIndirectCountEXT CmdDrawMeshTasksIndirectCountEXT = nullptr;
+
 		// BERLENGA_PIPELINE_STATS: the driver's own per-executable statistics (VK_KHR_pipeline_executable_properties).
 		PFN_vkGetPipelineExecutablePropertiesKHR GetPipelineExecutablePropertiesKHR = nullptr;
 		PFN_vkGetPipelineExecutableStatisticsKHR GetPipelineExecutableStatisticsKHR = nullptr;

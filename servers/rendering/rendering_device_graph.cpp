@@ -777,7 +777,10 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 			} else {
 				// The index is just the latest command index that wrote to the resource.
 				if (search_tracker->write_command_or_list_index == p_command_index) {
-					ERR_FAIL_MSG("Command can't have itself as a dependency.");
+					// A slice read by the command that just transitioned its whole parent (a draw list sampling a texture
+					// and a slice of it, as the Mobile opaque pass does with the sky's radiance and its first layer): the
+					// command's own barrier already covers the slice, as in the write list above.
+					ERR_FAIL_COND_MSG(!resource_has_parent, "Command can't have itself as a dependency.");
 				} else {
 					_check_discardable_attachment_dependency(search_tracker, search_tracker->write_command_or_list_index, p_command_index);
 					_add_adjacent_command(search_tracker->write_command_or_list_index, p_command_index, r_command);
