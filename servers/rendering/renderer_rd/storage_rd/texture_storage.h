@@ -458,6 +458,10 @@ private:
 		// DLSS Frame Generation UI inputs (render_target_frame_generation_capture_hudless).
 		RID fg_hudless;
 		RID fg_ui;
+		RID fg_scene; // HDR10 screens only: the linear frame before the canvas (RGBA16F).
+		bool fg_pq = false; // The buffers above are the HDR10 set (hudless RGB10A2 + scene).
+		float fg_output_max_value = 1.0f;
+		float fg_reference_multiplier = 1.0f;
 		bool fg_captured = false;
 		bool use_debanding = false;
 
