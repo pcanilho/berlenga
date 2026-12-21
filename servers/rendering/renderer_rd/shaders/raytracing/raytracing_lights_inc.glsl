@@ -751,7 +751,7 @@ vec3 lights_trace_shadow_ray_pipeline(vec3 origin, vec3 direction, float max_dis
 	shadow_ps.bsdf_pdf = 0.0;
 	shadow_ps.radiance = vec3(0.0);
 	shadow_ps.throughput = vec3(1.0);
-	shadow_ps.packed_bounces_flags = set_shadow_ray(0u);
+	shadow_ps.packed_bounces_flags = set_shadow_ray(rt_shadow_input_flags);
 	shadow_ps.rng_state = rng_state;
 	shadow_ps.hit_t = 0.0;
 	shadow_ps.offset_normal = vec3(0.0, 0.0, 1.0);
@@ -778,7 +778,7 @@ vec3 lights_trace_shadow_ray_pipeline(vec3 origin, vec3 direction, float max_dis
 	shadow_ps.bsdf_pdf = 0.0;
 	shadow_ps.radiance = vec3(0.0);
 	shadow_ps.throughput = vec3(1.0);
-	shadow_ps.packed_bounces_flags = set_shadow_ray(0u);
+	shadow_ps.packed_bounces_flags = set_shadow_ray(rt_shadow_input_flags);
 	shadow_ps.rng_state = rng_state;
 	shadow_ps.hit_t = 0.0;
 	shadow_ps.offset_normal = vec3(0.0, 0.0, 1.0);

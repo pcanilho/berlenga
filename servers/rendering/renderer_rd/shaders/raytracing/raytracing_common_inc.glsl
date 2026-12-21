@@ -170,7 +170,14 @@ bool rt_prev_inside(ivec2 p_pixel) {
 #define RT_GET_MAX_BOUNCES() ((RT_FLAGS >> RT_MAX_BOUNCES_SHIFT) & RT_MAX_BOUNCES_MASK)
 
 // Cull back faces by default; double-sided instances override via CULL_DISABLE flag.
+#ifdef RT_RADIANCE_OPAQUE
+// Timing only (BERLENGA_RT_RADIANCE_OPAQUE=1): camera and bounce rays take every candidate as opaque, so no any-hit
+// runs for them (cut-outs drawn solid); shadow rays are unchanged. The ceiling of an opaque open sea for those rays
+// (docs/ideas/water.md, "An opaque open sea per ray type").
+#define RT_RAY_FLAGS (gl_RayFlagsCullBackFacingTrianglesEXT | gl_RayFlagsOpaqueEXT)
+#else
 #define RT_RAY_FLAGS gl_RayFlagsCullBackFacingTrianglesEXT
+#endif
 
 // Indirect rays (bounces, caustic photons, the specular inline ray) read opacity micromaps in their two-state form:
 // unknown micro-triangles count as opaque, so alpha-tested foliage skips the any-hit (Indiana Jones and the Great
