@@ -21,6 +21,7 @@
 #include "ground_streamers_3d.h"
 #include "ground_clods_3d.h"
 #include "ground_debris_flow_3d.h"
+#include "ground_decal_scatter_3d.h"
 #include "ground_dust_3d.h"
 #include "ground_leg_mud_3d.h"
 #include "ground_ripples_gpu.h"
@@ -43,6 +44,8 @@ void initialize_ground_module(ModuleInitializationLevel p_level) {
 	GDREGISTER_CLASS(GroundClods3D);
 	GDREGISTER_CLASS(GroundDebrisFlow3D);
 	GDREGISTER_CLASS(RoadRelief3D);
+	GDREGISTER_CLASS(GroundDecalSet);
+	GDREGISTER_CLASS(GroundDecalScatter3D);
 	GDREGISTER_CLASS(StreetWater3D);
 	GDREGISTER_CLASS(GroundRipplesGPU);
 	// Where the wind ripples' steps run (GroundSurface3D): on the main thread (exact, the default), on a worker over
