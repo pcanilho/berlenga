@@ -1666,6 +1666,7 @@ void PhysXRiver3D::_live_stop() {
 	live_height_cache.clear();
 	live_velocity_cache.clear();
 	live_tilt = Vector3();
+	_publish_live();
 	_live_material();
 }
 
@@ -1920,12 +1921,15 @@ void PhysXRiver3D::_live_fit_tilt() {
 
 // The live window's disturbance height at a world point, 0 outside it (eased
 // over its edge, as the shader).
-float PhysXRiver3D::_live_height_at(const Vector3 &p_world) const {
-	const int n = live_grid_resolution;
-	if (!live_configured || live_height_cache.size() != n * n) {
+float PhysXRiver3D::_live_height_in(const ReadLive *p_live, const Vector3 &p_world) {
+	if (p_live == nullptr) {
 		return 0.0f;
 	}
-	const Vector2 rel = (Vector2(p_world.x, p_world.z) - live_center) / live_domain_size;
+	const int n = p_live->n;
+	if (n < 2 || p_live->height.size() != n * n) {
+		return 0.0f;
+	}
+	const Vector2 rel = (Vector2(p_world.x, p_world.z) - p_live->center) / p_live->size;
 	const float inside = 1.0f - Math::smoothstep(0.44f, 0.5f, (float)MAX(Math::abs(rel.x), Math::abs(rel.y)));
 	if (inside <= 0.0f) {
 		return 0.0f;
@@ -1936,26 +1940,29 @@ float PhysXRiver3D::_live_height_at(const Vector3 &p_world) const {
 	const int z0 = MIN((int)gz, n - 2);
 	const float fx = gx - x0;
 	const float fz = gz - z0;
-	const float *h = live_height_cache.ptr();
+	const float *h = p_live->height.ptr();
 	const float a = Math::lerp(h[z0 * n + x0], h[z0 * n + x0 + 1], fx);
 	const float b = Math::lerp(h[(z0 + 1) * n + x0], h[(z0 + 1) * n + x0 + 1], fx);
-	const Vector2 off = Vector2(p_world.x, p_world.z) - live_center;
-	return (Math::lerp(a, b, fz) - (live_tilt.x + live_tilt.y * off.x + live_tilt.z * off.y)) * inside;
+	const Vector2 off = Vector2(p_world.x, p_world.z) - p_live->center;
+	return (Math::lerp(a, b, fz) - (p_live->tilt.x + p_live->tilt.y * off.x + p_live->tilt.z * off.y)) * inside;
 }
 
 // The live part of the flow (the solver's read-back face velocities, averaged to
 // cell centres), world xz m/s, 0 outside the window.
-Vector2 PhysXRiver3D::_live_velocity_at(const Vector3 &p_world) const {
-	const int n = live_grid_resolution;
-	if (!live_configured || live_velocity_cache.size() != n * n * 2) {
+Vector2 PhysXRiver3D::_live_velocity_in(const ReadLive *p_live, const Vector3 &p_world) {
+	if (p_live == nullptr) {
 		return Vector2();
 	}
-	const Vector2 rel = (Vector2(p_world.x, p_world.z) - live_center) / live_domain_size;
+	const int n = p_live->n;
+	if (n < 2 || p_live->velocity.size() != n * n * 2) {
+		return Vector2();
+	}
+	const Vector2 rel = (Vector2(p_world.x, p_world.z) - p_live->center) / p_live->size;
 	const float inside = 1.0f - Math::smoothstep(0.44f, 0.5f, (float)MAX(Math::abs(rel.x), Math::abs(rel.y)));
 	if (inside <= 0.0f) {
 		return Vector2();
 	}
-	const float *v = live_velocity_cache.ptr();
+	const float *v = p_live->velocity.ptr();
 	auto centre = [&](int x, int z) {
 		const int i = z * n + x;
 		const float u = 0.5f * (v[i * 2] + (x > 0 ? v[(i - 1) * 2] : 0.0f));
@@ -1998,13 +2005,20 @@ void PhysXRiver3D::_notification(int p_what) {
 			_live_stop();
 			_unregister_mouth();
 			_unregister_outlet();
+			{
+				MutexLock lock(read_mutex);
+				read_build.reset(); // off the tree: no water to read
+			}
 		} break;
 		case NOTIFICATION_INTERNAL_PHYSICS_PROCESS: {
 			// Ground rays need the ground in the physics space, which it is by the first tick.
 			if (build_pending) {
 				_build();
+			} else if (read_build && !(read_build->xf == get_global_transform())) {
+				_publish_build(); // moved: the reads' snapshot carries the transform
 			}
 			_live_update(get_physics_process_delta_time());
+			_publish_live();
 			if (!Engine::get_singleton()->is_editor_hint()) {
 				body_contacts.update(
 						get_tree(), get_physics_process_delta_time(),
@@ -2063,9 +2077,9 @@ void PhysXRiver3D::_notification(int p_what) {
 // river in spate is deeper and faster), at most every 10 s.
 void PhysXRiver3D::_rain_response_update(double p_delta) {
 	if (const WorldWeather *ww = WorldContracts::weather()) {
-		flood_clock += p_delta * ww->time_scale() / 86400.0;
+		flood_clock.store(flood_clock.load(std::memory_order_relaxed) + p_delta * ww->time_scale() / 86400.0, std::memory_order_relaxed);
 	} else {
-		flood_clock += p_delta / 86400.0;
+		flood_clock.store(flood_clock.load(std::memory_order_relaxed) + p_delta / 86400.0, std::memory_order_relaxed);
 	}
 	rain_check -= p_delta;
 	if (rain_check > 0.0 || Engine::get_singleton()->is_editor_hint()) {
@@ -2230,7 +2244,7 @@ Vector2 PhysXRiver3D::_sediment_lookup(const LocalVector<Vector2> &p_field, cons
 	int i;
 	float t;
 	float n;
-	if (sed_lanes < 2 || (int)p_field.size() != (int)sections.size() * sed_lanes || !_locate(p_world_pos, i, t, n)) {
+	if (sed_lanes < 2 || (int)p_field.size() != (int)sections.size() * sed_lanes || !_locate(p_world_pos, i, t, n) || i + 1 >= (int)sections.size()) {
 		return Vector2();
 	}
 	Vector2 v[2];
@@ -2454,7 +2468,6 @@ void PhysXRiver3D::set_rain_response(bool p_enable) {
 }
 
 void PhysXRiver3D::_on_curve_changed() {
-	locate_generation.increment(); // the search reads the curve before the sections follow it
 	_queue_build();
 }
 
@@ -2558,10 +2571,58 @@ float PhysXRiver3D::_carve_target(const Section &p_sec, float p_n, float &r_mask
 }
 
 void PhysXRiver3D::_build() {
-	// _locate()'s memo holds answers of the old sections; answers found while they are rebuilt are not kept.
-	locate_generation.increment();
 	_build_inner();
-	locate_generation.increment();
+	if (!build_pending) {
+		_publish_build(); // the reads keep the last build's snapshot until this one is whole (or a retry finishes it)
+	}
+}
+
+void PhysXRiver3D::_publish_build() {
+	std::shared_ptr<ReadBuild> b;
+	const Ref<Curve3D> c = get_curve();
+	if (is_inside_tree() && c.is_valid() && sections.size() >= 2) {
+		b = std::make_shared<ReadBuild>();
+		b->sections = sections;
+		b->curve = c->duplicate();
+		b->curve->get_baked_length(); // baked here: the workers' reads only search it
+		b->xf = get_global_transform();
+		b->inv = b->xf.affine_inverse();
+		b->bank_margin = bank_margin;
+		b->cross_segments = cross_segments;
+		b->flood_season = flood_season;
+		b->flood_storm = flood_storm;
+		b->flood_storm_t = flood_storm_t;
+	}
+	MutexLock lock(read_mutex);
+	if (b) {
+		b->generation = ++read_serial;
+	}
+	read_build = b;
+}
+
+void PhysXRiver3D::_publish_live() {
+	std::shared_ptr<ReadLive> l;
+	if (live_configured) {
+		l = std::make_shared<ReadLive>();
+		l->n = live_grid_resolution;
+		l->size = live_domain_size;
+		l->center = live_center;
+		l->tilt = live_tilt;
+		l->height = live_height_cache;
+		l->velocity = live_velocity_cache;
+	}
+	MutexLock lock(read_mutex);
+	read_live = l;
+}
+
+std::shared_ptr<const PhysXRiver3D::ReadBuild> PhysXRiver3D::_read_build() const {
+	MutexLock lock(read_mutex);
+	return read_build;
+}
+
+std::shared_ptr<const PhysXRiver3D::ReadLive> PhysXRiver3D::_read_live() const {
+	MutexLock lock(read_mutex);
+	return read_live;
 }
 
 void PhysXRiver3D::_build_inner() {
@@ -4730,16 +4791,14 @@ Array PhysXRiver3D::get_waterfalls() const {
 }
 
 bool PhysXRiver3D::_locate_frame(LocateFrame &r_frame) const {
-	if ((int)sections.size() < 2 || !is_inside_tree()) {
+	r_frame.build = _read_build();
+	if (!r_frame.build || r_frame.build->sections.size() < 2 || r_frame.build->curve.is_null()) {
 		return false;
 	}
-	r_frame.curve_ref = get_curve();
-	if (r_frame.curve_ref.is_null()) {
-		return false;
-	}
-	r_frame.curve = r_frame.curve_ref.ptr();
-	r_frame.xf = get_global_transform();
-	r_frame.inv = r_frame.xf.affine_inverse();
+	r_frame.curve = r_frame.build->curve.ptr();
+	r_frame.xf = r_frame.build->xf;
+	r_frame.inv = r_frame.build->inv;
+	r_frame.live = _read_live();
 	return true;
 }
 
@@ -4752,13 +4811,12 @@ bool PhysXRiver3D::_locate_in(const LocateFrame &p_frame, const Vector3 &p_world
 	if (!p_world.is_finite()) {
 		return false;
 	}
-	const Transform3D &xf = p_frame.xf;
-	const Curve3D *curve = p_frame.curve;
-	const uint64_t gen = locate_generation.get();
+	const ReadBuild &rb = *p_frame.build;
+	const uint64_t gen = rb.generation; // the memo holds one snapshot's answers (its sections, curve, margin, transform)
 	const float fx = (float)p_world.x, fy = (float)p_world.y, fz = (float)p_world.z;
 	if ((real_t)fx != p_world.x || (real_t)fy != p_world.y || (real_t)fz != p_world.z) {
 		// Double builds: the key holds float bits, so only points a float holds exactly use the memo.
-		return _locate_compute(p_frame.inv.xform(p_world), curve, r_section, r_t, r_n);
+		return _locate_compute(rb, p_frame.inv.xform(p_world), r_section, r_t, r_n);
 	}
 	LocateKey key;
 	memcpy(&key.x, &fx, sizeof(float));
@@ -4767,12 +4825,13 @@ bool PhysXRiver3D::_locate_in(const LocateFrame &p_frame, const Vector3 &p_world
 	LocateShard &shard = locate_memo[LocateKeyHasher::hash(key) % LOCATE_SHARDS];
 	{
 		MutexLock lock(shard.mutex);
-		if (shard.generation != gen || shard.curve != curve || shard.margin != bank_margin || shard.xform != xf) {
+		if (shard.generation != gen) {
+			if (shard.generation > gen) {
+				// A reader still on an older snapshot: its answer is computed, not kept.
+				return _locate_compute(rb, p_frame.inv.xform(p_world), r_section, r_t, r_n);
+			}
 			shard.hits.clear();
 			shard.generation = gen;
-			shard.curve = curve;
-			shard.margin = bank_margin;
-			shard.xform = xf;
 		} else if (const LocateHit *h = shard.hits.getptr(key)) {
 			if (h->section < 0) {
 				return false;
@@ -4784,14 +4843,13 @@ bool PhysXRiver3D::_locate_in(const LocateFrame &p_frame, const Vector3 &p_world
 		}
 	}
 	LocateHit hit;
-	const bool inside = _locate_compute(p_frame.inv.xform(p_world), curve, hit.section, hit.t, hit.n);
+	const bool inside = _locate_compute(rb, p_frame.inv.xform(p_world), hit.section, hit.t, hit.n);
 	if (!inside) {
 		hit = LocateHit();
 	}
 	{
 		MutexLock lock(shard.mutex);
-		// Kept only when nothing the search read changed meanwhile.
-		if (locate_generation.get() == gen && shard.generation == gen && shard.curve == curve && shard.margin == bank_margin && shard.xform == xf) {
+		if (shard.generation == gen) {
 			if ((int)shard.hits.size() >= LOCATE_SHARD_MAX) {
 				shard.hits.clear();
 			}
@@ -4807,22 +4865,23 @@ bool PhysXRiver3D::_locate_in(const LocateFrame &p_frame, const Vector3 &p_world
 	return true;
 }
 
-bool PhysXRiver3D::_locate_compute(const Vector3 &p_local, const Curve3D *p_curve, int &r_section, float &r_t, float &r_n) const {
-	const int count = (int)sections.size();
-	const Curve3D *c = p_curve;
+bool PhysXRiver3D::_locate_compute(const ReadBuild &p_build, const Vector3 &p_local, int &r_section, float &r_t, float &r_n) const {
+	const LocalVector<Section> &secs = p_build.sections;
+	const int count = (int)secs.size();
+	const Curve3D *c = p_build.curve.ptr();
 	if (count < 2 || c == nullptr) {
 		return false;
 	}
 	const Vector3 local = p_local;
-	const float ds = sections[1].s - sections[0].s;
+	const float ds = secs[1].s - secs[0].s;
 	// The nearest point on the river's centre line, in plan.
 	const Vector3 flat_query(local.x, 0.0f, local.z);
 	float s = c->get_closest_offset(local);
 	const float x = s / ds;
 	int i = CLAMP((int)Math::floor(x), 0, count - 2);
 	float t = CLAMP(x - i, 0.0f, 1.0f);
-	const Section &a = sections[i];
-	const Section &b = sections[i + 1];
+	const Section &a = secs[i];
+	const Section &b = secs[i + 1];
 	const Vector3 centre = a.centre.lerp(b.centre, t);
 	const Vector3 side = a.side.lerp(b.side, t).normalized();
 	const Vector3 rel = flat_query - Vector3(centre.x, 0.0f, centre.z);
@@ -4833,7 +4892,7 @@ bool PhysXRiver3D::_locate_compute(const Vector3 &p_local, const Curve3D *p_curv
 		return false;
 	}
 	const float n = rel.dot(side);
-	const float half = 0.5f * Math::lerp(a.width, b.width, t) + bank_margin;
+	const float half = 0.5f * Math::lerp(a.width, b.width, t) + p_build.bank_margin;
 	if (Math::abs(n) > half) {
 		return false;
 	}
@@ -4843,15 +4902,48 @@ bool PhysXRiver3D::_locate_compute(const Vector3 &p_local, const Curve3D *p_curv
 	return true;
 }
 
+// _strip_at() on a snapshot: where a world point falls along and across the river, never refused (high_water_at).
+bool PhysXRiver3D::_strip_in(const LocateFrame &p_frame, const Vector3 &p_world, int &r_section, float &r_t, float &r_n) const {
+	const LocalVector<Section> &secs = p_frame.build->sections;
+	const int count = (int)secs.size();
+	if (!p_world.is_finite()) {
+		r_section = 0;
+		r_t = 0.0f;
+		r_n = 0.0f;
+		return false;
+	}
+	const Vector3 local = p_frame.inv.xform(p_world);
+	const float ds = secs[1].s - secs[0].s;
+	const float s = p_frame.curve->get_closest_offset(local);
+	const float x = s / ds;
+	const int i = CLAMP((int)Math::floor(x), 0, count - 2);
+	const float t = CLAMP(x - i, 0.0f, 1.0f);
+	const Section &a = secs[i];
+	const Section &b = secs[i + 1];
+	const Vector3 centre = a.centre.lerp(b.centre, t);
+	const Vector3 side = a.side.lerp(b.side, t).normalized();
+	const Vector3 rel = Vector3(local.x - centre.x, 0.0f, local.z - centre.z);
+	const Vector3 tangent(-side.z, 0.0f, side.x);
+	const float along = rel.dot(tangent);
+	r_section = i;
+	r_t = t;
+	r_n = rel.dot(side);
+	const float half = 0.5f * Math::lerp(a.width, b.width, t) + p_frame.build->bank_margin;
+	const bool past_end = (i == 0 && t <= 0.0f && along < -0.5f * ds) || (i == count - 2 && t >= 1.0f && along > 0.5f * ds);
+	return !past_end && Math::abs(r_n) <= half;
+}
+
 float PhysXRiver3D::sample_depth(const Vector3 &p_world_pos) const {
 	int i;
 	float t;
 	float n;
-	if (!_locate(p_world_pos, i, t, n)) {
+	LocateFrame frame;
+	if (!_locate_frame(frame) || !_locate_in(frame, p_world_pos, i, t, n)) {
 		return 0.0f;
 	}
-	return Math::lerp(cross_value(sections[i], sections[i].depth, n, bank_margin, cross_segments),
-			cross_value(sections[i + 1], sections[i + 1].depth, n, bank_margin, cross_segments), t);
+	const ReadBuild &rb = *frame.build;
+	return Math::lerp(cross_value(rb.sections[i], rb.sections[i].depth, n, rb.bank_margin, rb.cross_segments),
+			cross_value(rb.sections[i + 1], rb.sections[i + 1].depth, n, rb.bank_margin, rb.cross_segments), t);
 }
 
 float PhysXRiver3D::sample_height(const Vector3 &p_world_pos) const {
@@ -4869,54 +4961,65 @@ float PhysXRiver3D::_sample_height_in(const LocateFrame &p_frame, const Vector3 
 	if (!_locate_in(p_frame, p_world_pos, i, t, n)) {
 		return -Math::INF;
 	}
-	const float d = Math::lerp(cross_value(sections[i], sections[i].depth, n, bank_margin, cross_segments),
-			cross_value(sections[i + 1], sections[i + 1].depth, n, bank_margin, cross_segments), t);
+	const ReadBuild &rb = *p_frame.build;
+	const LocalVector<Section> &secs = rb.sections; // the snapshot's, not the node's (rebuilt on the physics tick)
+	const float margin = rb.bank_margin;
+	const int segs = rb.cross_segments;
+	const float d = Math::lerp(cross_value(secs[i], secs[i].depth, n, margin, segs),
+			cross_value(secs[i + 1], secs[i + 1].depth, n, margin, segs), t);
 	if (d <= 0.0f) {
 		return -Math::INF;
 	}
-	float local_y = Math::lerp(sections[i].surface + sections[i].tilt * n, sections[i + 1].surface + sections[i + 1].tilt * n, t);
-	if (!sections[i].wave_at.is_empty() && !sections[i + 1].wave_at.is_empty()) {
-		local_y += Math::lerp(cross_value(sections[i], sections[i].wave_at, n, bank_margin, cross_segments), cross_value(sections[i + 1], sections[i + 1].wave_at, n, bank_margin, cross_segments), t);
+	float local_y = Math::lerp(secs[i].surface + secs[i].tilt * n, secs[i + 1].surface + secs[i + 1].tilt * n, t);
+	if (!secs[i].wave_at.is_empty() && !secs[i + 1].wave_at.is_empty()) {
+		local_y += Math::lerp(cross_value(secs[i], secs[i].wave_at, n, margin, segs), cross_value(secs[i + 1], secs[i + 1].wave_at, n, margin, segs), t);
 	}
 	{
 		// The undular train (the shader draws a short one in the slope only, but bodies ride the real waves).
-		const Section &a = sections[i];
-		const float s = Math::lerp(a.s, sections[i + 1].s, t);
+		const Section &a = secs[i];
+		const float s = Math::lerp(a.s, secs[i + 1].s, t);
 		const float x = s - a.wave_s0;
 		if (a.wave_amp > 0.0f && x > 0.0f) {
 			local_y += a.wave_amp * Math::sin(a.wave_k * x) * Math::exp(-x / a.wave_decay) * MIN(x * a.wave_k / (float)Math::PI, 1.0f);
 		}
 	}
 	const Vector3 local = p_frame.inv.xform(p_world_pos);
-	return p_frame.xf.xform(Vector3(local.x, local_y, local.z)).y + _live_height_at(p_world_pos);
+	return p_frame.xf.xform(Vector3(local.x, local_y, local.z)).y + _live_height_in(p_frame.live.get(), p_world_pos);
 }
 
 Vector3 PhysXRiver3D::sample_flow(const Vector3 &p_world_pos) const {
 	int i;
 	float t;
 	float n;
-	if (!_locate(p_world_pos, i, t, n)) {
+	LocateFrame frame;
+	if (!_locate_frame(frame) || !_locate_in(frame, p_world_pos, i, t, n)) {
 		return Vector3();
 	}
-	const float v = Math::lerp(cross_value(sections[i], sections[i].speed_at, n, bank_margin, cross_segments),
-			cross_value(sections[i + 1], sections[i + 1].speed_at, n, bank_margin, cross_segments), t);
-	const float a = Math::lerp(cross_value(sections[i], sections[i].across_at, n, bank_margin, cross_segments),
-			cross_value(sections[i + 1], sections[i + 1].across_at, n, bank_margin, cross_segments), t);
-	const Vector3 side = sections[i].side.lerp(sections[i + 1].side, t).normalized();
+	const ReadBuild &rb = *frame.build;
+	const LocalVector<Section> &secs = rb.sections; // the snapshot's, not the node's (rebuilt on the physics tick)
+	const float margin = rb.bank_margin;
+	const int segs = rb.cross_segments;
+	const float v = Math::lerp(cross_value(secs[i], secs[i].speed_at, n, margin, segs),
+			cross_value(secs[i + 1], secs[i + 1].speed_at, n, margin, segs), t);
+	const float a = Math::lerp(cross_value(secs[i], secs[i].across_at, n, margin, segs),
+			cross_value(secs[i + 1], secs[i + 1].across_at, n, margin, segs), t);
+	const Vector3 side = secs[i].side.lerp(secs[i + 1].side, t).normalized();
 	const Vector3 tangent(-side.z, 0.0f, side.x);
-	const Vector2 live = _live_velocity_at(p_world_pos);
-	return get_global_transform().basis.xform(tangent * v + side * a) + Vector3(live.x, 0.0f, live.y);
+	const Vector2 live = _live_velocity_in(frame.live.get(), p_world_pos);
+	return frame.xf.basis.xform(tangent * v + side * a) + Vector3(live.x, 0.0f, live.y);
 }
 
 float PhysXRiver3D::sample_foam(const Vector3 &p_world_pos) const {
 	int i;
 	float t;
 	float n;
-	if (!_locate(p_world_pos, i, t, n)) {
+	LocateFrame frame;
+	if (!_locate_frame(frame) || !_locate_in(frame, p_world_pos, i, t, n)) {
 		return 0.0f;
 	}
-	return Math::lerp(cross_value(sections[i], sections[i].foam_at, n, bank_margin, cross_segments),
-			cross_value(sections[i + 1], sections[i + 1].foam_at, n, bank_margin, cross_segments), t);
+	const ReadBuild &rb = *frame.build;
+	return Math::lerp(cross_value(rb.sections[i], rb.sections[i].foam_at, n, rb.bank_margin, rb.cross_segments),
+			cross_value(rb.sections[i + 1], rb.sections[i + 1].foam_at, n, rb.bank_margin, rb.cross_segments), t);
 }
 
 float PhysXRiver3D::get_length() const {
@@ -5082,42 +5185,54 @@ void PhysXRiver3D::_flood_marks_update() {
 		flood_season[i] = sec.surface - d + d * Math::pow(q_base * flood_peak_ratio / q, 0.40f);
 		if (rain_discharge > 0.0f && d > 0.0f && sec.surface > flood_storm[i]) {
 			flood_storm[i] = sec.surface;
-			flood_storm_t[i] = flood_clock;
+			flood_storm_t[i] = flood_clock.load(std::memory_order_relaxed);
 		}
 	}
 }
 
 Vector4 PhysXRiver3D::get_high_water_at(const Vector3 &p_world_pos) const {
 	const Vector4 none(-Math::INF, -1.0f, 0.0f, 0.0f);
-	const int count = (int)sections.size();
-	if (count < 2 || (int)flood_season.size() != count || (int)flood_storm.size() != count) {
+	LocateFrame frame;
+	if (!_locate_frame(frame)) {
+		return none;
+	}
+	// The snapshot's (read from vegetation workers while the physics tick rebuilds the node's).
+	const ReadBuild &rb = *frame.build;
+	const LocalVector<Section> &secs = rb.sections;
+	const LocalVector<float> &season = rb.flood_season;
+	const LocalVector<float> &storm_v = rb.flood_storm;
+	const LocalVector<double> &storm_tv = rb.flood_storm_t;
+	const float margin = rb.bank_margin;
+	const int count = (int)secs.size();
+	if ((int)season.size() != count || (int)storm_v.size() != count || (int)storm_tv.size() != count) {
 		return none;
 	}
 	int i;
 	float t;
 	float n;
-	_strip_at(p_world_pos, i, t, n);
+	_strip_in(frame, p_world_pos, i, t, n);
 	if ((i == 0 && t <= 0.0f) || (i == count - 2 && t >= 1.0f) || !Math::is_finite(n)) {
 		return none;
 	}
-	const Section &a = sections[i];
-	const Section &b = sections[i + 1];
+	const Section &a = secs[i];
+	const Section &b = secs[i + 1];
 	// The floodplain: three of the flood's half-widths (width ~ Q^0.26) either side; past it the valley side
 	// stands above any mark.
 	const float half = 0.5f * Math::lerp(a.width, b.width, t) * Math::pow(flood_peak_ratio, 0.26f);
-	if (Math::abs(n) > 3.0f * half + bank_margin) {
+	if (Math::abs(n) > 3.0f * half + margin) {
 		return none;
 	}
-	float local_y = Math::lerp(flood_season[i], flood_season[i + 1], t);
+	float local_y = Math::lerp(season[i], season[i + 1], t);
 	const int doy = WorldContracts::weather() ? WorldContracts::weather()->day_of_year() : 135;
 	float age = float(Math::posmod(doy - flood_peak_day, 365));
-	const float storm = Math::lerp(flood_storm[i], flood_storm[i + 1], t);
-	const double storm_t = MAX(flood_storm_t[i], flood_storm_t[i + 1]);
-	if (Math::is_finite(storm) && storm > local_y && flood_clock - storm_t < 365.0) {
+	const float storm = Math::lerp(storm_v[i], storm_v[i + 1], t);
+	const double storm_t = MAX(storm_tv[i], storm_tv[i + 1]);
+	const double clock = flood_clock.load(std::memory_order_relaxed);
+	if (Math::is_finite(storm) && storm > local_y && clock - storm_t < 365.0) {
 		local_y = storm;
-		age = float(flood_clock - storm_t);
+		age = float(clock - storm_t);
 	}
-	const Transform3D xf = get_global_transform();
+	const Transform3D &xf = frame.xf;
 	const Vector3 local = xf.affine_inverse().xform(p_world_pos);
 	const float y = xf.xform(Vector3(local.x, local_y, local.z)).y;
 	const Vector3 side = a.side.lerp(b.side, t).normalized();
