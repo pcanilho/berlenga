@@ -11685,6 +11685,7 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 	// deformed surfaces' copies and swept spheres, the multimesh merges, the cage transforms.
 	RENDER_TIMESTAMP("RT Gather Instances");
 	builder.gather_instances(_open_plan_arena(state, p_render_data, ctx));
+	cpu_t[2] = cpu_stats_interval > 0 ? OS::get_singleton()->get_ticks_usec() : 0;
 	RENDER_TIMESTAMP("RT Multimesh Merge");
 	builder.add_multimesh_surfaces();
 	cpu_t[3] = cpu_stats_interval > 0 ? OS::get_singleton()->get_ticks_usec() : 0;
