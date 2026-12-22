@@ -177,8 +177,11 @@ protected:
 	 * To prevent unbounded growth of the cache, cache entries are automatically freed when
 	 * there are no more references to the MDLibrary associated with the cache entry.
 	 */
+	// Shaders are created on worker threads and freed on the render thread, so the cache is locked (recursive: a
+	// library dropped while the lock is held frees its entry through shader_cache_free_entry()).
+	Mutex _shader_cache_mutex;
 	HashMap<SHA256Digest, ShaderCacheEntry *> _shader_cache;
-	void shader_cache_free_entry(const SHA256Digest &key);
+	void shader_cache_free_entry(ShaderCacheEntry *p_entry);
 
 public:
 	virtual Error initialize(uint32_t p_device_index, uint32_t p_frame_count) override = 0;
