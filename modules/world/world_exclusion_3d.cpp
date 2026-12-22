@@ -26,6 +26,17 @@
 #include "scene/resources/curve.h"
 
 LocalVector<WorldExclusion3D *> WorldExclusion3D::registry;
+LocalVector<WorldExclusionSource *> WorldExclusion3D::sources;
+
+void WorldExclusion3D::register_source(WorldExclusionSource *p_source) {
+	if (p_source && !sources.has(p_source)) {
+		sources.push_back(p_source);
+	}
+}
+
+void WorldExclusion3D::unregister_source(WorldExclusionSource *p_source) {
+	sources.erase(p_source);
+}
 
 namespace {
 inline float edge_weight(real_t p_inside, real_t p_fade) {
@@ -72,6 +83,14 @@ float WorldExclusionShape::keep_out(const Vector2 &p_xz) const {
 			}
 			const bool inside = Geometry2D::is_point_in_polygon(p_xz, points);
 			return inside ? edge_weight(d, fade) : 0.0f;
+		}
+		case TYPE_GRID: {
+			const Vector2 l = to_local.xform(p_xz);
+			const int i = int(Math::round(l.x)), j = int(Math::round(l.y));
+			if (i < 0 || j < 0 || i >= grid_size.x || j >= grid_size.y || grid.size() < grid_size.x * grid_size.y) {
+				return 0.0f;
+			}
+			return (grid[j * grid_size.x + i] & grid_kind) ? 1.0f : 0.0f;
 		}
 		case TYPE_TRACK: {
 			real_t d = 1e30;
@@ -144,6 +163,13 @@ void WorldExclusion3D::read_all(uint32_t p_kind, LocalVector<WorldExclusionShape
 			if (s.bounds.has_area()) {
 				r_shapes.push_back(s);
 			}
+		}
+	}
+	for (const WorldExclusionSource *src : sources) {
+		const uint32_t from = r_shapes.size();
+		src->exclusion_shapes(p_kind, r_shapes);
+		for (uint32_t i = from; i < r_shapes.size(); i++) {
+			r_shapes[i].grid_kind = p_kind;
 		}
 	}
 }
