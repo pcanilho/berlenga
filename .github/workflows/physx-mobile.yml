@@ -1,0 +1,207 @@
+name: PhysX mobile (Android + iOS)
+
+# Cross-builds the CPU-only PhysX 5 SDK, Blast and Flow for Android and iOS
+# arm64, runs a PhysX smoke test (Android, under qemu), and builds the engine's
+# Android and iOS templates with the godot_physx module linked in. Flow's
+# shader headers come from its Linux build, made once in the phone-sdk job.
+# Research and findings: docs/ideas/physx-mobile.md.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Commit or branch to build
+        required: false
+      mac_runner:
+        description: Runner label for the iOS job (macos-15-intel, macos-26, ...)
+        required: false
+  push:
+    branches: [claude/project-thread-fnbijr]
+    paths:
+      - modules/godot_physx/**
+      - .github/workflows/physx-mobile.yml
+      - .github/actions/physx-sdk/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: physx-mobile-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  phone-sdk:
+    name: Android SDKs (PhysX + Blast + Flow) and Flow's shader headers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Build the PhysX SDKs (Android arm64, CPU only)
+        uses: ./.github/actions/physx-sdk
+        with:
+          platform: android
+
+      - name: Collect Flow's shader headers
+        run: cp -R "$GITHUB_WORKSPACE/../physx-sdk/flow/_generated/linux-x86_64/release" "$RUNNER_TEMP/flow-generated"
+
+      - name: Upload Flow's shader headers for the iOS build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: flow-generated
+          path: ${{ runner.temp }}/flow-generated
+          if-no-files-found: error
+          retention-days: 3
+
+  android:
+    name: Android arm64 (PhysX + Blast + Flow + template)
+    needs: phone-sdk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Restore build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: physx-mobile-android|${{ github.sha }}
+          restore-keys: |
+            physx-mobile-android|
+            precheck-android|
+            release-android-template_debug-single|
+
+      - name: Setup Python and SCons
+        uses: ./.github/actions/godot-deps
+
+      - name: Android NDK, qemu
+        run: |
+          ndk=$(python3 -c "import sys; sys.path.insert(0, 'platform/android'); import detect; print(detect.get_ndk_version())")
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ndk" > /dev/null
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$ndk" >> "$GITHUB_ENV"
+          sudo apt-get update -q && sudo apt-get install -y -q qemu-user-static > /dev/null
+
+      - name: PhysX SDKs (Android arm64, from the phone-sdk job's cache)
+        uses: ./.github/actions/physx-sdk
+        with:
+          platform: android
+
+      - name: SDK paths
+        run: |
+          root="$(cd "$GITHUB_WORKSPACE/.." && pwd)/physx-sdk"
+          echo "PHYSX_SDK=$root/physx/install/android-arm64-godot/PhysX" >> "$GITHUB_ENV"
+
+      - name: PhysX smoke test (Android binary under qemu)
+        run: |
+          tc="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          lib="$PHYSX_SDK/bin/linux.aarch64/release"
+          "$tc/aarch64-linux-android24-clang++" -O2 -static -DNDEBUG -DPX_PHYSX_STATIC_LIB -I"$PHYSX_SDK/include" \
+            modules/godot_physx/tests/mobile/physx_smoke.cpp -L"$lib" -lPhysXExtensions_static_64 -lPhysX_static_64 \
+            -lPhysXPvdSDK_static_64 -lPhysXCooking_static_64 -lPhysXCommon_static_64 -lPhysXFoundation_static_64 \
+            -o "$RUNNER_TEMP/physx_smoke"
+          qemu-aarch64-static "$RUNNER_TEMP/physx_smoke"
+
+      - name: Build the Android template with godot_physx (arm64)
+        run: |
+          scons platform=android arch=arm64 target=template_debug optimize=speed lto=none debug_symbols=no \
+            generate_android_binaries=no $PHYSX_SCONS_ARGS cache_path="$SCONS_CACHE" cache_limit=7
+          ls -la platform/android/java/lib/libs/debug/arm64-v8a/ || true
+          # The module's classes, Blast and Flow must be in the binary. The template is stripped (no
+          # symbol table), so look for the registered class names, Blast's exported C API and Flow's
+          # op names instead.
+          so=platform/android/java/lib/libs/debug/arm64-v8a/libgodot_android.so
+          classes=$(strings "$so" | grep -cE '^PhysX[A-Z][A-Za-z]+3D$')
+          blast=$(strings "$so" | grep -c '^NvBlastAssetCreateFamily$')
+          flow=$(strings "$so" | grep -c 'NvFlow')
+          echo "PhysX node classes: $classes, Blast C API: $blast, Flow strings: $flow"
+          test "$classes" -ge 20 && test "$blast" -ge 1 && test "$flow" -ge 100
+
+      - name: Save build cache
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: physx-mobile-android|${{ github.sha }}
+        continue-on-error: true
+
+  ios:
+    name: iOS arm64 (PhysX + Blast + Flow + template, build only)
+    needs: phone-sdk
+    # Hosted Apple Silicon Macs were not being acquired (Dec 2026); an Intel Mac cross-builds iOS arm64 the same way.
+    runs-on: ${{ inputs.mac_runner || 'macos-15-intel' }}
+    timeout-minutes: 300
+    env:
+      SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Restore build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: physx-mobile-ios|${{ github.sha }}
+          restore-keys: |
+            physx-mobile-ios|
+            release-ios-templates|
+
+      - name: Setup Python and SCons
+        uses: ./.github/actions/godot-deps
+
+      - name: Flow's shader headers (from the phone-sdk job)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: flow-generated
+          path: ${{ runner.temp }}/flow-generated
+
+      - name: Build the PhysX SDKs (iOS arm64, CPU only)
+        uses: ./.github/actions/physx-sdk
+        with:
+          platform: ios
+          flow-generated: ${{ runner.temp }}/flow-generated
+
+      - name: SDK paths
+        run: |
+          root="$(cd "$GITHUB_WORKSPACE/.." && pwd)/physx-sdk"
+          echo "PHYSX_SDK=$root/physx/install/ios-arm64-godot/PhysX" >> "$GITHUB_ENV"
+
+      - name: PhysX smoke test (link check for an iOS device)
+        run: |
+          lib="$PHYSX_SDK/bin/linux.aarch64/release"
+          xcrun -sdk iphoneos clang++ -arch arm64 -miphoneos-version-min=14.0 -std=c++17 -O2 -DNDEBUG -DPX_PHYSX_STATIC_LIB \
+            -I"$PHYSX_SDK/include" modules/godot_physx/tests/mobile/physx_smoke.cpp -L"$lib" -lPhysXExtensions_static_64 \
+            -lPhysX_static_64 -lPhysXPvdSDK_static_64 -lPhysXCooking_static_64 -lPhysXCommon_static_64 \
+            -lPhysXFoundation_static_64 -o "$RUNNER_TEMP/physx_smoke_ios"
+          file "$RUNNER_TEMP/physx_smoke_ios"
+
+      - name: Setup Vulkan SDK
+        run: sh misc/scripts/install_vulkan_sdk_macos.sh
+
+      - name: Build the iOS template with godot_physx (device, build only)
+        run: |
+          scons platform=ios arch=arm64 target=template_debug optimize=speed lto=none debug_symbols=no \
+            $PHYSX_SCONS_ARGS cache_path="$SCONS_CACHE" cache_limit=7
+          ls -la bin/
+          # The template archive must carry PhysX, Blast and Flow (merged in by platform/ios/SCsub's libtool step).
+          lib=$(ls bin/libgodot.ios.template_debug.arm64.a)
+          nm "$lib" 2>/dev/null | grep -c " T .*PxCreatePhysics"
+          nm "$lib" 2>/dev/null | grep -c " T _NvBlastAssetCreateFamily"
+          nm "$lib" 2>/dev/null | grep -c " T _NvFlowGetOpList"
+
+      - name: Save build cache
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: physx-mobile-ios|${{ github.sha }}
+        continue-on-error: true

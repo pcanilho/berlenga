@@ -2927,6 +2927,9 @@
 		<constant name="SUPPORTS_COMPUTE_SHADER_DERIVATIVES" value="18" enum="Features">
 			Support for derivatives in compute shaders over 2x2 quads of a workgroup ([code]dFdx[/code], [code]fwidth[/code] and implicit level of detail texture reads). On Vulkan, requires [code]VK_KHR_compute_shader_derivatives[/code] or [code]VK_NV_compute_shader_derivatives[/code] and its [code]computeDerivativeGroupQuads[/code] feature. Shaders enable it with [code]#extension GL_NV_compute_shader_derivatives[/code] and [code]layout(derivative_group_quadsNV) in;[/code].
 		</constant>
+		<constant name="SUPPORTS_STORAGE_IMAGE_WITHOUT_FORMAT" value="22" enum="Features">
+			Support for reading and writing storage images in shaders that declare no image format. On Vulkan, requires the [code]shaderStorageImageReadWithoutFormat[/code] and [code]shaderStorageImageWriteWithoutFormat[/code] features. On Metal, requires read-write texture tier 2 (A13 and later).
+		</constant>
 		<constant name="LIMIT_MAX_BOUND_UNIFORM_SETS" value="0" enum="Limit">
 			Maximum number of uniform sets that can be bound at a given time.
 		</constant>

@@ -1,0 +1,65 @@
+diff --git a/physx/source/foundation/unix/FdUnixMutex.cpp b/physx/source/foundation/unix/FdUnixMutex.cpp
+index 564e610..a32453c 100644
+--- a/physx/source/foundation/unix/FdUnixMutex.cpp
++++ b/physx/source/foundation/unix/FdUnixMutex.cpp
+@@ -49,8 +49,10 @@ PX_FORCE_INLINE bool isLegalProtocol(const int mutexProtocol)
+ 	return
+ 	(
+ 		(PTHREAD_PRIO_NONE == mutexProtocol) ||
+-		(PTHREAD_PRIO_INHERIT == mutexProtocol) ||
+-		((PTHREAD_PRIO_PROTECT == mutexProtocol) &&  ((sched_getscheduler(0) == SCHED_FIFO) || (sched_getscheduler(0) == SCHED_RR)))
++		(PTHREAD_PRIO_INHERIT == mutexProtocol)
++#if !defined(__ANDROID__) // bionic has no priority-ceiling (PRIO_PROTECT) mutexes
++		|| ((PTHREAD_PRIO_PROTECT == mutexProtocol) &&  ((sched_getscheduler(0) == SCHED_FIFO) || (sched_getscheduler(0) == SCHED_RR)))
++#endif
+ 	);
+ }
+ 
+@@ -91,9 +93,12 @@ PxMutexImpl::PxMutexImpl()
+ 	pthread_mutexattr_t attr;
+ 	pthread_mutexattr_init(&attr);
+ 	pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+-#if PX_LINUX
++#if PX_LINUX && !defined(__ANDROID__)
+ 	pthread_mutexattr_setprotocol(&attr, gMutexProtocol);
+ 	pthread_mutexattr_setprioceiling(&attr, 0);
++#elif defined(__ANDROID__) && __ANDROID_API__ >= 28
++	// bionic supports PTHREAD_PRIO_NONE / PTHREAD_PRIO_INHERIT from API 28.
++	pthread_mutexattr_setprotocol(&attr, gMutexProtocol);
+ #endif
+ 	pthread_mutex_init(&getMutex(this)->lock, &attr);
+ 	pthread_mutexattr_destroy(&attr);
+diff --git a/physx/source/foundation/unix/FdUnixThread.cpp b/physx/source/foundation/unix/FdUnixThread.cpp
+index e540c3e..c3e4e95 100644
+--- a/physx/source/foundation/unix/FdUnixThread.cpp
++++ b/physx/source/foundation/unix/FdUnixThread.cpp
+@@ -32,9 +32,12 @@
+ #include "foundation/PxThread.h"
+ 
+ #include <math.h>
+-#if !PX_APPLE_FAMILY && !defined(__CYGWIN__) && !PX_EMSCRIPTEN
++#if !PX_APPLE_FAMILY && !defined(__CYGWIN__) && !PX_EMSCRIPTEN && !defined(__ANDROID__)
+ #include <bits/local_lim.h> // PTHREAD_STACK_MIN
+ #endif
++#if defined(__ANDROID__)
++#include <limits.h> // bionic: PTHREAD_STACK_MIN
++#endif
+ #include <stdio.h>
+ #include <pthread.h>
+ #include <unistd.h>
+@@ -244,8 +247,15 @@ __attribute__((noreturn))
+ 
+ void PxThreadImpl::kill()
+ {
++#if !defined(__ANDROID__)
+ 	if(getThread(this)->state == ePxThreadStarted)
+ 		pthread_cancel(getThread(this)->thread);
++#else
++	// Bionic has no pthread_cancel; a thread can only be asked to quit
++	// (signalQuit) and joined. PhysX's own dispatcher never calls kill().
++	if(getThread(this)->state == ePxThreadStarted)
++		PxGetFoundation().error(PxErrorCode::eDEBUG_WARNING, __FILE__, __LINE__, "PxThreadImpl::kill(): not supported on Android, use signalQuit()");
++#endif
+ 	getThread(this)->state = ePxThreadStopped;
+ }
+ 
