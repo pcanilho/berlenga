@@ -35,7 +35,9 @@ defaults to the host OS (windows / linuxbsd).
 PhysX 5, so this drives the SDK's Linux CMake files directly with the Android
 NDK toolchain (ANDROID_NDK_ROOT, or ANDROID_HOME/ndk/<version Godot asks for>)
 or Xcode's iOS SDK (on a Mac). --blast then builds Blast's four libraries as
-static archives with build_blast_plain.py. --gpu and --flow are desktop only.
+static archives with build_blast_plain.py, and --flow builds Flow as one static
+archive with build_flow_plain.py (shader headers from a Linux Flow build, see
+--flow-generated). --gpu is desktop only.
 
     python modules/godot_physx/misc/build_physx.py --platform android --blast
     scons platform=android arch=arm64 target=template_release physx_sdk=<printed> blast_sdk=<printed>
@@ -81,6 +83,12 @@ def main():
         help="also build NVIDIA Flow (nvflow + nvflowext) from this same checkout's flow/ subdirectory",
     )
     ap.add_argument(
+        "--flow-generated",
+        metavar="DIR",
+        help="with --platform android|ios --flow: Flow's generated shader headers (flow/_generated/<host>/release) "
+        "from a Windows or Linux build; default: build them here with flow/build.sh (Linux hosts only)",
+    )
+    ap.add_argument(
         "--platform",
         choices=["windows", "linuxbsd", "android", "ios"],
         default="windows" if os.name == "nt" else "linuxbsd",
@@ -97,8 +105,8 @@ def main():
     args = ap.parse_args()
 
     mobile = args.platform in ("android", "ios")
-    if mobile and (args.gpu or args.flow):
-        sys.exit("--gpu and --flow are desktop only (CUDA / desktop Flow libraries); Android and iOS are CPU only")
+    if mobile and args.gpu:
+        sys.exit("--gpu is desktop only (CUDA); Android and iOS are CPU only")
 
     if mobile:
         preset_base = args.platform + "-arm64-godot"
@@ -409,6 +417,42 @@ def build_mobile(args, src, physx, preset):
             scons_args.append("blast_sdk=" + blast_sdk.replace("\\", "/"))
             print("Blast SDK (static) ready:")
             print("    " + blast_sdk)
+
+    if args.flow:
+        # Flow's shader tools run on Windows/Linux only. Their SPIR-V is the same for every
+        # target, so a host build's generated headers feed the phone build of Flow's C++.
+        flow_dir = os.path.join(src, "flow")
+        gen = args.flow_generated
+        if not gen:
+            if sys.platform != "linux":
+                sys.exit("--flow for %s on this host needs --flow-generated (headers from a Linux Flow build)" % args.platform)
+            flow_script = os.path.join(flow_dir, "build_aarch64.sh" if platform.machine() == "aarch64" else "build.sh")
+            # The editor target can fail on headless hosts; the libraries and headers come first.
+            subprocess.call(["bash", flow_script], cwd=flow_dir)
+            gen = os.path.join(flow_dir, "_generated", "linux-" + platform.machine(), "release")
+        if not os.path.isdir(os.path.join(gen, "nvflow", "shaders")):
+            sys.exit("no generated Flow shader headers at " + gen)
+        flow_out = os.path.join(flow_dir, "_build", args.platform + "-arm64", "release")
+        plain = [
+            sys.executable,
+            os.path.join(HERE, "build_flow_plain.py"),
+            flow_dir,
+            flow_out,
+            "--generated",
+            os.path.abspath(gen),
+            "--cxx",
+            blast_cxx,
+            "--ar",
+            blast_ar,
+            "--jobs",
+            str(args.jobs),
+        ]
+        if blast_flags:
+            plain += ["--cxxflags=" + blast_flags]
+        run(plain, cwd=flow_dir)
+        scons_args.append("flow_sdk=" + flow_dir.replace("\\", "/"))
+        print("Flow (static, %s arm64) ready:" % args.platform)
+        print("    " + flow_out)
 
     print()
     print("Build the module with:")

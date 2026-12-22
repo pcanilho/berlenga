@@ -211,10 +211,18 @@ if blast_sdk:
 # them -- the Flow nodes just warn and stay inert. The DLLs are copied next to
 # the binary here for convenience.
 flow_sdk = ARGUMENTS.get("flow_sdk", os.environ.get("FLOW_SDK", ""))
+flow_static = ""
 if flow_sdk and env["platform"] in ("android", "ios"):
-    # Flow loads desktop nvflow/nvflowext libraries at run time; NVIDIA ships no
-    # Android or iOS build, so phones get no Flow (see docs/ideas/physx-mobile.md).
-    raise SystemExit("godot_physx: flow_sdk= is desktop only; leave it unset for Android and iOS builds.")
+    # Phones: NVIDIA ships no Android/iOS Flow, so misc/build_flow_plain.py builds
+    # nvflow + nvflowext as one static archive (Flow's C++ for the phone, the SPIR-V
+    # from a desktop build), linked in instead of loaded at run time. Flow then runs
+    # on Godot's RenderingDevice as on desktop. See docs/ideas/physx-mobile.md.
+    flow_static = os.path.join(flow_sdk, "_build", env["platform"] + "-arm64", "release", "libnvflow_static.a")
+    if not os.path.isfile(flow_static):
+        raise SystemExit(
+            "godot_physx: no static Flow at '%s'. Build it with misc/build_physx.py --platform %s --flow."
+            % (flow_static, env["platform"])
+        )
 if flow_sdk:
     flow_inc = os.path.join(flow_sdk, "include")
     if not os.path.isdir(os.path.join(flow_inc, "nvflowext")):
@@ -226,6 +234,12 @@ if flow_sdk:
     # ("nvflow/nanovdb/PNanoVDB.h" from the include root).
     env_physx.Append(CPPPATH=[flow_inc, os.path.join(flow_inc, "nvflow"), os.path.join(flow_inc, "nvflowext")])
     env_physx.Append(CPPDEFINES=["GODOT_PHYSX_FLOW"])
+    if flow_static:
+        env_physx.Append(CPPDEFINES=["GODOT_PHYSX_FLOW_STATIC"])
+        if env["platform"] == "ios":
+            env.Append(LIBS=[env.File(flow_static)])  # merged into the template archive, like PhysX
+        else:
+            env.Append(LIBPATH=[os.path.dirname(flow_static)], LIBS=["nvflow_static"])
     if env["tests"]:
         # The module's doctest headers compile in tests/, outside env_physx (tests/test_flow_loader.h).
         env.Append(CPPDEFINES=["GODOT_PHYSX_FLOW"])

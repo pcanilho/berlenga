@@ -61,7 +61,7 @@ char load_error[512] = {};
 // Flow's grids and contexts aren't thread-safe.
 std::mutex device_mutex;
 
-void on_load_error(const char *p_str, void *) {
+[[maybe_unused]] void on_load_error(const char *p_str, void *) {
 	snprintf(load_error, sizeof(load_error), "%s", p_str);
 }
 
@@ -190,11 +190,30 @@ bool acquire_library_named(const char *p_nvflow, const char *p_nvflowext, char *
 	}
 	Library *l = new Library();
 	load_error[0] = '\0';
+#ifdef GODOT_PHYSX_FLOW_STATIC
+	// Phones: Flow is linked into the engine (misc/build_flow_plain.py), so take the entry points
+	// the loader would look up by name directly. Flow's own Vulkan/CPU devices are not built; the
+	// grid runs on our RenderingDevice context like on desktop.
+	(void)p_nvflow;
+	(void)p_nvflowext;
+	NvFlowReflectClear(&l->loader, sizeof(NvFlowLoader));
+	NvFlowOpList_duplicate(&l->loader.opList, NvFlowGetOpList());
+	l->loader.opList_orig = NvFlowGetOpList();
+	NvFlowExtOpList_duplicate(&l->loader.extOpList, NvFlowGetExtOpList());
+	l->loader.extOpList_orig = NvFlowGetExtOpList();
+	NvFlowGridInterface_duplicate(&l->loader.gridInterface, NvFlowGetGridInterface());
+	NvFlowGridParamsInterface_duplicate(&l->loader.gridParamsInterface, NvFlowGetGridParamsInterface());
+	NvFlowContextOptInterface_duplicate(&l->loader.contextOptInterface, NvFlowGetContextOptInterface());
+	// Non-null markers: nothing was dlopen()ed, release_library() skips the unload.
+	l->loader.module_nvflow = l;
+	l->loader.module_nvflowext = l;
+#else
 	if (p_nvflow != nullptr && p_nvflowext != nullptr) {
 		NvFlowLoaderInitCustom(&l->loader, on_load_error, nullptr, p_nvflow, p_nvflow, p_nvflowext, p_nvflowext);
 	} else {
 		NvFlowLoaderInit(&l->loader, on_load_error, nullptr);
 	}
+#endif
 	// Both libraries loaded, and they hand out the entry points we call (an old or mismatched build can
 	// load and still lack them).
 	const bool loaded = l->loader.module_nvflow != nullptr && l->loader.module_nvflowext != nullptr;
@@ -210,6 +229,7 @@ bool acquire_library_named(const char *p_nvflow, const char *p_nvflowext, char *
 		} else {
 			snprintf(r_error, p_error_size, "the Flow libraries next to the executable are missing entry points (a different Flow version?)");
 		}
+#ifndef GODOT_PHYSX_FLOW_STATIC
 		// Close only what opened: NvFlowLoaderDestroy() closes both handles unconditionally, and
 		// dlclose(NULL) crashes.
 		if (l->loader.module_nvflow != nullptr) {
@@ -218,6 +238,7 @@ bool acquire_library_named(const char *p_nvflow, const char *p_nvflowext, char *
 		if (l->loader.module_nvflowext != nullptr) {
 			NvFlowFreeLibrary(l->loader.module_nvflowext);
 		}
+#endif
 		delete l;
 		return false;
 	}
@@ -231,7 +252,9 @@ void release_library() {
 	if (library == nullptr || --library->refs > 0) {
 		return;
 	}
+#ifndef GODOT_PHYSX_FLOW_STATIC
 	NvFlowLoaderDestroy(&library->loader);
+#endif
 	delete library;
 	library = nullptr;
 	// The shared pipelines go with the last Flow node, on the render thread (after its queued grid work).
