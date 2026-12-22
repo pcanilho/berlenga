@@ -31,6 +31,9 @@
 #include "scene/resources/image_texture.h"
 #include "scene/resources/material.h"
 
+#include <atomic>
+#include <memory>
+
 class MeshInstance3D;
 class Texture2DRD;
 
@@ -127,7 +130,7 @@ private:
 	// stage it reached in the last year, both as local surface heights; flood_clock counts the weather's days.
 	float flood_peak_ratio = 6.0f;
 	int flood_peak_day = 110;
-	double flood_clock = 0.0;
+	std::atomic<double> flood_clock{ 0.0 }; // advanced on the physics tick, read by high_water_at on any thread
 	LocalVector<float> flood_season;
 	LocalVector<float> flood_storm;
 	LocalVector<double> flood_storm_t;
@@ -294,8 +297,6 @@ private:
 	void _measure_outlet(PhysicsDirectSpaceState3D *p_space, const Ref<Curve3D> &p_curve, float p_ds);
 	void _unregister_outlet();
 	void _on_target_rebuilt();
-	Vector2 _live_velocity_at(const Vector3 &p_world) const;
-	float _live_height_at(const Vector3 &p_world) const;
 	bool _ground_at(PhysicsDirectSpaceState3D *p_space, const Vector3 &p_local, float &r_y, uint32_t p_mask) const;
 	bool _base_ground_at(PhysicsDirectSpaceState3D *p_space, const Vector3 &p_local, float &r_y) const;
 	float _carve_target(const Section &p_sec, float p_n, float &r_mask) const;
@@ -303,8 +304,42 @@ private:
 	// What _locate() reads of the node, taken once: a batch of reads (contract_water_heights_at) takes it once for
 	// all its points, instead of a Ref copy of the curve and the global transform per point (on workers, the curve's
 	// reference count was one shared counter every thread wrote to, issue 431).
+	// What the water reads (height, depth, flow, foam, high water) see: the last finished build and the live window's
+	// last read-back, each published whole. WorldWater is read from workers the main thread does not wait on
+	// (vegetation streaming); a rebuild clears and refills `sections` on the physics tick, and a read in between indexed
+	// an empty list. Readers hold the snapshot they took; the main thread swaps in the next under read_mutex.
+	struct ReadBuild {
+		LocalVector<Section> sections;
+		Ref<Curve3D> curve; // a baked copy: the node's curve may change before the rebuild that follows it
+		Transform3D xf;
+		Transform3D inv;
+		float bank_margin = 0.0f;
+		int cross_segments = 0;
+		uint64_t generation = 0; // unique per snapshot (_locate()'s memo)
+		LocalVector<float> flood_season;
+		LocalVector<float> flood_storm;
+		LocalVector<double> flood_storm_t;
+	};
+	struct ReadLive {
+		int n = 0;
+		float size = 0.0f;
+		Vector2 center;
+		Vector3 tilt;
+		Vector<float> height; // shared with live_height_cache until the next read-back writes it
+		Vector<float> velocity;
+	};
+	mutable Mutex read_mutex;
+	std::shared_ptr<const ReadBuild> read_build;
+	std::shared_ptr<const ReadLive> read_live;
+	uint64_t read_serial = 0;
+	void _publish_build();
+	void _publish_live();
+	std::shared_ptr<const ReadBuild> _read_build() const;
+	std::shared_ptr<const ReadLive> _read_live() const;
+
 	struct LocateFrame {
-		Ref<Curve3D> curve_ref;
+		std::shared_ptr<const ReadBuild> build;
+		std::shared_ptr<const ReadLive> live;
 		const Curve3D *curve = nullptr;
 		Transform3D xf;
 		Transform3D inv;
@@ -312,13 +347,16 @@ private:
 	bool _locate_frame(LocateFrame &r_frame) const;
 	bool _locate_in(const LocateFrame &p_frame, const Vector3 &p_world, int &r_section, float &r_t, float &r_n) const;
 	float _sample_height_in(const LocateFrame &p_frame, const Vector3 &p_world_pos) const;
-	bool _locate_compute(const Vector3 &p_local, const Curve3D *p_curve, int &r_section, float &r_t, float &r_n) const;
+	bool _locate_compute(const ReadBuild &p_build, const Vector3 &p_local, int &r_section, float &r_t, float &r_n) const;
+	bool _strip_in(const LocateFrame &p_frame, const Vector3 &p_world, int &r_section, float &r_t, float &r_n) const;
+	static float _live_height_in(const ReadLive *p_live, const Vector3 &p_world);
+	static Vector2 _live_velocity_in(const ReadLive *p_live, const Vector3 &p_world);
 
 	// _locate()'s answers by exact query point (memoisation): a scan that asks the same points again and again (the
 	// weather's 12 h spin-up reads every river at each spray cell some 45 times, issue 431) finds the closest point on
-	// the curve once per point. Each answer is what the full search returns for those bits; the memo is dropped when
-	// what that search reads changes: the sections (rebuilt, or the curve changed before its rebuild), the curve,
-	// bank_margin or the global transform. Sharded by point so worker threads seldom wait on one another.
+	// the curve once per point. Each answer is what the full search returns for those bits on one ReadBuild snapshot
+	// (its sections, curve, bank_margin and transform); a newer snapshot drops it. Sharded by point so worker threads
+	// seldom wait on one another.
 	struct LocateKey {
 		uint32_t x = 0, y = 0, z = 0;
 		bool operator==(const LocateKey &p_o) const { return x == p_o.x && y == p_o.y && z == p_o.z; }
@@ -335,14 +373,10 @@ private:
 	static constexpr int LOCATE_SHARD_MAX = 8192; // entries; a full shard starts again (moving bodies' queries)
 	struct LocateShard {
 		Mutex mutex;
-		uint64_t generation = 0;
-		Transform3D xform;
-		const Curve3D *curve = nullptr;
-		float margin = 0.0f;
+		uint64_t generation = 0; // the ReadBuild snapshot its answers belong to
 		AHashMap<LocateKey, LocateHit, LocateKeyHasher> hits; // flat (keys and hits in one array): one probe, no node per entry
 	};
 	mutable LocateShard locate_memo[LOCATE_SHARDS];
-	SafeNumeric<uint64_t> locate_generation{ 1 };
 
 protected:
 	void _notification(int p_what);
