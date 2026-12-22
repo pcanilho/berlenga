@@ -42,6 +42,7 @@
 #include "servers/rendering/renderer_rd/environment/fog.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing.h"
 #include "servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.h"
+#include "servers/rendering/renderer_rd/multimesh_cull_job_rd.h"
 #include "servers/rendering/renderer_rd/page_feedback_rd.h"
 #include "servers/rendering/renderer_rd/pipeline_cache_rd.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
@@ -127,6 +128,7 @@ protected:
 
 public:
 	virtual bool supports_cached_shadows() const override { return true; }
+	virtual bool supports_multimesh_record_ranges() const override { return true; }
 
 	/* Framebuffer */
 
@@ -485,9 +487,11 @@ protected:
 			uint32_t mesh_recheck_offset; // Two-phase prepass: the draw's first list entry and its record.
 			uint32_t mesh_recheck_slot;
 			uint32_t mesh_instance_count; // Task lanes walk meshlet_count x mesh_instance_count, meshlet fastest.
+			float mesh_cull_margin; // Model-space reach of the vertex code past the rest pose: grows every meshlet sphere.
+			uint32_t mesh_pad[3];
 		};
-		// scene_forward_clustered_inc.glsl DrawCall with USE_MESH_SHADING (no UBERSHADER): 7 uints, the uvec2 at 32, 6 uints.
-		static_assert(sizeof(MeshPushConstant) == 64, "MeshPushConstant must match the mesh shading DrawCall push constant");
+		// scene_forward_clustered_inc.glsl DrawCall with USE_MESH_SHADING (no UBERSHADER): 7 uints, the uvec2 at 32, 10 words.
+		static_assert(sizeof(MeshPushConstant) == 80, "MeshPushConstant must match the mesh shading DrawCall push constant");
 
 		struct PushConstantUbershader {
 			SceneShaderForwardClustered::ShaderSpecialization specialization;
@@ -1233,51 +1237,9 @@ protected:
 		RID pipeline_cull;
 		RID pipeline_fill;
 		RID pipeline_mark; // step 5j: marks from the prepass's triangle IDs
+		RID pipeline_order; // blended MultiMeshes' lists in record order (Job flag 16)
 
-		struct Job {
-			float node[12];
-			float aabb_position[4];
-			float aabb_size[4];
-			float planes[6][4];
-			uint32_t count;
-			uint32_t stride;
-			uint32_t base;
-			uint32_t format_2d;
-			uint32_t plane_count;
-			uint32_t list_offset;
-			uint32_t counter;
-			uint32_t flags; // 1: also against the depth pyramid
-			uint32_t cull_flags; // the state's CULL flags (instance_state()), 0xFFFFFFFF: none
-			float state_time;
-			uint32_t lod_bands; // LOD levels the records are sorted into (step 3b), 1: all at the element's own
-			uint32_t lod_first; // the LOD of band 0 (stats only)
-			float lod_eye[4]; // xyz: the main camera (as the CPU's LOD test), w: the view's LOD distance multiplier
-			float lod_edge[8]; // 0-6: the effective distance where band 1 to 7 starts, 7: the shadow LOD floor
-			// Step 4: the instance's visibility range fade, per record (flags 2: fades in over near_begin to near_end,
-			// 4: fades out over far_begin to far_end), by the record's own distance from lod_eye.
-			float range[4]; // near_begin, near_end, far_begin, far_end
-			// Two-phase prepass occlusion (flag 8): the list of records phase 1 hid (a count, then the records).
-			uint32_t reject_offset;
-			uint32_t receiver_mask; // step 5f: the masked directional cascade it culls against, 0xFFFFFFFF: none
-			// Step 5j: list offset of the camera's prepass job whose marks filter this job after the prepass,
-			// 0xFFFFFFFF: none.
-			uint32_t visible_base;
-			// Several views in one job (single-pass shadow cascades, docs/ideas/shadow-caching.md): 0, the job's own
-			// view; else bits 0-23 the first JobView (job_views, _mm_cull_job_views_add()), bits 24-27 how many (2-4).
-			// Its lists then hold lod_bands x count x views entries, band b at list_offset + b * count * views, each
-			// entry's view beside it in list_views at the same index; each band's counter is the total over views.
-			uint32_t views;
-			// Coverage-preserving shadow thinning (Cook et al. 2007, stochastic simplification; grass blades): x the
-			// MultiMesh's blade width (multimesh_set_shadow_thinning(), 0: none), y its least keep fraction, z the shadow
-			// view's texel in world metres (MultiMeshCull::view_shadow_texel, 0: not a shadow view), w 0. A record is kept
-			// when its hash < p = clamp(x / z, y, 1); its material widens what is kept by 1 / p (SHADOW_TEXEL).
-			float shadow_thin[4];
-			// A mesh part's job (RenderingServer.mesh_set_parts): [0] the assembly word (part records, thinning step in
-			// bits 30-31; 0: none), [1] band 0's level of detail, [2] the levels band 1 skips (_mm_band_lod()), [3] the
-			// surface's shadow-only levels: band b's records each draw assembly_thin_parts([0], its level, [3]) part records.
-			uint32_t assembly[4];
-		};
-		static_assert(sizeof(Job) == 336); // multimesh_cull.glsl Job, std430
+		using Job = MultiMeshCullJobRD; // multimesh_cull.glsl Job (multimesh_cull_job_rd.h)
 		// A view of a multi-view job: its planes, LOD band edges (lod_edge[7]: its shadow LOD floor) and receiver mask,
 		// in place of the job's own.
 		struct JobView {
@@ -1327,6 +1289,7 @@ protected:
 			uint32_t groups = 0;
 			LocalVector<uint32_t> singles;
 			LocalVector<RID> buffers; // reached by address: declared to the frame graph (records and states)
+			LocalVector<uint32_t> ordered; // jobs with flag 16, compacted in record order after the cull
 		};
 		float frame_time = 0.0; // the scene's time, as instance_state() stamps the state with
 
@@ -1523,8 +1486,14 @@ protected:
 	// Streamed geometry drawn from its resident pages (docs/ideas/geometry-streaming-pool.md, step 4): this render's
 	// traversal (null: rendering/streaming/raster_pages off, or no mesh shading), its view and jobs.
 	RendererRD::GeometryPageRaster *page_raster = nullptr;
-	void _pages_set_view(const Projection &p_projection, const Transform3D &p_transform, float p_view_height, float p_z_near);
-	uint32_t _pages_element(GeometryInstanceSurfaceDataCache *p_surface);
+	void _pages_set_view(const Projection &p_projection, const Transform3D &p_transform, float p_view_height, float p_z_near, const Vector3 &p_main_eye);
+	// Whether the surface will draw from its pages in this view (MultiMesh copies too), before its MultiMesh cull job.
+	// The reach a mesh declares its vertex code moves vertices past the rest box (custom AABB beyond the rest AABB, in
+	// the mesh's units); -1 when it declares no box.
+	static float _mesh_declared_reach(RID p_mesh);
+	bool _pages_wanted(GeometryInstanceSurfaceDataCache *p_surface);
+	// p_cull_job: the MultiMesh cull job whose visible records a MultiMesh's page job walks (0xFFFFFFFF: none).
+	uint32_t _pages_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_cull_command = 0, uint32_t p_cull_bands = 1);
 	void _pages_dispatch();
 	void _mm_cull_set_view(const Projection &p_projection, const Transform3D &p_transform, bool p_shadow, const RenderSceneDataRD *p_scene_data);
 	void _mm_cull_clear_view() { mm_cull.view_valid = false; }
@@ -1573,7 +1542,9 @@ protected:
 		uint32_t job = 0;
 	};
 	bool _mm_cull_visible_list(const RenderElementInfo &p_info, MultiMeshVisibleList &r_list) const;
-	uint32_t _mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_job, uint32_t &r_band_skip);
+	// p_paged: the surface draws from its geometry pages (_pages_wanted()): one band, and no occlusion of whole records
+	// (the list must be final when the page traversal reads it; the task stage tests each cluster against the pyramid).
+	uint32_t _mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_job, uint32_t &r_band_skip, bool p_paged = false);
 	// Step 5: the element's cluster job (1 + index, 0: none), for a mesh with clusters drawn at full detail.
 	uint32_t _mm_cluster_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t p_instance_job, uint32_t p_bands, uint32_t p_band_skip, uint32_t &r_cluster_bands);
 	void _mm_cluster_dispatch(RD::ComputeListID p_list, uint32_t p_from, bool p_occlusion, RID p_occlusion_set, uint32_t p_run);
@@ -1684,7 +1655,7 @@ protected:
 		Size2i size;
 	} visibility_stats;
 	static bool _visibility_stats_enabled();
-	void _visibility_stats_dispatch(Ref<RenderSceneBuffersRD> p_render_buffers);
+	void _visibility_stats_dispatch(Ref<RenderSceneBuffersRD> p_render_buffers, const Size2i &p_drawn_size);
 	// Step 5j: notes an element's job for the visible-record filter, and the marks pass after the prepass.
 	void _mm_visible_note(const GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_cull_command, uint32_t p_job, uint32_t p_cluster_job);
 	void _mm_visible_marks(Ref<RenderSceneBuffersRD> p_render_buffers);

@@ -3982,6 +3982,9 @@ void GI::process_gi(Ref<RenderSceneBuffersRD> p_render_buffers, const RID *p_nor
 	ERR_FAIL_COND(rbgi.is_null());
 
 	Size2i internal_size = p_render_buffers->get_internal_size();
+	// Dynamic resolution (docs/ideas/dynamic-resolution.md): the frame drew the render size's part at the origin; the
+	// pass covers that part of the buffers (the colour pass reads them at the part's UVs). The internal size otherwise.
+	const Size2i drawn_size = p_render_buffers->get_render_size().min(internal_size);
 
 	if (rbgi->using_half_size_gi != half_resolution) {
 		p_render_buffers->clear_context(RB_SCOPE_GI);
@@ -4026,8 +4029,8 @@ void GI::process_gi(Ref<RenderSceneBuffersRD> p_render_buffers, const RID *p_nor
 		// Note that we will be ignoring the origin of this transform.
 		RendererRD::MaterialStorage::store_transform(p_cam_transform, scene_data.cam_transform);
 
-		scene_data.screen_size[0] = internal_size.x;
-		scene_data.screen_size[1] = internal_size.y;
+		scene_data.screen_size[0] = drawn_size.x;
+		scene_data.screen_size[1] = drawn_size.y;
 
 		RD::get_singleton()->buffer_update(rbgi->scene_data_ubo, 0, sizeof(SceneData), &scene_data);
 	}
@@ -4051,8 +4054,8 @@ void GI::process_gi(Ref<RenderSceneBuffersRD> p_render_buffers, const RID *p_nor
 	push_constant.z_far = p_projections[0].get_z_far();
 
 	// these are only used if we have 1 view, else we use the projections in our scene data
-	push_constant.proj_info[0] = -2.0f / (internal_size.x * p_projections[0].columns[0][0]);
-	push_constant.proj_info[1] = -2.0f / (internal_size.y * p_projections[0].columns[1][1]);
+	push_constant.proj_info[0] = -2.0f / (drawn_size.x * p_projections[0].columns[0][0]);
+	push_constant.proj_info[1] = -2.0f / (drawn_size.y * p_projections[0].columns[1][1]);
 	push_constant.proj_info[2] = (1.0f - p_projections[0].columns[2][0]) / p_projections[0].columns[0][0];
 	push_constant.proj_info[3] = (1.0f + p_projections[0].columns[2][1]) / p_projections[0].columns[1][1];
 
@@ -4267,9 +4270,9 @@ void GI::process_gi(Ref<RenderSceneBuffersRD> p_render_buffers, const RID *p_nor
 		RD::get_singleton()->compute_list_set_push_constant(compute_list, &push_constant, sizeof(PushConstant));
 
 		if (rbgi->using_half_size_gi) {
-			RD::get_singleton()->compute_list_dispatch_threads(compute_list, internal_size.x >> 1, internal_size.y >> 1, 1);
+			RD::get_singleton()->compute_list_dispatch_threads(compute_list, drawn_size.x >> 1, drawn_size.y >> 1, 1);
 		} else {
-			RD::get_singleton()->compute_list_dispatch_threads(compute_list, internal_size.x, internal_size.y, 1);
+			RD::get_singleton()->compute_list_dispatch_threads(compute_list, drawn_size.x, drawn_size.y, 1);
 		}
 	}
 
