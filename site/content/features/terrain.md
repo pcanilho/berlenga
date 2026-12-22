@@ -157,6 +157,8 @@ Prints, ruts, mud, frozen ground and sand: [Prints, mud and sand]({{< relref "gr
 
   ![A generated range with its ground material under the cloud layer: rock, scree, soil, forest and a sand beach, raster vs path traced](media/terrain-ground.jpg)
 
+- **Ground material on Compatibility**: fits the texture units OpenGL ES 3.0 guarantees; the layers, climate, geology and cliffs draw, and the other ground systems compile out on that renderer only.
+
   *Ground material: rock on crests and cliffs, grass and soil on the slopes, a sand beach at the coast, all from the generator's geology.*
 
   ![A sunlit rock face under a clear sky, lichen colonies and seep stripes down its gullies, raster](media/terrain-face-weathering.jpg)

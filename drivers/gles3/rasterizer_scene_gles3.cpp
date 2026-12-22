@@ -4750,6 +4750,12 @@ void sky() {
 
 	// MultiMesh may read from color when color is disabled, so make sure that the color defaults to white instead of black;
 	glVertexAttrib4f(RSE::ARRAY_COLOR, 1.0, 1.0, 1.0, 1.0);
+	// A mesh without custom arrays reads CUSTOM0-3 as zero, as the RenderingDevice renderers' default vertex buffers
+	// give it (mesh_default_rd_buffers); a disabled attribute's GL default is (0, 0, 0, 1), and a w of 1 switched on
+	// paths a material keys on it (TerrainMaterial3D's cliff relief drew a plain mesh black).
+	for (int i = 0; i < RSE::ARRAY_CUSTOM_COUNT; i++) {
+		glVertexAttrib4f(RSE::ARRAY_CUSTOM0 + i, 0.0, 0.0, 0.0, 0.0);
+	}
 }
 
 RasterizerSceneGLES3::~RasterizerSceneGLES3() {
