@@ -6,7 +6,7 @@ summary: "Quality levels, background shader compiles, long stills and engine fix
 aliases: ["/features/other/"]
 ---
 
-- Cached shadows, time-sliced reflection probes; `is_pathtracing_ready()`, video memory queries; leak, crash and device-fault fixes.
+- Cached shadows, time-sliced reflection probes; `is_pathtracing_ready()`, `get_rendering_not_ready_reasons()` (mesh cluster builds included, so captures can wait for them), video memory queries; leak, crash and device-fault fixes.
 - **Quality levels** (`rendering/quality/level`, `RenderingQuality`): one Low, Medium, High and Ultra ladder, with per-group overrides for textures, geometry, shadows, path tracing and reflections.
 - **First-run quality pick** (`rendering/quality/auto_detect`, `QualityBenchmark`): a timed fly-through picks the highest level that holds the frame rate, on a first run and after a graphics card change, never over the player's own choice.
 - **Shaders compile in the background** (`rendering/pathtracing/async_shader_compilation`): path tracing draws a surface with the default material while its own shader compiles, instead of leaving it out.
@@ -19,6 +19,7 @@ aliases: ["/features/other/"]
 - **Dynamic resolution** (`rendering/scaling_3d/dynamic_resolution`; `dynamic_resolution_target_fps`, `dynamic_resolution_min_scale`, `dynamic_resolution_headroom`): under DLSS, the render size follows a frame-rate target, for path tracing and raster alike, including the ray-traced GI tier, SDFGI, VoxelGI and the software rasterizer.
 - **Compressed scans** (`rendering/textures/scans/compress`): scanned ground, stone and bark textures loaded at run time take a quarter of their uncompressed memory, BC7 and BC5 on desktop GPUs and ASTC and EAC on phones, compressed once and kept in the world cache.
 - **Wavefront path tracing** (`rendering/pathtracing/path_core`): bounces can run as a wavefront, hits sorted by material and each material shaded by its own compute kernel, for the same image. The path core runs the frame in pools of rows, so its path state stays small.
+- **Fewer GPU switches** (`rendering/rendering_device/engine_order`): the render graph orders each frame's independent work so it switches between copy, draw and compute as few times as it can; frames are unchanged.
 - **Thermal state** (`OS.get_thermal_state()`, `get_thermal_headroom()`, `thermal_state_changed`): how hot the device runs, from Android's thermal status and headroom or Apple's thermal state.
 - **Thermal quality steps** (`rendering/quality/thermal/enabled`, off by default; `RenderingQuality.get_thermal_step()`): a hot device lowers dynamic resolution's largest scale first, then caps the frame rate.
 - **Dynamic resolution on Mobile** (`rendering/scaling_3d/dynamic_resolution`): under FSR 1 or GSR 1, the Mobile renderer moves its render size to the frame-rate target without reallocating its buffers.

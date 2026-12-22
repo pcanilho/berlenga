@@ -43,7 +43,9 @@
 #include "core/profiling/profiling.h"
 #include "core/templates/fixed_vector.h"
 #include "core/version.h"
+#include "servers/rendering/renderer_rd/pipeline_hash_map_rd.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
+#include "servers/rendering/rendering_compile_counters.h"
 #include "servers/rendering/rendering_device_binds.h"
 #include "servers/rendering/rendering_shader_container.h"
 #include "servers/rendering/shader_include_db.h"
@@ -6211,8 +6213,13 @@ RID RenderingDevice::render_pipeline_create(RID p_shader, FramebufferFormatID p_
 				output_mask |= 1 << i;
 			}
 		}
-		ERR_FAIL_COND_V_MSG(shader->fragment_output_mask != output_mask, RID(),
-				"Mismatch fragment shader output mask (" + itos(shader->fragment_output_mask) + ") and framebuffer color output mask (" + itos(output_mask) + ") when binding both in render pipeline.");
+		// A shader may leave some of the pass's colour attachments unwritten (an alpha pass that keeps the motion vector
+		// target for the few surfaces that write it, while the rest draw with shaders that have no such output): the
+		// pipeline then masks those attachments' writes (below), as WebGPU allows and Dawn implements ("Set writemask to
+		// 0 when no fs output matches color state"), since Vulkan leaves an unwritten output's value undefined. Writing a
+		// location the pass has no attachment for stays an error.
+		ERR_FAIL_COND_V_MSG((shader->fragment_output_mask & ~output_mask) != 0, RID(),
+				"Mismatch fragment shader output mask (" + itos(shader->fragment_output_mask) + ") and framebuffer color output mask (" + itos(output_mask) + ") when binding both in render pipeline: the shader writes attachments the pass does not have.");
 	}
 
 	RDD::VertexFormatID driver_vertex_format;
@@ -6297,6 +6304,25 @@ RID RenderingDevice::render_pipeline_create(RID p_shader, FramebufferFormatID p_
 		}
 	}
 
+	// Attachments the fragment shader does not write keep what they hold (see the output mask check above).
+	const PipelineColorBlendState *blend_state = &p_blend_state;
+	PipelineColorBlendState masked_blend_state;
+	for (int i = 0; i < pass.color_attachments.size(); i++) {
+		if (pass.color_attachments[i] == ATTACHMENT_UNUSED || (shader->fragment_output_mask & (1u << i))) {
+			continue;
+		}
+		if (blend_state == &p_blend_state) {
+			masked_blend_state = p_blend_state;
+			blend_state = &masked_blend_state;
+		}
+		PipelineColorBlendState::Attachment &attachment = masked_blend_state.attachments.write[i];
+		attachment.enable_blend = false;
+		attachment.write_r = false;
+		attachment.write_g = false;
+		attachment.write_b = false;
+		attachment.write_a = false;
+	}
+
 	RenderPipeline pipeline;
 	if (_cpu_device_serializes_pipelines()) {
 		cpu_device_pipeline_compile_lock.read_lock();
@@ -6308,7 +6334,7 @@ RID RenderingDevice::render_pipeline_create(RID p_shader, FramebufferFormatID p_
 			p_rasterization_state,
 			p_multisample_state,
 			p_depth_stencil_state,
-			p_blend_state,
+			*blend_state,
 			pass.color_attachments,
 			p_dynamic_state_flags,
 			fb_format.render_pass,
@@ -10093,10 +10119,13 @@ void RenderingDevice::_log_memory_report() {
 		uint32_t block_count = 0;
 		driver->get_allocator_memory_info(allocation_bytes, allocation_count, block_bytes, block_count);
 		const int64_t scratch_staging = int64_t(buffer_memory.get()) - int64_t(owned_bytes);
-		print_line(vformat("RD memory categories (MB, frame %d): process=%.1f outside_allocator=%.1f allocator_free=%.1f render_targets=%.1f textures=%.1f blas=%.1f blas_captured=%.1f tlas=%.1f rt_geometry=%.1f mesh=%.1f multimesh=%.1f pt_state=%.1f scratch_staging=%.1f other_buffers=%.1f unattributed=%.1f geometry_pool=%.1f geometry_root=%.1f clas_pool=%.1f level_blas_pool=%.1f",
+		print_line(vformat("RD memory categories (MB, frame %d): process=%.1f outside_allocator=%.1f allocator_free=%.1f render_targets=%.1f textures=%.1f blas=%.1f blas_captured=%.1f tlas=%.1f rt_geometry=%.1f mesh=%.1f multimesh=%.1f pt_state=%.1f scratch_staging=%.1f other_buffers=%.1f unattributed=%.1f geometry_pool=%.1f geometry_root=%.1f clas_pool=%.1f level_blas_pool=%.1f compiles_in_flight=%d",
 				int64_t(frames_drawn), video_usage * mb, (int64_t(video_usage) - int64_t(block_bytes)) * mb, (int64_t(block_bytes) - int64_t(allocation_bytes)) * mb,
 				render_buffer_bytes * mb, other_bytes * mb, cat_blas * mb, cat_blas_captured * mb, cat_tlas * mb, cat_rt_geometry * mb, cat_mesh * mb, cat_multimesh * mb,
-				cat_pt_state * mb, scratch_staging * mb, cat_other_buffers * mb, cat_unattributed * mb, cat_geometry_pool * mb, cat_geometry_root * mb, cat_clas_pool * mb, cat_level_blas_pool * mb));
+				cat_pt_state * mb, scratch_staging * mb, cat_other_buffers * mb, cat_unattributed * mb, cat_geometry_pool * mb, cat_geometry_root * mb, cat_clas_pool * mb, cat_level_blas_pool * mb,
+				// Pipelines still compiling: memory still rises as they land (a hit group brings its surfaces into the ray
+				// traced scene), so a growth gate judges only the samples after warm-up (tools/vram_gate.py).
+				int64_t(pipeline_hash_map_rd_compilations_in_flight.get() + rendering_rt_compiles_in_flight.get())));
 	}
 
 	// Acceleration structures grouped the same way, with how many of each group live in compacted storage.

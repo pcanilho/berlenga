@@ -635,7 +635,7 @@ RID LightStorage::light_instance_create(RID p_light) {
 	return li;
 }
 
-bool LightStorage::light_instance_ensure_shadow_cache(RID p_light_instance, const Size2i &p_size, RD::DataFormat p_format, bool p_cube, int p_layers, bool p_pair) {
+bool LightStorage::light_instance_ensure_shadow_cache(RID p_light_instance, const Size2i &p_size, RD::DataFormat p_format, bool p_cube, int p_layers, bool p_pair, bool p_sampled) {
 	LightInstance *li = light_instance_owner.get_or_null(p_light_instance);
 	ERR_FAIL_NULL_V(li, false);
 	const bool pair = p_pair && !p_cube;
@@ -643,7 +643,7 @@ bool LightStorage::light_instance_ensure_shadow_cache(RID p_light_instance, cons
 	// as many exist as the light's cached cascades (and the layers made ahead for it) use.
 	const int layers = pair ? LightInstance::SHADOW_CACHE_POOL : (p_cube ? 6 : CLAMP(p_layers, 1, 6));
 	const bool made_before = pair ? li->shadow_cache_pair : (li->shadow_cache.is_valid() && RD::get_singleton()->texture_is_valid(li->shadow_cache));
-	if (made_before && li->shadow_cache_size == p_size && li->shadow_cache_format == p_format && li->shadow_cache_cube == p_cube && li->shadow_cache_layers == layers && li->shadow_cache_pair == pair) {
+	if (made_before && li->shadow_cache_size == p_size && li->shadow_cache_format == p_format && li->shadow_cache_cube == p_cube && li->shadow_cache_layers == layers && li->shadow_cache_pair == pair && li->shadow_cache_sampled == p_sampled) {
 		return false;
 	}
 	light_instance_free_shadow_cache(p_light_instance);
@@ -652,6 +652,7 @@ bool LightStorage::light_instance_ensure_shadow_cache(RID p_light_instance, cons
 	li->shadow_cache_cube = p_cube;
 	li->shadow_cache_layers = layers;
 	li->shadow_cache_pair = pair;
+	li->shadow_cache_sampled = p_sampled;
 	li->shadow_cache_fresh = 0;
 	if (pair) {
 		return true;
@@ -663,6 +664,9 @@ bool LightStorage::light_instance_ensure_shadow_cache(RID p_light_instance, cons
 	tf.texture_type = p_cube ? RD::TEXTURE_TYPE_CUBE : (layers > 1 ? RD::TEXTURE_TYPE_2D_ARRAY : RD::TEXTURE_TYPE_2D);
 	tf.array_layers = layers;
 	tf.usage_bits = RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT;
+	if (p_sampled) {
+		tf.usage_bits |= RD::TEXTURE_USAGE_SAMPLING_BIT;
+	}
 	li->shadow_cache = RD::get_singleton()->texture_create(tf, RD::TextureView());
 	RD::get_singleton()->set_resource_name(li->shadow_cache, "Shadow Still Casters Cache");
 	for (int i = 0; i < layers; i++) {
@@ -683,6 +687,9 @@ RID LightStorage::_shadow_cache_pair_make(LightInstance *p_li, const char *p_nam
 	tf.texture_type = RD::TEXTURE_TYPE_2D;
 	tf.array_layers = 1;
 	tf.usage_bits = RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT;
+	if (p_li->shadow_cache_sampled) {
+		tf.usage_bits |= RD::TEXTURE_USAGE_SAMPLING_BIT;
+	}
 	RID tex = RD::get_singleton()->texture_create(tf, RD::TextureView());
 	RD::get_singleton()->set_resource_name(tex, p_name);
 	if (p_framebuffer) {

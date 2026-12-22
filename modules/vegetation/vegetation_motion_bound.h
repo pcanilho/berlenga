@@ -25,6 +25,7 @@
 #include "core/string/string_name.h"
 #include "scene/3d/visual_instance_3d.h"
 #include "scene/main/scene_tree.h"
+#include "scene/resources/mesh.h"
 
 // Motion bounds for cached sun shadows (docs/ideas/shadow-caching.md, "Swaying casters"): a plant whose material
 // sways it declares how far it can move a vertex from rest (GeometryInstance3D.vertex_motion_bound); a cached cascade
@@ -35,6 +36,16 @@
 // Both calls go through the object's properties and methods by name, so a build without the motion bound API leaves
 // them out and nothing else changes.
 namespace VegetationMotionBound {
+
+// The wind speed the bounds are worked out at (m/s): WeatherMap3D.get_wind_speed_bound() stepped up to a power of 1.1,
+// so per-mesh bounds are reused while it gusts. 0 (the plant shaders' hard caps) without a weather map or under a
+// snowpack (it presses the plants without saying where). Defined in vegetation_motion_bound.cpp.
+float wind_speed_bound();
+
+// The most the plant shader of p_mesh moves a vertex from rest at p_speed (metres, at record scale 1): an impostor
+// quad's own lean when it is one (p_impostor, or p_mesh has the "impostor_of" meta), else
+// PlantGenerator.get_bend_bounds()'s offset. 0 for meshes that do not sway.
+float mesh_offset(const Ref<Mesh> &p_mesh, float p_speed, bool p_impostor = false);
 
 // The plants a press (trample, ruts) can bend, besides each GrassField3D's own tiles.
 inline const StringName &pressable_group() {

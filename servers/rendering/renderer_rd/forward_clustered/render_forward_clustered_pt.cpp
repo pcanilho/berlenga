@@ -1734,9 +1734,14 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 	RD *rd = RD::get_singleton();
 	const Size2i full = rb->get_internal_size();
 
-	if (!_setup_rt() || !raytracing->get_shader() || rb_data.is_null() || !rb_data->has_normal_roughness() || rb->get_view_count() != 1 ||
+	if (!_setup_rt() || rb_data.is_null() || !rb_data->has_normal_roughness() || rb->get_view_count() != 1 ||
 			rb->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED) {
 		WARN_PRINT_ONCE("Ray-traced GI needs one view without 3D MSAA and a ray tracing device; the raster ambient light is kept.");
+		_rt_gi_ensure_gi_buffers(rb.ptr(), true);
+		return false;
+	}
+	// The ray tracing shader still compiling at start-up passes: the raster ambient stays meanwhile, without a warning.
+	if (!raytracing->get_shader()) {
 		_rt_gi_ensure_gi_buffers(rb.ptr(), true);
 		return false;
 	}

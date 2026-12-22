@@ -1183,6 +1183,22 @@ func _ready() -> void:
 				for st in rocks.get_stones(ClassDB.class_get_integer_constant("RockField3D", "LAYER_SCREE"), Rect2(sp.x - 1.5, sp.z - 1.5, 3.0, 3.0)):
 					var p: Vector3 = st.get("position", Vector3.ZERO)
 					_log("seat probe stone %s ground %s scale %s, generator there %.3f, landscape %.3f" % [str(p), str(st.get("ground")), str(st.get("scale")), gen.get_height(p), landscape.get_height(p)])
+	# Meshes cluster on worker threads (culling, LOD, software raster lists): wait for every build to attach, so the
+	# shots time and measure the finished scene, not one whose cluster buffers are still arriving. --cluster-wait=S
+	# caps it (600 s).
+	var cluster_flag: int = ClassDB.class_get_integer_constant("RenderingServer", "RENDERING_NOT_READY_MESH_CLUSTER_BUILDS") if ClassDB.class_has_integer_constant("RenderingServer", "RENDERING_NOT_READY_MESH_CLUSTER_BUILDS") else 0
+	if cluster_flag != 0:
+		var tc := Time.get_ticks_msec()
+		var cf := 0
+		get_viewport().disable_3d = true # waiting only (builds attach on every frame, drawn or not)
+		while (int(RenderingServer.get_rendering_not_ready_reasons()) & cluster_flag) != 0 and Time.get_ticks_msec() - tc < float(args.get("cluster-wait", "600")) * 1000.0:
+			await get_tree().process_frame
+			cf += 1
+			if cf % 300 == 0:
+				_log("cluster builds wait: %d frames, %d s" % [cf, (Time.get_ticks_msec() - tc) / 1000])
+		get_viewport().disable_3d = false
+		_log("cluster builds %s after %d frames, %.1f s" % ["done" if (int(RenderingServer.get_rendering_not_ready_reasons()) & cluster_flag) == 0 else "NOT done", cf, (Time.get_ticks_msec() - tc) / 1000.0])
+		_mem_log("after cluster builds")
 	if args.has("hide-class"):
 		# --hide-class=A,B: hide every node of these classes (single-toggle hunts for a stray drawable).
 		var hc := String(args["hide-class"]).split(",")
