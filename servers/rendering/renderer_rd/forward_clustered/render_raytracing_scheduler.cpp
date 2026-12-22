@@ -268,8 +268,9 @@ void RTDynamicScheduler::schedule(RTVisibilityEstimator &p_estimator, const RTSc
 			continue;
 		}
 
-		// Cluster BLASes are rebuilt every frame whatever is chosen: only the capture and merge feeding them are
-		// scheduled here, each frame, outside the budgets. A group with such a member updates whole, as groups do.
+		// Items rebuilt every frame whatever is chosen (cluster BLASes, RTClusters; dice meshes of tessellated
+		// displacement, whose geometry is made anew each frame) update each frame outside the budgets. A group with such
+		// a member updates whole, as groups do.
 		bool every_frame = false;
 		for (uint32_t m = i; m != UINT32_MAX; m = group_next[m]) {
 			every_frame = every_frame || p_items[m].every_frame;

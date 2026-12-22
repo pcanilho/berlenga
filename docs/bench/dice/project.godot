@@ -1,0 +1,9 @@
+; Engine configuration file.
+config_version=5
+
+[application]
+config/name="Dice bench"
+run/main_scene="res://main.tscn"
+
+[rendering]
+pathtracing/async_shader_compilation=false

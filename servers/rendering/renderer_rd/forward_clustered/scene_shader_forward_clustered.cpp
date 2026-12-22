@@ -216,6 +216,9 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	actions.write_flag_pointers["MODELVIEW_MATRIX"] = &writes_modelview;
 	actions.write_flag_pointers["PROJECTION_MATRIX"] = &writes_projection;
 	actions.write_flag_pointers["VERTEX"] = &uses_vertex;
+	// A displacement moves the traced point as VERTEX does: the path tracer captures it.
+	bool writes_displacement = false;
+	actions.write_flag_pointers["DISPLACEMENT"] = &writes_displacement;
 	actions.write_flag_pointers["POSITION"] = &uses_position;
 	actions.write_flag_pointers["TANGENT"] = &writes_tangent;
 	actions.write_flag_pointers["BINORMAL"] = &writes_tangent;
@@ -272,7 +275,10 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	billboard.mode = RenderingBillboard::Mode(billboard_modei);
 	rt_capture.override_mode = RTVertexCapture::ShaderOverride(rt_vertexi);
 	rt_blas_update = RSE::RTBlasUpdate(rt_blasi);
+	// A displacing shader moves vertices: depth and shadow passes must run it too.
+	uses_vertex = uses_vertex || writes_displacement;
 	rt_capture.writes_vertex = uses_vertex;
+	rt_capture.displaces = writes_displacement;
 	writes_modelview_or_projection = writes_modelview || writes_projection;
 	mesh_bound_cull_safe = !uses_position && !writes_modelview_or_projection && !uses_particle_trails && !billboard.is_camera_dependent() && !uses_z_clip_scale;
 	mesh_cull_safe = mesh_bound_cull_safe && !uses_vertex;
@@ -1582,6 +1588,8 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["UV2"] = "uv2_interp";
 		actions.renames["COLOR"] = "color_interp";
 		actions.renames["POINT_SIZE"] = "point_size";
+		actions.renames["DISPLACEMENT"] = "displacement";
+		actions.renames["DISPLACEMENT_SPACING"] = "displacement_spacing";
 		actions.renames["INSTANCE_ID"] = "INSTANCE_INDEX";
 		actions.renames["VERTEX_ID"] = "VERTEX_INDEX";
 		actions.renames["Z_CLIP_SCALE"] = "z_clip_scale";
@@ -1631,6 +1639,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["BAKE_OUTPUT1"] = "bake_output1";
 		actions.renames["BAKE_OUTPUT2"] = "bake_output2";
 		actions.renames["BAKE_OUTPUT3"] = "bake_output3";
+		actions.renames["BAKE_OUTPUT4"] = "bake_output4";
 		actions.renames["PAGE_FEEDBACK"] = "page_feedback";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "(!sc_camera_cutout_off())";
 		actions.renames["IN_ANY_HIT"] = "false";
@@ -1781,6 +1790,8 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.usage_defines["MODEL_MATRIX"] = "#define MODEL_MATRIX_USED\n";
 
 		actions.usage_defines["POINT_SIZE"] = "#define POINT_SIZE_USED\n";
+		actions.usage_defines["DISPLACEMENT_SPACING"] = "#define DISPLACEMENT_SPACING_USED\n";
+		actions.usage_defines["DISPLACEMENT"] = "#define DISPLACEMENT_USED\n#ifndef NORMAL_USED\n#define NORMAL_USED\n#endif\n"; // It moves the point along NORMAL.
 		actions.usage_defines["POINT_COORD"] = "#define POINT_COORD_USED\n";
 
 		actions.usage_defines["DISCARD"] = "#define DISCARD_USED\n";

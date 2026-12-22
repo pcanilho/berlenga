@@ -111,4 +111,10 @@ struct SceneData {
 	// its own.
 	float ssao_light_affect;
 	float ssao_ao_affect;
+	// DISPLACEMENT_SPACING on raster dice draws (INSTANCE_FLAGS_DICED): metres per metre of distance from the main
+	// camera, plus a flat term for orthogonal views; 0 when nothing is diced.
+	float dice_spacing_per_metre;
+	float dice_spacing;
+	float dice_pad0;
+	float dice_pad1;
 };

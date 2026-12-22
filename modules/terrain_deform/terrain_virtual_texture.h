@@ -56,8 +56,15 @@ public:
 	static constexpr int SLOT = PAGE + 2 * BORDER;
 	static constexpr int WINDOW = 64;
 	static constexpr int MAX_LEVELS = 16;
-	static constexpr int LAYERS = 4; // the bake pass's outputs
-	static constexpr int ATLASES = 7; // what the shader reads (see _render_frame's table)
+	static constexpr int LAYERS = 4; // the bake pass's colour outputs
+	// + the relief (BAKE_OUTPUT4: the layer blend's height in metres off the undisplaced ground, the bake's fifth, R32F
+	// output), packed into an RGBA8 page layer of its own (.r: RELIEF_RANGE metres about 0.5) for the second mip and
+	// the BC4 encode (docs/ideas/tessellated-displacement.md, "Terrain displacement").
+	static constexpr int PAGE_LAYERS = 5;
+	static constexpr int RELIEF_LAYER = 4;
+	static constexpr float RELIEF_RANGE = 0.5f; // metres the relief's 0..1 spans (TerrainMaterial3D decodes the same)
+	static constexpr int ATLASES = 8; // what the shader reads (see _render_frame's table); the last the relief (BC4)
+	static constexpr int RELIEF_ATLAS = 7;
 	static constexpr int SIDES = 4; // side pages: +x, -x, +z, -z
 	static constexpr int SIDE_HASH = 64; // the side pages' hash table, SIDE_HASH^2 entries
 	static constexpr int SIDE_PROBES = 8;
@@ -154,8 +161,8 @@ private:
 	uint64_t bake_wait_from = 0;
 
 	// Render thread (all RenderingDevice work happens there).
-	RID rd_atlas[ATLASES]; // compressed: one per table entry; uncompressed: 0..3 the bake's layers, 4..5 unused
-	RID rd_scratch[LAYERS];
+	RID rd_atlas[ATLASES]; // compressed: one per table entry; uncompressed: 0..4 the page layers, 5..7 unused
+	RID rd_scratch[PAGE_LAYERS]; // 0..3 the bake's colour outputs, 4 the packed relief (storage)
 	RID rd_scratch_depth; // R32F, the bake pass's fifth output
 	RID rd_depth;
 	RID rd_fb;
@@ -178,11 +185,16 @@ private:
 	void _bc_page(RenderingDevice *p_rd, const Vector3 &p_to);
 	// The atlases' second mip (van Waveren 2012; Call of Duty's terrain, Advances 2023): each layer's 2x2 box average
 	// of the bake, so the hardware's trilinear filter blends a page with its own coarser octave.
-	RID rd_half[LAYERS]; // RGBA8 SLOT / 2
+	RID rd_half[PAGE_LAYERS]; // RGBA8 SLOT / 2
 	RID ds_shader;
 	RID ds_sampler;
 	RID ds_pipeline;
-	RID ds_set[LAYERS]; // scratch i -> half i
+	RID ds_set[PAGE_LAYERS]; // scratch i -> half i
+	// The relief's pack: the fifth output (R32F metres) into scratch 4's .r, before the second mip and the encode.
+	RID pk_shader;
+	RID pk_pipeline;
+	RID pk_set;
+	void _relief_pack(RenderingDevice *p_rd, int64_t p_list); // p_list: a RenderingDevice::ComputeListID
 	bool _downsample_init(RenderingDevice *p_rd);
 	void _downsample_free(RenderingDevice *p_rd);
 	void _bc_free(RenderingDevice *p_rd);

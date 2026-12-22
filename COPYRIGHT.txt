@@ -598,6 +598,13 @@ Comment: meshoptimizer
 Copyright: 2016-2026, Arseny Kapoulkine
 License: Expat
 
+Files: thirdparty/meshoptimizer/simplifier.cpp
+ thirdparty/meshoptimizer/meshoptimizer.h
+Comment: meshoptimizer edge collapse records (vk_forest_ray_tracing's modifications, NVIDIA BEGIN/END markers)
+Copyright: 2016-2026, Arseny Kapoulkine
+ 2026, NVIDIA CORPORATION & AFFILIATES
+License: Expat and Apache-2.0
+
 Files: thirdparty/metal-cpp/*
 Comment: metal-cpp
 Copyright: 2024, Apple Inc.
@@ -713,6 +720,16 @@ Files: thirdparty/msdfgen/*
 Comment: Multi-channel signed distance field generator
 Copyright: 2014-2025, Viktor Chlumsky
 License: Expat
+
+Files: thirdparty/nv_tessellation_table/*
+Comment: Triangle tessellation lookup table (vk_tessellated_clusters)
+Copyright: 2026, NVIDIA CORPORATION & AFFILIATES
+License: Apache-2.0
+
+Files: thirdparty/ommlod/*
+Comment: OBB-tree opacity micromap card generator and feature-preserving simplifier (vk_forest_ray_tracing ommlod)
+Copyright: 2026, NVIDIA CORPORATION & AFFILIATES
+License: Apache-2.0
 
 Files: thirdparty/openxr/*
 Comment: OpenXR Loader

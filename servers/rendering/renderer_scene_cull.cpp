@@ -956,8 +956,14 @@ void RendererSceneCull::_instance_update_parts(Instance *p_instance) {
 	const bool under_records = p_instance->base_type == RSE::INSTANCE_MULTIMESH;
 	const uint32_t group = MAX(uint32_t(p_instance->self.get_id()), 1u);
 	_instance_set_assembly_group(p_instance, group);
-	// Under records, the parts' far planes (mesh_set_parts_ray_planes()) are one more part, drawn by the path tracer only.
+	// Under records, the parts' cards and far planes (mesh_set_parts_ray_cards(), mesh_set_parts_ray_planes()) are more
+	// parts, drawn by the path tracer only.
 	Vector<RID> drawn = *parts;
+	const int drawn_parts = drawn.size();
+	const RID *cards = under_records ? mesh_ray_cards.getptr(mesh) : nullptr;
+	if (cards) {
+		drawn.push_back(*cards);
+	}
 	const RID *planes = under_records ? mesh_ray_planes.getptr(mesh) : nullptr;
 	if (planes) {
 		drawn.push_back(*planes);
@@ -973,7 +979,7 @@ void RendererSceneCull::_instance_update_parts(Instance *p_instance) {
 		// Before the base: the geometry instance takes them when created.
 		part_instance->assembly_part = under_records ? mm : RID();
 		part_instance->assembly_single_owner = !under_records;
-		part_instance->ray_only = planes && i == drawn.size() - 1;
+		part_instance->ray_only = i >= drawn_parts;
 		part_instance->assembly_group = group;
 		instance_set_base(part, under_records ? p_instance->base : mm);
 		instance_set_layer_mask(part, p_instance->layer_mask);
@@ -1053,6 +1059,19 @@ void RendererSceneCull::mesh_set_parts_ray_planes(RID p_mesh, RID p_planes, floa
 	}
 }
 
+void RendererSceneCull::mesh_set_parts_ray_cards(RID p_mesh, RID p_cards, float p_error) {
+	const bool valid = p_cards.is_valid() && p_error > 0.0f && RSG::utilities->get_base_type(p_cards) == RSE::INSTANCE_MULTIMESH;
+	if (valid) {
+		mesh_ray_cards[p_mesh] = p_cards;
+	} else {
+		mesh_ray_cards.erase(p_mesh);
+	}
+	RSG::mesh_storage->mesh_set_parts_ray_cards(p_mesh, valid ? p_cards : RID(), valid ? p_error : 0.0f);
+	if (mesh_parts.has(p_mesh)) {
+		_mesh_parts_changed(p_mesh);
+	}
+}
+
 void RendererSceneCull::_mesh_parts_changed(RID p_mesh) {
 	// Instances already drawing the mesh take the new parts.
 	const LocalVector<RID> owned = instance_owner.get_owned_list();
@@ -1082,6 +1101,7 @@ TypedArray<RID> RendererSceneCull::mesh_get_parts(RID p_mesh) const {
 void RendererSceneCull::mesh_parts_free(RID p_mesh) {
 	mesh_parts.erase(p_mesh);
 	mesh_ray_planes.erase(p_mesh);
+	mesh_ray_cards.erase(p_mesh);
 }
 
 void RendererSceneCull::instance_set_scenario(RID p_instance, RID p_scenario) {

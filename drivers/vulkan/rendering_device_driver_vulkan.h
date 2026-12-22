@@ -214,6 +214,7 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 	OpacityMicromapCapabilities opacity_micromap_capabilities;
 	ClusterAccelerationStructureCapabilities cluster_capabilities;
 	MeshShaderCapabilities mesh_shader_capabilities;
+	PartitionedTLASCapabilities ptlas_capabilities;
 	bool ray_query_support = false;
 	RaytracingCapabilities raytracing_capabilities;
 	DescriptorIndexingCapabilities descriptor_indexing_capabilities;
@@ -825,6 +826,10 @@ public:
 		TightLocalVector<VkMicromapUsageEXT> micromap_usages;
 		// Per geometry, chained into it when it is linear swept spheres.
 		TightLocalVector<VkAccelerationStructureGeometryLinearSweptSpheresDataNV> lss_data;
+		// A partitioned TLAS (ptlas_create()): no handle, its storage is bound by address.
+		bool partitioned = false;
+		VkPartitionedAccelerationStructureInstancesInputNV ptlas_input = {};
+		VkPartitionedAccelerationStructureFlagsNV ptlas_flags = {}; // Chained to ptlas_input.
 	};
 
 	struct MicromapInfo {
@@ -856,6 +861,13 @@ public:
 	virtual void micromap_free(MicromapID p_micromap) override final;
 	virtual const ClusterAccelerationStructureCapabilities &get_cluster_acceleration_structure_capabilities() override final;
 	virtual const MeshShaderCapabilities &get_mesh_shader_capabilities() override final;
+	virtual const PartitionedTLASCapabilities &get_partitioned_tlas_capabilities() override final;
+	virtual AccelerationStructureID ptlas_create(uint32_t p_max_instance_count, uint32_t p_partition_count, uint32_t p_max_per_partition, BitField<AccelerationStructureFlagBits> p_flags) override final;
+	virtual void ptlas_encode_write(uint8_t *r_dst, const AccelerationStructureInstance &p_instance, uint32_t p_index, uint32_t p_partition) override final;
+	virtual void ptlas_encode_update(uint8_t *r_dst, const AccelerationStructureInstance &p_instance, uint32_t p_index) override final;
+	virtual void ptlas_encode_translation(uint8_t *r_dst, uint32_t p_partition, const Vector3 &p_translation) override final;
+	virtual void ptlas_encode_header(uint8_t *r_dst, BufferID p_buffer, uint64_t p_writes_offset, uint32_t p_write_count, uint64_t p_updates_offset, uint32_t p_update_count, uint64_t p_translations_offset, uint32_t p_translation_count) override final;
+	virtual PTLASRecordDifference ptlas_compare_writes(const uint8_t *p_a, const uint8_t *p_b) override final;
 	virtual void cluster_get_build_sizes(const ClusterOperationLimits &p_limits, uint64_t &r_size, uint64_t &r_scratch_size) override final;
 	virtual void cluster_encode_template(const ClusterTemplateRecord &p_record, uint8_t *r_dst) override final;
 	virtual void cluster_encode_triangles(const ClusterTriangleRecord &p_record, uint8_t *r_dst) override final;

@@ -451,6 +451,7 @@ public:
 
 	FUNC2(mesh_set_custom_aabb, RID, const AABB &)
 	FUNC2(mesh_set_cluster_lod, RID, bool)
+	FUNC2(mesh_set_rt_bone_parts, RID, bool)
 	FUNC2(mesh_set_cluster_foliage, RID, bool)
 	FUNC3(mesh_set_cluster_foliage_cards, RID, float, float)
 	FUNC2R(PackedStringArray, mesh_bake_geometry_pages, RID, const String &)
@@ -508,6 +509,8 @@ public:
 	FUNC2(multimesh_set_rt_merged, RID, bool)
 	FUNC1RC(bool, multimesh_is_rt_merged, RID)
 	FUNC2(multimesh_set_rt_offscreen_cull, RID, float)
+	FUNC2(multimesh_set_rt_bone_part_error, RID, float)
+	FUNC3(multimesh_set_rt_bone_merges, RID, const PackedInt32Array &, const PackedFloat32Array &)
 	FUNC1RC(float, multimesh_get_rt_offscreen_cull, RID)
 	FUNC1RC(Vector<float>, multimesh_get_buffer, RID)
 
@@ -1016,6 +1019,7 @@ public:
 	FUNC1RC(TypedArray<RID>, mesh_get_parts, RID)
 	FUNC2(mesh_set_parts_thinning, RID, float)
 	FUNC3(mesh_set_parts_ray_planes, RID, RID, float)
+	FUNC3(mesh_set_parts_ray_cards, RID, RID, float)
 
 	FUNC2(instance_set_base, RID, RID)
 	FUNC2(instance_set_scenario, RID, RID)

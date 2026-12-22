@@ -316,6 +316,10 @@ class ArrayMesh : public Mesh {
 	float ray_planes_error = 0.0f;
 	Ref<MultiMesh> ray_planes_records; // One record (identity) of ray_planes, the part the rendering server draws.
 	void _update_ray_planes();
+	Ref<Mesh> ray_cards; // RenderingServer.mesh_set_parts_ray_cards
+	float ray_cards_error = 0.0f;
+	Ref<MultiMesh> ray_cards_records; // One record (identity) of ray_cards.
+	void _update_ray_cards();
 
 private:
 	struct Surface {
@@ -416,6 +420,10 @@ public:
 	Ref<Mesh> get_ray_planes() const;
 	void set_ray_planes_error(float p_error);
 	float get_ray_planes_error() const;
+	void set_ray_cards(const Ref<Mesh> &p_cards);
+	Ref<Mesh> get_ray_cards() const;
+	void set_ray_cards_error(float p_error);
+	float get_ray_cards_error() const;
 
 	ArrayMesh();
 
