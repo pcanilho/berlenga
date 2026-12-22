@@ -286,6 +286,7 @@ void MeshStorage::meshlets_process() {
 			job->words[2] = uint32_t(attribute_address);
 			job->words[3] = uint32_t(attribute_address >> 32);
 			s->meshlet_buffer = RD::get_singleton()->storage_buffer_create(job->words.size() * 4, Span<uint8_t>(reinterpret_cast<const uint8_t *>(job->words.ptr()), job->words.size() * 4), 0, bits);
+			RD::get_singleton()->set_resource_name(s->meshlet_buffer, "Mesh meshlets"); // RD_MEMORY_REPORT groups them by name.
 			s->meshlet_address = RD::get_singleton()->buffer_get_device_address(s->meshlet_buffer);
 			s->meshlet_lods.resize(job->lod_offsets.size());
 			for (uint32_t l = 0; l < job->lod_offsets.size(); l++) {

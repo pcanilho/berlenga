@@ -169,6 +169,13 @@ private:
 	int cross_segments = 12;
 	float bank_margin = 1.0f; // m of ribbon past each bank, for the waterline fade
 	float foam_persistence = 4.0f; // s
+	// What the water carries at every flow (docs/ideas/water.md "River water is not pure water"): its dissolved
+	// organic matter's absorption at 440 nm (per metre; median of 110 Waikato river sites 2018-2023, 0.96) and its
+	// clarity (black disc sighting range, m; about the middle of 96 New Zealand rivers at baseflow, Davies-Colley and
+	// Close 1990), from which the fine wash load is found. 0 clarity: no wash load.
+	float dissolved_organic_absorption = 0.96f;
+	float clarity = 3.0f;
+	void _optics_material();
 	Ref<ShaderMaterial> water_material;
 	bool carve = false;
 	float carve_depth = 1.0f; // m below the uncarved ground at the centre
@@ -424,6 +431,14 @@ public:
 	float get_bank_margin() const { return bank_margin; }
 	void set_foam_persistence(float p_seconds);
 	float get_foam_persistence() const { return foam_persistence; }
+	void set_dissolved_organic_absorption(float p_per_metre);
+	float get_dissolved_organic_absorption() const { return dissolved_organic_absorption; }
+	void set_clarity(float p_metres);
+	float get_clarity() const { return clarity; }
+	// The dissolved organic matter's absorption (per metre at 650, 550, 450 nm) for an absorption p_a440 at 440 nm, and
+	// the fine mineral wash load (kg/m3) that leaves water of that colour p_clarity metres of black disc visibility.
+	static Vector3 dissolved_absorption_rgb(float p_a440);
+	static float wash_load_for_clarity(float p_clarity, float p_a440);
 	void set_carve(bool p_carve);
 	bool get_carve() const { return carve; }
 	void set_carve_depth(float p_depth);

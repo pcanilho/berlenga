@@ -1247,8 +1247,12 @@ public:
 	// the mesh and never use it.
 	bool cluster_builds_enabled = false;
 	void set_cluster_builds_enabled(bool p_enabled) { cluster_builds_enabled = p_enabled; }
-	// Attaches the builds the workers finished (from the renderer, once per frame).
+	// Attaches the builds the workers finished and starts the next (RendererCompositorRD::begin_frame(), once a frame,
+	// whether or not any viewport draws 3D: a build waiting on a drawn frame held the queue through a loading screen).
 	void process_cluster_builds(); // Also pumps geometry streaming once a frame.
+	// Surfaces whose clusters are still building or queued (RenderingServer.RENDERING_NOT_READY_MESH_CLUSTER_BUILDS):
+	// until they attach, those surfaces draw without their clusters and their cluster buffers are still to come.
+	uint32_t get_cluster_builds_pending() const { return cluster_builds.size() + cluster_build_queue.size(); }
 
 	/* GEOMETRY STREAMING (docs/ideas/geometry-streaming-pool.md): surfaces whose hierarchy has pages */
 	GeometryStreaming *geometry_streaming = nullptr; // Created with the first streamed surface.

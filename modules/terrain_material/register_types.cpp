@@ -19,6 +19,7 @@
 #include "register_types.h"
 
 #include "terrain_material_3d.h"
+#include "terrain_marking.h"
 
 #include "core/config/project_settings.h"
 #include "core/object/class_db.h"
@@ -29,6 +30,7 @@ void initialize_terrain_material_module(ModuleInitializationLevel p_level) {
 	}
 	GDREGISTER_CLASS(TerrainMaterialLayer);
 	GDREGISTER_CLASS(TerrainMaterial3D);
+	GDREGISTER_CLASS(TerrainMarking);
 	// The generator's geology globals, declared so the material compiles before a TerrainGenerator3D publishes them
 	// (rect width 0 = no geology: the material falls back to slope and height rules).
 	const struct {

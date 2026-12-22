@@ -186,14 +186,15 @@ void RenderForwardMobile::_mm_cull_set_view(const Projection &p_projection, cons
 	}
 	// The LOD test _fill_render_list() runs per instance (distance from the main camera to the box, times the
 	// multiplier), run per record. Off when LODs are off or the view is orthographic: every record takes the
-	// instance's LOD. Mobile has no shadow LOD floor.
+	// instance's LOD. A cascade's texel floor too (shadow_lod_floor, set only with cached shadows,
+	// docs/ideas/mobile-shadow-caching.md), as _fill_render_list() takes it.
 	c.view_eye = p_scene_data ? p_scene_data->main_cam_transform.origin : p_transform.origin;
 	c.view_lod_threshold = 0.0f;
 	if (GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_lod") && p_scene_data && !p_scene_data->cam_orthogonal && p_scene_data->screen_mesh_lod_threshold > 0.0f) {
 		c.view_lod_multiplier = p_scene_data->lod_distance_multiplier;
 		c.view_lod_threshold = p_scene_data->screen_mesh_lod_threshold;
 	}
-	c.view_lod_floor = 0.0f;
+	c.view_lod_floor = (p_scene_data && c.view_lod_threshold > 0.0f) ? p_scene_data->shadow_lod_floor : 0.0f;
 	c.view_shadow = p_shadow;
 	// Shadow-only LOD levels as _fill_render_list() picks them (mesh_surface_get_lod()'s shadow pass): Mobile's
 	// shadow views pick camera levels.
