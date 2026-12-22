@@ -59,6 +59,18 @@ elif env["platform"] == "linuxbsd":
             physx_lib = _arm[0]
     # No GPU lib to link on Linux, PhysX loads it itself at runtime.
     physx_libs = list(physx_static_libs)
+elif env["platform"] in ("android", "ios"):
+    # CPU-only static SDK cross-built by misc/build_physx.py --platform android|ios.
+    # NVIDIA's CMake has no Android/iOS targets, so the script drives the SDK's
+    # Linux CMake files with the NDK / Xcode toolchain; the output folder then
+    # comes out as linux.aarch64 for both (PhysX names folders by CPU, and the
+    # Apple build reuses the Unix code paths). No GPU library exists here.
+    if physx_gpu:
+        raise SystemExit("godot_physx: physx_gpu=yes is desktop only (CUDA); Android and iOS builds are CPU only.")
+    if env["arch"] != "arm64":
+        raise SystemExit("godot_physx: Android and iOS builds are arm64 only (got arch=%s)." % env["arch"])
+    physx_lib = os.path.join(physx_sdk, "bin", "linux.aarch64", "release")
+    physx_libs = list(physx_static_libs)
 else:
     physx_lib = ""
     physx_libs = []
@@ -90,7 +102,7 @@ else:
 env.Append(LIBPATH=[physx_lib])
 if env["platform"] == "windows":
     env.Append(LINKFLAGS=[x + ".lib" for x in physx_libs])
-elif env["platform"] == "linuxbsd":
+elif env["platform"] in ("linuxbsd", "android", "ios"):
     # SCons' own LIBS mechanism resolves libFoo.a and adds -lFoo, so no
     # per-platform name formatting is needed here the way MSVC's LINKFLAGS
     # above needs the literal ".lib" suffix.
@@ -169,6 +181,10 @@ if blast_sdk:
             _godot_physx_copy_runtime_dll(
                 os.path.join(blast_lib_dir, _blast_lib_name + ".dll"), _blast_lib_name + ".dll"
             )
+    elif env["platform"] in ("android", "ios"):
+        # Static archives (build_blast_plain.py --static): a phone app links
+        # everything into the engine binary, nothing to copy beside it.
+        env.Append(LIBS=blast_libs)
     elif env["platform"] == "linuxbsd":
         env.Append(LIBS=blast_libs)
         for _blast_lib_name in blast_libs:
@@ -187,6 +203,10 @@ if blast_sdk:
 # them -- the Flow nodes just warn and stay inert. The DLLs are copied next to
 # the binary here for convenience.
 flow_sdk = ARGUMENTS.get("flow_sdk", os.environ.get("FLOW_SDK", ""))
+if flow_sdk and env["platform"] in ("android", "ios"):
+    # Flow loads desktop nvflow/nvflowext libraries at run time; NVIDIA ships no
+    # Android or iOS build, so phones get no Flow (see docs/ideas/physx-mobile.md).
+    raise SystemExit("godot_physx: flow_sdk= is desktop only; leave it unset for Android and iOS builds.")
 if flow_sdk:
     flow_inc = os.path.join(flow_sdk, "include")
     if not os.path.isdir(os.path.join(flow_inc, "nvflowext")):
