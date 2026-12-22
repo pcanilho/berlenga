@@ -16,3 +16,9 @@ aliases: ["/features/other/"]
 - **Texture mip and mirror guide views** (`Environment.RT_DEBUG_TEXTURE_MIP`, `RT_DEBUG_MIRROR_GUIDES`): path tracing debug views of the mip level each surface samples, and of the guides Ray Reconstruction gets on mirrors.
 - **Dynamic resolution** (`rendering/scaling_3d/dynamic_resolution`; `dynamic_resolution_target_fps`, `dynamic_resolution_min_scale`, `dynamic_resolution_headroom`): under DLSS, the render size follows a frame-rate target, for path tracing and raster alike, including the ray-traced GI tier, SDFGI, VoxelGI and the software rasterizer.
 - **Wavefront path tracing** (`rendering/pathtracing/path_core`): bounces can run as a wavefront, hits sorted by material and each material shaded by its own compute kernel, for the same image. The path core runs the frame in pools of rows, so its path state stays small.
+- **Thermal state** (`OS.get_thermal_state()`, `get_thermal_headroom()`, `thermal_state_changed`): how hot the device runs, from Android's thermal status and headroom or Apple's thermal state.
+- **Thermal quality steps** (`rendering/quality/thermal/enabled`, off by default; `RenderingQuality.get_thermal_step()`): a hot device lowers dynamic resolution's largest scale first, then caps the frame rate.
+- **Dynamic resolution on Mobile** (`rendering/scaling_3d/dynamic_resolution`): under FSR 1 or GSR 1, the Mobile renderer moves its render size to the frame-rate target without reallocating its buffers.
+- **GSR 1 upscaling** (`Viewport.SCALING_3D_MODE_GSR`; `rendering/scaling_3d/gsr_edge_direction`): a spatial upscaler in one fragment pass.
+- **FSR 1 on Mobile** (`Viewport.SCALING_3D_MODE_FSR`): the Mobile renderer upscales with FSR 1, as Forward+ does.
+- **Phone quality rows** (`rendering/quality/level`): under the Mobile renderer, the quality ladder also sets the texture budget, sun shadow atlas, fog grid and SDFGI cascades.

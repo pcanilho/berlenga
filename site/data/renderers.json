@@ -441,6 +441,12 @@
 "quality-and-performance#texture-mip-and-mirror-guide-views": "YNNN",
 "quality-and-performance#dynamic-resolution": "YYNN",
 "quality-and-performance#wavefront-path-tracing": "YNNN",
+"quality-and-performance#thermal-state": "YYYY",
+"quality-and-performance#thermal-quality-steps": "NNYN",
+"quality-and-performance#dynamic-resolution-on-mobile": "NNYN",
+"quality-and-performance#gsr-1-upscaling": "NYYN",
+"quality-and-performance#fsr-1-on-mobile": "NYYN",
+"quality-and-performance#phone-quality-rows": "NNYN",
 "physics#path-traced-smoke-and-fire": "YNNN",
 "physics#lit-smoke-in-raster": "NYYN",
 "physics#smoke-on-the-ground": "YYYN",
@@ -3575,6 +3581,48 @@
 "name": "Wavefront path tracing",
 "id": "wavefront-path-tracing",
 "r": "YNNN"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
+"name": "Thermal state",
+"id": "thermal-state",
+"r": "YYYY"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
+"name": "Thermal quality steps",
+"id": "thermal-quality-steps",
+"r": "NNYN"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
+"name": "Dynamic resolution on Mobile",
+"id": "dynamic-resolution-on-mobile",
+"r": "NNYN"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
+"name": "GSR 1 upscaling",
+"id": "gsr-1-upscaling",
+"r": "NYYN"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
+"name": "FSR 1 on Mobile",
+"id": "fsr-1-on-mobile",
+"r": "NYYN"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
+"name": "Phone quality rows",
+"id": "phone-quality-rows",
+"r": "NNYN"
 },
 {
 "page": "physics",
