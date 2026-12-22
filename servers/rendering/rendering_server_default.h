@@ -509,6 +509,7 @@ public:
 	FUNC1RC(bool, multimesh_is_rt_merged, RID)
 	FUNC2(multimesh_set_rt_offscreen_cull, RID, float)
 	FUNC2(multimesh_set_rt_bone_part_error, RID, float)
+	FUNC3(multimesh_set_rt_bone_merges, RID, const PackedInt32Array &, const PackedFloat32Array &)
 	FUNC1RC(float, multimesh_get_rt_offscreen_cull, RID)
 	FUNC1RC(Vector<float>, multimesh_get_buffer, RID)
 

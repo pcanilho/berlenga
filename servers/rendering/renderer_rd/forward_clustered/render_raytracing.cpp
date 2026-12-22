@@ -1585,6 +1585,10 @@ void RenderRaytracing::cleanup_caches() {
 		}
 	}
 	surface_lod_cache.clear();
+	for (KeyValue<uint64_t, RTBoneGroupSet> &kv : bone_group_sets) {
+		_free_bone_group_set(kv.value);
+	}
+	bone_group_sets.clear();
 	for (KeyValue<uint64_t, RTDagLevelEntry> &kv : dag_level_cache) {
 		_free_dag_level(kv.value);
 	}
@@ -2344,6 +2348,107 @@ RTSurfaceData *RenderRaytracing::process_surface_bone_part(
 	return surf_data;
 }
 
+void RenderRaytracing::_free_bone_group_set(RTBoneGroupSet &r_set) {
+	for (RTMeshGroupEntry &e : r_set.entries) {
+		_free_blas_resources(blas_transform_pool, e.blas, e.transforms.ptr(), e.transforms.size());
+		e = RTMeshGroupEntry();
+	}
+	r_set.entries.clear();
+	r_set.parts.clear();
+	r_set.rep.clear();
+}
+
+const RenderRaytracing::RTBoneGroupSet *RenderRaytracing::process_bone_groups(
+		const void *p_surf,
+		uint32_t p_cache_key,
+		uint32_t p_mesh_rid_version,
+		uint32_t p_surface_invalidation_counter,
+		uint32_t p_level,
+		const int32_t *p_reps,
+		uint32_t p_bones,
+		LocalVector<RID> &r_dirty_blas_list) {
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	void *mesh_surface = static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf)->surface;
+	const Vector3i *parts = nullptr;
+	uint32_t part_count = 0;
+	const RID indices = mesh_storage->mesh_surface_get_rt_bone_parts(mesh_surface, parts, part_count);
+	if (!indices.is_valid() || part_count == 0) {
+		return nullptr;
+	}
+	uint64_t reps_hash = hash_murmur3_one_32(p_bones);
+	for (uint32_t b = 0; b < p_bones; b++) {
+		reps_hash = hash_murmur3_one_64(uint64_t(p_reps[b]), reps_hash);
+	}
+	const uint64_t key = (uint64_t(p_cache_key) << 8) | (p_level & 0xFFu);
+	RTBoneGroupSet *set = bone_group_sets.getptr(key);
+	if (!set) {
+		set = &bone_group_sets.insert(key, RTBoneGroupSet())->value;
+	}
+	const uint32_t current_frame = RSG::rasterizer->get_frame_number();
+	set->last_used_frame = current_frame;
+	if (!set->rep.is_empty() && set->reps_hash == reps_hash && set->cached_rid_version == p_mesh_rid_version && set->cached_counter == p_surface_invalidation_counter) {
+		return set;
+	}
+	_free_bone_group_set(*set);
+	set->reps_hash = reps_hash;
+	set->cached_rid_version = p_mesh_rid_version;
+	set->cached_counter = p_surface_invalidation_counter;
+	// Groups in the order their first part comes.
+	HashMap<uint32_t, uint32_t> group_of_rep;
+	for (uint32_t p = 0; p < part_count; p++) {
+		const uint32_t bone = uint32_t(parts[p].x) < p_bones ? uint32_t(parts[p].x) : 0u;
+		const uint32_t rep = uint32_t(p_reps[bone]) < p_bones ? uint32_t(p_reps[bone]) : bone;
+		uint32_t *g = group_of_rep.getptr(rep);
+		if (!g) {
+			g = &group_of_rep.insert(rep, set->rep.size())->value;
+			set->rep.push_back(rep);
+			set->parts.push_back(LocalVector<uint32_t>());
+		}
+		set->parts[*g].push_back(p);
+	}
+	set->entries.resize(set->rep.size());
+	for (uint32_t g = 0; g < set->rep.size(); g++) {
+		const LocalVector<uint32_t> &members = set->parts[g];
+		if (members.size() < 2) {
+			continue;
+		}
+		RTMeshGroupEntry &entry = set->entries[g];
+		const uint32_t count = members.size();
+		entry.geometries.resize(count);
+		entry.sources.resize(count);
+		entry.transforms.resize(count);
+		LocalVector<RD::AccelerationStructureGeometry> as_geoms;
+		as_geoms.resize(count);
+		bool ok = true;
+		for (uint32_t m = 0; m < count && ok; m++) {
+			RTSurfaceData part;
+			ok = _fill_surface_blas_geometry(mesh_surface, RID(), indices, false, &part, as_geoms[m], 0) && part.geometry.index_format != RT_INDEX_FORMAT_NONE;
+			if (!ok) {
+				break;
+			}
+			// The part's range of the reordered indices, as process_surface_bone_part() takes it.
+			const uint32_t index_size = part.geometry.index_format == RT_INDEX_FORMAT_UINT16 ? 2u : 4u;
+			const uint32_t first = uint32_t(parts[members[m]].y);
+			const uint32_t index_count = uint32_t(parts[members[m]].z);
+			as_geoms[m].geometry.triangles.index_offset += first * index_size;
+			as_geoms[m].geometry.triangles.index_count = index_count;
+			part.geometry.index_buffer_address += uint64_t(first) * index_size;
+			part.geometry.primitive_count = index_count / 3;
+			entry.geometries[m] = part.geometry;
+			entry.sources[m] = part.sources;
+		}
+		if (ok) {
+			_assign_compression_transforms(blas_transform_pool, entry.geometries.ptr(), as_geoms.ptr(), entry.transforms.ptr(), count);
+			entry.blas = _create_blas(as_geoms, false, false, "RT BLAS [" + itos(p_cache_key) + " bone group L" + itos(p_level) + " " + itos(set->rep[g]) + "]", r_dirty_blas_list);
+		}
+		if (!entry.blas.is_valid()) {
+			_free_bone_group_set(*set);
+			return nullptr; // The caller poses the plant's parts one by one.
+		}
+	}
+	return set;
+}
+
 // Cached cuts of a static surface's cluster LOD hierarchy (docs/ideas/cluster-blas-main.md step 5; RTX Mega Geometry's
 // vk_lod_clusters blas_caching.md): level k traces the clusters a uniform object-space error t_k picks, the hierarchy's
 // own rule with no distance in it (a cluster whose group was simplified at more than t_k, from clusters simplified at
@@ -2655,6 +2760,16 @@ void RenderRaytracing::_evict_surface_lods(uint32_t p_frame) {
 			memdelete(entry.ptr);
 		}
 		surface_lod_cache.erase(key);
+	}
+	expired.clear();
+	for (KeyValue<uint64_t, RTBoneGroupSet> &kv : bone_group_sets) {
+		if (p_frame - kv.value.last_used_frame > LOD_TTL) {
+			expired.push_back(kv.key);
+		}
+	}
+	for (uint64_t key : expired) {
+		_free_bone_group_set(bone_group_sets[key]);
+		bone_group_sets.erase(key);
 	}
 	expired.clear();
 	for (KeyValue<uint64_t, RTDagLevelEntry> &kv : dag_level_cache) {
@@ -3562,6 +3677,16 @@ RenderRaytracing::RecordSplit *RenderRaytracing::_record_split_of(const void *p_
 	split->rests_anyway.resize(owner.count);
 	split->distance_squared.resize(owner.count);
 	split->posed_anyway.resize(owner.count);
+	// Merge levels of its bone parts: the coarsest whose error looks under the motion rest's bound (rigid-part-trees.md
+	// step 5). bone_part_merge is read every frame.
+	const int32_t *merge_reps = nullptr;
+	const float *merge_errors = nullptr;
+	uint32_t merge_bones = 0;
+	const uint32_t merge_levels = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/bone_part_merge") ? mesh_storage->multimesh_rt_bone_merges(owner_records, merge_reps, merge_errors, merge_bones) : 0;
+	split->merge_level.resize(owner.count);
+	split->merge_blend.resize(owner.count);
+	(void)merge_reps;
+	(void)merge_bones;
 	// Rigged plants whose joints open under half a pixel as bone parts are posed so rather than captured.
 	float part_error = -1.0f;
 	if (!parts && mesh_storage->mesh_get_surface_count(owner_mesh) > 0) {
@@ -3607,6 +3732,30 @@ RenderRaytracing::RecordSplit *RenderRaytracing::_record_split_of(const void *p_
 			posed = RendererRD::MeshStorage::bone_parts_take(part_error, inst->lod_bias, part_nearest.distance_to(p_lod.camera) * p_lod.distance_multiplier, p_lod.threshold);
 		}
 		split->posed_anyway[r] = posed ? 1 : 0;
+		split->merge_level[r] = 0;
+		split->merge_blend[r] = 0;
+		if (merge_levels > 0) {
+			const Vector3 merge_nearest = p_lod.camera.clamp(box.position, box.position + box.size);
+			const float allowed = merge_nearest.distance_to(p_lod.camera) * p_lod.distance_multiplier * p_lod.threshold * RendererRD::MeshStorage::RAY_PLANES_PIXELS;
+			uint32_t level = 0;
+			while (level < merge_levels && p_lod.threshold > 0.0f && merge_errors[level] * inst->lod_bias <= allowed) {
+				level++;
+			}
+			// BERLENGA_BONE_MERGE_FORCE=L[,B] (dev check): every posed plant at level L, blending B (0-1) toward the next,
+			// whatever its error, so the grouped path can be compared with the parts on any machine.
+			static const String force_env = OS::get_singleton()->get_environment("BERLENGA_BONE_MERGE_FORCE");
+			split->merge_level[r] = uint8_t(level);
+			if (!force_env.is_empty()) {
+				level = MIN(uint32_t(force_env.get_slicec(',', 0).to_int()), merge_levels);
+				split->merge_level[r] = uint8_t(level);
+				split->merge_blend[r] = level < merge_levels && force_env.get_slice_count(",") > 1 ? uint8_t(CLAMP(force_env.get_slicec(',', 1).to_float(), 0.0f, 1.0f) * 255.0f) : 0;
+			} else if (level < merge_levels && allowed > 0.0f) {
+				// Over the last doubling of the distance before the next level, the parts ease toward its poses, so the
+				// switch moves nothing (the demo blends its bones' sway toward the merge target's the same way).
+				const float ratio = merge_errors[level] * inst->lod_bias / allowed;
+				split->merge_blend[r] = ratio < 2.0f ? uint8_t(CLAMP(Math::round((2.0f - ratio) * 255.0f), 0.0f, 255.0f)) : 0;
+			}
+		}
 		split->distance_squared[r] = distance_squared;
 		split->rests_anyway[r] = rests || posed ? 1 : 0;
 		split->rests[r] = 0;
@@ -11570,6 +11719,19 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 		}
 	}
 	uint32_t posed = 0;
+	uint32_t posed_rows = 0;
+	// Bone merge levels (multimesh_set_rt_bone_merges()), when bone_part_merge is on and they match the plant's bones.
+	const int32_t *merge_reps = nullptr;
+	const float *merge_errors = nullptr;
+	uint32_t merge_bones = 0;
+	uint32_t merge_levels = 0;
+	const RenderRaytracing::RTBoneGroupSet *bone_group_cache[8] = {};
+	if (bone_part_count > 0 && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/bone_part_merge")) {
+		merge_levels = mesh_storage->multimesh_rt_bone_merges(source.base, merge_reps, merge_errors, merge_bones);
+		if (merge_bones != bones_per_plant || merge_levels > 8) {
+			merge_levels = 0;
+		}
+	}
 	// A split owner's resting plants count their primary hits, so a hidden plant wakes once it shows again.
 	const bool counted = resting && resting->owner != 0 && RenderRaytracing::coverage_wanted();
 	uint32_t part_cache_key = 0;
@@ -11599,25 +11761,52 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 				whole = !bone_part_surfaces[p] || !bone_part_surfaces[p]->blas.is_valid();
 			}
 			if (!whole) {
-				for (uint32_t p = 0; p < bone_part_count; p++) {
-					const uint32_t bone = uint32_t(bone_parts[p].x) < bones_per_plant ? uint32_t(bone_parts[p].x) : 0u;
-					const Transform3D part_world = p_pending.instance_transform * _rt_mm_record_transform(d + bone * bone_stride);
-					const Transform3D part_prev = p_pending.prev_instance_transform * _rt_mm_record_transform(prev_d + bone * bone_stride);
+				// Its merge level (rigid-part-trees.md step 5): the parts posed by one bone there trace as one BLAS, and
+				// over the band before the next level every group eases toward the bone that will pose it there.
+				const uint32_t level = mi < resting->merge_level.size() && merge_levels > 0 ? MIN(uint32_t(resting->merge_level[mi]), merge_levels) : 0u;
+				const float blend = mi < resting->merge_blend.size() && level < merge_levels ? float(resting->merge_blend[mi]) / 255.0f : 0.0f;
+				const RenderRaytracing::RTBoneGroupSet *groups = nullptr;
+				if (level > 0) {
+					groups = bone_group_cache[level - 1];
+					if (!groups) {
+						groups = rt.process_bone_groups(p_pending.mm_surf, part_cache_key, part_mesh_version, p_pending.surface_counter, level, merge_reps + size_t(level - 1) * merge_bones, merge_bones, dirty_blas_list);
+						bone_group_cache[level - 1] = groups;
+					}
+				}
+				const int32_t *next_reps = blend > 0.0f ? merge_reps + size_t(level) * merge_bones : nullptr;
+				auto bone_pose = [&](const float *p_records, uint32_t p_bone) -> Transform3D {
+					const Transform3D own = _rt_mm_record_transform(p_records + p_bone * bone_stride);
+					if (!next_reps || uint32_t(next_reps[p_bone]) == p_bone) {
+						return own;
+					}
+					return own.interpolate_with(_rt_mm_record_transform(p_records + uint32_t(next_reps[p_bone]) * bone_stride), blend);
+				};
+				const uint32_t group_count = groups ? groups->rep.size() : bone_part_count;
+				for (uint32_t g = 0; g < group_count; g++) {
+					uint32_t bone = groups ? groups->rep[g] : uint32_t(bone_parts[g].x);
+					bone = bone < bones_per_plant ? bone : 0u;
+					const Transform3D part_world = p_pending.instance_transform * bone_pose(d, bone);
+					const Transform3D part_prev = p_pending.prev_instance_transform * bone_pose(prev_d, bone);
 					const int32_t part_motion = part_prev != part_world ? _push_motion_transform(part_prev) : -1;
-					RTSurfaceData *ps = bone_part_surfaces[p];
-					RT_GeometryData geom = ps->geometry;
-					RTGeometrySources sources = ps->sources;
-					if (p_instance_data.address != 0) {
-						geom.instance_data_address = p_instance_data.address + uint64_t(mi) * p_instance_data.stride_bytes;
-						geom.instance_data_layout = p_instance_data.layout;
-						sources.instance_data = p_instance_data.source;
+					const RTMeshGroupEntry *group = groups && groups->parts[g].size() > 1 ? &groups->entries[g] : nullptr;
+					const uint32_t members = group ? group->geometries.size() : 1u;
+					RTSurfaceData *single = group ? nullptr : bone_part_surfaces[groups ? groups->parts[g][0] : g];
+					const uint32_t facing_flags = _push_tlas_instance(part_world, group ? group->blas : single->blas, p_pending.key, p_pending.transparent, p_pending.raster_mirror);
+					for (uint32_t m = 0; m < members; m++) {
+						RT_GeometryData geom = group ? group->geometries[m] : single->geometry;
+						RTGeometrySources sources = group ? group->sources[m] : single->sources;
+						if (p_instance_data.address != 0) {
+							geom.instance_data_address = p_instance_data.address + uint64_t(mi) * p_instance_data.stride_bytes;
+							geom.instance_data_layout = p_instance_data.layout;
+							sources.instance_data = p_instance_data.source;
+						}
+						_push_tlas_entry(geom, sources, facing_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha, part_motion);
+						if (counted) {
+							rt.coverage_register(rt.geometry_data.size() - 1, resting->owner, &mi, 1, UINT32_MAX);
+						}
+						record_prims += geom.primitive_count;
 					}
-					const uint32_t facing_flags = _push_tlas_instance(part_world, ps->blas, p_pending.key, p_pending.transparent, p_pending.raster_mirror);
-					_push_tlas_entry(geom, sources, facing_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha, part_motion);
-					if (counted) {
-						rt.coverage_register(rt.geometry_data.size() - 1, resting->owner, &mi, 1, UINT32_MAX);
-					}
-					record_prims += ps->geometry.primitive_count;
+					posed_rows++;
 				}
 				posed++;
 				continue;
@@ -11693,7 +11882,11 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 	// BERLENGA_BONE_PARTS_STATS=N: every N frames, each resting rigged surface's plants posed as bone parts.
 	static const int bone_parts_stats = OS::get_singleton()->get_environment("BERLENGA_BONE_PARTS_STATS").to_int();
 	if (resting && bone_parts_stats > 0 && RSG::rasterizer->get_frame_number() % uint64_t(bone_parts_stats) == 0) {
-		print_line(vformat("RT bone parts: %d of %d resting plants posed, %d parts, %d bones a plant", posed, pushed, bone_part_count, bones_per_plant));
+		String errors;
+		for (uint32_t l = 0; l < merge_levels; l++) {
+			errors += vformat(" %.3f", merge_errors[l]);
+		}
+		print_line(vformat("RT bone parts: %d of %d resting plants posed, %d parts, %d bones a plant, %d rows posed (%d merge levels, errors m:%s)", posed, pushed, bone_part_count, bones_per_plant, posed_rows, merge_levels, errors));
 	}
 	return true;
 }

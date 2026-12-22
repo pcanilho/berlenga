@@ -384,6 +384,10 @@ private:
 		bool rt_merged = false; // Path tracing: one merged BLAS of all records even over the cap (multimesh_set_rt_merged).
 		float rt_offscreen_cull = 0.0f; // Path tracing, rt_instanced: records outside the view under this angle (degrees) are left out; 0 off.
 		float rt_bone_part_error = -1.0f; // multimesh_set_rt_bone_part_error(): metres, -1 unknown.
+		// multimesh_set_rt_bone_merges(): per merge level, each bone's representative (levels x bones), and per level the
+		// most any plant's vertex moves off its own pose there (metres). Empty: no merges.
+		LocalVector<int32_t> rt_bone_merge_reps;
+		LocalVector<float> rt_bone_merge_errors;
 		uint64_t records_version = 0; // Bumped with every DEPENDENCY_CHANGED_MULTIMESH_DATA, motion vectors or not.
 		// multimesh_mark_buffer_rd_changed(): one GPU->CPU copy of the records in flight at a time.
 		uint32_t rd_readback_ticket = 0; // Bumped by every allocation and every readback issued.
@@ -1268,6 +1272,20 @@ public:
 	_FORCE_INLINE_ float multimesh_rt_bone_part_error(RID p_multimesh) const {
 		MultiMesh *mm = multimesh_owner.get_or_null(p_multimesh);
 		return mm ? mm->rt_bone_part_error : -1.0f;
+	}
+	virtual void multimesh_set_rt_bone_merges(RID p_multimesh, const PackedInt32Array &p_representatives, const PackedFloat32Array &p_errors) override;
+	// Its plants' bone merge levels (multimesh_set_rt_bone_merges()): the level count, the bones a level, each level's
+	// representatives (levels x bones, level-major) and errors (metres). 0 levels when there are none.
+	_FORCE_INLINE_ uint32_t multimesh_rt_bone_merges(RID p_multimesh, const int32_t *&r_representatives, const float *&r_errors, uint32_t &r_bones) const {
+		MultiMesh *mm = multimesh_owner.get_or_null(p_multimesh);
+		if (!mm || mm->rt_bone_merge_errors.is_empty()) {
+			return 0;
+		}
+		const uint32_t levels = mm->rt_bone_merge_errors.size();
+		r_bones = mm->rt_bone_merge_reps.size() / levels;
+		r_representatives = mm->rt_bone_merge_reps.ptr();
+		r_errors = mm->rt_bone_merge_errors.ptr();
+		return r_bones > 0 ? levels : 0;
 	}
 
 	_FORCE_INLINE_ float multimesh_rt_offscreen_cull(RID p_multimesh) const {

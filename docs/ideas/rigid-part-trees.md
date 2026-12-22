@@ -110,3 +110,65 @@ Source: nvpro-samples/vk_forest_ray_tracing 2c1831f8 (Apache 2.0).
   plant (the opening is about a quarter of the sway, the threshold an eighth). So the no-loss rule changes nothing
   here; big trees in light wind are where it can act. The demo accepts 4.5 px of animation error. Whether a looser
   joint tolerance is acceptable is a look call for the 4090 crops (section 4's C launch, every plant posed).
+
+## Step 5: motion-aware bone merges with a crossfade (21-22 Dec, forest follow-up 2)
+
+Paulo picked "All, in ranked order" (21 Dec) and then asked for every unblocked item to start (22 Dec). This one had
+waited for the 4090 numbers on step 4 only to size the gain. It is built off by default
+(`rendering/pathtracing/bone_part_merge`), so those numbers decide whether it goes on.
+
+**What the demo does.** Source: `libs/ommlod/src/ommlod_skeleton.cpp` (`ommlod_createBoneMergeSchedule`),
+`plant_lod_bone_fit.cpp`, and `forest_shaderio.h` `computeLocalBoneTransform3x4`.
+- Every bone with geometry has an arc: the motion its geometry would lose if it rode its merge target instead of
+  its own pose. Summed along the chain from the bone up to the target, each chain bone adds its furthest reach to
+  that geometry times its own sway angle.
+- The cheapest bone merges into its target first, then its children retarget. The result is a schedule ordered by
+  arc.
+- Each LOD keeps the merged skeleton for its error. Merged bones' sway amplitudes are refitted by NNLS.
+- Over the LOD band, a bone's amplitudes are mixed toward its merge target's, so nothing pops at the switch.
+
+**Ours** (TreeWind3D + the path tracer's bone parts):
+- `TreeWind3D::_bone_merge_schedule()` runs the demo's greedy schedule on the rig:
+  - A bone's geometry is its part reach: the furthest corner of the triangles whose heaviest bone it is (the parts'
+    own rule). Bone reach counts any vertex with any weight, so a hazel stem bone reached its whole 6.9 m rod.
+  - Its angle is the largest turn from its parent seen in the live poses (`_sample_bone_turns()`, up to 32 moving
+    plants a frame). The schedule is cut once, after 90 sampled frames. A first try used the quasi-static turn in a
+    unit wind (centroid x area / stiffness); it ordered the hazel's rods badly, merging bones that turn 0.4 rad on
+    their parents among the first.
+  - The angle only orders the merges.
+  - A level is kept where the merged arcs double (once it has dropped a quarter of its bones), at most 8 levels.
+    Each level then holds one doubling of the error, so it is taken over one doubling of the distance. Cutting by
+    bone count (a quarter each) gave the hazel a first level that lumped 37 merges at 2 m of error.
+- No refit is needed: the solver poses every bone every frame. A merged part simply takes its representative's
+  pose, and its error is measured on the live poses.
+  - `_pose_merge_gaps()` gives, per instance and level, the furthest a vertex of a merged bone moves off its own
+    pose: `|P_r c - P_b c| + |R_r - R_b| reach_b`.
+  - The worst over a stand is published with `RS.multimesh_set_rt_bone_merges(mm, reps, errors)`. It is resent when
+    it grows, or shrinks by a tenth.
+- Per plant (`_record_split_of`), the level is the coarsest whose error looks under the motion rest's 4 px. Full
+  rest already accepts 4 px, so a merge level never shows more than resting the plant would.
+  - Over the last doubling of the distance before the next level (error from 2x to 1x the allowance), every group
+    eases toward the bone that will pose it there (`Transform3D::interpolate_with`). At the switch the pose is
+    already the merged one, so nothing moves.
+- `process_bone_groups()` builds, per surface and level, one BLAS per group of two parts or more. It has one geometry
+  per part over the part's range of the reordered index buffer, so there are no index copies. Hit shading reads the
+  parts' own geometry rows, as for mesh groups. Single parts reuse their part BLAS. Groups are cached with the LOD
+  levels (120-frame TTL).
+- Cost: each level adds at most one more BLAS copy of the species' parts, shared by every plant. That is checked by
+  the RT memory stats on the 4090.
+- Stats: `BERLENGA_BONE_PARTS_STATS=N` now prints the rows posed and the merge levels; `BERLENGA_BONE_MERGE_STATS=1`
+  prints each rig's levels as they are cut. Dev check: `BERLENGA_BONE_MERGE_FORCE=L[,B]` puts every posed plant at
+  level L, blending B toward the next, whatever its error.
+
+**Lavapipe (22 Dec, wind bench hazel, `--presets=5 --speed=8 --frames=140 --cam=0,3,30`, 320x180, 4 spp).**
+- Hazel, 48 bones: 5 levels, after 13, 26, 34, 41 and 47 merges (35, 22, 14, 7, 1 parts). Live errors at 8 m/s:
+  0.33-0.38, 0.56-0.66, 0.92-1.05, 1.23-1.73, 1.9-2.4 m (the schedule follows the sampled turns, so runs differ
+  a little).
+- At 30 m it takes level 1: 47 posed parts become 35. Against merge off at the same frame: crown mean within 0.3%;
+  the crown's pixels move by up to the allowance (about 3 px here), 22 dB on the crown against 55 dB on the ground.
+  That is the same budget a resting plant already gets; whether 4 px is invisible is the 4090 look call that step
+  4.3 already waits for.
+- No pop: level 0 fully blended toward level 1 against level 1 itself, frame-matched, 59-64 dB on the crown, no
+  pixel off by more than 40 (same poses, the group BLAS instead of the parts).
+- The hazel is a coppice of long rods, so its merges only pay past ~30 m. Many-bone crowns (beech, oak) should merge
+  twigs with far smaller errors; lavapipe runs out of memory on them, so that is in next-batch-ptlas.md section 9.

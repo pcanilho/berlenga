@@ -3283,6 +3283,15 @@
 				Sets how wide, in metres, a joint of the multimesh's plants opens at most in their current poses when the path tracer traces them as rigid bone parts (see [method mesh_set_rt_bone_parts]): a bone's wood radius times its turn from its parent's, plus whatever its material moves a vertex that the parts do not carry. A plant whose opening looks under half a pixel is traced as posed parts instead of a per-plant capture. A negative value (the default) means unknown: only plants that rest for the capture budget are posed.
 			</description>
 		</method>
+		<method name="multimesh_set_rt_bone_merges">
+			<return type="void" />
+			<param index="0" name="multimesh" type="RID" />
+			<param index="1" name="representatives" type="PackedInt32Array" />
+			<param index="2" name="errors" type="PackedFloat32Array" />
+			<description>
+				Sets merge levels for the path tracer's rigid bone parts of the multimesh's plants (see [method mesh_set_rt_bone_parts]), used when [member ProjectSettings.rendering/pathtracing/bone_part_merge] is on. [param representatives] holds, for each level in turn, the bone each bone is posed by at that level (the bone it merged into, or itself); parts posed by the same bone are traced as one structure, so a plant needs fewer top-level entries. [param errors] holds, per level, the furthest any vertex of the multimesh's plants moves from its own pose at that level, in metres (a negative value: unknown, never taken). A plant takes the coarsest level whose error looks under the motion rest's pixel bound, and blends its parts toward the next level's poses before it switches. An empty [param errors] removes the levels.
+			</description>
+		</method>
 		<method name="multimesh_set_rt_offscreen_cull">
 			<return type="void" />
 			<param index="0" name="multimesh" type="RID" />

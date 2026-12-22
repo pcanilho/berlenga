@@ -2529,6 +2529,7 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("multimesh_is_rt_merged", "multimesh"), &RenderingServer::multimesh_is_rt_merged);
 	ClassDB::bind_method(D_METHOD("multimesh_set_rt_offscreen_cull", "multimesh", "min_degrees"), &RenderingServer::multimesh_set_rt_offscreen_cull);
 	ClassDB::bind_method(D_METHOD("multimesh_set_rt_bone_part_error", "multimesh", "metres"), &RenderingServer::multimesh_set_rt_bone_part_error);
+	ClassDB::bind_method(D_METHOD("multimesh_set_rt_bone_merges", "multimesh", "representatives", "errors"), &RenderingServer::multimesh_set_rt_bone_merges);
 	ClassDB::bind_method(D_METHOD("multimesh_get_rt_offscreen_cull", "multimesh"), &RenderingServer::multimesh_get_rt_offscreen_cull);
 	ClassDB::bind_method(D_METHOD("multimesh_get_buffer", "multimesh"), &RenderingServer::multimesh_get_buffer);
 
@@ -4065,6 +4066,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/mesh_lod_ray_cards", true);
 	GLOBAL_DEF("rendering/pathtracing/mesh_lod_plane_aggregates", true);
 	GLOBAL_DEF("rendering/pathtracing/coverage_rest", true);
+	GLOBAL_DEF("rendering/pathtracing/bone_part_merge", false);
 	GLOBAL_DEF("rendering/pathtracing/gpu_tlas_records", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/rr_albedo_guide_flatten", PROPERTY_HINT_RANGE, "0,1,0.05"), 0.0);
 	// Defined here too so the renderers, created before the texture streaming module, read it (modules/texture_streaming).

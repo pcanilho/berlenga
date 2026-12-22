@@ -4037,6 +4037,28 @@ void MeshStorage::multimesh_set_rt_bone_part_error(RID p_multimesh, float p_metr
 	multimesh->rt_bone_part_error = p_metres < 0.0f ? -1.0f : p_metres;
 }
 
+void MeshStorage::multimesh_set_rt_bone_merges(RID p_multimesh, const PackedInt32Array &p_representatives, const PackedFloat32Array &p_errors) {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	ERR_FAIL_NULL(multimesh);
+	multimesh->rt_bone_merge_reps.clear();
+	multimesh->rt_bone_merge_errors.clear();
+	const int levels = p_errors.size();
+	if (levels == 0) {
+		return;
+	}
+	ERR_FAIL_COND_MSG(p_representatives.size() % levels != 0, "Bone merge representatives must hold the same number of bones for every level.");
+	const int bones = p_representatives.size() / levels;
+	for (int i = 0; i < p_representatives.size(); i++) {
+		ERR_FAIL_COND_MSG(p_representatives[i] < 0 || p_representatives[i] >= bones, "Bone merge representative out of range.");
+	}
+	multimesh->rt_bone_merge_reps.resize(p_representatives.size());
+	memcpy(multimesh->rt_bone_merge_reps.ptr(), p_representatives.ptr(), sizeof(int32_t) * p_representatives.size());
+	multimesh->rt_bone_merge_errors.resize(levels);
+	for (int l = 0; l < levels; l++) {
+		multimesh->rt_bone_merge_errors[l] = p_errors[l] < 0.0f ? Math::INF : p_errors[l];
+	}
+}
+
 void MeshStorage::_multimesh_set_rt_offscreen_cull(RID p_multimesh, float p_min_degrees) {
 	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 	ERR_FAIL_NULL(multimesh);

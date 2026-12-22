@@ -1098,6 +1098,10 @@ struct RTRecordSplit {
 	// Per owner record: 1 when its joints would open under half a pixel as bone parts (multimesh_set_rt_bone_part_error()),
 	// so it is posed as parts rather than captured, whatever the budget.
 	LocalVector<uint8_t> posed_anyway;
+	// Per owner record, when posed as bone parts with bone_part_merge on (multimesh_set_rt_bone_merges()): the merge
+	// level it takes (0 none) and how far (0-255) its parts blend toward the next level's poses before switching.
+	LocalVector<uint8_t> merge_level;
+	LocalVector<uint8_t> merge_blend;
 	uint64_t hash = 0; // Of `captured`: a capture of another set is rebuilt (RTVertexCapture::Stamps::records).
 	uint64_t owner = 0; // The owner MultiMesh's RID id (RenderRaytracing::plant_coverage keys).
 	// Scratch while the budget is worked out: each record's squared distance, and whether it rests whatever the budget.
@@ -1754,6 +1758,19 @@ class RenderRaytracing {
 	Vector<RTCacheEntry *> surface_chunks;
 	// Coarser levels of static surfaces, keyed (surface cache key << 8) | level; see process_surface_lod.
 	HashMap<uint64_t, RTCacheEntry> surface_lod_cache;
+	// A skinned surface's bone parts grouped by one merge level (multimesh_set_rt_bone_merges(); rigid-part-trees.md
+	// step 5): the parts posed by one bone, traced as one BLAS of one geometry per part.
+	struct RTBoneGroupSet {
+		uint64_t reps_hash = 0; // Of the level's representatives: other ones regroup.
+		uint32_t cached_counter = 0;
+		uint32_t cached_rid_version = 0;
+		uint32_t last_used_frame = 0;
+		LocalVector<uint32_t> rep; // Per group: the bone that poses it.
+		LocalVector<LocalVector<uint32_t>> parts; // Per group: its parts, in BLAS geometry order.
+		// Per group of two parts or more: its BLAS and its geometries (one group entry); single parts trace their own.
+		LocalVector<RTMeshGroupEntry> entries;
+	};
+	HashMap<uint64_t, RTBoneGroupSet> bone_group_sets; // Keys (surface cache key << 8) | level.
 	// Cached cuts of static surfaces' cluster LOD hierarchies (rendering/pathtracing/cluster_lod_static): per surface
 	// the levels' object-space error thresholds, and per (surface, level) a BLAS over that cut's own index buffer. See
 	// get_dag_levels() and process_surface_dag_level().
@@ -2823,6 +2840,18 @@ private:
 	// One bone part of a skinned surface (MeshStorage::mesh_set_rt_bone_parts(); docs/ideas/rigid-part-trees.md): its
 	// triangles in the bind pose from the reordered index buffer, shared by every instance posing it. In the level
 	// cache, under its own keys.
+	// The bone parts of a surface grouped by a merge level's representatives (p_reps, one per bone), each group of two
+	// parts or more as one BLAS over its parts' index ranges (no index copies); nullptr when the parts aren't ready.
+	const RTBoneGroupSet *process_bone_groups(
+			const void *p_surf,
+			uint32_t p_cache_key,
+			uint32_t p_mesh_rid_version,
+			uint32_t p_surface_invalidation_counter,
+			uint32_t p_level,
+			const int32_t *p_reps,
+			uint32_t p_bones,
+			LocalVector<RID> &r_dirty_blas_list);
+	void _free_bone_group_set(RTBoneGroupSet &r_set);
 	RTSurfaceData *process_surface_bone_part(
 			const void *p_surf,
 			uint32_t p_cache_key,
