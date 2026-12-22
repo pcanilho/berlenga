@@ -861,8 +861,13 @@ jobs:
             # Xcode project zip with the xcframeworks and MoltenVK.
             for t in template_release template_debug; do
               scons platform=ios arch=arm64 target=$t $common
-              scons platform=ios arch=arm64 ios_simulator=yes target=$t $common
-              scons platform=ios arch=x86_64 ios_simulator=yes target=$t $common
+              # Simulator slices only on hosted Macs: on a self-hosted laptop they cost 4 of 12 Apple builds (about
+              # 2 h) and only matter for running an export in Xcode's simulator. The bundle step copies the slices
+              # it finds, so device exports work without them.
+              if [ "${{ inputs.mac_runner }}" != self-hosted ]; then
+                scons platform=ios arch=arm64 ios_simulator=yes target=$t $common
+                scons platform=ios arch=x86_64 ios_simulator=yes target=$t $common
+              fi
             done
             scons platform=ios arch=arm64 target=template_debug generate_bundle=yes $common
             cp bin/godot_ios.zip ios.zip
