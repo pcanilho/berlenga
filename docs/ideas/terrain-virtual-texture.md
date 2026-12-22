@@ -528,3 +528,20 @@ claimed. A first version folded the march's start into its loop (step -1, `conti
 minutes on one pipeline, so the start keeps its own call. main's TM_COMPACT_LOOPS replacements (compile time, PR 442)
 no longer matched these loops and warned; the table is gone and its setting,
 rendering/terrain/material/compact_shader_loops, now drops the [[dont_unroll]] marks.
+
+## Mobile renderer (22 Dec)
+
+Found by the Mobile outdoor work: Landscape3D baked and kept the whole cache on Mobile (160 pages in a 257 x 257 test
+scene, resident and ready), but the Mobile scene shader renamed IN_BAKE_PASS to false and BAKE_OUTPUT0..3 to a dropped
+local. The bake ran the material's ordinary path into the bake attachments, every page failed the read's checks, and
+the debug view (rendering/terrain/virtual_texture/debug_view = Reasons) showed no page reads at all; the image was
+byte-identical with the cache on and off. Wasted bake time and memory on the renderer that can least afford them.
+
+Now the Mobile scene shader has the Forward+ bake pass: SHADER_IN_BAKE_PASS from SCENE_DATA_FLAGS_BAKE_PASS in
+MODE_RENDER_MATERIAL, BAKE_OUTPUT0..3 as locals written to the four attachments (and depth) when the flag is set, and
+RenderForwardMobile::_render_material sets scene_data.bake_pass. Its pipelines are precompiled as on Forward+
+(material_bake_prepare / material_bake_is_ready, the use_material_bake pipeline bit; Unreal's PSO precaching), so the
+first bake never waits on a compile at draw time. Lavapipe, same scene: the debug view now matches Forward+; cache on vs
+off changes the image by mean 0.65 (Forward+ 0.64); Mobile vs Forward+ differs by the same 1.17 with the cache on and
+off; with the cache on, the bake adds 5 surface-time pipeline compiles and no draw-time ones. GPU page feedback
+(PAGE_FEEDBACK) stays Forward+ only: Mobile keeps the distance rule. Phone timing waits for real devices.

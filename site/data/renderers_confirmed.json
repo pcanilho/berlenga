@@ -268,6 +268,7 @@
 "terrain#geology-maps": "YYYY",
 "terrain#glacial-erosion": "YYYY",
 "terrain#ground-material": "YYYY",
+"terrain#ground-page-cache": "YYYN",
 "terrain#ice-worn-rock": "YYYY",
 "terrain#imported-heightmaps": "YYYY",
 "terrain#landscape3d": "YYYY",
