@@ -2369,6 +2369,15 @@ gives bubble counts per body); they are settings. Cost: a few thousand ten-segme
 budget. Left out: the zigzag of millimetre bubbles (path instability above Re about 600) and bubbles from
 plunging breakers, which the plume shading covers.
 
+Check (22 Dec, submerged bench, flat white bubbles so only coverage differs): raster at 960x540 and at 2x
+downsampled agree (column excess 107k and 85k). The path tracer first drew 27k with the upper column missing:
+with dynamic compaction on, the bubbles' BLAS was only refitted, and a bubble born after the last build (a
+collapsed triangle at build time) was never hit. The draw shader sets `rt_blas_rebuild`; the path tracer then
+draws the full column (86k). Particles in general under Auto: issue 642. Lit (32 spp), the path-traced bubbles give
+about 0.12 of their flat-white value and raster's about 0.24: raster's mirror reflects the radiance map of the
+sky above the water, unattenuated, while the path tracer traces the reflection through the water and its
+surface. The path tracer is the reference here; raster's bubbles read about twice too bright.
+
 ## Clear water you can see into, shadowed (15 Nov, research for Paulo)
 
 Paulo: water should be partly transparent and shadow itself, for instance on a beach (examples he pointed
