@@ -6,6 +6,7 @@
 	<description>
 		[method bake] reads the static [MeshInstance3D] and [MultiMeshInstance3D] nodes under this node and builds, per cell of [member cell_size], one stand-in per material: their triangles merged and simplified to under [member error_pixels] at the switch distance. The originals keep their materials and are hidden past [member distance] through [member GeometryInstance3D.visibility_parent], so every pass, path tracing included, sees the same switch. Further levels nest cells of twice the size from [member level_scale] times the distance. From [member shadow_hull_distance] the stand-ins cast their shadow through the convex hulls of the meshes they hold.
 		Skinned meshes, meshes with blend shapes, shadow-only nodes and nodes that already have a visibility parent are left as they are.
+		At runtime the impostor nodes, and the unrigged plants hung on them whose [member GeometryInstance3D.vertex_motion_bound] is unknown, get a motion bound from the active [WeatherMap3D]'s wind twice a second, as [VegetationField3D] gives its own cells: with [member ProjectSettings.rendering/pathtracing/mesh_lod], a far tree whose sway is under a few pixels then traces its far planes instead of its parts.
 	</description>
 	<tutorials>
 	</tutorials>

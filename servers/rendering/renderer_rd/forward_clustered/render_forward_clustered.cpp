@@ -10488,6 +10488,14 @@ void RenderForwardClustered::GeometryInstanceForwardClustered::set_assembly_sing
 	_mark_dirty();
 }
 
+void RenderForwardClustered::GeometryInstanceForwardClustered::set_assembly_owner_mesh(RID p_mesh) {
+	if (assembly_owner_mesh == p_mesh) {
+		return;
+	}
+	assembly_owner_mesh = p_mesh;
+	_mark_dirty();
+}
+
 void RenderForwardClustered::_update_shader_quality_settings() {
 	SceneShaderForwardClustered::ShaderSpecialization specialization = {};
 	specialization.decal_use_mipmaps = decals_get_filter() == RSE::DECAL_FILTER_NEAREST_MIPMAPS ||
