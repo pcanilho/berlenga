@@ -35,6 +35,7 @@ Kilometres of world with tens of thousands of objects: streamed, drawn coarser w
 - **Texture streaming** (`rendering/textures/streaming/enabled`): mip levels stream in by what is on screen, within a memory budget.
 - **Physics streaming** (`physics/physx_3d/streaming/statics_per_step`): static bodies enter over a few frames, nearest first.
 - **Geometry streaming** (`rendering/streaming/geometry_streaming`, off by default; `raster_pages`, `path_traced_pages`, `hit_streaming`, `geometry_page_cache`): mesh detail loads in fixed pages into one memory pool as the view needs it, and the raster and path tracer draw from those pages.
+- **Paged leaves** (`rendering/gpu_driven/cluster_foliage_coverage_error`; with `rendering/streaming/raster_pages`): plant fields draw their leaves from streamed geometry pages, leaf cards included, and distant leaves keep their coverage.
 - **Software rasterizer** (`rendering/gpu_driven/software_raster`, off by default; `software_raster_edge_bound`, `software_raster_vertex_reuse`): clusters of tiny triangles are rasterized in compute.
 
 ## Path tracing
