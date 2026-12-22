@@ -126,6 +126,7 @@
 "open-worlds#path-traced-culling": "YNNN",
 "open-worlds#persistent-instances": "YNNN",
 "open-worlds#physics-streaming": "YYYY",
+"open-worlds#plant-culling-on-mobile": "NYYN",
 "open-worlds#shadow-caster-culling": "NYYY",
 "open-worlds#software-rasterizer": "NYNN",
 "open-worlds#stone-clusters": "YYYY",

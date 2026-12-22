@@ -394,6 +394,7 @@
 "open-worlds#world-partition": "YYYY",
 "open-worlds#cached-far-sun-shadows": "NYNN",
 "open-worlds#shadow-caster-culling": "NYYY",
+"open-worlds#plant-culling-on-mobile": "NYYN",
 "open-worlds#texture-streaming": "YYYN",
 "open-worlds#physics-streaming": "YYYY",
 "open-worlds#geometry-streaming": "YYNN",
@@ -3244,6 +3245,13 @@
 "name": "Shadow caster culling",
 "id": "shadow-caster-culling",
 "r": "NYYY"
+},
+{
+"page": "open-worlds",
+"title": "Open worlds",
+"name": "Plant culling on Mobile",
+"id": "plant-culling-on-mobile",
+"r": "NYYN"
 },
 {
 "page": "open-worlds",
