@@ -79,6 +79,7 @@ share: "terrain-coast-guide.jpg"
 - **Cliff ledges** (`cliff_ledge_spacing`, `cliff_ledge_strength`): rock beds of uneven thickness step faces steeper than 40 degrees into ledges.
 - **Scree** (`scree_age`): rock walls shed aprons and cones at their feet, kept out of lakes and river floors. Scree draws as bare blocks; up close, each is an angular stone standing in a bed of gravel and fines.
 - **Fallen blocks** (`get_boulders(rect, density)`): blocks shed by cliffs rest below them, the largest furthest out.
+- **Rounded knobs** (`TerrainGenerator3D.knob_limit`): lone soft-ground knobs one grid cell wide settle into rounded hummocks instead of sharp cones; knobs by a channel and on hard rock stay as they are.
 
 ## Rivers, coasts and lakes
 
@@ -88,7 +89,7 @@ share: "terrain-coast-guide.jpg"
 
   *River deposition: the rivers fill the valley between the ridges with a flat alluvial floor.*
 
-- **Meandering rivers** (`meander_age`, years): bends grow and migrate across flat valley floors; cut-off loops leave oxbows that silt up, and the river water follows the new course.
+- **Meandering rivers** (`meander_age`, years): bends grow and migrate across flat valley floors; cut-off loops leave oxbows that silt up, and the river water follows the new course. Rivers cut into eroded ground wind in natural bends, each deepening to a pool under its outer bank, and the valley floor along them stays smooth.
 
   ![A river across a valley floor before and after 3000 years of meandering, raster](media/terrain-meanders.jpg)
 
@@ -190,3 +191,6 @@ Prints, ruts, mud, frozen ground and sand: [Prints, mud and sand]({{< relref "gr
 - **Collision on drawn relief** (`Landscape3D.collision_relief`, `collision_relief_radius`): near the player, ground collision follows the drawn ledges, slumps and grazing steps, so feet and wheels stand on them.
 
 - **Terrain deformation** (`TerrainDeformer3D`, `TerrainBrush3D`): non-destructive height brushes (rivers, craters, plots) over Terrain3D or a height map; moving a brush restores the ground.
+- **Surface class maps** (`TerrainMaterial3D.surface_class_map`, `surface_classes`, `surface_tint_map`; `asphalt_surface`, `paving_surface`, `gravel_surface`, `concrete_surface`): a land cover image sets the ground per pixel, natural layers or sealed surfaces, blended at class edges; unmapped pixels keep the geology rules, and grass and plants keep off sealed ground.
+- **Breaklines** (`Landscape3D.breaklines`, `breakline_levels`; `TerrainBreakline`: `top`, `bottom`, `closed`, `material`): quays, kerbs and retaining walls cut the near ground along a sharp edge with a wall in their own material; collision and `get_height` follow the cut.
+- **Road markings** (`TerrainMaterial3D.markings`, `marking_texel`; `TerrainMarking`: `width`, `dash`, `dash_offset`, `color`): painted lines and joints on the ground, with sharp edges and square dash ends at any distance, raster and path traced.

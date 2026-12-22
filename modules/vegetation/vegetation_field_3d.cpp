@@ -10371,13 +10371,7 @@ void VegetationField3D::_motion_bound_step(double p_delta) {
 		return;
 	}
 	motion_bound_clock = 0.5;
-	float speed = 0.0f; // the hard caps
-	const WeatherMap3D *wm = WeatherMap3D::get_active();
-	const WorldSnow *snow = WorldContracts::snow();
-	if (wm && !(snow && snow->has_provider())) {
-		const float bound = MAX(wm->get_wind_speed_bound(), 0.01f);
-		speed = Math::pow(1.1f, Math::ceil(Math::log(bound) / Math::log(1.1f)));
-	}
+	const float speed = VegetationMotionBound::wind_speed_bound();
 	if (speed != motion_bound_speed) {
 		motion_bound_speed = speed;
 		motion_offsets.clear();
@@ -10400,32 +10394,9 @@ void VegetationField3D::_motion_bound_step(double p_delta) {
 		if (!offset) {
 			// Crown hulls (TreeGenerator's hull_material, a StandardMaterial3D) never sway: bound 0. get_bend_bounds()
 			// would give them the defaults' bend (no ShaderMaterial to read), larger than needed but never too small.
-			// Impostor cells lean (below).
+			// Impostor cells lean (VegetationMotionBound::mesh_offset()).
 			const bool still = name.begins_with("PlantsHull");
-			float bound = 0.0f;
-			if (mesh->has_meta(SNAME("impostor_of"))) {
-				// Impostor cells (plant_impostor.cpp): one view-facing quad that leans as its source, each point at height y
-				// moved by y sin(angle y / height), angle = min(k U^2, 1.1) (wind_bend k) or min(c U, 1.1) (wind_lin c).
-				// get_bend_bounds() reads bend weights from UV2, which the quad has none of, so it gave 0: too small for a
-				// moving impostor. Its own lean instead (the cap: 1.1 rad), at most top sin(angle).
-				const Ref<ShaderMaterial> mat = mesh->surface_get_material(0);
-				float wind_bend = 0.0021f;
-				float wind_lin = 0.0f;
-				if (mat.is_valid()) {
-					const Variant wb = mat->get_shader_parameter(SNAME("wind_bend"));
-					if (wb.get_type() == Variant::FLOAT || wb.get_type() == Variant::INT) {
-						wind_bend = wb;
-					}
-					const Variant wl = mat->get_shader_parameter(SNAME("wind_lin"));
-					if (wl.get_type() == Variant::FLOAT || wl.get_type() == Variant::INT) {
-						wind_lin = wl;
-					}
-				}
-				const float angle = speed <= 0.0f ? 1.1f : MIN(wind_lin > 0.0f ? wind_lin * speed : wind_bend * speed * speed, 1.1f);
-				bound = Math::sin(angle) * MAX(_rest_aabb(mesh).get_end().y, 0.0f);
-			} else if (!still) {
-				bound = PlantGenerator::get_bend_bounds(mesh, speed)["offset"];
-			}
+			const float bound = still ? 0.0f : VegetationMotionBound::mesh_offset(mesh, speed);
 			offset = &motion_offsets.insert(mesh->get_instance_id(), bound)->value;
 		}
 		// The cell's largest record scale: its LOD bias is set to it when the cell is made (_lod_scale()).

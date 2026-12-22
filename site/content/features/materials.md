@@ -50,3 +50,4 @@ summary: "Clearcoat, back lighting, thin-glass transmission, subsurface scatteri
 - Back-face normals in `vertex()`; `IN_SHADOW_PASS` in custom shaders; `SPECULAR_NORMAL` output, a separate normal for the specular lobe under path tracing.
 - `RAY_FOOTPRINT` in spatial shaders: under path tracing, reads the ray cone's width at the hit, to filter detail smaller than a pixel.
 - `ANISOTROPY` and `ANISOTROPY_FLOW` from custom shaders are path traced as anisotropic GGX.
+- **Stochastic texture filtering** (`rendering/textures/stochastic_filtering`; `STOCHASTIC_FILTERING`, `STOCHASTIC_RANDOM` in spatial shaders): where the frame is averaged afterwards (TAA, temporal upscalers, the path tracer), the ground material reads one projection and one tile per layer instead of their blend.

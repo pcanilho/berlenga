@@ -1476,7 +1476,9 @@ void tm_surface_class(vec3 wp, float fp, out vec4 cn, out float cs, out vec4 cf,
 	}
 	ivec2 sz0 = textureSize(tm_sc_map, 0);
 	float tx = tm_sc_rect.z / float(max(sz0.x, 1));
-	int lv = int(clamp(floor(log2(max(fp / tx, 1.0))), 0.0, float(textureQueryLevels(tm_sc_map) - 1)));
+	// The map holds a full mip chain (Image::generate_mipmaps), so its last level is log2 of its larger side; counted
+	// from the size because GLSL ES 3.0 (the Compatibility renderer) has no textureQueryLevels.
+	int lv = int(clamp(floor(log2(max(fp / tx, 1.0))), 0.0, floor(log2(float(max(max(sz0.x, sz0.y), 1))))));
 	ivec2 sz = textureSize(tm_sc_map, lv);
 	float txl = tm_sc_rect.z / float(max(sz.x, 1));
 	vec2 f = uv * vec2(sz) - 0.5;

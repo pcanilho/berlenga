@@ -19,6 +19,7 @@ share: "ocean-swell.jpg"
 
 - **Murky water** (same setting): scattering media; `IOR`, `ABSORPTION` and `SCATTERING` in shaders; glTF `KHR_materials_scatter` draft.
 - **Scattering cap** (`rendering/pathtracing/medium_max_scatter_events`): past the cap, paths in water go on scattering in the similar medium, keeping its multiple scattering.
+- **River colour** (`PhysXRiver3D.dissolved_organic_absorption`, `clarity`): rivers carry dissolved organic matter and fine silt from measured stream data, and light leaving water follows the n-squared radiance law in raster and path tracing, so rivers read darker and browner, as real ones do.
 
   ![The pool with clear and with murky water](media/murky-water.jpg)
 

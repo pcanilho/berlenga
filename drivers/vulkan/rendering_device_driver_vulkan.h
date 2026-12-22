@@ -866,7 +866,7 @@ public:
 	virtual AccelerationStructureID blas_create_from_cluster(uint64_t p_address) override final;
 
 private:
-	void _acceleration_structure_create(VkAccelerationStructureTypeKHR p_type, VkAccelerationStructureBuildSizesInfoKHR p_size_info, AccelerationStructureInfo *r_accel_info);
+	bool _acceleration_structure_create(VkAccelerationStructureTypeKHR p_type, VkAccelerationStructureBuildSizesInfoKHR p_size_info, AccelerationStructureInfo *r_accel_info);
 	bool _acceleration_structure_create_storage(VkAccelerationStructureTypeKHR p_type, VkDeviceSize p_size, AccelerationStructureInfo *r_accel_info, bool p_to_compact = false);
 	AccelerationStructureID _blas_move_storage(AccelerationStructureInfo *p_accel_info, VkDeviceSize p_size);
 
@@ -954,6 +954,14 @@ private:
 	HashMap<uint64_t, LocalVector<uint32_t>> rt_group_remaps; // Under rt_group_remap_mutex.
 	Mutex rt_group_remap_mutex;
 	Mutex rt_hit_group_library_cache_mutex; // raytracing_pipeline_create() can run off the render thread (async compile lane) concurrently with other callers (e.g. bootstrap builds).
+	// A pipeline library must outlive every pipeline linked from it: it is in use while one of them is (Vulkan spec,
+	// "Pipeline Libraries"). Each library counts its holders, the cache (until its shader is freed), each linked
+	// pipeline, and a build between taking it from the cache and linking; the last to let go destroys it. Under
+	// rt_hit_group_library_cache_mutex.
+	HashMap<uint64_t, uint32_t> rt_library_refs;
+	HashMap<uint64_t, LocalVector<RaytracingPipelineID>> rt_linked_libraries; // Linked pipeline -> the libraries it holds.
+	void _rt_library_ref_locked(RaytracingPipelineID p_library);
+	void _rt_library_unref_locked(RaytracingPipelineID p_library);
 
 	bool _rt_parallel_library_builds() const;
 	template <typename F>
