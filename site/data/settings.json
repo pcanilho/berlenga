@@ -1825,6 +1825,57 @@
    "topic": "Ground"
   },
   {
+   "name": "Surface class maps",
+   "settings": [
+    "TerrainMaterial3D.surface_class_map",
+    "surface_classes",
+    "surface_tint_map",
+    "asphalt_surface",
+    "paving_surface",
+    "gravel_surface",
+    "concrete_surface"
+   ],
+   "note": "",
+   "what": "a land cover image sets the ground per pixel, natural layers or sealed surfaces, blended at class edges; unmapped pixels keep the geology rules, and grass and plants keep off sealed ground.",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "Ground"
+  },
+  {
+   "name": "Breaklines",
+   "settings": [
+    "Landscape3D.breaklines",
+    "breakline_levels",
+    "TerrainBreakline",
+    "top",
+    "bottom",
+    "closed",
+    "material"
+   ],
+   "note": "",
+   "what": "quays, kerbs and retaining walls cut the near ground along a sharp edge with a wall in their own material; collision and `get_height` follow the cut.",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "Ground"
+  },
+  {
+   "name": "Road markings",
+   "settings": [
+    "TerrainMaterial3D.markings",
+    "marking_texel",
+    "TerrainMarking",
+    "width",
+    "dash",
+    "dash_offset",
+    "color"
+   ],
+   "note": "",
+   "what": "painted lines and joints on the ground, with sharp edges and square dash ends at any distance, raster and path traced.",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "Ground"
+  },
+  {
    "name": "Footprints in ground",
    "settings": [
     "GroundSurface3D",
@@ -3416,6 +3467,21 @@
    ],
    "note": "",
    "what": "large plants turn into octahedral impostors past a range in raster (brambles and bracken past 15 m), while path tracing keeps the meshes; an oak wood view drops from 3.91M to 2.98M triangles.",
+   "page": "vegetation",
+   "title": "Vegetation",
+   "topic": "Plants"
+  },
+  {
+   "name": "Plant surveys",
+   "settings": [
+    "VegetationField3D.plant_survey",
+    "PlantSurvey",
+    "records",
+    "min_height",
+    "complete"
+   ],
+   "note": "",
+   "what": "surveyed trees and shrubs stand at their measured position and height, as the closest variant by crown form; a complete survey replaces the generated plants in its area.",
    "page": "vegetation",
    "title": "Vegetation",
    "topic": "Plants"

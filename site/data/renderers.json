@@ -72,6 +72,9 @@
 "terrain#landscape3d-collision": "YYYY",
 "terrain#collision-on-drawn-relief": "YYYY",
 "terrain#terrain-deformation": "YYYY",
+"terrain#surface-class-maps": "YYYY",
+"terrain#breaklines": "YYYY",
+"terrain#road-markings": "YYYY",
 "ground#footprints-in-ground": "YYYY",
 "ground#soft-ground": "YYYY",
 "ground#deep-mud": "YYYY",
@@ -202,6 +205,7 @@
 "vegetation#far-thinning": "YYYY",
 "vegetation#far-plants-as-volume": "YYYY",
 "vegetation#plant-impostors": "NYYY",
+"vegetation#plant-surveys": "YYYY",
 "vegetation#gpu-placed-instances": "YYYN",
 "vegetation#instance-bones": "YYYN",
 "trees#tree-generator": "YYYY",
@@ -997,6 +1001,27 @@
 "title": "Terrain",
 "name": "Terrain deformation",
 "id": "terrain-deformation",
+"r": "YYYY"
+},
+{
+"page": "terrain",
+"title": "Terrain",
+"name": "Surface class maps",
+"id": "surface-class-maps",
+"r": "YYYY"
+},
+{
+"page": "terrain",
+"title": "Terrain",
+"name": "Breaklines",
+"id": "breaklines",
+"r": "YYYY"
+},
+{
+"page": "terrain",
+"title": "Terrain",
+"name": "Road markings",
+"id": "road-markings",
 "r": "YYYY"
 },
 {
@@ -1908,6 +1933,13 @@
 "name": "Plant impostors",
 "id": "plant-impostors",
 "r": "NYYY"
+},
+{
+"page": "vegetation",
+"title": "Vegetation",
+"name": "Plant surveys",
+"id": "plant-surveys",
+"r": "YYYY"
 },
 {
 "page": "vegetation",
