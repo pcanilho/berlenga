@@ -1684,7 +1684,7 @@ protected:
 		Size2i size;
 	} visibility_stats;
 	static bool _visibility_stats_enabled();
-	void _visibility_stats_dispatch(Ref<RenderSceneBuffersRD> p_render_buffers);
+	void _visibility_stats_dispatch(Ref<RenderSceneBuffersRD> p_render_buffers, const Size2i &p_drawn_size);
 	// Step 5j: notes an element's job for the visible-record filter, and the marks pass after the prepass.
 	void _mm_visible_note(const GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_cull_command, uint32_t p_job, uint32_t p_cluster_job);
 	void _mm_visible_marks(Ref<RenderSceneBuffersRD> p_render_buffers);

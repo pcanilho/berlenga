@@ -1196,6 +1196,11 @@ public:
 	// p_keep_foliage_pages: the resident hierarchy goes, a foliage one built for pages stays (its mesh's opt-out).
 	void _surface_free_clusters(Mesh::Surface &r_surface, bool p_keep_foliage_pages = false);
 	void _surface_start_cluster_build(Mesh *p_mesh, Mesh::Surface *p_surface_data, RID p_mesh_rid, uint32_t p_surface, const RenderingServerTypes::SurfaceData &p_data, bool p_pages_only);
+	// Whether the renderer has a cluster path and collects builds with process_cluster_builds() (Forward+ turns it on at
+	// start). Off, no surface queues a cluster build: Mobile would keep each build's copy of the arrays for the life of
+	// the mesh and never use it.
+	bool cluster_builds_enabled = false;
+	void set_cluster_builds_enabled(bool p_enabled) { cluster_builds_enabled = p_enabled; }
 	// Attaches the builds the workers finished (from the renderer, once per frame).
 	void process_cluster_builds(); // Also pumps geometry streaming once a frame.
 
