@@ -3266,6 +3266,9 @@
 		<member name="rendering/gpu_driven/multimesh_culling" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], each [MultiMesh] of 64 or more instances drawn by the camera or a shadow pass (Forward+ only) has its instances tested against that view in compute, and only those inside it are drawn, through an indirect draw. The path tracer always keeps every instance. When [code]false[/code], a [MultiMesh] draws all its instances in every view it touches. Read every frame.
 		</member>
+		<member name="rendering/gpu_driven/multimesh_culling_mobile" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the Mobile renderer culls each [MultiMesh] of 64 or more instances per instance in compute, for the camera and each shadow view, picks each instance's level of detail by its own distance ([member rendering/gpu_driven/multimesh_lod]) and applies visibility ranges per instance with a dithered crossfade ([member rendering/gpu_driven/multimesh_visibility_range]), as Forward+ does with [member rendering/gpu_driven/multimesh_culling]. Levels of detail per instance need indirect draws that start past the first instance, which Adreno 5xx GPUs lack: there every instance takes its [MultiMesh]'s level. Reflection probes and multiview draw every instance. Read every frame; the visibility ranges follow it from the next frame.
+		</member>
 		<member name="rendering/gpu_driven/prepass_motion_vectors" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], when motion vectors are drawn (upscaling or TAA) the depth prepass writes the motion vectors of moving surfaces in a second phase after the still ones, and those surfaces shade in the opaque colour pass instead of a separate motion pass (Forward+ only; one view, no MSAA, not with VoxelGI or MetalFX). Read every frame.
 		</member>
