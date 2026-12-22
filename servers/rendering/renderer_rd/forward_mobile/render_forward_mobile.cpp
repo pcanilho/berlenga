@@ -1805,7 +1805,9 @@ void RenderForwardMobile::_render_shadow_pass(RID p_light, RID p_shadow_atlas, i
 		}
 	}
 
-	const bool cached = p_shadow_data && p_shadow_data->cached;
+	// (the culling marks every spot and cube shadow `cached` whatever the renderer; without the setting every caster is in
+	// `instances`, drawn as before)
+	const bool cached = p_shadow_data && p_shadow_data->cached && _cached_shadows_enabled();
 	const bool directional = light_storage->light_get_type(base) == RSE::LIGHT_DIRECTIONAL;
 	// Cached shadows (docs/ideas/mobile-shadow-caching.md), as Forward+ keeps them (its _render_shadow_pass()): the still
 	// casters in a cache of the light's own, put back each frame under what moves. Put back by a quad inside the moving

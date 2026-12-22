@@ -8,6 +8,8 @@ extends Node3D
 #   --spot=1              spot lights looking down instead of omni lights (cube shadows)
 #   --still=N             still boxes round each lamp (0), the casters a cache keeps
 #   --out=FILE.png        the last frame saved (run with --fixed-fps so frames repeat)
+#   --warm=N              frames before the 24 counted (16); placed casters count as moving for 90 frames, so 100 to
+#                         see a cache keep its still casters
 var movers := []
 func _ready():
 	var dist := 90.0
@@ -15,6 +17,7 @@ func _ready():
 	var spot := false
 	var still := 0
 	var out := ""
+	var warm := 16
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--dist="): dist = float(a.substr(7))
 		if a.begins_with("--fov="): fov = float(a.substr(6))
@@ -23,6 +26,7 @@ func _ready():
 		if a.begins_with("--spot="): spot = a.substr(7) != "0"
 		if a.begins_with("--still="): still = int(a.substr(8))
 		if a.begins_with("--out="): out = a.substr(6)
+		if a.begins_with("--warm="): warm = int(a.substr(7))
 	var floor_mi := MeshInstance3D.new(); var pm := PlaneMesh.new(); pm.size = Vector2(60, 60); floor_mi.mesh = pm; add_child(floor_mi)
 	for i in 3:
 		var l: Light3D
@@ -39,9 +43,9 @@ func _ready():
 	var cam := Camera3D.new(); cam.fov = fov; cam.far = 500.0; add_child(cam)
 	cam.look_at_from_position(Vector3(0, 6, dist), Vector3(0, 2, 0))
 	var line := ""
-	for f in 40:
+	for f in warm + 24:
 		await RenderingServer.frame_post_draw
-		if f >= 16:
+		if f >= warm:
 			line += "%d " % get_viewport().get_render_info(Viewport.RENDER_INFO_TYPE_SHADOW, Viewport.RENDER_INFO_DRAW_CALLS_IN_FRAME)
 	print("LAMP_SHADOW_DRAWS dist=%s fov=%s: %s" % [dist, fov, line])
 	if out != "":
