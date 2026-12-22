@@ -203,6 +203,7 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	} else {
 		depth_test = DEPTH_TEST_ENABLED;
 	}
+	uses_bake_output = code.contains("BAKE_OUTPUT");
 	uses_vertex_time = gen_code.uses_vertex_time;
 	uses_fragment_time = gen_code.uses_fragment_time;
 	uses_screen_texture_mipmaps = gen_code.uses_screen_texture_mipmaps;
@@ -728,16 +729,18 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		}
 		actions.renames["INSTANCE_STATE_PREVIOUS_VALID"] = "false";
 		actions.renames["IN_PATH_TRACER"] = "false";
-		actions.renames["IN_BAKE_PASS"] = "false";
+		actions.renames["IN_BAKE_PASS"] = "SHADER_IN_BAKE_PASS";
 		actions.renames["IN_RAY_TRACING"] = "false";
 		actions.renames["IN_DEPTH_ONLY_PASS"] = "false";
-		actions.renames["BAKE_OUTPUT0"] = "bake_output_unused";
-		actions.renames["BAKE_OUTPUT1"] = "bake_output_unused";
-		actions.renames["BAKE_OUTPUT2"] = "bake_output_unused";
-		actions.renames["BAKE_OUTPUT3"] = "bake_output_unused";
+		actions.renames["BAKE_OUTPUT0"] = "bake_output0";
+		actions.renames["BAKE_OUTPUT1"] = "bake_output1";
+		actions.renames["BAKE_OUTPUT2"] = "bake_output2";
+		actions.renames["BAKE_OUTPUT3"] = "bake_output3";
 		actions.renames["PAGE_FEEDBACK"] = "page_feedback_unused";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "true";
 		actions.renames["IN_ANY_HIT"] = "false";
+		actions.renames["STOCHASTIC_FILTERING"] = "false"; // No temporal resolve here to average the choices.
+		actions.renames["STOCHASTIC_RANDOM"] = "0.5";
 		actions.renames["IN_RT_REST"] = "false"; // Set only by the path tracer's rest variant capture.
 		actions.renames["IN_CLUSTER_PAGES"] = "false"; // Until the cluster page fetch draws (geometry streaming step 4).
 		actions.renames["VIEWPORT_SIZE"] = "read_viewport_size";
