@@ -290,6 +290,7 @@ public:
 		bool writes_modelview_or_projection = false;
 		bool uses_world_coordinates = false;
 		bool uses_billboard_transform = false;
+		bool uses_bake_output = false; // writes BAKE_OUTPUT0..3 (scenario_bake_material's bake pass)
 
 		bool stencil_enabled = false;
 		uint32_t stencil_flags = 0;

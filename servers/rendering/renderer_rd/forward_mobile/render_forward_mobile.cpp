@@ -1931,6 +1931,58 @@ void RenderForwardMobile::_render_shadow_end() {
 
 /* */
 
+// The bake pass (scenario_bake_material) draws with its own framebuffer format, which no other pass uses, so its
+// ubershader pipelines would compile on the first bake and stall that frame. Given the framebuffer ahead, every
+// surface whose material writes BAKE_OUTPUT queues them with its other pipelines (_mesh_compile_pipelines_for_surface),
+// as on Forward+ (Godot 4.4 ubershaders; Unreal's PSO precaching).
+void RenderForwardMobile::material_bake_prepare(RID p_framebuffer) {
+	const RD::FramebufferFormatID format = RD::get_singleton()->framebuffer_get_format(p_framebuffer);
+	if (format == material_bake_framebuffer_format) {
+		return;
+	}
+	material_bake_framebuffer_format = format;
+	global_pipeline_data_required.use_material_bake = true;
+	// Another format (a new target): regenerate every surface's set, already queued pipelines are skipped.
+	global_pipeline_data_compiled.key = ~global_pipeline_data_required.key;
+}
+
+// The bake pass's draws wait for their ubershader pipelines, so a caller asks first and bakes only once they are
+// compiled: until then the virtual texture's pixels keep their per-pixel fallback and the frame never stalls on a
+// compile. The keys are the ones _render_list_template() builds for PASS_MODE_DEPTH_MATERIAL.
+bool RenderForwardMobile::material_bake_is_ready(const PagedArray<RenderGeometryInstance *> &p_instances) {
+	if (disable_ubershaders || material_bake_framebuffer_format == RD::INVALID_ID) {
+		return true;
+	}
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	bool ready = true;
+	for (uint32_t i = 0; i < p_instances.size(); i++) {
+		GeometryInstanceForwardMobile *inst = static_cast<GeometryInstanceForwardMobile *>(p_instances[i]);
+		for (GeometryInstanceSurfaceDataCache *surf = inst->surface_caches; surf != nullptr; surf = surf->next) {
+			SceneShaderForwardMobile::ShaderData *shader = surf->shader;
+			if (shader == nullptr || surf->surface == nullptr) {
+				continue;
+			}
+			SceneShaderForwardMobile::ShaderData::PipelineKey key;
+			key.version = SceneShaderForwardMobile::SHADER_VERSION_DEPTH_PASS_WITH_MATERIAL;
+			key.framebuffer_format_id = material_bake_framebuffer_format;
+			key.primitive_type = surf->primitive;
+			key.cull_mode = RD::POLYGON_CULL_DISABLED;
+			key.wireframe = false;
+			key.render_pass = 0;
+			key.ubershader = 1;
+			key.shader_specialization = {};
+			const uint64_t input_mask = shader->get_vertex_input_mask(key.version, true);
+			const bool emulate_point_size = shader->uses_point_size && scene_shader.emulate_point_size;
+			key.vertex_format_id = mesh_storage->mesh_surface_get_vertex_format(surf->surface, input_mask, inst->mesh_instance.is_valid(), false, emulate_point_size);
+			// Every surface is asked (not only up to the first one compiling) so all of them queue at once.
+			if (!shader->pipeline_hash_map.is_pipeline_ready(key, key.hash(), RSE::PIPELINE_SOURCE_DRAW)) {
+				ready = false;
+			}
+		}
+	}
+	return ready;
+}
+
 void RenderForwardMobile::_render_material(const Transform3D &p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, const PagedArray<RenderGeometryInstance *> &p_instances, RID p_framebuffer, const Rect2i &p_region, float p_exposure_normalization) {
 	RENDER_TIMESTAMP("Setup Rendering 3D Material");
 
@@ -1949,6 +2001,7 @@ void RenderForwardMobile::_render_material(const Transform3D &p_cam_transform, c
 	scene_data.time = time;
 	scene_data.time_step = time_step;
 	scene_data.main_cam_transform = p_cam_transform;
+	scene_data.bake_pass = material_bake_pass; // IN_BAKE_PASS: BAKE_OUTPUT0..3 go to the attachments
 
 	RenderDataRD render_data;
 	render_data.scene_data = &scene_data;
@@ -3811,6 +3864,13 @@ void RenderForwardMobile::_mesh_compile_pipelines_for_surface(const SurfacePipel
 	if (p_global.use_reflection_probes) {
 		pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_COLOR_PASS;
 		pipeline_key.framebuffer_format_id = _get_reflection_probe_color_framebuffer_format_for_pipeline(octmap_use_storage);
+		_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
+	}
+
+	if (p_global.use_material_bake && p_surface.shader->uses_bake_output && material_bake_framebuffer_format != RD::INVALID_ID) {
+		// scenario_bake_material's bake pass (material_bake_prepare()): drawn with the surface's own shader and mesh.
+		pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_DEPTH_PASS_WITH_MATERIAL;
+		pipeline_key.framebuffer_format_id = material_bake_framebuffer_format;
 		_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
 	}
 
