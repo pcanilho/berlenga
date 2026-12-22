@@ -106,6 +106,7 @@
 "lighting#transmission-bounces": "YNNN",
 "materials#back-lighting": "YYYY",
 "materials#clearcoat": "YYYY",
+"materials#normal-maps-at-grazing-views": "YNNN",
 "materials#raster-refraction-through-solids": "NYYY",
 "materials#stochastic-texture-filtering": "YYNN",
 "materials#subsurface-scattering": "YNNN",

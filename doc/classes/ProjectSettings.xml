@@ -3892,7 +3892,7 @@
 		<member name="rendering/pathtracing/shadow_ray_skip_unlit" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the path tracer traces no shadow ray toward a light that would add nothing to the point even if nothing were in the way (a lamp behind the surface, outside the material's lobe). The image is the same. If [code]false[/code], every light sample traces its shadow ray first. Changing this setting requires a restart.
 		</member>
-		<member name="rendering/pathtracing/shading_normal_adaptation" type="bool" setter="" getter="" default="false">
+		<member name="rendering/pathtracing/shading_normal_adaptation" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the path tracer keeps a surface's shading normal (normal maps, bent normals) at grazing views and only adapts it where its mirror reflection of the view would go below the surface, as NVIDIA Iray does. If [code]false[/code], below a geometric angle the shading normal is blended back towards the geometric normal, which flattens normal-mapped detail on surfaces seen at a grazing angle. Changing this setting requires a restart.
 		</member>
 		<member name="rendering/pathtracing/shadow_resolve_at_end" type="bool" setter="" getter="" default="true">
