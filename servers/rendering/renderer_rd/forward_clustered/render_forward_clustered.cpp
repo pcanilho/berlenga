@@ -3877,7 +3877,6 @@ bool RenderForwardClustered::_mm_cull_stats_enabled() {
 }
 
 void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
-	RendererRD::MeshStorage::get_singleton()->process_cluster_builds(); // Clusters the workers finished (step 5).
 	page_raster = _mesh_pages_supported() ? RendererRD::MeshStorage::get_singleton()->get_geometry_page_raster() : nullptr;
 	if (page_raster) {
 		page_raster->begin_frame(RendererRD::MeshStorage::get_singleton()->get_geometry_streaming());
@@ -10631,7 +10630,7 @@ void RenderForwardClustered::motion_vectors_requested() {
 
 RenderForwardClustered::RenderForwardClustered() {
 	singleton = this;
-	RendererRD::MeshStorage::get_singleton()->set_cluster_builds_enabled(true); // Collected in process_cluster_builds() each frame.
+	RendererRD::MeshStorage::get_singleton()->set_cluster_builds_enabled(true); // Collected by process_cluster_builds() each frame.
 	preserve_front_facing_when_mirrored = GLOBAL_GET("rendering/shading/overrides/preserve_front_facing_when_mirrored");
 	early_variant_groups = GLOBAL_GET("rendering/shader_compiler/early_variant_groups");
 

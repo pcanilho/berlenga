@@ -1544,6 +1544,12 @@ void MeshStorage::process_cluster_builds() {
 					cl.local_buffer = RD::get_singleton()->storage_buffer_create(level.local.size(), level.local, 0, cluster_index_flags);
 					cl.local_triangles = index_count / 3;
 				}
+				// Named for the memory report (RD_MEMORY_REPORT groups buffers by name).
+				RD::get_singleton()->set_resource_name(cl.index_buffer, "Mesh cluster index");
+				RD::get_singleton()->set_resource_name(cl.table, "Mesh cluster table");
+				if (cl.local_buffer.is_valid()) {
+					RD::get_singleton()->set_resource_name(cl.local_buffer, "Mesh cluster vertex lists");
+				}
 				cl.count = level.count;
 				cl.index_count = index_count;
 				cl.index_16 = build->index_16;

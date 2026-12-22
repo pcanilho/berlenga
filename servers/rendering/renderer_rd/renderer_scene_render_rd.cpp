@@ -42,6 +42,7 @@
 #include "servers/rendering/renderer_rd/shaders/decal_data_inc.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/light_data_inc.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/scene_data_inc.glsl.gen.h"
+#include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/particles_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/rendering_server_default.h"
@@ -2024,6 +2025,9 @@ BitField<RSE::RenderingNotReadyReason> RendererSceneRenderRD::get_not_ready_reas
 	BitField<RSE::RenderingNotReadyReason> reasons = 0;
 	if (pipeline_hash_map_rd_compilations_in_flight.get() > 0) {
 		reasons.set_flag(RSE::RENDERING_NOT_READY_PIPELINE_COMPILATION);
+	}
+	if (RendererRD::MeshStorage::get_singleton()->get_cluster_builds_pending() > 0) {
+		reasons.set_flag(RSE::RENDERING_NOT_READY_MESH_CLUSTER_BUILDS);
 	}
 	return reasons;
 }
