@@ -44,6 +44,12 @@
 				The bounds of the ground in the node's space.
 			</description>
 		</method>
+		<method name="get_breakline_segment_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				The segments the [member breaklines] were cut into at the last [method rebuild] (an open line has a taper step added at each end).
+			</description>
+		</method>
 		<method name="get_chunk_edge_mask" qualifiers="const">
 			<return type="int" />
 			<param index="0" name="chunk" type="Vector2i" />
@@ -198,6 +204,12 @@
 	<members>
 		<member name="batch_quads" type="int" setter="set_batch_quads" getter="get_batch_quads" default="32">
 			With [member lod_tree], same-resolution neighbours share one instance: four sibling pieces drawn at the same depth (chunks at their coarsest level, or quadtree tiles) are drawn as one mesh, and four such batches again, up to this many quads a side. Each piece keeps its own triangles and edge mask, so the ground drawn is the same and only the instance count drops. [code]0[/code] draws every piece alone.
+		</member>
+		<member name="breakline_levels" type="int" setter="set_breakline_levels" getter="get_breakline_levels" default="2">
+			The chunk levels, from the finest, that cut their triangles along the [member breaklines] and draw their walls. Coarser levels draw the plain grid; where a chunk with lines meets one without, its walls close on that side so the seam is whole. 0 turns the lines off in the mesh and the collision.
+		</member>
+		<member name="breaklines" type="TerrainBreakline[]" setter="set_breaklines" getter="get_breaklines" default="[]">
+			Hard edges ([TerrainBreakline]): walls, quays and kerbs as vertical faces. Grid points within a step of a line take its height on their side; the near chunks cut their triangles along it and draw the wall between its top and bottom with the line's material; the collision swaps the crossed cells for a triangle mesh with the same cut and wall; [method get_height] follows the cut. Taken at the next [method rebuild].
 		</member>
 		<member name="camera" type="NodePath" setter="set_camera" getter="get_camera" default="NodePath(&quot;&quot;)">
 			The camera that picks the levels. Empty: the viewport's current camera.
