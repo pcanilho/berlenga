@@ -113,6 +113,10 @@ with ejecta covers 22 m: at most 4 chunks of 64 m, so an edit is one queued rect
 and 4 to 9 chunks measured on the main thread; the meshes and collision are what the landscape already builds as it
 streams. Edits landing in one frame merge into one application.
 
+Measured (docs/bench/landscape_edits/edits_test.gd, cloud container, 5 cores, 1 m grid of 32-quad chunks): 20 craters
+of 5 to 10 m one a frame took 5.4 ms in all, the worst frame 0.5 ms (4 chunks re-measured); all 20 in one frame
+3.6 ms. Not yet measured on a phone; at a few times slower per core the worst frame stays a few milliseconds.
+
 ### Not covered
 
 - The generator's own products stay as generated (rivers, lakes, the data map's slope and wetness): run-time edits do
