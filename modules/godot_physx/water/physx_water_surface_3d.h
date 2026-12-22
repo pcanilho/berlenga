@@ -487,6 +487,9 @@ public:
 	bool get_underwater_enabled() const { return underwater_enabled; }
 	void set_underwater_meniscus(float p_strength);
 	float get_underwater_meniscus() const { return underwater_meniscus; }
+	// Light shafts through the waves in raster's view from under the water (needs caustics_enabled).
+	void set_underwater_caustic_shafts(bool p_enabled);
+	bool get_underwater_caustic_shafts() const { return underwater_caustic_shafts; }
 	// True while the active camera is under the surface (as the last frame drew it).
 	bool is_camera_underwater() const { return underwater_camera_below; }
 
@@ -1167,6 +1170,7 @@ private:
 
 	bool underwater_enabled = true;
 	float underwater_meniscus = 0.35f;
+	bool underwater_caustic_shafts = false;
 	bool underwater_shown = false;
 	Vector3 water_light_sun_dir = Vector3(0, -1, 0);
 	Vector3 water_light_sun_irradiance;

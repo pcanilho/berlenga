@@ -689,6 +689,9 @@
 		<member name="tide_s2_phase" type="float" setter="set_tide_phase" getter="get_tide_phase" default="146.2">
 			S2 Greenwich phase lag, degrees. The default is NOAA's for Boston (station 8443970).
 		</member>
+		<member name="underwater_caustic_shafts" type="bool" setter="set_underwater_caustic_shafts" getter="get_underwater_caustic_shafts" default="false">
+			Light shafts through the waves in raster's view from under the water: the light scattered toward the eye takes the waves' focusing from the caustics map ([member caustics_enabled]), even just under the surface and sharpening with depth along each refracted sun ray, so the pattern draws out into slanting shafts. The path tracer has them from its own water medium.
+		</member>
 		<member name="underwater_enabled" type="bool" setter="set_underwater_enabled" getter="get_underwater_enabled" default="true">
 			The view from under the water, in raster: while the camera is under the surface (or within reach of the waves), a full screen pass fogs what lies under the water by the distance the light travels in it, with the medium of the path traced water ([code]pathtraced_absorption[/code], [code]pathtraced_scattering[/code] and [code]pathtraced_scattering_anisotropy[/code] on [member water_material]), lit by the first visible [DirectionalLight3D] refracted into the water and by the environment's sky. The image splits where the surface crosses the lens, and the surface seen from below shows the world above through Snell's window, refracted, and a mirror of the water past the critical angle (total internal reflection). Surfaces under the water lose the light the water above them absorbed. Off, or with the camera away from the water, nothing extra is drawn. The path tracer needs no setting: it starts the camera's rays in the water by itself (with [code]rendering/pathtracing/refraction[/code] on). Transparent objects under the water are not fogged in raster.
 		</member>

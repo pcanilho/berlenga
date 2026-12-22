@@ -2276,6 +2276,35 @@ Left for later: the sky's share is still unoccluded (a cliff hides part of the s
 map could be read here), and an underwater rock's own shadow in the medium (the march reads the light at
 the surface only).
 
+## Light shafts through the waves (22 Dec, visual gap backlog)
+
+Under the water the raster medium was lit evenly between shadows: the waves' focusing showed on the bed
+(the caustics map) but not in the water above it, where it draws the moving shafts every underwater shot
+has. The path tracer gets them from its own medium (refracted shadow rays through the real surface).
+
+Research (latest first; no 2024-2026 talk or paper on raster underwater shafts turned up):
+- Unity HDRP 17.2 and Crest (2025 docs): caustics on surfaces only, from a texture with a focal or
+  "virtual plane" depth; nothing in the water volume. Unreal 5.x Water: shafts only from Volumetric Fog with
+  the light's shadow, without the waves' focusing.
+- Yang and Ouyang, "Ray-guided volumetric water caustics in single scattering media with DXR" (Ray Tracing
+  Gems II ch. 30, 2021): refracted rays from a light-space map, their bundles turned into volume light.
+- Prast 2013 (TU Wien thesis, light shafts and caustics), Ernst, Akenine-Moller and Jensen 2005
+  (interpolated warped caustic volumes), Iwasaki, Dobashi and Nishita 2002 (illumination volumes for
+  underwater optical effects): the shaft is the volume swept by a refracted ray bundle; its irradiance is the
+  bundle's area at the surface over its area at depth.
+- Our caustics map (step 2 above, after Evan Wallace's WebGL water, 2011) already holds that ratio per
+  texel at one reference depth.
+
+What we build (raster, `PhysXWaterSurface3D.underwater_caustic_shafts`, off by default): the shadowed march
+(24 steps) multiplies each step's sun by the focusing at that point. To first order the bundle's area
+changes linearly with the slant distance s along the refracted ray, so with R the map's ratio at the
+reference slant s_ref the ratio at s is 1 / |1 + (s / s_ref)(1 / R - 1)|: 1 just under the surface,
+sharpening to R at the reference depth and past a focus beyond it, the same ray's value all along, which
+is what stretches the pattern into shafts along the sun. Capped at 64 like the map, faded where the bed
+lookup fades (the map's edge and the grid's last eighth, and from 3 to 8 reference depths down, where the
+sun's 0.53 degree disc blurs the pattern, as the bed lookup already assumes). One texture read per step, inside the existing march and its budget (0.5 ms fog); nothing
+changes when off. The path tracer needs nothing.
+
 ## Clear water you can see into, shadowed (15 Nov, research for Paulo)
 
 Paulo: water should be partly transparent and shadow itself, for instance on a beach (examples he pointed
