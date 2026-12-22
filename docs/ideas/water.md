@@ -2310,12 +2310,29 @@ are faint, a few levels at most, since the in-scattered sun is a small share of 
 (`--view=deep`) they show plainly, fanning up toward the sun. The per-pixel jitter of the march leaves a fine dot
 pattern that TAA resolves.
 
-Path tracer gap: the path traced frame of `--view=deep` has no shafts. Its caustics map (raytracing_caustics_inc.glsl)
-holds the bent-over-straight ratio where photons land on a surface, and a point in the water only reads it at the
-landing depth, so the water column between gets the plain sun, and open sea with no floor gets no map at all. The
-established fix is volumetric: the refracted photons as beams through the medium (Gruen, "Ray-Guided Volumetric
-Water Caustics in Single Scattering Media with DXR", Ray Tracing Gems 2019, ch. 14; photon beams, Jarosz et al.
-2011), or the same linear bundle model as raster applied to points above the landing depth. Not built yet.
+Path tracer (`rendering/pathtracing/caustics_volume`, off by default). Before it the path traced frame of
+`--view=deep` had no shafts: the caustics map (raytracing_caustics_inc.glsl) holds the bent-over-straight ratio where
+photons land on a surface, a point in the water only read it at the landing depth, the water's own sun light
+(rt_volume_direct) never read it at all, and open sea with no floor got no map.
+
+Research (latest first): no 2024-2026 paper or engine release does volumetric water caustics in a path tracer
+that we found; HDRP 17 and Crest draw caustics on surfaces only. The established methods are beam volumes:
+adaptive beam tracing (Liktor and Dachsbacher, I3D 2011: light-space grid of beams, in-scattering accumulated per
+beam) and ray-guided volumetric water caustics (Gruen, Ray Tracing Gems 2019 ch. 14: each water triangle and the
+triangle its refracted rays land on bound a beam, its compression ratio a(top) / a(bottom), in-scattering accumulated
+over tessellated beam hulls; 2.1-4.6 ms on a 2080 Ti), and photon beams (Jarosz et al. 2011) in offline renderers.
+
+What we build: a column map over cascade 0's square (256 texels, three slots, 4 uints a texel: bent, straight, and
+the straight photons' surface and landing depths; 3 MiB). Each sun photon that enters water already traces its bent
+and straight landings; both twins are also deposited at one depth below the surface, 2 m or the nearer of their
+floors, so the ratio there is the beam's compression at that depth. A point in the water, in the medium's sun light
+and in every sun light under water, reads the landing map first (floors, unchanged) and else the column map, with
+the beam's area linear in depth between the surface and the map's depth (the same 1 / |1 + (s / s_map)(1 / R - 1)|
+as raster, Gruen's beam evaluated per point). Fades from 6 to 16 m down. No rays added.
+
+Checked (22 Dec, lavapipe, `--view=deep`, 8 spp): shafts fan up toward the sun as in raster; the frame's mean moved
+by less than 1%. They cover the caustics square (`caustics_area`, 16 m by default) around where the camera looks;
+past it the water takes the plain sun.
 
 ## Bubbles (22 Dec, visual gap backlog)
 

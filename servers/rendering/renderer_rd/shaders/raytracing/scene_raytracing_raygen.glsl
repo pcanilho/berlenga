@@ -582,6 +582,10 @@ vec3 rt_volume_direct(vec3 x, vec3 p_dir, float g, bool p_cloud_beam, bool p_wat
 		if (max(beam.r, max(beam.g, beam.b)) <= 0.0) {
 			continue;
 		}
+		if (p_water && li == 0u && rt_caustics_volume_enabled()) {
+			// The waves' focusing in the water itself: light shafts (raytracing_caustics_inc.glsl, the column map).
+			beam *= rt_caustics_ratio(x);
+		}
 		sum += light.emission * beam * rt_volume_hg(dot(L, p_dir), g) * lights_shadow_transmittance(light, x, L, 10000.0, 0xFFu, rng);
 	}
 	uint g_start, g_count, c_start, c_count;
@@ -1075,12 +1079,34 @@ void rt_caustics_photon_cascade(vec3 p_center, uint p_cascade, uint p_write, uve
 	}
 	vec3 entry = start + dir * ps.hit_t;
 	vec3 o = offset_ray_origin(entry, ps.offset_normal, ps.hit_t);
-	vec3 p;
-	if (rt_caustics_land(o, ps.next_ray_dir, width, rng, p)) {
-		rt_caustics_deposit(f, p_write, p, 0u);
+	vec3 p_bent;
+	vec3 p_straight;
+	bool bent_lands = rt_caustics_land(o, ps.next_ray_dir, width, rng, p_bent);
+	if (bent_lands) {
+		rt_caustics_deposit(f, p_write, p_bent, 0u);
 	}
-	if (rt_caustics_land(o, dir, width, rng, p)) {
-		rt_caustics_deposit(f, p_write, p, 1u);
+	bool straight_lands = rt_caustics_land(o, dir, width, rng, p_straight);
+	if (straight_lands) {
+		rt_caustics_deposit(f, p_write, p_straight, 1u);
+	}
+	// The column map (light shafts, raytracing_caustics_inc.glsl): both twins at the same depth below the surface,
+	// RT_CAUSTICS_VOLUME_DEPTH or the nearer of their floors, from the traces already made.
+	CausticsFrame fv;
+	if (p_cascade == 0u && rt_caustics_volume_enabled() && rt_caustics_volume_frame(p_center, fv)) {
+		float down_bent = max(dot(ps.next_ray_dir, -fv.L), 0.05);
+		float down_straight = max(dot(dir, -fv.L), 0.05);
+		float h = RT_CAUSTICS_VOLUME_DEPTH;
+		if (bent_lands) {
+			h = min(h, dot(entry - p_bent, fv.L));
+		}
+		if (straight_lands) {
+			h = min(h, dot(entry - p_straight, fv.L));
+		}
+		if (h > 0.05) {
+			uint entry_depth = uint(rt_caustics_depth(fv, entry));
+			rt_caustics_volume_deposit(fv, p_write, entry + ps.next_ray_dir * (h / down_bent), false, entry_depth);
+			rt_caustics_volume_deposit(fv, p_write, entry + dir * (h / down_straight), true, entry_depth);
+		}
 	}
 }
 
@@ -1158,6 +1184,16 @@ void rt_caustics_photon(uvec2 p_pixel, uint p_frame, vec3 p_cam_pos, vec3 p_cam_
 		for (uint k = 0u; k < share; k++) {
 			uint i = tid * share + k;
 			if (i < slot_uints) {
+				rt_caustics.data[base + i] = 0u;
+			}
+		}
+	}
+	if (rt_caustics_volume_enabled()) {
+		uint base = RT_CAUSTICS_VOLUME_BASE + clear * RT_CAUSTICS_VOLUME_SLOT_UINTS;
+		uint share = (RT_CAUSTICS_VOLUME_SLOT_UINTS + threads - 1u) / threads;
+		for (uint k = 0u; k < share; k++) {
+			uint i = tid * share + k;
+			if (i < RT_CAUSTICS_VOLUME_SLOT_UINTS) {
 				rt_caustics.data[base + i] = 0u;
 			}
 		}
