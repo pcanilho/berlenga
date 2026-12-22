@@ -72,9 +72,9 @@
 "terrain#landscape3d-collision": "YYYY",
 "terrain#collision-on-drawn-relief": "YYYY",
 "terrain#terrain-deformation": "YYYY",
-"terrain#surface-class-maps": "YYYY",
+"terrain#surface-class-maps": "YYYN",
 "terrain#breaklines": "YYYY",
-"terrain#road-markings": "YYYY",
+"terrain#road-markings": "YYYN",
 "ground#footprints-in-ground": "YYYY",
 "ground#soft-ground": "YYYY",
 "ground#deep-mud": "YYYY",
@@ -1008,7 +1008,7 @@
 "title": "Terrain",
 "name": "Surface class maps",
 "id": "surface-class-maps",
-"r": "YYYY"
+"r": "YYYN"
 },
 {
 "page": "terrain",
@@ -1022,7 +1022,7 @@
 "title": "Terrain",
 "name": "Road markings",
 "id": "road-markings",
-"r": "YYYY"
+"r": "YYYN"
 },
 {
 "page": "ground",
