@@ -120,12 +120,15 @@ rt_screen_uv = vec2(RT_LAUNCH_ID.xy) / vec2(RT_LAUNCH_SIZE.xy);
 rt_frag_coord = vec4(RT_LAUNCH_ID.xy, 0.0, 1.0);
 // IN_SHADOW_PASS: true for every ray but the camera's.
 rt_in_shadow_pass = !rt_ray_is_primary(payload.packed_bounces_flags); // a shadow ray or past a bounce (constant in bounce hit groups)
-// STOCHASTIC_RANDOM: a hash of the path's random state, which is left as it was so the path's own samples do not
-// change with the setting (PCG output permutation, Jarzynski and Olano, JCGT 9(3) 2020).
+// STOCHASTIC_RANDOM: a number of its own for the texture choices, from the path's random state, which is left as it
+// was so the path's own samples do not change with the setting. It must be independent of the hit's other random
+// decisions (Pharr et al., "Filtering After Shading With Stochastic Texture Filtering", I3D 2024: the choice is one
+// more dimension of the integral). The plain PCG output of the state is the first number rand() draws next, the
+// light, sky or BSDF lobe choice of this very hit: a texel chosen with the same number as the light correlates the two
+// and the estimate converges to a darker or lighter ground than the filtered one. So the state takes a stream
+// constant first (the first SHA-256 word) and two PCG rounds (Jarzynski and Olano, JCGT 9(3) 2020).
 {
-	uint rt_sr = payload.rng_state * 747796405u + 2891336453u;
-	rt_sr = ((rt_sr >> ((rt_sr >> 28u) + 4u)) ^ rt_sr) * 277803737u;
-	rt_sr = (rt_sr >> 22u) ^ rt_sr;
+	uint rt_sr = pcg_hash(pcg_hash(payload.rng_state ^ 0x6a09e667u));
 	rt_stochastic_random = float(rt_sr >> 8u) * (1.0 / 16777216.0);
 }
 
