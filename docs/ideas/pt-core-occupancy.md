@@ -352,6 +352,10 @@ passes in the same order as before, so the image stays the same.
   exactness next to the pool's 8 times.
 - Cost: more dispatches (8 pools x 5 passes at 1080p for Form A) and a drain between them. The 4090 job times it
   against one pool the size of the frame.
+- Proof (lavapipe, materials bench, 320x180, `BERLENGA_PT_PATH_POOL=7000` = pools of 21 rows, 9 pools with the last one
+  partial): byte-identical to the megakernel with both path cores on clearcoat, water, hair, textures (3 custom hit
+  groups), mirrors and subsurface, and with Form B on water with a ShaderMaterial. The default pool (one pool at this
+  size) is byte-identical too on clearcoat, both path cores.
 
 ## Sizing it from the 13 Dec 4090 run
 
