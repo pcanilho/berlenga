@@ -184,15 +184,42 @@ float calculate_pixel_obscurance(vec3 p_pixel_normal, vec3 p_hit_delta, float p_
 	return max(0, NdotD - params.horizon_angle_threshold) * falloff_mult;
 }
 
-// Dynamic resolution: screen_size is the part of the screen rendered this frame (the whole screen without it).
-// Keeps a sample inside that part's deinterleaved texels, so it never reads depth left over from a larger frame.
-vec2 rendered_sample_uv(vec2 p_uv) {
+// Dynamic resolution: screen_size is the part of the screen rendered this frame (the whole screen without it). The
+// depth sampler mirrors at the texture's edge; past the part a sample reads as it would there, mirrored at the
+// part's edge (nearest filtering: mirroring the UV is exact), so it never reads depth left over from a larger frame.
+vec2 rendered_texels() {
 	const int texel_div = 2 * params.size_multiplier;
-	const vec2 rendered = vec2((params.screen_size + texel_div - 1) / texel_div);
-	if (all(greaterThan(rendered, 1.0 / params.half_screen_pixel_size - 0.5))) {
+	return vec2((params.screen_size + texel_div - 1) / texel_div);
+}
+
+bool rendered_part_only() {
+	return any(lessThanEqual(rendered_texels(), 1.0 / params.half_screen_pixel_size - 0.5));
+}
+
+vec2 rendered_sample_uv(vec2 p_uv) {
+	if (!rendered_part_only()) {
 		return p_uv;
 	}
-	return min(p_uv, (rendered - 0.5) * params.half_screen_pixel_size);
+	const vec2 edge = rendered_texels() * params.half_screen_pixel_size;
+	return mix(p_uv, 2.0 * edge - p_uv, greaterThan(p_uv, edge));
+}
+
+// textureGather of the depth around texel corner p_corner (i0 = p_corner - 1, i1 = p_corner), each texel mirrored at
+// the part's edge as above.
+vec4 rendered_depth_gather(ivec2 p_corner) {
+	if (!rendered_part_only()) {
+		return textureGather(source_depth_mipmaps, vec3(vec2(p_corner) * params.half_screen_pixel_size, params.pass));
+	}
+	const ivec2 n = ivec2(rendered_texels());
+	ivec2 i0 = p_corner - 1;
+	ivec2 i1 = p_corner;
+	i0 = mix(i0, -i0 - 1, lessThan(i0, ivec2(0)));
+	i1 = mix(i1, 2 * n - 1 - i1, greaterThanEqual(i1, n));
+	i0 = mix(i0, 2 * n - 1 - i0, greaterThanEqual(i0, n));
+	return vec4(texelFetch(source_depth_mipmaps, ivec3(i0.x, i1.y, params.pass), 0).x,
+			texelFetch(source_depth_mipmaps, ivec3(i1.x, i1.y, params.pass), 0).x,
+			texelFetch(source_depth_mipmaps, ivec3(i1.x, i0.y, params.pass), 0).x,
+			texelFetch(source_depth_mipmaps, ivec3(i0.x, i0.y, params.pass), 0).x);
 }
 
 void SSAO_tap_inner(const int p_quality_level, inout float r_obscurance_sum, inout float r_weight_sum, const vec2 p_sampling_uv, const float p_mip_level, const vec3 p_pix_center_pos, vec3 p_pixel_normal, const float p_fallof_sq, const float p_weight_mod) {
@@ -200,8 +227,8 @@ void SSAO_tap_inner(const int p_quality_level, inout float r_obscurance_sum, ino
 	// get depth at sample
 	float viewspace_sample_z = textureLod(source_depth_mipmaps, vec3(sampling_uv, params.pass), p_mip_level).x;
 
-	// convert to viewspace
-	vec3 hit_pos = NDC_to_view_space(sampling_uv.xy, viewspace_sample_z).xyz;
+	// convert to viewspace (at the tap's own position, as past the texture's edge)
+	vec3 hit_pos = NDC_to_view_space(p_sampling_uv.xy, viewspace_sample_z).xyz;
 	vec3 hit_delta = hit_pos - p_pix_center_pos;
 
 	float obscurance = calculate_pixel_obscurance(p_pixel_normal, hit_delta, p_fallof_sq);
@@ -324,9 +351,9 @@ float vb_visibility(int p_quality_level, const vec2 p_screen_pos, const vec3 p_p
 				if (dot(offset, offset) < 0.25) {
 					continue;
 				}
-				vec2 sample_uv = rendered_sample_uv(p_screen_pos + offset * params.half_screen_pixel_size);
+				vec2 sample_uv = p_screen_pos + offset * params.half_screen_pixel_size;
 				float mip = (p_quality_level < SSAO_DEPTH_MIPS_ENABLE_AT_QUALITY_PRESET) ? 0.0 : max(0.0, log2(length(offset)) + p_mip_offset);
-				float sample_z = textureLod(source_depth_mipmaps, vec3(sample_uv, params.pass), mip).x;
+				float sample_z = textureLod(source_depth_mipmaps, vec3(rendered_sample_uv(sample_uv), params.pass), mip).x;
 				vec3 front = NDC_to_view_space(sample_uv, sample_z) - p_pos;
 				// The slab's back: the same sample pushed away from the camera by the thickness.
 				vec3 back = front + normalize(front + p_pos) * thickness;
@@ -359,8 +386,8 @@ void generate_SSAO_shadows_internal(out float r_shadow_term, out vec4 r_edges, o
 	const int number_of_taps = (p_adaptive_base) ? (SSAO_ADAPTIVE_TAP_BASE_COUNT) : (num_taps[p_quality_level]);
 	float pix_z, pix_left_z, pix_top_z, pix_right_z, pix_bottom_z;
 
-	vec4 valuesUL = textureGather(source_depth_mipmaps, vec3(pos_rounded * params.half_screen_pixel_size, params.pass));
-	vec4 valuesBR = textureGather(source_depth_mipmaps, vec3((pos_rounded + vec2(1.0)) * params.half_screen_pixel_size, params.pass));
+	vec4 valuesUL = rendered_depth_gather(ivec2(pos_rounded));
+	vec4 valuesBR = rendered_depth_gather(ivec2(pos_rounded) + 1);
 
 	// get this pixel's viewspace depth
 	pix_z = valuesUL.y;
