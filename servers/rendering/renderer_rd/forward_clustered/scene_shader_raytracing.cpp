@@ -3255,7 +3255,10 @@ void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
 		bounce_hg[i] = UINT32_MAX;
 	}
 	if (p_task->bounce_hit_groups) {
-		Vector<RD::PipelineSpecializationConstant> bounce_spec = p_task->spec_constants;
+		// The hit stages' bits only, as the camera's records: the path core's variants and the sample counts (ray
+		// generation only) share these libraries too. With the whole flags each path core switch built every bounce
+		// hit group again (minutes of driver compiles a variant on a busy scene).
+		Vector<RD::PipelineSpecializationConstant> bounce_spec = _hit_stage_spec_constants(p_task->rt_flags);
 		RD::PipelineSpecializationConstant sc;
 		sc.constant_id = RT_BOUNCE_HIT_GROUP_CONSTANT_ID;
 		sc.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_BOOL;
