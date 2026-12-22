@@ -13,6 +13,7 @@ extends Node3D
 #                  lakeside promenade at eye height)
 #   --look=E,N,H   the point it looks at
 #   --fov=DEG      vertical field of view (default 50)
+#   --variants=N   shapes grown per tree species and form (default 3; 1 for software-renderer previews)
 #   --trees=0      leave the surveyed trees out; --lines=0 the breaklines; --paint=0 the road paint (for timing)
 
 var kv := {}
@@ -216,7 +217,7 @@ func _trees(w: float, h: float) -> void:
 		var g := TreeGenerator.new()
 		g.seed = 7 + k
 		g.set_preset(PRESETS[parts[0]])
-		species.append(g.make_species(parts[1] == "stand", 3))
+		species.append(g.make_species(parts[1] == "stand", int(kv.get("variants", "3"))))
 	survey = PlantSurvey.new()
 	for t in place["trees"]:
 		var k := keys.find(_tree_key(t))
@@ -241,7 +242,8 @@ func _trees(w: float, h: float) -> void:
 	dm.size = maxf(w, h)
 	dm.resolution = 512
 	add_child(dm)
-	dm.height_source = dm.get_path_to(land)
+	if kv.get("dm-heights", "1") != "0":
+		dm.height_source = dm.get_path_to(land)
 	field.data_map = field.get_path_to(dm)
 	data_map = dm
 
@@ -272,7 +274,8 @@ func _tree_key(t: Dictionary) -> String:
 	var sn := String(t.get("species", "lime"))
 	if sn == "" or not PRESETS.has(sn):
 		return ""
-	return sn + ("|stand" if bool(t.get("stand", false)) else "|open")
+	var stand: bool = bool(t.get("stand", false)) and kv.get("forms", "") != "open"
+	return sn + ("|stand" if stand else "|open")
 
 func _test() -> void:
 	for f in 4:
