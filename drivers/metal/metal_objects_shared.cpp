@@ -619,7 +619,8 @@ void MDCommandBufferBase::encode_push_constant_data(RDD::ShaderID p_shader, Vect
 			push_constant_binding = shader->push_constants.binding;
 			void const *ptr = p_data.ptr();
 			push_constant_data_len = p_data.size() * sizeof(uint32_t);
-			DEV_ASSERT(push_constant_data_len <= sizeof(push_constant_data));
+			// Never copy past the fixed buffer, also in release builds.
+			ERR_FAIL_COND_MSG(push_constant_data_len > sizeof(push_constant_data), vformat("Push constant data (%d bytes) exceeds the Metal limit (%d bytes).", push_constant_data_len, (int)sizeof(push_constant_data)));
 			memcpy(push_constant_data, ptr, push_constant_data_len);
 			if (push_constant_data_len > 0) {
 				mark_push_constants_dirty();

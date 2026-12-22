@@ -42,6 +42,7 @@
 #include "core/templates/safe_refcount.h"
 #include "core/version.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h"
+#include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_clusters.h"
 #include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/rendering_compile_counters.h"
@@ -112,8 +113,34 @@ static String _raygen_variant_preamble(uint32_t p_variant_mask) {
 
 // Shadow rays as inline ray queries (rendering/pathtracing/inline_shadow_rays; use_simple_shadows is its older
 // name). Read every frame, so a project or a bench can switch it while running.
+// inline_shadow_rays_auto: also inline while no traced material needs its own any-hit for shadows (last frame's), no
+// procedural instance and no swept spheres exist. The query then decides every candidate itself, with no callable
+// and no pipeline fallback, which is where it beats the traced ray (no any-hit launch, no payload, no live state saved
+// around a nested trace: NVIDIA RTX best practices; RTXPT traces visibility inline). A custom cut-out other than the
+// albedo's (grass back lighting, fire) turns it back to traced rays the next frame. Either way the image is the same.
 bool SceneShaderRaytracing::use_inline_shadow_rays() {
-	return bool(GLOBAL_GET("rendering/pathtracing/inline_shadow_rays")) || bool(GLOBAL_GET("rendering/pathtracing/use_simple_shadows"));
+	if (bool(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/inline_shadow_rays")) || bool(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/use_simple_shadows"))) {
+		return true;
+	}
+	if (!GLOBAL_GET_CACHED(bool, "rendering/pathtracing/inline_shadow_rays_auto") || procedural_instance_count.get() != 0 ||
+			GLOBAL_GET_CACHED(bool, "rendering/pathtracing/linear_swept_spheres")) {
+		return false;
+	}
+	// inline_shadow_rays_auto_batched (off until the 4090 says): materials that need their own shadow any-hit (grass
+	// BACKLIGHT) no longer send the rays back to the pipeline when the query gathers their candidates and calls each
+	// hit group's shadow callable once after the walk (inline_shadow_call_batch). Exact either way; only the cost moves.
+	// UINT32_MAX (no traced frame yet) still waits for one.
+	const uint32_t callable_materials = shadow_callable_materials.get();
+	if (callable_materials != 0 && callable_materials != UINT32_MAX && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/inline_shadow_rays_auto_batched") && _shadow_callables_enabled() && _shadow_call_batch() > 0) {
+		return true;
+	}
+	return callable_materials == 0;
+}
+
+// rendering/pathtracing/inline_shadow_call_batch (restart), clamped as the shaders are built with it.
+int SceneShaderRaytracing::_shadow_call_batch() {
+	static const int batch = CLAMP(int(GLOBAL_GET("rendering/pathtracing/inline_shadow_call_batch")), 0, 4);
+	return batch;
 }
 
 // Inline shadow rays hand custom hit groups' candidates to their shadow callables instead of tracing the ray again
@@ -1644,7 +1671,7 @@ uint32_t SceneShaderRaytracing::compute_scene_elision_flags() {
 	// shaders without the shadow callable). With none of them in the scene the closest hit leaves out its traced shadow
 	// ray, which shrinks every hit shader. A procedural instance turns it back on in the frame it is created. Only while
 	// shadow rays go inline: traced variants would otherwise rebuild for a flag they never read.
-	const bool inline_shadows = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/inline_shadow_rays") || GLOBAL_GET_CACHED(bool, "rendering/pathtracing/use_simple_shadows");
+	const bool inline_shadows = use_inline_shadow_rays();
 	if (inline_shadows && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/shadow_fallback_elision") && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/inline_shadow_callables") &&
 			!GLOBAL_GET_CACHED(bool, "rendering/pathtracing/linear_swept_spheres") && procedural_instance_count.get() == 0) {
 		flags |= RT_FLAG_SCENE_NO_SHADOW_FALLBACK;
@@ -2173,6 +2200,12 @@ bool SceneShaderRaytracing::_prepare_variant_sources(uint32_t p_rt_flags, Varian
 	static const bool shadow_call_compact = bool(GLOBAL_GET("rendering/pathtracing/shadow_call_compact"));
 	if (shadow_call_compact) {
 		inject_define(sources, "#define RT_SHADOW_CALL_COMPACT\n");
+	}
+	// rendering/pathtracing/inline_shadow_call_batch: custom candidates gathered during the query, one callable call per
+	// hit group after it (raytracing_inc.glsl, RTShadowCallData).
+	const int shadow_call_batch = _shadow_call_batch();
+	if (shadow_call_batch > 0) {
+		inject_define(sources, vformat("#define RT_SHADOW_CALL_BATCH\n#define RT_SHADOW_CALL_BATCH_MAX %du\n", shadow_call_batch));
 	}
 	// rendering/pathtracing/raygen_inline_shadows: the raygen's own shadow rays (media, light cache) inline as well.
 	static const bool raygen_inline_shadows = bool(GLOBAL_GET("rendering/pathtracing/raygen_inline_shadows"));
@@ -2764,7 +2797,8 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 // traces, so most of its GLSL is only compiled where a scene happens to need it. This adds the base stages of every
 // combination of the rt_flags bits that change the GLSL (found by asking _compile_context_key(), so a new bit is
 // covered without touching this: the raygen variants, debug view, timing, decals, the GI tier's gather, ...), the
-// same with the defines only some devices get (RT_LSS: linear swept spheres, on the 4090 but not on lavapipe), and
+// same with the defines only some devices get (RT_LSS: linear swept spheres, RT_CLUSTERS with hit streaming: on the
+// 4090 but not on lavapipe), and
 // every live hit group (material) against the plain and the all-on contexts, assembled by
 // _make_pipeline_build_task() exactly as a real build assembles them.
 namespace {
@@ -2838,6 +2872,10 @@ void SceneShaderRaytracing::_add_check_jobs(LocalVector<ShaderRD::CheckJob> &r_j
 	}
 	contexts.push_back({ 0, "#define RT_LSS\n", false });
 	contexts.push_back({ all, "#define RT_LSS\n", true });
+	// Cluster BLASes and hit-based geometry streaming (RTClusters::shader_defines()): devices with
+	// VK_NV_cluster_acceleration_structure only.
+	contexts.push_back({ 0, "#define RT_CLUSTERS\n#define RT_GEOMETRY_HIT_STREAMING\n#define RT_STREAMED_CLUSTERS\n", false });
+	contexts.push_back({ all, "#define RT_CLUSTERS\n#define RT_GEOMETRY_HIT_STREAMING\n#define RT_STREAMED_CLUSTERS\n", true });
 
 	for (const Context &c : contexts) {
 		const String context = vformat("PT context 0x%x%s", c.flags, c.defines.is_empty() ? String() : " +" + c.defines.strip_edges().replace("#define ", ""));
@@ -3477,6 +3515,13 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		defines += "\n#define RT_INLINE_SHADOWS_ONLY\n";
 		WARN_PRINT("BERLENGA_RT_INLINE_SHADOWS_ONLY=1: shadow rays never use the pipeline; custom shaders' shadows are approximate.");
 	}
+	// BERLENGA_RT_RADIANCE_OPAQUE=1 (environment, read at startup), timing only: camera and bounce rays take every
+	// candidate as opaque (no any-hit for them; cut-outs drawn solid), shadow rays unchanged. Measures what an opaque
+	// open sea for those rays could save (docs/ideas/water.md, "An opaque open sea per ray type").
+	if (OS::get_singleton()->get_environment("BERLENGA_RT_RADIANCE_OPAQUE").strip_edges() == "1") {
+		defines += "\n#define RT_RADIANCE_OPAQUE\n";
+		WARN_PRINT("BERLENGA_RT_RADIANCE_OPAQUE=1: camera and bounce rays run no any-hit; cut-outs are drawn solid (timing only).");
+	}
 	if (GLOBAL_GET("rendering/pathtracing/linear_swept_spheres") && RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_LINEAR_SWEPT_SPHERES)) {
 		defines += "\n#define RT_LSS\n";
 	}
@@ -3489,14 +3534,15 @@ void SceneShaderRaytracing::init(const String p_defines) {
 	if (GLOBAL_GET("rendering/pathtracing/medium_free_flight_first")) {
 		defines += "\n#define RT_MEDIUM_FREE_FLIGHT_FIRST\n";
 	}
-	// At most this many scattering events in water a path (-1: no limit); past them the water attenuates by similarity.
+	// At most this many scattering events in water a path with its own phase function (-1: no limit); past them the
+	// path walks the similar medium (scene_raytracing_raygen.glsl rt_medium_similar()).
 	// The environment variable BERLENGA_MEDIUM_MAX_SCATTER overrides it, for A/B launches that cannot rely on an
 	// override.cfg being read (9 Dec: a batch runner's launch traced the setting's default).
 	int medium_max_scatter = GLOBAL_GET("rendering/pathtracing/medium_max_scatter_events");
 	if (OS::get_singleton()->has_environment("BERLENGA_MEDIUM_MAX_SCATTER")) {
 		medium_max_scatter = OS::get_singleton()->get_environment("BERLENGA_MEDIUM_MAX_SCATTER").to_int();
 	}
-	print_line(vformat("Path tracing: at most %d scattering events in a medium a path (-1: no limit).", medium_max_scatter));
+	print_line(vformat("Path tracing: at most %d scattering events in a medium a path, then its similar medium (-1: no limit).", medium_max_scatter));
 	if (medium_max_scatter >= 0) {
 		defines += "\n#define RT_MEDIUM_MAX_SCATTER " + itos(medium_max_scatter) + "\n";
 	}
@@ -3505,6 +3551,8 @@ void SceneShaderRaytracing::init(const String p_defines) {
 			RD::get_singleton()->get_opacity_micromap_capabilities().supported) {
 		defines += "\n#define RT_OMM_2STATE_INDIRECT\n";
 	}
+	// Cluster BLASes (render_raytracing_clusters.cpp): hits add the cluster's first triangle.
+	defines += RTClusters::shader_defines();
 	// Texture streaming: closest hits report the mip they sample (rt_streaming_report()).
 	if (GLOBAL_GET("rendering/textures/streaming/enabled")) {
 		defines += "\n#define RT_TEXTURE_STREAMING\n";
