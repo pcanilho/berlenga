@@ -242,7 +242,7 @@ void GroundDecalScatter3D::_build() {
 				const float t = rng.randf();
 				const Vector2 lo = set->get_size_min();
 				const Vector2 hi = set->get_size_max();
-				size = Vector2(Math::lerp(lo.x, hi.x, t), Math::lerp(lo.y, hi.y, Math::lerp(t, rng.randf(), 0.5f)));
+				size = Vector2(Math::lerp(float(lo.x), float(hi.x), t), Math::lerp(float(lo.y), float(hi.y), Math::lerp(t, float(rng.randf()), 0.5f)));
 			}
 			float yaw = 0.0f;
 			if (!inlets) {

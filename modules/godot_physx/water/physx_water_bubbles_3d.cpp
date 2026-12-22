@@ -173,7 +173,7 @@ float PhysXWaterBubbles3D::_sample_radius(bool p_breath) {
 		const float hi = max_radius * 4.0f;
 		const float l = Math::pow(lo, 2.0f / 3.0f);
 		const float h = Math::pow(hi, 2.0f / 3.0f);
-		return Math::pow(l + rng->randf() * (h - l), 1.5f);
+		return Math::pow(l + float(rng->randf()) * (h - l), 1.5f);
 	}
 	// Inverse of the piecewise power-law spectrum's cumulative count between lo and hi.
 	const float lo = min_radius;
