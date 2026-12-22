@@ -6,6 +6,113 @@ Every pull request adds its entry as a file in `changelog.d/` (see [changelog.d/
 
 ## Unreleased
 
+## build-a7f97b69 (2026-12-22)
+
+### Added
+- Path tracing: surfaces with a cluster LOD hierarchy carry an opacity micromap baked over the hierarchy's own triangles, on captured copies, cached static levels and CLAS built from streamed geometry pages, so alpha-tested foliage keeps its micromap when cluster LOD is on.
+- Mesh clusters: foliage hierarchies bound the area a group may lose where the cut draws it (`rendering/gpu_driven/cluster_foliage_coverage_error`, square pixels), so distant leaves keep their coverage instead of thinning out.
+- Mesh clusters: foliage hierarchies (`mesh_set_cluster_foliage()`) are built only with geometry streaming on, as nothing else reads them.
+- Path traced rays steer streamed geometry: closest hits report the groups they hit and their ray cone width, those groups stay resident, and copies only bounces reach load the detail those rays resolve, as NVIDIA's hit-based streaming does (`rendering/streaming/hit_streaming`, off until a 4090 A/B; devices with cluster acceleration structures).
+- `rendering/streaming/quantized_positions` (off): streamed geometry pages store positions on one fixed grid per mesh (at most 0.015 mm error), bit-packed per cluster, so the geometry pool holds more.
+- With `rendering/streaming/gpu_page_clas_records` on, quantized pages are decoded for their cluster builds on the GPU, in the record pass.
+- Streamed geometry draws in the raster from its resident pages: a GPU cut per camera and shadow view, drawn by the mesh shading path, asking for the pages it misses (`rendering/streaming/raster_pages`, off until a 4090 A/B). Cached page files of compressed meshes rebuild once.
+- Geometry streaming: omni lights' dual paraboloid shadows draw from streamed pages (identical to the vertex path at full detail), and multiview (XR) passes do too where the GPU runs mesh shaders in multiview (multiviewMeshShader).
+- Path tracer: cached levels of detail of streamed static meshes can build their ray tracing clusters straight from resident geometry pages, and hits read those clusters from their pages (`rendering/streaming/path_traced_pages`, off until a 4090 A/B; devices with cluster acceleration structures).
+- Streamed static meshes can free their GPU vertex and index buffers while every pass draws them from geometry pages, keeping a copy in system memory and bringing them back a frame after a pass needs them (`rendering/streaming/release_mesh_buffers`, off until a 4090 A/B).
+- `BERLENGA_PAGE_CLAS_RECORDS_VERIFY=1` checks GPU-written page cluster build records and decoded positions against the host's on every streamed load.
+- `rendering/streaming/gpu_page_clas_records` (off): cluster acceleration structure build records of streamed geometry pages are written on the GPU from the pages, one job per loaded group, instead of encoded and uploaded per cluster.
+- Precheck step "smoke streaming self-tests": the geometry streaming, CLAS pool and page CLAS record self-tests on lavapipe.
+- HDR output: HDR10 (PQ) swap chain on Vulkan, picked by `display/window/hdr/output_encoding` (Auto uses it when DLSS Frame Generation can run, which takes no scRGB back buffer), with frame generation UI recomposition kept on in HDR (#592).
+- HDR output on Android, on the HDR10 path (#592).
+- rendering/pathtracing/inline_shadow_call_batch (2): an inline shadow ray gathers the custom-shader surfaces it passes and runs each shader's shadow test once after the walk, none when an opaque caster blocks it. Same image.
+- rendering/pathtracing/inline_shadow_rays_auto_batched (off): automatic inline shadow rays also cover scenes with back-lit or cut-out custom shaders (grass, bamboo) when the shadow callables run batched after the walk. Same image.
+- rendering/pathtracing/inline_shadow_rays_auto (on): shadow rays go inline in the frames where no traced material needs its own shadow any-hit (and no procedural or swept-sphere geometry exists); render_mode rt_opacity_albedo leaves are decided in the query from their albedo alpha. Same image, traced otherwise.
+- `rendering/streaming/level_blas_pool_mb` (0, off): the path tracer's cached cluster LOD level acceleration structures live in one fixed buffer, the levels unused longest giving way when it is full. New memory category `level_blas_pool`.
+- Scanned textures loaded at run time: devices that cannot sample BC (phones) compress them to ASTC 4x4 and their normal maps to EAC RG11, at the same size as BC7 and BC5, kept in the world cache. The Android and iOS templates build with the encoders (`astcenc_export_templates`, `etcpak_export_templates`).
+- `Haptics` singleton and `HapticPattern` resource: presets, crisp transients, continuous events and patterns with intensity and sharpness on iOS (Core Haptics) and Android (compositions, API 36 envelopes, waveforms), `.ahap` import, capability queries, an enable switch, master strength, rate limit and low power scaling (#590).
+- `AudioSession` singleton: runtime audio category, interruption and route change signals, output route, other-audio hint, Android audio focus, and iOS media services reset handling (#591).
+- Mobile renderer: MultiMeshes of 64 or more instances are culled per instance in compute for the camera and each shadow view, with level of detail and visibility-range crossfades per instance, as on Forward+ (`rendering/gpu_driven/multimesh_culling_mobile`, #604).
+- `RenderingDevice` feature for indirect draws that start past the first instance (Vulkan `drawIndirectFirstInstance`).
+- Screen-space ambient occlusion on the Mobile renderer (`Environment.ssao_enabled`): a depth prepass, normals rebuilt from depth and Forward+'s SSAO, read as ambient occlusion in the scene shader. Works with MSAA; off leaves Mobile unchanged (#595).
+- Mobile renderer: bake pass pipelines are compiled ahead of the first bake, as on Forward+ (#604).
+- Thermal state on `OS` (`get_thermal_state()`, `get_thermal_headroom()`, `thermal_state_changed`) from Android's thermal API and Apple's `thermalState` (#610).
+- Thermal steps in the quality ladder (`rendering/quality/thermal/*`, off): a hot device caps dynamic resolution's scale first, then the frame rate (#610).
+- Dynamic resolution on the Mobile renderer under FSR 1 or Snapdragon GSR 1 (#610).
+- Snapdragon GSR 1 spatial upscaler (`Viewport.SCALING_3D_MODE_GSR`), one fragment pass; FSR 1 now runs on the Mobile renderer (#610).
+- Phone rows in the quality ladder under the Mobile renderer: texture budget, sun shadow atlas, fog grid, SDFGI cascades (#610).
+- `RenderingServer.mesh_set_cluster_foliage_cards()` and `PlantGenerator.set_cluster_foliage()`: streamed foliage pages keep leaf cards out of the cluster simplification and drop each group of cards only once the plant shader's card reduction has shrunk all of them, so whole vegetation fields draw the same leaves from pages as from the vertex path (no thinner horizon, no pop where plants swap to pages).
+- Geometry streaming: MultiMesh copies draw from their geometry pages too (Forward+ mesh shading with `rendering/streaming/raster_pages`): each view's page traversal walks the copies the MultiMesh cull keeps, each copy only as far down the hierarchy as its distance allows, so plant fields of foliage meshes draw streamed, border-dilated leaves.
+- Geometry streaming: page draws of materials that move vertices in `vertex()` (plant sway) cull clusters by spheres grown by the reach the mesh declares in its custom AABB, without normal cones; with no declared box they still draw every listed cluster.
+- Path tracer: `rendering/pathtracing/path_core` 2 runs each bounce as a wavefront: the bounce rays are traced and their hits recorded, sorted by material, shaded by one compute kernel per material, then the shadow and sky rays the shading asked for are traced. Same image; off by default.
+- Path tracer: `rendering/pathtracing/path_core` 1 and 2 run a pool of whole rows through every pass at a time, so the path state buffer holds a pool of up to 262144 paths instead of the whole frame (60 MB and 143 MB at most).
+- Precheck: a Mobile renderer smoke on lavapipe (`docs/bench/mobile_smoke`), compared shot by shot with Forward+ and also drawn with Compatibility, failing on any shader, uniform or render graph error (#613).
+- Path tracing: cached cluster LOD levels of static copies (`rendering/pathtracing/cluster_lod_static`) are built from CLAS in the fixed CLAS pool when cluster acceleration structures are on; levels share resident page groups and are freed after 120 unused frames.
+- Path tracing: RTX Mega Geometry cluster BLASes (`rendering/pathtracing/cluster_acceleration_structures`, off by default; Vulkan with VK_NV_cluster_acceleration_structure). Animated and captured surfaces are instantiated every frame from per-LOD cluster templates, with opacity micromaps on animated foliage.
+- Path tracing: cluster LOD for captured copies (`rendering/pathtracing/cluster_lod`, `cluster_lod_pixel_error`, `cluster_lod_budget_mb`): each copy traces a cut of the mesh's cluster hierarchy at its screen error, under a CLAS budget. `BERLENGA_CLUSTER_LOD_STATS=1` prints what the cuts trace.
+- Path tracing: with geometry streaming on, the cut traces only resident page groups and requests the finer ones it needs (Nanite-style), so a copy never shows a hole while its pages load.
+- Mesh clusters: hierarchy groups fit 128 KB geometry pages; `RenderingServer.mesh_set_cluster_foliage()` builds a border-dilated hierarchy for leaf-card meshes' pages only.
+- Geometry streaming: page files on disk (`rendering/streaming/geometry_page_cache`), baked and packed at export; exported games read them from the package.
+- Water bench `--dlss=S` (path traced through DLSS at scale S) and the timing switch `BERLENGA_RT_RADIANCE_OPAQUE=1` (camera and bounce rays run no any-hit).
+- Path tracer: `rendering/pathtracing/shadow_transmittance_roulette` (off by default) plays Russian roulette on the light a shadow ray carries through back-lit and transmissive casters, so a ray through dense grass runs fewer caster materials.
+- Software rasterizer for small triangles: with `rendering/gpu_driven/software_raster` (off by default) and the visibility resolve on, the camera's prepass rasterizes clusters of static opaque meshes whose triangles are small on screen in compute, as Nanite does.
+- Stochastic texture filtering: spatial shaders get STOCHASTIC_FILTERING and STOCHASTIC_RANDOM, true wherever the frame is averaged afterwards (TAA, temporal upscalers, the path tracer). TerrainMaterial3D reads one projection and one hex tile for each layer's colour instead of their weighted blend. Setting rendering/textures/stochastic_filtering (on).
+- Software rasterizer: `rendering/gpu_driven/software_raster_edge_bound` (off) splits clusters by their longest triangle edge measured at build, as Nanite does.
+- Software rasterizer vertex reuse: `rendering/gpu_driven/software_raster_vertex_reuse` (off) transforms each cluster vertex once in shared memory instead of once per triangle corner.
+- PhysXWaterSurface3D: the plunging lips can be shaped on the GPU from one small record per crest ring (`physics/physx_3d/water/breakers_gpu`, off until measured; `breakers_gpu_samples` sets the curl's sample count). Both lip settings apply on the next frame.
+- GPU lips options, off until judged: `breakers_gpu_root` sets each lip's root on the surface as drawn this frame; `breakers_gpu_splash` adds the splash-up the landed jet throws ahead of it. `breakers_crest_spacing` sets the distance between the lips' cross-sections.
+- Water bench: `--ab` also flips project settings in one launch and reports physics and lip time.
+
+### Changed
+- Dynamic resolution now also covers the ray-traced GI tier and full-resolution SDFGI and VoxelGI, which previously held the frame at full size.
+- The render graph orders the independent commands of each level so a frame changes between copy, draw and compute work as few times as it can, chosen over the whole frame. On NVIDIA GPUs before Blackwell each change is a wait for idle. Frames are unchanged. Setting `rendering/rendering_device/engine_order` (on); `RD_GRAPH_STATS=1` prints the changes per frame.
+- The boot splash's live mark stops rendering once its light sweep ends; its last frame stays for the crossfade.
+- Vegetation: plant fields flag their leaf-card and ranged meshes for foliage cluster pages. `mesh_set_cluster_foliage()` on a mesh that already has surfaces now reads them back asynchronously instead of stalling every frame in flight.
+- Geometry streaming page files (format 2) store each page zstd-compressed when that makes it smaller, decoded by the streaming worker that reads it; existing page files are rebuilt once under new names.
+- Spatial shaders: `IN_CLUSTER_PAGES` is now true in Forward+ draws that take streamed page clusters (paged mesh shading variants), so the plant shader leaves its leaf cards unshrunk there; paged MultiMesh copies read the MultiMesh cull's visible list through one accessor.
+- The water nodes (`PhysXWaterSurface3D`, `PhysXRiver3D` and the rest) moved into their own `water` module, which needs no PhysX SDK, so they build on Android, iOS, macOS and the web. Class and setting names are unchanged (#595).
+- Plant shader: the card reduction also runs on streamed page draws.
+- Path tracing: with `rendering/streaming/release_mesh_buffers`, streamed meshes' buffers stay only while traced geometry rows or queued cluster builds point into them, instead of for good once traced.
+- Path-traced frames with traced transparency skip the cull's raster-only work (pairing, occlusion buffer, render list walk); `rendering/pathtracing/pt_only_culling`.
+- Path tracing: with `rendering/streaming/release_mesh_buffers`, copies traced at cached cluster LOD levels built from geometry pages no longer keep their mesh's vertex and attribute buffers resident, so streamed surfaces that are only traced from pages can release them.
+- Release workflow: jobs on a self-hosted Mac keep it awake (caffeinate) so a sleeping laptop no longer stalls a build.
+- Release workflow: on a self-hosted Mac, iOS simulator template slices are skipped (device exports only), cutting the Apple builds from 12 to 8.
+- Release workflow: after publishing, keeps the newest three published releases and deletes drafts and older releases with their tags; workflow artifacts expire after 3 days (14 for build-only runs).
+- Release workflow: a mac_runner input sends the macOS and iOS jobs to a self-hosted macOS runner instead of GitHub hosted Macs (hosted stays the default).
+- Rivers carry dissolved organic matter and fine silt from measured stream data (new PhysXRiver3D dissolved_organic_absorption and clarity), and light leaving water obeys the n-squared radiance law in both renderers, so water looks darker and browner, as real water does.
+- Path tracing: past `rendering/pathtracing/medium_max_scatter_events`, a path in water goes on scattering in the similar medium (sigma_s (1 - g), isotropic) instead of only absorbing, so the cap keeps most of the water's multiple scattering.
+- PhysXWaterSurface3D: the plunging lips are built and packed for the renderer on the surface's own thread and handed over later in the same frame, so the tick no longer waits for them; the same lips (`physics/physx_3d/water/breakers_thread`, on).
+
+### Fixed
+- Dynamic resolution: screen-space ambient occlusion and indirect light no longer read leftover texels along the rendered part's right and bottom edges.
+- Dynamic resolution with the software rasterizer on: the small-triangle pass rasterized against the full buffer size while the frame drew a smaller part; it now covers the rendered part.
+- Path traced hits on streamed geometry pages of compressed meshes read the page's float positions as 16-bit values; they now read float positions and take the tangent angle from the page's compressed position stream.
+- Geometry streaming: pool slots are 128 KB aligned whatever offset the allocator gives the pool buffer; small pools no longer read pages at wrong addresses. New bench docs/bench/geometry_streaming (streaming gate: teleport settle, quarter pool vs its quality scaling).
+- Vulkan: on Mesa lavapipe, half floats are reported unsupported, so the Mobile renderer builds its 32-bit scene shaders there; lavapipe's half-precision build lost the direct light of built-in materials (dark and flat). `BERLENGA_LAVAPIPE_FP16=1` keeps half floats on to recheck newer Mesa versions.
+- macOS and iOS builds find MoltenVK again with Vulkan SDK 1.4.370 or newer, which made it an optional install component.
+- Metal: frame fences wait for the GPU instead of giving up after a second, failed command buffers are logged, and push constants no longer carry over between shaders or overflow their buffer.
+- Metal: fixed a crash on quit when a shader library was recreated while the old one was still being freed (the shader cache is now locked and each library frees only its own entry).
+- GPU MultiMesh culling: MultiMeshes drawn in the blended pass keep their records' order (each record writes its own slot, then one workgroup compacts the list in order), so frames repeat from one launch to the next; before, survivors were appended by an atomic counter and blended in thread-scheduling order.
+- Mobile renderer: large static meshes no longer queue cluster builds that nothing collects, which kept a copy of every such mesh's arrays in CPU memory (#608).
+- Compatibility: the terrain material's ground prints compile (no textureGather there) (#607).
+- iOS haptics logged an error on every successful vibration and never restarted the haptic engine after a reset or stop (#590).
+- Mobile and Compatibility renderers: a MultiMesh of 64 or more instances fading itself out of its visibility range no longer has that range widened for a per-instance test these renderers do not run, so near and far versions no longer both draw (#609).
+- Mobile and Compatibility renderers: spatial shaders that read `PREV_TIME` (swaying grass and generated plants) compile again; Mobile gives last frame's time as Forward+ does, Compatibility the current time (#604).
+- Mobile renderer: a sky background no longer stops the render graph with "Command can't have itself as a dependency" when the opaque pass samples the sky radiance and its first layer together; the pass keeps its remaining barriers (#597).
+- Mobile renderer: the terrain virtual texture's bake pass now writes its pages, so the ground reads them as on Forward+ instead of baking pages it never used (#604).
+- Mobile volumetric fog stays off with a warning on devices without RGBA16F storage images (#610).
+- Mesh clusters: hierarchy groups are split into page-sized runs by the page's real layout (32-byte cluster records, 16-byte alignment of each stream), so no group overflows a 128 KB geometry page any more ("Group N needs ... bytes, more than a 131072-byte page").
+- Streamed MultiMesh copies: record room counts each copy's root rows and is kept per copy, so jobs of meshes with many root rows no longer overflow and draw only their roots.
+- Geometry streaming: paged MultiMesh plants no longer lose leaves or whole copies while their pages load. Each copy takes its room in the draw record as one block, records are sized from the cut each copy draws once its pages are in, and room is kept for every copy's always-resident root cut; a streamed surface draws from pages only once its page requests have stopped (the vertex path draws it until then); and a paged MultiMesh handed back to the vertex path draws from a cull job of its own (it drew nothing before).
+- Path tracing: emissive surfaces traced at a cached cluster LOD level (`rendering/pathtracing/cluster_lod_static`) are light-sampled on that level's own triangles, read from their geometry pages when the level streams, instead of on the full-detail triangles under it, so light samples land on the surface rays hit and streamed surfaces' emissive sampling no longer reads the mesh buffers.
+- SDFGI: the voxelisation pass's uniform set provides the terrain virtual texture's page feedback binding again, so SDFGI scenes no longer fail to build it ("Binding (47), set (1) not provided") and voxelise nothing; depth-only passes bind an unused feedback buffer, which also keeps them from being ordered after the colour pass.
+- The sea no longer shows a strip of dry sand where the generated ground ends (#630).
+- Fixed materials drawing nothing when a shader group (such as the terrain page bake) was turned on right after their shader code changed: the other groups kept variants compiled from the old code, so the material's textures bound one or more slots off.
+- The visibility resolve now takes meshes drawn by clusters, and compiles again for materials since mesh parts landed.
+- macOS and iOS builds link again: mesh shading draw commands are loaded per device, since a static MoltenVK does not export them.
+
+### Documentation
+- Class reference: the water project settings under `physics/physx_3d/water/` (plunging lips, live water on the GPU, flow bakes, shader feature variants, shared-memory FFT).
+
 ## build-21375e38 (2026-12-21)
 
 ### Fixed

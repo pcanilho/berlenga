@@ -357,6 +357,40 @@ passes in the same order as before, so the image stays the same.
   groups), mirrors and subsurface, and with Form B on water with a ShaderMaterial. The default pool (one pool at this
   size) is byte-identical too on clearcoat, both path cores.
 
+## 4090 result (22 Dec, build A12)
+
+Storm meadow, 1920x1080 internal (2560x1440 at 0.75), 1 spp, 2 bounces, 17 hit groups. Two launches: the default pool
+(8 pools of 136 rows) and one pool the size of the frame. Trace time, medians over about 50 frames a shot:
+
+| side | pools of 136 rows | one pool |
+|---|---|---|
+| megakernel (0) | 43.1-43.9 ms | 41.6-42.6 ms |
+| Form A (1) | 54.6 ms | 42.3-43.5 ms |
+| Form B (2) | 59.3-59.4 ms | 49.6-49.7 ms |
+
+- **No flip.** Form A with one pool ties the megakernel (+0.6 ms, inside the megakernel's own drift). Form B is 7 ms
+  slower. The images are within the megakernel's shot-to-shot floor, and the memory matches the estimate to the MiB.
+- **Form A.** Its camera pass (19.6 ms) and first bounce (19.7 ms) cost about the same, so the bounce raygen's smaller
+  code bought no measurable occupancy at 1 spp. NVIDIA reports no register counts for ray tracing pipelines, so the
+  register side of the bar can't be read. On time, Form A misses its bar (2 ms or more).
+- **Form B.** Every shade kernel, all 34 of them, compiles to 168 registers. The registers come from the shared
+  lighting and cache code, not the material, so the bar (30% fewer than the bounce group) fails. Bounce 1 costs
+  extend 6.1 + shade 4.8 + resume 15.0 ms against Form A's 19.7. The resume pass redoes the segment's pre-trace code
+  and traces the sky and shadow rays from the raygen; that redo is where the time goes.
+- **Pooling as built** costs 11 ms (Form A) and 10 ms (Form B): 4 passes x 8 pools, each pass its own list with a
+  barrier after it. The cause is likely the drain of each pass's slowest paths at every barrier (32 a frame, not
+  measured per barrier). Independent pools need no barrier between them, so the passes of two pools could overlap.
+- **Where the time is.** On the meadow the trace is the camera segment and the first bounce, about 20 ms each, mostly
+  their light and sky rays. Changing how the dispatches are shaped doesn't move that; casting fewer or cheaper rays
+  does.
+
+Next steps:
+1. Keep `path_core` 0 as the default. Leave 1 and 2 in, off, as the base for a later port to compute with inline ray
+   queries (RE Engine's form). That would remove the resume pass's redo and the second raygen.
+2. No more work on the wavefront's shading or on the pools while no path core wins. If one ever does, overlap the
+   pools first: they cost a quarter of the trace.
+3. Spend the 4090 time on ray-count levers in the camera and first-bounce segments, since 40 of the 42 ms are there.
+
 ## Sizing it from the 13 Dec 4090 run
 
 The run (`pc-jobs/plan-lean-13dec.md`) already holds what is needed. Nothing new has to be queued for sizing.

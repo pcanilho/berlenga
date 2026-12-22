@@ -24,6 +24,7 @@
 #include "water_fall_sound.h"
 #include "water_foam_shared.h"
 #include "water_sediment.h"
+#include "water_types.h"
 
 #include "scene/3d/audio_stream_player_3d.h"
 
@@ -1096,6 +1097,9 @@ void PhysXRiver3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("submit_sphere", "owner", "world_pos", "radius", "strength"), &PhysXRiver3D::submit_sphere, DEFVAL(1.0f));
 	ClassDB::bind_method(D_METHOD("clear_sphere", "owner"), &PhysXRiver3D::clear_sphere);
 	ClassDB::bind_method(D_METHOD("set_water_material", "material"), &PhysXRiver3D::set_water_material);
+	ClassDB::bind_method(D_METHOD("set_water_type", "type"), &PhysXRiver3D::set_water_type);
+	ClassDB::bind_method(D_METHOD("get_water_type"), &PhysXRiver3D::get_water_type);
+	ClassDB::bind_method(D_METHOD("get_water_sighting_range"), &PhysXRiver3D::get_water_sighting_range);
 	ClassDB::bind_method(D_METHOD("get_water_material"), &PhysXRiver3D::get_water_material);
 	ClassDB::bind_method(D_METHOD("set_carve", "carve"), &PhysXRiver3D::set_carve);
 	ClassDB::bind_method(D_METHOD("get_carve"), &PhysXRiver3D::get_carve);
@@ -1111,6 +1115,7 @@ void PhysXRiver3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_base_height_source"), &PhysXRiver3D::get_base_height_source);
 	ClassDB::bind_method(D_METHOD("get_carve_brushes", "tile_size"), &PhysXRiver3D::get_carve_brushes, DEFVAL(64.0f));
 	ClassDB::bind_method(D_METHOD("rebuild"), &PhysXRiver3D::rebuild);
+	ClassDB::bind_method(D_METHOD("get_ground_edit_builds"), &PhysXRiver3D::get_ground_edit_builds);
 	ClassDB::bind_method(D_METHOD("sample_height", "world_pos"), &PhysXRiver3D::sample_height);
 	ClassDB::bind_method(D_METHOD("sample_flow", "world_pos"), &PhysXRiver3D::sample_flow);
 	ClassDB::bind_method(D_METHOD("sample_depth", "world_pos"), &PhysXRiver3D::sample_depth);
@@ -1191,6 +1196,7 @@ void PhysXRiver3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "cross_segments", PROPERTY_HINT_RANGE, "2,64,1"), "set_cross_segments", "get_cross_segments");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "bank_margin", PROPERTY_HINT_RANGE, "0,10,0.05,or_greater,suffix:m"), "set_bank_margin", "get_bank_margin");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "water_material", PROPERTY_HINT_RESOURCE_TYPE, "ShaderMaterial"), "set_water_material", "get_water_material");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "water_type", PROPERTY_HINT_ENUM, WaterTypes::hint()), "set_water_type", "get_water_type");
 }
 
 #define RIVER_SETTER(m_name, m_type, m_member, m_expr) \
@@ -2001,8 +2007,20 @@ Vector2 PhysXRiver3D::_live_velocity_in(const ReadLive *p_live, const Vector3 &p
 	return centre(x0, z0).lerp(centre(x0 + 1, z0), fx).lerp(centre(x0, z0 + 1).lerp(centre(x0 + 1, z0 + 1), fx), fz) * inside;
 }
 
+void PhysXRiver3D::set_water_type(int p_type) {
+	water_type = CLAMP(p_type, 0, WaterTypes::TYPE_MAX - 1);
+	WaterTypes::apply(water_material, water_type);
+	WaterTypes::apply(fall_material, water_type);
+}
+
+float PhysXRiver3D::get_water_sighting_range() const {
+	// The black-disc sighting range of the type (m), 0 for Custom: how far a diver or a fish can see.
+	return WaterTypes::get(water_type).sighting_m;
+}
+
 void PhysXRiver3D::set_water_material(const Ref<ShaderMaterial> &p_material) {
 	water_material = p_material;
+	WaterTypes::apply(water_material, water_type);
 	if (mesh_instance != nullptr) {
 		mesh_instance->set_material_override(water_material);
 	}
@@ -2063,9 +2081,21 @@ void PhysXRiver3D::_notification(int p_what) {
 			// In the editor too: its view needs the sky and sun the surface mirrors (below).
 			set_process_internal(true);
 			WorldContracts::register_water(this);
+			if (WorldGround *g = WorldContracts::ground()) {
+				const Callable cb = callable_mp(this, &PhysXRiver3D::_on_ground_edited);
+				if (!g->is_connected(SNAME("ground_edited"), cb)) {
+					g->connect(SNAME("ground_edited"), cb);
+				}
+			}
 		} break;
 		case NOTIFICATION_EXIT_TREE: {
 			WorldContracts::unregister_water(this);
+			if (WorldGround *g = WorldContracts::ground()) {
+				const Callable cb = callable_mp(this, &PhysXRiver3D::_on_ground_edited);
+				if (g->is_connected(SNAME("ground_edited"), cb)) {
+					g->disconnect(SNAME("ground_edited"), cb);
+				}
+			}
 			set_physics_process_internal(false);
 			set_process_internal(false);
 			_live_stop();
@@ -2537,6 +2567,23 @@ void PhysXRiver3D::_on_curve_changed() {
 	_queue_build();
 }
 
+// A crater or trench made at run time over the river's bed or banks: the river is built again on the edited ground
+// (its sections, the gradually varied profile, the mesh and its high water follow).
+void PhysXRiver3D::_on_ground_edited(const Rect2 &p_area) {
+	if (sections.is_empty() || !is_inside_tree()) {
+		return;
+	}
+	const Transform3D xf = get_global_transform();
+	for (const Section &sec : sections) {
+		const Vector3 w = xf.xform(sec.centre);
+		if (p_area.grow(0.5f * sec.width + bank_margin).has_point(Vector2(w.x, w.z))) {
+			ground_edit_builds++;
+			_queue_build();
+			return;
+		}
+	}
+}
+
 void PhysXRiver3D::_queue_build() {
 	build_pending = true;
 }
@@ -2855,6 +2902,33 @@ void PhysXRiver3D::_build_inner() {
 				const float base = ground_found[k] ? ground[k] : sec.carve_top;
 				ground[k] = Math::lerp(base, MIN(base, target), mask);
 				ground_found[k] = 1;
+			}
+		}
+	}
+	// Run-time ground edits (Landscape3D.edit_heights; docs/ideas/landscape-runtime-edits.md, "Snow and water over
+	// edits"): a base height source answers the ground without them, so the water sees them added here (a crater makes
+	// a pool, its lip a riffle), after the channel is set: the carve's own floor stays the uncarved ground's, or the
+	// brush would cut the crater twice. Rays already meet the edited collision.
+	{
+		Node *source = base_height_source.is_empty() || !is_inside_tree() ? nullptr : get_node_or_null(base_height_source);
+		const WorldGround *wg = source != nullptr && source->has_method(SNAME("base_height_at")) ? WorldContracts::ground() : nullptr;
+		if (wg != nullptr) {
+			const Transform3D xf = get_global_transform();
+			// Local y follows world y under the river's basis (a river is laid flat: no tilt).
+			const float up = MAX(xf.basis.get_column(1).y, 1e-3f);
+			for (int i = 0; i < count; i++) {
+				Section &sec = sections[i];
+				const float half = 0.5f * sec.width + bank_margin;
+				if (bed_found[i]) {
+					bed[i] += wg->edit_at(xf.xform(sec.centre)) / up;
+				}
+				for (int j = 0; j <= m; j++) {
+					const int k = i * (m + 1) + j;
+					if (ground_found[k]) {
+						const float n = -half + j * (2.0f * half / m);
+						ground[k] += wg->edit_at(xf.xform(sec.centre + sec.side * n)) / up;
+					}
+				}
 			}
 		}
 	}
@@ -4091,6 +4165,7 @@ void PhysXRiver3D::_build_mesh() {
 		Ref<Shader> shader = water_shared_shader(river_shader_src());
 		water_material.instantiate();
 		water_material->set_shader(shader);
+		WaterTypes::apply(water_material, water_type);
 		_live_material();
 		_optics_material();
 	}
@@ -4526,6 +4601,7 @@ void PhysXRiver3D::_build_fall_mesh() {
 		Ref<Shader> shader = water_shared_shader(FALL_SHADER_SRC);
 		fall_material.instantiate();
 		fall_material->set_shader(shader);
+		WaterTypes::apply(fall_material, water_type); // the falls carry the river's water
 	}
 	fall_instance->set_material_override(fall_material);
 	const int m = cross_segments;

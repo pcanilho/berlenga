@@ -95,7 +95,7 @@
 			For a [HeightMapShape3D] ground: a [MeshInstance3D] whose mesh is rebuilt from the heights after each apply (world-space UVs in metres; the first surface's material is kept).
 		</member>
 		<member name="terrain" type="NodePath" setter="set_terrain" getter="get_terrain" default="NodePath(&quot;&quot;)">
-			The ground: a [code]Terrain3D[/code] node, or a [CollisionShape3D] with a [HeightMapShape3D]. Changing it restores the previous ground first.
+			The ground: a [code]Terrain3D[/code] node, a [Landscape3D] (unrotated and unscaled), or a [CollisionShape3D] with a [HeightMapShape3D]. Changing it restores the previous ground first.
 		</member>
 	</members>
 	<signals>
@@ -115,6 +115,9 @@
 		</constant>
 		<constant name="BACKEND_HEIGHT_MAP" value="2" enum="Backend">
 			A [CollisionShape3D] with a [HeightMapShape3D].
+		</constant>
+		<constant name="BACKEND_LANDSCAPE" value="3" enum="Backend">
+			A [Landscape3D]: brushes write run-time edits ([method Landscape3D.edit_heights] in set mode).
 		</constant>
 	</constants>
 </class>

@@ -23,6 +23,7 @@ def get_doc_classes():
         "PhysXLiveWater3D",
         "PhysXRiver3D",
         "PhysXSeaCaveWater3D",
+        "PhysXWaterBubbles3D",
         "PhysXWaterMist3D",
         "PhysXWaterPusher3D",
         "PhysXWaterSpray3D",

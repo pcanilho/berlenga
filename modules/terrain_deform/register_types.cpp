@@ -53,7 +53,7 @@ void initialize_terrain_deform_module(ModuleInitializationLevel p_level) {
 	// Read per frame: off, the shader reads no page and nothing bakes (the same shader: an A/B within one launch).
 	GLOBAL_DEF("rendering/terrain/virtual_texture/reads", true);
 	// Read per frame: the pages the colour pass asks for (GPU feedback, Forward+) lead; off, pages by distance only.
-	GLOBAL_DEF("rendering/terrain/virtual_texture/feedback", false); // on once the cloud and PC A/Bs pass
+	GLOBAL_DEF("rendering/terrain/virtual_texture/feedback", true);
 	// Path-traced diffuse bounces read the next coarser resident page (down to the coarsest level) rather than the
 	// blend per pixel when their own level is not resident. Read when the ground shader is built.
 	GLOBAL_DEF("rendering/terrain/virtual_texture/bounce_coarser", true);

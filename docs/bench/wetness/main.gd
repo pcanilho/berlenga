@@ -11,6 +11,9 @@ extends Node3D
 #   --mode=manual   wetness_from_weather off, wetness_amount 1
 #   --mode=prints   a line of wet footprints in the contact wetness map (12.5 cm texels, as WeatherMap3D's), seen close
 #   --mode=prints-map  the same prints laid by a dry WeatherMap3D (add_contact_wetness): its upload reaches materials
+#   --mode=skin     skin spheres with wetness_body (docs/ideas/wet-skin.md), body_wet set by hand, left to right: dry,
+#                   rain 0.5, rain 1, waded to the centre (band 1, waterline at 0.6 m), waded and rain 0.4
+#   --mode=skin-close  the same, the camera close on the last two (the drops and the waterline at 100%)
 #   --weather       a WeatherMap3D raining instead of hand-set globals (checks they reach materials)
 #   --raster        raster only (default path traced)
 #   --spp=N         samples per pixel (default 32)
@@ -54,7 +57,12 @@ func _ready() -> void:
 	if mode == "prints":
 		cam.position = Vector3(0.6, 1.7, 3.2)
 		cam.rotation_degrees = Vector3(-42, 0, 0)
+	elif mode == "skin-close":
+		cam.position = Vector3(2.25, 0.7, 1.6)
+		cam.rotation_degrees = Vector3(-4, 0, 0)
+		cam.fov = 40.0
 	add_child(cam)
+	var skin := mode.begins_with("skin")
 
 	var ground := MeshInstance3D.new()
 	var pm := PlaneMesh.new()
@@ -68,10 +76,14 @@ func _ready() -> void:
 		var sm := SphereMesh.new()
 		sm.radius = 0.6
 		sm.height = 1.2
-		sm.material = _material(Color(0.55, 0.5, 0.45), 0.6, i / 4.0)
+		sm.material = _skin_material() if skin else _material(Color(0.55, 0.5, 0.45), 0.6, i / 4.0)
 		mi.mesh = sm
 		mi.position = Vector3((i - 2) * 1.5, 0.6, 0)
 		add_child(mi)
+		if skin:
+			# x the rain's drops, y the waterline (world m), z the waded band's water.
+			var bw: Vector4 = [Vector4(0, -1e6, 0, 0), Vector4(0.5, -1e6, 0, 0), Vector4(1, -1e6, 0, 0), Vector4(0, 0.6, 1, 0), Vector4(0.4, 0.6, 1, 0)][i]
+			mi.set_instance_shader_parameter("body_wet", bw)
 
 	if mode == "prints-map":
 		# A dry map, its weather held, laying the same heel and forefoot discs through its own contact square.
@@ -95,6 +107,23 @@ func _ready() -> void:
 		wm.set("time_scale", 3600.0)
 	else:
 		_set_globals()
+
+# Skin: a light skin's albedo, roughness about 0.45 (Weyrich et al. 2006 measured faces' specular lobes), subsurface
+# Skin Mode; low porosity, since skin darkens little when wet.
+func _skin_material() -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = Color(0.8, 0.6, 0.5)
+	m.roughness = 0.45
+	m.subsurf_scatter_enabled = true
+	m.subsurf_scatter_skin_mode = true
+	m.subsurf_scatter_strength = 0.6
+	m.wetness_enabled = true
+	m.wetness_porosity = 0.15
+	m.wetness_from_weather = false
+	m.wetness_body = true
+	mats.append(m)
+	return m
+
 
 func _material(c: Color, roughness: float, porosity: float) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()

@@ -42,6 +42,7 @@
 #include "blast/physx_destructible_3d.h"
 #endif
 #include "cloth/physx_hair_3d.h"
+#include "cloth/physx_skin_wetness_3d.h"
 #include "cloth/physx_skinned_cloth_3d.h"
 #ifdef GODOT_PHYSX_FLOW
 #include "flow/physx_building_fire_3d.h"
@@ -134,6 +135,7 @@ void initialize_godot_physx_module(ModuleInitializationLevel p_level) {
 #endif
 		GDREGISTER_CLASS(PhysXCloth3D);
 		GDREGISTER_CLASS(PhysXSkinnedCloth3D);
+		GDREGISTER_CLASS(PhysXSkinWetness3D);
 		GDREGISTER_CLASS(PhysXHair3D);
 		GDREGISTER_CLASS(PhysXChunkEmitter3D);
 		GDREGISTER_CLASS(PhysXLightShafts3D);

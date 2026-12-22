@@ -1861,7 +1861,6 @@ bool sample_surface_continuation(HitData h, MaterialResult m, vec3 N, vec3 V, in
 	return continued;
 }
 
-#if defined(DLSS_RR_ENABLED) || defined(RT_DEBUG_ENABLED)
 // Curved mirror motion (after NVIDIA-RTX/godot nvidia-pt-dlss-dev 964ff0ecba). A reflector's curvature moves and
 // scales the virtual image a mirror shows: by the thin mirror equation (paraxial optics), a mirror of curvature k
 // (1 / radius, > 0 convex) images a point at distance d at virtual depth d / (1 + 2kd), magnified by the same
@@ -1952,6 +1951,7 @@ vec2 rt_hit_curvature(HitData h) {
 	return vec2(side * mean, abs(mean) + spread);
 }
 
+#if defined(DLSS_RR_ENABLED) || defined(RT_DEBUG_ENABLED)
 // The curvature the specular motion takes: rt_hit_curvature() where curved mirrors are on and the reflection is sharp
 // enough to have its own motion (dlss_rr_specular_motion_vector() uses the surface's past the threshold).
 vec2 dlss_rr_mirror_curvature(HitData h, float p_roughness) {
@@ -2226,6 +2226,38 @@ bool rt_rc_end_before_material(HitData h) {
 }
 
 // Also handles DLSS-RR G-buffer output on primary ray.
+// Geometric specular antialiasing on the path's footprint (rendering/pathtracing/specular_filtering): the normals a
+// sample's footprint covers on a curved surface widen the specular lobe it should see, by Tokuyoshi and Kaplanyan's
+// filter ("Improved Geometric Specular Antialiasing", I3D 2019; "Stable Geometric Specular Antialiasing with
+// Projected-Space NDF Filtering", JCGT 2021): alpha^2 += min(2 sigma^2 (|dn/du|^2 + |dn/dv|^2), kappa), sigma^2 =
+// 1 / (2 pi) a pixel's filter variance, kappa 0.18. Raster has no ray cones but takes the same filter from screen
+// derivatives (screen_space_roughness_limiter). Here a footprint is the ray cone's width (rt_texture_cone()), and
+// the normal's change across it is the triangle's largest principal curvature (rt_hit_curvature()) times that width,
+// stretched by 1 / cos along the slant. A mirror sphere far smaller than its footprint (an air bubble, a dew drop)
+// otherwise only reflects the sun where a sample meets the one normal that faces it: a spike no sample count finds,
+// so the sun's share of its average was missing (a filtered lobe keeps that energy, spread over the sphere as the
+// pixel would). Near and large curved surfaces cover few normals a pixel and keep their sharpness.
+#define RT_SPECULAR_FILTER_SIGMA2 0.15915494
+#define RT_SPECULAR_FILTER_KAPPA 0.18
+// Rougher lobes take the kernel in barely visible amounts (alpha^2 >= 0.0625): no curvature fetch for them.
+#define RT_SPECULAR_FILTER_ROUGHNESS_MAX 0.5
+float rt_specular_filtered_roughness(HitData h, float p_roughness) {
+	if (!rt_material_feature(RT_MATERIAL_FEATURE_SPECULAR_FILTERING) || rt_cone_width <= 0.0 || p_roughness >= RT_SPECULAR_FILTER_ROUGHNESS_MAX) {
+		return p_roughness;
+	}
+	float k = rt_hit_curvature(h).y;
+	if (k <= 0.0) {
+		return p_roughness;
+	}
+	float cos_v = max(abs(dot(h.geometry_normal, gl_WorldRayDirectionEXT)), 0.05);
+	float dv = k * rt_cone_width;
+	float du = dv / cos_v;
+	float kernel = min(2.0 * RT_SPECULAR_FILTER_SIGMA2 * (du * du + dv * dv), RT_SPECULAR_FILTER_KAPPA);
+	float a2 = p_roughness * p_roughness;
+	a2 = min(a2 * a2 + kernel, 1.0);
+	return sqrt(sqrt(a2));
+}
+
 void shade_and_bounce(HitData h, MaterialResult m) {
 	// Any-hit already rejected alpha-scissored texels.
 	m.alpha = rt_entry_alpha(rt_entry_material(h.geometry_idx), m.alpha, 0.0);
@@ -2252,6 +2284,10 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 			get_diffuse_bounces(ps.packed_bounces_flags) >= MAX_DIFFUSE_BOUNCES;
 	if ((ps.packed_bounces_flags & PEEL_RAY_FLAG) != 0u || surface_is_unshaded(h.geometry_idx) || path_ends) {
 		m.subsurface = 0.0;
+	}
+	// Before every use of the lobe (light samples, continuation, ReSTIR PT replays, denoiser guides): one roughness.
+	if (m.hair == 0.0) {
+		m.roughness = rt_specular_filtered_roughness(h, m.roughness);
 	}
 
 	vec3 V = -gl_WorldRayDirectionEXT;

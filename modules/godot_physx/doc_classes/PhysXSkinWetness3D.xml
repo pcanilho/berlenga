@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="PhysXSkinWetness3D" inherits="Node3D" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Water on a body's skin: rain, wading and swimming, and drying, provided by the PhysX module.
+	</brief_description>
+	<description>
+		Keeps the water on a character's skin and hands it to every [GeometryInstance3D] under [member body_root] as the instance shader parameter [code]body_wet[/code], which [member BaseMaterial3D.wetness_body] reads in raster and path tracing. Rain from the active weather (its liquid share, the canopy and a roof ray above the body) wets it by an upright figure's catch, as worn cloth is; standing or moving in water (the world water contract: sea, lakes, rivers, live water) wets it up to the waterline; both dry by evaporation from the warm skin (Penman's wind function, the vapour pressure at [member skin_temperature] against the air's). Skin holds about 5 to 7 microlitres of water per square centimetre after immersion (Gujral et al. 2011), so a soaked body in still air at 15 C and 70% humidity dries in about ten minutes.
+		Add it as a child of a character: with the default [member body_root] it wets the character's meshes. See docs/ideas/wet-skin.md.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="dry">
+			<return type="void" />
+			<description>
+				Dries the body at once (a towel).
+			</description>
+		</method>
+		<method name="get_wade_line" qualifiers="const">
+			<return type="float" />
+			<description>
+				The world height of the band waded or swum through, or a very low value when there is none.
+			</description>
+		</method>
+		<method name="get_wade_wetness" qualifiers="const">
+			<return type="float" />
+			<description>
+				The water left in the waded band, 0 to 1.
+			</description>
+		</method>
+		<method name="soak_to">
+			<param index="0" name="world_y" type="float" />
+			<description>
+				Wets the body up to a world height at once, as wading there for a moment would (a scripted splash or a scene that starts after a swim).
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="body_root" type="NodePath" setter="set_body_root" getter="get_body_root" default="NodePath(&quot;..&quot;)">
+			The node whose [GeometryInstance3D] descendants (and itself, if it is one) get the body's water.
+		</member>
+		<member name="skin_capacity" type="float" setter="set_skin_capacity" getter="get_skin_capacity" default="0.06">
+			The water the skin holds when soaked, in kg per square meter: 0.06 is 6 microlitres per square centimetre, the mean measured on hands and feet after immersion (Gujral et al. 2011, 5.2 to 6.9).
+		</member>
+		<member name="skin_temperature" type="float" setter="set_skin_temperature" getter="get_skin_temperature" default="33.0">
+			The skin's temperature in degrees Celsius: the vapour pressure at the skin drives evaporation. About 33 at rest in comfort; lower in the cold.
+		</member>
+		<member name="weather_wetting" type="bool" setter="set_weather_wetting" getter="is_weather_wetting" default="true">
+			Rain from the weather wets the body. Off, only wading, [member wetness] and [method soak_to] do.
+		</member>
+		<member name="wetness" type="float" setter="set_wetness" getter="get_wetness">
+			The rain's water on the body, 0 dry to 1 soaked. Set it to wet the body at once.
+		</member>
+	</members>
+</class>
