@@ -670,15 +670,14 @@ float Landscape3D::contract_relief_edit_at(const Vector3 &p_position) const {
 }
 
 Vector3 Landscape3D::edits_for_source_at(const Object *p_source, const Vector3 &p_position) {
+	MutexLock rl(edit_registry_mutex);
 	for (const Landscape3D *l : edit_registry) {
 		if (!l->has_edits.load()) {
 			continue;
 		}
-		if (p_source) {
-			const Node *src = l->source.is_empty() || !l->is_inside_tree() ? nullptr : l->get_node_or_null(l->source);
-			if (src != p_source) {
-				continue;
-			}
+		// By the id the main thread stored at rebuild: no scene tree walk off the main thread.
+		if (p_source && l->edit_source.load() != uint64_t(p_source->get_instance_id())) {
+			continue;
 		}
 		// The first landscape whose edits reach the point (two over one source may edit apart).
 		const Vector2 m = l->get_edit_marks(p_position);

@@ -5188,6 +5188,7 @@ bool Landscape3D::rebuild() {
 	Ref<Image> img;
 	Node *src = source.is_empty() ? nullptr : get_node_or_null(source);
 	_auto_material(src);
+	edit_source.store(src ? uint64_t(src->get_instance_id()) : 0);
 	if (src) {
 		ERR_FAIL_COND_V_MSG(!src->has_method("sample_heights"), false, "Landscape3D: the source needs sample_heights(origin, spacing, size), as TerrainGenerator3D has.");
 		if (src->has_method("get_world_rect")) {
@@ -6429,8 +6430,11 @@ void Landscape3D::_notification(int p_what) {
 		case NOTIFICATION_ENTER_WORLD: {
 			_create_instances();
 			_auto_connect();
-			if (!edit_registry.has(this)) {
-				edit_registry.push_back(this);
+			{
+				MutexLock rl(edit_registry_mutex);
+				if (!edit_registry.has(this)) {
+					edit_registry.push_back(this);
+				}
 			}
 			if (!exclusion_registered) {
 				WorldExclusion3D::register_source(this);
@@ -6451,7 +6455,10 @@ void Landscape3D::_notification(int p_what) {
 		} break;
 		case NOTIFICATION_EXIT_WORLD: {
 			_auto_disconnect();
-			edit_registry.erase(this);
+			{
+				MutexLock rl(edit_registry_mutex);
+				edit_registry.erase(this);
+			}
 			if (exclusion_registered) {
 				WorldExclusion3D::unregister_source(this);
 				exclusion_registered = false;
@@ -6586,7 +6593,10 @@ Landscape3D::Landscape3D() {
 }
 
 Landscape3D::~Landscape3D() {
-	edit_registry.erase(this);
+	{
+		MutexLock rl(edit_registry_mutex);
+		edit_registry.erase(this);
+	}
 	if (exclusion_registered) {
 		WorldExclusion3D::unregister_source(this);
 	}

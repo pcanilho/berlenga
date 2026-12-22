@@ -187,6 +187,8 @@ private:
 	uint64_t stand_edit_gen = UINT64_MAX;
 	bool exclusion_registered = false;
 	static inline LocalVector<Landscape3D *> edit_registry; // landscapes in a world (edits_for_source_at)
+	static inline BinaryMutex edit_registry_mutex; // edits_for_source_at runs on worker threads (albedo, placers)
+	std::atomic<uint64_t> edit_source{ 0 }; // the source node's id, set on the main thread at rebuild
 	bool _edits_safe() const;
 	void _apply_edits();
 	void _apply_edit_request(const EditRequest &p_req, const Transform3D &p_xf, Rect2i &r_points, float &r_change);
