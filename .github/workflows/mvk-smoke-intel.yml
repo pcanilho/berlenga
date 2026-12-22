@@ -1,0 +1,86 @@
+# Berlenga: MoltenVK render smoke on Paulo's self-hosted Intel Mac (real GPU, MoltenVK path) for #626. Test branch only.
+name: MoltenVK smoke (Intel Mac)
+on:
+  push:
+    branches: [claude/mvk-smoke-intel]
+
+permissions: {}
+
+jobs:
+  mvk:
+    permissions:
+      contents: read
+    runs-on: [self-hosted, macOS]
+    timeout-minutes: 240
+    env:
+      SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
+    steps:
+      - name: Keep the Mac awake
+        run: |
+          RUNNER_TRACKING_ID= nohup caffeinate -dimsu -t 21600 > /dev/null 2>&1 &
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Restore build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: release-macos-editor|${{ github.sha }}
+          restore-keys: release-macos-editor|
+
+      - name: Setup Python and SCons
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet scons==4.10.1
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+
+      - name: Setup Vulkan SDK
+        run: sh misc/scripts/install_vulkan_sdk_macos.sh
+
+      - name: Build (x86_64 editor, symbols)
+        run: |
+          sw_vers; system_profiler SPDisplaysDataType | head -30
+          scons platform=macos arch=x86_64 target=editor optimize=speed lto=none debug_symbols=yes accesskit=no cache_path="$SCONS_CACHE" cache_limit=7
+          mkdir -p ed/Berlenga.app/Contents/MacOS
+          cp bin/godot.macos.editor.x86_64 ed/Berlenga.app/Contents/MacOS/Godot
+
+      - name: Run MoltenVK variants
+        run: |
+          G=$PWD/ed/Berlenga.app/Contents/MacOS/Godot
+          P=$PWD/misc/ci/metal_smoke
+          mkdir -p out
+          "$G" --headless --path "$P" --import > out/import.log 2>&1 || true
+          set +e
+          run() {
+            name=$1; shift
+            SMOKE_OUT=$PWD/out/$name.png perl -e 'alarm shift; exec @ARGV' 300 "$G" --path "$P" --verbose "$@" > out/$name.log 2>&1
+            echo "== $name exit $?"
+            grep -E "METAL_SMOKE|Vulkan [0-9]|ERROR|mvk-error|Device #" out/$name.log | head -15
+          }
+          cfg() { { echo "[rendering]"; for kv in "$@"; do echo "$kv"; done; } > "$P/override.cfg"; }
+          rm -f "$P/override.cfg"
+          run mvk_fplus_cold --rendering-driver vulkan --rendering-method forward_plus
+          run mvk_fplus_warm --rendering-driver vulkan --rendering-method forward_plus
+          run mvk_mobile --rendering-driver vulkan --rendering-method mobile
+          cfg "shader_compiler/shader_cache/enabled=false"; run mvk_fplus_nocache --rendering-driver vulkan --rendering-method forward_plus
+          cfg "shader_compiler/shader_cache/enabled=false" "rendering_device/pipeline_cache/enable=false"; run mvk_fplus_nocache_nopc --rendering-driver vulkan --rendering-method forward_plus
+          rm -f "$P/override.cfg"
+          # MoltenVK debug log and a Metal capture of one frame (MVK_CONFIG_AUTO_GPU_CAPTURE_SCOPE=2: first frame
+          # after the given count; output file needs METAL_CAPTURE_ENABLED=1).
+          MVK_CONFIG_LOG_LEVEL=4 MVK_CONFIG_DEBUG=1 run mvk_fplus_mvklog --rendering-driver vulkan --rendering-method forward_plus
+          METAL_CAPTURE_ENABLED=1 MTL_CAPTURE_ENABLED=1 MVK_CONFIG_AUTO_GPU_CAPTURE_SCOPE=2 MVK_CONFIG_AUTO_GPU_CAPTURE_OUTPUT_FILE=$PWD/out/frame.gputrace \
+            run mvk_fplus_capture --rendering-driver vulkan --rendering-method forward_plus
+          ls -la out
+          [ -d out/frame.gputrace ] && (cd out && zip -qr frame.gputrace.zip frame.gputrace && rm -rf frame.gputrace)
+          ls -la out
+
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mvk-smoke-intel
+          path: out
+          retention-days: 7
