@@ -2385,13 +2385,24 @@ const RenderRaytracing::RTDagLevels *RenderRaytracing::get_dag_levels(void *p_me
 }
 
 void RenderRaytracing::_free_dag_level(RTDagLevelEntry &r_entry) {
+	_free_dag_level_cluster(r_entry);
+	r_entry.cluster_unsupported = false;
+	_free_dag_level_plain(r_entry);
+}
+
+// The level as a cluster BLAS (RTClusters' own: only the view goes).
+void RenderRaytracing::_free_dag_level_cluster(RTDagLevelEntry &r_entry) {
 	if (r_entry.cluster_ptr) {
-		r_entry.cluster_ptr->blas = RID(); // RTClusters' own.
+		r_entry.cluster_ptr->blas = RID();
 		memdelete(r_entry.cluster_ptr);
 		r_entry.cluster_ptr = nullptr;
 	}
 	r_entry.cluster_dag_index_buffer = RID();
-	r_entry.cluster_unsupported = false;
+}
+
+// The level as a plain BLAS over its cut's indices. Whether the level can be a cluster BLAS is kept: a surface that
+// can't falls back to this one for good, not again on each rebuild.
+void RenderRaytracing::_free_dag_level_plain(RTDagLevelEntry &r_entry) {
 	if (r_entry.cache.ptr) {
 		_free_blas_resources(blas_transform_pool, r_entry.cache.ptr->blas, &r_entry.cache.ptr->blas_transform, 1);
 		memdelete(r_entry.cache.ptr);
@@ -2443,8 +2454,11 @@ RTSurfaceData *RenderRaytracing::process_surface_dag_level(
 	const uint32_t current_frame = RSG::rasterizer->get_frame_number();
 	// With cluster acceleration structures, the level is a cluster BLAS over CLAS in RTClusters' pool, shared with
 	// the other levels; the plain BLAS below only where the mesh can't (or the pool failed).
-	if (clusters.is_enabled() && !entry->cluster_unsupported) {
-		if (entry->cluster_ptr && (entry->cache.cached_rid_version != p_mesh_rid_version || entry->cache.cached_counter != p_surface_invalidation_counter)) {
+	// Only while the setting has them on (is_enabled() says the device could): with it off, use_static_level() builds
+	// nothing, and taking that for a surface that can't would drop the plain level each call.
+	if (clusters.is_active() && !entry->cluster_unsupported) {
+		// A changed mesh: the cluster view and any plain level built while the setting was off are both stale.
+		if ((entry->cluster_ptr || entry->cache.ptr) && (entry->cache.cached_rid_version != p_mesh_rid_version || entry->cache.cached_counter != p_surface_invalidation_counter)) {
 			_free_dag_level(*entry);
 		}
 		entry->cache.cached_counter = p_surface_invalidation_counter;
@@ -2461,7 +2475,7 @@ RTSurfaceData *RenderRaytracing::process_surface_dag_level(
 			if (!dag_ib.is_valid() || !_fill_surface_blas_geometry(mesh_surface, RID(), dag_ib, false, entry->cluster_ptr, as_geom, 0, dag_index_count / 3) ||
 					(entry->cluster_ptr->geometry.flags & RT_GEOM_FLAG_COMPRESSED) || as_geom.geometry.triangles.vertex_format != RD::DATA_FORMAT_R32G32B32_SFLOAT ||
 					entry->cluster_ptr->geometry.index_format != (dag_16 ? RT_INDEX_FORMAT_UINT16 : RT_INDEX_FORMAT_UINT32)) {
-				_free_dag_level(*entry);
+				_free_dag_level_cluster(*entry);
 				entry->cluster_unsupported = true;
 			} else {
 				entry->cluster_dag_index_buffer = dag_ib;
@@ -2522,7 +2536,7 @@ RTSurfaceData *RenderRaytracing::process_surface_dag_level(
 				}
 				return nullptr; // Full detail for the few frames until the pool has it.
 			}
-			_free_dag_level(*entry);
+			_free_dag_level_cluster(*entry);
 			entry->cluster_unsupported = true;
 		}
 	}
@@ -2538,13 +2552,9 @@ RTSurfaceData *RenderRaytracing::process_surface_dag_level(
 		entry->cache.last_used_frame = current_frame;
 		return entry->cache.ptr;
 	}
-	// Keeps the verdict that this level can't be a cluster BLAS: _free_dag_level() clears it, and without it the next
-	// instance at this level would try the cluster path again, fail, and free the plain BLAS this one just queued for
-	// its build ("BLAS argument is not valid" every frame, no path tracing, where cached levels are plain BLASes on a
-	// device with cluster acceleration structures).
-	const bool cluster_unsupported = entry->cluster_unsupported;
-	_free_dag_level(*entry);
-	entry->cluster_unsupported = cluster_unsupported;
+	// Keeps the verdict that this level can't be a cluster BLAS (_free_dag_level() clears it): without it the next
+	// instance at this level would try the cluster path again, fail, and free the plain BLAS this one just queued.
+	_free_dag_level_plain(*entry);
 	entry->cache.cached_counter = p_surface_invalidation_counter;
 	entry->cache.cached_rid_version = p_mesh_rid_version;
 	entry->cache.last_used_frame = current_frame;
@@ -2600,7 +2610,7 @@ RTSurfaceData *RenderRaytracing::process_surface_dag_level(
 	// The BLAS and hit shading read the cut in the mesh's own index format, which the hierarchy keeps.
 	if (!_fill_surface_blas_geometry(mesh_surface, RID(), entry->index_buffer, false, surf_data, as_geom, 0, index_count / 3) ||
 			surf_data->geometry.index_format != (dag_16 ? RT_INDEX_FORMAT_UINT16 : RT_INDEX_FORMAT_UINT32)) {
-		_free_dag_level(*entry);
+		_free_dag_level_plain(*entry);
 		return nullptr;
 	}
 	// The hierarchy's micromap over this level's triangles: their int32 references copied run by run (a run covers
@@ -2645,7 +2655,7 @@ RTSurfaceData *RenderRaytracing::process_surface_dag_level(
 	_assign_compression_transforms(blas_transform_pool, &surf_data->geometry, &as_geom, &surf_data->blas_transform, 1);
 	surf_data->blas = _create_blas({ &as_geom, 1 }, false, false, name, r_dirty_blas_list);
 	if (!surf_data->blas.is_valid()) {
-		_free_dag_level(*entry);
+		_free_dag_level_plain(*entry);
 		return nullptr;
 	}
 	return surf_data;

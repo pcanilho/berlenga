@@ -374,6 +374,8 @@ public:
 	void initialize(); // Reads the setting and the device's capabilities.
 	void finalize();
 	bool is_enabled() const { return enabled; }
+	// Enabled and rendering/pathtracing/cluster_acceleration_structures on now: what builds and traces clusters.
+	bool is_active() { return _active(); }
 
 	// True when the templates of the surface's LOD level are built, so its animated copies can trace clusters.
 	// Lookup only.
