@@ -360,7 +360,9 @@
    "name": "rendering/pathtracing/path_core",
    "type": "int",
    "default": "0",
-   "about": "How the path tracer runs each frame's paths."
+   "about": "How the path tracer runs each frame's paths.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance"
   },
   {
    "name": "rendering/pathtracing/persistent_instances",
@@ -5720,6 +5722,17 @@
    "topic": "Rendering"
   },
   {
+   "name": "Plant culling on Mobile",
+   "settings": [
+    "rendering/gpu_driven/multimesh_culling_mobile"
+   ],
+   "note": "",
+   "what": "the Mobile renderer culls large MultiMeshes per instance for the camera and each shadow, picks each instance's level of detail by its own distance and crossfades visibility ranges per instance, as Forward+ does.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Rendering"
+  },
+  {
    "name": "Texture streaming",
    "settings": [
     "rendering/textures/streaming/enabled"
@@ -6228,6 +6241,31 @@
    ],
    "note": "",
    "what": "path tracing debug views of the mip level each surface samples, and of the guides Ray Reconstruction gets on mirrors.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Dynamic resolution",
+   "settings": [
+    "rendering/scaling_3d/dynamic_resolution",
+    "dynamic_resolution_target_fps",
+    "dynamic_resolution_min_scale",
+    "dynamic_resolution_headroom"
+   ],
+   "note": "",
+   "what": "under DLSS, the render size follows a frame-rate target, for path tracing and raster alike, including the ray-traced GI tier, SDFGI, VoxelGI and the software rasterizer.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Wavefront path tracing",
+   "settings": [
+    "rendering/pathtracing/path_core"
+   ],
+   "note": "",
+   "what": "bounces can run as a wavefront, hits sorted by material and each material shaded by its own compute kernel, for the same image. The path core runs the frame in pools of rows, so its path state stays small.",
    "page": "quality-and-performance",
    "title": "Quality and performance",
    "topic": ""

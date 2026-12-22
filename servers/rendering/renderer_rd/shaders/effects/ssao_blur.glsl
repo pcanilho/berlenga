@@ -33,8 +33,27 @@ layout(push_constant, std430) uniform Params {
 	float edge_sharpness;
 	float pad;
 	vec2 half_screen_pixel_size;
+	vec2 part_uv_max;
+	vec2 pad2;
 }
 params;
+
+// Dynamic resolution (docs/ideas/dynamic-resolution.md): the part rendered this frame ends at part_uv_max, its last
+// texel's centre in the source (2 without dynamic resolution, when the texture's edge bounds every tap). Taps past it
+// read as the sampler reads past the texture's edge: mirrored by the smart and wide blurs' nearest mirror sampler
+// (mirroring the UV is exact), clamped by the plain blur's linear clamp sampler.
+bool part_only() {
+	return params.part_uv_max.x < 1.5;
+}
+
+vec2 part_mirror_uv(vec2 p_uv) {
+	const vec2 edge = params.part_uv_max + 0.5 * params.half_screen_pixel_size;
+	return mix(p_uv, 2.0 * edge - p_uv, greaterThan(p_uv, edge));
+}
+
+vec2 part_clamp_uv(vec2 p_uv) {
+	return part_only() ? min(p_uv, params.part_uv_max) : p_uv;
+}
 
 vec4 unpack_edges(float p_packed_val) {
 	uint packed_val = uint(p_packed_val * 255.5);
@@ -56,11 +75,21 @@ void add_sample(float p_ssao_value, float p_edge_value, inout float r_sum, inout
 
 #ifdef MODE_WIDE
 vec2 sample_blurred_wide(vec2 p_coord) {
-	vec2 vC = textureLodOffset(source_ssao, vec2(p_coord), 0.0, ivec2(0, 0)).xy;
-	vec2 vL = textureLodOffset(source_ssao, vec2(p_coord), 0.0, ivec2(-2, 0)).xy;
-	vec2 vT = textureLodOffset(source_ssao, vec2(p_coord), 0.0, ivec2(0, -2)).xy;
-	vec2 vR = textureLodOffset(source_ssao, vec2(p_coord), 0.0, ivec2(2, 0)).xy;
-	vec2 vB = textureLodOffset(source_ssao, vec2(p_coord), 0.0, ivec2(0, 2)).xy;
+	vec2 vC, vL, vT, vR, vB;
+	if (part_only()) {
+		const vec2 px = params.half_screen_pixel_size;
+		vC = textureLod(source_ssao, p_coord, 0.0).xy;
+		vL = textureLod(source_ssao, part_mirror_uv(p_coord + vec2(-2.0, 0.0) * px), 0.0).xy;
+		vT = textureLod(source_ssao, part_mirror_uv(p_coord + vec2(0.0, -2.0) * px), 0.0).xy;
+		vR = textureLod(source_ssao, part_mirror_uv(p_coord + vec2(2.0, 0.0) * px), 0.0).xy;
+		vB = textureLod(source_ssao, part_mirror_uv(p_coord + vec2(0.0, 2.0) * px), 0.0).xy;
+	} else {
+		vC = textureLodOffset(source_ssao, vec2(p_coord), 0.0, ivec2(0, 0)).xy;
+		vL = textureLodOffset(source_ssao, vec2(p_coord), 0.0, ivec2(-2, 0)).xy;
+		vT = textureLodOffset(source_ssao, vec2(p_coord), 0.0, ivec2(0, -2)).xy;
+		vR = textureLodOffset(source_ssao, vec2(p_coord), 0.0, ivec2(2, 0)).xy;
+		vB = textureLodOffset(source_ssao, vec2(p_coord), 0.0, ivec2(0, 2)).xy;
+	}
 
 	float packed_edges = vC.y;
 	vec4 edgesLRTB = unpack_edges(packed_edges);
@@ -96,8 +125,20 @@ vec2 sample_blurred(vec3 p_pos, vec2 p_coord) {
 	float packed_edges = texelFetch(source_ssao, ivec2(p_pos.xy), 0).y;
 	vec4 edgesLRTB = unpack_edges(packed_edges);
 
-	vec4 valuesUL = textureGather(source_ssao, vec2(p_coord - params.half_screen_pixel_size * 0.5));
-	vec4 valuesBR = textureGather(source_ssao, vec2(p_coord + params.half_screen_pixel_size * 0.5));
+	vec4 valuesUL;
+	vec4 valuesBR;
+	if (part_only()) {
+		// The gathers' texels (x: left, y: centre, z: top; x: bottom, z: right), each mirrored at the part's edge.
+		const vec2 px = params.half_screen_pixel_size;
+		valuesUL.x = textureLod(source_ssao, part_mirror_uv(p_coord + vec2(-1.0, 0.0) * px), 0.0).x;
+		valuesUL.y = textureLod(source_ssao, p_coord, 0.0).x;
+		valuesUL.z = textureLod(source_ssao, part_mirror_uv(p_coord + vec2(0.0, -1.0) * px), 0.0).x;
+		valuesBR.x = textureLod(source_ssao, part_mirror_uv(p_coord + vec2(0.0, 1.0) * px), 0.0).x;
+		valuesBR.z = textureLod(source_ssao, part_mirror_uv(p_coord + vec2(1.0, 0.0) * px), 0.0).x;
+	} else {
+		valuesUL = textureGather(source_ssao, vec2(p_coord - params.half_screen_pixel_size * 0.5));
+		valuesBR = textureGather(source_ssao, vec2(p_coord + params.half_screen_pixel_size * 0.5));
+	}
 
 	float ssao_value = valuesUL.y;
 	float ssao_valueL = valuesUL.x;
@@ -135,10 +176,10 @@ void main() {
 	vec2 center = textureLod(source_ssao, vec2(uv), 0.0).xy;
 
 	vec4 vals;
-	vals.x = textureLod(source_ssao, vec2(uv + vec2(-half_pixel.x * 3, -half_pixel.y)), 0.0).x;
-	vals.y = textureLod(source_ssao, vec2(uv + vec2(+half_pixel.x, -half_pixel.y * 3)), 0.0).x;
-	vals.z = textureLod(source_ssao, vec2(uv + vec2(-half_pixel.x, +half_pixel.y * 3)), 0.0).x;
-	vals.w = textureLod(source_ssao, vec2(uv + vec2(+half_pixel.x * 3, +half_pixel.y)), 0.0).x;
+	vals.x = textureLod(source_ssao, part_clamp_uv(uv + vec2(-half_pixel.x * 3, -half_pixel.y)), 0.0).x;
+	vals.y = textureLod(source_ssao, part_clamp_uv(uv + vec2(+half_pixel.x, -half_pixel.y * 3)), 0.0).x;
+	vals.z = textureLod(source_ssao, part_clamp_uv(uv + vec2(-half_pixel.x, +half_pixel.y * 3)), 0.0).x;
+	vals.w = textureLod(source_ssao, part_clamp_uv(uv + vec2(+half_pixel.x * 3, +half_pixel.y)), 0.0).x;
 
 	vec2 sampled = vec2(dot(vals, vec4(0.2)) + center.x * 0.2, center.y);
 
