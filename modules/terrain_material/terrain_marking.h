@@ -58,10 +58,13 @@ public:
 	void set_roughness(float p_roughness);
 	float get_roughness() const { return roughness; }
 
-	// Bakes p_markings over p_rect into a p_w x p_h RGBA half-float field: r the signed distance across the nearest
-	// stroke's centre line, g the signed distance along it to its nearest dash or line end (< 0 inside), b its half
-	// width, a its paint (an index into r_palette: linear colour, roughness in a), all in metres, clamped to
-	// FAR_M. A texel takes the stroke whose rectangle is nearest (max(|r| - b, g)).
+	// Bakes p_markings over p_rect into a p_w x p_h RGBA half-float field: r the distance across to the nearest
+	// stroke's edge, g the signed distance along it to its nearest dash or line end (both < 0 inside), b its half
+	// width, a its paint (an index into r_palette: linear colour, roughness in a), all in metres, clamped to FAR_M.
+	// A texel takes the stroke whose rectangle is nearest (max(r, g)). r is the distance to the edge rather than a
+	// signed distance to the centre line: a signed one crosses zero between two strokes (a double line's gap) and
+	// where a stroke's texels meet the empty field's, and bilinear filtering painted both. Its kink lies on the centre
+	// line, inside the paint, so edges stay exact while the stroke is two texels wide or more.
 	static const float FAR_M;
 	static Ref<Image> bake(const TypedArray<TerrainMarking> &p_markings, const Rect2 &p_rect, int p_w, int p_h, LocalVector<Color> &r_palette);
 	// The markings' bounds, grown by their half widths.

@@ -3871,7 +3871,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 			vec4 mk = textureLod(tm_mk_map, mk_uv, 0.0);
 			float mk_aa = max(tm_fp0, 1e-4);
 			float mk_we = max(2.0 * mk.b, mk_aa);
-			float mk_d = max(abs(mk.r) - 0.5 * mk_we, mk.g);
+			float mk_d = max(mk.r + mk.b - 0.5 * mk_we, mk.g);
 			float mk_cov = (1.0 - smoothstep(-0.5 * mk_aa, 0.5 * mk_aa, mk_d)) * min(2.0 * mk.b / mk_we, 1.0);
 			if (mk_cov > 1e-3) {
 				ivec2 mk_sz = textureSize(tm_mk_map, 0);
@@ -4922,9 +4922,10 @@ void TerrainMaterial3D::bake_markings() {
 	emit_changed();
 }
 
-// The paint over a point (its nearest texel, as the shader at full size), 0 or 1; under the class lock.
+// The paint over a point, 0 or 1: the field filtered as the shader filters it (bilinear, texel centres at half
+// texels), without its antialiasing; the paint of the nearest texel. Under the class lock.
 float TerrainMaterial3D::_marking_at(const Vector2 &p_xz, Color &r_paint) const {
-	if (marking_image.is_null() || marking_baked_rect.size.x <= 0.0f) {
+	if (marking_image.is_null() || marking_baked_rect.size.x <= 0.0f || marking_palette.is_empty()) {
 		return 0.0f;
 	}
 	const Vector2 uv = (p_xz - marking_baked_rect.position) / marking_baked_rect.size;
@@ -4932,15 +4933,19 @@ float TerrainMaterial3D::_marking_at(const Vector2 &p_xz, Color &r_paint) const 
 		return 0.0f;
 	}
 	const int w = marking_image->get_width(), h = marking_image->get_height();
-	const Color m = marking_image->get_pixel(CLAMP(int(uv.x * w), 0, w - 1), CLAMP(int(uv.y * h), 0, h - 1));
-	if (MAX(Math::abs(m.r) - m.b, m.g) >= 0.0f) {
+	const float fx = float(uv.x) * w - 0.5f, fy = float(uv.y) * h - 0.5f;
+	const int x0 = int(Math::floor(fx)), y0 = int(Math::floor(fy));
+	const float ax = fx - x0, ay = fy - y0;
+	Color m;
+	for (int k = 0; k < 4; k++) {
+		const int x = CLAMP(x0 + (k & 1), 0, w - 1), y = CLAMP(y0 + (k >> 1), 0, h - 1);
+		m += marking_image->get_pixel(x, y) * (((k & 1) ? ax : 1.0f - ax) * ((k >> 1) ? ay : 1.0f - ay));
+	}
+	if (MAX(m.r, m.g) >= 0.0f) {
 		return 0.0f;
 	}
-	const int pi = CLAMP(int(m.a + 0.5f), 0, MAX(0, int(marking_palette.size()) - 1));
-	if (marking_palette.is_empty()) {
-		return 0.0f;
-	}
-	r_paint = marking_palette[pi];
+	const Color n = marking_image->get_pixel(CLAMP(int(uv.x * w), 0, w - 1), CLAMP(int(uv.y * h), 0, h - 1));
+	r_paint = marking_palette[CLAMP(int(n.a + 0.5f), 0, int(marking_palette.size()) - 1)];
 	return 1.0f;
 }
 

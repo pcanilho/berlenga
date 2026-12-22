@@ -88,7 +88,12 @@ func _ready() -> void:
 		var edge := TerrainMarking.new()
 		edge.points = PackedVector2Array([Vector2(-4.6, -32), Vector2(-4.6, 32)])
 		edge.width = 0.15
-		mat.markings = [centre, edge]
+		# A double line on the paving: two 10 cm lines with a 10 cm gap.
+		var d1 := TerrainMarking.new()
+		d1.points = PackedVector2Array([Vector2(-20.1, -32), Vector2(-20.1, 32)])
+		var d2 := TerrainMarking.new()
+		d2.points = PackedVector2Array([Vector2(-19.9, -32), Vector2(-19.9, 32)])
+		mat.markings = [centre, edge, d1, d2]
 	var ground := MeshInstance3D.new()
 	var pm := PlaneMesh.new()
 	pm.size = Vector2(SIZE, SIZE)
@@ -202,6 +207,19 @@ func _test() -> void:
 	check(mat.get_marking_coverage_at(Vector3(-9.0, 0, -26.0)) < 0.5, "in a gap")
 	check(mat.get_marking_coverage_at(Vector3(-9.07, 0, -30.5)) < 0.5, "past the dash's edge (5 cm half width)")
 	check(mat.get_marking_coverage_at(Vector3(-4.6, 0, 0)) > 0.5 and mat.get_marking_coverage_at(Vector3(-4.6, 0, 33)) < 0.5, "edge line, and its square end")
+	var stray := 0
+	for k in 200:
+		var z := -30.0 + k * 0.3
+		for x in [-4.2, -4.18, -4.0, -5.0, -5.02, -9.3, -8.7]:
+			stray += 1 if mat.get_marking_coverage_at(Vector3(x, 0, z)) > 0.5 else 0
+	check(stray == 0, "no paint past the strokes (%d stray points)" % stray)
+	var gap := 0
+	var lines := 0
+	for k in 100:
+		var z := -30.0 + k * 0.6
+		gap += 1 if mat.get_marking_coverage_at(Vector3(-20.0, 0, z)) > 0.5 else 0
+		lines += 1 if mat.get_marking_coverage_at(Vector3(-20.1, 0, z)) > 0.5 and mat.get_marking_coverage_at(Vector3(-19.9, 0, z)) > 0.5 else 0
+	check(gap == 0 and lines == 100, "double line: both lines drawn (%d of 100), the gap between them clear (%d painted)" % [lines, gap])
 	var pc: Color = g.albedo_at(Vector3(-4.6, 0, 0))
 	check(absf(pc.r - 0.41) < 0.02, "paint albedo through WorldGround: %.3f" % pc.r)
 	# Item 2: known plants.

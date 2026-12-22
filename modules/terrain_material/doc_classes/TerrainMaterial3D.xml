@@ -39,7 +39,7 @@
 		<method name="get_marking_field" qualifiers="const">
 			<return type="Image" />
 			<description>
-				The baked field: RGBA half floats, red the signed distance across the nearest stroke's centre line, green the signed distance along it to its nearest dash or line end (negative inside), blue its half width, alpha its paint index, all in metres.
+				The baked field: RGBA half floats, red the distance across to the nearest stroke's edge, green the signed distance along it to its nearest dash or line end (both negative inside), blue its half width, alpha its paint index, all in metres.
 			</description>
 		</method>
 		<method name="get_overlay" qualifiers="const">
@@ -323,7 +323,7 @@
 			The world rect (x, z) the markings are baked over. Empty: the markings' bounds, grown by a metre.
 		</member>
 		<member name="marking_texel" type="float" setter="set_marking_texel" getter="get_marking_texel" default="0.05">
-			The field's texel in metres. Edges and dash ends stay sharp at any texel up to about a stroke's width, since the field stores exact distances; coarser only where the rect would pass 4096 texels a side.
+			The field's texel in metres. Edges and dash ends stay sharp at any texel up to half a stroke's width, since the field stores exact distances; coarser only where the rect would pass 4096 texels a side.
 		</member>
 		<member name="markings" type="TerrainMarking[]" setter="set_markings" getter="get_markings" default="[]">
 			Drawn lines ([TerrainMarking]): road paint and slab joints, baked into a two-distance field and drawn over the ground per pixel (not into the virtual texture's pages), antialiased over the pixel's footprint.

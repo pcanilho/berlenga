@@ -158,7 +158,7 @@ Ref<Image> TerrainMarking::bake(const TypedArray<TerrainMarking> &p_markings, co
 						continue;
 					}
 					score[i] = sc;
-					fr[i] = CLAMP(across, -FAR_M, FAR_M);
+					fr[i] = CLAMP(Math::abs(across) - hw, -FAR_M, FAR_M);
 					fg[i] = CLAMP(g, -FAR_M, FAR_M);
 					fb[i] = hw;
 					fa[i] = float(pi);
