@@ -35,6 +35,7 @@
 #include "water_foam_shared.h"
 #include "water_raster_reflections.h"
 #include "water_sediment.h"
+#include "water_types.h"
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
@@ -448,6 +449,8 @@ uniform vec3 underwater_sun_irradiance = vec3(0.0);
 uniform vec3 underwater_sky_radiance = vec3(0.0);
 // How dark the thin line where the surface crosses the lens is (0 none).
 uniform float underwater_meniscus : hint_range(0.0, 1.0) = 0.35;
+// The waves' focusing in the light scattered toward the eye: shafts through the surface (uw_caustic_at()).
+uniform bool underwater_caustic_shafts = false;
 // Lamps under the water (up to four omni or spot lights, set by PhysXWaterSurface3D): position and range;
 // the spot's direction of travel and the cosine of its cone (-2 for an omni light); pi x energy x colour and
 // the falloff exponent (Light3D attenuation); the spot's rim exponent.
@@ -1705,6 +1708,37 @@ vec3 uw_inscatter(float z0, vec3 d, float len) {
 }
 
 #if (defined(UNDERWATER_FOG) || defined(UNDERWATER_SURFACE)) && !defined(RT)
+// The waves' focusing of the sun at a point in the water (docs/ideas/water.md, "Light shafts through the waves"): the
+// light-space caustics map holds the irradiance ratio R at caustics_ref_depth along each refracted sun ray (the area
+// of a ray bundle at the surface over its area there: Wallace 2011, Unity HDRP's water). Under a surface lens the
+// bundle's area changes linearly with the distance along the ray to first order, so at a slant distance s the ratio
+// is 1 / |1 + (s / s_ref) (1 / R - 1)|: even light just under the surface, sharpening toward the reference depth, the
+// same ray's light all along it, so the pattern draws out into shafts along the sun. Capped as the map is (64 at a
+// focus), faded where the bed lookup fades (the map's edge, far below the reference depth where the sun's disc blurs
+// it) and over the grid's last eighth.
+float uw_caustic_at(vec3 q, float z) {
+	if (!caustics_on || !underwater_caustic_shafts) {
+		return 1.0;
+	}
+	vec3 r = underwater_sun_direction;
+	float mu = max(-r.y, 0.05);
+	float s = z / mu;
+	vec3 l = q + r * (caustics_ref_depth - s) - caustics_origin;
+	vec2 cuv = vec2(dot(l, caustics_right), dot(l, caustics_up)) / caustics_half_extent * 0.5 + 0.5;
+	if (any(lessThanEqual(cuv, vec2(0.0))) || any(greaterThanEqual(cuv, vec2(1.0)))) {
+		return 1.0;
+	}
+	vec2 c = textureLod(caustics_tex, cuv, 0.0).rg;
+	float e_ref = max(c.r + (1.0 - clamp(c.g, 0.0, 1.0)), 1.0 / 64.0);
+	float e = min(1.0 / max(abs(1.0 + (s / max(caustics_ref_depth, 0.01)) * (1.0 / e_ref - 1.0)), 1.0 / 64.0), 64.0);
+	vec2 edge = min(cuv, 1.0 - cuv);
+	float zr = caustics_ref_depth * mu;
+	float fade = smoothstep(0.0, 0.08, min(edge.x, edge.y)) * (1.0 - smoothstep(3.0 * zr, 8.0 * zr, z));
+	vec2 x_in = abs(q.xz - r.xz * s - caustics_origin.xz);
+	fade *= 1.0 - smoothstep(0.875 * caustics_grid_half, caustics_grid_half, max(x_in.x, x_in.y));
+	return mix(1.0, e, fade);
+}
+
 // uw_inscatter with the sun's shadows (docs/ideas/water.md, "Shadows in the water"): the sun's share marched
 // in steps from p0 along d, each step lit as far as the light reached the point where it entered the water
 // (sun_visibility there: the shadow maps and the cloud projector, as the surface itself takes them), and
@@ -1728,7 +1762,7 @@ vec3 uw_inscatter_shadowed(vec3 p0, float z0, vec3 d, float len, float jitter) {
 		// Back up the refracted sun ray to the surface over the point.
 		float z = max(z0 - d.y * (t + jitter * dt), 0.0);
 		vis = sun_visibility(q - sd * (z / mu));
-		sun += vis * exp(-k * t) * uw_segment(k, dt);
+		sun += vis * uw_caustic_at(q, z) * exp(-k * t) * uw_segment(k, dt);
 	}
 	if (len > reach) {
 		sun += vis * exp(-k * reach) * uw_segment(k, len - reach);
@@ -3112,6 +3146,9 @@ void PhysXWaterSurface3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_render_extent", "extent"), &PhysXWaterSurface3D::set_render_extent);
 	ClassDB::bind_method(D_METHOD("get_render_extent"), &PhysXWaterSurface3D::get_render_extent);
 	ClassDB::bind_method(D_METHOD("set_water_material", "material"), &PhysXWaterSurface3D::set_water_material);
+	ClassDB::bind_method(D_METHOD("set_water_type", "type"), &PhysXWaterSurface3D::set_water_type);
+	ClassDB::bind_method(D_METHOD("get_water_type"), &PhysXWaterSurface3D::get_water_type);
+	ClassDB::bind_method(D_METHOD("get_water_sighting_range"), &PhysXWaterSurface3D::get_water_sighting_range);
 	ClassDB::bind_method(D_METHOD("get_water_material"), &PhysXWaterSurface3D::get_water_material);
 
 	ClassDB::bind_method(D_METHOD("set_raster_reflections", "enabled"), &PhysXWaterSurface3D::set_raster_reflections);
@@ -3120,6 +3157,8 @@ void PhysXWaterSurface3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_underwater_enabled"), &PhysXWaterSurface3D::get_underwater_enabled);
 	ClassDB::bind_method(D_METHOD("set_underwater_meniscus", "strength"), &PhysXWaterSurface3D::set_underwater_meniscus);
 	ClassDB::bind_method(D_METHOD("get_underwater_meniscus"), &PhysXWaterSurface3D::get_underwater_meniscus);
+	ClassDB::bind_method(D_METHOD("set_underwater_caustic_shafts", "enabled"), &PhysXWaterSurface3D::set_underwater_caustic_shafts);
+	ClassDB::bind_method(D_METHOD("get_underwater_caustic_shafts"), &PhysXWaterSurface3D::get_underwater_caustic_shafts);
 	ClassDB::bind_method(D_METHOD("is_camera_underwater"), &PhysXWaterSurface3D::is_camera_underwater);
 	ClassDB::bind_method(D_METHOD("set_caustics_enabled", "enabled"), &PhysXWaterSurface3D::set_caustics_enabled);
 	ClassDB::bind_method(D_METHOD("get_caustics_enabled"), &PhysXWaterSurface3D::get_caustics_enabled);
@@ -3301,11 +3340,13 @@ void PhysXWaterSurface3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cull_margin", PROPERTY_HINT_RANGE, "0,500,0.1,or_greater,suffix:m"), "set_cull_margin", "get_cull_margin");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "normal_mode", PROPERTY_HINT_ENUM, "Per Pixel,Per Vertex"), "set_normal_mode", "get_normal_mode");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "water_material", PROPERTY_HINT_RESOURCE_TYPE, "ShaderMaterial"), "set_water_material", "get_water_material");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "water_type", PROPERTY_HINT_ENUM, WaterTypes::hint()), "set_water_type", "get_water_type");
 
 	ADD_GROUP("Underwater", "underwater_");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "raster_reflections"), "set_raster_reflections", "get_raster_reflections");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "underwater_enabled"), "set_underwater_enabled", "get_underwater_enabled");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "underwater_meniscus", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_underwater_meniscus", "get_underwater_meniscus");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "underwater_caustic_shafts"), "set_underwater_caustic_shafts", "get_underwater_caustic_shafts");
 
 	ADD_GROUP("Caustics", "caustic");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "caustics_enabled"), "set_caustics_enabled", "get_caustics_enabled");
@@ -8251,8 +8292,19 @@ void PhysXWaterSurface3D::set_surface_mesh(const Ref<Mesh> &p_mesh) {
 	_rebuild();
 }
 
+void PhysXWaterSurface3D::set_water_type(int p_type) {
+	water_type = CLAMP(p_type, 0, WaterTypes::TYPE_MAX - 1);
+	WaterTypes::apply(water_material, water_type);
+}
+
+float PhysXWaterSurface3D::get_water_sighting_range() const {
+	// The black-disc sighting range of the type (m), 0 for Custom: how far a diver or a fish can see.
+	return WaterTypes::get(water_type).sighting_m;
+}
+
 void PhysXWaterSurface3D::set_water_material(const Ref<ShaderMaterial> &p_material) {
 	water_material = p_material;
+	WaterTypes::apply(water_material, water_type);
 	shore_wave_activity_sent = -1.0f;
 	if (mesh_instance != nullptr && water_material.is_valid()) {
 		mesh_instance->set_material_override(water_material);
@@ -8268,6 +8320,10 @@ void PhysXWaterSurface3D::set_underwater_enabled(bool p_enabled) {
 
 void PhysXWaterSurface3D::set_underwater_meniscus(float p_strength) {
 	underwater_meniscus = CLAMP(p_strength, 0.0f, 1.0f);
+}
+
+void PhysXWaterSurface3D::set_underwater_caustic_shafts(bool p_enabled) {
+	underwater_caustic_shafts = p_enabled;
 }
 
 void PhysXWaterSurface3D::_set_underwater_shown(bool p_shown) {
@@ -8383,6 +8439,7 @@ void PhysXWaterSurface3D::_update_underwater() {
 		m->set_shader_parameter("underwater_sun_irradiance", water_light_sun_irradiance);
 		m->set_shader_parameter("underwater_sky_radiance", water_light_sky);
 		m->set_shader_parameter("underwater_meniscus", underwater_meniscus);
+		m->set_shader_parameter("underwater_caustic_shafts", underwater_caustic_shafts);
 	}
 	if (--underwater_lamp_scan <= 0) {
 		underwater_lamp_scan = 30; // about half a second
@@ -8767,6 +8824,7 @@ void PhysXWaterSurface3D::_rebuild() {
 		m.instantiate();
 		m->set_shader(shader);
 		water_material = m;
+		WaterTypes::apply(water_material, water_type);
 		shore_wave_activity_sent = -1.0f;
 	}
 	// While its features settle the surface is undrawn and carries no material, so the renderer compiles no pipelines

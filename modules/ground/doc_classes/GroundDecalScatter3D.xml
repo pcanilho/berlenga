@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="GroundDecalScatter3D" inherits="Node3D" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Grime, stains, cracks and covers scattered over a [RoadRelief3D] by where they really gather.
+	</brief_description>
+	<description>
+		Add as a child of a [RoadRelief3D] and give it [member sets], one [GroundDecalSet] per kind of mark. It places [Decal] nodes (which raster and the path tracer both project) by the street's own layout:
+		- Drips run down the middle of each lane and build up where traffic queues before a junction.
+		- Tyre marks, fatigue cracking and ravelling follow the wheel paths, where the loads repeat; longitudinal cracks also open along the joints between lanes.
+		- Street dirt lies against the kerbs, most of it within 0.3 m with no parking and spread to about 0.6 m where cars park ([member parked_kerbs]).
+		- Grates and covers sit on the road's storm inlets.
+		Positions are a seeded random process along each line, so the same street always gets the same marks. The marks fade out past [member fade_begin].
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="get_decal_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				How many decals are placed.
+			</description>
+		</method>
+		<method name="get_placements" qualifiers="const">
+			<return type="PackedVector4Array" />
+			<description>
+				Each decal's centre in the road's frame (x along, y up, z across) with the index of its set in [member sets] as w.
+			</description>
+		</method>
+		<method name="rebuild">
+			<return type="void" />
+			<description>
+				Places the decals again now (after the road changed).
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="fade_begin" type="float" setter="set_fade_begin" getter="get_fade_begin" default="40.0">
+			Distance from the camera, in metres, where the marks start to fade out ([member Decal.distance_fade_begin]).
+		</member>
+		<member name="fade_length" type="float" setter="set_fade_length" getter="get_fade_length" default="15.0">
+			Metres over which they fade out. 0: no fade.
+		</member>
+		<member name="max_decals" type="int" setter="set_max_decals" getter="get_max_decals" default="512">
+			The most decals placed; sets later in [member sets] are left out past it.
+		</member>
+		<member name="parked_kerbs" type="bool" setter="set_parked_kerbs" getter="has_parked_kerbs" default="false">
+			Cars park along the kerbs: kerb dirt spreads further into the road.
+		</member>
+		<member name="right_hand_traffic" type="bool" setter="set_right_hand_traffic" getter="is_right_hand_traffic" default="true">
+			Traffic keeps right, so each lane on the +Z side heads for the far end of the road (x = [member RoadRelief3D.length]) and each on the -Z side for x = 0. Decides where each lane queues ([member GroundDecalSet.stop_boost]). A one-way road's lanes all head for the far end.
+		</member>
+		<member name="road_path" type="NodePath" setter="set_road_path" getter="get_road_path" default="NodePath(&quot;..&quot;)">
+			The [RoadRelief3D] to scatter over.
+		</member>
+		<member name="seed" type="int" setter="set_seed" getter="get_seed" default="0">
+			Another seed gives other places for the same marks.
+		</member>
+		<member name="sets" type="GroundDecalSet[]" setter="set_sets" getter="get_sets" default="[]">
+			The kinds of marks to place.
+		</member>
+	</members>
+</class>

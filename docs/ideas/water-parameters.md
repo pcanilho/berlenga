@@ -32,7 +32,7 @@ ones marked *checked*.
 
 | Parameter | Value | Gap |
 |---|---|---|
-| River absorption | 0.6, 0.14, 0.10 per m | river CDOM and sediment spectra not found in an open table (Babin et al. 2003 JGR absorption paper unreachable); kept, documented, skipped for now (Paulo 1 Dec) |
+| River absorption | 0.6, 0.14, 0.10 per m | river CDOM and sediment spectra not found in an open table (Babin et al. 2003 JGR absorption paper unreachable); kept, documented, skipped for now (Paulo 1 Dec). Measured alternatives now ship as water types (water-types.md: Tannin river, Clear spring) |
 | River particle scattering | 0.09, 0.10, 0.09 per m | Babin 2003 gives b_p(555)/SPM 0.51 m2/g for coastal water but no river SPM for our rivers; skipped for now |
 | Bubble plume (bubble_scattering 4 per m, depth 0.6 m, colour) | | none; bubble optics: Zhang, Lewis and Johnson 1998 |
 | Raster tints (water_color, shallow_color, shallow_tint) | | not physical: only drawn with clear_water off; the default path uses the medium above |
