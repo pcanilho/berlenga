@@ -2711,7 +2711,16 @@
 			<param index="0" name="mesh" type="RID" />
 			<param index="1" name="enable" type="bool" />
 			<description>
-				If [param enable] is [code]true[/code], the mesh's triangle surfaces get a foliage cluster LOD hierarchy for geometry streaming pages only (Forward+ only): its simplification pushes open borders, such as leaf and card edges, outward to keep the covered area, so each cluster keeps its own positions. What the mesh draws while resident does not change, including [method mesh_set_cluster_lod]'s choice. Default: [code]false[/code].
+				If [param enable] is [code]true[/code], the mesh's triangle surfaces get a foliage cluster LOD hierarchy for geometry streaming pages only (Forward+ only): its simplification pushes open borders, such as leaf and card edges, outward to keep the covered area, so each cluster keeps its own positions. What the mesh draws while resident does not change, including [method mesh_set_cluster_lod]'s choice. Built only with [member ProjectSettings.rendering/streaming/geometry_streaming] on, as nothing else reads it. Default: [code]false[/code].
+			</description>
+		</method>
+		<method name="mesh_set_cluster_foliage_cards">
+			<return type="void" />
+			<param index="0" name="mesh" type="RID" />
+			<param index="1" name="reach" type="float" />
+			<param index="2" name="min_rank" type="float" />
+			<description>
+				Declares the leaf cards of a mesh with a foliage hierarchy (see [method mesh_set_cluster_foliage]) whose shader shrinks cards out with distance and grows the survivors to keep the covered area (SpeedTree's leaf reduction). A card's triangles carry [constant Mesh.ARRAY_CUSTOM0] in [constant Mesh.ARRAY_CUSTOM_RGBA_FLOAT] format: the card's pivot in [code]xyz[/code] and, in [code]w[/code], its length in millimetres plus its rank in [code][0, 1)[/code]; triangles whose [code]w[/code] is under [code]1[/code] are not cards. The shader must have shrunk a card to nothing wherever the camera is farther than [code]length * reach / rank[/code] (length in metres, scaled as the instance is); cards of rank [param min_rank] or less never go. The geometry pages then keep the cards as they are instead of simplifying them, in clusters of cards that leave together, and draw a cluster until the camera is that far from it, so streamed pages show the same plants as the mesh's own levels. [param reach] [code]0[/code] declares no cards. Default: [code]0[/code].
 			</description>
 		</method>
 		<method name="mesh_set_cluster_lod">
