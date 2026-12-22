@@ -7021,15 +7021,11 @@ float ground_deform_water_mud(vec3 p_world) {
 	}
 	return 400.0 * max(-ground_deform_sample(p_world.xz).a, 0.0);
 }
-// Standing water's depth between texels. The water's level (bed plus depth) is what varies smoothly, so the depth
-// is taken as the level less the bed, interpolated, with dry texels given their wet neighbours' mean level (a
-// level-set extension, as heightfield water renderers do at the wet/dry front): the waterline then runs across the
-// texels where the level meets the bed. Interpolating the depth itself and thresholding it near zero (the film's
-// gloss starts at 20 um) draws every dry texel as a square island with stepped edges. p_r and p_g: the four texels'
 // The four texels round p_uv of a map's red and green channels, in textureGather order. The Compatibility renderer
-// (GLSL ES 3.0) has no textureGather: it fetches the same four texels, clamped at the map's edge.
-void ground_gather_rg(sampler2D p_map, vec2 p_uv, out vec4 r_r, out vec4 r_g) {
+// (GLSL ES 3.0) has no textureGather: it fetches the same four texels, clamped at the map's edge. Elsewhere the macro
+// keeps textureGather inline, so no texture goes through a function argument.
 #if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+void ground_gather_rg(sampler2D p_map, vec2 p_uv, out vec4 r_r, out vec4 r_g) {
 	ivec2 size = textureSize(p_map, 0);
 	ivec2 t0 = ivec2(floor(p_uv * vec2(size) - 0.5));
 	ivec2 lo = clamp(t0, ivec2(0), size - 1);
@@ -7040,11 +7036,16 @@ void ground_gather_rg(sampler2D p_map, vec2 p_uv, out vec4 r_r, out vec4 r_g) {
 	vec4 w = texelFetch(p_map, lo, 0);
 	r_r = vec4(x.r, y.r, z.r, w.r);
 	r_g = vec4(x.g, y.g, z.g, w.g);
-#else
-	r_r = textureGather(p_map, p_uv, 0);
-	r_g = textureGather(p_map, p_uv, 1);
-#endif
 }
+#define GROUND_GATHER_RG(m, uv, r, g) ground_gather_rg(m, uv, r, g)
+#else
+#define GROUND_GATHER_RG(m, uv, r, g) r = textureGather(m, uv, 0); g = textureGather(m, uv, 1)
+#endif
+// Standing water's depth between texels. The water's level (bed plus depth) is what varies smoothly, so the depth
+// is taken as the level less the bed, interpolated, with dry texels given their wet neighbours' mean level (a
+// level-set extension, as heightfield water renderers do at the wet/dry front): the waterline then runs across the
+// texels where the level meets the bed. Interpolating the depth itself and thresholding it near zero (the film's
+// gloss starts at 20 um) draws every dry texel as a square island with stepped edges. p_r and p_g: the four texels'
 // net depression and depth (textureGather order), p_f the position between them.
 float ground_water_between(vec4 p_r, vec4 p_g, vec2 p_f) {
 	vec4 wet = step(vec4(1e-7), p_g);
@@ -7067,13 +7068,13 @@ float ground_deform_water(vec3 p_world) {
 	}
 	vec2 f = fract(uv * vec2(textureSize(ground_deform_map, 0)) - 0.5);
 	vec4 gr, gg;
-	ground_gather_rg(ground_deform_map, uv, gr, gg);
+	GROUND_GATHER_RG(ground_deform_map, uv, gr, gg);
 	float w = ground_water_between(gr, gg, f);
 	float nw = ground_deform_near_weight(p_world.xz);
 	if (nw > 0.0) {
 		vec2 nuv = (p_world.xz - ground_deform_near_rect.xy) / ground_deform_near_rect.z;
 		vec2 nf = fract(nuv * vec2(textureSize(ground_deform_near_map, 0)) - 0.5);
-		ground_gather_rg(ground_deform_near_map, nuv, gr, gg);
+		GROUND_GATHER_RG(ground_deform_near_map, nuv, gr, gg);
 		w = mix(w, ground_water_between(gr, gg, nf), nw);
 	}
 	return w;
