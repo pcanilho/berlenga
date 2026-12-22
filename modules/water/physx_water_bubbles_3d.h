@@ -22,6 +22,7 @@
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
 #include "scene/3d/node_3d.h"
+#include "scene/resources/material.h"
 
 class GPUParticles3D;
 class PhysXWaterSurface3D;
@@ -70,6 +71,7 @@ class PhysXWaterBubbles3D : public Node3D {
 	HashMap<ObjectID, Tracked> tracked;
 	ObjectID water_id;
 	GPUParticles3D *particles = nullptr; // internal child
+	Ref<ShaderMaterial> draw_material; // fed the water's light and medium every tick (raster reflection)
 	Ref<RandomNumberGenerator> rng;
 	int emitted_total = 0;
 	LocalVector<ObjectID> floaters; // PhysXBuoyancy3D nodes

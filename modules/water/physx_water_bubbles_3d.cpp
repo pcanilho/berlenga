@@ -22,6 +22,7 @@
 #include "physx_buoyancy_3d.h"
 #include "physx_water_surface_3d.h"
 #include "water_body_contacts.h"
+#include "water_sediment.h"
 
 #include "core/config/engine.h"
 #include "core/object/class_db.h"
@@ -70,26 +71,131 @@ void process() {
 // rt_blas_rebuild: the bubbles' ray-traced structure is rebuilt, never only refitted. Dead particles sit as collapsed
 // triangles, and a bubble born after a build stayed invisible to the path tracer through every refit that followed
 // (with dynamic compaction on, refits run until the bounds grow 1.5x): it drew a quarter of the column raster drew.
-const char *BUBBLE_SHADER = R"(
+// The path tracer traces the mirror through the water. Raster's mirror would reflect the radiance map of the sky above
+// the water, about twice too bright, so raster reflects the water's own light field instead, in closed form from the
+// same light and medium as the underwater pass (physx_water_surface_3d.cpp, uw_inscatter): along the reflected ray the
+// water's single scattering up to the surface, and there, inside Snell's window, the sky through the surface (Fresnel
+// from below, radiance raised n^2 by the narrower cone), and past it the surface's total internal reflection of the
+// water below, and the sun as a glint filtered to the pixel. The underwater pass then dims what it fogs by the light lost on the way down (uw_light_at_depth), so
+// the reflection is written undimmed by that share.
+const char *BUBBLE_SHADER_HEAD = R"(
 shader_type spatial;
+#if defined(RT)
 render_mode cull_back, shadows_disabled, rt_blas_rebuild;
+#else
+render_mode cull_back, shadows_disabled, rt_blas_rebuild, ambient_light_disabled, specular_disabled;
+#endif
+
+float bubble_fresnel(float c, float n) {
+	float s2 = (1.0 - c * c) * n * n;
+	if (s2 >= 1.0) {
+		return 1.0;
+	}
+	float ct = sqrt(1.0 - s2);
+	float rs = (n * c - ct) / (n * c + ct);
+	float rp = (c - n * ct) / (c + n * ct);
+	return 0.5 * (rs * rs + rp * rp);
+}
+)";
+
+const char *BUBBLE_SHADER_TAIL = R"(
+#if !defined(RT)
+uniform vec3 underwater_sun_direction = vec3(0.0, -1.0, 0.0);
+uniform vec3 underwater_sun_irradiance = vec3(0.0);
+uniform vec3 underwater_sky_radiance = vec3(0.0);
+uniform vec3 pathtraced_absorption = vec3(0.202, 0.058, 0.026);
+uniform vec3 sediment_absorption = vec3(0.0);
+uniform vec3 pathtraced_scattering = vec3(0.092, 0.102, 0.124);
+uniform vec3 sediment_scattering = vec3(0.0);
+uniform float pathtraced_scattering_anisotropy = 0.9;
+uniform float water_level_world = 0.0;
+
+vec3 bubble_sigma_t() {
+	return max(pathtraced_absorption + sediment_absorption, vec3(0.0)) + max(water_medium_scattering(pathtraced_scattering, sediment_scattering, pathtraced_scattering_anisotropy), vec3(0.0));
+}
+
+vec3 bubble_segment(vec3 b, float len) {
+	vec3 r;
+	for (int i = 0; i < 3; i++) {
+		r[i] = abs(b[i] * len) < 1e-4 ? len : (1.0 - exp(-b[i] * len)) / b[i];
+	}
+	return r;
+}
+
+// uw_inscatter of the underwater pass: single scattering seen along d over len metres from z0 metres down.
+vec3 bubble_inscatter(float z0, vec3 d, float len) {
+	vec3 st = bubble_sigma_t();
+	vec3 ss = max(water_medium_scattering(pathtraced_scattering, sediment_scattering, pathtraced_scattering_anisotropy), vec3(0.0));
+	float g = water_medium_g(pathtraced_scattering, sediment_scattering, pathtraced_scattering_anisotropy);
+	float mu = max(-underwater_sun_direction.y, 0.05);
+	vec3 a = st / mu;
+	float ct = dot(underwater_sun_direction, -d);
+	float hg = (1.0 - g * g) / (4.0 * PI * pow(max(1.0 + g * g - 2.0 * g * ct, 1e-4), 1.5));
+	vec3 sun = underwater_sun_irradiance * hg * exp(-a * z0) * bubble_segment(st - a * d.y, len);
+	vec3 k = st * 1.2;
+	vec3 sky = underwater_sky_radiance * 0.5 * exp(-k * z0) * bubble_segment(st - k * d.y, len);
+	return ss * (sun + sky);
+}
+
+// The radiance the water sends along d to a point z0 metres down.
+vec3 bubble_environment(float z0, vec3 d) {
+	if (d.y <= 1e-3) {
+		return bubble_inscatter(z0, d, 1e4);
+	}
+	float len = z0 / d.y;
+	float f = bubble_fresnel(d.y, 1.333);
+	vec3 through = underwater_sky_radiance * (1.333 * 1.333) * (1.0 - f);
+	vec3 mirrored = bubble_inscatter(0.0, vec3(d.x, -d.y, d.z), 1e4);
+	return bubble_inscatter(z0, d, len) + exp(-bubble_sigma_t() * len) * (through + f * mirrored);
+}
+
+// uw_light_at_depth of the underwater pass.
+vec3 bubble_light_at_depth(float z) {
+	vec3 st = bubble_sigma_t();
+	float mu = max(-underwater_sun_direction.y, 0.05);
+	float w_sun = dot(underwater_sun_irradiance, vec3(1.0 / 3.0)) * mu / PI;
+	float w_sky = dot(underwater_sky_radiance, vec3(1.0 / 3.0));
+	if (w_sun + w_sky <= 0.0) {
+		return exp(-st * z);
+	}
+	return (w_sun * exp(-st * z / mu) + w_sky * exp(-st * 1.2 * z)) / (w_sun + w_sky);
+}
+#endif
 
 void fragment() {
 	float c = clamp(dot(NORMAL, VIEW), 0.0, 1.0);
-	const float n = 1.333;
-	float s2 = (1.0 - c * c) * n * n;
-	float f = 1.0;
-	if (s2 < 1.0) {
-		float ct = sqrt(1.0 - s2);
-		float rs = (n * c - ct) / (n * c + ct);
-		float rp = (c - n * ct) / (c + n * ct);
-		f = 0.5 * (rs * rs + rp * rp);
-	}
+	float fresnel = bubble_fresnel(c, 1.333);
+	ALPHA = fresnel;
+	ALPHA_HASH_SCALE = 1.0;
+#if defined(RT)
 	ALBEDO = vec3(1.0);
 	METALLIC = 1.0;
 	ROUGHNESS = 0.03;
-	ALPHA = f;
-	ALPHA_HASH_SCALE = 1.0;
+#else
+	vec3 p = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	vec3 n = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	vec3 v = normalize((INV_VIEW_MATRIX * vec4(VIEW, 0.0)).xyz);
+	float z0 = max(water_level_world - p.y, 0.0);
+	ALBEDO = vec3(0.0);
+	METALLIC = 0.0;
+	ROUGHNESS = 1.0;
+	vec3 r = reflect(-v, n);
+	// The sun in the mirror: a normalised spherical Gaussian around the refracted sun, as wide as its disc (0.27
+	// degrees) widened by the normal's spread over the pixel (Kaplanyan et al. 2016, filtering normal distributions
+	// for shading antialiasing). A bubble smaller than a pixel then shows its average: a mirror sphere sends a
+	// directional light's irradiance E back as E F(h) / 4 pi over its disc, F taken where the normal is the half
+	// vector h of the view and the light, not at this fragment, whose own Fresnel only decides (through the hash)
+	// how often it is kept. A resolved bubble has h = n at its glint, where the two agree.
+	vec3 l = -underwater_sun_direction;
+	vec3 dn = max(abs(dFdx(n)), abs(dFdy(n)));
+	float var = 2.2e-5 + min(2.0 * dot(dn, dn), 2.0);
+	float lambda = 1.0 / var;
+	float mu = max(l.y, 0.05);
+	float f_h = bubble_fresnel(clamp(dot(normalize(v + l), v), 0.0, 1.0), 1.333);
+	vec3 sun = underwater_sun_irradiance * exp(-bubble_sigma_t() * z0 / mu) * (f_h / max(fresnel, 0.02)) *
+			exp(lambda * (dot(r, l) - 1.0)) * lambda / (2.0 * PI * (1.0 - exp(-2.0 * lambda)));
+	EMISSION = (bubble_environment(z0, r) + sun) / max(bubble_light_at_depth(z0), vec3(1e-4));
+#endif
 }
 )";
 
@@ -142,8 +248,7 @@ void PhysXWaterBubbles3D::_build() {
 
 	Ref<Shader> draw_shader;
 	draw_shader.instantiate();
-	draw_shader->set_code(BUBBLE_SHADER);
-	Ref<ShaderMaterial> draw_material;
+	draw_shader->set_code(String(BUBBLE_SHADER_HEAD) + WATER_SEDIMENT_GLSL + BUBBLE_SHADER_TAIL);
 	draw_material.instantiate();
 	draw_material->set_shader(draw_shader);
 
@@ -236,6 +341,20 @@ void PhysXWaterBubbles3D::_physics_step(double p_delta) {
 	water_id = w->get_instance_id();
 	_build();
 	const float dt = float(p_delta);
+
+	// Raster's reflection reads the water's light and medium (see BUBBLE_SHADER_HEAD).
+	if (Ref<ShaderMaterial> wm = w->get_water_material(); wm.is_valid()) {
+		static const char *shared[] = { "underwater_sun_direction", "underwater_sun_irradiance", "underwater_sky_radiance",
+			"pathtraced_absorption", "sediment_absorption", "pathtraced_scattering", "sediment_scattering",
+			"pathtraced_scattering_anisotropy" };
+		for (const char *name : shared) {
+			const Variant value = wm->get_shader_parameter(name);
+			if (value.get_type() != Variant::NIL) {
+				draw_material->set_shader_parameter(name, value);
+			}
+		}
+	}
+	draw_material->set_shader_parameter(SNAME("water_level_world"), w->get_global_position().y + w->get_water_level());
 
 	// Keep the particles' (world-space) draw bounds around the camera.
 	if (Viewport *vp = get_viewport()) {
