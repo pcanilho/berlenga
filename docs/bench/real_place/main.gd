@@ -241,16 +241,30 @@ func _trees(w: float, h: float) -> void:
 	dm.size = maxf(w, h)
 	dm.resolution = 512
 	add_child(dm)
+	dm.height_source = dm.get_path_to(land)
 	field.data_map = field.get_path_to(dm)
 	data_map = dm
 
-# Lawn on the grass class (the class map's sealed and paved ground carries none: TerrainMaterial3D plant shares). Park
-# lawns in Swiss towns are mown to 4-6 cm (Grün Stadt Zürich, Rasenpflege); blades grow to about 10 cm between cuts.
+# Grass on the grass class only (the class map's sealed and paved ground carries none: TerrainMaterial3D plant
+# shares). A town lawn ("sward": "lawn") is mown to 4-6 cm and grows to about 10 cm between cuts (Grün Stadt Zürich,
+# Rasenpflege); a meadow keeps the field's own default sward. Hay meadows the photo shows cut carry their stubble
+# and windrows (GrassField3D.hay_meadows).
 func _grass() -> void:
 	var g := GrassField3D.new()
 	g.radius = 60.0
-	g.blade_height = Vector2(0.04, 0.10)
+	if String(place.get("sward", "lawn")) == "lawn":
+		g.blade_height = Vector2(0.04, 0.10)
+	var hm := []
+	for m in place.get("hay_meadows", []):
+		var poly := PackedVector2Array()
+		for q in m["polygon"]:
+			poly.append(to_xz(float(q[0]), float(q[1])))
+		var ax: Array = m["axis"]
+		hm.append({"polygon": poly, "row_angle": atan2(-float(ax[1]), float(ax[0])), "days": float(m["days"])})
+	g.hay_meadows = hm
 	add_child(g)
+	if field:
+		g.canopy_field = g.get_path_to(field)
 	if data_map:
 		g.data_map = g.get_path_to(data_map)
 

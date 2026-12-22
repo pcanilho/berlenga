@@ -323,7 +323,8 @@ def main():
         x, y, zz, c = x[m], y[m], zz[m], c[m]
         ix = np.clip(((x - b[0]) / SP).astype(int), 0, W - 1)
         iy = np.clip(((b[3] - y) / SP).astype(int), 0, H - 1)
-        log("lidar", os.path.basename(las_path), "classes", dict(zip(*[v.tolist() for v in np.unique(c, return_counts=True)])))
+        cls_n = dict(zip(*[v.tolist() for v in np.unique(c, return_counts=True)]))
+        log("lidar", os.path.basename(las_path), "classes", cls_n)
         v = c == 3
         np.maximum.at(veg, (iy[v], ix[v]), zz[v].astype(np.float32))
         k = c == 6
@@ -353,11 +354,11 @@ def main():
             continue
         for line in r["geometry"]["coordinates"]:
             roads.append({"name": r["properties"].get("strassenname", ""), "type": types[k], "points": line})
-    gray = photo.astype(np.int16)
-    sat = gray.max(axis=2) - gray.min(axis=2)
-    lum = gray.mean(axis=2)
-    asph = (sat < 28) & (lum < 150)
-    white = (gray.min(axis=2) > 175) & (sat < 40)
+    def road_px(py, px):
+        # Asphalt (unsaturated, not bright) or white paint (unsaturated, bright) at one 10 cm pixel.
+        v = photo[py, px].astype(np.int16)
+        sat_, lo, lum_ = int(v.max() - v.min()), int(v.min()), float(v.mean())
+        return (sat_ < 28 and lum_ < 150) or (lo > 175 and sat_ < 40)
     road_mask = np.zeros((H, W), bool)
     for rd in roads:
         widths = []
@@ -380,7 +381,7 @@ def main():
                         px, py = int((e_ - b[0]) / 0.1), int((b[3] - n_) / 0.1)
                         if not (0 <= px < photo.shape[1] and 0 <= py < photo.shape[0]):
                             break
-                        if not (asph[py, px] or white[py, px]):
+                        if not road_px(py, px):
                             break
                         run = o
                     hw.append(run)
@@ -435,6 +436,29 @@ def main():
     cls[water] = CLASS_WATER
     Image.fromarray(cls).save(os.path.join(a.out, "classes.png"))
 
+    # Hay meadows mown when the photo was flown: open grass-class ground of straw colour (the cut sward cures;
+    # GrassField3D.hay_meadows draws stubble and the cut grass), in fields of at least 0.2 ha. The mower
+    # runs along a field's long axis. The photo shows the cut grass raked into rows (windrows): day 3 of the hay
+    # sequence GrassField3D models.
+    hay = []
+    # Straw-coloured: red at least level with green (green sward has green well above red: excess green 55 on the
+    # Joux meadow against 12-21 on its cut fields), and light.
+    straw = (sg[..., 0] >= sg[..., 1] - 4) & (exg < 35) & (sg.mean(axis=2) > 110)
+    cut = ndi.binary_opening((cls == CLASS_GRASS) & straw & ~canopy & ~water, iterations=3)
+    cut = ndi.binary_closing(cut, iterations=4)
+    lab = label(cut, connectivity=1)
+    from skimage.measure import find_contours, approximate_polygon
+    for rp in regionprops(lab):
+        if rp.area * SP * SP < 2000:
+            continue
+        cont = max(find_contours(np.pad(lab == rp.label, 1).astype(np.uint8), 0.5), key=len)
+        poly = approximate_polygon(cont, tolerance=2.0)[:-1]  # closed: the last point repeats the first
+        pts = [(c - 1, r - 1) for (r, c) in poly]
+        th = rp.orientation  # the long axis from the row axis: (row, col) = (cos, sin)
+        hay.append({"polygon": [[b[0] + (x + 0.5) * SP, b[3] - (y + 0.5) * SP] for (x, y) in pts],
+                    "axis": [math.sin(th), -math.cos(th)], "days": 3})
+    log("hay meadows", len(hay), [round(r.area * SP * SP) for r in regionprops(lab) if r.area * SP * SP >= 2000])
+
     # Plant survey: tree tops as local maxima of the canopy height model in a window that grows with height (lidR's
     # lmf with a variable window), sized by Popescu and Wynne's (2004) crown width for deciduous trees,
     # cw = 3.09632 + 0.00895 h^2 m; 2 m minimum height (lidR's default hmin).
@@ -478,7 +502,7 @@ def main():
         log("lidar flown about", t.date().isoformat(), "(adjusted GPS time)")
     leaf_off = month in (12, 1, 2, 3, 4)
     yy, xx = np.mgrid[0:H, 0:W]
-    pf = photo.astype(np.int16)
+    pf = photo
     for tr in trees:
         cx, cy = (tr["x"] - b[0]) / SP - 0.5, (b[3] - tr["y"]) / SP - 0.5
         r = max(2.0, 0.5 * tr["crown"] / SP)
@@ -486,7 +510,7 @@ def main():
         d = (xx[y0:y1, x0:x1] - cx) ** 2 + (yy[y0:y1, x0:x1] - cy) ** 2 <= r * r
         g, v = int(last_g[y0:y1, x0:x1][d].sum()), int(last_v[y0:y1, x0:x1][d].sum())
         pen = g / max(1, g + v)
-        px = pf[int(y0 * 5):int(y1 * 5), int(x0 * 5):int(x1 * 5)].reshape(-1, 3)
+        px = pf[int(y0 * 5):int(y1 * 5), int(x0 * 5):int(x1 * 5)].reshape(-1, 3).astype(np.float32)
         exg, gch = 0.0, 0.0
         if len(px):
             lum = px.sum(axis=1)
@@ -555,7 +579,8 @@ def main():
     gy, gx = np.gradient(dtm, SP)
     # Not at buildings (swissALTI3D cuts them out, leaving steps at their footprints) and not on the lake bed.
     land = (dtm - a.lake) > water_level + 0.3
-    step = (np.hypot(gx, gy) * SP > 0.8 * 0.5) & ~ndi.binary_dilation(bld, iterations=6) & ndi.binary_erosion(land, iterations=2)
+    step = ((np.hypot(gx, gy) * SP > 0.8 * 0.5) & ~ndi.binary_dilation(bld, iterations=6)
+            & ndi.binary_erosion(land, iterations=2))
     step = ndi.binary_opening(step, iterations=1) | step
     sk = skeletonize(step)
     lab = label(sk, connectivity=2)
@@ -597,24 +622,40 @@ def main():
     # not a line (Swiss lines are 0.10-0.30 m, zebra bars 0.5 m: VSS SN 640 850), and a mark shorter than a metre is
     # a pale stone or a pedestrian, not paint.
     near = ndi.binary_dilation(rm10, iterations=5)
-    # Yellow paint reads pale in the photo (about 190, 189, 141): red and green alike, blue well below.
-    yellow = ((gray[..., 0] > 150) & (gray[..., 1] > 150) & (np.abs(gray[..., 0] - gray[..., 1]) < 30)
-              & (gray[..., 1] - gray[..., 2] > 35))
-    # White paint by contrast with the surface around it (a light, aged asphalt can be as bright as fresh paint
-    # elsewhere): at least 20 above the 2.5 m mean, unsaturated and not dark.
-    lum = gray.mean(axis=2).astype(np.float32)
-    bg = ndi.uniform_filter(lum, size=25)
-    paint_white = (lum - bg > 20) & (sat < 35) & (gray.min(axis=2) > 140)
-    # and on the asphalt itself: grey asphalt on both sides of the stroke within 0.6 m, so a pale verge or kerb along the
-    # edge, bright beside grass, is not taken for a line.
-    asph10 = ndi.binary_closing((sat < 30) & (lum > 90) & ~paint_white, iterations=2)
-    both = ndi.uniform_filter(asph10.astype(np.float32), size=13) > 0.6
-    paint_white &= both
-    # and clear of vegetation by 0.8 m (light verge gravel runs along the grass; Swiss rural edge lines sit 0.25-0.5 m
-    # in from the asphalt edge, VSS SN 640 850, so most stay).
-    g16 = gray.astype(np.int16)
-    veg10 = (2 * g16[..., 1] - g16[..., 0] - g16[..., 2]) > 20
-    paint_white &= ~ndi.binary_dilation(veg10, iterations=8)
+
+    def paint_masks(r0, r1):
+        """White and yellow paint over 10 cm rows r0:r1 (worked in strips: a 2 km box's photo is 1.3 GB)."""
+        g = photo[r0:r1].astype(np.int16)
+        sat = g.max(axis=2) - g.min(axis=2)
+        # Yellow paint reads pale in the photo (about 190, 189, 141): red and green alike, blue well below.
+        yellow = ((g[..., 0] > 150) & (g[..., 1] > 150) & (np.abs(g[..., 0] - g[..., 1]) < 30)
+                  & (g[..., 1] - g[..., 2] > 35))
+        # White paint by contrast with the surface around it (a light, aged asphalt can be as bright as fresh paint
+        # elsewhere): at least 20 above the 2.5 m mean, unsaturated and not dark,
+        lum = g.mean(axis=2).astype(np.float32)
+        bg = ndi.uniform_filter(lum, size=25)
+        white = (lum - bg > 20) & (sat < 35) & (g.min(axis=2) > 140)
+        # on the asphalt itself (grey asphalt on both sides of the stroke within 0.6 m, so a pale verge or kerb along
+        # the edge, bright beside grass, is not taken for a line),
+        asph10 = ndi.binary_closing((sat < 30) & (lum > 90) & ~white, iterations=2)
+        white &= ndi.uniform_filter(asph10.astype(np.float32), size=13) > 0.6
+        # and clear of vegetation by 0.8 m (light verge gravel runs along the grass; Swiss rural edge lines sit
+        # 0.25-0.5 m in from the asphalt edge, VSS SN 640 850, so most stay).
+        veg10 = (2 * g[..., 1] - g[..., 0] - g[..., 2]) > 20
+        white &= ~ndi.binary_dilation(veg10, iterations=8)
+        return white, yellow
+
+    STRIP, PAD = 2000, 60
+    paint_white = np.zeros(near.shape, bool)
+    yellow = np.zeros(near.shape, bool)
+    for r0 in range(0, near.shape[0], STRIP):
+        r1 = min(near.shape[0], r0 + STRIP)
+        if not near[r0:r1].any():
+            continue
+        a0, a1 = max(0, r0 - PAD), min(near.shape[0], r1 + PAD)
+        wm, ym = paint_masks(a0, a1)
+        paint_white[r0:r1] = wm[r0 - a0:r1 - a0]
+        yellow[r0:r1] = ym[r0 - a0:r1 - a0]
     for paint, mask in ((0, paint_white & near), (1, yellow & near)):
         lab = label(ndi.binary_closing(mask, iterations=1), connectivity=2)
         for rp in regionprops(lab):
@@ -638,11 +679,15 @@ def main():
 
     json.dump({
         "source": "Federal Office of Topography swisstopo (swissALTI3D, SWISSIMAGE 10 cm, swissSURFACE3D, swissTLM3D)",
-        "bbox": b, "spacing": SP, "lake": a.lake, "water_level": round(water_level, 3), "samples": [W + 1, H + 1], "texels": [W, H],
-        "classes": {"water": CLASS_WATER, "grass": CLASS_GRASS, "asphalt": CLASS_ASPHALT, "paving": CLASS_PAVING, "gravel": CLASS_GRAVEL,
+        "bbox": b, "spacing": SP, "lake": a.lake, "water_level": round(water_level, 3),
+        "samples": [W + 1, H + 1], "texels": [W, H],
+        "classes": {"water": CLASS_WATER, "grass": CLASS_GRASS, "asphalt": CLASS_ASPHALT, "paving": CLASS_PAVING,
+                    "gravel": CLASS_GRAVEL,
                     "rock": CLASS_ROCK, "building": CLASS_BUILDING},
-        "trees": trees, "breaklines": lines, "markings": marks,
-        "roads": [{"name": r["name"], "type": r["type"], "width": r.get("width"), "points": r["points"]} for r in roads],
+        "trees": trees, "breaklines": lines, "markings": marks, "hay_meadows": hay,
+        "sward": "lawn" if a.species == "ouchy" else "meadow",
+        "roads": [{"name": r["name"], "type": r["type"], "width": r.get("width"), "points": r["points"]}
+                  for r in roads],
     }, open(os.path.join(a.out, "place.json"), "w"))
     log("done", a.out)
 
