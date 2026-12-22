@@ -31,8 +31,9 @@ for each of those.
   [NvCloth for mobile](https://forums.unrealengine.com/t/nvcloth-for-mobile/2717379)).
 - Godot 4.4+: Jolt (CPU) as the built-in alternative to Godot Physics, on every platform.
 - Blast: plain C++ on the CPU. Flow: our module runs Flow's passes on Godot's own RenderingDevice
-  (`flow/flow_context_rd.cpp`), not on a Vulkan device of Flow's own, but the `nvflow`/`nvflowext` libraries are only
-  built by NVIDIA for Windows and Linux.
+  (`flow/flow_context_rd.cpp`), not on a Vulkan device of Flow's own; NVIDIA builds `nvflow`/`nvflowext` for Windows
+  and Linux only. No shipped game or engine runs a sparse-grid GPU smoke solver like Flow on phones that we could
+  find, so Flow on phones has no precedent to copy (see "Flow on phones" below).
 
 Every shipped engine runs game physics on phones on the CPU. Nobody ships GPU rigid bodies or GPU cloth on phones.
 
@@ -53,13 +54,14 @@ PhysX SDK 5.10 at our pin (`ovphysx-0.5.11`), NDK r29 (the version `platform/and
   empty on Android and Apple, so Blast's C API got C++ linkage; and `NsArray.h` included `<tr1/type_traits>`, which
   libc++ (NDK and Xcode) doesn't have. The NEON fix `0009` was already needed for Linux arm64. All four libraries the
   module links build as `.a` archives.
-- The module (`SCsub`): new `android`/`ios` branch, arm64 only, refuses `physx_gpu=yes` and `flow_sdk=`. One Android
+- The module (`SCsub`): new `android`/`ios` branch, arm64 only, refuses `physx_gpu=yes`. One Android
   compile error in our own code: bionic's `<limits.h>` defines `PASS_MAX`, which clashed with our effects' enum
   values; renamed to `PASS_COUNT`.
 - Android template (`template_debug`, arm64) with the module and Blast: compiles and links (`libgodot_android.so`,
   110 MB unstripped debug template; 33 `PhysX*3D` classes and Blast's C API inside). Not yet run on a device.
-- iOS: needs Xcode, so it runs in CI only (`.github/workflows/physx-mobile.yml`, hosted `macos-26`): SDK + Blast for
-  iOS arm64, a device link of the smoke test, and an iOS template build with the module.
+- iOS: needs Xcode, so it runs in CI only (`.github/workflows/physx-mobile.yml`, hosted Intel Mac, since hosted Apple
+  Silicon Macs were not being handed out in Dec 2026): SDK + Blast + Flow for iOS arm64, a device link of the smoke
+  test, and an iOS template build with the module.
 
 ## What works on a phone
 
@@ -76,8 +78,37 @@ PhysX SDK 5.10 at our pin (`ovphysx-0.5.11`), NDK r29 (the version `platform/and
 | Hair strands | compute shaders | Already "any GPU" |
 | Water surfaces, rivers | no PhysX calls | PR 596 moves them into `modules/water`, which builds without the SDK |
 | Buoyancy, boats, live water | PhysX CPU + compute | Come with the module |
-| Flow smoke, fire, dust | not yet | `nvflow` libraries exist for desktop only (see below) |
+| Flow smoke, fire, dust | compute shaders through RenderingDevice | Builds and links (Android checked locally, iOS in CI); runs only where the GPU has what Flow's shaders need (below). Needs a phone GPU timing |
 | GPU rigid bodies (`physx_gpu=yes`) | no | CUDA; phones have no CUDA |
+
+## Flow on phones (22 Dec)
+
+Build. Flow's CPU side (`nvflow` + `nvflowext`, the grid ops and their parameter tables) is plain C++.
+`build_flow_plain.py` compiles it into one static archive, `libnvflow_static.a`, leaving out Flow's own Vulkan and
+CPU devices (unused by the module, and they pull in X11). `build_physx.py --platform android|ios --flow` runs it;
+`SCsub` links the archive and defines `GODOT_PHYSX_FLOW_STATIC`, so `flow_backend.cpp` takes the op lists directly
+instead of loading the libraries. Flow's shaders are SPIR-V headers made by Flow's Linux build (premake + slang), so
+the iOS build takes them from Linux (`--flow-generated`; in CI the `phone-sdk` job hands them over). Android
+template with Flow: 262 `NvFlow` strings in `libgodot_android.so`.
+
+What Flow's shaders need, read from their SPIR-V (all 97):
+
+| Need | Shaders | Phones |
+| --- | --- | --- |
+| Storage images without a declared format (`StorageImageReadWithoutFormat` / `WriteWithoutFormat`) | 62 | Vulkan feature `shaderStorageImageReadWithoutFormat`; reported by recent Adreno and Mali drivers (e.g. Mali-G720 in a public readiness report, [peanuts-native #20](https://github.com/igawa6/peanuts-native/issues/20)), not by every older driver. Metal: read-write texture tier 2 (A13 and later) |
+| Workgroups of 1024 threads | `RadixSortPadCS`, `EmitterNanoVdbCS` | Adreno and Apple: 1024. Some Mali GPUs cap at 512 (Mali-G310) |
+| 16-bit floats and ints (`Float16`, `Int16`) | `EmitterTextureCS`, `CopyFP32toFP16CS`, `EmitterNanoVdbCS` | Common on current phones |
+| int64, subgroup operations | none | |
+
+The engine's Vulkan driver already turns on the typeless storage-image features when a device has them. A new
+RenderingDevice feature, `SUPPORTS_STORAGE_IMAGE_WITHOUT_FORMAT` (Vulkan: both features; Metal: tier 2; D3D12:
+always, since the engine requires typed UAV loads), lets `FlowContextRD::device_supported` check all three needs.
+On a GPU without them Flow nodes stay in the scene, simulate nothing, and one warning names what is missing.
+
+Not done: per-format shader variants (would let GPUs without typeless storage reads run Flow; Flow picks image
+formats at run time, so each shader would need several), splitting the two 1024-thread shaders for 512-thread GPUs,
+phone budgets for grid size and memory (Flow's desktop defaults are sized for desktop VRAM), and a run on a real
+phone.
 
 ## Phone worker threads (22 Dec)
 
@@ -93,19 +124,21 @@ and Google's guidance for games is not to pin threads to cores
 
 ## What it would cost
 
-Done in this branch: SDK and Blast cross-builds, patches, the module's platform branch, the Android compile fix, CI.
+Done in this branch: SDK, Blast and Flow cross-builds, patches, the module's platform branch, the Android compile
+fix, CI.
 
 1. iOS link (done 22 Dec). iOS templates are static archives linked by Xcode at export, so `-l` names never reach the
    app. The module hands the PhysX and Blast archives to `platform/ios/SCsub` by path, and its `libtool -static` step
    merges them into `libgodot.ios.*.a`. Device slice only: the simulator slices leave the module out (no SDK built).
 2. Release builds (done 22 Dec, waits for a build-only run). `.github/actions/physx-sdk` takes `platform: android|ios`
-   (cached per pin like the desktop SDKs); `release.yml` passes it to the Android arm64 and iOS device templates.
+   (cached per pin like the desktop SDKs); `release.yml` passes it to the Android arm64 and iOS device templates. A
+   `phone-sdk` job builds the Android SDKs once and hands Flow's shader headers to the iOS template.
    Android arm32 and x86_64 leave the module out (`config.py`).
-3. Phone defaults (2 to 3 days). Quality ladder entries for Low/Medium: fewer solver iterations and substeps, cloth and
-   MPM grid sizes, the worker thread count from the phone's big cores, and the CPU budget per frame.
+3. Phone defaults. Worker threads from the fast cores: done (above). Solver iterations, substeps, cloth and MPM grid
+   sizes, Flow grid size and the CPU budget per frame wait for device timings: without them any number would be a
+   guess.
 4. Device timing (needs a real Android phone and an iPhone). Emulation proves correctness only; budgets need devices.
-5. Flow on phones (3 to 5 days, uncertain, separate step). Cross-build `nvflow`/`nvflowext` for Android and iOS and run
-   them through our RenderingDevice context on Vulkan and Metal. Flow's shaders and their memory use on phone GPUs are
-   untested; research first.
+5. Flow on phones (built 22 Dec, see above). Left: a run on real phone GPUs, then per-format shader variants and
+   512-thread versions of two shaders if phones that lack those needs matter.
 
 Optional: move the pin to PhysX 5.13 (newest) at the same time, since the patches would be re-checked anyway.
