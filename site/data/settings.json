@@ -1355,18 +1355,6 @@
    "topic": "Generation"
   },
   {
-   "name": "Imported heightmaps",
-   "settings": [
-    "base_height_map",
-    "base_height_range"
-   ],
-   "note": "",
-   "what": "a 16-bit PNG, EXR or RAW from another terrain tool becomes the ground, and rivers, rock and soil, erosion detail and the data maps are worked out on it.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Generation"
-  },
-  {
    "name": "Terrain guides",
    "settings": [
     "TerrainGuide3D",
@@ -1540,6 +1528,69 @@
    "page": "terrain",
    "title": "Terrain",
    "topic": "Generation"
+  },
+  {
+   "name": "Imported heightmaps",
+   "settings": [
+    "base_height_map",
+    "base_height_range"
+   ],
+   "note": "",
+   "what": "a 16-bit PNG, EXR or RAW from another terrain tool becomes the ground, and rivers, rock and soil, erosion detail and the data maps are worked out on it.",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "From map data"
+  },
+  {
+   "name": "Surface class maps",
+   "settings": [
+    "TerrainMaterial3D.surface_class_map",
+    "surface_classes",
+    "surface_tint_map",
+    "asphalt_surface",
+    "paving_surface",
+    "gravel_surface",
+    "concrete_surface"
+   ],
+   "note": "",
+   "what": "a land cover image sets the ground per pixel, natural layers or sealed surfaces, blended at class edges; unmapped pixels keep the geology rules, and grass and plants keep off sealed ground.",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "From map data"
+  },
+  {
+   "name": "Breaklines",
+   "settings": [
+    "Landscape3D.breaklines",
+    "breakline_levels",
+    "TerrainBreakline",
+    "top",
+    "bottom",
+    "closed",
+    "material"
+   ],
+   "note": "",
+   "what": "quays, kerbs and retaining walls cut the near ground along a sharp edge with a wall in their own material; collision and `get_height` follow the cut.",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "From map data"
+  },
+  {
+   "name": "Road markings",
+   "settings": [
+    "TerrainMaterial3D.markings",
+    "marking_texel",
+    "TerrainMarking",
+    "width",
+    "dash",
+    "dash_offset",
+    "color"
+   ],
+   "note": "",
+   "what": "painted lines and joints on the ground, with sharp edges and square dash ends at any distance, raster and path traced.",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "From map data"
   },
   {
    "name": "River deposition",
@@ -1857,57 +1908,6 @@
    ],
    "note": "",
    "what": "non-destructive height brushes (rivers, craters, plots) over Terrain3D or a height map; moving a brush restores the ground.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
-  },
-  {
-   "name": "Surface class maps",
-   "settings": [
-    "TerrainMaterial3D.surface_class_map",
-    "surface_classes",
-    "surface_tint_map",
-    "asphalt_surface",
-    "paving_surface",
-    "gravel_surface",
-    "concrete_surface"
-   ],
-   "note": "",
-   "what": "a land cover image sets the ground per pixel, natural layers or sealed surfaces, blended at class edges; unmapped pixels keep the geology rules, and grass and plants keep off sealed ground.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
-  },
-  {
-   "name": "Breaklines",
-   "settings": [
-    "Landscape3D.breaklines",
-    "breakline_levels",
-    "TerrainBreakline",
-    "top",
-    "bottom",
-    "closed",
-    "material"
-   ],
-   "note": "",
-   "what": "quays, kerbs and retaining walls cut the near ground along a sharp edge with a wall in their own material; collision and `get_height` follow the cut.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
-  },
-  {
-   "name": "Road markings",
-   "settings": [
-    "TerrainMaterial3D.markings",
-    "marking_texel",
-    "TerrainMarking",
-    "width",
-    "dash",
-    "dash_offset",
-    "color"
-   ],
-   "note": "",
-   "what": "painted lines and joints on the ground, with sharp edges and square dash ends at any distance, raster and path traced.",
    "page": "terrain",
    "title": "Terrain",
    "topic": "Ground"

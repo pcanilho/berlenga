@@ -32,7 +32,6 @@
 "terrain#mountain-generation": "YYYY",
 "terrain#world-cache": "YYYY",
 "terrain#live-water-edits": "YYYY",
-"terrain#imported-heightmaps": "YYYY",
 "terrain#terrain-guides": "YYYY",
 "terrain#coast-and-beach-guides": "YYYY",
 "terrain#touch-ups": "YYYY",
@@ -48,6 +47,10 @@
 "terrain#scree": "YYYY",
 "terrain#fallen-blocks": "YYYY",
 "terrain#rounded-knobs": "YYYY",
+"terrain#imported-heightmaps": "YYYY",
+"terrain#surface-class-maps": "YYYY",
+"terrain#breaklines": "YYYY",
+"terrain#road-markings": "YYYN",
 "terrain#river-deposition": "YYYY",
 "terrain#meandering-rivers": "YYYY",
 "terrain#rivers-fed-by-rain-and-snowmelt": "YYYY",
@@ -75,9 +78,6 @@
 "terrain#landscape3d-collision": "YYYY",
 "terrain#collision-on-drawn-relief": "YYYY",
 "terrain#terrain-deformation": "YYYY",
-"terrain#surface-class-maps": "YYYY",
-"terrain#breaklines": "YYYY",
-"terrain#road-markings": "YYYN",
 "ground#footprints-in-ground": "YYYY",
 "ground#soft-ground": "YYYY",
 "ground#deep-mud": "YYYY",
@@ -740,13 +740,6 @@
 {
 "page": "terrain",
 "title": "Terrain",
-"name": "Imported heightmaps",
-"id": "imported-heightmaps",
-"r": "YYYY"
-},
-{
-"page": "terrain",
-"title": "Terrain",
 "name": "Terrain guides",
 "id": "terrain-guides",
 "r": "YYYY"
@@ -848,6 +841,34 @@
 "name": "Rounded knobs",
 "id": "rounded-knobs",
 "r": "YYYY"
+},
+{
+"page": "terrain",
+"title": "Terrain",
+"name": "Imported heightmaps",
+"id": "imported-heightmaps",
+"r": "YYYY"
+},
+{
+"page": "terrain",
+"title": "Terrain",
+"name": "Surface class maps",
+"id": "surface-class-maps",
+"r": "YYYY"
+},
+{
+"page": "terrain",
+"title": "Terrain",
+"name": "Breaklines",
+"id": "breaklines",
+"r": "YYYY"
+},
+{
+"page": "terrain",
+"title": "Terrain",
+"name": "Road markings",
+"id": "road-markings",
+"r": "YYYN"
 },
 {
 "page": "terrain",
@@ -1037,27 +1058,6 @@
 "name": "Terrain deformation",
 "id": "terrain-deformation",
 "r": "YYYY"
-},
-{
-"page": "terrain",
-"title": "Terrain",
-"name": "Surface class maps",
-"id": "surface-class-maps",
-"r": "YYYY"
-},
-{
-"page": "terrain",
-"title": "Terrain",
-"name": "Breaklines",
-"id": "breaklines",
-"r": "YYYY"
-},
-{
-"page": "terrain",
-"title": "Terrain",
-"name": "Road markings",
-"id": "road-markings",
-"r": "YYYN"
 },
 {
 "page": "ground",
