@@ -53,12 +53,23 @@
 #include "scene/resources/texture_rd.h"
 #include "servers/physics_3d/physics_server_3d.h"
 
-#ifdef GODOT_PHYSX_FLOW
-#include "../flow/physx_flow_3d.h"
-#include "../flow/physx_flow_emitter_3d.h"
-#endif
-
 namespace {
+
+// The scene's own PhysXFlow3D gas grid when it has exactly one, as PhysXFlowEmitter3D::find_public_flow() picks it:
+// grids a system builds for itself (internal children) take only their own emitters.
+Node *_find_public_flow(SceneTree *p_tree) {
+	Node *found = nullptr;
+	for (Node *n : p_tree->get_nodes_in_group(SNAME("physx_flows"))) { // PhysXFlow3D::GROUP
+		if (n->is_internal()) {
+			continue;
+		}
+		if (found != nullptr) {
+			return nullptr; // more than one: the emitter must name its own
+		}
+		found = n;
+	}
+	return found;
+}
 
 // Seconds each copy of the ripples rides the current (the shader's flow_period; the live window's advected
 // coordinates restart on the same phases).
@@ -4587,29 +4598,29 @@ void PhysXRiver3D::_build_fall_effects() {
 		}
 		if (fall_mist) {
 			bool to_flow = false;
-#ifdef GODOT_PHYSX_FLOW
 			// A scene with its own PhysXFlow3D (one, not a system's private grid such as the rockfall dust's) simulates
-			// the mist in that gas grid (a full fluid solve).
-			PhysXFlow3D *scene_flow = is_inside_tree() ? PhysXFlowEmitter3D::find_public_flow(get_tree()) : nullptr;
+			// the mist in that gas grid (a full fluid solve). Flow lives in the PhysX module, which this module does not
+			// need, so it is reached by class name (builds without PhysX, such as phones, simply have no grid).
+			Node *scene_flow = is_inside_tree() && ClassDB::class_exists("PhysXFlowEmitter3D") ? _find_public_flow(get_tree()) : nullptr;
 			to_flow = scene_flow != nullptr;
 			if (to_flow) {
-				PhysXFlowEmitter3D *mist = memnew(PhysXFlowEmitter3D);
-				mist->set_regional_smoke(false); // its smoke is reported by its owner, or is not smoke
+				Node3D *mist = Object::cast_to<Node3D>(ClassDB::instantiate("PhysXFlowEmitter3D"));
+				ERR_FAIL_NULL(mist);
+				mist->set("regional_smoke", false); // its smoke is reported by its owner, or is not smoke
 				mist->set_name("FallMist");
 				Transform3D mxf = xf;
 				mxf.origin += Vector3(0, 0.6f, 0);
 				mist->set_transform(mxf);
-				mist->set_shape(PhysXFlowEmitter3D::SHAPE_BOX);
-				mist->set_size(Vector3(fall.width + 1.0f, 1.2f, 2.0f));
+				mist->set("shape", 1); // PhysXFlowEmitter3D::SHAPE_BOX
+				mist->set("size", Vector3(fall.width + 1.0f, 1.2f, 2.0f));
 				// The fall's wind: out from the foot at a fraction of the impact speed.
-				mist->set_velocity(Vector3(0, 0.4f, -0.15f * fall.impact_speed));
-				mist->set_temperature(0.0f);
-				mist->set_smoke(CLAMP(power / 100000.0f, 0.2f, 2.0f));
+				mist->set("velocity", Vector3(0, 0.4f, -0.15f * fall.impact_speed));
+				mist->set("temperature", 0.0f);
+				mist->set("smoke", CLAMP(power / 100000.0f, 0.2f, 2.0f));
 				add_child(mist, false, INTERNAL_MODE_BACK);
-				mist->set_flow_path(mist->get_path_to(scene_flow)); // that grid, even if another is added later
+				mist->set("flow", mist->get_path_to(scene_flow)); // that grid, even if another is added later
 				fall_effects.push_back(mist);
 			}
-#endif
 			if (!to_flow) {
 				// Otherwise its own mist grid (PhysXWaterMist3D): fed with a share of the fall's water that
 				// grows with the square of the impact speed (atomisation by the jet), blown out along the

@@ -32,6 +32,7 @@
 
 #include "core/templates/paged_allocator.h"
 #include "servers/rendering/multi_uma_buffer.h"
+#include "servers/rendering/renderer_rd/effects/ss_effects.h"
 #include "servers/rendering/renderer_rd/forward_mobile/scene_shader_forward_mobile.h"
 #include "servers/rendering/renderer_rd/multimesh_cull_job_rd.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
@@ -97,6 +98,11 @@ private:
 		virtual void configure(RenderSceneBuffersRD *p_render_buffers) override;
 
 		RID get_motion_vectors_fb();
+		// The camera's depth prepass (screen-space ambient occlusion): the main pass's depth buffer, resolved into the
+		// single-sample depth texture when MSAA is on.
+		RID get_depth_prepass_fb();
+
+		RendererRD::SSEffects::SSAORenderBuffers ssao;
 
 		// The froxel fog's light clusters (lights only); made the first time this viewport draws volumetric fog.
 		ClusterBuilderRD *fog_cluster_builder = nullptr;
@@ -127,6 +133,7 @@ private:
 		PASS_MODE_DEPTH_MATERIAL,
 		PASS_MODE_SDF, // SDFGI voxelisation (rendering/global_illumination/sdfgi/mobile/enabled).
 		PASS_MODE_MOTION_VECTORS,
+		PASS_MODE_DEPTH, // The camera's depth prepass, drawn only for screen-space ambient occlusion.
 	};
 
 	struct RenderElementInfo;
@@ -469,7 +476,21 @@ protected:
 	virtual RID _render_buffers_get_normal_texture(Ref<RenderSceneBuffersRD> p_render_buffers) override;
 	virtual RID _render_buffers_get_velocity_texture(Ref<RenderSceneBuffersRD> p_render_buffers) override;
 
-	virtual void environment_set_ssao_quality(RSE::EnvironmentSSAOQuality p_quality, bool p_half_size, float p_adaptive_target, int p_blur_passes, float p_fadeout_from, float p_fadeout_to) override {}
+	// Screen-space ambient occlusion (docs/ideas/mobile-ssao-water.md): Forward+'s effect, fed by a depth prepass and
+	// normals rebuilt from depth. Made the first time a viewport draws it, so projects without SSAO compile nothing.
+	RendererRD::SSEffects *ss_effects = nullptr;
+	struct SSAOQuality {
+		RSE::EnvironmentSSAOQuality quality = RSE::ENV_SSAO_QUALITY_MEDIUM;
+		bool half_size = true;
+		float adaptive_target = 0.5;
+		int blur_passes = 2;
+		float fadeout_from = 50.0;
+		float fadeout_to = 300.0;
+	} ssao_quality;
+	bool _ssao_wanted(const RenderDataRD *p_render_data) const;
+	void _process_ssao(RenderDataRD *p_render_data);
+
+	virtual void environment_set_ssao_quality(RSE::EnvironmentSSAOQuality p_quality, bool p_half_size, float p_adaptive_target, int p_blur_passes, float p_fadeout_from, float p_fadeout_to) override;
 	virtual void environment_set_ssil_quality(RSE::EnvironmentSSILQuality p_quality, bool p_half_size, float p_adaptive_target, int p_blur_passes, float p_fadeout_from, float p_fadeout_to) override {}
 	virtual void environment_set_ssr_half_size(bool p_half_size) override {}
 	virtual void environment_set_ssr_roughness_quality(RSE::EnvironmentSSRRoughnessQuality p_quality) override {}
