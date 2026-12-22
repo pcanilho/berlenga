@@ -110,6 +110,10 @@ public:
 		String instance_uniform_index_variable;
 		uint32_t base_varying_index = 0;
 		bool suppress_varying_io = false;
+		// With suppress_varying_io: also defines VISIBILITY_RESOLVE_VARYINGS_SAVE(corner) and
+		// VISIBILITY_RESOLVE_VARYINGS_INTERPOLATE(barycentrics), which keep each corner's vertex-stage varyings and
+		// interpolate them like the rasterizer (smooth: perspective barycentrics; flat: the first corner's).
+		bool emit_varying_resolve_macros = false;
 		bool apply_luminance_multiplier = false;
 		bool check_multiview_samplers = false;
 		// Wrap screen texture lookups to pick the peeled copy per sample (Forward+ two-layer refraction).

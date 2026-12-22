@@ -57,6 +57,9 @@ public:
 		SHADER_GROUP_RT_CAPTURE, // Path tracer vertex capture; compiled on first capture.
 		SHADER_GROUP_VISIBILITY_IDS, // Normal-roughness prepass with triangle IDs; compiled when the IDs are first wanted.
 		SHADER_GROUP_PREPASS_MOTION, // Prepass versions writing motion vectors (step 3h); compiled when first wanted.
+		SHADER_GROUP_MESH, // Mesh shading depth pass (meshlet surfaces in shadow passes); compiled on first use.
+		SHADER_GROUP_MESH_PAGES, // Mesh shading from streamed geometry pages (geometry-streaming-pool.md step 4); on first use.
+		SHADER_GROUP_MESH_PAGES_MULTIVIEW, // The page versions in multiview passes (XR); on first use.
 	};
 
 	// Not an enum because these values are constants that are processed as numbers
@@ -96,6 +99,23 @@ public:
 	static constexpr uint16_t SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_MOTION = SHADER_VERSION_DEPTH_PASS_MOTION + 2;
 	static constexpr uint16_t SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS_MOTION = SHADER_VERSION_DEPTH_PASS_MOTION + 4;
 	static constexpr uint16_t SHADER_VERSION_LAST = SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS_MOTION + 1;
+	// Task and mesh stages instead of the vertex stage (docs/ideas/raster-mesh-shader-clusters.md); no ubershader.
+	// Depth, depth with normal and roughness (and voxel GI), then opaque colour by separate specular (bit 0) and motion
+	// vectors (bit 1).
+	static constexpr uint16_t SHADER_VERSION_MESH_DEPTH_PASS = SHADER_VERSION_LAST + 1; // SHADER_VERSION_LAST is the last motion ubershader, not a count.
+	static constexpr uint16_t SHADER_VERSION_MESH_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS = SHADER_VERSION_MESH_DEPTH_PASS + 1;
+	static constexpr uint16_t SHADER_VERSION_MESH_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI = SHADER_VERSION_MESH_DEPTH_PASS + 2;
+	static constexpr uint16_t SHADER_VERSION_MESH_COLOR_PASS = SHADER_VERSION_MESH_DEPTH_PASS + 3;
+	static constexpr uint16_t SHADER_VERSION_MESH_MAX = SHADER_VERSION_MESH_COLOR_PASS + 4;
+	// The same seven versions drawing streamed pages (MESH_PAGES), in the same order.
+	static constexpr uint16_t SHADER_VERSION_MESH_PAGES_DEPTH_PASS = SHADER_VERSION_MESH_MAX;
+	static constexpr uint16_t SHADER_VERSION_MESH_PAGES_SEVEN_MAX = SHADER_VERSION_MESH_PAGES_DEPTH_PASS + (SHADER_VERSION_MESH_MAX - SHADER_VERSION_MESH_DEPTH_PASS);
+	// Page only: an omni light's dual paraboloid shadow half (MODE_DUAL_PARABOLOID), then the seven in multiview.
+	static constexpr uint16_t SHADER_VERSION_MESH_PAGES_DEPTH_PASS_DP = SHADER_VERSION_MESH_PAGES_SEVEN_MAX;
+	static constexpr uint16_t SHADER_VERSION_MESH_PAGES_MULTIVIEW_DEPTH_PASS = SHADER_VERSION_MESH_PAGES_DEPTH_PASS_DP + 1;
+	static constexpr uint16_t SHADER_VERSION_MESH_PAGES_MAX = SHADER_VERSION_MESH_PAGES_MULTIVIEW_DEPTH_PASS + (SHADER_VERSION_MESH_MAX - SHADER_VERSION_MESH_DEPTH_PASS);
+	// The color pass flags a mesh shading colour variant exists for.
+	static constexpr uint32_t MESH_COLOR_PASS_FLAGS = (1 << 1) | (1 << 4); // PIPELINE_COLOR_PASS_FLAG_SEPARATE_SPECULAR | _MOTION_VECTORS
 
 	enum PipelineVersion {
 		PIPELINE_VERSION_DEPTH_PASS,
@@ -163,7 +183,7 @@ public:
 				uint32_t material_feedback : 1; // Texture streaming: write the sampled mips (TextureStreaming).
 				uint32_t camera_cutout_off : 1; // The camera cut-out cannot reach this draw (CAMERA_CUTOUT_REACH false).
 				uint32_t visibility_ids : 1; // The normal-roughness prepass also writes triangle IDs (docs/ideas/visibility-buffer.md).
-				uint32_t reserved_shadow_views : 1; // Bit 16: shadow_views on the single-pass cascades branch.
+				uint32_t shadow_views : 1; // A light's cascades in one pass (ShadowViews; docs/ideas/shadow-caching.md).
 				uint32_t dither_fade : 1; // A visibility-range fade drawn opaque, dithered (rendering/visibility_range/dithered_fade).
 				uint32_t color_after_prepass : 1; // Colour pass of a surface the depth prepass cut out already: no alpha-test or crossfade discard.
 			};
@@ -252,6 +272,7 @@ public:
 			ShaderSpecialization shader_specialization = {};
 			uint32_t wireframe = false;
 			uint32_t ubershader = false;
+			uint32_t mesh_shading = 0; // 1: the variant with task and mesh stages (vertex_format_id INVALID_ID); 2: its page variant.
 
 			uint32_t hash() const {
 				uint32_t h = hash_murmur3_one_64(vertex_format_id);
@@ -266,6 +287,7 @@ public:
 				h = hash_murmur3_one_32(shader_specialization.packed_2, h);
 				h = hash_murmur3_one_32(wireframe, h);
 				h = hash_murmur3_one_32(ubershader, h);
+				h = hash_murmur3_one_32(mesh_shading, h);
 				return hash_fmix32(h);
 			}
 		};
@@ -275,7 +297,7 @@ public:
 
 		RID version;
 
-		static const uint32_t VERTEX_INPUT_MASKS_SIZE = SHADER_VERSION_LAST + 1;
+		static const uint32_t VERTEX_INPUT_MASKS_SIZE = SHADER_VERSION_MESH_PAGES_MAX;
 		std::atomic<uint64_t> vertex_input_masks[VERTEX_INPUT_MASKS_SIZE] = {};
 
 		Vector<ShaderCompiler::GeneratedCode::Texture> texture_uniforms;
@@ -332,6 +354,7 @@ public:
 		bool wireframe = false;
 
 		bool unshaded = false;
+		bool shadows_disabled = false; // render_mode shadows_disabled: receives no shadows
 		bool fog_disabled = false;
 		DiffuseMode diffuse_mode = DIFFUSE_LAMBERT;
 		SpecularMode specular_mode = SPECULAR_SCHLICK_GGX;
@@ -350,6 +373,15 @@ public:
 		bool uses_vertex_time = false;
 		bool uses_fragment_time = false;
 		bool writes_modelview_or_projection = false;
+		bool mesh_cull_safe = false; // Moves no vertex: the mesh shading path may cull its meshlets with their bounds.
+		// Also: fragments keep the raster depth and the normal depth test, stencil off: meshlets behind the depth
+		// prepass draw nothing in the colour pass, so its task stage may skip them.
+		bool mesh_hiz_safe = false;
+		// Moves vertices only in vertex(), in model space: a box its mesh declares for every pose (custom AABB) bounds
+		// them, so a page draw may cull clusters by spheres grown by that reach (no normal cones: the normals move too).
+		bool mesh_bound_cull_safe = false;
+		bool mesh_bound_hiz_safe = false; // mesh_bound_cull_safe, and the depth conditions of mesh_hiz_safe.
+		bool writes_depth = false;
 		bool uses_world_coordinates = false;
 		RenderingBillboard::Settings billboard;
 		RTVertexCapture::ShaderTraits rt_capture;
@@ -403,6 +435,20 @@ public:
 		} instance_state;
 		void _compile_instance_state();
 		void _free_instance_state();
+
+		// Visibility resolve (docs/ideas/visibility-buffer.md, phase 2): the same code compiled a second time with the
+		// vertex function run inside the fragment stage (varyings as plain globals), into the resolve shader's versions.
+		// Compiled on the first resolve draw of the material; not valid when it fails or its uniform layout differs.
+		struct VisibilityResolve {
+			bool tried = false;
+			RID version;
+			HashMap<uint64_t, RID> pipelines; // framebuffer format, separate specular and specialization -> pipeline
+		} visibility_resolve;
+		bool visibility_resolve_compile();
+		void _free_visibility_resolve();
+		RID get_visibility_resolve_pipeline(RD::FramebufferFormatID p_framebuffer_format, bool p_separate_specular, bool p_motion_vectors, const ShaderSpecialization &p_specialization);
+		// The normal-roughness target alone: the prepass's outputs for the pixels the software rasterizer drew.
+		RID get_visibility_resolve_normal_roughness_pipeline(RD::FramebufferFormatID p_framebuffer_format, const ShaderSpecialization &p_specialization);
 
 		enum RTBlendClass {
 			RT_BLEND_OPAQUE,
@@ -513,6 +559,9 @@ public:
 		virtual RenderingServerTypes::ShaderNativeSourceCode get_native_source_code() const override;
 		virtual Pair<ShaderRD *, RID> get_native_shader_and_version() const override;
 		uint16_t _get_shader_version(PipelineVersion p_pipeline_version, uint32_t p_color_pass_flags, bool p_ubershader) const;
+		// The mesh shading variant for a pass, or 0 when there is none.
+		static uint16_t get_mesh_shader_version(PipelineVersion p_pipeline_version, uint32_t p_color_pass_flags, bool p_pages = false);
+		static uint16_t _get_mesh_shader_version(PipelineVersion p_pipeline_version, uint32_t p_color_pass_flags);
 		RID _get_shader_variant(uint16_t p_shader_version) const;
 		void _clear_vertex_input_mask_cache();
 		RID get_shader_variant(PipelineVersion p_pipeline_version, uint32_t p_color_pass_flags, bool p_ubershader) const;
@@ -545,6 +594,9 @@ public:
 		// The material's uniforms and textures for the instance state pass (its set 3), made on first use.
 		RID instance_state_uniform_set;
 		RID get_instance_state_uniform_set();
+		// The same uniforms and textures for the visibility resolve version (stage visibility differs), made on first use.
+		RID visibility_resolve_uniform_set;
+		RID get_visibility_resolve_uniform_set();
 		virtual ~MaterialData();
 	};
 
@@ -555,6 +607,24 @@ public:
 
 	SceneForwardClusteredShaderRD shader;
 	ShaderCompiler compiler;
+
+	// Visibility resolve (docs/ideas/visibility-buffer.md, phase 2): a shader of its own from the same template with only
+	// the resolve's variants (VISIBILITY_RESOLVE_VARIANT_*), so a material's resolve version compiles nothing else.
+	enum {
+		VISIBILITY_RESOLVE_VARIANT_COLOR,
+		VISIBILITY_RESOLVE_VARIANT_SEPARATE_SPECULAR,
+		VISIBILITY_RESOLVE_VARIANT_MOTION_VECTORS,
+		VISIBILITY_RESOLVE_VARIANT_SEPARATE_SPECULAR_MOTION_VECTORS,
+		VISIBILITY_RESOLVE_VARIANT_NORMAL_ROUGHNESS, // the software rasterizer's pixels' normal and roughness (prepass outputs)
+		VISIBILITY_RESOLVE_VARIANT_MAX,
+	};
+	SceneForwardClusteredShaderRD visibility_resolve_shader;
+	ShaderCompiler visibility_resolve_compiler;
+	bool visibility_resolve_initialized = false;
+	String visibility_resolve_defines;
+	RID visibility_resolve_default_shader_rd; // the default material's resolve version: the render pass set's layout
+	bool visibility_resolve_supported() const;
+	bool visibility_resolve_initialize(); // false: unsupported or failed; call on the render thread.
 
 	// Instance state pass (docs/ideas/gpu-driven-plants.md).
 	enum {
@@ -580,6 +650,7 @@ public:
 	RID debug_shadow_splits_material_shader;
 	RID debug_shadow_splits_material;
 	RID default_shader_rd;
+	RID default_multiview_shader_rd; // Made on first use: get_default_shader_rd(true).
 	RID default_shader_sdfgi_rd;
 
 	RID default_vec4_xform_buffer;
@@ -618,6 +689,9 @@ public:
 	// additive blending (R16F), resolved as exp(-sum), instead of multiplying (1 - alpha) into an R8 target.
 	static bool oit_extinction_revealage();
 	bool is_multiview_shader_group_enabled() const;
+	// The default material's colour pass shader, a multiview variant for multiview passes (whose render pass set binds
+	// texture arrays); the multiview one is made on first use, as the multiview group is enabled only for XR.
+	RID get_default_shader_rd(bool p_is_multiview = false);
 	bool is_advanced_shader_group_enabled(bool p_multiview) const;
 	bool is_oit_shader_group_enabled() const;
 	uint32_t get_pipeline_compilations(RSE::PipelineSource p_source);

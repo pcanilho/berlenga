@@ -2249,3 +2249,14 @@ What shortens them is fewer such rays (the far panorama, stage 1) or a cheaper s
 
 Stage 5 (a near/far split) is stage 1's split: cloud_far_split (12 km) marches the near clouds every frame and takes
 the far ones from the panorama; the 4090 line takes splits of 8, 12 and 20 km.
+
+## Cell table and baked sky light on by default (RTX 4090, 22 Dec 2026)
+
+A9 891cb8a6, grass bench meadow (bamboo sky), 2560x1440 at realtime 0.75, in-launch shots against three default
+bases (k1, off, off_end): path traced, Sky Half Res (Reprojected) 11.02 ms (bases within 0.015 ms) -> 10.31 ms with
+WeatherMap3D.cloud_cell_table (-6%), 10.51 ms with cloud_sky_vis (Octmap +0.09 ms); raster flat (5.85 and 5.84 vs
+5.84-5.93 ms). Video memory +0.2 MB (table) and +18 MB (bake). The sky band matches the bases at their own spread.
+Both are on by default; the grass and weather benches take --no-cell-table and --no-sky-vis for A/Bs. The grazing cap
+(cloud_steps_grazing_max 1.5: half-res pass -14% path traced, -20% raster) stays at 3: that shot's far clouds sit
+behind depth of field, so it needs a sharp horizon frame first. march_segments 2 and 4 cost more on both paths and
+stay at 1.

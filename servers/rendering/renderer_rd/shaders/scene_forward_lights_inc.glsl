@@ -160,7 +160,7 @@ void light_compute(hvec3 N, hvec3 L, hvec3 V, half A, hvec3 light_color, bool is
 #undef inv_projection_matrix
 #define inv_projection_matrix scene_data_block.data.inv_projection_matrix
 
-	vec2 read_viewport_size = scene_data_block.data.viewport_size;
+	vec2 read_viewport_size = scene_data_block.data.viewport_size * vec2(scene_data_block.data.buffer_uv_scale_x, scene_data_block.data.buffer_uv_scale_y); // VIEWPORT_SIZE: the rendered part with dynamic resolution
 
 #ifdef LIGHT_BACKLIGHT_USED
 	vec3 backlight_highp = vec3(backlight);
@@ -254,6 +254,10 @@ void light_compute(hvec3 N, hvec3 L, hvec3 V, half A, hvec3 light_color, bool is
 #else
 			// lambert
 			diffuse_brdf_NL = cNdotL * half(1.0 / M_PI);
+#endif
+#ifdef SIX_WAY_USED
+			// Six-way smoke: the maps lit from the light's side replace N.L (six_way_inc.glsl).
+			diffuse_brdf_NL = half(six_way_weigh(vec3(L)) * (1.0 / M_PI));
 #endif
 
 			diffuse_light += light_color * diffuse_brdf_NL * attenuation * cc_attenuation;
@@ -1203,7 +1207,7 @@ void light_process_area(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 #undef inv_projection_matrix
 #define inv_projection_matrix scene_data_block.data.inv_projection_matrix
 
-	vec2 read_viewport_size = scene_data_block.data.viewport_size;
+	vec2 read_viewport_size = scene_data_block.data.viewport_size * vec2(scene_data_block.data.buffer_uv_scale_x, scene_data_block.data.buffer_uv_scale_y); // VIEWPORT_SIZE: the rendered part with dynamic resolution
 
 #ifdef LIGHT_BACKLIGHT_USED
 	vec3 backlight_highp = vec3(backlight);

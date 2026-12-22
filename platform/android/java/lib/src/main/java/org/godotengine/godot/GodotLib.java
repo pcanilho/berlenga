@@ -109,6 +109,15 @@ public class GodotLib {
 	public static native void ttsCallback(int event, long id, int pos);
 
 	/**
+	 * Audio session events (servers/audio/audio_session.h), from the UI thread.
+	 */
+	public static native void audioSessionInterruption(boolean began, boolean shouldResume);
+
+	public static native void audioSessionRouteChanged(int reason);
+
+	public static native void audioSessionSecondaryAudioHint(boolean silence);
+
+	/**
 	 * Forward touch events.
 	 */
 	public static native void dispatchTouchEvent(int event, int pointer, int pointerCount, float[] positions, boolean doubleTap);
@@ -304,6 +313,11 @@ public class GodotLib {
 	 * @param orientation the new screen orientation
 	 */
 	static native void onOrientationChange(int orientation);
+
+	/**
+	 * Invoked when the display HDR/SDR ratio changes.
+	 */
+	static native void onHdrSdrRatioChanged(float ratio);
 
 	/**
 	 * @return true if input must be dispatched from the render thread. If false, input is

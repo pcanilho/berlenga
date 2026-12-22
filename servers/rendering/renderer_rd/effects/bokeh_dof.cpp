@@ -167,6 +167,8 @@ void BokehDOF::bokeh_dof_compute(const BokehBuffers &p_buffers, RID p_camera_att
 
 	bokeh.push_constant.size[0] = p_buffers.base_texture_size.x;
 	bokeh.push_constant.size[1] = p_buffers.base_texture_size.y;
+	bokeh.push_constant.depth_uv_scale[0] = p_buffers.depth_uv_scale.x;
+	bokeh.push_constant.depth_uv_scale[1] = p_buffers.depth_uv_scale.y;
 
 	RD::get_singleton()->compute_list_set_push_constant(compute_list, &bokeh.push_constant, sizeof(BokehPushConstant));
 

@@ -43,7 +43,9 @@
 #include "core/profiling/profiling.h"
 #include "core/templates/fixed_vector.h"
 #include "core/version.h"
+#include "servers/rendering/renderer_rd/pipeline_hash_map_rd.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
+#include "servers/rendering/rendering_compile_counters.h"
 #include "servers/rendering/rendering_device_binds.h"
 #include "servers/rendering/rendering_shader_container.h"
 #include "servers/rendering/shader_include_db.h"
@@ -771,6 +773,10 @@ uint64_t RenderingDevice::micromap_get_device_address(RID p_micromap) {
 	return driver->buffer_get_device_address(micromap->storage.driver_id);
 }
 
+const RDD::MeshShaderCapabilities &RenderingDevice::get_mesh_shader_capabilities() const {
+	return driver->get_mesh_shader_capabilities();
+}
+
 const RDD::ClusterAccelerationStructureCapabilities &RenderingDevice::get_cluster_acceleration_structure_capabilities() const {
 	return driver->get_cluster_acceleration_structure_capabilities();
 }
@@ -781,6 +787,14 @@ void RenderingDevice::cluster_get_build_sizes(const ClusterOperationLimits &p_li
 
 void RenderingDevice::cluster_encode_template(const ClusterTemplateRecord &p_record, uint8_t *r_dst) {
 	driver->cluster_encode_template(p_record, r_dst);
+}
+
+void RenderingDevice::cluster_encode_triangles(const ClusterTriangleRecord &p_record, uint8_t *r_dst) {
+	driver->cluster_encode_triangles(p_record, r_dst);
+}
+
+RenderingDevice::ClusterTriangleRecordLayout RenderingDevice::cluster_get_triangle_record_layout() {
+	return driver->cluster_get_triangle_record_layout();
 }
 
 void RenderingDevice::cluster_encode_instantiate(const ClusterInstantiateRecord &p_record, uint8_t *r_dst) {
@@ -808,6 +822,8 @@ Error RenderingDevice::cluster_build(const ClusterBuildInfo &p_build) {
 	uint32_t record_size = caps.instantiate_record_size;
 	if (p_build.limits.operation == CLUSTER_OPERATION_BUILD_TEMPLATES) {
 		record_size = caps.template_record_size;
+	} else if (p_build.limits.operation == CLUSTER_OPERATION_BUILD_TRIANGLES) {
+		record_size = caps.triangle_record_size;
 	} else if (p_build.limits.operation == CLUSTER_OPERATION_BUILD_BOTTOM_LEVEL) {
 		record_size = caps.bottom_level_record_size;
 	} else if (p_build.limits.operation == CLUSTER_OPERATION_MOVE_OBJECTS) {
@@ -5570,6 +5586,12 @@ RID RenderingDevice::shader_create_from_bytecode_with_samplers(const Vector<uint
 			case SHADER_STAGE_CALLABLE:
 				shader->stage_bits.set_flag(RDD::PIPELINE_STAGE_RAY_TRACING_SHADER_BIT);
 				break;
+			case SHADER_STAGE_TASK:
+				shader->stage_bits.set_flag(RDD::PIPELINE_STAGE_TASK_SHADER_BIT);
+				break;
+			case SHADER_STAGE_MESH:
+				shader->stage_bits.set_flag(RDD::PIPELINE_STAGE_MESH_SHADER_BIT);
+				break;
 			default:
 				DEV_ASSERT(false && "Unknown shader stage.");
 				break;
@@ -6163,8 +6185,12 @@ RID RenderingDevice::render_pipeline_create(RID p_shader, FramebufferFormatID p_
 	ERR_FAIL_COND_V_MSG(shader->pipeline_type != PIPELINE_TYPE_RASTERIZATION, RID(),
 			"Only render shaders can be used in render pipelines");
 
-	// Validate pre-raster shader. One of stages must be vertex shader or mesh shader (not implemented yet).
-	ERR_FAIL_COND_V_MSG(!shader->stage_bits.has_flag(RDD::PIPELINE_STAGE_VERTEX_SHADER_BIT), RID(), "Pre-raster shader (vertex shader) is not provided for pipeline creation.");
+	// Validate pre-raster shader. One of stages must be vertex shader or mesh shader.
+	const bool mesh_shading = shader->stage_bits.has_flag(RDD::PIPELINE_STAGE_MESH_SHADER_BIT);
+	ERR_FAIL_COND_V_MSG(!shader->stage_bits.has_flag(RDD::PIPELINE_STAGE_VERTEX_SHADER_BIT) && !mesh_shading, RID(), "Pre-raster shader (vertex or mesh shader) is not provided for pipeline creation.");
+	ERR_FAIL_COND_V_MSG(mesh_shading && !driver->get_mesh_shader_capabilities().supported, RID(), "Mesh shaders are not supported by this device.");
+	// A mesh shader makes its own vertices: no vertex input.
+	ERR_FAIL_COND_V_MSG(mesh_shading && p_vertex_format != INVALID_ID, RID(), "A mesh shading pipeline takes no vertex format.");
 
 	FramebufferFormat fb_format;
 	{
@@ -6188,8 +6214,13 @@ RID RenderingDevice::render_pipeline_create(RID p_shader, FramebufferFormatID p_
 				output_mask |= 1 << i;
 			}
 		}
-		ERR_FAIL_COND_V_MSG(shader->fragment_output_mask != output_mask, RID(),
-				"Mismatch fragment shader output mask (" + itos(shader->fragment_output_mask) + ") and framebuffer color output mask (" + itos(output_mask) + ") when binding both in render pipeline.");
+		// A shader may leave some of the pass's colour attachments unwritten (an alpha pass that keeps the motion vector
+		// target for the few surfaces that write it, while the rest draw with shaders that have no such output): the
+		// pipeline then masks those attachments' writes (below), as WebGPU allows and Dawn implements ("Set writemask to
+		// 0 when no fs output matches color state"), since Vulkan leaves an unwritten output's value undefined. Writing a
+		// location the pass has no attachment for stays an error.
+		ERR_FAIL_COND_V_MSG((shader->fragment_output_mask & ~output_mask) != 0, RID(),
+				"Mismatch fragment shader output mask (" + itos(shader->fragment_output_mask) + ") and framebuffer color output mask (" + itos(output_mask) + ") when binding both in render pipeline: the shader writes attachments the pass does not have.");
 	}
 
 	RDD::VertexFormatID driver_vertex_format;
@@ -6274,6 +6305,25 @@ RID RenderingDevice::render_pipeline_create(RID p_shader, FramebufferFormatID p_
 		}
 	}
 
+	// Attachments the fragment shader does not write keep what they hold (see the output mask check above).
+	const PipelineColorBlendState *blend_state = &p_blend_state;
+	PipelineColorBlendState masked_blend_state;
+	for (int i = 0; i < pass.color_attachments.size(); i++) {
+		if (pass.color_attachments[i] == ATTACHMENT_UNUSED || (shader->fragment_output_mask & (1u << i))) {
+			continue;
+		}
+		if (blend_state == &p_blend_state) {
+			masked_blend_state = p_blend_state;
+			blend_state = &masked_blend_state;
+		}
+		PipelineColorBlendState::Attachment &attachment = masked_blend_state.attachments.write[i];
+		attachment.enable_blend = false;
+		attachment.write_r = false;
+		attachment.write_g = false;
+		attachment.write_b = false;
+		attachment.write_a = false;
+	}
+
 	RenderPipeline pipeline;
 	if (_cpu_device_serializes_pipelines()) {
 		cpu_device_pipeline_compile_lock.read_lock();
@@ -6285,7 +6335,7 @@ RID RenderingDevice::render_pipeline_create(RID p_shader, FramebufferFormatID p_
 			p_rasterization_state,
 			p_multisample_state,
 			p_depth_stencil_state,
-			p_blend_state,
+			*blend_state,
 			pass.color_attachments,
 			p_dynamic_state_flags,
 			fb_format.render_pass,
@@ -7197,6 +7247,7 @@ void RenderingDevice::draw_list_bind_render_pipeline(DrawListID p_list, RID p_re
 	draw_list.validation.pipeline_active = true;
 	draw_list.validation.pipeline_dynamic_state = pipeline->validation.dynamic_state;
 	draw_list.validation.pipeline_vertex_format = pipeline->validation.vertex_format;
+	draw_list.validation.pipeline_mesh_shading = pipeline->stage_bits.has_flag(RDD::PIPELINE_STAGE_MESH_SHADER_BIT);
 	draw_list.validation.pipeline_uses_restart_indices = pipeline->validation.uses_restart_indices;
 	draw_list.validation.pipeline_primitive_divisor = pipeline->validation.primitive_divisor;
 	draw_list.validation.pipeline_primitive_minimum = pipeline->validation.primitive_minimum;
@@ -7717,6 +7768,79 @@ void RenderingDevice::_draw_list_draw_indirect(DrawListID p_list, bool p_use_ind
 	if (count_buffer != buffer) {
 		_check_transfer_worker_buffer(count_buffer);
 	}
+}
+
+// The shared part of the mesh task draws: validation and the uniform sets the pipeline expects. False on an error.
+bool RenderingDevice::_draw_list_prepare_mesh_tasks() {
+	ERR_FAIL_COND_V(!draw_list.active, false);
+#ifdef DEBUG_ENABLED
+	ERR_FAIL_COND_V_MSG(!draw_list.validation.pipeline_active, false, "No render pipeline was set before attempting to draw.");
+	ERR_FAIL_COND_V_MSG(!draw_list.validation.pipeline_mesh_shading, false, "Mesh task draws need a mesh shading pipeline.");
+	if (draw_list.validation.pipeline_push_constant_size > 0) {
+		ERR_FAIL_COND_V_MSG(!draw_list.validation.pipeline_push_constant_supplied, false,
+				"The shader in this pipeline requires a push constant to be set before drawing, but it's not present.");
+	}
+	for (uint32_t i = 0; i < draw_list.state.set_count; i++) {
+		if (draw_list.state.sets[i].pipeline_expected_format == 0) {
+			continue;
+		}
+		ERR_FAIL_COND_V_MSG(draw_list.state.sets[i].pipeline_expected_format != draw_list.state.sets[i].uniform_set_format, false,
+				vformat("Uniforms supplied for set (%d) are missing or not the format the mesh shading pipeline requires.", i));
+	}
+#endif
+	if (!driver->api_trait_get(RDD::API_TRAIT_HONORS_PIPELINE_BARRIERS)) {
+		for (uint32_t i = 0; i < draw_list.state.set_count; i++) {
+			if (draw_list.state.sets[i].pipeline_expected_format == 0) {
+				continue;
+			}
+			draw_graph.add_draw_list_uniform_set_prepare_for_use(draw_list.state.pipeline_shader_driver_id, draw_list.state.sets[i].uniform_set_driver_id, i);
+		}
+	}
+	for (uint32_t i = 0; i < draw_list.state.set_count; i++) {
+		if (draw_list.state.sets[i].pipeline_expected_format == 0) {
+			continue;
+		}
+		if (!draw_list.state.sets[i].bound) {
+			draw_graph.add_draw_list_bind_uniform_set(draw_list.state.pipeline_shader_driver_id, draw_list.state.sets[i].uniform_set_driver_id, i);
+			UniformSet *uniform_set = uniform_set_owner.get_or_null(draw_list.state.sets[i].uniform_set);
+			ERR_FAIL_NULL_V(uniform_set, false);
+			_uniform_set_update_shared(uniform_set);
+			_uniform_set_update_clears(uniform_set);
+			draw_graph.add_draw_list_usages(uniform_set->draw_trackers, uniform_set->draw_trackers_usage);
+			draw_list.state.sets[i].bound = true;
+		}
+	}
+	return true;
+}
+
+void RenderingDevice::draw_list_draw_mesh_tasks(DrawListID p_list, uint32_t p_x, uint32_t p_y, uint32_t p_z) {
+	ERR_RENDER_THREAD_GUARD();
+	if (p_x == 0 || p_y == 0 || p_z == 0) {
+		return;
+	}
+	if (!_draw_list_prepare_mesh_tasks()) {
+		return;
+	}
+	draw_graph.add_draw_list_draw_mesh_tasks(p_x, p_y, p_z);
+	draw_list.state.draw_count++;
+}
+
+void RenderingDevice::draw_list_draw_mesh_tasks_indirect(DrawListID p_list, RID p_buffer, uint32_t p_offset, uint32_t p_draw_count, uint32_t p_stride) {
+	ERR_RENDER_THREAD_GUARD();
+	Buffer *buffer = storage_buffer_owner.get_or_null(p_buffer);
+	ERR_FAIL_NULL(buffer);
+	ERR_FAIL_COND_MSG(!buffer->usage.has_flag(RDD::BUFFER_USAGE_INDIRECT_BIT), "Buffer provided was not created to do indirect dispatch.");
+	const uint32_t stride = p_stride ? p_stride : 12u;
+	ERR_FAIL_COND_MSG(p_draw_count == 0 || uint64_t(p_offset) + uint64_t(p_draw_count - 1) * stride + 12 > buffer->size, "The indirect records run past the end of the buffer.");
+	if (!_draw_list_prepare_mesh_tasks()) {
+		return;
+	}
+	draw_graph.add_draw_list_draw_mesh_tasks_indirect(buffer->driver_id, p_offset, p_draw_count, stride);
+	draw_list.state.draw_count++;
+	if (buffer->draw_tracker != nullptr) {
+		draw_graph.add_draw_list_usage(buffer->draw_tracker, RDG::RESOURCE_USAGE_INDIRECT_BUFFER_READ);
+	}
+	_check_transfer_worker_buffer(buffer);
 }
 
 void RenderingDevice::draw_list_set_viewport(DrawListID p_list, const Rect2 &p_rect) {
@@ -9939,6 +10063,7 @@ void RenderingDevice::_log_memory_report() {
 	uint64_t cat_geometry_pool = 0; // docs/ideas/geometry-streaming-pool.md
 	uint64_t cat_geometry_root = 0;
 	uint64_t cat_clas_pool = 0; // Persistent CLAS of streamed groups: acceleration structures kept in a buffer.
+	uint64_t cat_level_blas_pool = 0; // Cached cluster LOD level BLASes (rendering/streaming/level_blas_pool_mb).
 	uint64_t cat_unattributed = 0;
 	uint64_t cat_other_buffers = 0;
 	for (const Entry &e : entries) {
@@ -9950,6 +10075,8 @@ void RenderingDevice::_log_memory_report() {
 			cat_geometry_root += e.size;
 		} else if (name.begins_with("CLAS pool")) {
 			cat_clas_pool += e.size;
+		} else if (name.begins_with("Level BLAS pool")) {
+			cat_level_blas_pool += e.size;
 		} else if (name.begins_with("Mesh ") || name.begins_with("Skeleton")) {
 			cat_mesh += e.size;
 		} else if (name.begins_with("MultiMesh")) {
@@ -9993,10 +10120,13 @@ void RenderingDevice::_log_memory_report() {
 		uint32_t block_count = 0;
 		driver->get_allocator_memory_info(allocation_bytes, allocation_count, block_bytes, block_count);
 		const int64_t scratch_staging = int64_t(buffer_memory.get()) - int64_t(owned_bytes);
-		print_line(vformat("RD memory categories (MB, frame %d): process=%.1f outside_allocator=%.1f allocator_free=%.1f render_targets=%.1f textures=%.1f blas=%.1f blas_captured=%.1f tlas=%.1f rt_geometry=%.1f mesh=%.1f multimesh=%.1f pt_state=%.1f scratch_staging=%.1f other_buffers=%.1f unattributed=%.1f geometry_pool=%.1f geometry_root=%.1f clas_pool=%.1f",
+		print_line(vformat("RD memory categories (MB, frame %d): process=%.1f outside_allocator=%.1f allocator_free=%.1f render_targets=%.1f textures=%.1f blas=%.1f blas_captured=%.1f tlas=%.1f rt_geometry=%.1f mesh=%.1f multimesh=%.1f pt_state=%.1f scratch_staging=%.1f other_buffers=%.1f unattributed=%.1f geometry_pool=%.1f geometry_root=%.1f clas_pool=%.1f level_blas_pool=%.1f compiles_in_flight=%d",
 				int64_t(frames_drawn), video_usage * mb, (int64_t(video_usage) - int64_t(block_bytes)) * mb, (int64_t(block_bytes) - int64_t(allocation_bytes)) * mb,
 				render_buffer_bytes * mb, other_bytes * mb, cat_blas * mb, cat_blas_captured * mb, cat_tlas * mb, cat_rt_geometry * mb, cat_mesh * mb, cat_multimesh * mb,
-				cat_pt_state * mb, scratch_staging * mb, cat_other_buffers * mb, cat_unattributed * mb, cat_geometry_pool * mb, cat_geometry_root * mb, cat_clas_pool * mb));
+				cat_pt_state * mb, scratch_staging * mb, cat_other_buffers * mb, cat_unattributed * mb, cat_geometry_pool * mb, cat_geometry_root * mb, cat_clas_pool * mb, cat_level_blas_pool * mb,
+				// Pipelines still compiling: memory still rises as they land (a hit group brings its surfaces into the ray
+				// traced scene), so a growth gate judges only the samples after warm-up (tools/vram_gate.py).
+				int64_t(pipeline_hash_map_rd_compilations_in_flight.get() + rendering_rt_compiles_in_flight.get())));
 	}
 
 	// Acceleration structures grouped the same way, with how many of each group live in compacted storage.
@@ -10063,6 +10193,9 @@ void RenderingDevice::_update_recording_settings() {
 	}
 	if (frame_overlap_settings_follow) {
 		draw_graph.set_frame_overlap(GLOBAL_GET("rendering/rendering_device/async_compute_frame_overlap"));
+	}
+	if (engine_order_settings_follow) {
+		draw_graph.set_engine_order(GLOBAL_GET("rendering/rendering_device/engine_order"));
 	}
 }
 
@@ -10840,6 +10973,10 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 		const String overlap_env = OS::get_singleton()->get_environment("RD_FRAME_OVERLAP");
 		draw_graph.set_frame_overlap(overlap_env.is_empty() ? bool(GLOBAL_GET("rendering/rendering_device/async_compute_frame_overlap")) : overlap_env.to_int() != 0);
 		frame_overlap_settings_follow = overlap_env.is_empty();
+		// Fewest copy/draw/dispatch changes per frame (barrier-load.md): RD_ENGINE_ORDER=0/1 overrides the setting.
+		const String engine_order_env = OS::get_singleton()->get_environment("RD_ENGINE_ORDER");
+		draw_graph.set_engine_order(engine_order_env.is_empty() ? bool(GLOBAL_GET("rendering/rendering_device/engine_order")) : engine_order_env.to_int() != 0);
+		engine_order_settings_follow = engine_order_env.is_empty();
 		// Without an environment override both follow their settings at run time too, so an A/B can switch them
 		// between shots of one launch (two launches differ by more than the switch: the scene's own phases).
 		recording_settings_follow = parallel_recording_env.is_empty();
@@ -11762,6 +11899,9 @@ void RenderingDevice::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("draw_list_draw", "draw_list", "use_indices", "instances", "procedural_vertex_count"), &RenderingDevice::draw_list_draw, DEFVAL(0));
 	ClassDB::bind_method(D_METHOD("draw_list_draw_indirect", "draw_list", "use_indices", "buffer", "offset", "draw_count", "stride"), &RenderingDevice::draw_list_draw_indirect, DEFVAL(0), DEFVAL(1), DEFVAL(0));
+	ClassDB::bind_method(D_METHOD("draw_list_draw_mesh_tasks", "draw_list", "x", "y", "z"), &RenderingDevice::draw_list_draw_mesh_tasks, DEFVAL(1), DEFVAL(1));
+	ClassDB::bind_method(D_METHOD("draw_list_draw_mesh_tasks_indirect", "draw_list", "buffer", "offset", "draw_count", "stride"), &RenderingDevice::draw_list_draw_mesh_tasks_indirect, DEFVAL(0), DEFVAL(1), DEFVAL(0));
+	ClassDB::bind_method(D_METHOD("is_mesh_shading_supported"), &RenderingDevice::is_mesh_shading_supported);
 
 	ClassDB::bind_method(D_METHOD("draw_list_enable_scissor", "draw_list", "rect"), &RenderingDevice::draw_list_enable_scissor, DEFVAL(Rect2()));
 	ClassDB::bind_method(D_METHOD("draw_list_disable_scissor", "draw_list"), &RenderingDevice::draw_list_disable_scissor);
@@ -12350,6 +12490,8 @@ void RenderingDevice::_bind_methods() {
 	BIND_ENUM_CONSTANT(SHADER_STAGE_CLOSEST_HIT);
 	BIND_ENUM_CONSTANT(SHADER_STAGE_MISS);
 	BIND_ENUM_CONSTANT(SHADER_STAGE_INTERSECTION);
+	BIND_ENUM_CONSTANT(SHADER_STAGE_TASK);
+	BIND_ENUM_CONSTANT(SHADER_STAGE_MESH);
 	BIND_ENUM_CONSTANT(SHADER_STAGE_CALLABLE);
 	BIND_ENUM_CONSTANT(SHADER_STAGE_MAX);
 	BIND_ENUM_CONSTANT(SHADER_STAGE_VERTEX_BIT);
@@ -12362,6 +12504,8 @@ void RenderingDevice::_bind_methods() {
 	BIND_ENUM_CONSTANT(SHADER_STAGE_CLOSEST_HIT_BIT);
 	BIND_ENUM_CONSTANT(SHADER_STAGE_MISS_BIT);
 	BIND_ENUM_CONSTANT(SHADER_STAGE_INTERSECTION_BIT);
+	BIND_ENUM_CONSTANT(SHADER_STAGE_TASK_BIT);
+	BIND_ENUM_CONSTANT(SHADER_STAGE_MESH_BIT);
 	BIND_ENUM_CONSTANT(SHADER_STAGE_CALLABLE_BIT);
 
 	BIND_ENUM_CONSTANT(SHADER_LANGUAGE_GLSL);
@@ -12383,6 +12527,7 @@ void RenderingDevice::_bind_methods() {
 	BIND_ENUM_CONSTANT(SUPPORTS_RAYTRACING_LINEAR_SWEPT_SPHERES);
 	BIND_ENUM_CONSTANT(SUPPORTS_COMPUTE_SHADER_DERIVATIVES);
 	BIND_ENUM_CONSTANT(SUPPORTS_VERTEX_PIPELINE_STORES);
+	BIND_ENUM_CONSTANT(SUPPORTS_STORAGE_IMAGE_WITHOUT_FORMAT);
 
 	BIND_ENUM_CONSTANT(LIMIT_MAX_BOUND_UNIFORM_SETS);
 	BIND_ENUM_CONSTANT(LIMIT_MAX_FRAMEBUFFER_COLOR_ATTACHMENTS);

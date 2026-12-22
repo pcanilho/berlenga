@@ -42,6 +42,7 @@
 #include "servers/rendering/renderer_rd/shaders/decal_data_inc.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/light_data_inc.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/scene_data_inc.glsl.gen.h"
+#include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/particles_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/rendering_server_default.h"
@@ -397,22 +398,31 @@ void RendererSceneRenderRD::_render_buffers_copy_screen_texture(const RenderData
 		texture_name = RB_TEX_BACK_COLOR;
 	}
 
+	// Dynamic resolution: only the rendered part (top left) is copied, and each level's mip of it, which lookups reach
+	// at the part's share of the UVs (multiview_uv(), scene_forward_clustered.glsl).
+	const Size2i rendered = rb->get_render_size();
+	const bool part = can_use_storage && rendered.x > 0 && rendered.y > 0 && rendered != size;
+	const Size2i copy_size = part ? rendered.min(size) : size;
+
 	for (uint32_t v = 0; v < rb->get_view_count(); v++) {
 		RID texture = rb->get_internal_texture(v);
 		int mipmaps = int(rb->get_texture_format(RB_SCOPE_BUFFERS, texture_name).mipmaps);
 		RID dest = rb->get_texture_slice(RB_SCOPE_BUFFERS, texture_name, v, 0);
 
 		if (can_use_storage) {
-			copy_effects->copy_to_rect(texture, dest, Rect2i(0, 0, size.x, size.y));
+			copy_effects->copy_to_rect(texture, dest, Rect2i(0, 0, copy_size.x, copy_size.y));
 		} else {
 			RID fb = FramebufferCacheRD::get_singleton()->get_cache(dest);
-			copy_effects->copy_to_fb_rect(texture, fb, Rect2i(0, 0, size.x, size.y));
+			copy_effects->copy_to_fb_rect(texture, fb, Rect2i(0, 0, copy_size.x, copy_size.y));
 		}
 
 		for (int i = 1; i < mipmaps; i++) {
 			RID source = dest;
 			dest = rb->get_texture_slice(RB_SCOPE_BUFFERS, texture_name, v, i);
 			Size2i msize = rb->get_texture_slice_size(RB_SCOPE_BUFFERS, texture_name, i);
+			if (part) {
+				msize = Size2i(MAX(1, copy_size.x >> i), MAX(1, copy_size.y >> i)).min(msize);
+			}
 
 			if (can_use_storage) {
 				copy_effects->make_mipmap(source, dest, msize);
@@ -525,10 +535,24 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 	if (can_use_effects) {
 		if (scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR) {
 			spatial_upscaler = fsr;
+		} else if (scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_GSR) {
+			spatial_upscaler = gsr;
 		} else if (scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_SPATIAL) {
 #if METAL_ENABLED
 			spatial_upscaler = mfx_spatial;
 #endif
+		}
+	}
+	// Dynamic resolution under a spatial upscaler (Mobile, docs/ideas/mobile-thermal-scaling.md): the frame is the
+	// render size's part of the internal buffers. The tonemap draws that part and the upscaler reads it; while the
+	// part is the output size, nothing is upscaled.
+	Rect2i spatial_part;
+	if (spatial_upscaler && rb->get_view_count() == 1) {
+		const Size2i render_size = rb->get_render_size();
+		if (render_size == target_size && rb->get_internal_size() == target_size) {
+			spatial_upscaler = nullptr;
+		} else if (render_size.x > 0 && render_size.y > 0 && render_size != rb->get_internal_size()) {
+			spatial_part = Rect2i(Point2i(), render_size);
 		}
 	}
 
@@ -623,6 +647,9 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 				bool force_lowres_depth = false;
 #endif
 				buffers.depth_texture = (has_reconstructed_depth && !force_lowres_depth) ? rb->get_texture_slice(RB_SCOPE_BUFFERS, RB_TEX_RECONSTRUCTED_DEPTH, i, 0) : rb->get_depth_texture(i);
+				// Dynamic resolution: past the upscaler the colour covers the view, the depth only its rendered part.
+				const Size2i render_size = rb->get_render_size();
+				buffers.depth_uv_scale = (use_upscaled_texture && render_size.x > 0 && render_size.y > 0 && render_size != rb->get_internal_size()) ? Vector2(render_size) / Vector2(rb->get_internal_size()) : Vector2(1, 1);
 
 				// In stereo p_render_data->z_near and p_render_data->z_far can be offset for our combined frustum.
 				float z_near = p_render_data->scene_data->view_projection[i].get_z_near();
@@ -681,10 +708,11 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 			const float high = GLOBAL_GET_CACHED(float, "rendering/camera/auto_exposure/histogram_high_percent") * 0.01f;
 			const float dark_luminance = GLOBAL_GET_CACHED(float, "rendering/camera/auto_exposure/dark_scene_luminance");
 			const float dark_strength = GLOBAL_GET_CACHED(float, "rendering/camera/auto_exposure/dark_scene_strength");
-			metered = luminance->luminance_histogram_metering(rb->get_internal_texture(), rb->get_internal_size(), luminance_buffers, auto_exposure_min_sensitivity, auto_exposure_max_sensitivity, step, low, high, dark_luminance, dark_strength, set_immediate);
+			metered = luminance->luminance_histogram_metering(rb->get_internal_texture(), rb->get_render_size(), luminance_buffers, auto_exposure_min_sensitivity, auto_exposure_max_sensitivity, step, low, high, dark_luminance, dark_strength, set_immediate);
 		}
 		if (!metered) {
-			luminance->luminance_reduction(rb->get_internal_texture(), rb->get_internal_size(), luminance_buffers, auto_exposure_min_sensitivity, auto_exposure_max_sensitivity, step, set_immediate);
+			// Dynamic resolution: only the part rendered this frame (the whole internal size otherwise).
+			luminance->luminance_reduction(rb->get_internal_texture(), rb->get_render_size(), luminance_buffers, auto_exposure_min_sensitivity, auto_exposure_max_sensitivity, step, set_immediate);
 		}
 
 		// Swap final reduce with prev luminance.
@@ -694,7 +722,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 		const float local_highlight = GLOBAL_GET_CACHED(float, "rendering/camera/auto_exposure/local_highlight_contrast");
 		const float local_shadow = GLOBAL_GET_CACHED(float, "rendering/camera/auto_exposure/local_shadow_contrast");
 		if ((local_highlight != 1.0f || local_shadow != 1.0f) && rb->get_view_count() == 1) {
-			local_exposure_grid = luminance->local_exposure_grid(rb->get_internal_texture(), rb->get_internal_size(), luminance_buffers);
+			local_exposure_grid = luminance->local_exposure_grid(rb->get_internal_texture(), rb->get_render_size(), luminance_buffers);
 		}
 
 		RenderingServerDefault::redraw_request(); // Redraw all the time if auto exposure rendering is on.
@@ -846,7 +874,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 			}
 
 		} else {
-			tonemap.glow_texture = texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK);
+			tonemap.glow_texture = texture_storage->texture_rd_get_default(rb->get_view_count() > 1 ? RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_2D_ARRAY_BLACK : RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK); // The multiview tonemap reads an array.
 			tonemap.glow_map = texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_WHITE);
 		}
 
@@ -907,6 +935,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 			RID dest_texture = rb->create_texture(SNAME("Tonemapper"), SNAME("destination"), dest_fb_format, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT, RD::TEXTURE_SAMPLES_1, Size2i(), 0, 1, true, true);
 			dest_fb = FramebufferCacheRD::get_singleton()->get_cache(dest_texture);
 			tonemap.dest_texture_size = rb->get_internal_size();
+			tonemap.dest_region = spatial_part;
 		} else {
 			// If we do a nearest or bilinear upscale, we just render into our render target and our shader will upscale automatically.
 			// Target size in this case is lying as we never get our real target size communicated.
@@ -1094,7 +1123,7 @@ void RendererSceneRenderRD::_post_process_subpass(RID p_source_texture, RID p_fr
 	}
 
 	tonemap.use_glow = false;
-	tonemap.glow_texture = texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK);
+	tonemap.glow_texture = texture_storage->texture_rd_get_default(rb->get_view_count() > 1 ? RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_2D_ARRAY_BLACK : RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK); // The multiview tonemap reads an array.
 	tonemap.glow_map = texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_WHITE);
 	tonemap.use_auto_exposure = false;
 	tonemap.exposure_texture = texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_WHITE);
@@ -1672,6 +1701,7 @@ void RendererSceneRenderRD::render_scene(const Ref<RenderSceneBuffers> &p_render
 		render_data.render_info = r_render_info;
 		if (p_rt_cull) {
 			render_data.rt_instances = p_rt_cull->instances;
+			render_data.rt_rest_variant_sets = p_rt_cull->rest_variant_sets;
 			render_data.rt_lights = p_rt_cull->lights;
 			render_data.rt_decals = p_rt_cull->decals;
 		}
@@ -1705,6 +1735,17 @@ void RendererSceneRenderRD::render_scene(const Ref<RenderSceneBuffers> &p_render
 	} else {
 		clear_color = RSG::texture_storage->get_default_clear_color();
 	}
+
+	// The particle smoke's transmittance shadow for this camera, before the scene shaders read it.
+	// Made on first use, so a project that never turns it on compiles nothing for it.
+	if (!smoke_shadow && p_reflection_probe.is_null() && GLOBAL_GET_CACHED(int, "rendering/lights_and_shadows/smoke_shadows/mode") != 0) {
+		smoke_shadow = memnew(RendererRD::SmokeShadow);
+	}
+	if (smoke_shadow && p_reflection_probe.is_null()) {
+		smoke_shadow->render(p_camera_data->main_transform, p_lights, smoke_shadow_casters, smoke_shadow_caster_count);
+	}
+	smoke_shadow_casters = nullptr;
+	smoke_shadow_caster_count = 0;
 
 	//calls _pre_opaque_render between depth pre-pass and opaque pass
 	_render_scene(&render_data, clear_color);
@@ -2011,7 +2052,69 @@ BitField<RSE::RenderingNotReadyReason> RendererSceneRenderRD::get_not_ready_reas
 	if (pipeline_hash_map_rd_compilations_in_flight.get() > 0) {
 		reasons.set_flag(RSE::RENDERING_NOT_READY_PIPELINE_COMPILATION);
 	}
+	if (RendererRD::MeshStorage::get_singleton()->get_cluster_builds_pending() > 0) {
+		reasons.set_flag(RSE::RENDERING_NOT_READY_MESH_CLUSTER_BUILDS);
+	}
 	return reasons;
+}
+
+/* SDFGI pending regions: shared by the renderers that run SDFGI (Forward+, and Mobile when enabled). */
+
+int RendererSceneRenderRD::sdfgi_get_pending_region_count(const Ref<RenderSceneBuffers> &p_render_buffers) const {
+	Ref<RenderSceneBuffersRD> rb = p_render_buffers;
+	ERR_FAIL_COND_V(rb.is_null(), 0);
+
+	if (!rb->has_custom_data(RB_SCOPE_SDFGI)) {
+		return 0;
+	}
+	Ref<RendererRD::GI::SDFGI> sdfgi = rb->get_custom_data(RB_SCOPE_SDFGI);
+
+	int dirty_count = 0;
+	for (const RendererRD::GI::SDFGI::Cascade &c : sdfgi->cascades) {
+		if (c.dirty_regions == RendererRD::GI::SDFGI::Cascade::DIRTY_ALL) {
+			dirty_count++;
+		} else {
+			for (int j = 0; j < 3; j++) {
+				if (c.dirty_regions[j] != 0) {
+					dirty_count++;
+				}
+			}
+		}
+	}
+
+	return dirty_count;
+}
+
+AABB RendererSceneRenderRD::sdfgi_get_pending_region_bounds(const Ref<RenderSceneBuffers> &p_render_buffers, int p_region) const {
+	AABB bounds;
+	Vector3i from;
+	Vector3i size;
+
+	Ref<RenderSceneBuffersRD> rb = p_render_buffers;
+	ERR_FAIL_COND_V(rb.is_null(), AABB());
+	Ref<RendererRD::GI::SDFGI> sdfgi = rb->get_custom_data(RB_SCOPE_SDFGI);
+	ERR_FAIL_COND_V(sdfgi.is_null(), AABB());
+
+	int c = sdfgi->get_pending_region_data(p_region, from, size, bounds);
+	ERR_FAIL_COND_V(c == -1, AABB());
+	return bounds;
+}
+
+uint32_t RendererSceneRenderRD::sdfgi_get_pending_region_cascade(const Ref<RenderSceneBuffers> &p_render_buffers, int p_region) const {
+	AABB bounds;
+	Vector3i from;
+	Vector3i size;
+
+	Ref<RenderSceneBuffersRD> rb = p_render_buffers;
+	ERR_FAIL_COND_V(rb.is_null(), -1);
+	Ref<RendererRD::GI::SDFGI> sdfgi = rb->get_custom_data(RB_SCOPE_SDFGI);
+	ERR_FAIL_COND_V(sdfgi.is_null(), -1);
+
+	return sdfgi->get_pending_region_data(p_region, from, size, bounds);
+}
+
+bool RendererSceneRenderRD::is_sdfgi_supported() const {
+	return is_dynamic_gi_supported();
 }
 
 bool RendererSceneRenderRD::is_dynamic_gi_supported() const {
@@ -2054,7 +2157,7 @@ void RendererSceneRenderRD::init() {
 
 	/* GI */
 
-	if (is_dynamic_gi_supported()) {
+	if (is_dynamic_gi_supported() || is_sdfgi_supported()) {
 		gi.init(&sky);
 	}
 
@@ -2131,9 +2234,10 @@ void RendererSceneRenderRD::init() {
 		// Berlenga: adaptive VRS needs compute on storage images (Forward+); the mobile renderer leaves it off.
 		vrs->set_adaptive_available(can_use_storage);
 	}
-	if (can_use_storage) {
-		fsr = memnew(RendererRD::FSR);
-	}
+	// FSR 1 reads the tonemapped frame through a sampler and writes its own image and the render target, both made
+	// with storage use, so it runs on the Mobile renderer too (docs/ideas/mobile-thermal-scaling.md).
+	fsr = memnew(RendererRD::FSR);
+	gsr = memnew(RendererRD::GSR);
 #ifdef METAL_ENABLED
 	mfx_spatial = memnew(RendererRD::MFXSpatialEffect);
 #endif
@@ -2169,8 +2273,15 @@ RendererSceneRenderRD::~RendererSceneRenderRD() {
 	if (vrs) {
 		memdelete(vrs);
 	}
+	if (smoke_shadow) {
+		memdelete(smoke_shadow);
+	}
 	if (fsr) {
 		memdelete(fsr);
+	}
+	if (gsr) {
+		memdelete(gsr);
+		gsr = nullptr;
 	}
 #ifdef METAL_ENABLED
 	if (mfx_spatial) {
@@ -2190,7 +2301,7 @@ RendererSceneRenderRD::~RendererSceneRenderRD() {
 		RD::get_singleton()->free_rid(volumetric_fog_noise_texture);
 	}
 
-	if (is_dynamic_gi_supported()) {
+	if (is_dynamic_gi_supported() || is_sdfgi_supported()) {
 		gi.free();
 	}
 

@@ -1702,9 +1702,13 @@ public:
 	};
 
 	const RDD::ClusterAccelerationStructureCapabilities &get_cluster_acceleration_structure_capabilities() const;
+	const RDD::MeshShaderCapabilities &get_mesh_shader_capabilities() const;
+	bool is_mesh_shading_supported() const { return get_mesh_shader_capabilities().supported; }
 	// Explicit destinations: r_size is the worst case of one structure, r_scratch_size for the whole operation.
 	void cluster_get_build_sizes(const ClusterOperationLimits &p_limits, uint64_t &r_size, uint64_t &r_scratch_size);
 	void cluster_encode_template(const ClusterTemplateRecord &p_record, uint8_t *r_dst);
+	void cluster_encode_triangles(const ClusterTriangleRecord &p_record, uint8_t *r_dst);
+	ClusterTriangleRecordLayout cluster_get_triangle_record_layout();
 	void cluster_encode_instantiate(const ClusterInstantiateRecord &p_record, uint8_t *r_dst);
 	void cluster_encode_bottom_level(const ClusterBottomLevelRecord &p_record, uint8_t *r_dst);
 	// A move record: the CLAS at p_src_address moves to the build's destination address of the same index.
@@ -1881,6 +1885,7 @@ private:
 			bool pipeline_active = false;
 			uint32_t pipeline_dynamic_state = 0;
 			VertexFormatID pipeline_vertex_format = INVALID_ID;
+			bool pipeline_mesh_shading = false; // Drawn by draw_list_draw_mesh_tasks*() only.
 			RID pipeline_shader;
 			bool pipeline_uses_restart_indices = false;
 			uint32_t pipeline_primitive_divisor = 0;
@@ -1907,6 +1912,7 @@ private:
 
 	void _draw_list_start(const Rect2i &p_viewport);
 	void _draw_list_end(Rect2i *r_last_viewport = nullptr);
+	bool _draw_list_prepare_mesh_tasks();
 
 public:
 	enum DrawFlags {
@@ -1968,6 +1974,10 @@ private:
 	void _draw_list_draw_indirect(DrawListID p_list, bool p_use_indices, RID p_buffer, uint32_t p_offset, uint32_t p_draw_count, uint32_t p_stride, int64_t p_count_offset, RID p_count_buffer = RID());
 
 public:
+	// Mesh shading pipelines (is_mesh_shading_supported()): p_x * p_y * p_z task workgroups, or mesh workgroups
+	// without a task stage. Indirect records are three uint32 group counts, p_stride bytes apart (0: 12).
+	void draw_list_draw_mesh_tasks(DrawListID p_list, uint32_t p_x, uint32_t p_y = 1, uint32_t p_z = 1);
+	void draw_list_draw_mesh_tasks_indirect(DrawListID p_list, RID p_buffer, uint32_t p_offset = 0, uint32_t p_draw_count = 1, uint32_t p_stride = 0);
 
 	void draw_list_set_viewport(DrawListID p_list, const Rect2 &p_rect);
 	void draw_list_enable_scissor(DrawListID p_list, const Rect2 &p_rect);
@@ -2414,6 +2424,7 @@ private:
 	bool async_settings_follow = false;
 	bool async_fill_settings_follow = false; // rendering/rendering_device/async_compute_fill unless RD_ASYNC_FILL is set.
 	bool async_quiet_settings_follow = false; // rendering/rendering_device/async_compute_quiet_main_queue unless RD_ASYNC_QUIET is set.
+	bool engine_order_settings_follow = false; // rendering/rendering_device/engine_order unless RD_ENGINE_ORDER is set.
 	bool frame_overlap_settings_follow = false; // rendering/rendering_device/async_compute_frame_overlap unless RD_FRAME_OVERLAP is set.
 	SafeFlag recording_settings_dirty;
 	void _on_project_settings_changed();

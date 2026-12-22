@@ -55,6 +55,12 @@ public:
 		SHADER_VERSION_SHADOW_PASS_MULTIVIEW,
 		SHADER_VERSION_MOTION_VECTORS_MULTIVIEW,
 
+		SHADER_VERSION_DEPTH_PASS_WITH_SDF, // SDFGI voxelisation (rendering/global_illumination/sdfgi/mobile/enabled).
+
+		// The camera's depth prepass, drawn only when screen-space ambient occlusion is on (Environment.ssao_enabled).
+		SHADER_VERSION_DEPTH_PASS,
+		SHADER_VERSION_DEPTH_PASS_MULTIVIEW,
+
 		SHADER_VERSION_MAX
 	};
 
@@ -79,6 +85,10 @@ public:
 		SHADER_GROUP_FP32_MULTIVIEW,
 		SHADER_GROUP_FP16,
 		SHADER_GROUP_FP16_MULTIVIEW,
+		SHADER_GROUP_FP32_SDF,
+		SHADER_GROUP_FP16_SDF,
+		SHADER_GROUP_FP32_DEPTH,
+		SHADER_GROUP_FP16_DEPTH,
 	};
 
 	struct ShaderSpecialization {
@@ -129,13 +139,23 @@ public:
 				uint32_t directional_lights : 2;
 				uint32_t decals : 1;
 				uint32_t directional_light_blend_splits : 8;
-				uint32_t padding_1 : 1;
+				uint32_t use_volumetric_fog : 1;
 			};
 		};
 
 		union {
 			float packed_2;
 			float luminance_multiplier;
+		};
+
+		union {
+			uint32_t packed_3;
+
+			struct {
+				uint32_t use_sdfgi : 1; // SDFGI probes light the surface (rendering/global_illumination/sdfgi/mobile/enabled).
+				uint32_t use_ssao : 1; // Screen-space ambient occlusion from the depth prepass (Environment.ssao_enabled).
+				uint32_t padding_3 : 30;
+			};
 		};
 	};
 
@@ -212,6 +232,7 @@ public:
 				h = hash_murmur3_one_32(shader_specialization.packed_0, h);
 				h = hash_murmur3_one_32(shader_specialization.packed_1, h);
 				h = hash_murmur3_one_float(shader_specialization.packed_2, h);
+				h = hash_murmur3_one_32(shader_specialization.packed_3, h);
 				h = hash_murmur3_one_32(version, h);
 				h = hash_murmur3_one_32(render_pass, h);
 				h = hash_murmur3_one_32(wireframe, h);
@@ -276,6 +297,7 @@ public:
 		bool writes_modelview_or_projection = false;
 		bool uses_world_coordinates = false;
 		bool uses_billboard_transform = false;
+		bool uses_bake_output = false; // writes BAKE_OUTPUT0..3 (scenario_bake_material's bake pass)
 
 		bool stencil_enabled = false;
 		uint32_t stencil_flags = 0;
@@ -360,6 +382,7 @@ public:
 	RID debug_shadow_splits_material_shader;
 	RID debug_shadow_splits_material;
 	RID default_shader_rd;
+	RID default_shader_sdfgi_rd; // The default material's SDF variant, once the SDF group is enabled.
 
 	RID default_vec4_xform_buffer;
 	RID default_vec4_xform_uniform_set;
@@ -389,6 +412,8 @@ public:
 	void enable_fp32_shader_group();
 	void enable_fp16_shader_group();
 	void enable_multiview_shader_group();
+	void enable_sdf_shader_group();
+	void enable_depth_shader_group();
 	bool is_multiview_shader_group_enabled() const;
 };
 

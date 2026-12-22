@@ -69,8 +69,9 @@ rt_ir;
 uint rt_ir_phys(uint p_v) {
 	// Virtual addresses built with bit tags and power-of-two strides (rt_ir_base(), rt_ir_record_base()): the compiler
 	// knows the tag bits and that a constant word offset fits in the low bits, so the tests and shifts fold away and a
-	// store costs one multiply-add by the plane's size. Physical words stay below bit 30 (about 10 M pixels).
-	uint pixels = RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y;
+	// store costs one multiply-add by the plane's size. Physical words stay below bit 30 (about 10 M pixels). Planes are
+	// the reuse grid's size (rt_reuse_grid(), the allocation's), so last frame's stay put when the render size changes.
+	uint pixels = rt_reuse_grid().x * rt_reuse_grid().y;
 	if ((p_v & RT_IR_VREC) != 0u) {
 		uint r = p_v ^ RT_IR_VREC;
 		return RT_IR_HEADER + RT_IR_SLOTS * pixels * RT_IR_STRIDE + (r & 63u) * pixels + (r >> 6u);
@@ -156,8 +157,9 @@ bool rt_ir_enabled() {
 	if ((RT_FLAGS & RT_FLAG_INDIRECT_REUSE_ENABLED) == 0u || get_rt_param(RT_PARAM_INDIRECT_REUSE) < 0.5) {
 		return false;
 	}
-	uint pixels = RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y;
-	return rt_ir.data[rt_ir_phys(2)] == RT_LAUNCH_SIZE.x && rt_ir.data[rt_ir_phys(3)] == RT_LAUNCH_SIZE.y &&
+	const uvec2 grid = rt_reuse_grid();
+	uint pixels = grid.x * grid.y;
+	return rt_ir.data[rt_ir_phys(2)] == grid.x && rt_ir.data[rt_ir_phys(3)] == grid.y && all(lessThanEqual(RT_LAUNCH_SIZE.xy, grid)) &&
 			uint(rt_ir.data.length()) >= RT_IR_HEADER + pixels * (RT_IR_SLOTS * RT_IR_STRIDE + RT_IR_RECORD + rt_ir_pair_vis_uints()) +
 					uint(RT_IR_PAIR_SIZE * RT_IR_PAIR_SIZE) * RT_IR_PAIR_UINTS + RT_IR_REMAP;
 }
@@ -173,8 +175,7 @@ bool rt_ir_enhanced() {
 }
 
 uint rt_ir_record_base(ivec2 p_pixel) {
-	uint pixels = RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y;
-	return RT_IR_VREC | (((uint(p_pixel.y) * RT_LAUNCH_SIZE.x + uint(p_pixel.x)) & 0x1FFFFFFu) << 6u); // rt_ir_phys()
+	return RT_IR_VREC | ((rt_reuse_index(p_pixel) & 0x1FFFFFFu) << 6u); // rt_ir_phys()
 }
 
 uint rt_ir_pack_dir(vec3 v) {
@@ -223,7 +224,7 @@ float rt_ir_cosine(vec3 N, vec3 Ng, vec3 L) {
 #define RT_IR_GUIDE_ACC 20u // first accumulator; the second at + 8
 
 uint rt_ir_guide_base() {
-	uint pixels = RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y;
+	uint pixels = rt_reuse_grid().x * rt_reuse_grid().y;
 	return RT_IR_HEADER + pixels * (RT_IR_SLOTS * RT_IR_STRIDE + RT_IR_RECORD + rt_ir_pair_vis_uints()) +
 			uint(RT_IR_PAIR_SIZE * RT_IR_PAIR_SIZE) * RT_IR_PAIR_UINTS + RT_IR_REMAP;
 }
@@ -528,8 +529,8 @@ vec3 rt_ir_f(IRSurface s, vec3 L) {
 }
 
 uint rt_ir_base(uint p_slot, ivec2 p_pixel) {
-	uint pixels = RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y;
-	return RT_IR_VRES | (((p_slot * pixels + uint(p_pixel.y) * RT_LAUNCH_SIZE.x + uint(p_pixel.x)) & 0x3FFFFFFu) << 4u); // rt_ir_phys()
+	uint pixels = rt_reuse_grid().x * rt_reuse_grid().y;
+	return RT_IR_VRES | (((p_slot * pixels + rt_reuse_index(p_pixel)) & 0x3FFFFFFu) << 4u); // rt_ir_phys()
 }
 
 // Radiance in 32 bits: RGB9E5, three 9-bit mantissas over a shared 5-bit exponent (EXT_texture_shared_exponent), as
@@ -605,7 +606,7 @@ void rt_ir_store(uint p_slot, ivec2 p_pixel, IRReservoir r) {
 
 // Last frame's reservoir at p_pixel, if its surface matches this one (seen where it was last frame).
 bool rt_ir_load_prev(ivec2 p_pixel, vec3 p_prev_pos, vec3 N, float p_eye_dist, out IRReservoir r) {
-	if (any(lessThan(p_pixel, ivec2(0))) || any(greaterThanEqual(p_pixel, ivec2(RT_LAUNCH_SIZE.xy)))) {
+	if (!rt_prev_inside(p_pixel)) {
 		return false;
 	}
 	r = rt_ir_load(1u - (rt_ir_state() & 1u), p_pixel);
@@ -627,7 +628,7 @@ uint rt_ir_decorrelated_cap(ivec2 p_pixel, IRReservoir r, inout uint rng) {
 	uint same = 0u;
 	for (uint i = 0u; i < RT_IR_DUP_TAPS; i++) {
 		ivec2 q = p_pixel + ivec2(int(rand(rng) * 17.0) - 8, int(rand(rng) * 17.0) - 8);
-		bool inside = q != p_pixel && all(greaterThanEqual(q, ivec2(0))) && all(lessThan(q, ivec2(RT_LAUNCH_SIZE.xy)));
+		bool inside = q != p_pixel && rt_prev_inside(q); // last frame's pixels
 		// One word a tap: the copy's identity (rt_ir_store() writes 0 for an empty reservoir).
 		same += inside && rt_ir.data[rt_ir_phys(rt_ir_base(slot, q) + 12u)] == r.seed ? 1u : 0u;
 	}
@@ -805,7 +806,7 @@ float rt_ir_rate(vec3 x1, float p_eye_dist) {
 	vec2 d_xy = unpackHalf2x16(rt_ir.data[rt_ir_phys(b + 4u)]);
 	vec2 d_z = unpackHalf2x16(rt_ir.data[rt_ir_phys(b + 5u)]);
 	vec3 prev_pos = x1 + vec3(d_xy, d_z.x);
-	vec2 prev_px = vec2(pixel) + 0.5 + rt_motion_vector(x1, prev_pos) * vec2(RT_LAUNCH_SIZE.xy);
+	vec2 prev_px = rt_prev_pixel(pixel, rt_motion_vector(x1, prev_pos));
 	IRReservoir prev;
 	bool has_prev = (state & 2u) != 0u && rt_ir_load_prev(ivec2(floor(prev_px)), prev_pos, N, p_eye_dist, prev);
 	bool settled = has_prev && prev.M >= RT_IR_M_CAP;
@@ -1525,14 +1526,14 @@ void rt_ir_temporal_pass() {
 	vec2 d_z = unpackHalf2x16(rt_ir.data[rt_ir_phys(b + 5u)]);
 	vec3 prev_pos = x1 + vec3(d_xy, d_z.x);
 	float eye_dist = uintBitsToFloat(rt_ir.data[rt_ir_phys(b + 8u)]);
-	vec2 prev_px = vec2(pixel) + 0.5 + rt_motion_vector(x1, prev_pos) * vec2(RT_LAUNCH_SIZE.xy);
+	vec2 prev_px = rt_prev_pixel(pixel, rt_motion_vector(x1, prev_pos));
 	bool history = (state & 2u) != 0u;
 
 	IRReservoir prev;
 	ivec2 prev_q = ivec2(floor(prev_px));
 	bool dual = false;
 	bool has_prev = history && rt_ir_load_prev(prev_q, prev_pos, N, eye_dist, prev);
-	if (history && !has_prev && rt_ir_enhanced() && all(greaterThanEqual(prev_q, ivec2(0))) && all(lessThan(prev_q, ivec2(RT_LAUNCH_SIZE.xy)))) {
+	if (history && !has_prev && rt_ir_enhanced() && rt_prev_inside(prev_q)) {
 		// Step 4, dual motion vectors (Zeng et al. 2021, as ReSTIR PT Enhanced section 6.4 uses them): where this surface
 		// was not seen last frame, what covered it then (the surface last frame's pixel there held) moved on screen with
 		// its own motion, and the surface beside it on screen last frame by the same offset is taken as this one's
@@ -1540,7 +1541,7 @@ void rt_ir_temporal_pass() {
 		// alone); the history found must still pass the surface test (rt_ir_load_prev()).
 		IRReservoir occ = rt_ir_load(1u - (state & 1u), prev_q);
 		if (occ.M > 0u) {
-			vec2 dual_px = vec2(pixel) + 0.5 + rt_motion_vector(occ.x1, occ.x1) * vec2(RT_LAUNCH_SIZE.xy);
+			vec2 dual_px = rt_prev_pixel(pixel, rt_motion_vector(occ.x1, occ.x1));
 			ivec2 dual_q = ivec2(floor(dual_px));
 			if (dual_q != prev_q && rt_ir_load_prev(dual_q, prev_pos, N, eye_dist, prev)) {
 				has_prev = true;
@@ -1560,8 +1561,10 @@ void rt_ir_temporal_pass() {
 		// and only those shift the other way (p_any_shift false), as in spatial reuse: it stays unbiased.
 		uint u = rt_ir_hash32(uint(get_rt_param(RT_PARAM_FRAME_INDEX)) + 0x3c6ef372u);
 		ivec2 off = ivec2(int(u & 3u), int((u >> 2u) & 3u));
-		ivec2 fq = ((pixel + off) ^ ivec2(3)) - off;
-		if (all(greaterThanEqual(fq, ivec2(0))) && all(lessThan(fq, ivec2(RT_LAUNCH_SIZE.xy)))) {
+		// This pixel in last frame's pixels (itself unless the render size changed).
+		ivec2 here = ivec2(floor(rt_prev_pixel(pixel, vec2(0.0))));
+		ivec2 fq = ((here + off) ^ ivec2(3)) - off;
+		if (rt_prev_inside(fq)) {
 			IRReservoir f = rt_ir_load(1u - (state & 1u), fq);
 			if (f.M > 0u && f.W > 0.0 && (f.rough || f.dist <= 0.0) && !f.hybrid) {
 				prev = f;
@@ -1574,7 +1577,7 @@ void rt_ir_temporal_pass() {
 	if (has_prev && prev.dist < 0.0) {
 		// Lights are renumbered every frame (render_raytracing.cpp); a light gone takes its sample with it.
 		uint old = uint(-prev.dist) - 1u;
-		uint pixels = RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y;
+		uint pixels = rt_reuse_grid().x * rt_reuse_grid().y;
 		uint remap = RT_IR_HEADER + pixels * (RT_IR_SLOTS * RT_IR_STRIDE + RT_IR_RECORD + rt_ir_pair_vis_uints()) +
 				uint(RT_IR_PAIR_SIZE * RT_IR_PAIR_SIZE) * RT_IR_PAIR_UINTS;
 		uint now = old < min(rt_ir.data[rt_ir_phys(1)], RT_IR_REMAP) ? rt_ir.data[rt_ir_phys(remap + old)] : 0u;
@@ -1634,13 +1637,13 @@ void rt_ir_temporal_pass() {
 // the other's surface) are traced once, by the pair's first pixel, in a pass of their own (rt_ir_pair_pass()); the
 // spatial pass then resamples with them.
 uint rt_ir_pair_vis_base(ivec2 p_pixel) {
-	uint pixels = RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y;
-	return RT_IR_HEADER + pixels * (RT_IR_SLOTS * RT_IR_STRIDE + RT_IR_RECORD) + (uint(p_pixel.y) * RT_LAUNCH_SIZE.x + uint(p_pixel.x)) * rt_ir_pair_vis_uints();
+	uint pixels = rt_reuse_grid().x * rt_reuse_grid().y;
+	return RT_IR_HEADER + pixels * (RT_IR_SLOTS * RT_IR_STRIDE + RT_IR_RECORD) + rt_reuse_index(p_pixel) * rt_ir_pair_vis_uints();
 }
 
 // p_pixel's partner in pairing table p_table this frame (may lie off the frame).
 ivec2 rt_ir_partner(ivec2 p_pixel, uint p_table) {
-	uint pixels = RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y;
+	uint pixels = rt_reuse_grid().x * rt_reuse_grid().y;
 	uint frame = uint(get_rt_param(RT_PARAM_FRAME_INDEX));
 	uint f = p_table < 3u ? rt_ir_hash32(frame * 3u + p_table + 0x51ed27u) : rt_ir_hash32(frame * 8u + p_table + 0x2c1b3c6du);
 	bool fx = (f & 0x10000u) != 0u;

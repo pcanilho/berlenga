@@ -1,0 +1,12 @@
+; Mobile smoke (tools/precheck.sh, #613): Mobile's restart-only features on, so one project covers them.
+config_version=5
+
+[application]
+
+config/name="mobile_smoke"
+run/main_scene="res://main.tscn"
+
+[rendering]
+
+environment/volumetric_fog/mobile/enabled=true
+global_illumination/sdfgi/mobile/enabled=true

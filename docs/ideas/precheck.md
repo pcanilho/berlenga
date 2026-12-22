@@ -129,3 +129,17 @@ of those tags are what budgets are checked against in automated runs; budgets pe
 - Scene-scale totals are judged where the memory is: each scene's first launch of a new build on the PC is a short
   memory smoke, judged live by the runner with the same rules, and every launch aborts on an OutOfVRAM line or a
   total over budget (pc-jobs/BATCH-RULES.md).
+
+## Mobile renderer smoke (#613, 22 Dec)
+
+Nothing drew with the Mobile renderer, so its breaks showed up only on a phone: `PREV_TIME` had no Mobile or
+Compatibility name (every grass and plant shader failed), and the sky's radiance slice tripped the render graph (#597).
+`docs/bench/mobile_smoke` draws one lit scene (sky, sun/omni/spot shadows, a decal, MultiMeshes meeting at a visibility
+range, a `PREV_TIME` vertex shader) with Mobile and Forward+, shot by shot with volumetric fog, 4x MSAA, SSAO and SDFGI
+(SDFGI under `GALLIVM_PERF=nopt`), and once with Compatibility. Any shader, uniform or render graph error fails it, and
+`tools/mobile_smoke_compare.py` fails a Mobile still that is mostly black or under 26 dB against Forward+ (the shots
+measure 28 to 37 dB; dropping the fog pass measured 21). Forward+ on the same build is the reference, so no images are
+stored. Its first run also found Forward+ SDFGI missing set 1 binding 47. Left out: `Landscape3D` (the landscape bench
+runs out of memory in a cloud container; a small terrain shot comes with #604's Mobile terrain work), and the iOS
+compile on pull requests that touch Apple files (the `apple_check` job of release.yml waits for hosted Mac runners;
+whether every such pull request should wait for one is a separate choice).

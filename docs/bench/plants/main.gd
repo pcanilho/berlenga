@@ -911,6 +911,17 @@ func _dune_checks() -> void:
 	for st in P.DUNES_MAX:
 		var set := P.make_dunes(st, 1, false)
 		var ok := set.size() >= 3
+		if st == P.DUNES_SLACK:
+			# The slack is placed by its water table alone (10 to 60 cm down in summer, shallow winter pools
+			# dried by summer) on the flat hollow floor, not by distance to the sea.
+			var tables := []
+			for sp in set:
+				var s := sp as PlantSpecies
+				var table := s.get_rule_range(PlantSpecies.RULE_WATER_TABLE)
+				ok = ok and s.meshes.size() == 1 and s.has_meta("dunes") and table != Vector2(0, 1) and table.x < table.y and table.y <= 1.0 and s.get_rule_range(PlantSpecies.RULE_WATER_DEPTH).y <= 0.2 and s.slope_range.y <= 15.0 and s.wind_frontal_area < 0.0
+				tables.append(table)
+			_check("dune set %d (slacks): by the water table, on the flat hollow floor, sheltering it" % st, ok, [set.size(), tables])
+			continue
 		var lo := 1e9
 		for sp in set:
 			var s := sp as PlantSpecies

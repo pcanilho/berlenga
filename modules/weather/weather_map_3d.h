@@ -285,6 +285,28 @@ private:
 	Vector3 _vortex_wind_at(const Vector3 &p_position, float p_height) const;
 	void _publish_vortices();
 	int next_storm_id = 1;
+	// GUST FRONTS (docs/ideas/gust-fronts.md): travelling fronts an owner sends across the map (a squall's outflow, a
+	// train's slipstream); get_wind_at adds each where it has reached. Copy-on-write like the vortices.
+	struct GustFront {
+		int id = 0;
+		Vector3 origin; // where the front starts (m)
+		Vector2 direction = Vector2(1, 0); // the way it runs and blows (x, z), unit
+		float peak = 10.0f; // m/s along direction at 10 m above the ground (or at the profile's nose if shallower)
+		float half_width = 2000.0f; // m, standard deviation of its strength across its path
+		float reach = 10000.0f; // m it runs before it has spread out
+		float speed = 15.0f; // m/s, the front's own speed
+		float rise = 60.0f; // s from the leading edge to the peak
+		float decay = 130.0f; // s, e-folding time after the peak
+		float depth = 400.0f; // m, Wood et al.'s delta: the height where the speed above the nose is half
+		double t0 = 0.0; // gust_front_clock when added
+	};
+	Vector<GustFront> gust_fronts;
+	int next_gust_front_id = 1;
+	double gust_front_clock = 0.0; // s of real (physics) time, unscaled by time_scale
+	bool gust_fronts_published = false; // the shader globals hold a live front
+	Vector3 _gust_front_wind_at(const Vector3 &p_position, float p_height) const;
+	void _step_gust_fronts(double p_dt);
+	void _publish_gust_fronts();
 
 	struct CellPass {
 		float dt_h = 0.0f;
@@ -723,7 +745,7 @@ private:
 	void _update_cloud_cell_mask();
 	void _free_cloud_cell_mask();
 	// The cell table (weather_cloud_cell_mask.cpp): each cell's draw in the mask's window, 7 texels a cell.
-	bool cloud_cell_table = false;
+	bool cloud_cell_table = true;
 	class SubViewport *cell_table_viewport = nullptr;
 	Ref<ShaderMaterial> cell_table_material;
 	LocalVector<StringName> cell_table_params;
@@ -733,7 +755,7 @@ private:
 	static constexpr int kSkyVisResolution = 192; // texels across
 	static constexpr int kSkyVisLevels = 32; // texels up
 	static constexpr float kSkyVisTexel = 64.0f; // m
-	bool cloud_sky_vis = false;
+	bool cloud_sky_vis = true;
 	class SubViewport *sky_vis_viewports[2] = {};
 	Ref<ShaderMaterial> sky_vis_materials[2];
 	Vector4 sky_vis_box[2];
@@ -1377,6 +1399,17 @@ public:
 	void remove_vortex(int p_id);
 	int get_vortex_count() const { return vortices.size(); }
 	Vector3 get_vortex_wind_at(const Vector3 &p_position, float p_height_above_ground = 10.0f) const;
+	// A travelling gust front (docs/ideas/gust-fronts.md): from p_origin along p_direction (x, z) at p_speed m/s, adding
+	// p_peak m/s along it where it has reached, rising over p_rise s and dying away over p_decay s, fading across its path
+	// (p_half_width m, a Gaussian), over the last 40% of p_reach m, and with height (Wood et al. 2001, p_depth m). Returns
+	// its id; it ends by itself once spent. p_age starts it that many seconds along (as add_storm's age).
+	int add_gust_front(const Vector3 &p_origin, const Vector2 &p_direction, float p_peak, float p_half_width = 2000.0f, float p_reach = 10000.0f, float p_speed = 15.0f, float p_rise = 60.0f, float p_decay = 130.0f, float p_depth = 400.0f, float p_age = 0.0f);
+	void remove_gust_front(int p_id);
+	void clear_gust_fronts();
+	int get_gust_front_count() const { return gust_fronts.size(); }
+	Vector3 get_gust_front_wind_at(const Vector3 &p_position, float p_height_above_ground = 10.0f) const;
+	// The height profile of a front's wind (Wood, Kwok, Motteram and Fletcher 2001), 1 at the reference height.
+	static float gust_front_profile(float p_height, float p_depth);
 	// Smoke haze (docs/ideas/physx.md, "Smoke haze dims the sun").
 	void set_smoke_haze(bool p_enabled);
 	bool is_smoke_haze() const { return smoke_haze; }

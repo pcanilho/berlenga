@@ -203,6 +203,7 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	} else {
 		depth_test = DEPTH_TEST_ENABLED;
 	}
+	uses_bake_output = code.contains("BAKE_OUTPUT");
 	uses_vertex_time = gen_code.uses_vertex_time;
 	uses_fragment_time = gen_code.uses_fragment_time;
 	uses_screen_texture_mipmaps = gen_code.uses_screen_texture_mipmaps;
@@ -306,6 +307,7 @@ void SceneShaderForwardMobile::ShaderData::_create_pipeline(PipelineKey p_pipeli
 			"SPEC PACKED #0:", p_pipeline_key.shader_specialization.packed_0,
 			"SPEC PACKED #1:", p_pipeline_key.shader_specialization.packed_1,
 			"SPEC PACKED #2:", p_pipeline_key.shader_specialization.packed_2,
+			"SPEC PACKED #3:", p_pipeline_key.shader_specialization.packed_3,
 			"RENDER PASS:", p_pipeline_key.render_pass,
 			"WIREFRAME:", p_pipeline_key.wireframe);
 #endif
@@ -413,8 +415,8 @@ void SceneShaderForwardMobile::ShaderData::_create_pipeline(PipelineKey p_pipeli
 				// Alpha does not write to depth.
 				depth_stencil_state.enable_depth_write = false;
 			}
-		} else if (p_pipeline_key.version == SHADER_VERSION_SHADOW_PASS || p_pipeline_key.version == SHADER_VERSION_SHADOW_PASS_MULTIVIEW || p_pipeline_key.version == SHADER_VERSION_SHADOW_PASS_DP) {
-			// Contains nothing.
+		} else if (p_pipeline_key.version == SHADER_VERSION_SHADOW_PASS || p_pipeline_key.version == SHADER_VERSION_SHADOW_PASS_MULTIVIEW || p_pipeline_key.version == SHADER_VERSION_SHADOW_PASS_DP || p_pipeline_key.version == SHADER_VERSION_DEPTH_PASS_WITH_SDF || p_pipeline_key.version == SHADER_VERSION_DEPTH_PASS || p_pipeline_key.version == SHADER_VERSION_DEPTH_PASS_MULTIVIEW) {
+			// Contains nothing (the SDF pass writes images into an empty framebuffer).
 		} else if (p_pipeline_key.version == SHADER_VERSION_DEPTH_PASS_WITH_MATERIAL) {
 			// Writes to normal and roughness in opaque way.
 			blend_state = RD::PipelineColorBlendState::create_disabled(5);
@@ -424,8 +426,8 @@ void SceneShaderForwardMobile::ShaderData::_create_pipeline(PipelineKey p_pipeli
 	} else {
 		if (p_pipeline_key.version == SHADER_VERSION_COLOR_PASS || p_pipeline_key.version == SHADER_VERSION_COLOR_PASS_MULTIVIEW || p_pipeline_key.version == SHADER_VERSION_LIGHTMAP_COLOR_PASS || p_pipeline_key.version == SHADER_VERSION_LIGHTMAP_COLOR_PASS_MULTIVIEW || p_pipeline_key.version == SHADER_VERSION_MOTION_VECTORS_MULTIVIEW) {
 			blend_state = blend_state_opaque;
-		} else if (p_pipeline_key.version == SHADER_VERSION_SHADOW_PASS || p_pipeline_key.version == SHADER_VERSION_SHADOW_PASS_MULTIVIEW || p_pipeline_key.version == SHADER_VERSION_SHADOW_PASS_DP) {
-			// Contains nothing.
+		} else if (p_pipeline_key.version == SHADER_VERSION_SHADOW_PASS || p_pipeline_key.version == SHADER_VERSION_SHADOW_PASS_MULTIVIEW || p_pipeline_key.version == SHADER_VERSION_SHADOW_PASS_DP || p_pipeline_key.version == SHADER_VERSION_DEPTH_PASS_WITH_SDF || p_pipeline_key.version == SHADER_VERSION_DEPTH_PASS || p_pipeline_key.version == SHADER_VERSION_DEPTH_PASS_MULTIVIEW) {
+			// Contains nothing (the SDF pass writes images into an empty framebuffer).
 		} else if (p_pipeline_key.version == SHADER_VERSION_DEPTH_PASS_WITH_MATERIAL) {
 			// Writes to normal and roughness in opaque way.
 			blend_state = RD::PipelineColorBlendState::create_disabled(5);
@@ -456,6 +458,12 @@ void SceneShaderForwardMobile::ShaderData::_create_pipeline(PipelineKey p_pipeli
 	sc.constant_id = 3;
 	sc.bool_value = emulate_point_size_flag;
 	sc.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_BOOL;
+	specialization_constants.push_back(sc);
+
+	sc = {};
+	sc.constant_id = 4;
+	sc.int_value = p_pipeline_key.shader_specialization.packed_3;
+	sc.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_INT;
 	specialization_constants.push_back(sc);
 
 	RID shader_rid = get_shader_variant(p_pipeline_key.version, p_pipeline_key.ubershader);
@@ -628,6 +636,14 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 				shader_versions.push_back(ShaderRD::VariantDefine(shader_group_multiview, base_define + "\n#define USE_MULTIVIEW\n#define USE_LIGHTMAP\n", false)); // SHADER_VERSION_LIGHTMAP_COLOR_PASS_MULTIVIEW
 				shader_versions.push_back(ShaderRD::VariantDefine(shader_group_multiview, base_define + "\n#define USE_MULTIVIEW\n#define MODE_RENDER_DEPTH\n#define SHADOW_PASS\n", false)); // SHADER_VERSION_SHADOW_PASS_MULTIVIEW
 				shader_versions.push_back(ShaderRD::VariantDefine(shader_group_multiview, base_define + "\n#define USE_MULTIVIEW\n#define MODE_RENDER_MOTION_VECTORS\n", false)); // SHADER_VERSION_MOTION_VECTORS_MULTIVIEW
+
+				// SDFGI voxelisation, only compiled when Mobile SDFGI is enabled.
+				shader_versions.push_back(ShaderRD::VariantDefine(fp16 ? SHADER_GROUP_FP16_SDF : SHADER_GROUP_FP32_SDF, base_define + "\n#define MODE_RENDER_DEPTH\n#define MODE_RENDER_SDF\n", false)); // SHADER_VERSION_DEPTH_PASS_WITH_SDF
+
+				// The camera's depth prepass, only compiled once screen-space ambient occlusion needs it.
+				int shader_group_depth = fp16 ? SHADER_GROUP_FP16_DEPTH : SHADER_GROUP_FP32_DEPTH;
+				shader_versions.push_back(ShaderRD::VariantDefine(shader_group_depth, base_define + "\n#define MODE_RENDER_DEPTH\n", false)); // SHADER_VERSION_DEPTH_PASS
+				shader_versions.push_back(ShaderRD::VariantDefine(shader_group_depth, base_define + "\n#define USE_MULTIVIEW\n#define MODE_RENDER_DEPTH\n", false)); // SHADER_VERSION_DEPTH_PASS_MULTIVIEW
 			}
 		}
 
@@ -689,6 +705,7 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		//builtins
 
 		actions.renames["TIME"] = "scene_data_block.data.time";
+		actions.renames["PREV_TIME"] = "scene_data_block.prev_data.time"; // last frame's TIME, as on Forward+
 		actions.renames["EXPOSURE"] = "(1.0 / scene_data_block.data.emissive_exposure_normalization)";
 		actions.renames["PI"] = String::num(Math::PI);
 		actions.renames["TAU"] = String::num(Math::TAU);
@@ -696,6 +713,7 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.renames["OUTPUT_IS_SRGB"] = "SHADER_IS_SRGB";
 		actions.renames["CLIP_SPACE_FAR"] = "SHADER_SPACE_FAR";
 		actions.renames["IN_SHADOW_PASS"] = "IN_SHADOW_PASS";
+		actions.renames["SHADOW_TEXEL"] = "0.0"; // No per-texel caster thinning on Mobile.
 		actions.renames["PREVIOUS_FRAME"] = "false";
 		// No instance state here (docs/ideas/gpu-driven-plants.md): vertex() works the values out itself.
 		for (int i = 0; i < 4; i++) {
@@ -711,17 +729,20 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		}
 		actions.renames["INSTANCE_STATE_PREVIOUS_VALID"] = "false";
 		actions.renames["IN_PATH_TRACER"] = "false";
-		actions.renames["IN_BAKE_PASS"] = "false";
+		actions.renames["IN_BAKE_PASS"] = "SHADER_IN_BAKE_PASS";
 		actions.renames["IN_RAY_TRACING"] = "false";
 		actions.renames["IN_DEPTH_ONLY_PASS"] = "false";
-		actions.renames["BAKE_OUTPUT0"] = "bake_output_unused";
-		actions.renames["BAKE_OUTPUT1"] = "bake_output_unused";
-		actions.renames["BAKE_OUTPUT2"] = "bake_output_unused";
-		actions.renames["BAKE_OUTPUT3"] = "bake_output_unused";
+		actions.renames["BAKE_OUTPUT0"] = "bake_output0";
+		actions.renames["BAKE_OUTPUT1"] = "bake_output1";
+		actions.renames["BAKE_OUTPUT2"] = "bake_output2";
+		actions.renames["BAKE_OUTPUT3"] = "bake_output3";
 		actions.renames["PAGE_FEEDBACK"] = "page_feedback_unused";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "true";
 		actions.renames["IN_ANY_HIT"] = "false";
+		actions.renames["STOCHASTIC_FILTERING"] = "false"; // No temporal resolve here to average the choices.
+		actions.renames["STOCHASTIC_RANDOM"] = "0.5";
 		actions.renames["IN_RT_REST"] = "false"; // Set only by the path tracer's rest variant capture.
+		actions.renames["IN_CLUSTER_PAGES"] = "false"; // Until the cluster page fetch draws (geometry streaming step 4).
 		actions.renames["VIEWPORT_SIZE"] = "read_viewport_size";
 
 		actions.renames["FRAGCOORD"] = "gl_FragCoord";
@@ -761,12 +782,17 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.renames["HAIR_ROUGHNESS"] = "hair_roughness";
 		actions.renames["POINT_COORD"] = "point_coord";
 		actions.renames["INSTANCE_CUSTOM"] = "instance_custom";
+		// No mesh parts under MultiMesh records here: a part's assembly is its own instance.
+		actions.renames["ASSEMBLY_MATRIX"] = "read_model_matrix";
+		actions.renames["ASSEMBLY_CUSTOM"] = "instance_custom";
 		actions.renames["SCREEN_UV"] = "screen_uv";
 		actions.renames["SCENE_DEPTH"] = "scene_depth_fetch()";
 		actions.renames["DEPTH"] = "gl_FragDepth";
 		actions.renames["FOG"] = "fog_highp";
 		actions.renames["RADIANCE"] = "custom_radiance_highp";
 		actions.renames["IRRADIANCE"] = "custom_irradiance_highp";
+		actions.renames["SIX_WAY_RTB"] = "six_way_rtb";
+		actions.renames["SIX_WAY_LBF"] = "six_way_lbf";
 		actions.renames["BONE_INDICES"] = "bone_attrib";
 		actions.renames["BONE_WEIGHTS"] = "weight_attrib";
 		actions.renames["CUSTOM0"] = "custom0_attrib";
@@ -833,6 +859,7 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.usage_defines["BENT_NORMAL_MAP"] = "#define BENT_NORMAL_MAP_USED\n";
 		actions.usage_defines["COLOR"] = "#define COLOR_USED\n";
 		actions.usage_defines["INSTANCE_CUSTOM"] = "#define ENABLE_INSTANCE_CUSTOM\n";
+		actions.usage_defines["ASSEMBLY_CUSTOM"] = "#define ENABLE_INSTANCE_CUSTOM\n";
 		actions.usage_defines["POSITION"] = "#define OVERRIDE_POSITION\n";
 		actions.usage_defines["LIGHT_VERTEX"] = "#define LIGHT_VERTEX_USED\n";
 		actions.usage_defines["Z_CLIP_SCALE"] = "#define Z_CLIP_SCALE_USED\n";
@@ -857,6 +884,8 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.usage_defines["FOG"] = "#define CUSTOM_FOG_USED\n";
 		actions.usage_defines["RADIANCE"] = "#define CUSTOM_RADIANCE_USED\n";
 		actions.usage_defines["IRRADIANCE"] = "#define CUSTOM_IRRADIANCE_USED\n";
+		actions.usage_defines["SIX_WAY_RTB"] = "#define SIX_WAY_USED\n#define TANGENT_USED\n#define NORMAL_USED\n";
+		actions.usage_defines["SIX_WAY_LBF"] = "@SIX_WAY_RTB";
 
 		actions.usage_defines["MODEL_MATRIX"] = "#define MODEL_MATRIX_USED\n";
 
@@ -1056,6 +1085,14 @@ void SceneShaderForwardMobile::enable_fp16_shader_group() {
 	if (is_multiview_shader_group_enabled()) {
 		enable_multiview_shader_group();
 	}
+}
+
+void SceneShaderForwardMobile::enable_sdf_shader_group() {
+	shader.enable_group(use_fp16 ? SHADER_GROUP_FP16_SDF : SHADER_GROUP_FP32_SDF);
+}
+
+void SceneShaderForwardMobile::enable_depth_shader_group() {
+	shader.enable_group(use_fp16 ? SHADER_GROUP_FP16_DEPTH : SHADER_GROUP_FP32_DEPTH);
 }
 
 void SceneShaderForwardMobile::enable_multiview_shader_group() {

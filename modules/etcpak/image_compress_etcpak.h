@@ -30,7 +30,7 @@
 
 #pragma once
 
-#ifdef TOOLS_ENABLED
+#if defined(TOOLS_ENABLED) || defined(ETCPAK_EXPORT_TEMPLATES)
 
 #include "core/io/image.h"
 

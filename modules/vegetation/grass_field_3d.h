@@ -233,6 +233,11 @@ private:
 	static GrassField3D *under_owner;
 	void _publish_under();
 	void _drop_under();
+	// Sky light under the sward (docs/ideas/grass.md, "Sky light in the gaps"): the undercoat's blades under the main
+	// field's leaf area, and the ground under every layer (grass_canopy).
+	float _sward_lai() const;
+	float _canopy_k() const;
+	static void _publish_canopy();
 	bool ground_baked = false;
 	class VegetationField3D *_get_canopy(const PlantSpecies *p_rules) const;
 	class VegetationField3D *_get_undergrowth() const;

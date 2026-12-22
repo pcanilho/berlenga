@@ -24,6 +24,10 @@ extends Node3D
 #                     slowing in the lee (Sx), turning on the flanks, the updraught on the windward slope, the
 #                     fade with height, the shader code against get_wind_at(), the bake's cost, and particles
 #                     (CPUParticles3D) catching the wind
+#   --test=gust_fronts  travelling gust fronts (WeatherMap3D.add_gust_front, docs/ideas/gust-fronts.md): nothing ahead
+#                     of the leading edge, the rise and decay seen along the front's path (frozen turbulence), the
+#                     peak at 10 m, the Wood et al. 2001 profile with height, the Gaussian across, get_wind_at's sum,
+#                     the speed bound, a spent front going, and the shader code against get_wind_at() (xvfb + Vulkan)
 #   --test=leaves     falling leaves (LeafFall3D, docs/ideas/wind.md): a broad leaf flutters down at about 1 m/s and
 #                     drifts sideways, a needle drops near straight, leaves carried by the wind settle, and the wind
 #                     lifts them again past the litter threshold
@@ -98,8 +102,8 @@ extends Node3D
 #   --sky-reprojection-block4  one pixel of each 4x4 block a frame (the default before 7 Dec)
 #   --sky-reprojection-settled  one 4x4 tile in 16 a frame, revealed sky at the 4x4 rate (reprojection_block 16x16 Settled)
 #   --no-sky-view-table  the sky marches the whole air per pixel (WeatherMap3D.sky_view_table off)
-#   --cell-table      clouds views: each cell's draw read from a table baked once a frame (WeatherMap3D.cloud_cell_table)
-#   --sky-vis         clouds views: the clouds' sky light probes baked round the camera (WeatherMap3D.cloud_sky_vis)
+#   --no-cell-table   clouds views: each cell's draw made per sample, not read from the table baked once a frame (WeatherMap3D.cloud_cell_table, on by default)
+#   --no-sky-vis      clouds views: the clouds' sky light probes computed per sample, not baked round the camera (WeatherMap3D.cloud_sky_vis, on by default)
 #   --no-cell-mask     clouds views: wc_cells walks every neighbouring cell (WeatherMap3D.cloud_cell_mask off)
 #   --no-cover-map    clouds views: the sky computes the cover noises per sample (WeatherMap3D.cloud_cover_map off)
 #   --no-cell-prune   clouds views: the single clouds' grid tests all nine neighbours (A/B for profiling)
@@ -141,6 +145,7 @@ var test := false
 var only_shelter := false
 var only_terrain := false
 var only_leaves := false
+var only_gust_fronts := false
 var only_lightning := false
 var only_haze := false
 var only_basics := false
@@ -262,6 +267,7 @@ func _ready() -> void:
 		elif a == "--test=shelter": test = true; only_shelter = true
 		elif a == "--test=terrain": test = true; only_terrain = true
 		elif a == "--test=leaves": test = true; only_leaves = true
+		elif a == "--test=gust_fronts": test = true; only_gust_fronts = true
 		elif a == "--test=lightning": test = true; only_lightning = true
 		elif a == "--test=haze": test = true; only_haze = true
 		elif a == "--test=basics": test = true; only_basics = true
@@ -294,6 +300,8 @@ func _ready() -> void:
 			await _terrain_tests()
 		elif only_leaves:
 			await _leaf_tests()
+		elif only_gust_fronts:
+			await _gust_front_tests()
 		elif only_lightning:
 			await _lightning_tests()
 		elif only_haze:
@@ -478,6 +486,7 @@ func _run_tests() -> void:
 	await _cloud_tests()
 	await _cloud_evolution_tests()
 	await _shelter_tests()
+	await _gust_front_tests()
 
 
 func _cloud_tests() -> void:
@@ -1472,8 +1481,8 @@ func _build_clouds() -> void:
 	weather.cloud_cover_map = not no_cover_map
 	weather.sky_view_table = not OS.get_cmdline_user_args().has("--no-sky-view-table")
 	weather.cloud_cell_mask = not OS.get_cmdline_user_args().has("--no-cell-mask")
-	weather.cloud_sky_vis = OS.get_cmdline_user_args().has("--sky-vis")
-	weather.cloud_cell_table = OS.get_cmdline_user_args().has("--cell-table")
+	weather.cloud_sky_vis = not OS.get_cmdline_user_args().has("--no-sky-vis")
+	weather.cloud_cell_table = not OS.get_cmdline_user_args().has("--no-cell-table")
 	weather.wind_speed = 6.0
 	weather.wind_direction = Vector2(0.6, -0.8)
 	weather.cloud_cover = 0.3 if view == "clouds_wide" else 0.45
@@ -2131,6 +2140,127 @@ void fragment() {
 	m.queue_free()
 	hill.queue_free()
 	await get_tree().physics_frame
+
+
+# Gust fronts (docs/ideas/gust-fronts.md). The front's envelope in time is seen along its path at one instant (a point
+# s m downstream has had the front for age - s / speed s), so the checks need no timing of frames.
+func _gust_front_tests() -> void:
+	var m := _new_map()
+	m.gust_intensity = 0.0
+	m.gust_patch_strength = 0.0
+	m.wind_speed = 0.0
+	await get_tree().physics_frame
+	var tally := [0, 0]
+	var check := func(cond: bool, what: String) -> void:
+		print(("PASS " if cond else "FAIL ") + what)
+		tally[0 if cond else 1] += 1
+	# A front 100 m/s fast, rise 1 s, decay 2 s, peak 12 m/s, 400 m deep, added 6 s along its way (its edge some 600 m on).
+	var speed := 100.0
+	var rise := 1.0
+	var decay := 2.0
+	var id: int = m.add_gust_front(Vector3(0, 0, 0), Vector2(1, 0), 12.0, 50.0, 3000.0, speed, rise, decay, 400.0, 6.0) # started 6 s along
+	check.call(m.get_gust_front_count() == 1 and id > 0, "add_gust_front returns an id and counts one front")
+	for i in 30:
+		await get_tree().physics_frame
+	get_tree().paused = true # the map's clock stops with the tree: every read below is one instant
+	# The leading edge: the farthest point along the path with any wind.
+	var edge := 0.0
+	for s in range(0, 1200, 1):
+		if m.get_gust_front_wind_at(Vector3(s, 0, 0), 10.0).x > 0.0:
+			edge = float(s)
+	var age := edge / speed
+	var ahead: Vector3 = m.get_gust_front_wind_at(Vector3(edge + 5.0, 0, 0), 10.0)
+	check.call(ahead.length() == 0.0 and edge > 590.0, "nothing ahead of the leading edge (edge %.0f m, the front's age %.2f s)" % [edge, age])
+	var at_peak: Vector3 = m.get_gust_front_wind_at(Vector3(edge - rise * speed, 0, 0), 10.0)
+	check.call(absf(at_peak.x - 12.0) < 0.6 and absf(at_peak.z) < 1e-4, "the peak (12 m/s at 10 m) rise x speed behind the edge: %.2f m/s, along the front" % at_peak.x)
+	var half_rise: Vector3 = m.get_gust_front_wind_at(Vector3(edge - 0.5 * rise * speed, 0, 0), 10.0)
+	check.call(absf(half_rise.x - 6.0) < 0.6, "half the peak halfway up the rise (linear ramp): %.2f m/s" % half_rise.x)
+	var one_decay: Vector3 = m.get_gust_front_wind_at(Vector3(edge - (rise + decay) * speed, 0, 0), 10.0)
+	check.call(absf(one_decay.x - 12.0 / exp(1.0)) < 0.6, "1/e of the peak one decay time later (exponential decay): %.2f m/s, expected %.2f" % [one_decay.x, 12.0 / exp(1.0)])
+	# With height: the Wood et al. 2001 profile, the nose at 0.18 depth, half the nose's speed at depth.
+	var p0 := Vector3(edge - rise * speed, 0, 0)
+	var w2: float = m.get_gust_front_wind_at(p0, 2.0).x
+	var w10: float = m.get_gust_front_wind_at(p0, 10.0).x
+	var wnose: float = m.get_gust_front_wind_at(p0, 0.1836 * 400.0).x
+	var wdepth: float = m.get_gust_front_wind_at(p0, 400.0).x
+	var wood := func(z: float) -> float: return 1.55 * pow(z / 400.0, 1.0 / 6.0) * (1.0 - _erf(0.70 * z / 400.0))
+	print("  with height: 2 m %.2f, 10 m %.2f, nose (73 m) %.2f, 400 m %.2f m/s" % [w2, w10, wnose, wdepth])
+	check.call(absf(w2 / w10 - wood.call(2.0) / wood.call(10.0)) < 0.01 and absf(wnose / w10 - wood.call(73.44) / wood.call(10.0)) < 0.01, "the profile with height follows Wood et al. 2001 (2 m / 10 m %.3f, nose / 10 m %.3f)" % [w2 / w10, wnose / w10])
+	check.call(absf(wdepth / wnose - 0.5) < 0.02, "half the nose's speed at the front's depth (%.3f)" % (wdepth / wnose))
+	var shallow: float = ClassDB.class_call_static("WeatherMap3D", "gust_front_profile", 0.1836 * 4.0, 4.0)
+	check.call(absf(shallow - 1.0) < 1e-4, "a shallow front (4 m, a train's slipstream) has its peak at its nose")
+	# Across: a Gaussian of half_width.
+	var side: float = m.get_gust_front_wind_at(p0 + Vector3(0, 0, 50.0), 10.0).x
+	check.call(absf(side / w10 - exp(-0.5)) < 0.01, "across the path a Gaussian: at one half width %.3f of the middle" % (side / w10))
+	# get_wind_at carries it on top of the map's own wind.
+	var total: Vector3 = m.get_wind_at(p0, 10.0)
+	check.call(total.distance_to(m.get_gust_front_wind_at(p0, 10.0)) < 0.01, "get_wind_at adds the front (calm map: %.2f m/s)" % total.x)
+	check.call(m.get_wind_speed_bound() >= wnose - 1e-3, "the wind speed bound holds the front's nose (%.2f >= %.2f)" % [m.get_wind_speed_bound(), wnose])
+
+	# The shader code against get_wind_at(), at the same instant (the tree is paused: the map's clock and its globals hold).
+	var vp := SubViewport.new()
+	vp.size = Vector2i(32, 32)
+	vp.use_hdr_2d = true
+	vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	vp.process_mode = Node.PROCESS_MODE_ALWAYS
+	add_child(vp)
+	var rect := ColorRect.new()
+	rect.size = Vector2(32, 32)
+	var sm := ShaderMaterial.new()
+	var sh := Shader.new()
+	sh.code = "shader_type canvas_item;\n" + m.get_wind_shader_code() + """
+void fragment() {
+	vec3 wp = vec3(mix(%f, %f, UV.x), 0.0, mix(-100.0, 100.0, UV.y));
+	COLOR = vec4(weather_wind(wp, 10.0) * 0.05 + 0.5, 1.0);
+}
+""" % [edge - 600.0, edge + 40.0]
+	sm.shader = sh
+	rect.material = sm
+	vp.add_child(rect)
+	for i in 3:
+		await RenderingServer.frame_post_draw
+	var img := vp.get_texture().get_image()
+	var worst := 0.0
+	var mean_err := 0.0
+	var cnt := 0
+	for y in range(2, 32, 6):
+		for x in range(0, 32, 2):
+			var wp := Vector3(lerp(edge - 600.0, edge + 40.0, (x + 0.5) / 32.0), 0.0, lerp(-100.0, 100.0, (y + 0.5) / 32.0))
+			var cpu: Vector3 = m.get_wind_at(wp, 10.0)
+			var c := img.get_pixel(x, y)
+			var e := ((Vector3(c.r, c.g, c.b) - Vector3(0.5, 0.5, 0.5)) / 0.05).distance_to(cpu)
+			worst = maxf(worst, e)
+			mean_err += e
+			cnt += 1
+	check.call(worst < 0.25, "shader code against get_wind_at() across the front at %d points: mean difference %.3f m/s, worst %.3f m/s" % [cnt, mean_err / cnt, worst])
+	vp.queue_free()
+	get_tree().paused = false
+
+	# A spent front goes by itself: reach / speed + rise + 6 decay = 43 s here; a short one is gone in under a second.
+	m.remove_gust_front(id)
+	m.add_gust_front(Vector3.ZERO, Vector2(0, 1), 5.0, 10.0, 10.0, 100.0, 0.05, 0.05, 400.0)
+	for i in 60:
+		await get_tree().physics_frame
+	check.call(m.get_gust_front_count() == 0, "a spent front ends by itself, remove_gust_front removes one")
+	# A front started 5 s along: its leading edge already 5 x speed from the origin (a front 10 m/s fast, 2 s rise).
+	var aged: int = m.add_gust_front(Vector3.ZERO, Vector2(1, 0), 8.0, 50.0, 3000.0, 10.0, 2.0, 5.0, 400.0, 5.0)
+	get_tree().paused = true
+	var w30: Vector3 = m.get_gust_front_wind_at(Vector3(20, 0, 0), 10.0) # reached 3 s ago: 1 s past the rise
+	var w49: Vector3 = m.get_gust_front_wind_at(Vector3(49, 0, 0), 10.0)
+	var w52: Vector3 = m.get_gust_front_wind_at(Vector3(52, 0, 0), 10.0)
+	get_tree().paused = false
+	check.call(w52.length() == 0.0 and w49.x > 0.0 and absf(w30.x - 8.0 * exp(-1.0 / 5.0)) < 0.3, "age starts a front along its way (edge at 50 m, %.2f m/s 30 m behind it)" % w30.x)
+	m.remove_gust_front(aged)
+	print("gust fronts: %d passed, %d failed" % [tally[0], tally[1]])
+	m.queue_free()
+	await get_tree().physics_frame
+
+
+# Abramowitz and Stegun 7.1.26, as the engine's shader code (error under 1.5e-7).
+func _erf(x: float) -> float:
+	var t := 1.0 / (1.0 + 0.3275911 * absf(x))
+	var y := 1.0 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * exp(-x * x)
+	return signf(x) * y
 
 
 func _leaf_tests() -> void:

@@ -426,6 +426,18 @@ public:
 		RID mesh_instance; //only used for meshes and when skeleton/blendshapes exist
 		// Internal instances drawing the base mesh's parts (mesh_set_parts), following this one's state.
 		LocalVector<RID> part_instances;
+		RID parts_mesh; // The mesh whose parts part_instances draw (a MultiMesh's mesh can change under it).
+		// This is such a part: a part MultiMesh drawn under its base MultiMesh's records (RenderGeometryInstance::
+		// set_assembly_part()), or (assembly_single_owner) the base is the part MultiMesh of a single instance's mesh.
+		RID assembly_part;
+		bool assembly_single_owner = false;
+		RID assembly_owner_mesh; // Of a single instance's part: that instance's mesh.
+		// A part only the path tracer draws (mesh_set_parts_ray_planes(): a plant's far planes); raster skips it
+		// (RenderGeometryInstance::set_ray_only()).
+		bool ray_only = false;
+		// Nonzero on a mesh with parts and its part instances alike: the id under which renderers keep them in step
+		// (RenderGeometryInstance::set_assembly_group()).
+		uint32_t assembly_group = 0;
 		// Instance shader parameters set on it, handed to its parts (which declare their own).
 		HashMap<StringName, Variant> part_shader_parameters;
 
@@ -433,6 +445,8 @@ public:
 		bool teleported = false;
 
 		float lod_bias;
+		// Transmittance (smoke) shadow: the peak optical depth of one fully opaque particle (0: casts none).
+		float transmittance_shadow_density = 0.0f;
 
 		bool ignore_occlusion_culling;
 		bool ignore_all_culling;
@@ -442,6 +456,8 @@ public:
 		RSE::ShadowCastingSetting cast_shadows;
 		BitField<RSE::ShadowRenderer> shadow_renderers = RSE::SHADOW_RENDERER_ALL;
 		RSE::RTBlasUpdate rt_blas_update = RSE::RT_BLAS_UPDATE_AUTO;
+		bool rt_rest_variant_source = false; // Linked as another instance's rest variant.
+		uint64_t rt_rest_variant_set = 0; // instance_set_rt_rest_variants(): key of its set in rt_rest_variant_sets.
 
 		bool casts_shadow_in(RSE::ShadowRenderer p_renderer) const { return is_shadow_cast_by(cast_shadows, shadow_renderers, p_renderer); }
 
@@ -510,6 +526,11 @@ public:
 		// Most metres a vertex moves from rest by its material alone (wind sway); below 0 unknown. A caster
 		// animated by its material alone counts as still in a cached cascade whose texel exceeds four times it.
 		float vertex_motion_bound = -1.0f;
+		// A MultiMesh with instance bones (rigged trees): its record writes are poses. With a vertex_motion_bound they are
+		// sway within it, as a swaying material's (_pose_sway()), not a change.
+		bool pose_records = false;
+		// Queued by pose writes alone (_instance_queue_update()): the update moves no cached shadow.
+		bool update_pose_only = false;
 		// The frame it entered a scenario.
 		uint64_t placed_frame = 0;
 
@@ -524,10 +545,13 @@ public:
 			Instance *instance = (Instance *)tracker->userdata;
 			switch (p_notification) {
 				case Dependency::DEPENDENCY_CHANGED_SKELETON_DATA:
-				case Dependency::DEPENDENCY_CHANGED_SKELETON_BONES:
-				case Dependency::DEPENDENCY_CHANGED_AABB: {
+				case Dependency::DEPENDENCY_CHANGED_SKELETON_BONES: {
 					singleton->_instance_queue_update(instance, true, false);
 
+				} break;
+				case Dependency::DEPENDENCY_CHANGED_AABB: {
+					// A MultiMesh's box follows its records: a pose's when they are sway.
+					singleton->_instance_queue_update(instance, true, false, singleton->_pose_sway(instance));
 				} break;
 				case Dependency::DEPENDENCY_CHANGED_MULTIMESH_VISIBLE_INSTANCES:
 				case Dependency::DEPENDENCY_CHANGED_MATERIAL: {
@@ -535,8 +559,9 @@ public:
 				} break;
 				case Dependency::DEPENDENCY_CHANGED_MULTIMESH_DATA: {
 					// Instance records written (with a custom AABB, nothing else tells): the instance changed,
-					// so cached shadows (still casters' layers and pages) see it move.
-					singleton->_instance_queue_update(instance, false, false);
+					// so cached shadows (still casters' layers and pages) see it move. Bone poses within the
+					// instance's vertex_motion_bound are sway instead (_shadow_caster_moving()).
+					singleton->_instance_queue_update(instance, false, false, singleton->_pose_sway(instance));
 				} break;
 				case Dependency::DEPENDENCY_CHANGED_MESH:
 				case Dependency::DEPENDENCY_CHANGED_PARTICLES:
@@ -654,7 +679,8 @@ public:
 	};
 
 	mutable SelfList<Instance>::List _instance_update_list;
-	void _instance_queue_update(Instance *p_instance, bool p_update_aabb, bool p_update_dependencies = false) const;
+	void _instance_queue_update(Instance *p_instance, bool p_update_aabb, bool p_update_dependencies = false, bool p_pose = false) const;
+	_FORCE_INLINE_ static bool _pose_sway(const Instance *p_instance) { return p_instance->pose_records && p_instance->vertex_motion_bound >= 0.0f; }
 
 	struct InstanceGeometryData : public InstanceBaseData {
 		RenderGeometryInstance *geometry_instance = nullptr;
@@ -1288,6 +1314,16 @@ public:
 	virtual void instance_geometry_set_shadow_renderers(RID p_instance, BitField<RSE::ShadowRenderer> p_renderers);
 	void _instance_update_shadow_casting(Instance *p_instance);
 	virtual void instance_geometry_set_rt_blas_update(RID p_instance, RSE::RTBlasUpdate p_update);
+	virtual void instance_set_rt_rest_variants(RID p_instance, const TypedArray<RID> &p_variants);
+	// Rest variant sets by key (hash of their RIDs), shared by every instance linked to the same variants.
+	struct RTRestVariantSet {
+		Vector<RID> variants;
+		uint32_t refs = 0;
+	};
+	HashMap<uint64_t, RTRestVariantSet> rt_rest_variant_sets;
+	HashMap<uint64_t, LocalVector<RenderGeometryInstance *>> rt_rest_variant_frame_sets; // Resolved per rendered view.
+	void _rt_rest_variant_set_unref(uint64_t p_key);
+	void _rt_resolve_rest_variant_sets(PagedArray<RenderGeometryInstance *> &r_rt_instances);
 	virtual void instance_geometry_set_material_override(RID p_instance, RID p_material);
 	virtual void instance_geometry_set_material_overlay(RID p_instance, RID p_material);
 
@@ -1295,6 +1331,11 @@ public:
 
 	virtual void instance_geometry_set_lightmap(RID p_instance, RID p_lightmap, const Rect2 &p_lightmap_uv_scale, int p_slice_index);
 	virtual void instance_geometry_set_lod_bias(RID p_instance, float p_lod_bias);
+	virtual void instance_geometry_set_transmittance_shadow_density(RID p_instance, float p_density);
+	// The instances with a transmittance shadow density (smoke casters), gathered per render (_gather_smoke_casters()).
+	HashSet<Instance *> smoke_shadow_instances;
+	LocalVector<RendererSceneRender::SmokeShadowCaster> smoke_shadow_casters;
+	void _gather_smoke_casters(Scenario *p_scenario, uint32_t p_visible_layers);
 	virtual void instance_geometry_set_motion_bound(RID p_instance, float p_metres);
 	virtual void instance_geometry_bump_motion_version(RID p_instance);
 
@@ -1308,10 +1349,15 @@ public:
 	/* MESH PARTS */
 
 	HashMap<RID, Vector<RID>> mesh_parts; // Mesh -> MultiMeshes of its parts.
+	HashMap<RID, RID> mesh_ray_planes; // Mesh -> the MultiMesh of its parts' far planes (mesh_set_parts_ray_planes).
+	mutable LocalVector<RID> parts_refresh; // MultiMesh instances whose mesh changed: their parts are remade in update().
 	void _instance_update_parts(Instance *p_instance);
-	void _part_set_frame(RID p_part, const Transform3D &p_owner);
+	void _instance_set_assembly_group(Instance *p_instance, uint32_t p_group);
+	void _mesh_parts_changed(RID p_mesh);
 	virtual void mesh_set_parts(RID p_mesh, const TypedArray<RID> &p_multimeshes);
 	virtual TypedArray<RID> mesh_get_parts(RID p_mesh) const;
+	virtual void mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level);
+	virtual void mesh_set_parts_ray_planes(RID p_mesh, RID p_planes, float p_error);
 	virtual void mesh_parts_free(RID p_mesh);
 	virtual uint32_t get_pipeline_compilations(RSE::PipelineSource p_source);
 	virtual BitField<RSE::RenderingNotReadyReason> get_not_ready_reasons();
@@ -1363,6 +1409,11 @@ public:
 				// 2011, cull_hidden_casters), the receivers taken between these view depths, and grown by the soft
 				// shadows' widest blocker search.
 				bool masked = false;
+				// The GPU-culled MultiMesh records drawn into it culled to the receivers in the depth pre-pass (and, under
+				// volumetric fog, the froxels the screen reads): `masked` but also with fog, which leaves the CPU's off.
+				bool gpu_masked = false;
+				// Cached: its moving part may be culled to the receivers (the still part serves later views).
+				bool moving_masked = false;
 				real_t receiver_near = 0.0;
 				real_t receiver_far = 0.0;
 				real_t soft_expand = 0.0;
@@ -1378,6 +1429,11 @@ public:
 		uint32_t shadow_count;
 		// The directional cascades' casters culled by a receiver mask this frame (cull_hidden_casters).
 		bool receiver_mask = false;
+		// The GPU masks (per MultiMesh record, from the depth): also under volumetric fog, whose froxels mark them.
+		bool receiver_mask_gpu = false;
+		// With volumetric fog, the CPU's mask also counts the camera's air up to the fog's length as receivers
+		// (0: no fog).
+		real_t receiver_fog_length = 0.0;
 
 		struct SDFGI {
 			//have arrays here because SDFGI functions expects this, plus regions can have areas
@@ -1399,6 +1455,9 @@ public:
 		// The ray-traced instance lists are gathered: path tracing, or a raster frame's ray-traced GI tier
 		// (docs/ideas/raster-selective-rt-tier.md), which keeps raster shadows (rt_enabled false).
 		bool rt_gather = false;
+		// The raster draw reads the culled geometry list beyond screen overlays (pathtracing_uses_raster_list): when false,
+		// the per-instance pairing is left for later (its dirty flags stay set) and the occlusion buffer goes unused.
+		bool raster_list_used = true;
 		bool motion_bound_still = true; // cached_motion_bound: material-swayed casters under half a texel are still
 		AABB rt_aabb;
 		// Off-screen instances whose bounding sphere spans less than this ratio of radius to distance
@@ -1440,13 +1499,15 @@ public:
 
 	void _scene_cull_threaded(uint32_t p_thread, CullData *cull_data);
 	void _scene_cull(CullData &cull_data, InstanceCullResult &cull_result, uint64_t p_from, uint64_t p_to);
-	void _cull_hidden_shadow_casters(const Transform3D &p_cam_transform);
+	void _cull_hidden_shadow_casters(const Transform3D &p_cam_transform, const Projection &p_cam_projection);
 	static _FORCE_INLINE_ AABB _instance_bounds_aabb(const InstanceBounds &p_bounds) {
 		return AABB(Vector3(p_bounds.bounds[0], p_bounds.bounds[1], p_bounds.bounds[2]), Vector3(p_bounds.bounds[3] - p_bounds.bounds[0], p_bounds.bounds[4] - p_bounds.bounds[1], p_bounds.bounds[5] - p_bounds.bounds[2]));
 	}
 	static void _scene_particles_set_view_axis(RID p_particles, const Vector3 &p_axis, const Vector3 &p_up_axis);
 	// Requests simulation and view sorting for a visible particle system. Returns false when it is inactive.
 	bool _scene_particles_request_process(CullData &p_cull_data, RID p_particles);
+	// The occlusion buffer only serves the raster draw; path-traced frames without it skip its update and test.
+	bool _occlusion_culling_is_used(RID p_environment, RID p_viewport) const { return !scene_render->pathtracing_is_used(p_environment, p_viewport) || scene_render->pathtracing_uses_raster_list(); }
 	_FORCE_INLINE_ bool _visibility_parent_check(const CullData &p_cull_data, const InstanceData &p_instance_data);
 
 	bool _render_reflection_probe_step(Instance *p_instance, int p_step, int p_face_from = 0, int p_face_count = 6);

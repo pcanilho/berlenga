@@ -32,6 +32,8 @@
 
 #include "core/math/projection.h"
 #include "core/object/message_queue.h"
+#include "core/templates/hash_map.h"
+#include "core/templates/local_vector.h"
 #include "core/templates/paged_array.h"
 #include "servers/rendering/renderer_geometry_instance.h"
 #include "servers/rendering/rendering_server_types.h"
@@ -56,6 +58,8 @@ public:
 	virtual RenderGeometryInstance *geometry_instance_create(RID p_base) = 0;
 	virtual void geometry_instance_free(RenderGeometryInstance *p_geometry_instance) = 0;
 	virtual uint32_t geometry_instance_get_pair_mask() = 0;
+	// Mesh parts drawn under MultiMesh records (RenderGeometryInstance::set_assembly_part()).
+	virtual bool geometry_instance_supports_assembly_parts() const { return false; }
 
 	/* Lights matched up to Geometry Instances */
 	virtual uint32_t get_max_lights_total() = 0;
@@ -275,6 +279,9 @@ public:
 	int environment_get_pathtracing_max_bounces(RID p_env) const;
 	RSE::PathtracingDenoiser environment_get_pathtracing_denoiser(RID p_env) const;
 	virtual bool pathtracing_is_used(RID p_env, RID p_viewport) const { return false; }
+	// False when the path tracer draws only its screen overlays from the culled raster list (traced transparency):
+	// the cull then leaves out the raster-only work (pairing, occlusion buffer).
+	virtual bool pathtracing_uses_raster_list() const { return true; }
 	// A raster frame that traces its diffuse GI (docs/ideas/raster-selective-rt-tier.md): the culler gathers the
 	// ray-traced instance lists for it but keeps the raster shadow work.
 	virtual bool raytraced_gi_is_used(RID p_env, RID p_viewport) const { return false; }
@@ -309,6 +316,9 @@ public:
 	// Whether render_scene draws a shadow kept in two parts (RenderShadowData::cached). A renderer that
 	// does not is handed every caster in `instances`.
 	virtual bool supports_cached_shadows() const { return false; }
+	// Whether the renderer gives each record of a big MultiMesh its own visibility range (Forward+'s GPU cull). Only
+	// then may the culler keep a MultiMesh while any record may be in range; others fade the MultiMesh whole.
+	virtual bool supports_multimesh_record_ranges() const { return false; }
 
 	struct RenderShadowData {
 		RID light;
@@ -370,10 +380,24 @@ public:
 		uint32_t positional_light_count;
 	};
 
+	// A particle smoke caster of the transmittance (smoke) shadow (docs/ideas/smoke-shadows-six-way.md).
+	struct SmokeShadowCaster {
+		RID base; // particles, MultiMesh or mesh
+		RSE::InstanceType type = RSE::INSTANCE_NONE;
+		Transform3D transform;
+		AABB aabb; // world space
+		float density = 0.0f; // peak optical depth of one fully opaque particle
+	};
+	// The smoke casters of the next render_scene() (valid until it returns); renderers without smoke shadows ignore it.
+	virtual void set_smoke_shadow_casters(const SmokeShadowCaster *p_casters, uint32_t p_count) {}
+
 	struct RTCullData {
 		const PagedArray<RenderGeometryInstance *> *instances = nullptr;
 		const PagedArray<RID> *lights = nullptr;
 		const PagedArray<RID> *decals = nullptr;
+		// instance_set_rt_rest_variants(): per variant set key (RenderGeometryInstanceBase::rt_rest_variant_set), its
+		// variants' geometry instances in order, null where one was freed. They are also listed in instances.
+		const HashMap<uint64_t, LocalVector<RenderGeometryInstance *>> *rest_variant_sets = nullptr;
 	};
 
 	struct CameraData {

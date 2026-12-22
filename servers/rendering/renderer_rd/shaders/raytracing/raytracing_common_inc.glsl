@@ -27,6 +27,14 @@ layout(push_constant, std430) uniform RTLaunchBand {
 	uint orca_width_seed;
 	// The RT GI tier's variable rate: the history length at which a block counts as full (0: variable rate off).
 	uint hgi_full_len;
+	// Dynamic resolution (rendering/scaling_3d/dynamic_resolution, docs/ideas/dynamic-resolution.md): the frame is
+	// traced at a render size that can change every frame inside buffers allocated once at the largest (the internal
+	// size), as Unreal's view rect inside its buffer extent. The per-pixel stores that outlive the frame (light and
+	// indirect reuse reservoirs) are laid out on that allocation's grid, width in the low 16 bits and height in the
+	// high 16, so last frame's are still where it left them after a size change; 0: the launch size.
+	uint reuse_grid;
+	// Last frame's render size, packed the same way, for reprojecting into last frame's reservoirs; 0: this frame's.
+	uint prev_size;
 }
 rt_launch_band;
 // sample_end of the dispatch that only resolves the radiance cache (raygen, before the trace's bands).
@@ -43,6 +51,12 @@ rt_launch_band;
 #define RT_PASS_PATH_CAMERA 5u
 #define RT_PASS_PATH_BOUNCE 6u
 #define RT_PASS_PATH_FINISH 7u
+// rendering/pathtracing/path_core 2, wavefront (docs/ideas/pt-core-occupancy.md, Form B): a bounce is an extend pass (the
+// raygen traces the parked path's ray and its closest hit only records the hit, rt_wf_record()), the sort and the
+// material shade kernels (the closest hit compiled as a compute shader, RT_STAGE_SHADE, one per hit group), then a resume
+// pass (the raygen traces the shaded point's queued shadow and sky rays and takes the path on as a bounce pass would).
+#define RT_PASS_PATH_EXTEND 8u
+#define RT_PASS_PATH_RESUME 9u
 // Whether this launch is the trace, known at compile time: the reuse passes run only in their own variant
 // (RT_FLAG_IR_PASSES), so rt_launch_band.pass is read only there, to pick the pass.
 #define RT_IN_TRACE ((RT_FLAGS & RT_FLAG_IR_PASSES) == 0u)
@@ -73,6 +87,183 @@ uvec2 rt_launch_pixel() {
 }
 #define RT_LAUNCH_ID uvec3(rt_launch_pixel(), gl_LaunchIDEXT.z)
 #define RT_LAUNCH_SIZE uvec3(rt_launch_band.orca_phase == 1u ? (rt_launch_band.orca_width_seed & 0xffffu) : gl_LaunchSizeEXT.x, rt_launch_band.height, gl_LaunchSizeEXT.z)
+// The grid of the reservoirs that outlive the frame (RTLaunchBand.reuse_grid): a pixel's index is y * width + x, and
+// a slot holds width * height pixels, whatever this frame's render size.
+uvec2 rt_reuse_grid() {
+	return rt_launch_band.reuse_grid == 0u ? RT_LAUNCH_SIZE.xy : uvec2(rt_launch_band.reuse_grid & 0xffffu, rt_launch_band.reuse_grid >> 16u);
+}
+uint rt_reuse_index(ivec2 p_pixel) {
+	return uint(p_pixel.y) * rt_reuse_grid().x + uint(p_pixel.x);
+}
+// Last frame's render size (RTLaunchBand.prev_size).
+uvec2 rt_prev_size() {
+	return rt_launch_band.prev_size == 0u ? RT_LAUNCH_SIZE.xy : uvec2(rt_launch_band.prev_size & 0xffffu, rt_launch_band.prev_size >> 16u);
+}
+// Where p_pixel's surface was last frame in last frame's pixels, from its motion (screen UV, rt_motion_vector()): the
+// same UV at last frame's render size when that differs from this frame's (dynamic resolution).
+vec2 rt_prev_pixel(ivec2 p_pixel, vec2 p_motion) {
+	const uvec2 prev = rt_prev_size();
+	if (all(equal(prev, RT_LAUNCH_SIZE.xy))) {
+		return vec2(p_pixel) + 0.5 + p_motion * vec2(RT_LAUNCH_SIZE.xy);
+	}
+	return ((vec2(p_pixel) + 0.5) / vec2(RT_LAUNCH_SIZE.xy) + p_motion) * vec2(prev);
+}
+// Whether p_pixel lies inside last frame's render size.
+bool rt_prev_inside(ivec2 p_pixel) {
+	return all(greaterThanEqual(p_pixel, ivec2(0))) && all(lessThan(p_pixel, ivec2(rt_prev_size())));
+}
+
+#if defined(RT_STAGE_RAYGEN) || defined(RT_STAGE_CLOSEST_HIT)
+// rendering/pathtracing/path_core 1 and 2 (RT_PASS_PATH_*): each pixel's path between its dispatches, one 32-bit word a
+// field, field-major so a warp's loads and stores coalesce (rt_pq()). It holds a pool of whole rows (the path core runs
+// a pool through every pass, then the next; RenderRaytracing::path_pool_paths()), its planes' size in every path pass's
+// word 7 (rt_pq_capacity()). A 16-byte stand-in while the queue is unused. The closest hits read and write it only in
+// the wavefront passes (rt_wf_record(), the shade kernels).
+layout(set = 0, binding = 60, std430) restrict buffer PathQueueBuffer {
+	uint data[];
+}
+rt_path_queue;
+
+// The path queue (binding 60, rendering/pathtracing/path_core 1): field p_field of path p_path, field-major. A path holds
+// RT_PQ_BASE_WORDS words and RT_PQ_RECORD_WORDS per radiance cache training record it may keep (RenderRaytracing sizes
+// the queue with the same counts: RT_PATH_QUEUE_*_WORDS).
+#define RT_PQ_BASE_WORDS 33u
+#define RT_PQ_RECORD_WORDS 6u
+#define RT_PQ_STATUS 0u // bit 0 alive, bits 1-8 next segment, bit 9 sky NEE open, bit 10 replacement pending, 16-31 debug layers
+#define RT_PQ_RADIANCE 1u
+#define RT_PQ_THROUGHPUT 4u
+#define RT_PQ_FLAGS 7u
+#define RT_PQ_RNG 8u
+#define RT_PQ_HIT_T 9u
+#define RT_PQ_OFFSET_NORMAL 10u
+#define RT_PQ_NEXT_DIR 13u
+#define RT_PQ_BSDF_PDF 16u
+#define RT_PQ_SKY_WEIGHT 17u
+#define RT_PQ_RAY_ORIGIN 20u
+#define RT_PQ_RAY_DIR 23u
+#define RT_PQ_CONE 26u
+#define RT_PQ_MEDIUM 27u
+#define RT_PQ_MEDIUM_WORD 28u
+#define RT_PQ_REPLACE_T 29u
+#define RT_PQ_VOLUME_SCATTERS 30u
+#define RT_PQ_MEDIUM_SCATTERS 31u
+#define RT_PQ_RC_COUNT 32u
+#define RT_PQ_RC 33u // per record: key, radiance (3), throughput (2, fp16 pairs)
+
+// The planes' size (paths): the pool's, whole rows of the internal width.
+uint rt_pq_capacity() {
+	return rt_launch_band.hgi_full_len;
+}
+
+// The path of a pixel in its pool: pools are whole runs of capacity / width rows from row 0, so a pool's first path is
+// its first row's first pixel (render_forward_clustered_pt.cpp).
+uint rt_pq_local(uvec2 p_pixel) {
+	return (p_pixel.y % max(rt_pq_capacity() / RT_LAUNCH_SIZE.x, 1u)) * RT_LAUNCH_SIZE.x + p_pixel.x;
+}
+
+uint rt_pq(uint p_field, uint p_path) {
+	return p_field * rt_pq_capacity() + p_path;
+}
+
+void rt_pq_store(uint p_field, uint p_path, uint p_value) {
+	rt_path_queue.data[rt_pq(p_field, p_path)] = p_value;
+}
+
+uint rt_pq_load(uint p_field, uint p_path) {
+	return rt_path_queue.data[rt_pq(p_field, p_path)];
+}
+
+void rt_pq_store3(uint p_field, uint p_path, vec3 p_value) {
+	rt_pq_store(p_field, p_path, floatBitsToUint(p_value.x));
+	rt_pq_store(p_field + 1u, p_path, floatBitsToUint(p_value.y));
+	rt_pq_store(p_field + 2u, p_path, floatBitsToUint(p_value.z));
+}
+
+vec3 rt_pq_load3(uint p_field, uint p_path) {
+	return uintBitsToFloat(uvec3(rt_pq_load(p_field, p_path), rt_pq_load(p_field + 1u, p_path), rt_pq_load(p_field + 2u, p_path)));
+}
+
+// rendering/pathtracing/path_core 2 (wavefront, RT_PASS_PATH_EXTEND/RESUME): after the planes above, sized for
+// RT_PQ_FULL_WORDS whatever the records in use, the wavefront's region (RenderRaytracing sizes it the same way,
+// RT_PATH_WAVEFRONT_*). A header (per sort key: count, offset, cursor), the band's
+// sorted local paths, then RT_WF_FIELDS planes of a path each, for the pool (its first row the launch's offset_y in the
+// wavefront's passes, its plane size rt_pq_capacity()).
+// A sort key is hit group slot * 2 + bounce hit group (RT_BOUNCE_HIT_GROUP): one shade kernel each.
+#define RT_PQ_FULL_WORDS 57u // RT_PQ_RC + RT_PQ_RECORD_WORDS * RT_RC_MAX_RECORDS
+#define RT_WF_KEYS 8192u // two a hit group slot (SceneShaderRaytracing HIT_SBT_CAPACITY 4096)
+#define RT_WF_HDR_COUNT 0u
+#define RT_WF_HDR_OFFSET RT_WF_KEYS
+#define RT_WF_HDR_CURSOR (2u * RT_WF_KEYS)
+#define RT_WF_HDR_WORDS (3u * RT_WF_KEYS) // the kernels' indirect dispatches are a buffer of their own (raytracing_path_sort.glsl)
+// A recorded hit (the extend pass's closest hit writes it, the shade kernel reads it).
+#define RT_WF_KEY 0u
+#define RT_WF_CUSTOM_INDEX 1u
+#define RT_WF_GEOMETRY_INDEX 2u
+#define RT_WF_PRIMITIVE 3u
+#define RT_WF_CLUSTER 4u
+#define RT_WF_INSTANCE 5u
+#define RT_WF_HIT_KIND 6u
+#define RT_WF_HIT_T 7u
+#define RT_WF_ATTRIBS 8u // HitAttribs, 5 words
+#define RT_WF_OBJECT_TO_WORLD 13u // 12
+#define RT_WF_WORLD_TO_OBJECT 25u // 12
+#define RT_WF_RAY_ORIGIN 37u
+#define RT_WF_RAY_DIR 40u
+#define RT_WF_LSS 43u // swept spheres: the strip triangle's barycentrics (2), primitive, hit, offset (3)
+// What the shade kernel leaves for the resume pass, over the record (read first).
+#define RT_WF_TAIL 0u // bit 0 the hit reached its end (shadow queue to trace), bit 1 a peel layer, bit 2 a sky ray waits
+#define RT_WF_RADIANCE 1u // the path's radiance at the hit's end, the sky ray blocked
+#define RT_WF_RADIANCE_OPEN 4u // the same with the sky ray through
+#define RT_WF_LIGHT_SCALE 7u // shadow_light_scale (shade_and_bounce())
+#define RT_WF_RNG 10u // the random state the shadow queue is traced with
+#define RT_WF_SKY_RNG 11u // the random state the sky ray was to be traced with
+#define RT_WF_SKY_ORIGIN 12u
+#define RT_WF_SKY_DIR 15u
+#define RT_WF_REQ_COUNT 18u
+#define RT_WF_REQ 19u // RT_WF_REQ_WORDS a queued shadow ray (RTShadowRequest), at most 3
+#define RT_WF_REQ_WORDS 17u
+#define RT_WF_REQ_MAX 3u // RT_SHADOW_REQ_MAX (raytracing_lights_inc.glsl)
+#define RT_WF_PAYLOAD 70u // PathPayload (9 words): the hit's in the record, the shaded one after
+#define RT_WF_FIELDS 79u
+#define RT_WF_RECORD_T -1.5 // the extend pass's payload hit_t: record the hit (a miss writes -1)
+#define RT_WF_RECORDED_T -1.25 // the closest hit's answer: recorded, shade it later
+
+uint rt_wf_base() {
+	return rt_pq_capacity() * RT_PQ_FULL_WORDS;
+}
+
+// The pool's plane size (paths), and where field p_field of its local path p_local is.
+uint rt_wf_capacity() {
+	return rt_pq_capacity();
+}
+
+uint rt_wf(uint p_field, uint p_local) {
+	return rt_wf_base() + RT_WF_HDR_WORDS + rt_wf_capacity() * (1u + p_field) + p_local;
+}
+
+// The local path of a pixel: its path in the pool (the queue's planes and the wavefront's share it).
+uint rt_wf_local(uvec2 p_pixel) {
+	return rt_pq_local(p_pixel);
+}
+
+void rt_wf_store(uint p_field, uint p_local, uint p_value) {
+	rt_path_queue.data[rt_wf(p_field, p_local)] = p_value;
+}
+
+uint rt_wf_load(uint p_field, uint p_local) {
+	return rt_path_queue.data[rt_wf(p_field, p_local)];
+}
+
+void rt_wf_store3(uint p_field, uint p_local, vec3 p_value) {
+	rt_wf_store(p_field, p_local, floatBitsToUint(p_value.x));
+	rt_wf_store(p_field + 1u, p_local, floatBitsToUint(p_value.y));
+	rt_wf_store(p_field + 2u, p_local, floatBitsToUint(p_value.z));
+}
+
+vec3 rt_wf_load3(uint p_field, uint p_local) {
+	return uintBitsToFloat(uvec3(rt_wf_load(p_field, p_local), rt_wf_load(p_field + 1u, p_local), rt_wf_load(p_field + 2u, p_local)));
+}
+#endif // RT_STAGE_RAYGEN || RT_STAGE_CLOSEST_HIT
 
 #define SHADER_IS_SRGB false
 
@@ -107,7 +298,11 @@ uvec2 rt_launch_pixel() {
 // fails to link a specialization constant expression that joins two tests with a logical operator, 9 Dec).
 #define RT_FLAG_PATH_CORE (1u << 25)
 #define RT_PATH_CORE_VARIANT ((RT_FLAGS & RT_FLAG_PATH_CORE) != 0u)
-#define RT_PATH_BOUNCE_VARIANT ((RT_FLAGS & (RT_FLAG_PATH_CORE | (3u << 26))) == (RT_FLAG_PATH_CORE | (1u << 26)))
+// The bounce variants: sample mode 1 (path_core 1's bounce passes) or 2 (path_core 2's wavefront passes, which take a
+// bounce in an extend and a resume pass around the material shade kernels). One comparison: the mode plus one has bit 1
+// set for modes 1 and 2 only, times the path core bit.
+#define RT_PATH_BOUNCE_VARIANT (((((RT_FLAGS >> 26u) + 1u) & 2u) * ((RT_FLAGS >> 25u) & 1u)) != 0u)
+#define RT_PATH_WAVEFRONT_VARIANT ((RT_FLAGS & (RT_FLAG_PATH_CORE | (3u << 26))) == (RT_FLAG_PATH_CORE | (2u << 26)))
 #define RT_SCENE_ELIDES(m_flag) ((RT_FLAGS & (m_flag)) != 0u)
 
 // Unified TLAS masks: bit 0 = opaque camera lane, bit 1 = transparent camera
@@ -137,7 +332,14 @@ uvec2 rt_launch_pixel() {
 #define RT_GET_MAX_BOUNCES() ((RT_FLAGS >> RT_MAX_BOUNCES_SHIFT) & RT_MAX_BOUNCES_MASK)
 
 // Cull back faces by default; double-sided instances override via CULL_DISABLE flag.
+#ifdef RT_RADIANCE_OPAQUE
+// Timing only (BERLENGA_RT_RADIANCE_OPAQUE=1): camera and bounce rays take every candidate as opaque, so no any-hit
+// runs for them (cut-outs drawn solid); shadow rays are unchanged. The ceiling of an opaque open sea for those rays
+// (docs/ideas/water.md, "An opaque open sea per ray type").
+#define RT_RAY_FLAGS (gl_RayFlagsCullBackFacingTrianglesEXT | gl_RayFlagsOpaqueEXT)
+#else
 #define RT_RAY_FLAGS gl_RayFlagsCullBackFacingTrianglesEXT
+#endif
 
 // Indirect rays (bounces, caustic photons, the specular inline ray) read opacity micromaps in their two-state form:
 // unknown micro-triangles count as opaque, so alpha-tested foliage skips the any-hit (Indiana Jones and the Great
@@ -180,10 +382,56 @@ layout(set = 0, binding = 6, std140) uniform RaytracingParams {
 	// The cage record table's address (x low, y high) and the TLAS index of the cage block's first record (z): a cage
 	// tet entry shared by a MultiMesh's records (FLAG_CAGE_RECORD) finds the hit's record there.
 	uvec4 rt_cage_records;
+	// The rest tile table's address (x low, y high): per slot 8 words, the tile's instance data address (2), its
+	// layout, its rest records' address (2), the cage record table index of its first row and its live list's first
+	// word in the rest records. FLAG_REST_VARIANT entries read it.
+	uvec4 rt_rest_tiles;
 };
 
 float get_rt_param(uint idx) {
 	return rt_params[idx >> 2u][idx & 3u];
+}
+
+// The light a shadow ray has let through so far, rounded as its payload holds it between any-hits (path_pack(): half
+// floats), so the inline query (raytracing_shadow_inline_inc.glsl) and the pipeline's any-hit decide on equal values.
+vec3 rt_shadow_payload_round(vec3 p_transmittance) {
+	const vec3 t = clamp(p_transmittance, vec3(0.0), vec3(65504.0));
+	return max(vec3(unpackHalf2x16(packHalf2x16(t.rg)), unpackHalf2x16(packHalf2x16(vec2(t.b, 0.0))).x), vec3(0.0));
+}
+
+// Whether a shadow ray goes on past a caster that let r_transmittance of the light through so far (back light,
+// transmission, blended coverage); false stops it there, blocked. With rendering/pathtracing/shadow_transmittance_roulette
+// (RT_PARAM_SHADOW_ROULETTE) above 0, light below that share plays Russian roulette: kept with probability
+// light / threshold and divided by it, so the shadow keeps its expected value while a ray through a deep stack of thin
+// casters (a meadow toward a low sun) stops after a couple more of them instead of filtering through every one (Arvo
+// and Kirk 1990, "Particle Transport and Image Synthesis"; Novak et al. 2014 residual ratio tracking roulettes
+// transmittance the same way; Enderton et al. 2010 / Sun et al. 2025 take coverage stochastically on ray tracing
+// hardware). The draw hashes the ray and the candidate (instance, geometry, primitive), never a running state, so the
+// any-hit, its shadow callable and the inline query decide each candidate alike in any traversal order, and a frame
+// repeats exactly. Off: filtered down to 1e-3, as before.
+bool rt_shadow_transmittance_goes_on(inout vec3 r_transmittance, vec3 p_origin, vec3 p_direction, uint p_instance, uint p_geometry, uint p_primitive) {
+	const float threshold = get_rt_param(RT_PARAM_SHADOW_ROULETTE);
+	if (!(threshold > 0.0)) {
+		return max(r_transmittance.r, max(r_transmittance.g, r_transmittance.b)) > 1e-3;
+	}
+	r_transmittance = rt_shadow_payload_round(r_transmittance);
+	const float light = max(r_transmittance.r, max(r_transmittance.g, r_transmittance.b));
+	if (light >= threshold) {
+		return true;
+	}
+	if (!(light > 0.0)) {
+		return false;
+	}
+	const uvec3 o = floatBitsToUint(p_origin);
+	const uvec3 d = floatBitsToUint(p_direction);
+	uint h = pcg_hash(o.x ^ pcg_hash(o.y ^ pcg_hash(o.z ^ pcg_hash(d.x ^ pcg_hash(d.y ^ pcg_hash(d.z ^ uint(get_rt_param(RT_PARAM_FRAME_INDEX))))))));
+	h = pcg_hash(h ^ pcg_hash(p_instance ^ pcg_hash(p_geometry ^ pcg_hash(p_primitive))));
+	const float keep = light / threshold;
+	if (float(h >> 8u) * (1.0 / 16777216.0) >= keep) {
+		return false;
+	}
+	r_transmittance = rt_shadow_payload_round(r_transmittance / keep);
+	return true;
 }
 
 // RT_PARAM_SELF_SHADOW_MASK: low byte = the SELF_SHADOWING group bit, next byte = the tiny far lane's bit.
@@ -323,7 +571,11 @@ struct HitAttribs {
 	uint prev_pos_delta_yz; // packHalf2x16(delta.y, delta.z).
 #endif
 };
+#ifdef RT_STAGE_SHADE
+HitAttribs hit_attribs; // the recorded hit's (path_core 2 shade kernels)
+#else
 hitAttributeEXT HitAttribs hit_attribs;
+#endif
 #endif
 
 // The hit record a trace takes (traceRayEXT's sbtRecordOffset): bounce hit groups (rt_sbt_ray_type() in

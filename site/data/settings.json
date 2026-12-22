@@ -9,6 +9,14 @@
    "title": "Quality and performance"
   },
   {
+   "name": "rendering/pathtracing/curved_mirror_motion",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, the specular motion vectors DLSS Ray Reconstruction receives follow each reflector's curvature: a mirror of curvature k shows a point at distance d at virtual depth d / (1 + 2kd), magnified by the same ratio (thin mirror equation), so reflections in car bodies, chrome and curved panels move at the right speed instead of smearing.",
+   "page": "dlss-ray-reconstruction",
+   "title": "DLSS Ray Reconstruction"
+  },
+  {
    "name": "rendering/pathtracing/debug_heatmap_max_ticks",
    "type": "float",
    "default": "100000.0",
@@ -69,6 +77,12 @@
    "about": "One in this many BLAS updates of dynamic geometry is a full rebuild instead of a refit, restoring the BVH quality that refits slowly lose as particles spread."
   },
   {
+   "name": "rendering/pathtracing/dynamic_refit_area_ratio",
+   "type": "float",
+   "default": "1.5",
+   "about": "With `rendering/rendering_device/acceleration_structure/dynamic_compaction` on, dynamic geometry under `rt_blas_update` Auto is refitted instead of rebuilt every `rendering/pathtracing/dynamic_rebuild_interval_frames` updates, and rebuilt only when its bounds' surface area exceeds this many times the area at its last rebuild (spreading particles, large deformations)."
+  },
+  {
    "name": "rendering/pathtracing/emissive_lights",
    "type": "bool",
    "default": "true",
@@ -85,6 +99,12 @@
    "title": "Hair"
   },
   {
+   "name": "rendering/pathtracing/ignore_raster_only_discards",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, a custom shader whose every `discard` sits under a condition the path tracer never meets (a conjunction with `IN_BAKE_PASS`, or a camera cut-out through `camera_cutout_discard()`, which the path tracer applies by starting camera rays past the cut) is traced as opaque, with no any-hit or shadow callable of its own."
+  },
+  {
    "name": "rendering/pathtracing/indirect_reuse",
    "type": "bool",
    "default": "false",
@@ -93,10 +113,94 @@
    "title": "Lighting"
   },
   {
+   "name": "rendering/pathtracing/indirect_reuse_adaptive_neighbors",
+   "type": "bool",
+   "default": "false",
+   "about": "With `rendering/pathtracing/indirect_reuse` on, pixels whose reused history is full resample with two spatial neighbours instead of three, which cuts the cost of the spatial passes."
+  },
+  {
+   "name": "rendering/pathtracing/indirect_reuse_duplication_cap",
+   "type": "bool",
+   "default": "true",
+   "about": "With `rendering/pathtracing/indirect_reuse_enhanced` on, shortens a pixel's reused history where many pixels around it carry copies of the same sample (duplication maps: Lin et al. 2026)."
+  },
+  {
    "name": "rendering/pathtracing/indirect_reuse_enhanced",
    "type": "bool",
    "default": "false",
    "about": "With `rendering/pathtracing/indirect_reuse` on, applies the reuse rules of ReSTIR PT Enhanced (Lin, Kettunen and Wyman, I3D 2026)."
+  },
+  {
+   "name": "rendering/pathtracing/indirect_reuse_guiding",
+   "type": "bool",
+   "default": "false",
+   "about": "With `rendering/pathtracing/indirect_reuse` on, guides the first bounce of rough surfaces by the directions the reuse keeps (ReSTIR PG: Zeng et al. 2025)."
+  },
+  {
+   "name": "rendering/pathtracing/indirect_reuse_neighbor_selection",
+   "type": "bool",
+   "default": "false",
+   "about": "With `rendering/pathtracing/indirect_reuse` on, picks the neighbours each pixel reuses from by how alike their surfaces are (compatibility-guided neighbour selection: Junkins et al. 2026)."
+  },
+  {
+   "name": "rendering/pathtracing/indirect_reuse_temporal_fallback",
+   "type": "bool",
+   "default": "false",
+   "about": "With `rendering/pathtracing/indirect_reuse` on, a pixel that finds no history for its surface (newly uncovered when the camera or an object moves, or at the frame's edge) takes last frame's reused light at the same pixel instead, as NVIDIA's RTXDI does."
+  },
+  {
+   "name": "rendering/pathtracing/indirect_reuse_temporal_visibility_shortcut",
+   "type": "bool",
+   "default": "false",
+   "about": "With `rendering/pathtracing/indirect_reuse` on, a pixel reusing last frame's light for the same surface trusts the visibility that light was found with instead of tracing two visibility rays again, as NVIDIA's RTXDI does in its temporal passes."
+  },
+  {
+   "name": "rendering/pathtracing/indirect_reuse_variable_rate",
+   "type": "bool",
+   "default": "false",
+   "about": "With `rendering/pathtracing/indirect_reuse` on and one sample per pixel, variable rate ray tracing (as in Call of Duty: Modern Warfare 4): pixels whose reused history is settled trace their diffuse bounce only some frames, keeping the average cost at `rendering/pathtracing/indirect_reuse_variable_rate_budget`."
+  },
+  {
+   "name": "rendering/pathtracing/indirect_reuse_variable_rate_budget",
+   "type": "float",
+   "default": "0.75",
+   "about": "The average cost of a pixel that takes the diffuse bounce, in samples, that `rendering/pathtracing/indirect_reuse_variable_rate` keeps, in steps of 1/16."
+  },
+  {
+   "name": "rendering/pathtracing/inline_shadow_call_batch",
+   "type": "int",
+   "default": "2",
+   "about": "When above `0`, an inline shadow ray (see `rendering/pathtracing/inline_shadow_callables`) gathers up to this many surfaces of custom shaders it passes while it walks the acceleration structure, and runs each shader's shadow test once after the walk, for all of its surfaces, instead of once per surface during it.",
+   "page": "lighting",
+   "title": "Lighting"
+  },
+  {
+   "name": "rendering/pathtracing/inline_shadow_callables",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, an inline shadow ray (see `rendering/pathtracing/inline_shadow_rays`) that meets a surface of a custom shader with its own any-hit pass (alpha scissor, transparency, `TRANSMISSION` or `BACKLIGHT`, such as grass and leaves) runs that shader's any-hit code as a callable shader and stays inline."
+  },
+  {
+   "name": "rendering/pathtracing/inline_shadow_rays",
+   "type": "bool",
+   "default": "false",
+   "about": "If `true`, the path tracer's shadow rays are inline ray queries: the shader that shades a point walks the acceleration structure itself, with no any-hit shader launched per candidate and no payload."
+  },
+  {
+   "name": "rendering/pathtracing/inline_shadow_rays_auto",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, shadow rays are inline ray queries (as with `rendering/pathtracing/inline_shadow_rays`) in the frames where they can decide every candidate themselves: no material traced in the last frame needs its own any-hit code for shadows (a custom shader's cut-out that is not its albedo's alpha, transparency, `TRANSMISSION` or `BACKLIGHT`), and the scene has no procedural primitives or linear swept spheres.",
+   "page": "lighting",
+   "title": "Lighting"
+  },
+  {
+   "name": "rendering/pathtracing/inline_shadow_rays_auto_batched",
+   "type": "bool",
+   "default": "false",
+   "about": "If `true`, `rendering/pathtracing/inline_shadow_rays_auto` also makes shadow rays inline in frames where custom shaders need their own any-hit code for shadows (such as grass with `BACKLIGHT`), as long as `rendering/pathtracing/inline_shadow_callables` is on and `rendering/pathtracing/inline_shadow_call_batch` is above `0`: the ray gathers those surfaces as it walks the acceleration structure and runs each shader's shadow test once after the walk.",
+   "page": "lighting",
+   "title": "Lighting"
   },
   {
    "name": "rendering/pathtracing/light_reuse",
@@ -123,6 +227,18 @@
    "title": "Materials"
   },
   {
+   "name": "rendering/pathtracing/bounce_hit_groups",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, each material's hit shaders are built a second time for the rays that leave a surface (bounces, shadow rays and the like), with `RAY_IS_PRIMARY` fixed to `false` and everything only the camera's hit does (guides, depth, light reuse) left out."
+  },
+  {
+   "name": "rendering/pathtracing/bounce_light_selection",
+   "type": "bool",
+   "default": "false",
+   "about": "If `true`, a point a path reaches after a diffuse bounce traces one light ray instead of two: its light sample (the sun or a lamp) and its sky sample are both drawn and weighed as before, then one of them is kept with a probability in proportion to the light it would bring if nothing were in the way, and only its shadow ray is traced."
+  },
+  {
    "name": "rendering/pathtracing/caustics",
    "type": "bool",
    "default": "true",
@@ -145,12 +261,64 @@
    "title": "Water"
   },
   {
+   "name": "rendering/pathtracing/caustics_volume",
+   "type": "bool",
+   "default": "false",
+   "about": "If `true`, `rendering/pathtracing/caustics` also lights the water itself: the sun focused by the waves runs down through it in shafts, seen from under the surface.",
+   "page": "water",
+   "title": "Water"
+  },
+  {
    "name": "rendering/pathtracing/clearcoat",
    "type": "bool",
    "default": "true",
    "about": "If `true`, the path tracer traces the clear coat of materials (`BaseMaterial3D.clearcoat_enabled`, or `CLEARCOAT` in a shader) as the rasterizer shades it: a thin glossy dielectric layer over the surface, reflecting about 4% of light head-on and more at grazing angles, on the mesh's normal without the normal map.",
    "page": "materials",
    "title": "Materials"
+  },
+  {
+   "name": "rendering/pathtracing/cluster_acceleration_structures",
+   "type": "bool",
+   "default": "false",
+   "about": "If `true`, animated surfaces the path tracer captures (wind-animated plants and other `vertex()` motion, per instance or as a merged MultiMesh) are traced from cluster acceleration structures (RTX Mega Geometry, Vulkan `VK_NV_cluster_acceleration_structure`) and rebuilt on the GPU every frame, instead of refitting a triangle BLAS under `rendering/pathtracing/dynamic_blas_update_triangle_budget`.",
+   "page": "open-worlds",
+   "title": "Open worlds"
+  },
+  {
+   "name": "rendering/pathtracing/cluster_lod",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, a captured surface whose mesh has a cluster LOD hierarchy (built with the GPU-driven cluster data) is traced, on cluster acceleration structures, from the clusters fine enough for the camera's view: each frame and per instance, every part of the mesh takes the coarsest level whose simplification error stays under `rendering/pathtracing/cluster_lod_pixel_error` on screen, as Nanite and RTX Mega Geometry pick them.",
+   "page": "open-worlds",
+   "title": "Open worlds"
+  },
+  {
+   "name": "rendering/pathtracing/cluster_lod_budget_mb",
+   "type": "float",
+   "default": "2048.0",
+   "about": "Memory, in MiB, that the cluster acceleration structures of animated surfaces should stay under.",
+   "page": "open-worlds",
+   "title": "Open worlds"
+  },
+  {
+   "name": "rendering/pathtracing/cluster_lod_pixel_error",
+   "type": "float",
+   "default": "1.0",
+   "about": "The largest simplification error, in pixels of the output height, that `rendering/pathtracing/cluster_lod` lets a cluster show.",
+   "page": "open-worlds",
+   "title": "Open worlds"
+  },
+  {
+   "name": "rendering/pathtracing/cluster_lod_static",
+   "type": "bool",
+   "default": "false",
+   "about": "If `true`, with `rendering/pathtracing/cluster_lod`, static surfaces whose mesh has a cluster LOD hierarchy are traced at cached cuts of it: up to 8 levels per mesh, each a uniform simplification error built once into its own BLAS, and each instance takes the coarsest level whose error, seen from the camera at the nearest point of its bounds, stays within `rendering/pathtracing/cluster_lod_pixel_error`."
+  },
+  {
+   "name": "rendering/pathtracing/cluster_merged_multimesh",
+   "type": "bool",
+   "default": "false",
+   "about": "If `true`, with `rendering/pathtracing/cluster_acceleration_structures`, captured MultiMesh merges (animated copies traced as one BLAS) also trace cluster BLASes, which means capturing, merging and instantiating every copy every frame."
   },
   {
    "name": "rendering/pathtracing/cull_max_distance",
@@ -177,6 +345,18 @@
    "title": "Open worlds"
   },
   {
+   "name": "rendering/pathtracing/mesh_lod_per_record",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true` and `rendering/pathtracing/mesh_lod` is on, each instance of a MultiMesh traced with its own top-level entry (see `rendering/pathtracing/multimesh_merged_blas_max_triangles`) traces the level of detail the rasterizer would draw that instance at on its own, from its bounds and scale, so the far copies of a wide field of plants or rocks trace their coarser levels while the near ones keep full detail."
+  },
+  {
+   "name": "rendering/pathtracing/mesh_lod_ray_planes",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true` and `rendering/pathtracing/mesh_lod` is on, far instances of a MultiMesh whose mesh has `ArrayMesh.ray_planes` trace those planes in place of the mesh's parts (see `RenderingServer.mesh_set_parts_ray_planes`)."
+  },
+  {
    "name": "rendering/pathtracing/offscreen_record_cull",
    "type": "bool",
    "default": "true",
@@ -185,12 +365,82 @@
    "title": "Rocks"
   },
   {
+   "name": "rendering/pathtracing/path_core",
+   "type": "int",
+   "default": "0",
+   "about": "How the path tracer runs each frame's paths.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance"
+  },
+  {
    "name": "rendering/pathtracing/persistent_instances",
    "type": "bool",
-   "default": "false",
+   "default": "true",
    "about": "If `true`, each traced mesh instance keeps its acceleration-structure instances and geometry data from frame to frame, and only instances that changed (moved, changed material, mesh, layers or visibility) are written again.",
    "page": "open-worlds",
    "title": "Open worlds"
+  },
+  {
+   "name": "rendering/pathtracing/precompile/cache_links",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, the link that joins the path tracer's pipeline libraries into one pipeline also goes through the pipeline cache, so the next launch of the same build can take it from the cache."
+  },
+  {
+   "name": "rendering/pathtracing/precompile/general_shader_library",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, the path tracer's ray generation and miss shaders are compiled once into a pipeline library of their own, kept like the materials' hit group libraries, so a rebuild for new materials only compiles those materials and links."
+  },
+  {
+   "name": "rendering/pathtracing/precompile/max_variants",
+   "type": "int",
+   "default": "4",
+   "about": "How many of the recorded path tracing pipeline variants are built at start-up when `rendering/pathtracing/precompile/recorded_variants` is on, the most traced first."
+  },
+  {
+   "name": "rendering/pathtracing/precompile/on_cpu_device",
+   "type": "bool",
+   "default": "false",
+   "about": "If `true`, recorded variants and parallel hit group builds are also used on a CPU Vulkan device (such as lavapipe)."
+  },
+  {
+   "name": "rendering/pathtracing/precompile/parallel_hit_groups",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, when the path tracing pipeline is rebuilt for new materials, each new material's hit shaders and hit group library are compiled on their own thread and then linked, instead of one after another."
+  },
+  {
+   "name": "rendering/pathtracing/precompile/predict_scene_features",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, the BaseMaterial3D features the last launch's scene used (see `rendering/pathtracing/scene_feature_elision`) are recorded in the shader cache, and while the next launch loads, its path tracing variant keeps them compiled in even before their materials arrive."
+  },
+  {
+   "name": "rendering/pathtracing/precompile/recorded_hit_groups",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, the code of each material's path tracing hit group is saved beside the shader cache, and the next launch builds the hit groups of every material the scene used last time at start-up, before those materials load."
+  },
+  {
+   "name": "rendering/pathtracing/precompile/recorded_variants",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, the path tracing pipeline variants a project traces (its sample count, bounces, denoiser and the material features in use) are recorded in the shader cache, and on the next launch on the same device path tracing is set up on the first rendered frame and those variants are built in the background, as Unreal's bundled PSO cache does."
+  },
+  {
+   "name": "rendering/pathtracing/pt_only_culling",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, path-traced frames with traced transparency (`rendering/pathtracing/max_transparency_layers` above `0`) leave out the culling work only the raster draw reads: per-instance pairing (voxel GI, lightmap probes, projectors), the occlusion buffer and the render list walk over instances without a screen overlay.",
+   "page": "open-worlds",
+   "title": "Open worlds"
+  },
+  {
+   "name": "rendering/pathtracing/raygen_inline_shadows",
+   "type": "bool",
+   "default": "false",
+   "about": "If `true` and `rendering/pathtracing/inline_shadow_rays` is on, the shadow rays the path tracer casts outside surface shading (light scattered in haze, water and simulated gas, the transparent pass's light cache, light leaving subsurface scattering) are inline ray queries as well, decided exactly as the traced ones."
   },
   {
    "name": "rendering/pathtracing/scene_feature_elision",
@@ -205,10 +455,60 @@
    "about": "If `true` and `rendering/pathtracing/use_shader_execution_reordering` is in use, each path's hit is reordered with a hint from its material (light passing through it, hair fibres), so threads that shade alike run together."
   },
   {
+   "name": "rendering/pathtracing/ser_termination_hint",
+   "type": "bool",
+   "default": "false",
+   "about": "If `true` and `rendering/pathtracing/use_shader_execution_reordering` is on, the path tracer also tells the reordering which bounce hits will likely end their path in `rendering/pathtracing/radiance_cache` (by the same tests the hit makes, short of the cell's own state), so that the threads that only read a cell and return run together, apart from those that run the material and trace on."
+  },
+  {
+   "name": "rendering/pathtracing/specular_filtering",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, the path tracer widens a surface's specular lobe by the spread of normals that a sample's footprint (its ray cone) covers on curved geometry, as the rasterizer's `rendering/anti_aliasing/screen_space_roughness_limiter/enabled` does from screen derivatives (Tokuyoshi and Kaplanyan's geometric specular antialiasing).",
+   "page": "materials",
+   "title": "Materials"
+  },
+  {
+   "name": "rendering/pathtracing/tet_cage_async_build",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, tetrahedral cages (`rendering/pathtracing/tet_cages`) are built on worker threads, and each lands over a few frames (its cage levels are uploaded, then its acceleration structures are built, under `rendering/pathtracing/tet_cage_upload_budget_mb` a frame) once its build is done."
+  },
+  {
+   "name": "rendering/pathtracing/tet_cage_upload_budget_mb",
+   "type": "int",
+   "default": "8",
+   "about": "With `rendering/pathtracing/tet_cage_async_build`, the megabytes of finished tetrahedral cages a frame uploads and builds acceleration structures for."
+  },
+  {
+   "name": "rendering/pathtracing/tet_cage_lod",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, each moving copy traced through a tetrahedral cage (`rendering/pathtracing/tet_cages`) uses the coarsest level of its cage whose motion stays within `rendering/pathtracing/tet_cage_lod_pixel_error` of the finest one at its distance."
+  },
+  {
+   "name": "rendering/pathtracing/tet_cage_lod_pixel_error",
+   "type": "float",
+   "default": "1.0",
+   "about": "The error, in pixels at the copy's distance, that `rendering/pathtracing/tet_cage_lod` allows a coarser cage level against the finest one."
+  },
+  {
    "name": "rendering/pathtracing/tet_cages",
    "type": "bool",
    "default": "false",
    "about": "Path traces static surfaces whose shader has `render_mode rt_vertex_far_rest` through a tetrahedral cage (Gruen et al., \"Ray Tracing Massive Amounts of Animated Geometry\", HPG 2026): the mesh's bounds are cut into a grid, each cell holding geometry into six tetrahedra, and each tetrahedron's piece of the mesh gets one BLAS, built once and shared by every instance of the mesh."
+  },
+  {
+   "name": "rendering/pathtracing/tiny_far_cull",
+   "type": "bool",
+   "default": "false",
+   "about": "If `true`, opaque instances that look smaller than `rendering/pathtracing/tiny_far_cull_pixels` from the camera leave the path tracer's shadow and bounce rays, as film renderers and Unreal's ray tracing culling angle do with sub-pixel detail."
+  },
+  {
+   "name": "rendering/pathtracing/tiny_far_cull_pixels",
+   "type": "float",
+   "default": "4.0",
+   "about": "The size, in output pixels across an instance's bounding sphere (stretched by the sun's shadow length, see `rendering/pathtracing/tiny_far_cull`), below which `rendering/pathtracing/tiny_far_cull` leaves it out of shadow and bounce rays."
   },
   {
    "name": "rendering/pathtracing/transmission",
@@ -235,6 +535,24 @@
    "title": "Lighting"
   },
   {
+   "name": "rendering/pathtracing/radiance_cache_before_material",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, a bounce that `rendering/pathtracing/radiance_cache` ends reads its cell before the surface's material runs, so neither the material nor its light sampling is paid there."
+  },
+  {
+   "name": "rendering/pathtracing/radiance_cache_every_bounce",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, `rendering/pathtracing/radiance_cache` works at every bounce, as NVIDIA's SHaRC: paths read a cell at any rough surface past the first hit once the path's footprint there covers half a cell, the pixels that train record up to four surfaces of each path and end in the cache after one to three bounces, and one pixel in sixteen trains."
+  },
+  {
+   "name": "rendering/pathtracing/radiance_cache_per_frame",
+   "type": "bool",
+   "default": "false",
+   "about": "If `true`, a radiance cache rebuilt every frame with no history (EA SEED's ORCA) adds to `rendering/pathtracing/radiance_cache`: the frame is traced in two passes."
+  },
+  {
    "name": "rendering/pathtracing/relative_origin_grid",
    "type": "float",
    "default": "64.0",
@@ -243,12 +561,82 @@
    "title": "Open worlds"
   },
   {
+   "name": "rendering/pathtracing/shadow_single_site",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, the closest hit shader queues the shadow rays of its light samples (directional, positional and emissive) and traces them from one place, instead of each sample carrying its own inlined copy of the shadow query."
+  },
+  {
+   "name": "rendering/pathtracing/shadow_call_compact",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, the shader that runs a custom material's shadow test for an inline shadow ray (see `rendering/pathtracing/inline_shadow_callables`) inverts the object's transform itself rather than being handed it, so less has to be kept across the call."
+  },
+  {
+   "name": "rendering/pathtracing/shadow_fallback_elision",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true` and `rendering/pathtracing/scene_feature_elision` is on, while the scene holds no procedural primitive and `rendering/pathtracing/linear_swept_spheres` is off, the path tracer's hit shaders are built without the traced fallback that inline shadow rays need only for those casters."
+  },
+  {
+   "name": "rendering/pathtracing/shadow_ray_skip_unlit",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, the path tracer traces no shadow ray toward a light that would add nothing to the point even if nothing were in the way (a lamp behind the surface, outside the material's lobe)."
+  },
+  {
+   "name": "rendering/pathtracing/shading_normal_adaptation",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, the path tracer keeps a surface's shading normal (normal maps, bent normals) at grazing views and only adapts it where its mirror reflection of the view would go below the surface, as NVIDIA Iray does.",
+   "page": "materials",
+   "title": "Materials"
+  },
+  {
+   "name": "rendering/pathtracing/shadow_resolve_at_end",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true` and `rendering/pathtracing/shadow_single_site` is on, the closest hit shader traces its queued shadow rays at its very end, after it has picked the next ray, rather than straight after the light samples."
+  },
+  {
+   "name": "rendering/pathtracing/shadow_transmittance_roulette",
+   "type": "float",
+   "default": "0.25",
+   "about": "Above `0`, a shadow ray filtered through back-lit, glass or blended casters (grass blades, leaves, curtains) goes on past one only while the light it still carries exceeds this share; below it, Russian roulette keeps the ray with probability light / threshold and divides its light by that probability, or stops it there.",
+   "page": "lighting",
+   "title": "Lighting"
+  },
+  {
+   "name": "rendering/pathtracing/sky_light_sampling",
+   "type": "bool",
+   "default": "true",
+   "about": "Every shaded point that bounces also samples the sky as a light: a direction drawn by the sky's brightness from an equal-area importance map rebuilt each frame from the sky's radiance map, one ray to see whether a bounce would leave the scene that way, weighed against the bounce ray by multiple importance sampling."
+  },
+  {
    "name": "rendering/pathtracing/simulated_gas",
    "type": "bool",
    "default": "true",
    "about": "The path tracer traces simulated gas (smoke and fire from the PhysX module's Flow node) as a participating medium: light scatters inside it, it casts soft shadows, it shows in reflections, and fire emits light into the scene.",
    "page": "physics",
    "title": "Physics (PhysX 5)"
+  },
+  {
+   "name": "rendering/pathtracing/sky_after_trace",
+   "type": "bool",
+   "default": "true",
+   "about": "The sky the camera sees is drawn after the trace instead of before it."
+  },
+  {
+   "name": "rendering/pathtracing/sky_after_trace_mask",
+   "type": "bool",
+   "default": "true",
+   "about": "With `rendering/pathtracing/sky_after_trace`, the sky drawn after the trace shades only the pixels where camera rays reached it: a depth mask made from the trace's sky weight lets the sky's depth test skip every other pixel before the sky shader runs, as the rasterized sky skips pixels covered by geometry."
+  },
+  {
+   "name": "rendering/pathtracing/sky_band_beside_trace",
+   "type": "bool",
+   "default": "true",
+   "about": "The band of the sky's radiance map drawn each frame when the map is time-sliced (on the async compute queue) runs beside the path tracer's trace instead of before it: the trace never reads it, only the map's composition at the end of a cycle does."
   },
   {
    "name": "rendering/pathtracing/subsurface_scattering",
@@ -265,6 +653,26 @@
    "about": "Radius in metres that light travels under a surface with `rendering/pathtracing/subsurface_scattering` at a subsurface strength of `1.0`; the strength scales it.",
    "page": "materials",
    "title": "Materials"
+  },
+  {
+   "name": "rendering/pathtracing/medium_free_flight_first",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, a path inside a scattering medium (water whose material sets `SCATTERING`) draws where it next scatters before tracing the segment, and the trace stops there, so a surface beyond the scattering point is never shaded only to be dropped."
+  },
+  {
+   "name": "rendering/pathtracing/medium_max_scatter_events",
+   "type": "int",
+   "default": "-1",
+   "about": "The most times a path may scatter inside a scattering medium (water whose material sets `SCATTERING`) with the medium's own phase function.",
+   "page": "water",
+   "title": "Water"
+  },
+  {
+   "name": "rendering/pathtracing/medium_probe_light_path",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, the rays the path tracer sends from a point inside water only to find the surface over it (the sky's and lamps' light reaching the water, and the start of a path leaving a thin layer) run a custom water material's `IN_ANY_HIT` branch instead of its whole surface, and the sky light's way out past the surface is a visibility ray that runs no hit shader."
   },
   {
    "name": "rendering/pathtracing/max_decals",
@@ -299,9 +707,15 @@
    "about": "Number of frames a merged MultiMesh BLAS is kept alive in the path tracer cache after its last visible frame."
   },
   {
+   "name": "rendering/pathtracing/multimesh_capture_resident_budget_mb",
+   "type": "int",
+   "default": "1024",
+   "about": "Soft memory budget, in megabytes, of the path tracer's merged and captured MultiMesh geometry (vertex buffers and BLASes)."
+  },
+  {
    "name": "rendering/pathtracing/multimesh_cache_cpu_transforms",
    "type": "bool",
-   "default": "false",
+   "default": "true",
    "about": "When enabled, setting `MultiMesh.buffer` keeps a CPU-side mirror of the instance transform data in sync with the GPU buffer."
   },
   {
@@ -311,6 +725,12 @@
    "about": "If `true`, on a device with linear swept spheres (Vulkan `VK_NV_ray_tracing_linear_swept_spheres`, hardware hair primitives) the path tracer traces strand hair (`render_mode hair_strands` on a mesh of two crossed strips per strand point, as PhysXHair3D draws it) as round tubes between the strand points, one primitive per segment instead of four triangles, and shades each fibre from where the ray meets it across its width.",
    "page": "hair",
    "title": "Hair"
+  },
+  {
+   "name": "rendering/pathtracing/gpu_tlas_records",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, the instances of a MultiMesh traced with one top-level entry each (see `rendering/pathtracing/multimesh_merged_blas_max_triangles`) have their top-level records written on the GPU each frame from the MultiMesh's own buffer, with each instance's level of detail (`rendering/pathtracing/mesh_lod_per_record`) and off-screen culling (`RenderingServer.multimesh_set_rt_offscreen_cull`) picked there too, so the CPU adds one job per MultiMesh surface instead of one record per instance."
   },
   {
    "name": "rendering/pathtracing/max_dispatch_time_ms",
@@ -329,8 +749,20 @@
   {
    "name": "rendering/pathtracing/multimesh_merged_blas_max_triangles",
    "type": "int",
-   "default": "65536",
+   "default": "256",
    "about": "Maximum total triangle count (`instance_count * triangles_per_surface`) for a MultiMesh surface to use a single merged BLAS in the path tracer."
+  },
+  {
+   "name": "rendering/pathtracing/opacity_micromap_2state_indirect",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true` and `rendering/pathtracing/opacity_micromaps` is on, indirect rays (bounces, caustic photons and the specular ray) read opacity micromaps in their two-state form: micro-triangles of unknown opacity count as opaque, so alpha-tested foliage needs no any-hit shader there."
+  },
+  {
+   "name": "rendering/pathtracing/opacity_micromap_budget_mb",
+   "type": "int",
+   "default": "512",
+   "about": "The video memory, in megabytes, that the scene's opacity micromaps may take together."
   },
   {
    "name": "rendering/pathtracing/opacity_micromap_max_level",
@@ -347,10 +779,16 @@
   {
    "name": "rendering/pathtracing/opacity_micromaps",
    "type": "bool",
-   "default": "false",
+   "default": "true",
    "about": "If `true`, static surfaces whose StandardMaterial3D uses alpha scissor get an opacity micromap (Vulkan `VK_EXT_opacity_micromap`), baked on the GPU from the material's albedo alpha the first time they are traced.",
    "page": "open-worlds",
    "title": "Open worlds"
+  },
+  {
+   "name": "rendering/pathtracing/opaque_shadow_traversal",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, shadow rays let the hardware accept surfaces that let no light through while it walks the acceleration structure, so they run no any-hit code for them and stop there."
   },
   {
    "name": "rendering/pathtracing/parallel_planning",
@@ -413,8 +851,8 @@
    "type": "bool",
    "default": "true",
    "about": "If `true`, transparent surfaces and particles (rain, splashes, smoke, glass) are lit by the path tracer while it is on: a camera-aligned grid of cells (the internal size over 8 across, 64 slices from `rendering/pathtracing/transparent_lighting/near` to `rendering/pathtracing/transparent_lighting/far`) is refreshed by the trace every frame, each cell taking one omni or spot light from the light grid, picked by its contribution, and every directional light, each through a shadow ray, and the sky and one bounce (see `rendering/pathtracing/transparent_lighting/bounce`), blended over the frames.",
-   "page": "terrain",
-   "title": "Terrain"
+   "page": "lighting",
+   "title": "Lighting"
   },
   {
    "name": "rendering/pathtracing/transparent_lighting/far",
@@ -438,13 +876,19 @@
    "name": "rendering/pathtracing/use_simple_shadows",
    "type": "bool",
    "default": "false",
-   "about": "If `true`, shadow rays use Ray Queries instead of fully traced rays."
+   "about": "Older name of `rendering/pathtracing/inline_shadow_rays`: if `true`, shadow rays are inline ray queries even when that setting is off."
   },
   {
    "name": "rendering/pathtracing/vertex_capture_mode",
    "type": "int",
    "default": "0",
    "about": "Controls which surfaces the path tracer vertex-captures: it runs the material's raster `vertex()` function and traces the resulting geometry, so custom vertex displacement, hand-written `MODELVIEW_MATRIX` billboards and particle trails match the rasterized image."
+  },
+  {
+   "name": "rendering/pathtracing/vertex_capture_memory_budget_mb",
+   "type": "int",
+   "default": "0",
+   "about": "The video memory, in MB, that the path tracer's per-copy geometry of vertex-captured plants may take (each copy's positions, normals and BLAS), counted as the device really allocates it."
   },
   {
    "name": "rendering/pathtracing/vertex_capture_rest_distance",
@@ -468,15 +912,27 @@
    "name": "rendering/streamline/dlss_preset",
    "type": "String",
    "default": "\"?\"",
-   "about": "The default NVIDIA DLSS Super Resolution preset to use."
+   "about": "The NVIDIA DLSS Super Resolution preset (model) at startup: `\"?\"` (default) lets NVIDIA pick per quality mode, which with the DLSS 310.5 runtime is `K` for DLAA, Quality and Balanced, `M` for Performance and `L` for Ultra Performance."
   },
   {
    "name": "rendering/streamline/dlss_ray_reconstruction_preset",
    "type": "String",
    "default": "\"?\"",
-   "about": "The default NVIDIA DLSS Ray Reconstruction preset to use.",
+   "about": "The NVIDIA DLSS Ray Reconstruction preset at startup: `\"?\"` (default, NVIDIA's pick), `D` or `E` (transformer models), or `F` (the latest transformer, NVIDIA's default from Streamline 2.14; with an older runtime it falls back to the default).",
    "page": "dlss-ray-reconstruction",
    "title": "DLSS Ray Reconstruction"
+  },
+  {
+   "name": "rendering/streamline/frame_generation",
+   "type": "int",
+   "default": "0",
+   "about": "NVIDIA DLSS Frame Generation for the window's own viewport: `0` Off (default), `1` 2x, `2` 3x, `3` 4x (frames shown per rendered frame), `4` Max (the most the GPU allows)."
+  },
+  {
+   "name": "rendering/streamline/frame_generation_ui",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, while frame generation runs the window's viewport hands DLSS Frame Generation its frame without the 2D canvas (HUD-less colour) and the canvas' own colour and alpha, so the UI is not warped in generated frames."
   },
   {
    "name": "rendering/streamline/reflex_frame_limit_us",
@@ -620,6 +1076,30 @@
    "topic": ""
   },
   {
+   "name": "Inline shadow rays",
+   "settings": [
+    "rendering/pathtracing/inline_shadow_rays_auto",
+    "inline_shadow_call_batch",
+    "inline_shadow_rays_auto_batched"
+   ],
+   "note": "",
+   "what": "shadow rays run inline when no material needs its own shadow test; custom shaders run theirs once after the walk.",
+   "page": "lighting",
+   "title": "Lighting",
+   "topic": ""
+  },
+  {
+   "name": "Shadow roulette",
+   "settings": [
+    "rendering/pathtracing/shadow_transmittance_roulette"
+   ],
+   "note": "",
+   "what": "shadow rays through dense grass and other back-lit casters end early by Russian roulette.",
+   "page": "lighting",
+   "title": "Lighting",
+   "topic": ""
+  },
+  {
    "name": "Flickering lights",
    "settings": [
     "Light3D.flicker_mode"
@@ -634,10 +1114,71 @@
    "name": "Cached far sun shadows",
    "settings": [
     "rendering/lights_and_shadows/directional_shadow/far_cascades_cached",
+    "rendering/lights_and_shadows/mobile/cached_shadows",
     "far_cascades_every_other_frame"
    ],
    "note": "",
-   "what": "the sun's far shadows redraw still casters only when they change, and moving ones each frame; optionally the far cascades redraw every other frame while the sun and camera hold still.",
+   "what": "the sun's far shadows redraw still casters only when they change, and moving ones each frame; the far cascades redraw every other frame while the sun and camera hold still.",
+   "page": "lighting",
+   "title": "Lighting",
+   "topic": ""
+  },
+  {
+   "name": "Cached shadows on Mobile",
+   "settings": [
+    "rendering/lights_and_shadows/mobile/cached_shadows",
+    "mobile/cached_shadow_restore"
+   ],
+   "note": "",
+   "what": "the Mobile renderer keeps still casters of sun and lamp shadows in a cache, redrawn only where they change, and draws moving ones over it each frame; on tile-based GPUs the cache is restored inside the moving casters' shadow pass.",
+   "page": "lighting",
+   "title": "Lighting",
+   "topic": ""
+  },
+  {
+   "name": "Smoke shadows",
+   "settings": [
+    "rendering/lights_and_shadows/smoke_shadows/mode",
+    "size",
+    "max_distance",
+    "GeometryInstance3D.transmittance_shadow_density"
+   ],
+   "note": "",
+   "what": "particle and billboard smoke casts soft sun shadows on the ground, walls and smoke behind it; Fourier keeps shading through a plume's depth.",
+   "page": "lighting",
+   "title": "Lighting",
+   "topic": ""
+  },
+  {
+   "name": "Bounced light on Mobile",
+   "settings": [
+    "rendering/global_illumination/sdfgi/mobile/enabled"
+   ],
+   "note": "",
+   "what": "the Mobile renderer lights every surface from SDFGI's probe grid, the way Forward+ lights moving objects, with a smaller cascade (`mobile/cascade_size` 64) sized for phones.",
+   "page": "lighting",
+   "title": "Lighting",
+   "topic": ""
+  },
+  {
+   "name": "Thin-geometry ambient occlusion",
+   "settings": [
+    "rendering/environment/ssao/visibility_bitmask",
+    "visibility_bitmask_thickness"
+   ],
+   "note": "",
+   "what": "screen-space ambient occlusion treats each depth sample as a thin slab, so grass and leaves darken only what lies just behind them.",
+   "page": "lighting",
+   "title": "Lighting",
+   "topic": ""
+  },
+  {
+   "name": "Ambient occlusion on Mobile",
+   "settings": [
+    "Environment.ssao_enabled"
+   ],
+   "note": "",
+   "what": "the Mobile renderer draws Forward+'s screen-space ambient occlusion from a depth prepass, with normals rebuilt from depth, and shades only ambient light with it.",
    "page": "lighting",
    "title": "Lighting",
    "topic": ""
@@ -688,6 +1229,39 @@
    "topic": ""
   },
   {
+   "name": "Normal maps at grazing views",
+   "settings": [
+    "rendering/pathtracing/shading_normal_adaptation"
+   ],
+   "note": "",
+   "what": "normal-mapped grass, bark and rock keep their detail seen edge-on; the shading normal bends only where its reflection would dip below the surface.",
+   "page": "materials",
+   "title": "Materials",
+   "topic": ""
+  },
+  {
+   "name": "Glints on tiny curved surfaces",
+   "settings": [
+    "rendering/pathtracing/specular_filtering"
+   ],
+   "note": "",
+   "what": "bubbles, droplets and beads smaller than a pixel catch the sun at once instead of as rare bright speckles; larger surfaces stay sharp.",
+   "page": "materials",
+   "title": "Materials",
+   "topic": ""
+  },
+  {
+   "name": "Six-way lit smoke",
+   "settings": [
+    "SmokeMaterial3D"
+   ],
+   "note": "",
+   "what": "flipbook smoke baked from six light directions lights from the sun, lamps and sky as a volume does, with emission for fire.",
+   "page": "materials",
+   "title": "Materials",
+   "topic": ""
+  },
+  {
    "name": "Subsurface scattering",
    "settings": [
     "rendering/pathtracing/subsurface_scattering",
@@ -708,6 +1282,31 @@
    ],
    "note": "",
    "what": "porous surfaces darken and turn glossier as the weather map gets wet, raster and path traced; walls run with wind-driven rain in streaks that lean with the wind while lee walls stay drier, and moving bodies such as vehicles blow their water back; `get_wetness_shader_code()` for ShaderMaterials.",
+   "page": "materials",
+   "title": "Materials",
+   "topic": ""
+  },
+  {
+   "name": "Wet skin",
+   "settings": [
+    "wetness_body",
+    "PhysXSkinWetness3D"
+   ],
+   "note": "",
+   "what": "skin darkens and beads where rain or wading wets it, then dries, raster and path traced.",
+   "page": "materials",
+   "title": "Materials",
+   "topic": ""
+  },
+  {
+   "name": "Stochastic texture filtering",
+   "settings": [
+    "rendering/textures/stochastic_filtering",
+    "STOCHASTIC_FILTERING",
+    "STOCHASTIC_RANDOM"
+   ],
+   "note": "",
+   "what": "where the frame is averaged afterwards (TAA, temporal upscalers, the path tracer), the ground material reads one projection and one tile per layer instead of their blend.",
    "page": "materials",
    "title": "Materials",
    "topic": ""
@@ -758,10 +1357,32 @@
    "topic": ""
   },
   {
+   "name": "HDR output",
+   "settings": [
+    "display/window/hdr/output_encoding"
+   ],
+   "note": "",
+   "what": "HDR on Windows, Linux (Wayland), macOS, iOS and Android; HDR10 output keeps frame generation running in HDR.",
+   "page": "exposure",
+   "title": "Exposure",
+   "topic": ""
+  },
+  {
    "name": "Pixel antialiasing",
    "settings": [],
    "note": "",
    "what": "when Ray Reconstruction is off: samples after the first spread over the pixel (R2 sequence), so sub-pixel detail antialiases instead of sparkling.",
+   "page": "dlss-ray-reconstruction",
+   "title": "DLSS Ray Reconstruction",
+   "topic": ""
+  },
+  {
+   "name": "Curved mirror motion",
+   "settings": [
+    "rendering/pathtracing/curved_mirror_motion"
+   ],
+   "note": "",
+   "what": "reflections in curved chrome, car bodies and panels move at the right speed instead of smearing.",
    "page": "dlss-ray-reconstruction",
    "title": "DLSS Ray Reconstruction",
    "topic": ""
@@ -805,18 +1426,6 @@
    ],
    "note": "",
    "what": "changing them after generation rebuilds the ground and its water.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Generation"
-  },
-  {
-   "name": "Imported heightmaps",
-   "settings": [
-    "base_height_map",
-    "base_height_range"
-   ],
-   "note": "",
-   "what": "a 16-bit PNG, EXR or RAW from another terrain tool becomes the ground, and rivers, rock and soil, erosion detail and the data maps are worked out on it.",
    "page": "terrain",
    "title": "Terrain",
    "topic": "Generation"
@@ -986,6 +1595,80 @@
    "topic": "Generation"
   },
   {
+   "name": "Rounded knobs",
+   "settings": [
+    "TerrainGenerator3D.knob_limit"
+   ],
+   "note": "",
+   "what": "lone soft-ground knobs one grid cell wide settle into rounded hummocks instead of sharp cones; knobs by a channel and on hard rock stay as they are.",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "Generation"
+  },
+  {
+   "name": "Imported heightmaps",
+   "settings": [
+    "base_height_map",
+    "base_height_range"
+   ],
+   "note": "",
+   "what": "a 16-bit PNG, EXR or RAW from another terrain tool becomes the ground, and rivers, rock and soil, erosion detail and the data maps are worked out on it.",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "From map data"
+  },
+  {
+   "name": "Surface class maps",
+   "settings": [
+    "TerrainMaterial3D.surface_class_map",
+    "surface_classes",
+    "surface_tint_map",
+    "asphalt_surface",
+    "paving_surface",
+    "gravel_surface",
+    "concrete_surface"
+   ],
+   "note": "",
+   "what": "a land cover image sets the ground per pixel, natural layers or sealed surfaces, blended at class edges; unmapped pixels keep the geology rules, and grass and plants keep off sealed ground.",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "From map data"
+  },
+  {
+   "name": "Breaklines",
+   "settings": [
+    "Landscape3D.breaklines",
+    "breakline_levels",
+    "TerrainBreakline",
+    "top",
+    "bottom",
+    "closed",
+    "material"
+   ],
+   "note": "",
+   "what": "quays, kerbs and retaining walls cut the near ground along a sharp edge with a wall in their own material; collision and `get_height` follow the cut.",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "From map data"
+  },
+  {
+   "name": "Road markings",
+   "settings": [
+    "TerrainMaterial3D.markings",
+    "marking_texel",
+    "TerrainMarking",
+    "width",
+    "dash",
+    "dash_offset",
+    "color"
+   ],
+   "note": "",
+   "what": "painted lines and joints on the ground, with sharp edges and square dash ends at any distance, raster and path traced.",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "From map data"
+  },
+  {
    "name": "River deposition",
    "settings": [
     "deposition"
@@ -1002,7 +1685,7 @@
     "meander_age"
    ],
    "note": "",
-   "what": "bends grow and migrate across flat valley floors; cut-off loops leave oxbows that silt up, and the river water follows the new course.",
+   "what": "bends grow and migrate across flat valley floors; cut-off loops leave oxbows that silt up, and the river water follows the new course. Rivers cut into eroded ground wind in natural bends, each deepening to a pool under its outer bank, and the valley floor along them stays smooth.",
    "page": "terrain",
    "title": "Terrain",
    "topic": "Rivers, coasts and lakes"
@@ -1159,6 +1842,37 @@
    ],
    "note": "",
    "what": "rock, scree, soil, alluvium and sand from the generator's geology, height-blended, steep faces textured on tilted planes in eight directions so scans don't stretch, erosion detail, wetness and snow; layer textures are hex-tiled (Mikkelsen 2022), so no tiling repeat shows, and scanned textures can serve as detail around the geology's own colours (`TerrainMaterialLayer.detail_only`), on every layer and overlay from one manifest (`load_scan_set()`); faces past the angle of repose draw as rock, and rock keeps its large-scale structure at range. In dry climates the ground breaks into patches of bare soil and plant cover by the year's rain, and that cover cures to straw in the dry season and greens again in the wet one, by the weather's soil moisture (`climate_bare_soil`, `cured_cover_color`). Rock faces weather by aspect, with lichen rosettes in colonies, moss on shaded ledges and seep stripes down gullies (`tm_face_weathering`, `tm_latitude`); in dry climates old faces take desert varnish, black curtains hanging from their lips and orange-brown low over the foot (`tm_varnish`).",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "Ground"
+  },
+  {
+   "name": "Ground material on Compatibility",
+   "settings": [],
+   "note": "",
+   "what": "fits the texture units OpenGL ES 3.0 guarantees; the layers, climate, geology and cliffs draw, and the other ground systems compile out on that renderer only.",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "Ground"
+  },
+  {
+   "name": "Ground page cache",
+   "settings": [
+    "rendering/terrain/virtual_texture/enabled"
+   ],
+   "note": "",
+   "what": "the ground material is baked into pages around the camera once and read back each frame, on Forward+ and Mobile, with the bake's pipelines compiled ahead so the first bake never holds up a frame.",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "Ground"
+  },
+  {
+   "name": "Ground pages by view",
+   "settings": [
+    "rendering/terrain/virtual_texture/feedback"
+   ],
+   "note": "",
+   "what": "on Forward+, the pixels drawn each frame name the ground pages they read, and those pages load first.",
    "page": "terrain",
    "title": "Terrain",
    "topic": "Ground"
@@ -1725,6 +2439,18 @@
    "page": "ground",
    "title": "Prints, mud and sand",
    "topic": "Sand"
+  },
+  {
+   "name": "Street decals",
+   "settings": [
+    "GroundDecalScatter3D",
+    "GroundDecalSet"
+   ],
+   "note": "",
+   "what": "oil drips, cracks, kerb grime, patches, gum and drain covers placed where traffic and runoff leave them.",
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Street marks"
   },
   {
    "name": "Rock generator",
@@ -2891,6 +3617,21 @@
    "topic": "Plants"
   },
   {
+   "name": "Plant surveys",
+   "settings": [
+    "VegetationField3D.plant_survey",
+    "PlantSurvey",
+    "records",
+    "min_height",
+    "complete"
+   ],
+   "note": "",
+   "what": "surveyed trees and shrubs stand at their measured position and height, as the closest variant by crown form; a complete survey replaces the generated plants in its area.",
+   "page": "vegetation",
+   "title": "Vegetation",
+   "topic": "Plants"
+  },
+  {
    "name": "GPU-placed instances",
    "settings": [
     "RenderingServer.multimesh_mark_buffer_rd_changed()"
@@ -3711,6 +4452,17 @@
    "topic": ""
   },
   {
+   "name": "Volumetric fog on Mobile",
+   "settings": [
+    "rendering/environment/volumetric_fog/mobile/enabled"
+   ],
+   "note": "",
+   "what": "the Mobile renderer draws the same froxel volumetric fog as Forward+, with sun shadows, fog volumes and local lights, in a smaller grid sized for phones.",
+   "page": "weather",
+   "title": "Weather",
+   "topic": ""
+  },
+  {
    "name": "Shafts across the sky",
    "settings": [
     "atmo_cloud_shadow_steps"
@@ -4055,6 +4807,15 @@
    "topic": ""
   },
   {
+   "name": "Water on phones",
+   "settings": [],
+   "note": "no setting",
+   "what": "water surfaces, rivers, waterfalls, wakes and floating bodies need no PhysX, so they build for Android, iOS, macOS and the web, and render with their reflections on the Mobile renderer.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Light in water"
+  },
+  {
    "name": "Shadows on water",
    "settings": [
     "wave_shadows"
@@ -4097,6 +4858,40 @@
    ],
    "note": "",
    "what": "scattering media; `IOR`, `ABSORPTION` and `SCATTERING` in shaders; glTF `KHR_materials_scatter` draft.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Light in water"
+  },
+  {
+   "name": "Water types",
+   "settings": [
+    "water_type"
+   ],
+   "note": "",
+   "what": "measured water from clear open ocean through coastal and turbid water to clear springs, tannin rivers and blackwater swamps, raster and path traced; `get_water_sighting_range()`.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Light in water"
+  },
+  {
+   "name": "Scattering cap",
+   "settings": [
+    "rendering/pathtracing/medium_max_scatter_events"
+   ],
+   "note": "",
+   "what": "past the cap, paths in water go on scattering in the similar medium, keeping its multiple scattering.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Light in water"
+  },
+  {
+   "name": "River colour",
+   "settings": [
+    "PhysXRiver3D.dissolved_organic_absorption",
+    "clarity"
+   ],
+   "note": "",
+   "what": "rivers carry dissolved organic matter and fine silt from measured stream data, and light leaving water follows the n-squared radiance law in raster and path tracing, so rivers read darker and browner, as real ones do.",
    "page": "water",
    "title": "Water",
    "topic": "Light in water"
@@ -4171,6 +4966,17 @@
    ],
    "note": "",
    "what": "Donelan-Banner spreading as Horvath (2015) fits it, with swell; slopes at 14 m/s match Cox and Munk's measurements.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Sea and lakes"
+  },
+  {
+   "name": "One-pass ocean transform",
+   "settings": [
+    "physics/physx_3d/water/shared_memory_fft"
+   ],
+   "note": "",
+   "what": "each wave layer's transform runs whole in shared memory, two passes a step instead of one per stage; the same waves.",
    "page": "water",
    "title": "Water",
    "topic": "Sea and lakes"
@@ -4409,6 +5215,32 @@
    "topic": "Shore"
   },
   {
+   "name": "Breakers off the main thread",
+   "settings": [
+    "physics/physx_3d/water/breakers_thread"
+   ],
+   "note": "",
+   "what": "plunging lips are built on the surface's own thread.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Shore"
+  },
+  {
+   "name": "Breakers on the GPU",
+   "settings": [
+    "physics/physx_3d/water/breakers_gpu",
+    "breakers_gpu_samples",
+    "breakers_gpu_root",
+    "breakers_gpu_splash",
+    "breakers_crest_spacing"
+   ],
+   "note": "",
+   "what": "plunging lips shaped on the GPU, with roots on the drawn surface and splash-up ahead of each landing jet.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Shore"
+  },
+  {
    "name": "Shore wetness",
    "settings": [
     "contact_wetness"
@@ -4437,6 +5269,29 @@
    ],
    "note": "",
    "what": "fog, scattering, Snell's window, image split at the water line. In raster, omni and spot lights glow and scatter in the water, as under path tracing.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Under water"
+  },
+  {
+   "name": "Bubbles",
+   "settings": [
+    "PhysXWaterBubbles3D"
+   ],
+   "note": "",
+   "what": "air bubbles from moving bodies, entries, propellers and breath, sized and rising as measured, growing toward the surface, reflecting the water's light and catching the sun.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Under water"
+  },
+  {
+   "name": "Light shafts",
+   "settings": [
+    "rendering/pathtracing/caustics_volume",
+    "underwater_caustic_shafts"
+   ],
+   "note": "",
+   "what": "sunlight focused by the waves runs down through the water in shafts, seen from below.",
    "page": "water",
    "title": "Water",
    "topic": "Under water"
@@ -5179,6 +6034,17 @@
    "topic": "Rendering"
   },
   {
+   "name": "Plant culling on Mobile",
+   "settings": [
+    "rendering/gpu_driven/multimesh_culling_mobile"
+   ],
+   "note": "",
+   "what": "the Mobile renderer culls large MultiMeshes per instance for the camera and each shadow, picks each instance's level of detail by its own distance and crossfades visibility ranges per instance, as Forward+ does.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Rendering"
+  },
+  {
    "name": "Texture streaming",
    "settings": [
     "rendering/textures/streaming/enabled"
@@ -5196,6 +6062,46 @@
    ],
    "note": "",
    "what": "static bodies enter over a few frames, nearest first.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Rendering"
+  },
+  {
+   "name": "Geometry streaming",
+   "settings": [
+    "rendering/streaming/geometry_streaming",
+    "raster_pages",
+    "path_traced_pages",
+    "hit_streaming",
+    "geometry_page_cache"
+   ],
+   "note": "",
+   "what": "mesh detail loads in fixed pages into one memory pool as the view needs it, and the raster and path tracer draw from those pages.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Rendering"
+  },
+  {
+   "name": "Paged leaves",
+   "settings": [
+    "rendering/gpu_driven/cluster_foliage_coverage_error",
+    "rendering/streaming/raster_pages"
+   ],
+   "note": "",
+   "what": "plant fields draw their leaves from streamed geometry pages, leaf cards included, and distant leaves keep their coverage.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Rendering"
+  },
+  {
+   "name": "Software rasterizer",
+   "settings": [
+    "rendering/gpu_driven/software_raster",
+    "software_raster_edge_bound",
+    "software_raster_vertex_reuse"
+   ],
+   "note": "",
+   "what": "clusters of tiny triangles are rasterized in compute.",
    "page": "open-worlds",
    "title": "Open worlds",
    "topic": "Rendering"
@@ -5240,7 +6146,7 @@
     "rendering/pathtracing/opacity_micromaps"
    ],
    "note": "",
-   "what": "cut-out foliage traced without any-hit shaders.",
+   "what": "cut-out foliage traced without any-hit shaders, at full detail and at cached cluster LOD levels.",
    "page": "open-worlds",
    "title": "Open worlds",
    "topic": "Path tracing"
@@ -5257,12 +6163,48 @@
    "topic": "Path tracing"
   },
   {
+   "name": "Far planes for placed trees",
+   "settings": [
+    "rendering/pathtracing/mesh_lod"
+   ],
+   "note": "",
+   "what": "trees placed one by one trace three crossed micromap planes once their detail and their sway in the wind are under a few pixels; `HLOD3D` and `WorldPartition3D` give placed plants their sway bound from the weather.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Path tracing"
+  },
+  {
    "name": "Compacted ray tracing structures",
    "settings": [
     "rendering/rendering_device/acceleration_structure/compaction"
    ],
    "note": "",
    "what": "static structures shrink in video memory.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Path tracing"
+  },
+  {
+   "name": "Cluster ray tracing",
+   "settings": [
+    "rendering/pathtracing/cluster_acceleration_structures",
+    "cluster_lod",
+    "cluster_lod_pixel_error",
+    "cluster_lod_budget_mb"
+   ],
+   "note": "",
+   "what": "RTX Mega Geometry cluster structures; each copy traces a cut of its mesh's cluster hierarchy at its screen error.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Path tracing"
+  },
+  {
+   "name": "Path traced culling",
+   "settings": [
+    "rendering/pathtracing/pt_only_culling"
+   ],
+   "note": "",
+   "what": "path traced frames skip the raster-only culling work.",
    "page": "open-worlds",
    "title": "Open worlds",
    "topic": "Path tracing"
@@ -5616,6 +6558,171 @@
    "topic": ""
   },
   {
+   "name": "Boot splash",
+   "settings": [
+    "application/boot_splash/show_progress"
+   ],
+   "note": "",
+   "what": "the splash keeps drawing while the main scene loads on a thread, with a progress line and phase label through warm-up, and hands over to the game's own loading screen.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Texture mip and mirror guide views",
+   "settings": [
+    "Environment.RT_DEBUG_TEXTURE_MIP",
+    "RT_DEBUG_MIRROR_GUIDES"
+   ],
+   "note": "",
+   "what": "path tracing debug views of the mip level each surface samples, and of the guides Ray Reconstruction gets on mirrors.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Phone haptics",
+   "settings": [
+    "Haptics",
+    "HapticPattern",
+    "input_devices/haptics/*"
+   ],
+   "note": "",
+   "what": "crisp taps, presets, patterns and Apple `.ahap` files on iOS and Android, each played in the richest form the phone supports, with an enable switch, master strength and a rate limit.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Phone audio sessions",
+   "settings": [
+    "AudioSession",
+    "audio/general/android/session_category"
+   ],
+   "note": "",
+   "what": "the audio category can change at runtime, calls and other apps interrupt cleanly, headphone and Bluetooth changes are reported, and the game's music bus goes quiet while the player's own music plays.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Dynamic resolution",
+   "settings": [
+    "rendering/scaling_3d/dynamic_resolution",
+    "dynamic_resolution_target_fps",
+    "dynamic_resolution_min_scale",
+    "dynamic_resolution_headroom"
+   ],
+   "note": "",
+   "what": "under DLSS, the render size follows a frame-rate target, for path tracing and raster alike, including the ray-traced GI tier, SDFGI, VoxelGI and the software rasterizer.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Compressed scans",
+   "settings": [
+    "rendering/textures/scans/compress"
+   ],
+   "note": "",
+   "what": "scanned ground, stone and bark textures loaded at run time take a quarter of their uncompressed memory, BC7 and BC5 on desktop GPUs and ASTC and EAC on phones, compressed once and kept in the world cache.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Wavefront path tracing",
+   "settings": [
+    "rendering/pathtracing/path_core"
+   ],
+   "note": "",
+   "what": "bounces can run as a wavefront, hits sorted by material and each material shaded by its own compute kernel, for the same image. The path core runs the frame in pools of rows, so its path state stays small.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Fewer GPU switches",
+   "settings": [
+    "rendering/rendering_device/engine_order"
+   ],
+   "note": "",
+   "what": "the render graph orders each frame's independent work so it switches between copy, draw and compute as few times as it can; frames are unchanged.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Thermal state",
+   "settings": [
+    "OS.get_thermal_state()",
+    "get_thermal_headroom()",
+    "thermal_state_changed"
+   ],
+   "note": "",
+   "what": "how hot the device runs, from Android's thermal status and headroom or Apple's thermal state.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Thermal quality steps",
+   "settings": [
+    "rendering/quality/thermal/enabled",
+    "RenderingQuality.get_thermal_step()"
+   ],
+   "note": "",
+   "what": "a hot device lowers dynamic resolution's largest scale first, then caps the frame rate.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Dynamic resolution on Mobile",
+   "settings": [
+    "rendering/scaling_3d/dynamic_resolution"
+   ],
+   "note": "",
+   "what": "under FSR 1 or GSR 1, the Mobile renderer moves its render size to the frame-rate target without reallocating its buffers.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "GSR 1 upscaling",
+   "settings": [
+    "Viewport.SCALING_3D_MODE_GSR",
+    "rendering/scaling_3d/gsr_edge_direction"
+   ],
+   "note": "",
+   "what": "a spatial upscaler in one fragment pass.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "FSR 1 on Mobile",
+   "settings": [
+    "Viewport.SCALING_3D_MODE_FSR"
+   ],
+   "note": "",
+   "what": "the Mobile renderer upscales with FSR 1, as Forward+ does.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Phone quality rows",
+   "settings": [
+    "rendering/quality/level"
+   ],
+   "note": "",
+   "what": "under the Mobile renderer, the quality ladder also sets the texture budget, sun shadow atlas, fog grid and SDFGI cascades.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
    "name": "Path-traced smoke and fire",
    "settings": [
     "rendering/pathtracing/simulated_gas"
@@ -5639,7 +6746,7 @@
     "surface_glow"
    ],
    "note": "",
-   "what": "smoke takes sky and ambient light, the sun through scene shadows and light bounced up from sunlit ground in the ground's colour, and shadows the scene, lighting the ground and walls near it and hiding the sky from them; bright clouds show the scene behind them blurred, as under path tracing, and dense clouds lit from behind glow on their shaded side; `scattering_temporal` removes step banding at its edges.",
+   "what": "smoke takes sky and ambient light, the sun through scene shadows and light bounced up from sunlit ground in the ground's colour, and shadows the scene, lighting the ground and walls near it and hiding the sky from them; bright clouds show the scene behind them blurred, as under path tracing, and dense clouds lit from behind glow on their shaded side; `scattering_temporal` removes step banding at its edges; `cast_shadows` also draws on Mobile.",
    "page": "physics",
    "title": "Physics (PhysX 5)",
    "topic": ""

@@ -13,6 +13,35 @@
 // payloads, little live state across calls). With RT_SHADOW_CALL_COMPACT (rendering/pathtracing/shadow_call_compact)
 // the callable inverts the instance transform itself instead of receiving it (48 B), and the flags word carries the
 // result back: 112 B instead of 164.
+#ifdef RT_SHADOW_CALL_BATCH
+// rendering/pathtracing/inline_shadow_call_batch (N > 0): the query gathers up to N custom hit group candidates while it
+// traverses
+// and calls each hit group's shadow callable once, after the traversal, for all of that group's candidates (multi-hit
+// traversal as prefetching: Wald 2026, "Ordered Front-to-back Any-Hit Traversal in RTX"). Nothing is called inside the
+// traversal loop, so the query's own state is not kept across a call, and a ray an opaque caster blocks calls nothing.
+#ifndef RT_SHADOW_CALL_BATCH_MAX
+#define RT_SHADOW_CALL_BATCH_MAX 2u
+#endif
+struct RTShadowCallCandidate {
+	mat4x3 object_to_world;
+	float hit_t;
+	uint geometry_idx;
+	uint primitive;
+	uint flags; // RT_SHADOW_CALL_FRONT_FACING.
+	vec2 bary;
+	int instance_id;
+	uint sbt_record; // Caller only: the hit group whose callable decides it.
+};
+struct RTShadowCallData {
+	vec3 ray_origin;
+	uint mask; // In: the candidates this call decides (bits), all of this callable's hit group.
+	vec3 ray_direction;
+	uint pad;
+	vec3 throughput; // In: the light let through so far. Out: after these candidates.
+	uint flags; // Out: RT_SHADOW_CALL_ACCEPT when one of them blocks the ray.
+	RTShadowCallCandidate candidates[RT_SHADOW_CALL_BATCH_MAX];
+};
+#else
 struct RTShadowCallData {
 	mat4x3 object_to_world;
 #ifndef RT_SHADOW_CALL_COMPACT
@@ -31,9 +60,52 @@ struct RTShadowCallData {
 	uint result; // Out: RT_SHADOW_CALL_*.
 #endif
 };
+#endif
 #define RT_SHADOW_CALL_FRONT_FACING 1u
+#define RT_SHADOW_CALL_SIMILAR_MEDIUM 2u // In: the ray's SHADOW_SIMILAR_MEDIUM_FLAG.
 #define RT_SHADOW_CALL_IGNORE 0u // The light goes on past it (throughput updated).
 #define RT_SHADOW_CALL_ACCEPT 1u // It blocks the ray.
+
+#if defined(RT_STAGE_SHADE) && defined(RT_STAGE_CLOSEST_HIT)
+// rendering/pathtracing/path_core 2 (wavefront): a material's shade kernel, its closest hit's code compiled as a compute
+// shader (scene_raytracing_raygen.glsl #[closest_hit], RT_STAGE_CLOSEST_HIT stays set). It shades a hit the extend pass
+// recorded (rt_wf_record()), so the hit built-ins are the record's, set by the kernel's main() before the hit's code runs:
+// the same values the closest hit would have read, so the same shading.
+int rt_sh_custom_index = 0;
+int rt_sh_geometry_index = 0;
+int rt_sh_primitive = 0;
+int rt_sh_cluster = -1;
+int rt_sh_instance = 0;
+uint rt_sh_hit_kind = 0xFEu;
+float rt_sh_hit_t = 0.0;
+mat4x3 rt_sh_object_to_world = mat4x3(1.0);
+mat4x3 rt_sh_world_to_object = mat4x3(1.0);
+vec3 rt_sh_ray_origin = vec3(0.0);
+vec3 rt_sh_ray_dir = vec3(0.0, 0.0, 1.0);
+uvec2 rt_sh_pixel = uvec2(0u);
+#define gl_HitTEXT rt_sh_hit_t
+#define gl_WorldRayOriginEXT rt_sh_ray_origin
+#define gl_WorldRayDirectionEXT rt_sh_ray_dir
+#define gl_ObjectToWorldEXT rt_sh_object_to_world
+#define gl_WorldToObjectEXT rt_sh_world_to_object
+#define gl_PrimitiveID rt_sh_primitive
+#define gl_InstanceCustomIndexEXT rt_sh_custom_index
+#define gl_GeometryIndexEXT rt_sh_geometry_index
+#define gl_InstanceID rt_sh_instance
+#define gl_HitKindEXT rt_sh_hit_kind
+#define gl_ClusterIDNV rt_sh_cluster
+#define gl_HitKindFrontFacingTriangleEXT 0xFEu
+#define gl_HitKindBackFacingTriangleEXT 0xFFu
+// As the extend pass launched it: the band's rows from offset_y, the frame's columns in the launch's word 6 (as the
+// path core's passes carry it), so RT_LAUNCH_ID and RT_LAUNCH_SIZE are the pixel's and the frame's.
+#define gl_LaunchIDEXT uvec3(rt_sh_pixel.x, rt_sh_pixel.y - rt_launch_band.offset_y, 0u)
+#define gl_LaunchSizeEXT uvec3(rt_launch_band.orca_width_seed & 0xffffu, rt_launch_band.height, 1u)
+// No nested traces in a compute shader: the hit's shadow and sky rays wait for the resume pass (rt_shadow_resolve(),
+// rt_sky_visibility()), and these switches are never on where the wavefront runs (RenderRaytracing::path_wavefront_wanted()).
+#undef USE_SER
+#undef USE_RAY_QUERY_SHADOWS
+#undef RT_INLINE_SHADOW_CALLABLES
+#endif
 
 #ifdef RT_STAGE_CALLABLE
 // The shadow callable (scene_raytracing_raygen.glsl #[callable]) runs a hit group's any-hit for a ray query candidate:
@@ -67,6 +139,22 @@ bool rt_call_front_facing = true;
 #endif
 #define RT_RQ_GEOMETRY_IDX(m_rq, m_committed) uint(rayQueryGetIntersectionInstanceCustomIndexEXT(m_rq, m_committed) + rayQueryGetIntersectionGeometryIndexEXT(m_rq, m_committed))
 
+#ifdef RT_CLUSTERS
+// Cluster BLASes (RTX Mega Geometry, render_raytracing_clusters.cpp): a cluster's ID is the index of its first
+// triangle in the geometry (copy r of a merge adds r times the surface's triangle count), so the triangle's index
+// is the primitive within its cluster plus that. Plain BLASes report gl_ClusterIDNoneNV (-1).
+#extension GL_NV_cluster_acceleration_structure : require
+#if defined(RT_STAGE_CLOSEST_HIT) || defined(RT_STAGE_ANY_HIT)
+#define RT_GL_PRIMITIVE_ID (gl_PrimitiveID + max(gl_ClusterIDNV, 0))
+#endif
+#define RT_RQ_TRIANGLE_PRIMITIVE(m_rq, m_committed) (rayQueryGetIntersectionPrimitiveIndexEXT(m_rq, m_committed) + max(rayQueryGetIntersectionClusterIdNV(m_rq, m_committed), 0))
+#else
+#define RT_RQ_TRIANGLE_PRIMITIVE(m_rq, m_committed) rayQueryGetIntersectionPrimitiveIndexEXT(m_rq, m_committed)
+#endif
+#ifndef RT_GL_PRIMITIVE_ID
+#define RT_GL_PRIMITIVE_ID gl_PrimitiveID
+#endif
+
 #ifdef RT_LSS
 // Linear swept spheres (strand hair on devices that have them, render_raytracing.cpp): segment j of a strand
 // surface is the round tube around triangles 4j..4j+3 of its two crossed strips (four vertices a point, the
@@ -81,11 +169,11 @@ vec2 rt_lss_barycentrics(float p_u) {
 }
 // Ray query candidates and commits that are swept spheres, as their strip triangle.
 #define RT_RQ_IS_TRIANGLE(m_rq) (rayQueryGetIntersectionTypeEXT(m_rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT || rayQueryIsLSSHitNV(m_rq, false))
-#define RT_RQ_PRIMITIVE(m_rq, m_committed) (rayQueryIsLSSHitNV(m_rq, m_committed) ? rt_lss_triangle(rayQueryGetIntersectionPrimitiveIndexEXT(m_rq, m_committed), rayQueryGetIntersectionLSSHitValueNV(m_rq, m_committed)) : rayQueryGetIntersectionPrimitiveIndexEXT(m_rq, m_committed))
+#define RT_RQ_PRIMITIVE(m_rq, m_committed) (rayQueryIsLSSHitNV(m_rq, m_committed) ? rt_lss_triangle(rayQueryGetIntersectionPrimitiveIndexEXT(m_rq, m_committed), rayQueryGetIntersectionLSSHitValueNV(m_rq, m_committed)) : RT_RQ_TRIANGLE_PRIMITIVE(m_rq, m_committed))
 #define RT_RQ_BARYCENTRICS(m_rq, m_committed) (rayQueryIsLSSHitNV(m_rq, m_committed) ? rt_lss_barycentrics(rayQueryGetIntersectionLSSHitValueNV(m_rq, m_committed)) : rayQueryGetIntersectionBarycentricsEXT(m_rq, m_committed))
 #else
 #define RT_RQ_IS_TRIANGLE(m_rq) (rayQueryGetIntersectionTypeEXT(m_rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT)
-#define RT_RQ_PRIMITIVE(m_rq, m_committed) rayQueryGetIntersectionPrimitiveIndexEXT(m_rq, m_committed)
+#define RT_RQ_PRIMITIVE(m_rq, m_committed) RT_RQ_TRIANGLE_PRIMITIVE(m_rq, m_committed)
 #define RT_RQ_BARYCENTRICS(m_rq, m_committed) rayQueryGetIntersectionBarycentricsEXT(m_rq, m_committed)
 #endif
 
@@ -133,6 +221,7 @@ vec2 rt_lss_barycentrics(float p_u) {
 #define RT_MATERIAL_FEATURE_BOUNCE_HIT_GROUPS 256u // rendering/pathtracing/bounce_hit_groups
 #define RT_MATERIAL_FEATURE_BOUNCE_LIGHT_SELECTION 512u // rendering/pathtracing/bounce_light_selection
 #define RT_MATERIAL_FEATURE_SER_TERMINATION_HINT 1024u // rendering/pathtracing/ser_termination_hint
+#define RT_MATERIAL_FEATURE_SPECULAR_FILTERING 2048u // rendering/pathtracing/specular_filtering: footprint NDF filtering (shade_and_bounce())
 
 // RT_PARAM_VIS_MODE values. Must match Environment::PathtracingDebugMode.
 #define RT_VIS_TRANSPARENCY_LAYERS 23
@@ -246,6 +335,7 @@ bool rt_debug_keeps_transparency(int p_vis_mode) {
 #define RT_PARAM_GROUND_BEACH_SCAN_HEIGHT 123
 #define RT_PARAM_TEXTURE_MIPMAP_BIAS 125 // the render buffers' sampler mipmap bias (bindings 16-27)
 #define RT_PARAM_DLSS_RR_CURVED_MIRRORS 126 // 1: specular motion and surface replacement follow mirror curvature
+#define RT_PARAM_SHADOW_ROULETTE 127 // shadow_transmittance_roulette: light share below which shadow rays play roulette (0 = off)
 #define RT_VIS_MIRROR_GUIDES 31
 
 // ============================================================================
@@ -476,6 +566,12 @@ bool is_sample_zero(uint packed) {
 // surfaces block it (a bounce ray finds the sky past them from its own vertex there), only cut-out holes let it through.
 const uint SKY_SHADOW_FLAG = (1u << 29);
 const uint SHADOW_RAY_FLAG = (1u << 25);
+// Shadow ray input (on peel rays the bit is PEEL_HAS_CONTINUATION_FLAG): the ray starts at a scattering event of the
+// similar medium (scene_raytracing_raygen.glsl rt_medium_similar()), so a scattering medium it leaves dims it by
+// sigma_a + sigma_s (1 - g), the similar medium's extinction, not by the medium's own.
+const uint SHADOW_SIMILAR_MEDIUM_FLAG = (1u << 30);
+// The input flags the shadow rays a shader traces start with (SHADOW_SIMILAR_MEDIUM_FLAG); set around a light sample.
+uint rt_shadow_input_flags = 0u;
 uint set_shadow_ray(uint packed) {
 	return packed | SHADOW_RAY_FLAG;
 }
@@ -580,6 +676,13 @@ const uint FLAG_INSTANCE_XFORM = 512u;
 const uint FLAG_CAGE_RECORD = 1024u;
 // A merged MultiMesh of N copies of a V-vertex source whose attribute buffer is the source's (rt_attribute_vertex()).
 const uint FLAG_SHARED_ATTRIBUTES = 2048u;
+// A grass rest variant entry shared by every rested copy of it: the cage record table names the row's tile slot (rest
+// tile table, rt_rest_tiles), which gives the copy (its live list from the slot's first record), the copy's instance
+// data and its RT_REST_TRANSFORM.
+const uint FLAG_REST_VARIANT = 4096u;
+const uint FLAG_STREAMED_HIERARCHY = 8192u; // RT_GEOM_FLAG_STREAMED_HIERARCHY.
+// A mesh part under MultiMesh records: instance_data_address is its RTAssemblyRecords (assembly_records()).
+const uint FLAG_ASSEMBLY = 16384u;
 
 // ============================================================================
 // RANDOM NUMBER GENERATION - PCG (Permuted Congruential Generator)

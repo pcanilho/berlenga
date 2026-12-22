@@ -31,6 +31,10 @@ extends Node3D
 #                     REALTIME (wall ms per frame: mean, median, 95th percentile) and REALTIME_CPU (medians of the main
 #                     thread's process and physics steps, render-thread CPU, frame setup and GPU time); --fg[=N] adds DLSS frame generation
 #                     at Nx (2, 3, 4; 0 = most the GPU allows), --reflex=M sets Reflex; FG_REPORT gives shown fps and latency
+#   --falls-ab=KIND[,N]  with --realtime: in the timed frames, the waterfalls' KIND (column: the broken columns'
+#                     streaks; sheet: the contact sheets' mesh; effects: spray, puffs, mist and veil; all: the whole
+#                     PhysXWaterfalls3D) shown and hidden in turn every N frames (16), the first 3 after each switch
+#                     not counted; FALLS_AB gives the GPU and wall medians of each state (cost measured in one launch)
 #   --sr-preset=X --rr-preset=X  DLSS Super Resolution / Ray Reconstruction preset (A/B of the transformer models)
 #   --boulders=D     rockfall blocks below cliffs at density D (default 1, 0 none), grey stand-ins
 #   --no-far         no rock far tier (big stones and landmarks to 4 km), the before frame
@@ -111,6 +115,8 @@ extends Node3D
 #   --karst-stub=sx,sz,cap,rx,rz[,lag_days,base]|auto  a WorldCaves stub: one stream sink (on the river nearest sx,sz;
 #                         cap m3/s) feeding one spring at rx,rz; auto picks a sink a third down river 1 taking all
 #                         its water, and a spring 250 m off river 2. --map prints the karst rivers and the balance
+#   --gen-set=prop:value,...  TerrainGenerator3D properties set before it generates
+#   --height-probe=x0,z0,w,d,step,path  the generator's heights over a rect as raw float32 rows, then quit
 #   --map=path.png        save a top-down map of the generated land (hillshade, water, rivers, falls) and quit
 #                         (--map-clean: without the red fall markers, for docs pairs)
 #   --mesh=landscape|grid ground: Landscape3D, 1 m with LODs (default), or the 4 m grid mesh; --lod-error=px (2)
@@ -470,6 +476,10 @@ func _ready() -> void:
 		return
 	if args.has("dune-map"):
 		_save_dune_map(args["dune-map"])
+		get_tree().quit(0)
+		return
+	if args.has("height-probe"):
+		_height_probe(args["height-probe"])
 		get_tree().quit(0)
 		return
 	if args.has("map"):
@@ -1177,6 +1187,22 @@ func _ready() -> void:
 				for st in rocks.get_stones(ClassDB.class_get_integer_constant("RockField3D", "LAYER_SCREE"), Rect2(sp.x - 1.5, sp.z - 1.5, 3.0, 3.0)):
 					var p: Vector3 = st.get("position", Vector3.ZERO)
 					_log("seat probe stone %s ground %s scale %s, generator there %.3f, landscape %.3f" % [str(p), str(st.get("ground")), str(st.get("scale")), gen.get_height(p), landscape.get_height(p)])
+	# Meshes cluster on worker threads (culling, LOD, software raster lists): wait for every build to attach, so the
+	# shots time and measure the finished scene, not one whose cluster buffers are still arriving. --cluster-wait=S
+	# caps it (600 s).
+	var cluster_flag: int = ClassDB.class_get_integer_constant("RenderingServer", "RENDERING_NOT_READY_MESH_CLUSTER_BUILDS") if ClassDB.class_has_integer_constant("RenderingServer", "RENDERING_NOT_READY_MESH_CLUSTER_BUILDS") else 0
+	if cluster_flag != 0:
+		var tc := Time.get_ticks_msec()
+		var cf := 0
+		get_viewport().disable_3d = true # waiting only (builds attach on every frame, drawn or not)
+		while (int(RenderingServer.get_rendering_not_ready_reasons()) & cluster_flag) != 0 and Time.get_ticks_msec() - tc < float(args.get("cluster-wait", "600")) * 1000.0:
+			await get_tree().process_frame
+			cf += 1
+			if cf % 300 == 0:
+				_log("cluster builds wait: %d frames, %d s" % [cf, (Time.get_ticks_msec() - tc) / 1000])
+		get_viewport().disable_3d = false
+		_log("cluster builds %s after %d frames, %.1f s" % ["done" if (int(RenderingServer.get_rendering_not_ready_reasons()) & cluster_flag) == 0 else "NOT done", cf, (Time.get_ticks_msec() - tc) / 1000.0])
+		_mem_log("after cluster builds")
 	if args.has("hide-class"):
 		# --hide-class=A,B: hide every node of these classes (single-toggle hunts for a stray drawable).
 		var hc := String(args["hide-class"]).split(",")
@@ -2521,6 +2547,42 @@ func check(ok: bool, what: String, gap := false) -> void:
 
 # --- Terrain -----------------------------------------------------------------------------------------------------
 
+# --height-probe=x0,z0,w,d,step,path: the generator's heights over that rect every step m, as raw float32 rows
+# (w / step + 1 columns), then quit. For hillshades of one spot without a render.
+func _height_probe(spec: String) -> void:
+	var a := spec.split(",")
+	var x0 := float(a[0])
+	var z0 := float(a[1])
+	var w := float(a[2])
+	var d := float(a[3])
+	var st := float(a[4])
+	var nx := int(w / st) + 1
+	var nz := int(d / st) + 1
+	var buf := PackedFloat32Array()
+	buf.resize(nx * nz)
+	for j in nz:
+		for i in nx:
+			buf[j * nx + i] = gen.get_height(Vector3(x0 + i * st, 0, z0 + j * st))
+	var f := FileAccess.open(a[5], FileAccess.WRITE)
+	f.store_buffer(buf.to_byte_array())
+	print("[landscape] height probe %d x %d to %s" % [nx, nz, a[5]])
+	# The generator's own grids beside it (cells, not the per-point detail): heights as EXR, geology as PNG.
+	var hi := gen.get_height_image()
+	if hi:
+		hi.save_exr(a[5] + ".height.exr")
+	var di := gen.get_drainage_image()
+	if di:
+		di.save_exr(a[5] + ".drainage.exr")
+	var si := gen.get_sediment_image()
+	if si:
+		si.save_exr(a[5] + ".sediment.exr")
+	var gi := gen.get_geology_image()
+	if gi:
+		gi.save_png(a[5] + ".geology.png")
+	print("[landscape] one-cell hills lowered: %d" % gen.get_last_spikes_capped())
+	print("[landscape] grids: height %s, cell %.1f m, size %s" % [str(hi.get_size()) if hi else "none", gen.cell_size, str(gen.size)])
+
+
 func _generate() -> void:
 	var layout: String = args.get("layout", "range")
 	var range_nodes: Array[Node3D] = []
@@ -2679,6 +2741,10 @@ func _generate() -> void:
 		gen.refine_steps = int(args["refine"])
 	if args.has("steps"):
 		gen.steps = int(args["steps"]) # rivers drop sediment where they slow (Yuan et al. 2019)
+	if args.has("gen-set"): # --gen-set=prop:value,...: any TerrainGenerator3D property (numbers and true/false)
+		for kv in args["gen-set"].split(","):
+			var pv: PackedStringArray = kv.split(":")
+			gen.set(pv[0], str_to_var(pv[1]))
 	add_child(gen)
 	# --coast-guide=x,z,x,z,...[;beach]: sea inside the closed line (repeat the first point) or left of an open one;
 	# --beach-guide=x,z,x,z,...;width;beach: a drawn beach (0: cliffs) along the coast within width of the line.
@@ -3918,6 +3984,11 @@ func _build_weather() -> void:
 		_frame_gen_params(2 if fg_multiplier == 1 else fg_multiplier, int(args.get("reflex", "-1")))
 		get_viewport().frame_generation = args.has("fg")
 		_dlss_presets(OS.get_cmdline_user_args())
+		# The launch's own scale (the first shot's --realtime, if any, was merged into args above).
+		var base_rt := String((_shot_base if not _shots.is_empty() else args).get("realtime", "1"))
+		_realtime_scale0 = 0.5 if OS.get_cmdline_user_args().has("--realtime") or base_rt == "1" else float(base_rt)
+		if not _shots.is_empty():
+			_shot_dlss(_shots[0])
 	env.pathtracing_samples_per_pixel = 1 if args.has("realtime") else int(args.get("spp", "16"))
 	env.pathtracing_max_bounces = 2
 	var we := WorldEnvironment.new()
@@ -11246,7 +11317,15 @@ func _rockfall_cam() -> void:
 # Each later shot moves the camera, re-sets the light and sky, waits for every stream round the new camera
 # (cover, forest, landscape LODs, stones, near trees, path tracer surfaces) and draws its frames, as a launch would.
 const SHOT_KEYS := ["cam", "look", "fov", "pitch", "heading", "time", "cloud-cover", "sky-params", "weather-props",
-		"raster", "taa", "aa", "spp", "spp-frames", "frames", "out", "pt-wait-max", "set"]
+		"raster", "taa", "aa", "spp", "spp-frames", "frames", "out", "pt-wait-max", "set",
+		"realtime", "sr-preset", "rr-preset", "time-frames"]
+# With --realtime on the command line (DLSS on), a shot may also give --realtime=S (its DLSS scale; else the launch's),
+# --sr-preset=X / --rr-preset=X (its DLSS presets; else the driver's default '?', once any shot has set one) and
+# --time-frames=N (time that shot's live frames as --realtime times the first shot: a REALTIME line in its log part).
+# DLSS scale and presets are per-frame options, so A/Bs of scale or model share one launch, one world and one settle.
+var _shot_now := {}
+var _realtime_scale0 := 0.5
+var _shot_presets_touched := false
 # --set=<setting>:<value> (repeatable) on a shot line: a project setting the renderer reads every frame, set for that
 # shot and put back after it (an A/B within one launch, as the grass bench's shots; restart settings need their own
 # launch). Each shot's log starts with "LANDSCAPE_SHOT i of N out=PATH" for tools/split_shot_log.py.
@@ -11325,6 +11404,7 @@ func _more_shots() -> void:
 		print("LANDSCAPE_SHOT %d of %d out=%s" % [si + 1, _shots.size(), args.get("out", "")])
 		_log("shot %d of %d: %s" % [si + 1, _shots.size(), str(_shots[si])])
 		_apply_shot_sets(_shots[si])
+		_shot_dlss(_shots[si])
 		await _shot_setup()
 		_log("shot %d set up in %d s" % [si + 1, (Time.get_ticks_msec() - t0) / 1000])
 		await _shot_capture()
@@ -11359,7 +11439,8 @@ func _shot_setup() -> void:
 	var raster := args.has("raster")
 	var aa: bool = raster and args.get("aa", "1") != "0"
 	env.pathtracing_enabled = not raster
-	env.pathtracing_samples_per_pixel = int(args.get("spp", "16"))
+	# Under --realtime every shot traces 1 spp, as the launch's first shot does (DLSS RR accumulates over frames).
+	env.pathtracing_samples_per_pixel = 1 if args.has("realtime") else int(args.get("spp", "16"))
 	get_viewport().use_taa = aa or args.has("taa")
 	get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_SMAA if aa else Viewport.SCREEN_SPACE_AA_DISABLED
 	var cp := cam.global_position
@@ -11447,10 +11528,59 @@ func _shot_capture() -> void:
 			nb += 1
 		if nb > 0:
 			_log("near tree meshes: waited %d frames" % nb)
+	if _shot_now.has("time-frames") and args.has("realtime"):
+		await _time_realtime()
 	await RenderingServer.frame_post_draw
 	var out: String = args["out"]
 	get_viewport().get_texture().get_image().save_png(out)
 	_log("saved %s (%d primitives in the frame)" % [out, int(Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME))])
+
+
+# A shot's DLSS scale and presets (see SHOT_KEYS). Only under a --realtime launch (DLSS on); a launch without it
+# keeps its scale whatever the shot says.
+func _shot_dlss(p_shot: Dictionary) -> void:
+	_shot_now = p_shot
+	if not args.has("realtime") or get_viewport().scaling_3d_mode != Viewport.SCALING_3D_MODE_DLSS:
+		return
+	var rs := String(p_shot.get("realtime", ""))
+	var scale := float(rs) if rs != "" and rs != "1" else _realtime_scale0
+	if get_viewport().scaling_3d_scale != scale:
+		get_viewport().scaling_3d_scale = scale
+		_log("shot DLSS scale %.3f" % scale)
+	if not Engine.has_singleton("Streamline"):
+		return
+	if not (p_shot.has("sr-preset") or p_shot.has("rr-preset") or _shot_presets_touched):
+		return
+	_shot_presets_touched = true
+	var sl = Engine.get_singleton("Streamline")
+	for kv in [["sr-preset", "STREAMLINE_PARAM_DLSS_PRESET"], ["rr-preset", "STREAMLINE_PARAM_DLSS_RR_PRESET"]]:
+		var v := String(p_shot.get(kv[0], "?"))
+		sl.set_parameter(ClassDB.class_get_integer_constant("Streamline", kv[1]), v)
+		print("DLSS_PRESET --%s=%s" % [kv[0], v])
+
+
+# --time-ci=TOL: a timed window that never set its frame count (--time-frames on the command line or the shot line)
+# stops once its median is known to TOL (0.01 = 1%): from 64 frames, every 16, it stops when the median's 95%
+# distribution-free interval (order statistics n/2 -+ 0.98 sqrt(n)) is within TOL of the median and the two halves'
+# medians agree within 2 TOL (no trend left). The default window stays the maximum. Between-repeat drift in one launch
+# (meadow 14 Dec: 9.7% across five "on" repeats) is far larger than what the frames past that point add (under 3%), so
+# the time is better spent on interleaved repeats (Kalibera and Jones, "Rigorous Benchmarking in Reasonable Time",
+# ISMM 2013: repeat at the level with the most variance). Spikes and p95 reads must keep a fixed --time-frames.
+static func _timing_settled(p_ms: PackedFloat64Array, p_tol: float) -> bool:
+	var n := p_ms.size()
+	if p_tol <= 0.0 or n < 64 or n % 16 != 0:
+		return false
+	var s := p_ms.duplicate()
+	s.sort()
+	var m := s[n / 2]
+	var h := 0.98 * sqrt(float(n))
+	var lo := s[maxi(0, int(n / 2.0 - h))]
+	var hi := s[mini(n - 1, int(ceil(n / 2.0 + h)))]
+	var a := p_ms.slice(0, n / 2)
+	var b := p_ms.slice(n / 2)
+	a.sort()
+	b.sort()
+	return (hi - lo) * 0.5 < p_tol * m and absf(a[a.size() / 2] - b[b.size() / 2]) < 2.0 * p_tol * m
 
 
 # --realtime: wall time of live frames (wind, water and weather keep running, as in a game).
@@ -11463,8 +11593,39 @@ func _time_realtime() -> void:
 	var split := {"process": PackedFloat64Array(), "physics": PackedFloat64Array(), "render_cpu": PackedFloat64Array(), "setup_cpu": PackedFloat64Array(), "gpu": PackedFloat64Array()}
 	var vp_rid := get_viewport().get_viewport_rid()
 	RenderingServer.viewport_set_measure_render_time(vp_rid, true)
+	# --falls-ab=KIND[,N]: interleaved on/off blocks in this one launch (drift between launches is larger than the cost).
+	var ab_nodes: Array[Node3D] = []
+	var ab_block := 16
+	var ab_kind := ""
+	var ab_gpu := {true: PackedFloat64Array(), false: PackedFloat64Array()}
+	var ab_wall := {true: PackedFloat64Array(), false: PackedFloat64Array()}
+	if args.has("falls-ab"):
+		var ab_parts := String(args["falls-ab"]).split(",")
+		ab_kind = ab_parts[0]
+		if ab_parts.size() > 1:
+			ab_block = maxi(int(ab_parts[1]), 6)
+		for wfn in get_tree().root.find_children("*", "PhysXWaterfalls3D", true, false):
+			if ab_kind == "all":
+				ab_nodes.append(wfn)
+				continue
+			for ch in wfn.get_children(true):
+				var nm := String(ch.name)
+				var pick := false
+				match ab_kind:
+					"column": pick = nm.begins_with("FallColumn")
+					"effects": pick = nm.begins_with("FallSpray") or nm.begins_with("FallMist") or nm.begins_with("FallVeil")
+					"sheet": pick = ch is MeshInstance3D and ch.material_override is ShaderMaterial and ch.material_override.shader != null and ch.material_override.shader.code.contains("wet_margin")
+				if pick and ch is Node3D:
+					ab_nodes.append(ch)
+		_log("FALLS_AB kind=%s nodes=%d block=%d" % [ab_kind, ab_nodes.size(), ab_block])
 	var last := Time.get_ticks_usec()
 	for i in int(args.get("time-frames", "240")):
+		var ab_on := true
+		if not ab_nodes.is_empty():
+			ab_on = (i / ab_block) % 2 == 0
+			if i % ab_block == 0:
+				for abn in ab_nodes:
+					abn.visible = ab_on
 		await RenderingServer.frame_post_draw
 		var now := Time.get_ticks_usec()
 		ms.append((now - last) / 1000.0)
@@ -11474,12 +11635,28 @@ func _time_realtime() -> void:
 		split["render_cpu"].append(RenderingServer.viewport_get_measured_render_time_cpu(vp_rid))
 		split["setup_cpu"].append(RenderingServer.get_frame_setup_time_cpu())
 		split["gpu"].append(RenderingServer.viewport_get_measured_render_time_gpu(vp_rid))
+		if not ab_nodes.is_empty() and i % ab_block >= 3:
+			ab_gpu[ab_on].append(split["gpu"][split["gpu"].size() - 1])
+			ab_wall[ab_on].append(ms[ms.size() - 1])
+		if not args.has("time-frames") and _timing_settled(ms, float(args.get("time-ci", "0"))):
+			_log("REALTIME time-ci settled at %d frames (tol %s)" % [ms.size(), args["time-ci"]])
+			break
 	var parts := PackedStringArray()
 	for k in split:
 		var v: PackedFloat64Array = split[k].duplicate()
 		v.sort()
 		parts.append("%s_ms=%.2f %s_p95=%.2f" % [k, v[v.size() / 2], k, v[mini(v.size() - 1, int(v.size() * 0.95))]])
 	_log("REALTIME_CPU " + " ".join(parts))
+	if not ab_nodes.is_empty():
+		for abn in ab_nodes:
+			abn.visible = true
+		var med := func(a: PackedFloat64Array) -> float:
+			var s := a.duplicate()
+			s.sort()
+			return s[s.size() / 2] if s.size() > 0 else 0.0
+		var g_on: float = med.call(ab_gpu[true])
+		var g_off: float = med.call(ab_gpu[false])
+		_log("FALLS_AB kind=%s frames_on=%d frames_off=%d on_gpu_ms=%.3f off_gpu_ms=%.3f cost_gpu_ms=%.3f on_wall_ms=%.2f off_wall_ms=%.2f" % [ab_kind, ab_gpu[true].size(), ab_gpu[false].size(), g_on, g_off, g_on - g_off, med.call(ab_wall[true]), med.call(ab_wall[false])])
 	var sorted := ms.duplicate()
 	sorted.sort()
 	var mean := 0.0

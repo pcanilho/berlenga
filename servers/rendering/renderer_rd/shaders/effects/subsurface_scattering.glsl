@@ -98,7 +98,11 @@ layout(push_constant, std430) uniform Params {
 	float scale;
 
 	float depth_scale;
-	uint pad[3];
+	// Dynamic resolution: screen_size is the rendered part, this its share of the buffers (1, 1 without it). Two
+	// floats, as a vec2 here would be aligned past the C++ struct's offset.
+	float uv_scale_x;
+	float uv_scale_y;
+	uint pad;
 }
 params;
 
@@ -111,6 +115,10 @@ void do_filter(inout vec3 color_accum, inout vec3 divisor, vec2 uv, vec2 step, b
 	for (int i = 1; i < kernel_size; i++) {
 		// Fetch color and depth for current sample:
 		vec2 offset = uv + kernel[i].y * step;
+		if (any(lessThan(vec2(params.uv_scale_x, params.uv_scale_y), vec2(1.0)))) {
+			// Kept inside the rendered part (half a texel in), as the sampler keeps a whole-screen read inside.
+			offset = min(offset, vec2(params.uv_scale_x, params.uv_scale_y) - 0.5 / vec2(textureSize(source_image, 0)));
+		}
 		vec4 color = texture(source_image, offset);
 
 		if (abs(color.a) < 0.001) {
@@ -138,7 +146,7 @@ void main() {
 		return;
 	}
 
-	vec2 uv = (vec2(ssC) + 0.5) / vec2(params.screen_size);
+	vec2 uv = (vec2(ssC) + 0.5) / vec2(params.screen_size) * vec2(params.uv_scale_x, params.uv_scale_y);
 
 	// Fetch color of current pixel:
 	vec4 base_color = texture(source_image, uv);
@@ -165,6 +173,7 @@ void main() {
 		vec2 step = scale * dir;
 		step *= strength;
 		step /= 3.0;
+		step *= vec2(params.uv_scale_x, params.uv_scale_y); // the view's UV step in the buffers' UVs
 		// Accumulate the center sample:
 
 		vec3 divisor;

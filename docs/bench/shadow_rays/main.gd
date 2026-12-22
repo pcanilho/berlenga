@@ -4,7 +4,8 @@ extends Node3D
 # (rendering/pathtracing/inline_shadow_rays) pixel by pixel, and to time them.
 #
 #   godot --path docs/bench/shadow_rays --rendering-driver vulkan -- [options]
-#     --shadow-rays=inline|traced   inline ray queries (default) or the pipeline for every shadow ray
+#     --shadow-rays=inline|traced|auto  inline ray queries (default), the pipeline for every shadow ray, or inline only
+#                                   while no traced material needs its own shadow any-hit (inline_shadow_rays_auto)
 #     --scene=casters|forest        casters (default): the row below; forest: a field of alpha-cut cards
 #                                   (StandardMaterial3D, hit group 0) for timing
 #     --custom                      add the custom-shader casters (inline: their shadow callables; traced: their
@@ -12,6 +13,9 @@ extends Node3D
 #     --scene=forest --custom       the cards cut and back-lit by a ShaderMaterial (custom hit group), as plants are
 #     --scene=forest --albedo-opacity  the cards are BaseMaterial3D code with render_mode rt_opacity_albedo (inline:
 #                                   hit group 0's alpha test against its threshold, no callable)
+#     --scene=forest --custom --solid-blade  the cards as the meadow's grass blades: back light only, no cut-out
+#                                   (every card filters a shadow ray, as blades do)
+#     --roulette=X                  rendering/pathtracing/shadow_transmittance_roulette (0 = off)
 #     --haze                        aerosol haze medium: the raygen's own haze light samples trace shadow rays
 #     --lamps=N                     N more omni lamps among the casters (half of them just above the floor)
 #     --spp=N --bounces=N           path tracing samples and bounces (16, 1)
@@ -63,8 +67,12 @@ func _ready() -> void:
 		args[kv[0]] = kv[1] if kv.size() > 1 else ""
 	var mode: String = args.get("shadow-rays", "inline")
 	ProjectSettings.set_setting("rendering/pathtracing/inline_shadow_rays", mode == "inline")
+	# auto: inline only while no traced material needs its own shadow any-hit (rendering/pathtracing/inline_shadow_rays_auto).
+	ProjectSettings.set_setting("rendering/pathtracing/inline_shadow_rays_auto", mode == "auto")
 	ProjectSettings.set_setting("rendering/pathtracing/use_simple_shadows", false)
 	frames = int(args.get("frames", "8"))
+	if args.has("roulette"):
+		ProjectSettings.set_setting("rendering/pathtracing/shadow_transmittance_roulette", float(args["roulette"]))
 	time_frames = int(args.get("time", "0"))
 	out = args.get("out", out)
 	_log("shadow rays %s" % mode)
@@ -313,6 +321,9 @@ func _forest() -> void:
 	elif args.has("custom"):
 		var sh := Shader.new()
 		sh.code = BLADE_SHADER
+		if args.has("solid-blade"):
+			# A grass blade as the meadow's: no cut-out (the blade's outline is its geometry), only BACKLIGHT.
+			sh.code = BLADE_SHADER.replace("\tALPHA = step(abs(UV.x - 0.5) * 2.0, 1.0 - UV.y * UV.y);\n\tALPHA_SCISSOR_THRESHOLD = 0.5;\n", "")
 		leaf = ShaderMaterial.new()
 		leaf.shader = sh
 	else:

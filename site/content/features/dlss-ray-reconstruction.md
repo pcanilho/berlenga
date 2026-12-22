@@ -12,3 +12,5 @@ summary: "DLSS 4.5 Ray Reconstruction; pixel antialiasing when it is off."
   ![Path traced strand hair: sparkling at 256 spp before, smooth at 64 spp with pixel antialiasing](media/pixel-aa.jpg)
 
   *Pixel antialiasing: sub-pixel strands sparkled even at 256 samples; now 64 resolve smoothly.*
+
+- **Curved mirror motion** (`rendering/pathtracing/curved_mirror_motion`): reflections in curved chrome, car bodies and panels move at the right speed instead of smearing.

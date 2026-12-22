@@ -91,7 +91,8 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 	struct RTGIHistory {
 		Transform3D cam_transform;
 		Projection projection;
-		Size2i full_size;
+		Size2i full_size; // the buffers' (internal) size
+		Size2i render_size; // the part drawn (dynamic resolution), which last frame's history is laid out by
 		uint32_t block = 0;
 		bool reflections = false;
 		bool parity = false;
@@ -102,7 +103,7 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 	uint32_t _rt_gi_flags(RID p_environment) const;
 	void _rt_gi_ensure_gi_buffers(RenderSceneBuffersRD *p_render_buffers, bool p_clear_ambient);
 	void _rt_gi_ensure_images(RenderSceneBuffersRD *p_render_buffers, const Size2i &p_block_size);
-	void _rt_gi_denoise_and_resolve(const RenderDataRD *p_render_data, const Size2i &p_full, const Size2i &p_blocks, uint32_t p_block, uint32_t p_frame, bool p_reflections, float p_trace_cutoff);
+	void _rt_gi_denoise_and_resolve(const RenderDataRD *p_render_data, const Size2i &p_buffers, const Size2i &p_full, int32_t p_spec_rows, const Size2i &p_blocks, uint32_t p_block, uint32_t p_frame, bool p_reflections, float p_trace_cutoff);
 
 	RID _transparency_layer_fb(RenderSceneBuffersRD *p_render_buffers, bool p_output_size = false, bool p_depth_only = false);
 	void _composite_transparency(const RenderDataRD *p_render_data, bool p_particles_at_output);
@@ -117,6 +118,7 @@ protected:
 
 public:
 	virtual bool pathtracing_is_used(RID p_env, RID p_viewport) const override;
+	virtual bool pathtracing_uses_raster_list() const override;
 	virtual bool raytraced_gi_is_used(RID p_env, RID p_viewport) const override;
 	virtual BitField<RSE::RenderingNotReadyReason> get_not_ready_reasons() override;
 

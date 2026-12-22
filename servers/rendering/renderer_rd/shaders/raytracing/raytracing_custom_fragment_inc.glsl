@@ -24,15 +24,54 @@ mat4 rt_view_matrix = transpose(mat4(scene_data_block.data.view_matrix[0],
 		vec4(0.0, 0.0, 0.0, 1.0)));
 
 GeometryData rt_geom = geometries[rt_geometry_idx];
+rt_resolve_streamed(rt_geom, uint(RT_HIT_PRIMITIVE_ID));
 uint rt_instance_record = instance_record(rt_geom, uint(RT_HIT_PRIMITIVE_ID));
 if ((rt_geom.flags & FLAG_CAGE_RECORD) != 0u) {
 	Uint32Buffer rt_cage_table = Uint32Buffer((uint64_t(rt_cage_records.y) << 32ul | uint64_t(rt_cage_records.x)) + uint64_t(uint(RT_INSTANCE_ID) - rt_cage_records.z) * 4ul);
 	rt_instance_record = rt_cage_table.v[0];
 }
+// A rested grass copy: its variant's entry is shared by every tile, so the copy's own record and RT_REST_TRANSFORM come
+// from its tile's slot. vertex() then runs on that record at rest (IN_RT_REST), with MODEL_MATRIX = node x record as
+// raster has it: the traced instance is node x record x RT_REST_TRANSFORM.
+mat4 rt_rest_shape_inverse = mat4(1.0);
+if ((rt_geom.flags & FLAG_REST_VARIANT) != 0u) {
+	// The row's record names its tile's slot; its place among the tile's rows (from the slot's first record) indexes
+	// the tile's live list, which holds the copy.
+	uint rt_rest_row = uint(RT_INSTANCE_ID) - rt_cage_records.z;
+	Uint32Buffer rt_rest_table = Uint32Buffer((uint64_t(rt_cage_records.y) << 32ul | uint64_t(rt_cage_records.x)) + uint64_t(rt_rest_row) * 4ul);
+	Uint32Buffer rt_rest_tile = Uint32Buffer((uint64_t(rt_rest_tiles.y) << 32ul | uint64_t(rt_rest_tiles.x)) + uint64_t(rt_rest_table.v[0]) * 32ul);
+	rt_geom.instance_data_address = uint64_t(rt_rest_tile.v[1]) << 32ul | uint64_t(rt_rest_tile.v[0]);
+	rt_geom.instance_data_layout = rt_rest_tile.v[2];
+	uint64_t rt_rest_records = uint64_t(rt_rest_tile.v[4]) << 32ul | uint64_t(rt_rest_tile.v[3]);
+	Uint32Buffer rt_rest_live = Uint32Buffer(rt_rest_records + (uint64_t(rt_rest_tile.v[6]) + uint64_t(rt_rest_row - rt_rest_tile.v[5])) * 4ul);
+	rt_instance_record = rt_rest_live.v[0];
+	Uint32Buffer rt_rest_shape = Uint32Buffer(rt_rest_records + uint64_t(rt_instance_record) * 64ul);
+	mat4 rt_shape = transpose(mat4(uintBitsToFloat(uvec4(rt_rest_shape.v[0], rt_rest_shape.v[1], rt_rest_shape.v[2], rt_rest_shape.v[3])),
+			uintBitsToFloat(uvec4(rt_rest_shape.v[4], rt_rest_shape.v[5], rt_rest_shape.v[6], rt_rest_shape.v[7])),
+			uintBitsToFloat(uvec4(rt_rest_shape.v[8], rt_rest_shape.v[9], rt_rest_shape.v[10], rt_rest_shape.v[11])), vec4(0.0, 0.0, 0.0, 1.0)));
+	rt_rest_shape_inverse = inverse(rt_shape);
+	rt_geom.flags &= ~FLAG_INSTANCE_XFORM;
+	rt_in_rest = true;
+}
+// ASSEMBLY_CUSTOM as raster gives it: a mesh part's owner record's (FLAG_ASSEMBLY), else the MultiMesh record's own.
+// A part's colour and INSTANCE_CUSTOM are its part record's.
+GeometryData rt_geom_owner = rt_geom;
+uint rt_owner_record = rt_instance_record;
+float rt_part_scale = 1.0;
+if ((rt_geom.flags & FLAG_ASSEMBLY) != 0u) {
+	GeometryData rt_geom_part;
+	uint rt_part_record;
+	rt_part_scale = assembly_part_scale(rt_geom);
+	assembly_records(rt_geom, rt_instance_record, rt_geom_part, rt_part_record, rt_geom_owner, rt_owner_record);
+	rt_geom.instance_data_address = rt_geom_part.instance_data_address;
+	rt_geom.instance_data_layout = rt_geom_part.instance_data_layout;
+	rt_instance_record = rt_part_record;
+}
 #ifdef RT_USES_INSTANCE_CUSTOM
 instance_custom = fetch_instance_custom(rt_geom, rt_instance_record);
+assembly_custom = fetch_instance_custom(rt_geom_owner, rt_owner_record);
 #endif
-read_model_matrix = mat4(RT_OBJECT_TO_WORLD);
+read_model_matrix = mat4(RT_OBJECT_TO_WORLD) * rt_rest_shape_inverse;
 // Matches the rasterizer's uniform-scale case; instance scale flags that would
 // select the inverse-transpose form are not available to hit shaders.
 model_normal_matrix = mat3(read_model_matrix);
@@ -44,6 +83,7 @@ inv_view_matrix = transpose(mat4(scene_data_block.data.inv_view_matrix[0],
 // The trace runs in world minus rt_origin; user code gets the absolute matrices it expects
 // (view_abs = view_rel * translate(-rt_origin)). Their product, MODELVIEW, is unchanged.
 read_model_matrix[3].xyz += rt_origin.xyz;
+assembly_matrix = read_model_matrix;
 inv_view_matrix[3].xyz += rt_origin.xyz;
 read_view_matrix[3].xyz -= mat3(read_view_matrix) * rt_origin.xyz;
 projection_matrix = scene_data_block.data.projection_matrix;
@@ -80,6 +120,17 @@ rt_screen_uv = vec2(RT_LAUNCH_ID.xy) / vec2(RT_LAUNCH_SIZE.xy);
 rt_frag_coord = vec4(RT_LAUNCH_ID.xy, 0.0, 1.0);
 // IN_SHADOW_PASS: true for every ray but the camera's.
 rt_in_shadow_pass = !rt_ray_is_primary(payload.packed_bounces_flags); // a shadow ray or past a bounce (constant in bounce hit groups)
+// STOCHASTIC_RANDOM: a number of its own for the texture choices, from the path's random state, which is left as it
+// was so the path's own samples do not change with the setting. It must be independent of the hit's other random
+// decisions (Pharr et al., "Filtering After Shading With Stochastic Texture Filtering", I3D 2024: the choice is one
+// more dimension of the integral). The plain PCG output of the state is the first number rand() draws next, the
+// light, sky or BSDF lobe choice of this very hit: a texel chosen with the same number as the light correlates the two
+// and the estimate converges to a darker or lighter ground than the filtered one. So the state takes a stream
+// constant first (the first SHA-256 word) and two PCG rounds (Jarzynski and Olano, JCGT 9(3) 2020).
+{
+	uint rt_sr = pcg_hash(pcg_hash(payload.rng_state ^ 0x6a09e667u));
+	rt_stochastic_random = float(rt_sr >> 8u) * (1.0 / 16777216.0);
+}
 
 // Both relative to rt_origin, so the product stays precise far from the world origin.
 mat4 rt_default_modelview_matrix = rt_view_matrix * mat4(RT_OBJECT_TO_WORLD);
@@ -89,9 +140,21 @@ rt_modelview_normal_matrix = mat3(rt_modelview_matrix);
 // A merged MultiMesh: the BLAS holds every instance baked into the node's space, while raster runs vertex() on the
 // mesh with MODEL_MATRIX = node x instance. Give vertex() the same: the hit in the instance's own space, and the
 // instance's transform folded into the model matrices.
+mat4 rt_ixf = mat4(1.0);
+mat3 rt_ixf_inv3 = mat3(1.0);
+// The traced frame in the node's space: a capture restores it as it is after vertex() (only an orthogonal instance
+// transform would bring it back exactly through the instance's space).
+mat3 rt_node_modelview_normal_matrix = rt_modelview_normal_matrix;
+vec3 rt_node_normal = normal;
+vec3 rt_node_tangent = tangent;
+vec3 rt_node_binormal = binormal;
 if ((rt_geom.flags & FLAG_INSTANCE_XFORM) != 0u) {
-	mat4 rt_ixf = fetch_instance_transform(rt_geom, uint(RT_HIT_PRIMITIVE_ID));
-	mat3 rt_ixf_inv3 = inverse(mat3(rt_ixf));
+	rt_ixf = fetch_instance_transform(rt_geom, uint(RT_HIT_PRIMITIVE_ID));
+	// A thinned part record grows about its origin, as raster's part rows do (assembly_part_rows()).
+	rt_ixf[0].xyz *= rt_part_scale;
+	rt_ixf[1].xyz *= rt_part_scale;
+	rt_ixf[2].xyz *= rt_part_scale;
+	rt_ixf_inv3 = inverse(mat3(rt_ixf));
 	vertex = rt_ixf_inv3 * (vertex - rt_ixf[3].xyz);
 	// Normals by the inverse transpose of the instance's 3x3 (its own normal matrix), inverted.
 	normal = normalize(transpose(mat3(rt_ixf)) * normal);
@@ -104,12 +167,19 @@ if ((rt_geom.flags & FLAG_INSTANCE_XFORM) != 0u) {
 	rt_modelview_normal_matrix = mat3(rt_modelview_matrix);
 }
 
+if ((rt_geom.flags & FLAG_REST_VARIANT) != 0u) {
+	rt_modelview_matrix = rt_default_modelview_matrix * rt_rest_shape_inverse;
+	rt_modelview_normal_matrix = mat3(rt_modelview_matrix);
+}
+
 // Captured geometry already went through vertex(); re-running it must only produce the varyings.
 bool rt_captured = (rt_geom.flags & FLAG_CAPTURED) != 0u;
+// A rested grass copy whose variant kept its vertex() inputs: the shading frame is vertex()'s own, run on the copy's
+// record at rest, as raster's rest pose has it (with its distance softening of the normal). The variant's frame mapped
+// through RT_REST_TRANSFORM would not be: that map is not orthogonal (width, view-facing shear), and the variant was
+// captured from canonical instance data, not this copy's.
+bool rt_rest_frame = false;
 vec3 rt_captured_vertex = vertex;
-vec3 rt_captured_normal = normal;
-vec3 rt_captured_tangent = tangent;
-vec3 rt_captured_binormal = binormal;
 #ifdef RT_HIT_ATTRIBS_DECLARED
 // The hit point is already displaced: give vertex() the rest pose raster gives it, when the capture kept it
 // (shaders whose varyings, UV, UV2 or COLOR outlive vertex()). Otherwise vertex() sees the displaced point.
@@ -121,6 +191,16 @@ if (rt_captured) {
 		normal = rt_rest_tbn.normal;
 		tangent = rt_rest_tbn.tangent;
 		binormal = rt_rest_tbn.binormal;
+		if ((rt_geom.flags & FLAG_INSTANCE_XFORM) != 0u) {
+			// The rest block is in the capture's space, as the positions: a merged MultiMesh's node space, with the
+			// instance's transform applied. vertex() takes its inputs in the instance's own space (the transform is in
+			// MODEL_MATRIX above), as raster gives them: take it back out, as for the hit point.
+			vertex = rt_ixf_inv3 * (vertex - rt_ixf[3].xyz);
+			normal = normalize(transpose(mat3(rt_ixf)) * normal);
+			tangent = normalize(rt_ixf_inv3 * tangent);
+			binormal = normalize(rt_ixf_inv3 * binormal);
+		}
+		rt_rest_frame = (rt_geom.flags & FLAG_REST_VARIANT) != 0u;
 	}
 }
 #endif
@@ -130,11 +210,15 @@ if (rt_captured) {
 
 if (rt_captured) {
 	vertex = rt_captured_vertex;
-	normal = rt_captured_normal;
-	tangent = rt_captured_tangent;
-	binormal = rt_captured_binormal;
+	if (!rt_rest_frame) {
+		normal = rt_node_normal;
+		tangent = rt_node_tangent;
+		binormal = rt_node_binormal;
+		rt_modelview_normal_matrix = rt_node_modelview_normal_matrix;
+	}
+	// The position stays the traced one, in the variant's space; the rest frame keeps vertex()'s normal matrix (node x
+	// record, as raster).
 	rt_modelview_matrix = rt_default_modelview_matrix;
-	rt_modelview_normal_matrix = mat3(rt_modelview_matrix);
 }
 
 // Post-vertex transform: object-space -> view-space (mirrors rasterizer post-vertex,
@@ -144,6 +228,13 @@ normal = normalize(rt_modelview_normal_matrix * normal);
 // Flipped on back faces, as in raster.
 if (!rt_front_face) {
 	normal = -normal;
+}
+// A rested copy's geometric normal for the path's own tests (sides, offsets, the diffuse and backlit halves, wetness),
+// as a capture gives it: vertex()'s normal at rest, with its distance softening towards the ground. The variant's
+// stored normal is the canonical blade's, unsoftened, mapped by RT_REST_TRANSFORM from canonical instance data.
+vec3 rt_rest_geometry_normal = vec3(0.0);
+if (rt_rest_frame) {
+	rt_rest_geometry_normal = rt_side_checked_normal(rt_geom, normalize(mat3(inv_view_matrix) * (rt_front_face ? normal : -normal)), rt_front_face);
 }
 tangent = normalize(rt_modelview_normal_matrix * tangent);
 binormal = normalize(rt_modelview_normal_matrix * binormal);

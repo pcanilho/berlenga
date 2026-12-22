@@ -90,6 +90,8 @@ public:
 			TYPE_DRAW_INDIRECT,
 			TYPE_DRAW_INDEXED_INDIRECT,
 			TYPE_DRAW_INDEXED_INDIRECT_COUNT,
+			TYPE_DRAW_MESH_TASKS,
+			TYPE_DRAW_MESH_TASKS_INDIRECT,
 			TYPE_EXECUTE_COMMANDS,
 			TYPE_NEXT_SUBPASS,
 			TYPE_SET_BLEND_CONSTANTS,
@@ -733,6 +735,10 @@ private:
 		uint32_t stride = 0;
 	};
 
+	struct DrawListDrawMeshTasksInstruction : DrawListInstruction {
+		uint32_t group_count[3] = {};
+	};
+
 	struct DrawListDrawIndexedIndirectInstruction : DrawListInstruction {
 		RDD::BufferID buffer;
 		uint32_t offset = 0;
@@ -976,6 +982,7 @@ private:
 	RDD::CommandQueueFamilyID async_compute_queue_family;
 	bool async_compute = false;
 	int8_t async_scope = -1; // Group that commands recorded now may join (set_async_scope), -1 for none.
+	bool engine_order = true; // Order each level's commands for the fewest engine class changes (set_engine_order).
 	bool async_fill = false; // Move main queue commands with slack beside the async groups (set_async_fill).
 	bool async_quiet = false; // Keep main queue copies and dispatches out of the async windows (set_async_quiet).
 	// Frame overlap (async-frame-overlap.md): async groups with no main queue producer start at the previous frame's
@@ -999,6 +1006,9 @@ private:
 	uint64_t stats_graph_levels = 0;
 	uint64_t stats_full_barriers = 0;
 	uint64_t stats_ping_pongs = 0;
+	uint64_t stats_engine_switches = 0; // Changes of engine class between consecutive commands, in recording order.
+	uint64_t stats_engine_switches_default = 0; // The same for the per-level type order with the boost (engine_order off).
+	uint32_t stats_engine_switches_max = 0;
 	uint32_t stats_graph_levels_max = 0;
 	uint32_t stats_full_barriers_max = 0;
 	uint32_t stats_ping_pongs_max = 0;
@@ -1114,6 +1124,19 @@ private:
 	void _run_render_commands(int32_t p_level, const RecordedCommandSort *p_sorted_commands, uint32_t p_sorted_commands_count, RDD::CommandBufferID &r_command_buffer, CommandBufferPool &r_command_buffer_pool, int32_t &r_current_label_index, int32_t &r_current_label_level);
 	void _run_label_command_change(RDD::CommandBufferID p_command_buffer, int32_t p_new_label_index, int32_t p_new_level, bool p_ignore_previous_value, bool p_use_label_for_empty, const RecordedCommandSort *p_sorted_commands, uint32_t p_sorted_commands_count, int32_t &r_current_label_index, int32_t &r_current_label_level);
 	void _boost_priority_for_render_commands(RecordedCommandSort *p_sorted_commands, uint32_t p_sorted_commands_count, uint32_t &r_boosted_priority);
+	// Engine order (barrier-load.md): the hardware engine class a command runs on (copy, graphics, compute, callback),
+	// or ENGINE_NONE for timestamps and full barriers, which switch nothing.
+	enum EngineClass : uint8_t {
+		ENGINE_COPY,
+		ENGINE_GRAPHICS,
+		ENGINE_COMPUTE,
+		ENGINE_CALLBACK,
+		ENGINE_CLASS_MAX,
+		ENGINE_NONE = ENGINE_CLASS_MAX,
+	};
+	EngineClass _engine_class(RecordedCommand::Type p_type) const;
+	void _order_levels_by_engine(LocalVector<RecordedCommandSort> &r_sorted_commands, const LocalVector<uint32_t> &p_level_starts);
+	uint32_t _count_engine_switches(const LocalVector<RecordedCommandSort> &p_sorted_commands, const LocalVector<uint32_t> &p_level_starts) const;
 	void _group_barriers_for_render_commands(RDD::CommandBufferID p_command_buffer, const RecordedCommandSort *p_sorted_commands, uint32_t p_sorted_commands_count, bool p_full_memory_barrier, BarrierGroup &r_barrier_group, bool p_async_queue = false);
 	bool _record_planned_frame(LocalVector<RecordedCommandSort> &r_sorted_commands, LocalVector<uint32_t> &r_level_starts, bool p_full_barriers, RDD::CommandBufferID p_main_command_buffer, CommandBufferPool &r_command_buffer_pool);
 	void _record_parallel_segment(ParallelSegment &r_segment);
@@ -1161,6 +1184,9 @@ public:
 	// group's fork, feeds no async group, and whose readers all come at or after that fork moves to the fork's level,
 	// so the main queue has work beside the group.
 	void set_async_fill(bool p_enabled) { async_fill = p_enabled; }
+	// Engine order (barrier-load.md): order the commands of each level so the frame changes between copy, draw and
+	// dispatch work as few times as it can (each change is a wait for idle on NVIDIA before Blackwell).
+	void set_engine_order(bool p_enabled) { engine_order = p_enabled; }
 	void set_async_quiet(bool p_enabled) { async_quiet = p_enabled; }
 	void set_frame_overlap(bool p_enabled) { frame_overlap = p_enabled; }
 	bool is_frame_overlap_enabled() const { return frame_overlap; }
@@ -1241,6 +1267,8 @@ public:
 	void add_draw_list_draw(uint32_t p_vertex_count, uint32_t p_instance_count);
 	void add_draw_list_draw_indexed(uint32_t p_index_count, uint32_t p_instance_count, uint32_t p_first_index);
 	void add_draw_list_draw_indirect(RDD::BufferID p_buffer, uint32_t p_offset, uint32_t p_draw_count, uint32_t p_stride);
+	void add_draw_list_draw_mesh_tasks(uint32_t p_x, uint32_t p_y, uint32_t p_z);
+	void add_draw_list_draw_mesh_tasks_indirect(RDD::BufferID p_buffer, uint32_t p_offset, uint32_t p_draw_count, uint32_t p_stride);
 	void add_draw_list_draw_indexed_indirect(RDD::BufferID p_buffer, uint32_t p_offset, uint32_t p_draw_count, uint32_t p_stride);
 	void add_draw_list_draw_indexed_indirect_count(RDD::BufferID p_buffer, uint32_t p_offset, uint32_t p_count_offset, uint32_t p_max_draw_count, uint32_t p_stride, RDD::BufferID p_count_buffer);
 	void add_draw_list_execute_commands(RDD::CommandBufferID p_command_buffer);

@@ -22,7 +22,7 @@
 #include "servers/rendering/storage/geometry_page_residency.h"
 
 // The fixed video memory pool of streamed geometry pages (docs/ideas/geometry-streaming-pool.md): one storage buffer
-// of PAGE_SIZE slots, created once at its full size (the fork's Vulkan driver keeps sparse binding off, so the pool
+// of PAGE_BYTES slots, created once at its full size (the fork's Vulkan driver keeps sparse binding off, so the pool
 // never grows; when it is full, detail drops through quality_scale() instead). The residency decides what goes where;
 // this class owns the buffer and uploads the pages a plan loads.
 //
@@ -31,9 +31,9 @@
 // rendering/streaming/max_page_uploads (64 = 8 MB).
 class GeometryPagePool {
 public:
-	static constexpr uint32_t PAGE_SIZE = 128 * 1024; // Nanite's streaming page.
+	static constexpr uint32_t PAGE_BYTES = 128 * 1024; // Nanite's streaming page. Not PAGE_SIZE: Android and Emscripten define that macro.
 
-	// Bytes of a page (at most PAGE_SIZE), valid until the call returns. Stage A: pages kept in system memory. nullptr
+	// Bytes of a page (at most PAGE_BYTES), valid until the call returns. Stage A: pages kept in system memory. nullptr
 	// with r_size 0: not in memory yet (stage B, read from disk); the load is listed in Frame::deferred and the caller
 	// uploads it with upload() when the read lands (its slot is already taken).
 	typedef const uint8_t *(*PageSource)(void *p_userdata, uint32_t p_surface, uint32_t p_page, uint32_t &r_size);
@@ -47,8 +47,11 @@ public:
 private:
 	RenderingDevice *rd = nullptr;
 	RID buffer;
-	uint64_t buffer_size = 0;
-	uint64_t address = 0; // Device address of slot 0, 0 without buffer device addresses.
+	uint64_t buffer_size = 0; // Bytes of the slots (the buffer holds up to PAGE_BYTES more, see slot_base).
+	uint64_t address = 0; // Device address of the buffer, 0 without buffer device addresses.
+	// Offset of slot 0 in the buffer: residency words keep a group's index in the low bits of its page's address, so
+	// every slot's address must be PAGE_BYTES aligned. A small pool may be suballocated at any 256 byte offset.
+	uint64_t slot_base = 0;
 	GeometryPageResidency residency;
 	PageSource source = nullptr;
 	void *source_userdata = nullptr;
@@ -63,9 +66,10 @@ public:
 	GeometryPageResidency &get_residency() { return residency; }
 	const GeometryPageResidency &get_residency() const { return residency; }
 	RID get_buffer() const { return buffer; }
-	uint64_t get_slot_offset(uint32_t p_slot) const { return uint64_t(p_slot) * PAGE_SIZE; }
+	uint64_t get_slot_offset(uint32_t p_slot) const { return slot_base + uint64_t(p_slot) * PAGE_BYTES; } // In the buffer.
 	uint64_t get_slot_address(uint32_t p_slot) const { return address != 0 ? address + get_slot_offset(p_slot) : 0; }
 	uint64_t get_size() const { return buffer_size; }
+	uint64_t get_address() const { return address; } // Of the buffer (not slot 0); 0 without buffer device addresses.
 
 	// Plans this frame's loads and evictions after the requests and touches, and uploads the loaded pages into their
 	// slots (RD orders the uploads before the frame's draws). The caller patches its residency table from the plan.

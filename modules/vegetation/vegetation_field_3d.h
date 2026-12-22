@@ -82,6 +82,7 @@ private:
 		int species = 0;
 		bool deadwood = false; // A log: plants on and beside it ignore its footprint.
 		bool top = false; // On a stone's top: plants on the ground round the stone and on its top do not crowd each other.
+		bool known = false; // A surveyed plant (plant_survey): its own species' pattern keeps off it too.
 	};
 	// A placed log (a species marked "deadwood" whose meshes carry tree_deadwood_axis), in world space.
 	struct Deadwood {
@@ -141,6 +142,7 @@ private:
 	// Painted or generated density over a world rect: each species reads one channel (PlantSpecies.mask_channel).
 	Ref<Texture2D> density_mask;
 	Rect2 density_mask_rect;
+	Ref<Resource> plant_survey; // a PlantSurvey: known plants (docs/ideas/survey-terrain.md, item 2)
 	// Biome map (docs/ideas/editor-tools.md, D; Unreal PCG Biome Core's texture biomes): fields that share one painted
 	// map each take one channel, its share of the channels painted there (normalised when they sum past 1); outside
 	// the map's rect the field grows everywhere.
@@ -321,6 +323,20 @@ private:
 		PackedVector3Array stone_top_normals; // Their surface normals, matched to stone_tops.items (empty: domes).
 		VegetationHoles holes; // Openings in the ground (cave mouths): no plant there (a copy).
 		LocalVector<Vector4> removals; // Plants taken away (add_plant_removal): x, z, radius, species (-1 any); a copy.
+		// Surveyed plants (plant_survey, docs/ideas/survey-terrain.md item 2): each with its species, the variant nearest
+		// its height and form and the scale to its height, by tile; generated crowned species keep out of a complete
+		// survey's area.
+		struct Known {
+			Vector2 xz;
+			float scale = 1.0f;
+			float crown = 0.0f; // m, measured (0 unknown)
+			int species = -1;
+			int variant = 0;
+		};
+		LocalVector<Known> known;
+		HashMap<Vector2i, LocalVector<int>> known_tiles;
+		Rect2 known_area;
+		bool known_complete = false;
 		bool removed_at(const Vector2 &p_xz, int p_species) const {
 			for (const Vector4 &r : removals) {
 				if ((r.w < 0.0f || int(r.w) == p_species) && Vector2(r.x, r.y).distance_squared_to(p_xz) < r.z * r.z) {
@@ -446,6 +462,7 @@ private:
 		int count = 0;
 	};
 	void _publish_deadwood(const LocalVector<const LocalVector<Deadwood> *> &p_lists);
+	void _read_plant_survey(PlaceSetup &r_setup) const;
 	DesertSprings springs_seen; // The last setup's springs, for get_spring_wetness_at() and get_springs().
 	bool _make_setup(PlaceSetup &r_setup);
 	float _species_range(const Ref<PlantSpecies> &p_species, real_t p_pixel_angle) const;
@@ -470,6 +487,7 @@ private:
 	// What one species of _place() leaves to the next, so a placement can stop between species and go on (_place_run()).
 	struct PlaceRun {
 		bool started = false;
+		bool known_seeded = false; // the surveyed plants are in the footprint grid
 		int next_species = 0;
 		int next_tile = 0; // In next_species' halo, row by row.
 		const WorldGround *frost_ground = nullptr;
@@ -536,6 +554,9 @@ private:
 	// record on the GPU.
 	static constexpr uint32_t MM_RECORDS_PER_RECORD_FADE = 64;
 	HashMap<Vector4i, DrawBlock> draw_blocks;
+	// populate()'s blocks once placed: their nodes are in generated, their records on the GPU only, so queries
+	// (_draw_block_records()) read their members here. Cleared with the nodes (_clear_generated()).
+	HashMap<Vector4i, DrawBlock> placed_blocks;
 	LocalVector<Vector4i> draw_blocks_dirty;
 	LocalVector<Vector4i> draw_blocks_rebuild; // blocks with overflow cells, rebuilt as the budget allows
 	// Main-thread time a streamed frame's block rebuilds may take; a block past it keeps its members in cells (no hole).
@@ -1068,6 +1089,9 @@ public:
 	void set_data_map(const NodePath &p_path);
 	NodePath get_data_map() const { return data_map; }
 	void set_density_mask(const Ref<Texture2D> &p_mask) { density_mask = p_mask; }
+	// Known plants (a PlantSurvey): placed as plants of their species at the next populate (or streamed tile).
+	void set_plant_survey(const Ref<Resource> &p_survey);
+	Ref<Resource> get_plant_survey() const { return plant_survey; }
 	Ref<Texture2D> get_density_mask() const { return density_mask; }
 	void notify_density_mask_changed(const Rect2 &p_area);
 	void set_biome_map(const Ref<Texture2D> &p_map) { biome_map = p_map; }

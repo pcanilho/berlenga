@@ -287,6 +287,11 @@ func _run_test() -> void:
 			_check(f.crown_radius < o.crown_radius, "%s forest-grown crown narrower (%.1f m vs %.1f m)" % [NAMES[p], f.crown_radius, o.crown_radius])
 		if p == 37: # Stone pine: an umbrella about as wide as tall on a clear bole (trees.md 5y).
 			_check(o.crown_radius * 2.0 > 0.75 * o.height and o.crown_base > 0.4 * o.height, "stone pine umbrella: crown %.1f m across on a %.1f m tall tree, crown base %.1f m" % [o.crown_radius * 2.0, o.height, o.crown_base])
+		# The two trees' meshes go before the third is grown: a conifer's three at once (each some 8 GB to build under
+		# lavapipe, its cluster builds on top) run a 15 GB machine out of memory.
+		o.erase("mesh")
+		f.erase("mesh")
+		await RenderingServer.frame_post_draw
 		var again := _gen(p, false, seed)
 		_check(again.internodes == o.internodes and is_equal_approx(again.height, o.height), "%s deterministic for one seed" % NAMES[p])
 		# Freed meshes leave the GPU (system memory under lavapipe) only when a frame is drawn: without one the

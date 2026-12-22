@@ -21,9 +21,11 @@ layout(push_constant, std430) uniform Params {
 	ivec2 size;
 	// the frame's jitter in UV: the layer was drawn with it, the output has none
 	vec2 jitter_uv;
-	int pad;
+	// the part of the layer drawn this frame, in UV (dynamic resolution's render size inside the buffers)
+	vec2 layer_uv_scale;
 	// the particles are in particles_texture, to lay over everything else
 	int particles_layer;
+	int pad;
 }
 params;
 
@@ -33,6 +35,9 @@ void main() {
 		return;
 	}
 	vec2 uv = (vec2(pos) + 0.5) / vec2(params.size) + params.jitter_uv;
+	// Inside the part drawn: the bilinear footprint stops half a texel short of its edge.
+	vec2 half_texel = 0.5 / vec2(textureSize(layer_texture, 0));
+	uv = clamp(uv * params.layer_uv_scale, half_texel, params.layer_uv_scale - half_texel);
 	vec4 layer = textureLod(layer_texture, uv, 0.0);
 	vec4 particles = params.particles_layer != 0 ? texelFetch(particles_texture, pos, 0) : vec4(0.0);
 	vec4 base = imageLoad(color_image, pos);
