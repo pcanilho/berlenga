@@ -55,6 +55,11 @@ struct RTSchedulerItem {
 	// Nonzero: items of one group are updated or held together, under their summed triangles (the surfaces of one
 	// assembly, whose parts must not lag the owner records they follow). The id only has to be unique per frame.
 	uint32_t group = 0;
+	// A particle system: under RT_BLAS_UPDATE_AUTO it is rebuilt whenever the budget allows and refitted only when it
+	// doesn't. Dead particles are collapsed triangles (rt_capture_inc.glsl), so a refit tree is built around the
+	// particles alive at its last build, and one emitted since may trace badly or, on some drivers, not at all (NVIDIA's
+	// RTX best practices: rebuild particle BLASes rather than refit degenerate dead ones; issue #642).
+	bool particles = false;
 };
 
 constexpr RSE::RTBlasUpdate rt_resolve_blas_update(RSE::RTBlasUpdate p_instance, RSE::RTBlasUpdate p_shader) {

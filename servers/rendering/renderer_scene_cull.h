@@ -431,6 +431,7 @@ public:
 		// set_assembly_part()), or (assembly_single_owner) the base is the part MultiMesh of a single instance's mesh.
 		RID assembly_part;
 		bool assembly_single_owner = false;
+		RID assembly_owner_mesh; // Of a single instance's part: that instance's mesh.
 		// A part only the path tracer draws (mesh_set_parts_ray_planes(): a plant's far planes); raster skips it
 		// (RenderGeometryInstance::set_ray_only()).
 		bool ray_only = false;

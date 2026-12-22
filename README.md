@@ -24,7 +24,7 @@ Berlenga is a Godot 4 fork with Vulkan path tracing and DLSS Ray Reconstruction.
 **World**
 
 - **[Level design](https://berlenga.dev/features/level-design/)**: how the world systems are set up in the editor: nodes, curves, brush nodes and painted maps.
-- **[Terrain](https://berlenga.dev/features/terrain/)**: mountain ranges raised and eroded per seed, with rivers, coasts, lakes, ground material and prints.
+- **[Terrain](https://berlenga.dev/features/terrain/)**: mountain ranges raised and eroded per seed, with rivers, coasts, lakes, ground material and prints, or built from survey data.
 - **[Prints, mud and sand](https://berlenga.dev/features/ground/)**: prints, ruts and tracks in soft ground; vehicles in mud and water; mud, frozen and cracked ground; sand.
 - **[Rocks](https://berlenga.dev/features/rocks/)**: rocks broken along their rock type's joints and weathered, placed by the process that put them there.
 - **[Rock types](https://berlenga.dev/features/rock-types/)**: every rock type, stone form and rock landform the generators make.

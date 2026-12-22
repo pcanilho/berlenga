@@ -18,6 +18,8 @@ in the scene.
 - **Imported heightmaps** (`base_height_map`): another tool's heightmap becomes the ground, with rivers, rock, soil and detail worked out on it.
 - **Climate maps** (`TerrainDataMap3D.bake_climate()`): temperature, rain and snow lines from height, slope and the prevailing wind, read by every system.
 - **Terrain material** (`TerrainMaterial3D`): rock, soil, scree and sand from the generator's maps, scanned textures, erosion detail below the vertex spacing, kept under path tracing.
+- **Ground page cache** (`rendering/terrain/virtual_texture/enabled`): the ground material baked into pages round the camera once and read back each frame, on Forward+ and Mobile.
+- **Survey data** (`TerrainMaterial3D.surface_class_map`, `markings`; `Landscape3D.breaklines`; `VegetationField3D.plant_survey`): land cover maps, sealed surfaces, quays and kerbs, road markings and surveyed plants.
 
 ### Plants and trees
 - **Plants placed by habitat** (`VegetationField3D`, `Biome`, `PlantSpecies`): species by slope, wetness, soil, climate and distance to water, the same for a given seed.
@@ -79,6 +81,7 @@ in the scene.
 - **World cache** (`world/cache/enabled`): generated terrain, clouds and plants are stored and reloaded on the next launch.
 - **Geometry streaming** (`rendering/streaming/geometry_streaming`, opt-in): mesh detail loads in fixed pages into one memory pool, drawn by raster and path tracing.
 - **Software rasterizer** (`rendering/gpu_driven/software_raster`, opt-in): clusters of tiny triangles rasterized in compute.
+- **Paged leaves** (`rendering/gpu_driven/cluster_foliage_coverage_error`, opt-in): plant fields draw their leaves from streamed geometry pages.
 - **Far from the origin** (`rendering/pathtracing/relative_origin_grid`): camera-relative tracing; double precision editor and templates.
 
 ## Rendering
@@ -95,6 +98,7 @@ in the scene.
 - **Cluster geometry** (`cluster_acceleration_structures`, opt-in): RTX Mega Geometry cluster structures with a cluster LOD cut per copy.
 - **Inline shadow rays** (`inline_shadow_rays_auto`): shadow rays run inline when no material needs its own shadow test.
 - **Shadow roulette** (`shadow_transmittance_roulette`, opt-in): shadow rays through dense grass end early by Russian roulette.
+- **Wavefront path core** (`path_core`, opt-in): bounces sorted by material, each shaded by its own compute kernel.
 - **Media** (`medium_max_scatter_events`): fog, smoke, water and snow haze traced as participating media.
 - **Materials**: subsurface scattering, clearcoat, thin transmission, strand hair and wet surfaces, matching raster.
 
@@ -108,9 +112,21 @@ in the scene.
 - **Exposure** (`CameraAttributes`): histogram auto exposure, local exposure, eye adaptation, night vision and natural vignetting.
 - **HDR output** (`display/window/hdr/output_encoding`): HDR on Windows, Linux (Wayland), macOS, iOS and Android; HDR10 output keeps frame generation running in HDR.
 - **Lit transparents**: weighted blended transparency, two-layer refraction and lit smoke in raster.
+- **Stochastic texture filtering** (`rendering/textures/stochastic_filtering`): one texture read per ground layer where the frame is averaged afterwards.
+
+### Mobile renderer
+- **Lighting** (`volumetric_fog/mobile/enabled`, `sdfgi/mobile/enabled`, `Environment.ssao_enabled`): froxel fog, bounced light and ambient occlusion on phones.
+- **Cached shadows** (`rendering/lights_and_shadows/mobile/cached_shadows`, opt-in): still casters of sun and lamp shadows kept in a cache.
+- **Plant culling** (`rendering/gpu_driven/multimesh_culling_mobile`): MultiMesh culling, level of detail and range fades per instance.
+- **Upscaling** (`Viewport.SCALING_3D_MODE_GSR`, `SCALING_3D_MODE_FSR`): GSR 1 and FSR 1, with dynamic resolution.
+- **Thermal steps** (`rendering/quality/thermal/enabled`, opt-in): a hot phone lowers the render size first, then the frame rate.
+- **Compressed scans** (`rendering/textures/scans/compress`): scanned textures as ASTC and EAC on phones.
+- **Water on phones**: water surfaces, rivers and wakes without PhysX, with their reflections.
 
 ### Frame pacing
 - **Pipeline precompilation** (`rendering/pathtracing/precompile/*`): path tracing and raster pipelines compiled before they are drawn.
+- **Dynamic resolution** (`rendering/scaling_3d/dynamic_resolution`): under DLSS the render size follows a frame-rate target.
+- **Fewer GPU switches** (`rendering/rendering_device/engine_order`): each frame's work ordered for the fewest copy, draw and compute switches.
 - **Async compute**: sky, fog and acceleration structure builds beside the main work; frame overlap.
 - **Stall reports**: long GPU waits and frame stalls are reported instead of hanging silently.
 
@@ -133,7 +149,6 @@ in the scene.
 
 ## In progress
 On branches, waiting on a GPU check before they merge.
-- **Terrain virtual texturing**: the ground's material baked into a streamed virtual texture.
 - **Enhanced ReSTIR**: full path reuse for direct and indirect light.
 - **Sampling budgets**: sky samples, cloud lighting and bounce light selection sized to the frame.
 - **DLSS preset** as a player setting.

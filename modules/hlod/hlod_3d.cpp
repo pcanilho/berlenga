@@ -43,6 +43,7 @@
 
 #ifdef MODULE_VEGETATION_ENABLED
 #include "modules/vegetation/plant_generator.h"
+#include "modules/vegetation/vegetation_motion_bound.h"
 #endif
 
 static const char *HLOD_ROOT = "HLODCells";
@@ -859,6 +860,7 @@ bool HLOD3D::_path_traced() const {
 
 void HLOD3D::_find_impostor_nodes() {
 	impostor_nodes.clear();
+	motion_nodes_found = false;
 	impostors_found = true;
 	Node *r = root ? root : get_node_or_null(NodePath(HLOD_ROOT));
 	if (!r) {
@@ -888,6 +890,106 @@ void HLOD3D::_show_impostors(bool p_traced) {
 	}
 }
 
+void HLOD3D::_motion_bound_step(double p_delta) {
+#ifdef MODULE_VEGETATION_ENABLED
+	if (Engine::get_singleton()->is_editor_hint()) {
+		return;
+	}
+	motion_bound_clock -= p_delta;
+	if (motion_bound_clock > 0.0) {
+		return;
+	}
+	motion_bound_clock = 0.5;
+	const float speed = VegetationMotionBound::wind_speed_bound();
+	if (speed != motion_bound_speed) {
+		motion_bound_speed = speed;
+		motion_offsets.clear();
+	}
+	if (!motion_nodes_found) {
+		// The originals hung on impostor nodes: plants (the kinds PlantGenerator can make an impostor of). Only those
+		// whose bound nobody declared; this node sets them from now on.
+		motion_nodes_found = true;
+		motion_originals.clear();
+		motion_node_scales.clear();
+		HashSet<ObjectID> nodes;
+		for (const ObjectID &id : impostor_nodes) {
+			nodes.insert(id);
+		}
+		LocalVector<Node *> stack;
+		stack.push_back(this);
+		while (!stack.is_empty()) {
+			Node *n = stack[stack.size() - 1];
+			stack.resize(stack.size() - 1);
+			for (int i = 0; i < n->get_child_count(); i++) {
+				stack.push_back(n->get_child(i));
+			}
+			GeometryInstance3D *gi = Object::cast_to<GeometryInstance3D>(n);
+			if (!gi || !gi->has_meta(HLOD_META) || gi->get_visibility_parent().is_empty() || gi->get_vertex_motion_bound() >= 0.0f) {
+				continue;
+			}
+			const Node *parent = gi->get_node_or_null(gi->get_visibility_parent());
+			if (parent && nodes.has(parent->get_instance_id())) {
+				motion_originals.push_back(gi->get_instance_id());
+			}
+		}
+	}
+	const auto offset_of = [&](const Ref<Mesh> &p_mesh, bool p_impostor) {
+		const float *found = motion_offsets.getptr(p_mesh->get_instance_id());
+		if (found) {
+			return *found;
+		}
+		return motion_offsets.insert(p_mesh->get_instance_id(), VegetationMotionBound::mesh_offset(p_mesh, speed, p_impostor))->value;
+	};
+	for (const ObjectID &id : impostor_nodes) {
+		MultiMeshInstance3D *mmi = Object::cast_to<MultiMeshInstance3D>(ObjectDB::get_instance(id));
+		const Ref<MultiMesh> mm = mmi ? mmi->get_multimesh() : Ref<MultiMesh>();
+		const Ref<Mesh> mesh = mm.is_valid() ? mm->get_mesh() : Ref<Mesh>();
+		if (mesh.is_null()) {
+			continue;
+		}
+		const float *scale = motion_node_scales.getptr(id);
+		if (!scale) {
+			float s = 0.0f;
+			for (int i = 0; i < mm->get_instance_count(); i++) {
+				const Basis b = mm->get_instance_transform(i).basis;
+				s = MAX(s, MAX(b.get_column(0).length(), MAX(b.get_column(1).length(), b.get_column(2).length())));
+			}
+			scale = &motion_node_scales.insert(id, s)->value;
+		}
+		const bool impostor = mesh == Ref<Mesh>(mmi->get_meta(IMPOSTOR_META, Ref<Mesh>()));
+		VegetationMotionBound::set_bound(mmi, VegetationMotionBound::settle(mmi->get_vertex_motion_bound(), offset_of(mesh, impostor) * *scale));
+	}
+	for (const ObjectID &id : motion_originals) {
+		GeometryInstance3D *gi = Object::cast_to<GeometryInstance3D>(ObjectDB::get_instance(id));
+		Ref<Mesh> mesh;
+		if (MeshInstance3D *mi = Object::cast_to<MeshInstance3D>(gi)) {
+			if (mi->get_skin().is_valid() || !mi->get_skeleton_path().is_empty()) {
+				continue; // Rigged: TreeWind3D bounds them from their poses.
+			}
+			mesh = mi->get_mesh();
+			for (int i = 0; i < mi->get_surface_override_material_count(); i++) {
+				if (mi->get_surface_override_material(i).is_valid()) {
+					mesh = Ref<Mesh>(); // An override's shader may move vertices: left unknown.
+					break;
+				}
+			}
+		} else if (MultiMeshInstance3D *mmi = Object::cast_to<MultiMeshInstance3D>(gi)) {
+			const Ref<MultiMesh> mm = mmi->get_multimesh();
+			if (mm.is_null() || mm->get_bones_per_instance() > 1) {
+				continue;
+			}
+			mesh = mm->get_mesh();
+		}
+		if (mesh.is_null() || gi->get_material_override().is_valid() || gi->get_material_overlay().is_valid()) {
+			continue; // An override's shader may move vertices: left unknown.
+		}
+		const Basis b = gi->get_global_basis();
+		const float scale = MAX(b.get_column(0).length(), MAX(b.get_column(1).length(), b.get_column(2).length()));
+		VegetationMotionBound::set_bound(gi, VegetationMotionBound::settle(gi->get_vertex_motion_bound(), offset_of(mesh, false) * scale));
+	}
+#endif
+}
+
 void HLOD3D::_notification(int p_what) {
 	switch (p_what) {
 		case NOTIFICATION_READY: {
@@ -910,6 +1012,7 @@ void HLOD3D::_notification(int p_what) {
 					_show_impostors(traced);
 				}
 			}
+			_motion_bound_step(get_process_delta_time());
 		} break;
 		case NOTIFICATION_EDITOR_PRE_SAVE: {
 			// The scene keeps the impostors; the meshes come back after the save.
@@ -1015,6 +1118,7 @@ Dictionary HLOD3D::_make_impostor_nodes(Node3D *p_root, Node *p_owner, LocalVect
 	}
 	impostors_traced = traced;
 	impostors_found = true;
+	motion_nodes_found = false;
 	if (!impostor_nodes.is_empty()) {
 		set_process_internal(true);
 	}

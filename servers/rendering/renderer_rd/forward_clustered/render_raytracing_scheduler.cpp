@@ -200,6 +200,14 @@ RTSchedulerAction RTDynamicScheduler::_try_update(const RTSchedulerItem &p_item,
 		default:
 			break;
 	}
+	if (p_item.particles) {
+		// The frame's first build even past the triangle budget, as REBUILD items are; otherwise a refit, which still
+		// moves the particles it was built with, rather than a hold.
+		if (_try_rebuild(p_item, stats.build_triangles == 0)) {
+			return RT_SCHEDULER_REBUILD;
+		}
+		return _try_refit(p_item) ? RT_SCHEDULER_REFIT : RT_SCHEDULER_HOLD;
+	}
 	if (budgets.refit_area_ratio > 0.0f) {
 		// Taken as the frame's first build even past the triangle budget, as REBUILD items are: a groom of a few
 		// million triangles is larger than the whole budget and would otherwise keep a bad tree for good.

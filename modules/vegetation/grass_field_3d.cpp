@@ -3966,6 +3966,9 @@ void GrassField3D::_build_tile(const Vector2i &p_tile, int p_lod, TerrainDataMap
 			if (suit > 0.0f) {
 				suit *= _burn_cover(r.ptr(), x, z);
 			}
+			if (suit > 0.0f) {
+				suit *= WorldContracts::ground()->plant_share_at(p); // sealed ground of a surveyed class map (docs/ideas/survey-terrain.md)
+			}
 			if (!sward_grid.is_empty() && suit > 0.0f) {
 				suit *= 1.0f - grid_bilinear(sward_grid, lg, x - x0, z - z0);
 			}
@@ -4233,6 +4236,9 @@ void GrassField3D::_build_tile_gpu(const Vector2i &p_tile, int p_lod, TerrainDat
 				}
 				if (v > 0.0f) {
 					v *= _burn_cover(p_rules, q.x, q.z);
+				}
+				if (v > 0.0f) {
+					v *= WorldContracts::ground()->plant_share_at(q); // sealed ground (docs/ideas/survey-terrain.md)
 				}
 				if (!p_sward.is_empty() && v > 0.0f) {
 					v *= 1.0f - grid_bilinear(p_sward, p_lg, q.x - x0, q.z - z0);
@@ -8059,6 +8065,9 @@ void GrassField3D::_ground_bake_rows(TerrainDataMap3D *p_map, uint64_t p_budget_
 			}
 			if (suit > 0.0f) {
 				suit *= _burn_cover(r.ptr(), p.x, p.z);
+			}
+			if (suit > 0.0f) {
+				suit *= WorldContracts::ground()->plant_share_at(p); // sealed ground (docs/ideas/survey-terrain.md)
 			}
 			if (lw) {
 				Color lc;

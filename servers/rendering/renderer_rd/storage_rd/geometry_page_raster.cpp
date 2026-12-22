@@ -187,6 +187,15 @@ void GeometryPageRaster::begin_frame(GeometryStreaming *p_streaming) {
 				stats.overflows++;
 				continue;
 			}
+			if (e[3] == 3) {
+				// A MultiMesh copy whose second walk wrote e[1] entries into a block sized e[2] (a float) by its first:
+				// the two walks disagreed, which the precise cut tests rule out. Its tail was drawn empty.
+				float reserved;
+				memcpy(&reserved, &e[2], sizeof(reserved));
+				WARN_PRINT_ONCE(vformat("Geometry page raster: a MultiMesh copy's cut filled %d entries of the %d it reserved.", e[1], uint32_t(reserved)));
+				stats.cut_mismatches++;
+				continue;
+			}
 			// The surface may have gone (and its id been reused) since: the group must still be one of its own.
 			if (!p_streaming->has_surface(e[0]) || e[1] >= p_streaming->get_group_count(e[0])) {
 				continue;
@@ -254,7 +263,7 @@ void GeometryPageRaster::begin_frame(GeometryStreaming *p_streaming) {
 	view.valid = false;
 }
 
-void GeometryPageRaster::set_view(const Vector3 &p_camera, bool p_orthogonal, float p_threshold, float p_z_near, const Vector3 &p_main_eye) {
+void GeometryPageRaster::set_view(const Vector3 &p_camera, bool p_orthogonal, float p_pixel_error, float p_per_pixel, float p_z_near, const Vector3 &p_main_eye) {
 	view.main_eye[0] = p_main_eye.x;
 	view.main_eye[1] = p_main_eye.y;
 	view.main_eye[2] = p_main_eye.z;
@@ -262,7 +271,8 @@ void GeometryPageRaster::set_view(const Vector3 &p_camera, bool p_orthogonal, fl
 	view.camera[1] = p_camera.y;
 	view.camera[2] = p_camera.z;
 	view.orthogonal = p_orthogonal;
-	view.threshold = p_threshold;
+	view.pixel_error = p_pixel_error;
+	view.per_pixel = p_per_pixel;
 	view.z_near = MAX(p_z_near, 0.001f);
 	view.valid = true;
 }
@@ -375,7 +385,7 @@ uint32_t GeometryPageRaster::add_job(void *p_mesh_surface, const Transform3D &p_
 	job.camera_threshold[0] = view.camera[0];
 	job.camera_threshold[1] = view.camera[1];
 	job.camera_threshold[2] = view.camera[2];
-	job.camera_threshold[3] = view.threshold * streaming->quality_scale();
+	job.camera_threshold[3] = view.per_pixel * (view.pixel_error * streaming->quality_scale());
 	job.table = t->offset;
 	job.row_count = t->row_count;
 	job.words_offset = words_offset;
