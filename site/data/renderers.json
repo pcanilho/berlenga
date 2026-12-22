@@ -25,6 +25,7 @@
 "materials#six-way-lit-smoke": "NYYN",
 "materials#subsurface-scattering": "YNNN",
 "materials#wet-surfaces": "YYYY",
+"materials#wet-skin": "YYYN",
 "materials#stochastic-texture-filtering": "YYNN",
 "exposure#histogram-metering": "YYYN",
 "exposure#dark-scene-key": "YYYN",
@@ -120,6 +121,7 @@
 "ground#wet-sand": "YYYY",
 "ground#swash-marks": "YYYY",
 "ground#runoff-channels": "YYYY",
+"ground#street-decals": "YYYN",
 "rocks#rock-generator": "YYYY",
 "rocks#tafoni": "YYYY",
 "rocks#close-up-detail": "YYYY",
@@ -319,6 +321,7 @@
 "water#refraction": "YNNN",
 "water#two-layer-refraction": "NYNN",
 "water#murky-water": "YNNN",
+"water#water-types": "YYYN",
 "water#scattering-cap": "YNNN",
 "water#river-colour": "YYYN",
 "water#caustics": "YYYN",
@@ -353,6 +356,8 @@
 "water#shore-wetness": "YYYY",
 "water#rock-contact-foam": "YYYN",
 "water#camera-under-water": "YYYN",
+"water#bubbles": "YYYN",
+"water#light-shafts": "YYYN",
 "rivers#currents": "YYYN",
 "rivers#live-flow": "YYYN",
 "rivers#live-water": "YYYN",
@@ -694,6 +699,13 @@
 "name": "Wet surfaces",
 "id": "wet-surfaces",
 "r": "YYYY"
+},
+{
+"page": "materials",
+"title": "Materials",
+"name": "Wet skin",
+"id": "wet-skin",
+"r": "YYYN"
 },
 {
 "page": "materials",
@@ -1359,6 +1371,13 @@
 "name": "Runoff channels",
 "id": "runoff-channels",
 "r": "YYYY"
+},
+{
+"page": "ground",
+"title": "Prints, mud and sand",
+"name": "Street decals",
+"id": "street-decals",
+"r": "YYYN"
 },
 {
 "page": "rocks",
@@ -2756,6 +2775,13 @@
 {
 "page": "water",
 "title": "Water",
+"name": "Water types",
+"id": "water-types",
+"r": "YYYN"
+},
+{
+"page": "water",
+"title": "Water",
 "name": "Scattering cap",
 "id": "scattering-cap",
 "r": "YNNN"
@@ -2989,6 +3015,20 @@
 "title": "Water",
 "name": "Camera under water",
 "id": "camera-under-water",
+"r": "YYYN"
+},
+{
+"page": "water",
+"title": "Water",
+"name": "Bubbles",
+"id": "bubbles",
+"r": "YYYN"
+},
+{
+"page": "water",
+"title": "Water",
+"name": "Light shafts",
+"id": "light-shafts",
 "r": "YYYN"
 },
 {
