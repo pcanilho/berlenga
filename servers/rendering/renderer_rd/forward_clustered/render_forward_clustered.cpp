@@ -3877,7 +3877,6 @@ bool RenderForwardClustered::_mm_cull_stats_enabled() {
 }
 
 void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
-	RendererRD::MeshStorage::get_singleton()->process_cluster_builds(); // Clusters the workers finished (step 5).
 	page_raster = _mesh_pages_supported() ? RendererRD::MeshStorage::get_singleton()->get_geometry_page_raster() : nullptr;
 	if (page_raster) {
 		page_raster->begin_frame(RendererRD::MeshStorage::get_singleton()->get_geometry_streaming());
@@ -4171,8 +4170,8 @@ void RenderForwardClustered::_pages_set_view(const Projection &p_projection, con
 	// detail wherever resident). Orthogonal views (directional shadows) compare world-space errors to a texel's size.
 	const float pixel_error = GLOBAL_GET_CACHED(float, "rendering/streaming/raster_pixel_error");
 	const float y_scale = Math::abs(p_projection.columns[1][1]);
-	const float threshold = (pixel_error > 0.0f && p_view_height > 0.0f && y_scale > 0.0f) ? 2.0f * pixel_error / (p_view_height * y_scale) : 0.0f;
-	page_raster->set_view(p_transform.origin, p_projection.is_orthogonal(), threshold, p_z_near, p_main_eye);
+	const float per_pixel = (pixel_error > 0.0f && p_view_height > 0.0f && y_scale > 0.0f) ? 2.0f / (p_view_height * y_scale) : 0.0f;
+	page_raster->set_view(p_transform.origin, p_projection.is_orthogonal(), pixel_error, per_pixel, p_z_near, p_main_eye);
 }
 
 bool RenderForwardClustered::_pages_wanted(GeometryInstanceSurfaceDataCache *p_surface) {
@@ -10591,6 +10590,14 @@ void RenderForwardClustered::GeometryInstanceForwardClustered::set_assembly_sing
 	_mark_dirty();
 }
 
+void RenderForwardClustered::GeometryInstanceForwardClustered::set_assembly_owner_mesh(RID p_mesh) {
+	if (assembly_owner_mesh == p_mesh) {
+		return;
+	}
+	assembly_owner_mesh = p_mesh;
+	_mark_dirty();
+}
+
 void RenderForwardClustered::_update_shader_quality_settings() {
 	SceneShaderForwardClustered::ShaderSpecialization specialization = {};
 	specialization.decal_use_mipmaps = decals_get_filter() == RSE::DECAL_FILTER_NEAREST_MIPMAPS ||
@@ -10623,7 +10630,7 @@ void RenderForwardClustered::motion_vectors_requested() {
 
 RenderForwardClustered::RenderForwardClustered() {
 	singleton = this;
-	RendererRD::MeshStorage::get_singleton()->set_cluster_builds_enabled(true); // Collected in process_cluster_builds() each frame.
+	RendererRD::MeshStorage::get_singleton()->set_cluster_builds_enabled(true); // Collected by process_cluster_builds() each frame.
 	preserve_front_facing_when_mirrored = GLOBAL_GET("rendering/shading/overrides/preserve_front_facing_when_mirrored");
 	early_variant_groups = GLOBAL_GET("rendering/shader_compiler/early_variant_groups");
 

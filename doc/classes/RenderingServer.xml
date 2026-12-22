@@ -6769,6 +6769,9 @@
 		<constant name="RENDERING_NOT_READY_PIPELINE_PRECOMPILE" value="16" enum="RenderingNotReadyReason" is_bitfield="true">
 			Path tracing pipelines that earlier launches used are compiling in the background before any view asked for them (see [member ProjectSettings.rendering/pathtracing/precompile/recorded_variants]). Nothing drawn now waits for them; a loading screen can wait for this reason to clear so the first traced frames do not.
 		</constant>
+		<constant name="RENDERING_NOT_READY_MESH_CLUSTER_BUILDS" value="32" enum="RenderingNotReadyReason" is_bitfield="true">
+			Meshes added recently are still building their clusters on worker threads (cluster culling, cluster LOD and the software rasterizer's lists). Until they finish, those surfaces draw without their clusters, and their cluster buffers are still to be allocated: a loading screen or a benchmark can wait for this reason to clear so that frame times and video memory are those of the finished scene.
+		</constant>
 		<constant name="PIPELINE_SOURCE_CANVAS" value="0" enum="PipelineSource">
 			Pipeline compilation that was triggered by the 2D canvas renderer.
 		</constant>
