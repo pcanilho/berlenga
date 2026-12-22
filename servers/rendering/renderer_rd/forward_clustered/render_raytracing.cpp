@@ -2033,6 +2033,7 @@ void RenderRaytracing::prepare_frame() {
 	emissive_candidates.clear();
 	motion_indices.clear();
 	geometry_material_slots.clear();
+	row_buffer_rids.clear();
 	motion_transforms.clear();
 
 	const uint32_t current_frame = RSG::rasterizer->get_frame_number();
@@ -2288,6 +2289,24 @@ void RenderRaytracing::_free_dag_level(RTDagLevelEntry &r_entry) {
 	_free_rid_if_valid(r_entry.index_buffer);
 }
 
+// Whether hit shading of a page-built level reads all it needs from the pages: the same layout check as
+// rt_resolve_streamed(), which leaves the mesh's own buffers answering when a page's streams differ from the row's.
+static bool _rt_level_reads_pages_only(const RT_GeometryData &p_geometry, const RTClusterLod &p_lod) {
+	// Stream 0: float3 positions, or quantized ones (stride 0; rt_resolve_streamed() and fetch_object_position() decode them).
+	if (p_lod.page_clusters_address == 0 || p_lod.page_stream_count == 0 || (p_lod.page_stream_strides[0] != 12 && !(p_lod.page_positions_quantized && p_lod.page_stream_strides[0] == 0))) {
+		return false;
+	}
+	if ((p_geometry.flags & (RT_GEOM_FLAG_COMPRESSED | RT_GEOM_FLAG_REST | RT_GEOM_FLAG_DEFORMED)) != 0) {
+		return false;
+	}
+	uint32_t next = 1;
+	const uint32_t nt = p_geometry.normal_byte_offset != RT_OFFSET_NONE ? next++ : 0;
+	const uint32_t attr = (p_geometry.attribute_buffer_address != 0 && p_geometry.attribute_stride > 0) ? next++ : 0;
+	return next <= p_lod.page_stream_count && next <= GeometryPageBuilder::MAX_STREAMS &&
+			(nt == 0 || p_lod.page_stream_strides[nt] == p_geometry.normal_stride) &&
+			(attr == 0 || p_lod.page_stream_strides[attr] == p_geometry.attribute_stride);
+}
+
 RTSurfaceData *RenderRaytracing::process_surface_dag_level(
 		const void *p_surf,
 		uint32_t p_cache_key,
@@ -2332,7 +2351,17 @@ RTSurfaceData *RenderRaytracing::process_surface_dag_level(
 				entry->cluster_unsupported = true;
 			} else {
 				entry->cluster_dag_index_buffer = dag_ib;
+				entry->mesh_sources = entry->cluster_ptr->sources;
+				entry->vertex_buffer = as_geom.geometry.triangles.vertex_buffer;
+				entry->vertex_offset = as_geom.geometry.triangles.vertex_offset;
+				entry->vertex_stride = as_geom.geometry.triangles.vertex_stride;
 			}
+		} else if (levels->streamed) {
+			// Its levels build from pages: the vertex buffer is only the surface's identity to RTClusters, and the
+			// mesh's accessors are not asked (they would make released buffers resident again).
+			as_geom.geometry.triangles.vertex_buffer = entry->vertex_buffer;
+			as_geom.geometry.triangles.vertex_offset = entry->vertex_offset;
+			as_geom.geometry.triangles.vertex_stride = entry->vertex_stride;
 		} else {
 			// The vertex buffer again (as_geom is not kept).
 			RTSurfaceData probe;
@@ -2348,9 +2377,18 @@ RTSurfaceData *RenderRaytracing::process_surface_dag_level(
 					slot, threshold, lod, pending, !p_fallback, p_omm);
 			if (blas.is_valid() && lod.dag_index_buffer == entry->cluster_dag_index_buffer) {
 				entry->cluster_ptr->blas = blas;
-				// Emissive light sampling picks among the full-detail triangles at the hierarchy's start.
-				entry->cluster_ptr->geometry.primitive_count = lod.dag_full_triangles;
+				// Emissive light sampling picks among the level's own triangles (the ones rays hit), through its table;
+				// without one, among the full-detail triangles at the hierarchy's start.
+				entry->cluster_ptr->geometry.primitive_count = lod.level_triangles_address != 0 ? lod.level_triangles : lod.dag_full_triangles;
+				entry->cluster_ptr->geometry.emissive_triangles_address = lod.level_triangles_address;
 				entry->cluster_ptr->geometry.streamed_clusters_address = lod.page_clusters_address;
+				// A level whose hits read every triangle and attribute from its pages holds none of the mesh's
+				// buffers (the hierarchy's index buffer stays: hit streaming keys on it and it is never released).
+				entry->cluster_ptr->sources = entry->mesh_sources;
+				if (_rt_level_reads_pages_only(entry->cluster_ptr->geometry, lod)) {
+					entry->cluster_ptr->sources.vertex = RID();
+					entry->cluster_ptr->sources.attribute = RID();
+				}
 				return entry->cluster_ptr;
 			}
 			entry->cluster_ptr->blas = RID();
@@ -2719,6 +2757,7 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 			if (cluster_lod.dag_index_buffer.is_valid()) {
 				// Emissive light sampling picks among the full-detail triangles at the hierarchy's start.
 				entry.ptr->geometry.primitive_count = cluster_lod.dag_full_triangles;
+				entry.ptr->geometry.emissive_triangles_address = 0;
 			}
 		} else if (data_changed) {
 			cache_misses++;
@@ -9242,6 +9281,7 @@ RTPersistentInstances::Mark RTTlasBuilder::_persistent_mark() const {
 	mark.transparent = rt.tlas_transparent_instances.blass.size();
 	mark.rows = rt.geometry_data.size();
 	mark.emissive = rt.emissive_candidates.size();
+	mark.buffer_rids = rt.row_buffer_rids.size();
 	mark.instances = tlas_instance_count;
 	mark.primitives = tlas_primitive_count;
 	return mark;
@@ -9378,10 +9418,13 @@ void RTTlasBuilder::_persistent_store(const Instance &p_inst, const RTPersistent
 
 	tlas.truncate(p_mark.tlas);
 	transparent.truncate(p_mark.transparent);
+	// The slot holds the mesh buffers its rows read while it keeps them (no per-frame row marks them any more).
+	p.hold_slot_buffers(index, Span<const RID>(rt.row_buffer_rids.ptr() + p_mark.buffer_rids, rt.row_buffer_rids.size() - p_mark.buffer_rids));
 	rt.geometry_data.resize(p_mark.rows);
 	rt.motion_indices.resize(p_mark.rows);
 	rt.geometry_material_slots.resize(p_mark.rows);
 	rt.emissive_candidates.resize(p_mark.emissive);
+	rt.row_buffer_rids.resize(p_mark.buffer_rids);
 
 	// A slot written with motion is written again next frame, which has none once the instance stops.
 	p.flags[index] = RTPersistentInstances::SLOT_STATIC | RTPersistentInstances::SLOT_ENABLED | (moved ? RTPersistentInstances::SLOT_REWRITE : 0);
@@ -11164,6 +11207,16 @@ uint32_t RTTlasBuilder::_push_tlas_instance(const Transform3D &p_transform, RID 
 void RTTlasBuilder::_push_tlas_entry(const RT_GeometryData &p_geometry, const RTGeometrySources &p_sources, uint32_t p_facing_flags, const RTMaterialData *p_mat_data,
 		uint32_t p_material_flags, uint32_t p_layers, uint32_t p_uniforms_ofs, float p_instance_alpha, int32_t p_motion_index, uint32_t p_material_slot) {
 	RT_VALIDATE(rt.geometry_sources.push_back(p_sources));
+	// Mesh buffer residency: the row reads these this frame (a persistent slot then holds them, _persistent_store()).
+	if (mesh_storage->mesh_buffer_residency_active()) {
+		const RID read[3] = { p_sources.vertex, p_sources.attribute, p_sources.index };
+		for (const RID &rid : read) {
+			if (rid.is_valid()) {
+				mesh_storage->mesh_buffer_use(rid);
+				rt.row_buffer_rids.push_back(rid);
+			}
+		}
+	}
 	rt.geometry_data.push_back(p_geometry);
 	if (persistent) {
 		rt.geometry_material_slots.push_back(p_material_slot);

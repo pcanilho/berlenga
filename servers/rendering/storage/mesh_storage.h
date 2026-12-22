@@ -102,6 +102,7 @@ public:
 	virtual void mesh_set_custom_aabb(RID p_mesh, const AABB &p_aabb) = 0;
 	virtual void mesh_set_cluster_lod(RID p_mesh, bool p_enable) {} // GPU-driven cluster LOD hierarchy (Forward+ only).
 	virtual void mesh_set_cluster_foliage(RID p_mesh, bool p_enable) {} // Foliage hierarchy for geometry pages (Forward+ only).
+	virtual void mesh_set_cluster_foliage_cards(RID p_mesh, float p_reach, float p_min_rank) {} // Its leaf cards (Forward+ only).
 	// Where an exported game finds the page files its export packed (GeometryPagesExportPlugin); the editor writes there.
 	static constexpr const char *GEOMETRY_PAGES_SHIPPED_DIR = "res://.godot/geometry_pages";
 	// Writes the geometry page files the mesh's streamed surfaces would use into p_dir (built now where missing) and

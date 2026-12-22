@@ -135,7 +135,9 @@ int main(int argc, char **argv) {
 				}
 			}
 			for (uint32_t k = 0; k < d.clusters; k++) {
-				if (count[k] != (d.cluster_refined[k] < 0 ? 1 : 0)) {
+				// Leaf-card rows (own error below 0, MeshStorage::ClusterCards) drop by the main camera's distance, which
+				// this check has no model of: they may be drawn or not, never twice.
+				if (rows[k].self_error < 0.0f ? count[k] > 1 : count[k] != (d.cluster_refined[k] < 0 ? 1 : 0)) {
 					why = count[k] > 1 ? "overlap" : "hole";
 					return false;
 				}
