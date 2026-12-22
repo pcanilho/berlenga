@@ -5956,7 +5956,7 @@ static bool rt_persistent_validate() {
 	return validate;
 }
 
-static constexpr uint32_t RT_MM_REFUSALS = 15;
+static constexpr uint32_t RT_MM_REFUSALS = 16;
 static uint64_t rt_mm_refusals[RT_MM_REFUSALS] = {};
 static constexpr uint32_t RT_KEEP_KINDS = 9;
 static uint64_t rt_keep_counts[RT_KEEP_KINDS] = {};
@@ -5969,6 +5969,9 @@ static uint64_t rt_gather_count[RT_GATHER_PHASES] = {};
 static inline uint64_t rt_mm_now() {
 	return rt_row_stats() ? OS::get_singleton()->get_ticks_usec() : 0;
 }
+// _build_merged_mm_blas() a frame (RT_TLAS_MERGE line): calls, rebakes, merge dispatches and capture copies,
+// microseconds recording them and microseconds in the calls.
+static uint64_t rt_merge_stats[5] = {};
 
 // Instances per task of the clean check in _open_plan_arena.
 static constexpr uint32_t RT_CLEAN_CHUNK_SIZE = 2048;
@@ -7094,6 +7097,17 @@ bool RenderRaytracing::_resolve_captured_mm(const void *p_surf, LocalVector<RTCa
 }
 
 // Keeps the merged positions of r_entry's previous capture as its motion vector source before a new capture is baked.
+void RenderRaytracing::flush_merged_capture_copies() {
+	const uint64_t start = rt_mm_now();
+	RD *rd = RD::get_singleton();
+	for (const MergedCaptureCopy &copy : merged_capture_copies) {
+		rd->buffer_copy(capture_arena, copy.dst, copy.src_offset, 0, copy.bytes);
+	}
+	rt_merge_stats[2] += merged_capture_copies.size();
+	rt_merge_stats[3] += rt_mm_now() - start;
+	merged_capture_copies.clear();
+}
+
 void RenderRaytracing::_snapshot_captured_positions(RTMergedMMEntry &r_entry, uint32_t p_point_count) {
 	const uint32_t bytes = p_point_count * 12;
 	if (!r_entry.blas_built_once || !_rt_ensure_prev_pos_buffer(r_entry, bytes)) {
@@ -9145,6 +9159,14 @@ bool RenderRaytracing::_build_merged_mm_blas(
 	const uint32_t cache_key = p_cache_key;
 
 	const uint32_t current_frame = RSG::rasterizer->get_frame_number();
+	const uint64_t call_start = rt_mm_now();
+	rt_merge_stats[0]++;
+	struct CallTime {
+		uint64_t start;
+		~CallTime() {
+			rt_merge_stats[4] += rt_mm_now() - start;
+		}
+	} call_time = { call_start };
 
 	// First viewport this frame does the merge dispatch + BLAS refit; later
 	// viewports referencing the same MultiMesh-surface reuse the result.
@@ -9304,6 +9326,8 @@ bool RenderRaytracing::_build_merged_mm_blas(
 	// With p_omm_indices it fills the micromap's per-triangle index for every copy of entry.omm_indices instead: copied
 	// unchanged (no vertex offset), from the micromap's int32 index buffer.
 	auto dispatch_merge = [&](RID p_dst_vtx, bool p_full, uint32_t p_mm_offset, uint32_t p_billboard_index, bool p_indices_only = false, bool p_omm_indices = false) -> bool {
+		const uint64_t dispatch_start = rt_mm_now();
+		rt_merge_stats[2]++;
 		const MergeShader::Mode mode = p_indices_only ? MergeShader::MODE_INDEXED : MergeShader::MODE_NON_INDEXED;
 		RTSharedReplicatedIndices *dst_indices = p_omm_indices ? entry.omm_indices : entry.shared_indices;
 		const uint32_t copies = p_indices_only ? dst_indices->copies : instance_count;
@@ -9392,11 +9416,20 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		// Drop the RID now that the dispatch is recorded; the underlying Vulkan
 		// descriptor set lives in the linear pool until frame end.
 		rd->free_rid(merge_uniform_set);
+		rt_merge_stats[3] += rt_mm_now() - dispatch_start;
 		return true;
 	};
 
-	if (needs_rebake) {
+	rt_merge_stats[1] += needs_rebake ? 1 : 0;
+	if (needs_rebake && p_inputs.captured && p_inputs.capture_offset != RT_OFFSET_NONE) {
+		// A capture is already in the merged layout (positions, TBN, then the rest block): the merge shader's
+		// copy_captured() writes every word of the merged buffer from the capture's word at the same place, so a
+		// buffer copy does the same without a descriptor set and dispatch per entry.
+		merged_capture_copies.push_back({ entry.merged_vtx_buffer, p_inputs.capture_offset, merged_vtx_bytes });
+	} else if (needs_rebake) {
 		ERR_FAIL_COND_V(!dispatch_merge(entry.merged_vtx_buffer, true, p_source.current_offset, p_inputs.billboard_index), false);
+	}
+	if (needs_rebake) {
 		if (indexed && !entry.shared_indices->filled) {
 			ERR_FAIL_COND_V(!dispatch_merge(entry.merged_vtx_buffer, false, p_source.current_offset, p_inputs.billboard_index, true), false);
 			entry.shared_indices->filled = true;
@@ -10022,6 +10055,7 @@ private:
 		MM_EXPANSION_INCOMPLETE,
 		MM_SOURCE,
 		MM_REST_VARIANTS, // A rested tile on its rest variants.
+		MM_CAGE_PENDING, // A surface's tet cage is still building: once built, its copies take the cage.
 	};
 	uint8_t gather_refusal = MM_STORED;
 	// Surfaces (by list position) of the MultiMesh being gathered that rest on their stand-in (MMInstanceSurfaces::rest_mask).
@@ -10029,6 +10063,8 @@ private:
 	// Whether the MultiMesh being expanded goes into a persistent slot, and per cage job of this frame
 	// (RenderRaytracing::cage_jobs) what a slot needs to queue it again.
 	bool storing_slot = false;
+	// Whether a surface of the MultiMesh being expanded waits for its tet cage (get_cage_surface()'s pending).
+	bool cage_pending_seen = false;
 	LocalVector<RTPersistentInstances::CageJobInfo> cage_job_infos;
 	void _refuse_mm(uint8_t p_reason) {
 		if (gather_refusal == MM_STORED) {
@@ -10728,6 +10764,7 @@ void RTTlasBuilder::add_multimesh_surfaces() {
 	}
 	// process_surface updates and copies buffers, which RD forbids inside a compute list.
 	RD::get_singleton()->compute_list_end();
+	rt.flush_merged_capture_copies();
 	mm_phase(1);
 	for (const MMFallback &d : diced) {
 		_add_dice_records(pending_mm_surfaces[d.pending_index], d.instance_data);
@@ -10748,6 +10785,7 @@ void RTTlasBuilder::add_multimesh_surfaces() {
 		expanded_on_gpu = false;
 		gpu_job_provisional = false;
 		storing_slot = keep;
+		cage_pending_seen = false;
 		uint32_t cage_mask = 0;
 		bool cage_unheld = false;
 		bool complete = true;
@@ -10783,13 +10821,18 @@ void RTTlasBuilder::add_multimesh_surfaces() {
 		if (!refusal && cage_unheld) {
 			refusal = MM_CAGE_JOBS;
 		}
+		if (!refusal && cage_pending_seen) {
+			// The copies trace the plain mesh until the cage lands, then the cage (as rigid copies, or animated ones):
+			// the keep test can't see the cage land, so the slot waits for it.
+			refusal = MM_CAGE_PENDING;
+		}
 		if (!refusal && !complete) {
 			refusal = MM_EXPANSION_INCOMPLETE;
 		}
 		if (!refusal && expanded_on_gpu && gpu_job_provisional) {
 			refusal = MM_GPU_JOB_PROVISIONAL;
 		}
-		complete = complete && !cage_unheld && !(expanded_on_gpu && gpu_job_provisional);
+		complete = complete && !cage_unheld && !cage_pending_seen && !(expanded_on_gpu && gpu_job_provisional);
 		if (keep && complete) {
 			_persistent_store(*surfaces.inst, mark, surfaces.rest_mask, cage_mask);
 		} else if (persistent && !_persistent_listed_twice(*surfaces.inst)) {
@@ -12264,6 +12307,7 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 		bool cage_pending = false;
 		cage = rt.get_cage_surface(p_pending.mm_surf, p_pending.surface_counter, cage_pending);
 		pending_surface_count += cage_pending ? 1 : 0;
+		cage_pending_seen = cage_pending_seen || cage_pending;
 	}
 	RTSurfaceData *surf_data = cage ? &cage->surface : rt.process_surface(p_pending.mm_surf, p_pending.surface_counter, p_pending.instance_transform, dirty_blas_list);
 	if (!surf_data || (!cage && !surf_data->blas.is_valid())) {
@@ -13380,6 +13424,11 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 				rt_mm_calls[p] = 0;
 				rt_mm_copies[p] = 0;
 			}
+			print_line(vformat("RT_TLAS_MERGE merged BLAS calls, rebakes, merge dispatches and capture copies a frame, ms recording them, ms in the calls: %d, %d, %d, %.3f, %.3f",
+					int64_t(rt_merge_stats[0] / frames), int64_t(rt_merge_stats[1] / frames), int64_t(rt_merge_stats[2] / frames), double(rt_merge_stats[3]) / 1000.0 / n, double(rt_merge_stats[4]) / 1000.0 / n));
+			for (uint64_t &v : rt_merge_stats) {
+				v = 0;
+			}
 			print_line(vformat("RT_TLAS_GATHER ms per frame (kinds+masks, plan, lookup, procedural, MultiMesh surfaces, meshes): %.3f,%.3f,%.3f,%.3f,%.3f,%.3f; instances a frame: procedural %d, MultiMesh %d, mesh %d",
 					double(rt_gather_us[0]) / 1000.0 / n, double(rt_gather_us[1]) / 1000.0 / n, double(rt_gather_us[2]) / 1000.0 / n, double(rt_gather_us[3]) / 1000.0 / n, double(rt_gather_us[4]) / 1000.0 / n, double(rt_gather_us[5]) / 1000.0 / n,
 					int64_t(rt_gather_count[3] / frames), int64_t(rt_gather_count[4] / frames), int64_t(rt_gather_count[5] / frames)));
@@ -13398,7 +13447,7 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 				refusals += vformat("%s%d", r ? "," : "", int64_t(rt_mm_refusals[r] / frames));
 				rt_mm_refusals[r] = 0;
 			}
-			print_line("RT_TLAS_MM_REFUSE MultiMeshes a frame by why their slot wasn't stored (stored, particles, hit group pending, captured, trails, waits capture, billboard, no instance data, merged, no slot, GPU job provisional, cage jobs, expansion incomplete, source, rest variants): " + refusals);
+			print_line("RT_TLAS_MM_REFUSE MultiMeshes a frame by why their slot wasn't stored (stored, particles, hit group pending, captured, trails, waits capture, billboard, no instance data, merged, no slot, GPU job provisional, cage jobs, expansion incomplete, source, rest variants, cage pending): " + refusals);
 			print_line("RT_TLAS_KEEP instances a frame by slot outcome (kept, no slot, not live or motion, changed, LOD switch, material, null, no rt_index, rest woke): " + keep);
 			for (int i = 0; i < 6; i++) {
 				sums[i] = 0;

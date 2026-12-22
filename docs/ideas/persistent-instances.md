@@ -403,6 +403,22 @@ GPU day's split says which kind dominates (lesson 33).
 - Grass bench, wind, settled (lavapipe): 909 MultiMeshes kept (from 486 with C1 alone), rows a frame 8,629 to 3,668,
   cage shared rows 2,359 to 223, MultiMesh step 12.5 to about 7 ms. Validation mode: 0 mismatches over 160 frames.
   Still at frame 160: 0 px against `persistent_instances` off.
+- A rested surface whose tet cage is still building traces its plain mesh, then its cage once it lands, and the keep
+  test can't see it land. So no slot is stored while a cage is pending (`MM_CAGE_PENDING`). The validation mode found
+  this at frame 9 of the grass bench (10 slots).
+  Before the fix, the still at frame 300 differed from slots off in 1 pixel. With it, the still is 0 px at frame 300
+  (past the caches' 120-frame lifetimes).
+
+### Captured merges are copies (22 Dec)
+
+The `RT_TLAS_MERGE` line splits `_build_merged_mm_blas()`. On the grass bench (wind, settled, lavapipe), there are
+2,332 calls a frame. 273 rebake. Recording those 273 merge dispatches took 3.4 of the 3.9 ms, mostly a descriptor
+set per dispatch. Every one was a captured merge. That merge only copies: `copy_captured()` writes each word of the
+merged vertex buffer from the capture's word at the same place. So a captured rebake is now one `buffer_copy` from
+the capture arena, recorded after the merge compute list (`flush_merged_capture_copies()`). The merged buffer's
+bytes are the same, so the image is too (slots off at frame 300: 0 px against the dispatch). Merge step 5.3 to
+1.4 ms, MultiMesh step 6.3 to 3.2 ms a frame. Merges that transform vertices still dispatch. Unity's batched compute
+skinning cuts per-renderer dispatches for the same reason.
 
 ### Checking a step: `BERLENGA_PERSISTENT_VALIDATE=1`
 
@@ -414,6 +430,9 @@ contents. Side effects that a kept slot skips, such as cache use marks, need the
 `persistent_instances` off, run past the caches' 120-frame lifetimes.
 
 ## Sources (stage C)
+
+- Unity, Batched Compute Skinning (Skinned Mesh Renderer mode, released):
+  https://activation.unity3d.com/roadmap/1969-batched-compute-skinning
 
 - Epic, `ERayTracingPrimitiveFlags` and `EPrimitiveDirtyRayTracingState` (UE 5 API reference), `FPrimitiveSceneInfo`
   (`MarkGPUStateDirty`), *Ray Tracing Performance Guide in Unreal Engine*.

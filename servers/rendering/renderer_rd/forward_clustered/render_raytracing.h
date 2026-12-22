@@ -2420,6 +2420,16 @@ private:
 	bool _resolve_captured_source(const void *p_surf, LocalVector<RTCaptureRequest> &r_captures, RTDeformedGeometrySource &r_source);
 	bool _resolve_captured_mm(const void *p_surf, LocalVector<RTCaptureRequest> &r_captures, RID &r_entry, RTSchedulerAction &r_action, RTMergeBakeInputs &r_bake);
 	void _snapshot_captured_positions(RTMergedMMEntry &r_entry, uint32_t p_point_count);
+	// Captured merges of this view, rebaked by copying their capture into the merged vertex buffer
+	// (_build_merged_mm_blas()). Copied after the merge compute list, which RD forbids copies inside
+	// (flush_merged_capture_copies()).
+	struct MergedCaptureCopy {
+		RID dst;
+		uint32_t src_offset = 0;
+		uint32_t bytes = 0;
+	};
+	LocalVector<MergedCaptureCopy> merged_capture_copies;
+	void flush_merged_capture_copies();
 	void _free_merged_mm_entry(RID p_handle);
 	void _print_mem_stats(uint32_t p_frame);
 	void _evict_merged_mm_over_budget(uint32_t p_frame);
