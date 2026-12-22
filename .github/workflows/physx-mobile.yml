@@ -201,7 +201,7 @@ jobs:
 
       - name: Build the iOS template with godot_physx (device, build only)
         run: |
-          scons platform=ios arch=arm64 target=template_debug optimize=speed lto=none debug_symbols=no \
+          scons -k platform=ios arch=arm64 target=template_debug optimize=speed lto=none debug_symbols=no \
             $PHYSX_SCONS_ARGS cache_path="$SCONS_CACHE" cache_limit=7
           ls -la bin/
           # The template archive must carry PhysX, Blast and Flow (merged in by platform/ios/SCsub's libtool step).
@@ -280,7 +280,7 @@ jobs:
 
       - name: Build the macOS template with godot_physx (x86_64, build only)
         run: |
-          scons platform=macos arch=x86_64 target=template_debug optimize=speed lto=none debug_symbols=no accesskit=no \
+          scons -k platform=macos arch=x86_64 target=template_debug optimize=speed lto=none debug_symbols=no accesskit=no \
             $PHYSX_SCONS_ARGS cache_path="$SCONS_CACHE" cache_limit=7
           bin=bin/godot.macos.template_debug.x86_64
           nm "$bin" | grep -c "PxCreatePhysics"
