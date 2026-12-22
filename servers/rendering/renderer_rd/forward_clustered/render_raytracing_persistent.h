@@ -176,6 +176,25 @@ struct RTPersistentInstances {
 		return true;
 	}
 
+	// Why can_keep() refuses (BERLENGA_TLAS_CPU_STATS): 0 kept, 1 no slot (never stored, or freed), 2 not live or
+	// rewritten for motion, 3 its instance changed (rt_generation), 4 a record crosses a LOD switch, 5 a material changed.
+	uint32_t keep_refusal(uint32_t p_rt_index, uint64_t p_generation) const {
+		if (p_rt_index >= slots.size() || !(flags[p_rt_index] & SLOT_STATIC)) {
+			return 1;
+		}
+		if ((flags[p_rt_index] & (SLOT_ENABLED | SLOT_REWRITE)) != SLOT_ENABLED) {
+			return 2;
+		}
+		if (generations[p_rt_index] != p_generation) {
+			return 3;
+		}
+		const Vector4 &lod = lod_keep[p_rt_index];
+		if (lod.w != real_t(Math::INF) && camera.distance_squared_to(Vector3(lod.x, lod.y, lod.z)) >= lod.w * lod.w) {
+			return 4;
+		}
+		return can_keep(p_rt_index, p_generation) ? 0 : 5;
+	}
+
 	void ref_blas(RID p_blas) {
 		if (p_blas.is_valid()) {
 			uint32_t *count = blas_refs.getptr(p_blas);

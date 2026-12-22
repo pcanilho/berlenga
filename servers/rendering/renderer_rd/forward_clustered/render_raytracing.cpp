@@ -5878,6 +5878,36 @@ static bool _rt_plan_parallel(uint32_t p_count) {
 	return p_count >= RT_PLAN_PARALLEL_MIN_INSTANCES && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/parallel_planning");
 }
 
+// BERLENGA_TLAS_CPU_STATS: geometry rows (TLAS entries) pushed per caller since the last RT_TLAS_CPU line, to see which
+// instances fill the per-frame geometry upload.
+static constexpr uint32_t RT_ROW_SITES = 16;
+static std::atomic<uint64_t> rt_rows_by_site[RT_ROW_SITES] = {};
+static bool rt_row_stats() {
+	static const bool on = OS::get_singleton()->get_environment("BERLENGA_TLAS_CPU_STATS").to_int() > 0;
+	return on;
+}
+#define RT_ROW_SITE(m_site) (row_site = (m_site))
+// BERLENGA_TLAS_CPU_STATS: microseconds of add_multimesh_surfaces() by phase (RT_TLAS_MM line): far-plane filter and
+// job resolve, merged surfaces, dice records, rest sets and assembly upload, then expanded surfaces by kind (rest
+// variants, GPU records, CPU copies) and their persistent slots.
+static constexpr uint32_t RT_MM_PHASES = 8;
+static uint64_t rt_mm_us[RT_MM_PHASES] = {};
+static uint64_t rt_mm_calls[RT_MM_PHASES] = {};
+static uint64_t rt_mm_copies[RT_MM_PHASES] = {};
+// Persistent slots: why each listed instance kept its slot or not (keep_refusal(); 6 null, 7 no rt_index), and of
+// those, how many are MultiMeshes (RT_TLAS_KEEP line).
+static constexpr uint32_t RT_KEEP_KINDS = 8;
+static uint64_t rt_keep_counts[RT_KEEP_KINDS] = {};
+static uint64_t rt_keep_counts_by_type[RT_KEEP_KINDS][2] = {};
+// gather_instances() by phase: kinds and masks, planning (worker threads), plan lookup, then applying procedural,
+// MultiMesh (surface gathering) and mesh instances.
+static constexpr uint32_t RT_GATHER_PHASES = 6;
+static uint64_t rt_gather_us[RT_GATHER_PHASES] = {};
+static uint64_t rt_gather_count[RT_GATHER_PHASES] = {};
+static inline uint64_t rt_mm_now() {
+	return rt_row_stats() ? OS::get_singleton()->get_ticks_usec() : 0;
+}
+
 // Instances per task of the clean check in _open_plan_arena.
 static constexpr uint32_t RT_CLEAN_CHUNK_SIZE = 2048;
 
@@ -5981,6 +6011,14 @@ RTPlanArena &RenderRaytracing::_open_plan_arena(RTViewportState *p_state, const 
 				persistent->stamped++;
 				// An instance whose slot holds its entries unchanged is neither planned nor written: no plan range.
 				plan_capacities[i] = 0;
+			}
+		}
+		if (persistent && rt_row_stats()) {
+			for (uint32_t i = 0; i < count; i++) {
+				const RenderForwardClustered::GeometryInstanceForwardClustered *inst = static_cast<const RenderForwardClustered::GeometryInstanceForwardClustered *>(instances[i]);
+				const uint32_t kind = !inst ? 6 : (persistent->clean[i] ? 0 : (plan_rt_indices[i] == UINT32_MAX ? 7 : persistent->keep_refusal(inst->rt_index, inst->rt_generation)));
+				rt_keep_counts[MIN(kind, RT_KEEP_KINDS - 1)]++;
+				rt_keep_counts_by_type[MIN(kind, RT_KEEP_KINDS - 1)][inst && inst->data && inst->data->base_type == RSE::INSTANCE_MULTIMESH ? 1 : 0]++;
 			}
 		}
 		rt_plan_reserve(arena, plan_capacities);
@@ -9540,15 +9578,6 @@ namespace RendererSceneRenderImplementation {
 // Mesh instances are planned into the view's arena first, then every instance is applied in order: mesh and procedural
 // instances are added, MultiMesh and particle surfaces collected and added afterwards, so their merge dispatches share
 // one compute list.
-// BERLENGA_TLAS_CPU_STATS: geometry rows (TLAS entries) pushed per caller since the last RT_TLAS_CPU line, to see which
-// instances fill the per-frame geometry upload.
-static constexpr uint32_t RT_ROW_SITES = 16;
-static std::atomic<uint64_t> rt_rows_by_site[RT_ROW_SITES] = {};
-static bool rt_row_stats() {
-	static const bool on = OS::get_singleton()->get_environment("BERLENGA_TLAS_CPU_STATS").to_int() > 0;
-	return on;
-}
-#define RT_ROW_SITE(m_site) (row_site = (m_site))
 
 class RTTlasBuilder {
 public:
@@ -9821,6 +9850,7 @@ private:
 			uint32_t p_material_slot, uint64_t p_instance_data_address, const MMInstanceData *p_instance_data, const void *p_surf, uint32_t p_drawn_instance,
 			const Transform3D &p_capture_to_world);
 	LocalVector<RenderRaytracing::RTCageSurface *> cage_scratch;
+	uint32_t gpu_expands = 0; // Expanded surfaces written by GPU records (RT_TLAS_MM line).
 	uint32_t row_site = 0; // RT_ROW_SITE(): which caller pushes the next entry (BERLENGA_TLAS_CPU_STATS rows_by_site).
 	void _push_tlas_entry(const RT_GeometryData &p_geometry, const RTGeometrySources &p_sources, uint32_t p_facing_flags, const RTMaterialData *p_mat_data,
 			uint32_t p_material_flags, uint32_t p_layers, uint32_t p_uniforms_ofs, float p_instance_alpha, int32_t p_motion_index, uint32_t p_material_slot = UINT32_MAX);
@@ -9905,6 +9935,13 @@ void RTTlasBuilder::gather_instances(RTPlanArena &r_arena) {
 			}
 		}
 	}
+	uint64_t gather_t = rt_mm_now();
+	const auto gather_phase = [&](uint32_t p_phase) {
+		const uint64_t now = rt_mm_now();
+		rt_gather_us[p_phase] += now - gather_t;
+		rt_gather_count[p_phase]++;
+		gather_t = now;
+	};
 	// Shadow-caster groups are allocated on first use, so masks are assigned serially and in instance order.
 	instance_kinds.resize(count);
 	for (uint32_t i = 0; i < count; i++) {
@@ -9924,16 +9961,20 @@ void RTTlasBuilder::gather_instances(RTPlanArena &r_arena) {
 		key.mask_shadow = masks.shadow;
 		key.transparency = uint8_t(rt_instance_transparency(_instance_alpha(*inst)));
 	}
+	gather_phase(0);
 
 	_rt_plan_instances(ctx, count, rt.plan_workspace, [&](const RTPlanContext &p_ctx, RTPlanScratch &r_scratch, uint32_t p_index) {
 		return _plan_mesh_record(p_ctx, r_scratch, r_arena, p_index);
 	});
+	gather_phase(1);
 	for (uint32_t i = 0; i < count; i++) {
 		const Instance *inst = static_cast<const Instance *>(instances[i]);
 		if (instance_kinds[i] == INSTANCE_MESH && inst->rt_index != UINT32_MAX) {
 			rt_plan_set_lookup(state->plan_lookup, inst->rt_index, i);
 		}
 	}
+	gather_phase(2);
+	const bool timed = rt_row_stats();
 
 	for (uint32_t i = 0; i < count; i++) {
 		const Instance *inst = static_cast<const Instance *>(instances[i]);
@@ -9941,6 +9982,9 @@ void RTTlasBuilder::gather_instances(RTPlanArena &r_arena) {
 		switch (instance_kinds[i]) {
 			case INSTANCE_PROCEDURAL:
 				_add_procedural_instance(*inst, _plan_masks(record.key));
+				if (timed) {
+					gather_phase(3);
+				}
 				break;
 			case INSTANCE_MERGED: {
 				MMInstanceSurfaces surfaces;
@@ -9949,6 +9993,9 @@ void RTTlasBuilder::gather_instances(RTPlanArena &r_arena) {
 				surfaces.persistable = _gather_mm_surfaces(*inst, _plan_masks(record.key)) && persistent && inst->rt_index != UINT32_MAX;
 				surfaces.end = pending_mm_surfaces.size();
 				mm_instances.push_back(surfaces);
+				if (timed) {
+					gather_phase(4);
+				}
 			} break;
 			case INSTANCE_MESH:
 				if (persistent) {
@@ -9957,6 +10004,9 @@ void RTTlasBuilder::gather_instances(RTPlanArena &r_arena) {
 					_persistent_commit(*inst, r_arena, record, mark);
 				} else {
 					_apply_mesh_instance(*inst, r_arena, record);
+				}
+				if (timed) {
+					gather_phase(5);
 				}
 				break;
 			case INSTANCE_PERSISTENT: // Counted in finish().
@@ -10124,6 +10174,12 @@ void RTTlasBuilder::_persistent_store(const Instance &p_inst, const RTPersistent
 }
 
 void RTTlasBuilder::add_multimesh_surfaces() {
+	uint64_t mm_t = rt_mm_now();
+	const auto mm_phase = [&](uint32_t p_phase) {
+		const uint64_t now = rt_mm_now();
+		rt_mm_us[p_phase] += now - mm_t;
+		mm_t = now;
+	};
 	_upload_merge_billboards();
 	// Far planes of assemblies whose parts are captured: those parts trace every owner record they capture already,
 	// every one unless split by owner record (step 7c), where the planes keep the resting records.
@@ -10158,6 +10214,7 @@ void RTTlasBuilder::add_multimesh_surfaces() {
 	_resolve_merged_jobs(jobs);
 	_reserve_assembly_records();
 
+	mm_phase(0);
 	LocalVector<MMFallback> fallbacks;
 	LocalVector<MMFallback> diced; // Captured merged surfaces, whose records diced on their own are added after the list.
 	// Per instance of mm_instances, its first fallback; the instance stays persistable only if every surface expands.
@@ -10187,13 +10244,16 @@ void RTTlasBuilder::add_multimesh_surfaces() {
 	}
 	// process_surface updates and copies buffers, which RD forbids inside a compute list.
 	RD::get_singleton()->compute_list_end();
+	mm_phase(1);
 	for (const MMFallback &d : diced) {
 		_add_dice_records(pending_mm_surfaces[d.pending_index], d.instance_data);
 	}
+	mm_phase(2);
 	_update_rest_sets_ready();
 	if (!state->assembly_records.is_empty()) {
 		RD::get_singleton()->buffer_update(state->assembly_records_buffer, 0, state->assembly_records.size() * sizeof(RTAssemblyRecords), state->assembly_records.ptr());
 	}
+	mm_phase(3);
 
 	for (uint32_t m = 0; m < mm_instances.size(); m++) {
 		const MMInstanceSurfaces &surfaces = mm_instances[m];
@@ -10204,7 +10264,13 @@ void RTTlasBuilder::add_multimesh_surfaces() {
 		expanded_on_gpu = false;
 		bool complete = true;
 		for (uint32_t f = first_fallback[m]; f < end; f++) {
-			complete = _add_expanded_mm_surface(pending_mm_surfaces[fallbacks[f].pending_index], fallbacks[f].instance_data) && complete;
+			const PendingMMSurface &fallback = pending_mm_surfaces[fallbacks[f].pending_index];
+			const uint32_t gpu_before = gpu_expands;
+			complete = _add_expanded_mm_surface(fallback, fallbacks[f].instance_data) && complete;
+			const uint32_t kind = fallback.rest_variants ? 4 : (gpu_expands != gpu_before ? 5 : 6);
+			mm_phase(kind);
+			rt_mm_calls[kind]++;
+			rt_mm_copies[kind] += fallback.source.count;
 		}
 		// Copies written on the GPU are written every frame: no slot.
 		complete = complete && !expanded_on_gpu;
@@ -10213,6 +10279,7 @@ void RTTlasBuilder::add_multimesh_surfaces() {
 		} else if (persistent && !_persistent_listed_twice(*surfaces.inst)) {
 			persistent->free_slot(surfaces.inst->rt_index);
 		}
+		mm_phase(7);
 	}
 }
 
@@ -11733,6 +11800,7 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 			source.prev_offset == source.current_offset && source.gpu_buffer.is_valid() && source.stride >= 12 && !_rt_entry_emits(p_pending.mat_data, p_pending.material_flags)) {
 		if (_add_gpu_mm_records(p_pending, p_instance_data, surf_data, lod_switch, lod_levels, lod_cache_key, lod_mesh_version, cull ? cull_tan : 0.0f, surf_center, surf_radius)) {
 			expanded_on_gpu = true;
+			gpu_expands++;
 			if (collect_render_info) {
 				// The primitives the GPU's picks trace: its levels and cull, worked out again here from the CPU's copy of the
 				// records (a culled copy is written with mask 0 and traces nothing). Not read back: a level that has no
@@ -12675,6 +12743,7 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 	// deformed surfaces' copies and swept spheres, the multimesh merges, the cage transforms.
 	RENDER_TIMESTAMP("RT Gather Instances");
 	builder.gather_instances(_open_plan_arena(state, p_render_data, ctx));
+	cpu_t[2] = cpu_stats_interval > 0 ? OS::get_singleton()->get_ticks_usec() : 0;
 	RENDER_TIMESTAMP("RT Multimesh Merge");
 	builder.add_multimesh_surfaces();
 	cpu_t[3] = cpu_stats_interval > 0 ? OS::get_singleton()->get_ticks_usec() : 0;
@@ -12731,6 +12800,31 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 				sites += (s ? "," : "") + itos(int64_t(rt_rows_by_site[s].exchange(0, std::memory_order_relaxed) / frames));
 			}
 			print_line("RT_TLAS_ROWS rows per frame by caller (site 0 = unlabelled): " + sites);
+			String mm;
+			for (uint32_t p = 0; p < RT_MM_PHASES; p++) {
+				mm += vformat("%s%.3f", p ? "," : "", double(rt_mm_us[p]) / 1000.0 / n);
+				rt_mm_us[p] = 0;
+			}
+			print_line(vformat("RT_TLAS_MM ms per frame (filter+jobs, merged, dice, rest sets, expand rest-variants, expand GPU records, expand CPU copies, slots): %s; expanded surfaces/copies a frame: rest variants %d/%d, GPU records %d/%d, CPU %d/%d", mm,
+					int64_t(rt_mm_calls[4] / frames), int64_t(rt_mm_copies[4] / frames), int64_t(rt_mm_calls[5] / frames), int64_t(rt_mm_copies[5] / frames), int64_t(rt_mm_calls[6] / frames), int64_t(rt_mm_copies[6] / frames)));
+			for (uint32_t p = 0; p < RT_MM_PHASES; p++) {
+				rt_mm_calls[p] = 0;
+				rt_mm_copies[p] = 0;
+			}
+			print_line(vformat("RT_TLAS_GATHER ms per frame (kinds+masks, plan, lookup, procedural, MultiMesh surfaces, meshes): %.3f,%.3f,%.3f,%.3f,%.3f,%.3f; instances a frame: procedural %d, MultiMesh %d, mesh %d",
+					double(rt_gather_us[0]) / 1000.0 / n, double(rt_gather_us[1]) / 1000.0 / n, double(rt_gather_us[2]) / 1000.0 / n, double(rt_gather_us[3]) / 1000.0 / n, double(rt_gather_us[4]) / 1000.0 / n, double(rt_gather_us[5]) / 1000.0 / n,
+					int64_t(rt_gather_count[3] / frames), int64_t(rt_gather_count[4] / frames), int64_t(rt_gather_count[5] / frames)));
+			for (uint32_t p = 0; p < RT_GATHER_PHASES; p++) {
+				rt_gather_us[p] = 0;
+				rt_gather_count[p] = 0;
+			}
+			String keep;
+			for (uint32_t k = 0; k < RT_KEEP_KINDS; k++) {
+				keep += vformat("%s%d (MultiMesh %d)", k ? ", " : "", int64_t(rt_keep_counts[k] / frames), int64_t(rt_keep_counts_by_type[k][1] / frames));
+				rt_keep_counts[k] = 0;
+				rt_keep_counts_by_type[k][0] = rt_keep_counts_by_type[k][1] = 0;
+			}
+			print_line("RT_TLAS_KEEP instances a frame by slot outcome (kept, no slot, not live or motion, changed, LOD switch, material, null, no rt_index): " + keep);
 			for (int i = 0; i < 6; i++) {
 				sums[i] = 0;
 			}

@@ -111,3 +111,9 @@ pass writes one level's records per copy and most copies sat at the rigid level.
   `tet_cage_lod_off_view_scale` (8) times farther. This is the forest demo's `outOfFrustumDistanceMultiplier`
   (default 8, forest_3_register_plants.comp.glsl): only bounce rays see such copies.
 - A new off-view copy starts at the rigid level; one in view starts at L0 as before, so it only ever gets coarser.
+
+Under `BERLENGA_TLAS_CPU_STATS=N` the TLAS fill also prints `RT_TLAS_MM` (the MultiMesh step by phase, and expanded
+surfaces and copies by kind), `RT_TLAS_GATHER` (gather by phase) and `RT_TLAS_KEEP` (why each listed instance kept
+its persistent slot or not). On the grass bench every MultiMesh instance has no slot: only MultiMeshes whose copies
+the CPU writes get one, so GPU-written, merged and rest-variant MultiMeshes are gathered and expanded again every
+frame, even under a still camera.
