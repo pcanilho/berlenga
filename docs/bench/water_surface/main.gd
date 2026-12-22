@@ -17,6 +17,7 @@ extends Node3D
 #   --view=storm    a gale over deep open sea (22 m/s, 4 cascades, depth 80 m, no floor) from 7 m up; storm_sun looks
 #                   toward the sun from 9 m up, through the crests; storm_low looks downwind from 3.5 m at 20 m/s
 #                   (the windrows run away from the viewer)
+#   --view=deep     8 m down in open sea (5 m/s), looking up toward the sun's side (underwater light shafts)
 #   --view=sea_level  eye 1 m above a moderate sea (5 m/s), into a low sun: near crests in silhouette
 #   --view=storm_roller 1.75 m up, across the wind at the front face of spilling crests, low side sun (20 degrees)
 #   --view=storm_plume 4 m up, steeply down on a fresh whitecap and its turquoise bubble plume (as storm_foam)
@@ -408,7 +409,7 @@ func _ready() -> void:
 		# Under water the floor needs to fall away faster, for depth to look through.
 		slope_deg = 12.0 if view in ["submerged", "waterline", "up"] else 5.0
 	var slope := deg_to_rad(slope_deg)
-	if boat_speed > 0.0 or view.begins_with("storm"):
+	if boat_speed > 0.0 or view.begins_with("storm") or view == "deep":
 		pass # open sea: no floor
 	else:
 		# Wide enough that its far edge (a straight colour line through clear water) stays out of every view.
@@ -473,7 +474,7 @@ func _ready() -> void:
 		elif view == "storm_glitter":
 			water.set("wind_speed", 8.0)
 			water.set("wave_cascades", 3)
-	if view == "sea_level":
+	if view == "sea_level" or view == "deep":
 		water.set("render_extent", 3000.0)
 		water.set("depth", 80.0)
 		water.set("wind_speed", 5.0)
@@ -653,6 +654,11 @@ func _ready() -> void:
 			var wdc := Vector2(-0.3, 1.0).normalized()
 			var across := Vector3(wdc.y, 0.0, -wdc.x)
 			cam.look_at_from_position(Vector3(0, 1.75, 0.0), across * 18.0 + Vector3(0, 0.2, 0))
+		"deep":
+			# 8 m down in open sea (5 m/s), looking 20 degrees up toward the sun's side: the waves' light shafts.
+			var to_sun_d := sun.transform.basis.z
+			var fwd_d := Vector3(to_sun_d.x, 0.0, to_sun_d.z).normalized()
+			cam.look_at_from_position(Vector3(0, -8.0, 0.0), Vector3(0, -8.0, 0.0) + fwd_d * 10.0 + Vector3(0, 3.6, 0))
 		"sea_level":
 			# Eye 1 m above the mean sea, looking across a moderate sea at the low sun: the near crests stand in
 			# silhouette against the sky and the glitter.

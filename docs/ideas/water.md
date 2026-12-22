@@ -2303,7 +2303,19 @@ sharpening to R at the reference depth and past a focus beyond it, the same ray'
 is what stretches the pattern into shafts along the sun. Capped at 64 like the map, faded where the bed
 lookup fades (the map's edge and the grid's last eighth, and from 3 to 8 reference depths down, where the
 sun's 0.53 degree disc blurs the pattern, as the bed lookup already assumes). One texture read per step, inside the existing march and its budget (0.5 ms fog); nothing
-changes when off. The path tracer needs nothing.
+changes when off.
+
+Checked (22 Dec, lavapipe, water_surface bench): in the 3 m shallows (`--view=submerged`, `--view=up`) the shafts
+are faint, a few levels at most, since the in-scattered sun is a small share of a short path; 8 m down in open sea
+(`--view=deep`) they show plainly, fanning up toward the sun. The per-pixel jitter of the march leaves a fine dot
+pattern that TAA resolves.
+
+Path tracer gap: the path traced frame of `--view=deep` has no shafts. Its caustics map (raytracing_caustics_inc.glsl)
+holds the bent-over-straight ratio where photons land on a surface, and a point in the water only reads it at the
+landing depth, so the water column between gets the plain sun, and open sea with no floor gets no map at all. The
+established fix is volumetric: the refracted photons as beams through the medium (Gruen, "Ray-Guided Volumetric
+Water Caustics in Single Scattering Media with DXR", Ray Tracing Gems 2019, ch. 14; photon beams, Jarosz et al.
+2011), or the same linear bundle model as raster applied to points above the landing depth. Not built yet.
 
 ## Bubbles (22 Dec, visual gap backlog)
 
