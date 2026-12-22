@@ -571,8 +571,10 @@
   {
    "name": "rendering/pathtracing/shading_normal_adaptation",
    "type": "bool",
-   "default": "false",
-   "about": "If `true`, the path tracer keeps a surface's shading normal (normal maps, bent normals) at grazing views and only adapts it where its mirror reflection of the view would go below the surface, as NVIDIA Iray does."
+   "default": "true",
+   "about": "If `true`, the path tracer keeps a surface's shading normal (normal maps, bent normals) at grazing views and only adapts it where its mirror reflection of the view would go below the surface, as NVIDIA Iray does.",
+   "page": "materials",
+   "title": "Materials"
   },
   {
    "name": "rendering/pathtracing/shadow_resolve_at_end",
@@ -1180,6 +1182,17 @@
    ],
    "note": "",
    "what": "matches raster, with traced coat reflections; coat texture.",
+   "page": "materials",
+   "title": "Materials",
+   "topic": ""
+  },
+  {
+   "name": "Normal maps at grazing views",
+   "settings": [
+    "rendering/pathtracing/shading_normal_adaptation"
+   ],
+   "note": "",
+   "what": "normal-mapped grass, bark and rock keep their detail seen edge-on; the shading normal bends only where its reflection would dip below the surface.",
    "page": "materials",
    "title": "Materials",
    "topic": ""
