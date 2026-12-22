@@ -3485,7 +3485,8 @@ void RenderForwardClustered::_software_raster_begin(const RenderDataRD *p_render
 		return;
 	}
 	// Pixels per world unit at view depth 1: half the viewport height times the projection's y scale.
-	sw.pixel_scale = 0.5f * float(rb->get_internal_size().height) * Math::abs(float(p_render_data->scene_data->cam_projection.columns[1][1]));
+	// With dynamic resolution the frame draws at the render size (docs/ideas/dynamic-resolution.md).
+	sw.pixel_scale = 0.5f * float(rb->get_render_size().height) * Math::abs(float(p_render_data->scene_data->cam_projection.columns[1][1]));
 	// BERLENGA_SW_RASTER_ALL=1 (tests): every cluster that fits the rasterizer's box, whatever its triangles' size.
 	static const bool all = OS::get_singleton()->get_environment("BERLENGA_SW_RASTER_ALL") == "1";
 	sw.max_edge = all ? 1e9f : float(GLOBAL_GET_CACHED(float, "rendering/gpu_driven/software_raster_max_edge_px"));
@@ -3574,13 +3575,17 @@ void RenderForwardClustered::_software_raster_run(const RenderDataRD *p_render_d
 		return;
 	}
 	RD *rd = RD::get_singleton();
-	const Size2i size = p_render_buffers->get_internal_size();
-	if (sw.vis_size != size || sw.vis_buffer.is_null()) {
+	// The buffer holds the internal size; the passes cover what the frame draws: the render size's part at the origin
+	// with dynamic resolution (docs/ideas/dynamic-resolution.md), else the whole size (rows of that width).
+	const Size2i internal_size = p_render_buffers->get_internal_size();
+	const Size2i size = p_render_data->render_region != Rect2i() ? p_render_data->render_region.size.min(internal_size) : internal_size;
+	const Rect2i drawn = Rect2i(Point2i(), size);
+	if (sw.vis_size != internal_size || sw.vis_buffer.is_null()) {
 		if (sw.vis_buffer.is_valid()) {
 			rd->free_rid(sw.vis_buffer);
 		}
-		sw.vis_size = size;
-		sw.vis_buffer = rd->storage_buffer_create(uint32_t(size.width) * uint32_t(size.height) * sizeof(uint64_t));
+		sw.vis_size = internal_size;
+		sw.vis_buffer = rd->storage_buffer_create(uint32_t(internal_size.width) * uint32_t(internal_size.height) * sizeof(uint64_t));
 	}
 	const uint32_t job_uints = c.cluster_jobs.size() * SOFTWARE_RASTER_JOB_UINTS;
 	if (c.sw_job_data.size() < job_uints) {
@@ -3637,7 +3642,7 @@ void RenderForwardClustered::_software_raster_run(const RenderDataRD *p_render_d
 		RD::Uniform u_vis(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, sw.vis_buffer);
 		RD::Uniform u_list(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, c.sw_list_buffer);
 		RD::Uniform u_jobs(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, c.sw_job_buffer);
-		RD::DrawListID draw_list = rd->draw_list_begin(fb, RD::DRAW_DEFAULT_ALL);
+		RD::DrawListID draw_list = rd->draw_list_begin(fb, RD::DRAW_DEFAULT_ALL, Vector<Color>(), 1.0f, 0u, drawn);
 		rd->draw_list_bind_render_pipeline(draw_list, *pipeline);
 		rd->draw_list_bind_uniform_set(draw_list, UniformSetCacheRD::get_singleton()->get_cache(emit_shader, 0, u_vis, u_list, u_jobs), 0);
 		rd->draw_list_set_push_constant(draw_list, push, sizeof(push));
@@ -3650,7 +3655,7 @@ void RenderForwardClustered::_software_raster_run(const RenderDataRD *p_render_d
 	_visibility_resolve_prepare(p_render_data);
 	if (visibility_resolve.resolved_elements > 0 && p_normal_roughness.is_valid() && p_resolve_uniform_set.is_valid()) {
 		const RID fb = FramebufferCacheRD::get_singleton()->get_cache(p_normal_roughness);
-		RD::DrawListID draw_list = rd->draw_list_begin(fb, RD::DRAW_DEFAULT_ALL);
+		RD::DrawListID draw_list = rd->draw_list_begin(fb, RD::DRAW_DEFAULT_ALL, Vector<Color>(), 1.0f, 0u, drawn);
 		_visibility_resolve_draw_normal_roughness(draw_list, rd->framebuffer_get_format(fb), p_resolve_uniform_set);
 		rd->draw_list_end();
 	}
@@ -3675,7 +3680,7 @@ bool RenderForwardClustered::_visibility_stats_enabled() {
 	return enabled;
 }
 
-void RenderForwardClustered::_visibility_stats_dispatch(Ref<RenderSceneBuffersRD> p_render_buffers) {
+void RenderForwardClustered::_visibility_stats_dispatch(Ref<RenderSceneBuffersRD> p_render_buffers, const Size2i &p_drawn_size) {
 	VisibilityStats &v = visibility_stats;
 	RD *rd = RD::get_singleton();
 	if (v.shader_version.is_null()) {
@@ -3719,7 +3724,7 @@ void RenderForwardClustered::_visibility_stats_dispatch(Ref<RenderSceneBuffersRD
 	}
 	rd->buffer_update(v.classes, 0, element_count * sizeof(uint32_t), v.class_data.ptr());
 	const RID ids = p_render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, SNAME("visibility_ids"));
-	v.size = p_render_buffers->get_internal_size();
+	v.size = p_drawn_size; // the render size's part with dynamic resolution (docs/ideas/dynamic-resolution.md)
 	rd->buffer_clear(v.buffer, 0, VisibilityStats::STATS_UINTS * sizeof(uint32_t));
 	LocalVector<RD::Uniform> uniforms;
 	RD::Uniform u_ids;
@@ -6207,12 +6212,9 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	float frag_coord_scale = 1.0;
 	if (rb.is_valid() && rb_data.is_valid() && !is_reflection_probe && rb->supports_dynamic_render_size()) {
 		const char *raster_reason = nullptr;
-		if (using_sdfgi) {
-			raster_reason = "SDFGI";
-		} else if (using_voxelgi) {
-			raster_reason = "VoxelGI";
-		} else if (using_rtgi) {
-			raster_reason = "the ray-traced GI tier";
+		if ((using_sdfgi || using_voxelgi) && gi.half_resolution) {
+			// The half-size GI buffers' part ends half a full-size texel from where the colour pass's clamp stops.
+			raster_reason = "half-resolution SDFGI or VoxelGI";
 		} else if (scale_type != SCALE_3D_NONE && scale_type != SCALE_3D_DLSS) {
 			raster_reason = "an upscaler other than DLSS";
 		} else if (using_taa && scale_type != SCALE_3D_DLSS) {
@@ -6364,7 +6366,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		RD::get_singleton()->draw_command_end_label();
 
 		if (visibility_ids && _visibility_stats_enabled()) {
-			_visibility_stats_dispatch(rb);
+			_visibility_stats_dispatch(rb, p_render_data->render_region != Rect2i() ? p_render_data->render_region.size.min(rb->get_internal_size()) : rb->get_internal_size());
 		}
 		if (visibility_ids && visible_filter) {
 			_mm_visible_marks(rb);
