@@ -34,6 +34,7 @@
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/input/default_controller_mappings.h"
+#include "core/input/haptics.h"
 #include "core/input/input_map.h"
 #include "core/object/class_db.h"
 #include "core/os/os.h"
@@ -1384,6 +1385,10 @@ void Input::stop_joy_vibration(int p_device) {
 }
 
 void Input::vibrate_handheld(int p_duration_ms, float p_amplitude) {
+	if (Haptics::get_singleton()) {
+		Haptics::get_singleton()->vibrate_handheld(p_duration_ms, p_amplitude);
+		return;
+	}
 	OS::get_singleton()->vibrate_handheld(p_duration_ms, p_amplitude);
 }
 

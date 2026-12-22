@@ -60,6 +60,8 @@ class OS_MacOS : public OS_Unix {
 	static _FORCE_INLINE_ String get_framework_executable(const String &p_path);
 
 protected:
+	virtual ThermalState _get_thermal_state() const override;
+
 	const char *execpath = nullptr;
 	int argc = 0;
 	char **argv = nullptr;

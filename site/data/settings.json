@@ -1116,6 +1116,17 @@
    "topic": ""
   },
   {
+   "name": "Ambient occlusion on Mobile",
+   "settings": [
+    "Environment.ssao_enabled"
+   ],
+   "note": "",
+   "what": "the Mobile renderer draws Forward+'s screen-space ambient occlusion from a depth prepass, with normals rebuilt from depth, and shades only ambient light with it.",
+   "page": "lighting",
+   "title": "Lighting",
+   "topic": ""
+  },
+  {
    "name": "Back lighting",
    "settings": [
     "rendering/pathtracing/back_lighting"
@@ -1654,6 +1665,17 @@
    ],
    "note": "",
    "what": "rock, scree, soil, alluvium and sand from the generator's geology, height-blended, steep faces textured on tilted planes in eight directions so scans don't stretch, erosion detail, wetness and snow; layer textures are hex-tiled (Mikkelsen 2022), so no tiling repeat shows, and scanned textures can serve as detail around the geology's own colours (`TerrainMaterialLayer.detail_only`), on every layer and overlay from one manifest (`load_scan_set()`); faces past the angle of repose draw as rock, and rock keeps its large-scale structure at range. In dry climates the ground breaks into patches of bare soil and plant cover by the year's rain, and that cover cures to straw in the dry season and greens again in the wet one, by the weather's soil moisture (`climate_bare_soil`, `cured_cover_color`). Rock faces weather by aspect, with lichen rosettes in colonies, moss on shaded ledges and seep stripes down gullies (`tm_face_weathering`, `tm_latitude`); in dry climates old faces take desert varnish, black curtains hanging from their lips and orange-brown low over the foot (`tm_varnish`).",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "Ground"
+  },
+  {
+   "name": "Ground page cache",
+   "settings": [
+    "rendering/terrain/virtual_texture/enabled"
+   ],
+   "note": "",
+   "what": "the ground material is baked into pages around the camera once and read back each frame, on Forward+ and Mobile, with the bake's pipelines compiled ahead so the first bake never holds up a frame.",
    "page": "terrain",
    "title": "Terrain",
    "topic": "Ground"
@@ -4561,6 +4583,15 @@
    "topic": ""
   },
   {
+   "name": "Water on phones",
+   "settings": [],
+   "note": "no setting",
+   "what": "water surfaces, rivers, waterfalls, wakes and floating bodies need no PhysX, so they build for Android, iOS, macOS and the web, and render with their reflections on the Mobile renderer.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Light in water"
+  },
+  {
    "name": "Shadows on water",
    "settings": [
     "wave_shadows"
@@ -6246,6 +6277,31 @@
    "topic": ""
   },
   {
+   "name": "Phone haptics",
+   "settings": [
+    "Haptics",
+    "HapticPattern",
+    "input_devices/haptics/*"
+   ],
+   "note": "",
+   "what": "crisp taps, presets, patterns and Apple `.ahap` files on iOS and Android, each played in the richest form the phone supports, with an enable switch, master strength and a rate limit.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Phone audio sessions",
+   "settings": [
+    "AudioSession",
+    "audio/general/android/session_category"
+   ],
+   "note": "",
+   "what": "the audio category can change at runtime, calls and other apps interrupt cleanly, headphone and Bluetooth changes are reported, and the game's music bus goes quiet while the player's own music plays.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
    "name": "Dynamic resolution",
    "settings": [
     "rendering/scaling_3d/dynamic_resolution",
@@ -6266,6 +6322,76 @@
    ],
    "note": "",
    "what": "bounces can run as a wavefront, hits sorted by material and each material shaded by its own compute kernel, for the same image. The path core runs the frame in pools of rows, so its path state stays small.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Thermal state",
+   "settings": [
+    "OS.get_thermal_state()",
+    "get_thermal_headroom()",
+    "thermal_state_changed"
+   ],
+   "note": "",
+   "what": "how hot the device runs, from Android's thermal status and headroom or Apple's thermal state.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Thermal quality steps",
+   "settings": [
+    "rendering/quality/thermal/enabled",
+    "RenderingQuality.get_thermal_step()"
+   ],
+   "note": "",
+   "what": "a hot device lowers dynamic resolution's largest scale first, then caps the frame rate.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Dynamic resolution on Mobile",
+   "settings": [
+    "rendering/scaling_3d/dynamic_resolution"
+   ],
+   "note": "",
+   "what": "under FSR 1 or GSR 1, the Mobile renderer moves its render size to the frame-rate target without reallocating its buffers.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "GSR 1 upscaling",
+   "settings": [
+    "Viewport.SCALING_3D_MODE_GSR",
+    "rendering/scaling_3d/gsr_edge_direction"
+   ],
+   "note": "",
+   "what": "a spatial upscaler in one fragment pass.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "FSR 1 on Mobile",
+   "settings": [
+    "Viewport.SCALING_3D_MODE_FSR"
+   ],
+   "note": "",
+   "what": "the Mobile renderer upscales with FSR 1, as Forward+ does.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Phone quality rows",
+   "settings": [
+    "rendering/quality/level"
+   ],
+   "note": "",
+   "what": "under the Mobile renderer, the quality ladder also sets the texture budget, sun shadow atlas, fog grid and SDFGI cascades.",
    "page": "quality-and-performance",
    "title": "Quality and performance",
    "topic": ""

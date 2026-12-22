@@ -75,17 +75,6 @@ def get_doc_classes():
         "PhysXWinch3D",
         "PhysXMotorcycle3D",
         "PhysXTank3D",
-        "PhysXRiver3D",
-        "PhysXWaterSurface3D",
-        "PhysXBuoyancy3D",
-        "PhysXBoat3D",
-        "PhysXWaterWake3D",
-        "PhysXWaterSpray3D",
-        "PhysXLiveWater3D",
-        "PhysXSeaCaveWater3D",
-        "PhysXWaterPusher3D",
-        "PhysXWaterMist3D",
-        "PhysXWaterfalls3D",
     ]
 
 

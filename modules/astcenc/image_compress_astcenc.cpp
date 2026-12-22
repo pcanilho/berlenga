@@ -35,7 +35,7 @@
 
 #include <astcenc.h>
 
-#ifdef TOOLS_ENABLED
+#if defined(TOOLS_ENABLED) || defined(ASTCENC_EXPORT_TEMPLATES)
 Image::CompressProfile _pick_profile_from_channels(Image::UsedChannels p_channels) {
 	switch (p_channels) {
 		case Image::USED_CHANNELS_L:

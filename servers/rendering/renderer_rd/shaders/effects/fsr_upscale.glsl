@@ -60,10 +60,34 @@ layout(push_constant, std430) uniform Params {
 	float upscaled_height;
 	float sharpness;
 	int pass;
-	int pad1;
-	int pad2;
+	int part_width; // dynamic resolution: the source's part drawn this frame (0: the whole source)
+	int part_height;
 }
 params;
+
+// Dynamic resolution (docs/ideas/mobile-thermal-scaling.md): textureGather(source_image, p, c) as a texture of the
+// part's size answers it (clamp to edge): the gather itself inside the part, four clamped fetches where its 2x2
+// footprint crosses the part's edge.
+ivec2 part_size() {
+	return params.part_width > 0 ? ivec2(params.part_width, params.part_height) : ivec2(params.resolution_width, params.resolution_height);
+}
+
+vec4 part_fetch4(vec2 p, int c) {
+	ivec2 part = part_size();
+	ivec2 base = ivec2(floor(p * vec2(params.resolution_width, params.resolution_height) - 0.5));
+	ivec2 i0 = clamp(base, ivec2(0), part - 1);
+	ivec2 i1 = clamp(base + 1, ivec2(0), part - 1);
+	// Gather order: (x0, y1), (x1, y1), (x1, y0), (x0, y0).
+	return vec4(texelFetch(source_image, ivec2(i0.x, i1.y), 0)[c], texelFetch(source_image, i1, 0)[c], texelFetch(source_image, ivec2(i1.x, i0.y), 0)[c], texelFetch(source_image, i0, 0)[c]);
+}
+
+bool part_gather_inside(vec2 p) {
+	if (params.part_width <= 0) {
+		return true; // The whole source: the sampler clamps at its edge.
+	}
+	ivec2 base = ivec2(floor(p * vec2(params.resolution_width, params.resolution_height) - 0.5));
+	return all(greaterThanEqual(base, ivec2(0))) && all(lessThan(base + 1, part_size()));
+}
 
 AU4 Const0, Const1, Const2, Const3;
 
@@ -71,15 +95,15 @@ AU4 Const0, Const1, Const2, Const3;
 
 #define FSR_EASU_F
 AF4 FsrEasuRF(AF2 p) {
-	AF4 res = textureGather(source_image, p, 0);
+	AF4 res = part_gather_inside(p) ? textureGather(source_image, p, 0) : part_fetch4(p, 0);
 	return res;
 }
 AF4 FsrEasuGF(AF2 p) {
-	AF4 res = textureGather(source_image, p, 1);
+	AF4 res = part_gather_inside(p) ? textureGather(source_image, p, 1) : part_fetch4(p, 1);
 	return res;
 }
 AF4 FsrEasuBF(AF2 p) {
-	AF4 res = textureGather(source_image, p, 2);
+	AF4 res = part_gather_inside(p) ? textureGather(source_image, p, 2) : part_fetch4(p, 2);
 	return res;
 }
 
@@ -93,15 +117,15 @@ void FsrRcasInputF(inout AF1 r, inout AF1 g, inout AF1 b) {}
 
 #define FSR_EASU_H
 AH4 FsrEasuRH(AF2 p) {
-	AH4 res = AH4(textureGather(source_image, p, 0));
+	AH4 res = AH4(part_gather_inside(p) ? textureGather(source_image, p, 0) : part_fetch4(p, 0));
 	return res;
 }
 AH4 FsrEasuGH(AF2 p) {
-	AH4 res = AH4(textureGather(source_image, p, 1));
+	AH4 res = AH4(part_gather_inside(p) ? textureGather(source_image, p, 1) : part_fetch4(p, 1));
 	return res;
 }
 AH4 FsrEasuBH(AF2 p) {
-	AH4 res = AH4(textureGather(source_image, p, 2));
+	AH4 res = AH4(part_gather_inside(p) ? textureGather(source_image, p, 2) : part_fetch4(p, 2));
 	return res;
 }
 
@@ -158,7 +182,8 @@ void fsr_pass(AU2 pos) {
 void main() {
 	// Clang does not like unused functions. If ffx_a.h is included in the binary, clang will throw a fit and not compile so we must configure FSR in this shader
 	if (params.pass == FSR_UPSCALE_PASS_TYPE_EASU) {
-		FsrEasuCon(Const0, Const1, Const2, Const3, params.resolution_width, params.resolution_height, params.resolution_width, params.resolution_height, params.upscaled_width, params.upscaled_height);
+		const ivec2 part = part_size();
+		FsrEasuCon(Const0, Const1, Const2, Const3, float(part.x), float(part.y), params.resolution_width, params.resolution_height, params.upscaled_width, params.upscaled_height);
 	} else if (params.pass == FSR_UPSCALE_PASS_TYPE_RCAS) {
 		FsrRcasCon(Const0, params.sharpness);
 	}
