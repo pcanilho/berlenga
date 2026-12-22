@@ -336,7 +336,7 @@ var t_frames := 0
 # --sky-params=name:value,... (the weather sky's parameters; the launch's put back after), --no-sky-view-table and
 # --no-cell-mask (the weather map's). They apply from the second shot on (the first is built with the scene).
 # --fg[=N] and --reflex=M (frame generation and Reflex, per frame) apply from the first shot on.
-const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out", "set", "realtime", "time-frames", "sr-preset", "rr-preset", "sky-params", "no-sky-view-table", "no-cell-mask", "sky-vis", "cell-table", "no-sky-vis", "no-cell-table", "fg", "reflex", "pt-scale", "hide", "parts-thin"]
+const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out", "set", "realtime", "time-frames", "sr-preset", "rr-preset", "sky-params", "no-sky-view-table", "no-cell-mask", "sky-vis", "cell-table", "no-sky-vis", "no-cell-table", "fg", "reflex", "pt-scale", "hide", "parts-thin", "parts-off"]
 var _shot_sky: ShaderMaterial # the weather sky, for sky-params
 var _shot_wm: WeatherMap3D # the weather map, for no-sky-view-table / no-cell-mask
 var _shot_sky_saved := {}
@@ -4892,7 +4892,7 @@ func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 		_shot_set_saved[sv[0]] = ProjectSettings.get_setting(sv[0])
 		ProjectSettings.set_setting(sv[0], str_to_var(sv[1]))
 	_shot_hide(String(p_shot.get("hide", "")))
-	_shot_parts_thin(float(p_shot.get("parts-thin", "-1")))
+	_shot_parts_thin(float(p_shot.get("parts-thin", "-1")), p_shot.has("parts-off"))
 	if realtime > 0.0:
 		realtime = float(p_shot.get("realtime", _shot_cmd["realtime"]))
 		get_viewport().scaling_3d_scale = realtime
@@ -4924,11 +4924,30 @@ func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 # --parts-thin=K on a later shot: every vegetation mesh with instanced parts (bamboo twigs, tree shoots) keeps K of its
 # part records per level of detail for that shot (RenderingServer.mesh_set_parts_thinning; the mesh's own value is put
 # back after). For the parts' share of a pass's cost on the GPU, which the visible-primitive count does not show.
+# --parts-off: the same meshes draw no parts at all for that shot (their own surfaces only: the culms without twigs).
 var _parts_thin_saved := {} # mesh RID -> its own keep per level
-func _shot_parts_thin(p_keep: float) -> void:
+var _parts_off_saved := {} # ArrayMesh -> its parts
+func _shot_parts_thin(p_keep: float, p_off := false) -> void:
 	for rid in _parts_thin_saved:
 		RenderingServer.mesh_set_parts_thinning(rid, _parts_thin_saved[rid])
 	_parts_thin_saved.clear()
+	for am: ArrayMesh in _parts_off_saved:
+		am.set_parts(_parts_off_saved[am])
+	_parts_off_saved.clear()
+	if p_off:
+		for f in get_tree().root.find_children("*", "VegetationField3D", true, false):
+			var bo: Biome = f.get("biome")
+			if bo == null:
+				continue
+			for sp: PlantSpecies in bo.species:
+				if sp == null:
+					continue
+				for m in sp.get_meshes() + sp.get_near_meshes():
+					var am := m as ArrayMesh
+					if am != null and not am.get_parts().is_empty() and not _parts_off_saved.has(am):
+						_parts_off_saved[am] = am.get_parts()
+						am.set_parts(Array([], TYPE_OBJECT, &"MultiMesh", null))
+		print("GRASS_PARTS_OFF meshes=%d" % _parts_off_saved.size())
 	if p_keep < 0.0:
 		return
 	var meshes := 0
