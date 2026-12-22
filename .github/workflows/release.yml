@@ -276,6 +276,7 @@ jobs:
           path: |
             berlenga-windows-*.zip
             hashes-windows*.md
+          retention-days: ${{ inputs.build_only && 14 || 3 }}
 
   macos:
     permissions:
@@ -288,6 +289,16 @@ jobs:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
       SHORT: ${{ needs.check.outputs.short }}
     steps:
+      # A self-hosted Mac (a laptop) must not sleep mid-build: a sleep stalled a build for 15 min and the job was
+      # cancelled (22 Dec). caffeinate holds display, idle, disk and system sleep off for 6 h from each job's start,
+      # covering the job and the gap to the next one; an empty RUNNER_TRACKING_ID keeps the runner's orphan cleanup
+      # from killing it when the job ends, so queued Mac jobs still find the runner awake.
+      - name: Keep the Mac awake
+        if: inputs.mac_runner == 'self-hosted'
+        run: |
+          RUNNER_TRACKING_ID= nohup caffeinate -dimsu -t 21600 > /dev/null 2>&1 &
+          pmset -g assertions | grep -i caffeinate | head -3 || true
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -358,6 +369,7 @@ jobs:
           path: |
             berlenga-macos-universal-*.zip
             hashes-macos.md
+          retention-days: ${{ inputs.build_only && 14 || 3 }}
 
   linux:
     permissions:
@@ -455,6 +467,7 @@ jobs:
             berlenga-linux-*.zip
             berlenga-gdextension-api-*.zip
             hashes-linux-*.md
+          retention-days: ${{ inputs.build_only && 14 || 3 }}
 
   # Export templates for Windows x86_64 and Linux x86_64/arm64, debug and release, with the same
   # modules as the editors (PhysX included). The publish job packs them into one .tpz.
@@ -554,6 +567,7 @@ jobs:
         with:
           name: template-${{ matrix.b.platform }}-${{ matrix.b.arch }}-${{ matrix.b.target }}${{ matrix.precision == 'double' && '-double' || '' }}
           path: tpl/
+          retention-days: ${{ inputs.build_only && 14 || 3 }}
 
   # Web, Android, macOS and iOS export templates. PhysX, Blast and Flow have no SDK for these
   # platforms, so the godot_physx module is left out of them (Jolt/Godot Physics remain).
@@ -640,6 +654,7 @@ jobs:
         with:
           name: template-${{ matrix.v.name }}-${{ matrix.target }}${{ matrix.precision == 'double' && '-double' || '' }}
           path: tpl/
+          retention-days: ${{ inputs.build_only && 14 || 3 }}
 
   android-libs:
     permissions:
@@ -705,7 +720,7 @@ jobs:
           name: android-libs-${{ matrix.target }}-${{ matrix.precision }}
           path: platform/android/java/lib/libs/
           # only the pack job reads these
-          retention-days: 3
+          retention-days: ${{ inputs.build_only && 14 || 3 }}
 
   android-templates:
     permissions:
@@ -773,6 +788,7 @@ jobs:
         with:
           name: template-android${{ matrix.precision == 'double' && '-double' || '' }}
           path: tpl/
+          retention-days: ${{ inputs.build_only && 14 || 3 }}
 
   apple-templates:
     permissions:
@@ -790,6 +806,16 @@ jobs:
     env:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
     steps:
+      # A self-hosted Mac (a laptop) must not sleep mid-build: a sleep stalled a build for 15 min and the job was
+      # cancelled (22 Dec). caffeinate holds display, idle, disk and system sleep off for 6 h from each job's start,
+      # covering the job and the gap to the next one; an empty RUNNER_TRACKING_ID keeps the runner's orphan cleanup
+      # from killing it when the job ends, so queued Mac jobs still find the runner awake.
+      - name: Keep the Mac awake
+        if: inputs.mac_runner == 'self-hosted'
+        run: |
+          RUNNER_TRACKING_ID= nohup caffeinate -dimsu -t 21600 > /dev/null 2>&1 &
+          pmset -g assertions | grep -i caffeinate | head -3 || true
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -844,8 +870,13 @@ jobs:
             # Xcode project zip with the xcframeworks and MoltenVK.
             for t in template_release template_debug; do
               scons platform=ios arch=arm64 target=$t $common $mobile_enc
-              scons platform=ios arch=arm64 ios_simulator=yes target=$t $common $mobile_enc
-              scons platform=ios arch=x86_64 ios_simulator=yes target=$t $common $mobile_enc
+              # Simulator slices only on hosted Macs: on a self-hosted laptop they cost 4 of 12 Apple builds (about
+              # 2 h) and only matter for running an export in Xcode's simulator. The bundle step copies the slices
+              # it finds, so device exports work without them.
+              if [ "${{ inputs.mac_runner }}" != self-hosted ]; then
+                scons platform=ios arch=arm64 ios_simulator=yes target=$t $common $mobile_enc
+                scons platform=ios arch=x86_64 ios_simulator=yes target=$t $common $mobile_enc
+              fi
             done
             scons platform=ios arch=arm64 target=template_debug generate_bundle=yes $common $mobile_enc
             cp bin/godot_ios.zip ios.zip
@@ -866,6 +897,7 @@ jobs:
         with:
           name: template-${{ matrix.platform }}
           path: tpl/
+          retention-days: ${{ inputs.build_only && 14 || 3 }}
 
   publish:
     permissions:
@@ -1015,3 +1047,24 @@ jobs:
           done
           echo "::error::Could not push the changelog move to main."
           exit 1
+
+      # Keep the newest three published build-* releases; delete drafts and older releases with their tags
+      # (Paulo, 22 Dec: old builds are not needed, and each carries several GB of assets). The site's What's new
+      # then lists the builds still released.
+      - name: Trim old releases
+        if: steps.publish.outputs.published == 'true' && !cancelled()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate \
+            --jq '.[] | select(.tag_name | startswith("build-")) | [.id, .tag_name, .draft, .created_at] | @tsv' |
+            sort -t$'\t' -k4,4r > releases.tsv
+          kept=0
+          while IFS=$'\t' read -r id tag draft created; do
+            if [ "$draft" = false ] && [ "$kept" -lt 3 ]; then
+              kept=$((kept + 1)); echo "keep $tag"; continue
+            fi
+            echo "delete $tag (draft=$draft, $created)"
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id" || echo "::warning::could not delete release $tag"
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" 2>/dev/null || true
+          done < releases.tsv

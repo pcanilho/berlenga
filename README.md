@@ -16,7 +16,7 @@ Berlenga is a Godot 4 fork with Vulkan path tracing and DLSS Ray Reconstruction.
 
 **Rendering**
 
-- **[Lighting](https://berlenga.dev/features/lighting/)**: thousands of path-traced lights, emissive surfaces as lights, and light caching and reuse; SDFGI bounced light on Mobile too.
+- **[Lighting](https://berlenga.dev/features/lighting/)**: thousands of path-traced lights, emissive surfaces as lights, and light caching and reuse; SDFGI bounced light and screen-space ambient occlusion on Mobile too.
 - **[Materials](https://berlenga.dev/features/materials/)**: clearcoat, back lighting, thin-glass transmission, subsurface scattering; textures filter like raster.
 - **[Exposure](https://berlenga.dev/features/exposure/)**: histogram metering, dark-scene key, local exposure.
 - **[DLSS Ray Reconstruction](https://berlenga.dev/features/dlss-ray-reconstruction/)**: DLSS 4.5 Ray Reconstruction; pixel antialiasing when it is off; DLSS frame generation, 2x to 4x, with the UI kept out of generated frames (setting, off by default).
@@ -28,7 +28,7 @@ Berlenga is a Godot 4 fork with Vulkan path tracing and DLSS Ray Reconstruction.
 - **[Prints, mud and sand](https://berlenga.dev/features/ground/)**: prints, ruts and tracks in soft ground; vehicles in mud and water; mud, frozen and cracked ground; sand.
 - **[Rocks](https://berlenga.dev/features/rocks/)**: rocks broken along their rock type's joints and weathered, placed by the process that put them there.
 - **[Rock types](https://berlenga.dev/features/rock-types/)**: every rock type, stone form and rock landform the generators make.
-- **[Water](https://berlenga.dev/features/water/)**: refraction, caustics, open and storm seas, shore waves, rivers, waterfalls and floods.
+- **[Water](https://berlenga.dev/features/water/)**: refraction, caustics, open and storm seas, shore waves, rivers, waterfalls and floods; on Android and iOS too.
 - **[Rivers and currents](https://berlenga.dev/features/rivers/)**: rivers, currents, white water, waterfalls, floods and live water that fills and drains.
 - **[Vegetation](https://berlenga.dev/features/vegetation/)**: plants placed by habitat from terrain maps: grass, meadows, forest floor and wetland, in the wind.
 - **[Trees](https://berlenga.dev/features/trees/)**: sixty-two tree and shrub species grown by light competition, with stands, seasons, old trees and wind.
@@ -46,7 +46,7 @@ Berlenga is a Godot 4 fork with Vulkan path tracing and DLSS Ray Reconstruction.
 **Engine**
 
 - **[Open worlds](https://berlenga.dev/features/open-worlds/)**: streamed ground, plants and rocks, far forms, culling and path tracing at scale.
-- **[Quality and performance](https://berlenga.dev/features/quality-and-performance/)**: quality levels, background shader compiles, a boot splash with loading progress, long stills and engine fixes.
+- **[Quality and performance](https://berlenga.dev/features/quality-and-performance/)**: quality levels, background shader compiles, a boot splash with loading progress, long stills, phone haptics and audio sessions, and engine fixes.
 
 Every feature with its setting and images: [features](https://berlenga.dev/features/).
 
