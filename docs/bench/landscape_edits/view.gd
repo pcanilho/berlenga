@@ -3,7 +3,7 @@
 # Prints the VT pages baked over 120 frames with nothing changing and over the 120 after the edit (--edit-off=150 puts
 # the crater off the view's own pages: only the pages over it rebake).
 # xvfb-run -a godot --path docs/bench/landscape_edits --rendering-driver vulkan --script view.gd -- --out=DIR
-#     [--raster] [--spp=4] [--radius=5] [--plain] [--uplift=0.3] [--up=2.5 --back=3] [--lset=prop:value,...] [--edit-off=DX] [--vt-frames=300]
+#     [--raster] [--snow=MM] [--spp=4] [--radius=5] [--plain] [--uplift=0.3] [--up=2.5 --back=3] [--lset=prop:value,...] [--edit-off=DX] [--vt-frames=300]
 # (size: the engine's --resolution 960x540 before --script)
 extends SceneTree
 
@@ -134,6 +134,16 @@ func _initialize() -> void:
 	land.camera = land.get_path_to(cam)
 	sun.look_at_from_position(at + Vector3(-300, 300, -120), at)
 
+	# --snow=MM: a snow cover over the ground (MM of water, new snow at 100 kg/m3) before the crater.
+	if args.has("snow"):
+		var snow := SnowCover3D.new()
+		snow.extent = 128.0
+		snow.resolution = 256
+		world.add_child(snow)
+		snow.follow_target = snow.get_path_to(cam)
+		snow.height_source = snow.get_path_to(land)
+		await process_frame
+		snow.add_snow(float(args["snow"]), 100.0, false)
 	print("crater centre projects to %s of %s" % [cam.unproject_position(at), get_root().get_visible_rect().size])
 	var out: String = args.get("out", "/tmp")
 	var tag := "raster" if raster else "pt"
