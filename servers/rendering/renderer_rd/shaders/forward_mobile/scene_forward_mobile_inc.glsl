@@ -250,14 +250,18 @@ layout(constant_id = 3) const bool sc_emulate_point_size = false;
 #ifdef POINT_SIZE_USED
 
 #define VERTEX_INDEX (sc_emulate_point_size ? gl_InstanceIndex : gl_VertexIndex)
-#define INSTANCE_INDEX (sc_emulate_point_size ? (gl_VertexIndex / 6) : gl_InstanceIndex)
+#define RAW_INSTANCE_INDEX (sc_emulate_point_size ? (gl_VertexIndex / 6) : gl_InstanceIndex)
 
 #else
 
 #define VERTEX_INDEX gl_VertexIndex
-#define INSTANCE_INDEX gl_InstanceIndex
+#define RAW_INSTANCE_INDEX gl_InstanceIndex
 
 #endif
+
+// INSTANCE_INDEX: the draw's instance, or for a GPU-culled MultiMesh the record its view's list names
+// (vertex_instance_index, set at the top of the vertex stage's main()).
+#define INSTANCE_INDEX vertex_instance_index
 
 // Like the luminance multiplier, but it is only for sky and reflection probes
 // since they are always LDR.
@@ -367,7 +371,7 @@ scene_data_block;
 
 struct InstanceData {
 	highp mat3x4 transform;
-	vec4 compressed_aabb_position_pad; // Only .xyz is used. .w is padding.
+	vec4 compressed_aabb_position_pad; // .xyz the compressed box; .w a GPU-culled MultiMesh's list offset + 1 (uint bits)
 	vec3 compressed_aabb_size_pad; // Only .xyz is used.
 	uint material_feedback_index; // Index into the material feedback buffer.
 	vec4 uv_scale;
