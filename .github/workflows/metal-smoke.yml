@@ -76,6 +76,15 @@ jobs:
           run moltenvk_forward_plus --rendering-driver vulkan --rendering-method forward_plus
           run moltenvk_mobile --rendering-driver vulkan --rendering-method mobile
           run compatibility --rendering-method gl_compatibility
+          # MoltenVK bisect of #626 (a static mesh missing): every GPU-driven switch off, then one at a time.
+          FLAGS="cluster_culling color_pass_occlusion cluster_lod color_pass_skip_cutout instance_state instance_state_batched multimesh_cull_batched shadow_thinning motion_previous_vertex multimesh_culling prepass_motion_vectors occlusion_culling prepass_occlusion shadow_receiver_mask visible_record_filter multimesh_lod multimesh_visibility_range"
+          { echo "[rendering]"; for f in $FLAGS; do echo "gpu_driven/$f=false"; done; } > "$P/override.cfg"
+          run moltenvk_gpu_driven_all_off --rendering-driver vulkan --rendering-method forward_plus
+          for f in $FLAGS; do
+            printf '[rendering]\ngpu_driven/%s=false\n' "$f" > "$P/override.cfg"
+            run "moltenvk_off_$f" --rendering-driver vulkan --rendering-method forward_plus
+          done
+          rm -f "$P/override.cfg"
           ls -la out
 
       - name: Upload
