@@ -74,6 +74,12 @@
 				Who chose the levels in force: the project's settings, the player by hand, or an automatic pick.
 			</description>
 		</method>
+		<method name="get_thermal_step" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the current thermal step, from [code]0[/code] (cool) to [code]4[/code], while [member ProjectSettings.rendering/quality/thermal/enabled] is [code]true[/code]. Steps [code]1[/code] and [code]2[/code] lower the largest dynamic resolution scale; steps [code]3[/code] and [code]4[/code] also cap the frame rate.
+			</description>
+		</method>
 		<method name="needs_auto_detect" qualifiers="const">
 			<return type="bool" />
 			<description>
@@ -124,6 +130,12 @@
 			<param index="0" name="level" type="int" />
 			<description>
 				Emitted when the overall level changes.
+			</description>
+		</signal>
+		<signal name="thermal_step_changed">
+			<param index="0" name="step" type="int" />
+			<description>
+				Emitted when [method get_thermal_step] changes.
 			</description>
 		</signal>
 	</signals>

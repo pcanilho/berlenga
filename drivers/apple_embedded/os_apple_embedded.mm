@@ -523,6 +523,21 @@ static const _ModelInfo _models[] = {
 	{ { "iPhone18,1", "iPhone18,2", "iPhone18,4" }, "Apple A19 Pro" },
 };
 
+// The device's heat (docs/ideas/mobile-thermal-scaling.md): Apple's four states, which OS::ThermalState follows.
+OS::ThermalState OS_AppleEmbedded::_get_thermal_state() const {
+	switch ([[NSProcessInfo processInfo] thermalState]) {
+		case NSProcessInfoThermalStateNominal:
+			return THERMAL_STATE_NOMINAL;
+		case NSProcessInfoThermalStateFair:
+			return THERMAL_STATE_FAIR;
+		case NSProcessInfoThermalStateSerious:
+			return THERMAL_STATE_SERIOUS;
+		case NSProcessInfoThermalStateCritical:
+			return THERMAL_STATE_CRITICAL;
+	}
+	return THERMAL_STATE_UNKNOWN;
+}
+
 String OS_AppleEmbedded::get_processor_name() const {
 #if defined(IOS_SIMULATOR) || defined(VISIONOS_SIMULATOR)
 	return "Simulator";

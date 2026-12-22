@@ -87,6 +87,9 @@ private:
 
 	mutable String remote_fs_dir;
 
+protected:
+	virtual ThermalState _get_thermal_state() const override;
+
 public:
 	static OS_AppleEmbedded *get_singleton();
 
