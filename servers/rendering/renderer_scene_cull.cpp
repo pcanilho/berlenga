@@ -5144,7 +5144,7 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 
 	// MultiMeshes fading themselves pick each record's form on the GPU (RenderForwardClustered::_mm_cull_element(), the
 	// same conditions): the camera's raster views, not path traced, not reflection probes, one view.
-	visibility_record_ranges = GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_visibility_range") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_culling") && p_reflection_probe.is_null() && p_camera_data->view_count == 1 && !scene_render->pathtracing_is_used(p_environment, p_viewport);
+	visibility_record_ranges = scene_render->supports_multimesh_record_ranges() && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_visibility_range") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_culling") && p_reflection_probe.is_null() && p_camera_data->view_count == 1 && !scene_render->pathtracing_is_used(p_environment, p_viewport);
 
 	RENDER_TIMESTAMP("Update Visibility Dependencies");
 
