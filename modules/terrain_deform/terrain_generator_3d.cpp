@@ -2690,6 +2690,59 @@ bool TerrainGenerator3D::generate() {
 		sediment[i] = float(sed[i] * scale);
 		uplift_field[i] = float(up[i] * 1.0e3);
 	}
+	// Knobs of soft ground one cell wide (a node over three or four of its side neighbours): on the node grid a hill can
+	// be no narrower than a cell, its flanks reaching the neighbours' level within half a cell either way, so at the
+	// critical slope it can rise talus x cell / 2 over them. Knobs beside a channel (strata_channel_area) are the river's own form and stay. The solver's own limit is the full receiver distance
+	// (talus x cell), which let isolated nodes on the valley floor, held up by uplift against diffusion (a peak's
+	// discrete Laplacian, 4 dh / dx^2, is half a continuum hill's curvature), stand twice that: a chain of 14 m spikes
+	// one cell wide that the cubic reconstruction drew as steep cones, past the cliff relief's 50 degrees. Features
+	// under two cells are below the grid's Nyquist limit. Hard rock keeps its walls and stacks.
+	result_spikes_capped = 0;
+	if (knob_limit && critical_slope > 0.0 && nx > 2 && ny > 2) {
+		const double cap = TerrainDMath::tan(Math::deg_to_rad(double(critical_slope))) * double(cell_size) * 0.5 * scale;
+		const double channel_area = MAX(double(strata_channel_area), 2.0 * double(cell_size) * double(cell_size));
+		LocalVector<float> h0;
+		h0.resize(heights.size());
+		memcpy(h0.ptr(), heights.ptr(), sizeof(float) * heights.size());
+		int capped = 0;
+		for (int z = 1; z < ny - 1; z++) {
+			for (int x = 1; x < nx - 1; x++) {
+				const int i = z * nx + x;
+				if (!hardness.is_empty() && hardness[i] >= 0.5f) {
+					continue; // hard rock stands in walls and stacks (strata_cliff_angle)
+				}
+				bool by_channel = false; // a knob on a channel's bank is the river's own form (a gorge's wall, a lip)
+				for (int dz = -1; dz <= 1 && !by_channel; dz++) {
+					for (int dx = -1; dx <= 1; dx++) {
+						if (double(area[i + dz * nx + dx]) >= channel_area) {
+							by_channel = true;
+							break;
+						}
+					}
+				}
+				if (by_channel) {
+					continue;
+				}
+				// A knob: one cell wide and at most two long, so over three or all four of its side neighbours. Its
+				// rise counts over the highest of those it stands over; a longer crest (a wall, a lake's rim) is over
+				// two and keeps its height.
+				const float nb[4] = { h0[i - 1], h0[i + 1], h0[i - nx], h0[i + nx] };
+				int below = 0;
+				float side = -1e30f;
+				for (int k = 0; k < 4; k++) {
+					if (nb[k] < h0[i] - float(cap)) {
+						below++;
+						side = MAX(side, nb[k]);
+					}
+				}
+				if (below >= 3) {
+					heights[i] = side + float(cap);
+					capped++;
+				}
+			}
+		}
+		result_spikes_capped = capped;
+	}
 	// The meandered channels into the same heights: their floodplain level scaled like the ground, their depth kept.
 	for (Channel &ch : channels) {
 		if (ch.braid_thread || !ch.braid.is_empty()) {
@@ -14011,6 +14064,9 @@ void TerrainGenerator3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_last_steps"), &TerrainGenerator3D::get_last_steps);
 	ClassDB::bind_method(D_METHOD("get_last_deposition_passes"), &TerrainGenerator3D::get_last_deposition_passes);
 	ClassDB::bind_method(D_METHOD("get_last_change"), &TerrainGenerator3D::get_last_change);
+	ClassDB::bind_method(D_METHOD("get_last_spikes_capped"), &TerrainGenerator3D::get_last_spikes_capped);
+	ClassDB::bind_method(D_METHOD("set_knob_limit", "enable"), &TerrainGenerator3D::set_knob_limit);
+	ClassDB::bind_method(D_METHOD("get_knob_limit"), &TerrainGenerator3D::get_knob_limit);
 	ClassDB::bind_method(D_METHOD("get_bake_button"), &TerrainGenerator3D::get_bake_button);
 
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "guide_preview"), "set_guide_preview", "is_guide_preview");
@@ -14047,6 +14103,7 @@ void TerrainGenerator3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "hillslope_diffusion", PROPERTY_HINT_RANGE, "0,1,0.001,or_greater,suffix:m²/yr"), "set_hillslope_diffusion", "get_hillslope_diffusion");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "deposition", PROPERTY_HINT_RANGE, "0,4,0.01,or_greater"), "set_deposition", "get_deposition");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "critical_slope", PROPERTY_HINT_RANGE, "0,80,0.1,degrees"), "set_critical_slope", "get_critical_slope");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "knob_limit"), "set_knob_limit", "get_knob_limit");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "flow_exponent", PROPERTY_HINT_RANGE, "0,10,0.01"), "set_flow_exponent", "get_flow_exponent");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "time_step", PROPERTY_HINT_RANGE, "1,1000000,1,or_greater,suffix:yr"), "set_time_step", "get_time_step");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "steps", PROPERTY_HINT_RANGE, "0,5000,1,or_greater"), "set_steps", "get_steps");

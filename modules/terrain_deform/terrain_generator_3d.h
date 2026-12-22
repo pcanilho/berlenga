@@ -842,6 +842,8 @@ private:
 	LocalVector<TerrainGenerator3D *> nest_list; // on a parent: its nests with a result
 	LocalVector<InflowPoint> nest_inflows;
 	double result_scale = 1.0; // the relief scale of the last run (max_height)
+	bool knob_limit = true; // knobs one cell wide lowered to what the grid holds at critical_slope
+	int result_spikes_capped = 0; // hills one cell wide the last run lowered to what the grid can hold
 	double result_strata_time = 0.0; // years the rock layers have risen by the end of the last run
 	TerrainGenerator3D *_nest_parent_ready() const;
 	void _nest_inflows(const TerrainGenerator3D *p_parent);
@@ -1512,6 +1514,9 @@ public:
 	int get_last_steps() const { return last_steps; }
 	int64_t get_last_deposition_passes() const { return last_deposition_passes; }
 	real_t get_last_change() const { return last_change; }
+	int get_last_spikes_capped() const { return result_spikes_capped; }
+	void set_knob_limit(bool p_enable) { knob_limit = p_enable; }
+	bool get_knob_limit() const { return knob_limit; }
 
 	Callable get_bake_button();
 	void set_generate_on_ready(bool p_enable);
