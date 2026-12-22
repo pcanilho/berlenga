@@ -1313,6 +1313,7 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["PREVIOUS_VERTEX"] = "previous_vertex_unused";
 		actions.renames["PREVIOUS_VERTEX_WANTED"] = "false";
 		actions.renames["PREVIOUS_MAIN_CAM_INV_VIEW_MATRIX"] = "scene_data_block.data.main_cam_inv_view_matrix";
+		actions.renames["PREV_TIME"] = "scene_data_block.data.time"; // no last frame kept here, as for the camera above
 		for (int i = 0; i < 4; i++) {
 			actions.renames["INSTANCE_STATE_PREVIOUS_" + itos(i)] = "vec4(0.0)";
 		}

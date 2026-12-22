@@ -42,22 +42,22 @@
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_clusters.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_debug.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_plan.h"
-#include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_tet_cage.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_scheduler.h"
+#include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_tet_cage.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_validation.h" // IWYU pragma: keep. Class layout depends on RT_VALIDATION_ENABLED.
 #include "servers/rendering/renderer_rd/shaders/raytracing/capture_bounds.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/multimesh_merge.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/raytracing/multimesh_tlas_records.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/opacity_micromap.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/raytracing/raytracing_path_sort.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/raytracing_sky_composite.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/raytracing/rest_records_compact.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/sky_importance.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/swept_spheres.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/tet_cage_transforms.glsl.gen.h"
-#include "servers/rendering/renderer_rd/shaders/raytracing/multimesh_tlas_records.glsl.gen.h"
-#include "servers/rendering/renderer_rd/shaders/raytracing/rest_records_compact.glsl.gen.h"
-#include "servers/rendering/renderer_rd/shaders/raytracing/raytracing_path_sort.glsl.gen.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
-#include "servers/rendering/rendering_server_types.h"
 #include "servers/rendering/rendering_device.h"
+#include "servers/rendering/rendering_server_types.h"
 
 #define RB_TEX_RAYTRACING SNAME("raytracing")
 #define RB_TEX_RT_DEPTH SNAME("rt_depth")
@@ -102,7 +102,7 @@ namespace RendererSceneRenderImplementation {
 class RenderForwardClustered;
 class SceneShaderRaytracing;
 
-// Must match GLSL GeometryData (std430, 168 bytes, 8-byte alignment).
+// Must match GLSL GeometryData (std430, 176 bytes, 8-byte alignment).
 struct alignas(8) RT_GeometryData {
 	uint64_t vertex_buffer_address;
 	uint64_t attribute_buffer_address;
@@ -149,8 +149,12 @@ struct alignas(8) RT_GeometryData {
 	// clusters' page table (RTClusterLod::page_clusters_address), which hit shaders with RT_STREAMED_CLUSTERS read
 	// the hit triangle's attributes through. 0 for everything else.
 	uint64_t streamed_clusters_address;
+	// A cached LOD level: its triangle table (RTClusterLod::level_triangles_address), from which emissive light
+	// sampling draws the level's triangles (primitive_count is then the level's triangle count). 0: primitive_count
+	// triangles from the start of the index buffer.
+	uint64_t emissive_triangles_address;
 };
-static_assert(sizeof(RT_GeometryData) == 168, "RT_GeometryData must be 168 bytes for std430");
+static_assert(sizeof(RT_GeometryData) == 176, "RT_GeometryData must be 176 bytes for std430");
 
 // Marks an absent field in RT_GeometryData::instance_data_layout.
 static constexpr uint32_t RT_INSTANCE_DATA_FIELD_NONE = 0xFF;
@@ -1770,6 +1774,13 @@ private:
 		// shading reading the hierarchy's own index buffer. cluster_unsupported: the mesh can't (compressed positions).
 		RTSurfaceData *cluster_ptr = nullptr;
 		RID cluster_dag_index_buffer;
+		// The mesh's buffers the cluster entry's addresses came from, and its vertex buffer as the level builds read it,
+		// kept from creation: a streamed surface's later frames take them from here instead of the mesh's accessors,
+		// which would make released buffers resident again (rendering/streaming/release_mesh_buffers).
+		RTGeometrySources mesh_sources;
+		RID vertex_buffer;
+		uint32_t vertex_offset = 0;
+		uint32_t vertex_stride = 0;
 		bool cluster_unsupported = false;
 	};
 	HashMap<uint32_t, RTDagLevels> dag_levels;
@@ -2545,6 +2556,9 @@ private:
 	LocalVector<int32_t> motion_indices; // Per-instance: index into motion_transforms[], or -1.
 	// Persistent instances only, parallel to geometry_data: the material cache slot of each entry (UINT32_MAX for none).
 	LocalVector<uint32_t> geometry_material_slots;
+	// Mesh buffer residency (geometry-streaming-pool.md "Step 5c"): the mesh buffers this frame's rows point into, in row
+	// order (only while some surface can release them), so a persistent slot holds what its rows read.
+	LocalVector<RID> row_buffer_rids;
 	// Entries of the geometry buffer the last built view uploaded: persistent rows included.
 	uint32_t geometry_row_count = 0;
 	LocalVector<RT_InstanceMotionData> motion_transforms; // Compact: only moving instances.

@@ -1632,11 +1632,20 @@ void rt_hybrid_gi_main() {
 		rt_hgi_fold_last_frame(launch.y * RT_LAUNCH_SIZE.x + launch.x, RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y);
 		return;
 	}
-	const ivec2 full = textureSize(sampler2D(prepass_depth_texture, SAMPLER_NEAREST_CLAMP), 0);
+	// The screen the raster drew: the depth buffer, or with dynamic resolution (docs/ideas/dynamic-resolution.md) its
+	// render size's part at the origin, which the launch band's word 8 then carries (the reuse grid's slot: the
+	// gather keeps no reservoirs). The reflection half starts at the buffers' block rows either way, so a render size
+	// change keeps every block where last frame's history has it.
+	const ivec2 buffers = textureSize(sampler2D(prepass_depth_texture, SAMPLER_NEAREST_CLAMP), 0);
+	const ivec2 full = rt_launch_band.reuse_grid == 0u ? buffers : ivec2(rt_launch_band.reuse_grid & 0xffffu, rt_launch_band.reuse_grid >> 16u);
 	const uint k = max(1u, (uint(full.x) + RT_LAUNCH_SIZE.x - 1u) / RT_LAUNCH_SIZE.x);
 	const uint rows = (uint(full.y) + k - 1u) / k;
-	const bool specular = launch.y >= rows;
-	const uvec2 block = specular ? uvec2(launch.x, launch.y - rows) : launch;
+	const uint spec_rows = (uint(buffers.y) + k - 1u) / k;
+	const bool specular = launch.y >= spec_rows;
+	if (!specular && launch.y >= rows) {
+		return; // between the drawn part's diffuse rows and the reflection half
+	}
+	const uvec2 block = specular ? uvec2(launch.x, launch.y - spec_rows) : launch;
 	const uint frame_index = uint(get_rt_param(RT_PARAM_FRAME_INDEX));
 	const ivec2 pixel = rt_hgi_gather_pixel(block, k, frame_index, full);
 	const float depth = texelFetch(sampler2D(prepass_depth_texture, SAMPLER_NEAREST_CLAMP), pixel, 0).r;
