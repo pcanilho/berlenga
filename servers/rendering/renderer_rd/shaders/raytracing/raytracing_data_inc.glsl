@@ -308,6 +308,15 @@ bool rt_material_wetness_moving(MaterialData p_mat) {
 	return ((p_mat.subsurface_texture >> 27u) & 1u) != 0u;
 }
 
+// BaseMaterial3D wetness_body: a body's own water (rain on skin, the band waded through), instance uniform slot 15
+// (docs/ideas/wet-skin.md). Shares the moving surfaces' elision bit (no flag bits are left).
+bool rt_material_wetness_body(MaterialData p_mat) {
+	if (RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_MOVING_WET)) {
+		return false;
+	}
+	return ((p_mat.subsurface_texture >> 30u) & 1u) != 0u;
+}
+
 // The material cuts itself round the player (BaseMaterial3D camera_cutout, or a shader calling camera_cutout_discard()).
 bool rt_material_camera_cutout(MaterialData p_mat) {
 	return ((p_mat.subsurface_texture >> 28u) & 1u) != 0u;

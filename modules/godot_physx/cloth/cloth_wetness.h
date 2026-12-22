@@ -66,5 +66,8 @@ public:
 	float effective() const { return wetness + (1.0f - wetness) * wade_wet * wade_share; }
 	// How wet the fabric is at this world height (for its look).
 	float wetness_at(float p_y) const { return p_y <= wade_line ? MAX(wetness, wade_wet) : wetness; }
-	void step(Node3D *p_node, const AABB &p_world_box, const Vector3 &p_wind, float p_dt, float p_capacity, bool p_weather, bool &r_update_catch);
+	// p_faces: faces that evaporate (a sheet 2, skin 1); p_surface_temperature: the evaporating face's temperature (C),
+	// NAN for the air's (fabric), skin's own about 33 C (the vapour pressure at the face drives Penman's deficit);
+	// p_falling_rate: drying slows as the last water is held in fibres (fabric), not for drops on skin.
+	void step(Node3D *p_node, const AABB &p_world_box, const Vector3 &p_wind, float p_dt, float p_capacity, bool p_weather, bool &r_update_catch, float p_faces = 2.0f, float p_surface_temperature = NAN, bool p_falling_rate = true);
 };

@@ -5505,11 +5505,35 @@ void main() {
 				wet = 0.0;
 			}
 		}
+		// A body's own water (material.cpp wetness_body, body_wet_at()): where it leads, the facing no longer thins it.
+		float bw = 0.0;
+		if (rt_material_wetness_body(mat)) {
+			uint bw_iuo = geometries[h.geometry_idx].instance_uniforms_ofs;
+			if (bw_iuo != 0xFFFFFFFFu) {
+				bw = body_wet_at(global_shader_uniforms.data[bw_iuo + 15u], h.hit_pos + rt_origin.xyz) * wetness.y;
+			}
+			if (wetness.w < 0.5) {
+				wet = 0.0; // the body's water is all its wetness: wetness_amount only scales it
+			}
+		}
+		bool bw_leads = bw > wet;
 		wet = clamp(wet, 0.0, 1.0) * smoothstep(-0.6, 0.2, h.geometry_normal.y);
 		wet = max(wet, g_wet); // the ground's own pore water: never wetted twice
+		if (bw_leads) {
+			wet = max(wet, clamp(bw, 0.0, 1.0));
+		}
 		float wet_factor = mix(1.0, 0.2, (1.0 - m.metalness) * wetness.x);
 		m.albedo = mix(m.albedo, rain_wet_albedo(m.albedo), wet * rain_wet_share(wetness.x, m.metalness));
 		m.roughness *= mix(1.0, wet_factor, 0.5 * wet);
+		if (bw > 0.0) {
+			// Drops standing on the body, at full detail (footprint 0), as the raster's.
+			vec4 bead = rain_surface_beads(h.hit_pos + rt_origin.xyz, m.normal, bw * smoothstep(-0.8, 0.3, m.normal.y), 0.0);
+			if (bead.w > 0.0) {
+				m.normal = normalize(m.normal - bead.xyz);
+				m.roughness = mix(m.roughness, 0.05, bead.w);
+				m.specular = mix(m.specular, 0.5, bead.w);
+			}
+		}
 		if (rt_material_wetness_canopy(mat) && wetness.w > 0.5) {
 			// Water beaded on a waxy leaf, at full detail (footprint 0), as the raster's rain_surface_beads().
 			vec4 bead = rain_surface_beads(h.hit_pos + rt_origin.xyz, m.normal, wet * smoothstep(-0.2, 0.6, m.normal.y), 0.0);

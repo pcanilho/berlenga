@@ -304,7 +304,8 @@ struct alignas(16) RT_MaterialData {
 		uint32_t wetness_moving : 1; // BaseMaterial3D wetness_moving: slipstream and wiper from instance uniform slots 13, 14.
 		uint32_t camera_cutout : 1; // The shader cuts itself round the player (material_uses_camera_cutout()).
 		uint32_t ground_clod : 1; // BaseMaterial3D ground_mud_clod: the ground's tint at the instance and the mud scan.
-		uint32_t unused : 2;
+		uint32_t wetness_body : 1; // BaseMaterial3D wetness_body: the body's water from instance uniform slot 15.
+		uint32_t unused : 1;
 	} subsurface_texture;
 	// BaseMaterial3D Hair (RT_MAT_FLAG_HAIR), see rt_material_set_hair() and GLSL rt_material_hair().
 	struct {

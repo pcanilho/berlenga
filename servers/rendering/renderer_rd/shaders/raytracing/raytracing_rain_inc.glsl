@@ -278,6 +278,15 @@ vec4 rain_surface_beads(vec3 p_world, vec3 p_normal, float p_wet, float p_footpr
 	return vec4(slope * shown, mix(mean_cover, 1.0, shown));
 }
 
+// A body's own water (docs/ideas/wet-skin.md; PhysXSkinWetness3D, instance uniform slot 15): x the drops the rain left
+// on it (0..1), y the world height it has been under water up to, z that band's water (0..1). Below the line, which
+// wavers by a centimetre or so as a real waterline does, the band's water; above it, the rain's.
+float body_wet_at(vec4 p_body, vec3 p_world) {
+	float line = p_body.y + 0.008 * sin(p_world.x * 31.0 + 1.7 * sin(p_world.z * 23.0)) + 0.005 * sin(p_world.z * 71.0 + p_world.x * 13.0);
+	float band = p_body.z * (1.0 - smoothstep(line - 0.01, line, p_world.y));
+	return clamp(max(p_body.x, band), 0.0, 1.0);
+}
+
 // Rain caught by a face (docs/ideas/engine-gaps-from-game.md, A; docs/ideas/rain.md, step 7). The rain falls slanted
 // by the wind, so its flux is a vector: R straight down (mm/h on level ground) and, across, the wind-driven rain of
 // ISO 15927-3 (Lacy 1965; Blocken and Carmeliet 2004), (2/9) U R^(8/9) mm/h on a face square to a wind of U m/s

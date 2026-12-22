@@ -1661,7 +1661,7 @@ uint32_t SceneShaderRaytracing::compute_scene_elision_flags() {
 	if (!used.wetness_canopy) {
 		flags |= RT_FLAG_SCENE_NO_CANOPY_WET;
 	}
-	if (!used.wetness_moving) {
+	if (!used.wetness_moving && !used.wetness_body) {
 		flags |= RT_FLAG_SCENE_NO_MOVING_WET;
 	}
 	if (!used.hair) {
