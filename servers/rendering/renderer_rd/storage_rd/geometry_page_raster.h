@@ -184,7 +184,8 @@ private:
 
 	struct View {
 		float camera[3] = {};
-		float threshold = 0.0f;
+		float pixel_error = 0.0f;
+		float per_pixel = 0.0f;
 		float z_near = 0.0f;
 		float main_eye[3] = {};
 		bool orthogonal = false;
@@ -210,10 +211,12 @@ public:
 	// After GeometryStreaming::process() and begin_frame(): hands last frames' read-backs to the residency, grows the
 	// buffers that were short last frame, starts the frame's jobs.
 	void begin_frame(GeometryStreaming *p_streaming);
-	// The view the next jobs cut for: its camera position (world), the error threshold (0: full detail; else the error
-	// a pixel spans per unit of distance, as RTClusterLodView), orthogonal views compare errors in world units.
+	// The view the next jobs cut for: its camera position (world), the pixel error a group may span (0: full detail) and
+	// the error one pixel spans per unit of distance (as RTClusterLodView; orthogonal views compare errors in world
+	// units). The threshold is p_per_pixel * (p_pixel_error * quality scale), in that order, so a pool's scaling and a
+	// pixel error set to the same product cut alike to the bit (the streaming gate compares exactly that).
 	// p_main_eye: the main camera's position, which leaf cards shrink by in every view.
-	void set_view(const Vector3 &p_camera, bool p_orthogonal, float p_threshold, float p_z_near, const Vector3 &p_main_eye);
+	void set_view(const Vector3 &p_camera, bool p_orthogonal, float p_pixel_error, float p_per_pixel, float p_z_near, const Vector3 &p_main_eye);
 	void clear_view() { view.valid = false; }
 	bool has_view() const { return view.valid; }
 	// A job for the mesh surface's instance in the current view: 1 + its index, 0 when it has no pages to draw by (or no

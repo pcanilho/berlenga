@@ -1096,10 +1096,23 @@
    "name": "Cached far sun shadows",
    "settings": [
     "rendering/lights_and_shadows/directional_shadow/far_cascades_cached",
+    "rendering/lights_and_shadows/mobile/cached_shadows",
     "far_cascades_every_other_frame"
    ],
    "note": "",
    "what": "the sun's far shadows redraw still casters only when they change, and moving ones each frame; optionally the far cascades redraw every other frame while the sun and camera hold still.",
+   "page": "lighting",
+   "title": "Lighting",
+   "topic": ""
+  },
+  {
+   "name": "Cached shadows on Mobile",
+   "settings": [
+    "rendering/lights_and_shadows/mobile/cached_shadows",
+    "mobile/cached_shadow_restore"
+   ],
+   "note": "",
+   "what": "the Mobile renderer keeps still casters of sun and lamp shadows in a cache, redrawn only where they change, and draws moving ones over it each frame; on tile-based GPUs the cache is restored inside the moving casters' shadow pass.",
    "page": "lighting",
    "title": "Lighting",
    "topic": ""
@@ -1192,6 +1205,19 @@
    ],
    "note": "",
    "what": "porous surfaces darken and turn glossier as the weather map gets wet, raster and path traced; walls run with wind-driven rain in streaks that lean with the wind while lee walls stay drier, and moving bodies such as vehicles blow their water back; `get_wetness_shader_code()` for ShaderMaterials.",
+   "page": "materials",
+   "title": "Materials",
+   "topic": ""
+  },
+  {
+   "name": "Stochastic texture filtering",
+   "settings": [
+    "rendering/textures/stochastic_filtering",
+    "STOCHASTIC_FILTERING",
+    "STOCHASTIC_RANDOM"
+   ],
+   "note": "",
+   "what": "where the frame is averaged afterwards (TAA, temporal upscalers, the path tracer), the ground material reads one projection and one tile per layer instead of their blend.",
    "page": "materials",
    "title": "Materials",
    "topic": ""
@@ -1807,6 +1833,57 @@
    ],
    "note": "",
    "what": "non-destructive height brushes (rivers, craters, plots) over Terrain3D or a height map; moving a brush restores the ground.",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "Ground"
+  },
+  {
+   "name": "Surface class maps",
+   "settings": [
+    "TerrainMaterial3D.surface_class_map",
+    "surface_classes",
+    "surface_tint_map",
+    "asphalt_surface",
+    "paving_surface",
+    "gravel_surface",
+    "concrete_surface"
+   ],
+   "note": "",
+   "what": "a land cover image sets the ground per pixel, natural layers or sealed surfaces, blended at class edges; unmapped pixels keep the geology rules, and grass and plants keep off sealed ground.",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "Ground"
+  },
+  {
+   "name": "Breaklines",
+   "settings": [
+    "Landscape3D.breaklines",
+    "breakline_levels",
+    "TerrainBreakline",
+    "top",
+    "bottom",
+    "closed",
+    "material"
+   ],
+   "note": "",
+   "what": "quays, kerbs and retaining walls cut the near ground along a sharp edge with a wall in their own material; collision and `get_height` follow the cut.",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "Ground"
+  },
+  {
+   "name": "Road markings",
+   "settings": [
+    "TerrainMaterial3D.markings",
+    "marking_texel",
+    "TerrainMarking",
+    "width",
+    "dash",
+    "dash_offset",
+    "color"
+   ],
+   "note": "",
+   "what": "painted lines and joints on the ground, with sharp edges and square dash ends at any distance, raster and path traced.",
    "page": "terrain",
    "title": "Terrain",
    "topic": "Ground"
@@ -3408,6 +3485,21 @@
    "topic": "Plants"
   },
   {
+   "name": "Plant surveys",
+   "settings": [
+    "VegetationField3D.plant_survey",
+    "PlantSurvey",
+    "records",
+    "min_height",
+    "complete"
+   ],
+   "note": "",
+   "what": "surveyed trees and shrubs stand at their measured position and height, as the closest variant by crown form; a complete survey replaces the generated plants in its area.",
+   "page": "vegetation",
+   "title": "Vegetation",
+   "topic": "Plants"
+  },
+  {
    "name": "GPU-placed instances",
    "settings": [
     "RenderingServer.multimesh_mark_buffer_rd_changed()"
@@ -4650,6 +4742,18 @@
    "topic": "Light in water"
   },
   {
+   "name": "River colour",
+   "settings": [
+    "PhysXRiver3D.dissolved_organic_absorption",
+    "clarity"
+   ],
+   "note": "",
+   "what": "rivers carry dissolved organic matter and fine silt from measured stream data, and light leaving water follows the n-squared radiance law in raster and path tracing, so rivers read darker and browner, as real ones do.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Light in water"
+  },
+  {
    "name": "Caustics",
    "settings": [
     "rendering/pathtracing/caustics",
@@ -5801,6 +5905,18 @@
    "topic": "Rendering"
   },
   {
+   "name": "Paged leaves",
+   "settings": [
+    "rendering/gpu_driven/cluster_foliage_coverage_error",
+    "rendering/streaming/raster_pages"
+   ],
+   "note": "",
+   "what": "plant fields draw their leaves from streamed geometry pages, leaf cards included, and distant leaves keep their coverage.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Rendering"
+  },
+  {
    "name": "Software rasterizer",
    "settings": [
     "rendering/gpu_driven/software_raster",
@@ -5865,6 +5981,17 @@
    ],
    "note": "",
    "what": "",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Path tracing"
+  },
+  {
+   "name": "Far planes for placed trees",
+   "settings": [
+    "rendering/pathtracing/mesh_lod"
+   ],
+   "note": "",
+   "what": "trees placed one by one trace three crossed micromap planes once their detail and their sway in the wind are under a few pixels; `HLOD3D` and `WorldPartition3D` give placed plants their sway bound from the weather.",
    "page": "open-worlds",
    "title": "Open worlds",
    "topic": "Path tracing"
@@ -6316,12 +6443,34 @@
    "topic": ""
   },
   {
+   "name": "Compressed scans",
+   "settings": [
+    "rendering/textures/scans/compress"
+   ],
+   "note": "",
+   "what": "scanned ground, stone and bark textures loaded at run time take a quarter of their uncompressed memory, BC7 and BC5 on desktop GPUs and ASTC and EAC on phones, compressed once and kept in the world cache.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
    "name": "Wavefront path tracing",
    "settings": [
     "rendering/pathtracing/path_core"
    ],
    "note": "",
    "what": "bounces can run as a wavefront, hits sorted by material and each material shaded by its own compute kernel, for the same image. The path core runs the frame in pools of rows, so its path state stays small.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Fewer GPU switches",
+   "settings": [
+    "rendering/rendering_device/engine_order"
+   ],
+   "note": "",
+   "what": "the render graph orders each frame's independent work so it switches between copy, draw and compute as few times as it can; frames are unchanged.",
    "page": "quality-and-performance",
    "title": "Quality and performance",
    "topic": ""

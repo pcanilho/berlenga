@@ -36,7 +36,9 @@ need=$(awk '/GS_TELEPORT/{exit} /^GEOMETRY_STREAMING/{for(i=1;i<=NF;i++) if($i ~
 quarter=$(( (need * 128 / 1024 + 3) / 4 )); [ "$quarter" -lt 1 ] && quarter=1
 run quarter "$quarter" 1.0 "$@"
 # The quarter pool scales the pixel error until the view fits (85/70% water marks); with a pool that holds everything
-# and that same error the stills must be byte-identical: the pool may only cost what its quality scaling says.
+# and that same error the stills must be byte-identical: the pool may only cost what its quality scaling says. The stats
+# line prints the scale with 8 decimals, enough for the float to read back exactly (3.333 instead of the 1/0.3 cap cut
+# finer on the 4090: 1959 differing pixels on build A10).
 qscale=$(grep "^GEOMETRY_STREAMING" "$OUT/quarter.log" | tail -1 | sed -n 's/.*scale=\([0-9.]*\).*/\1/p')
 run scaled 256 "${qscale:-1.0}" "$@"
 python3 - "$OUT" "$need" "$quarter" <<'PY'

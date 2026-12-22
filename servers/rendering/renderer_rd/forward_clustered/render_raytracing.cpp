@@ -2531,7 +2531,13 @@ RTSurfaceData *RenderRaytracing::process_surface_dag_level(
 		entry->cache.last_used_frame = current_frame;
 		return entry->cache.ptr;
 	}
+	// Keeps the verdict that this level can't be a cluster BLAS: _free_dag_level() clears it, and without it the next
+	// instance at this level would try the cluster path again, fail, and free the plain BLAS this one just queued for
+	// its build ("BLAS argument is not valid" every frame, no path tracing, where cached levels are plain BLASes on a
+	// device with cluster acceleration structures).
+	const bool cluster_unsupported = entry->cluster_unsupported;
 	_free_dag_level(*entry);
+	entry->cluster_unsupported = cluster_unsupported;
 	entry->cache.cached_counter = p_surface_invalidation_counter;
 	entry->cache.cached_rid_version = p_mesh_rid_version;
 	entry->cache.last_used_frame = current_frame;
@@ -5987,6 +5993,7 @@ void RenderRaytracing::_apply_capture_instance(const RTPlanContext &p_ctx, RTVie
 		item.in_frustum = capture.flags & RT_PLAN_CAPTURE_IN_FRUSTUM;
 		item.blas_update = rt_resolve_blas_update(inst->rt_blas_update,
 				static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(capture.surf)->shader->rt_blas_update);
+		item.particles = source.particles;
 		item.aabb = r_arena.capture_aabbs[index];
 		item.triangle_count = capture.triangle_count;
 		// A cluster BLAS is rebuilt every frame: capture every frame too, so nothing sways stale. Not captured merges unless
@@ -9169,6 +9176,7 @@ private:
 	// False when a surface's entries depend on more than the instance's own state (particles, captures, billboards,
 	// trails, hit groups still compiling): the instance can't keep a persistent slot.
 	bool _gather_mm_surfaces(const Instance &p_inst, const InstanceMasks &p_masks);
+	bool _single_owner_traces(const Instance &p_inst, bool &r_varies) const;
 
 	// Planning: reads p_ctx and the caches, writes only the record p_index of r_arena and r_scratch, so it runs on workers.
 	// p_ctx is ctx, with allow_mutation off on workers (see RenderRaytracing::_plan_surface_material).
@@ -9763,6 +9771,10 @@ void RTTlasBuilder::_add_procedural_instance(const Instance &p_inst, const Insta
 // Resolves materials and warms data caches; compute dispatches and TLAS assembly happen in add_multimesh_surfaces.
 bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMasks &p_masks) {
 	const bool is_particles = p_inst.data->base_type == RSE::INSTANCE_PARTICLES;
+	bool single_owner_planes = false;
+	if (p_inst.assembly_single_owner && p_inst.assembly_owner_mesh.is_valid() && !_single_owner_traces(p_inst, single_owner_planes)) {
+		return !single_owner_planes; // The planes or the other parts trace this assembly.
+	}
 	RTInstanceSource source;
 	if (!_rt_instance_source(p_inst.data->base_type, p_inst.data->base, source)) {
 		return false;
@@ -9777,7 +9789,7 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 	if (under_records && !_rt_multimesh_source(p_inst.assembly_part, source)) {
 		return false;
 	}
-	bool persistable = !is_particles;
+	bool persistable = !is_particles && !single_owner_planes; // Planes or parts: chosen per frame.
 	// The CPU mirror of the records is only read for expanded surfaces (one TLAS entry per record, or a merge that
 	// falls back to them); captured ones (vertex() captured: grass, plants in wind) read the GPU buffer only. It is
 	// filled below, here in the gather (a first access reads the GPU buffer back, safe now), only when some surface
@@ -9973,6 +9985,33 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 		mesh_storage->multimesh_get_local_data_ptr(p_inst.data->base); // The owner records, read per entry.
 	}
 	return persistable;
+}
+
+// A part of a single instance's mesh (a tree placed as a MeshInstance3D): whether the path tracer traces it this frame.
+// The mesh's far planes (mesh_set_parts_ray_planes(), plant-assemblies.md step 7d) stand in for all its other parts
+// once they pass their screen-space test, as for an owner record under a MultiMesh (_push_part_levels()), and once
+// its vertex motion is under the same tolerance (MeshStorage::motion_rests(): the instance's vertex_motion_bound;
+// unknown never rests, a captured part would sway while its planes stood still). The planes part and the other parts
+// test the same instance values, so exactly one of them traces. r_varies: the answer follows the camera.
+bool RTTlasBuilder::_single_owner_traces(const Instance &p_inst, bool &r_varies) const {
+	r_varies = false;
+	float planes_error = 0.0f;
+	const RID planes = mesh_storage->mesh_get_parts_ray_planes(p_inst.assembly_owner_mesh, planes_error);
+	if (!planes.is_valid()) {
+		return true;
+	}
+	const bool is_planes = p_inst.data->base == planes;
+	const bool planes_on = lod_threshold > 0.0f && !lod_orthogonal && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/mesh_lod_ray_planes");
+	if (!planes_on) {
+		return !is_planes; // The planes stand in for far parts only, which this view never has.
+	}
+	r_varies = true;
+	const AABB plant = p_inst.transform.xform(mesh_storage->mesh_get_aabb(p_inst.assembly_owner_mesh));
+	const float plant_gap = Vector3().max(plant.position - lod_camera).max(lod_camera - (plant.position + plant.size)).length();
+	const float model_scale = p_inst.lod_model_scale * p_inst.lod_bias;
+	const bool takes_planes = RendererRD::MeshStorage::ray_planes_take(planes_error, model_scale, plant_gap * lod_distance_multiplier, lod_threshold) &&
+			RendererRD::MeshStorage::motion_rests(p_inst.motion_bound, p_inst.lod_bias, plant_gap * lod_distance_multiplier, lod_threshold);
+	return takes_planes == is_planes;
 }
 
 // Levels a rested mesh part under MultiMesh records keys its merged BLASes by (surface index x this + level).
@@ -10660,6 +10699,7 @@ void RTTlasBuilder::_resolve_merged_jobs(LocalVector<MergedJob> &r_jobs) {
 		item.aabb = pending.aabb;
 		item.in_frustum = frustum.intersects(item.aabb);
 		item.blas_update = pending.blas_update;
+		item.particles = pending.source.particles;
 		item.triangle_count = uint32_t(MIN(triangles, uint64_t(UINT32_MAX)));
 		rt.dynamic_items.push_back(item);
 		dynamic_job_indices.push_back(i);
@@ -11683,6 +11723,7 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 	// deformed surfaces' copies and swept spheres, the multimesh merges, the cage transforms.
 	RENDER_TIMESTAMP("RT Gather Instances");
 	builder.gather_instances(_open_plan_arena(state, p_render_data, ctx));
+	cpu_t[2] = cpu_stats_interval > 0 ? OS::get_singleton()->get_ticks_usec() : 0;
 	RENDER_TIMESTAMP("RT Multimesh Merge");
 	builder.add_multimesh_surfaces();
 	cpu_t[3] = cpu_stats_interval > 0 ? OS::get_singleton()->get_ticks_usec() : 0;
