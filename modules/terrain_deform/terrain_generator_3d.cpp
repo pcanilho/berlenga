@@ -3060,6 +3060,7 @@ void TerrainGenerator3D::_clear_layers() {
 	river_snap.clear();
 	river_course.clear();
 	river_course_to.clear();
+	river_course_stage.clear();
 	lips.clear();
 	lips_rivers.clear();
 	lip_buckets.clear();
@@ -3751,7 +3752,7 @@ float TerrainGenerator3D::SculptFine::at(real_t p_x, real_t p_z) const {
 }
 
 // The ground at (x, z): a nest's inside its rect, blended into this world's own over the nest's relaxation band.
-float TerrainGenerator3D::_ground(real_t p_x, real_t p_z) const {
+float TerrainGenerator3D::_ground(real_t p_x, real_t p_z, real_t p_belt) const {
 	for (const TerrainGenerator3D *nest : nest_list) {
 		const Rect2 &r = nest->result_rect;
 		const real_t d = MIN(MIN(p_x - r.position.x, r.position.x + r.size.x - p_x), MIN(p_z - r.position.y, r.position.y + r.size.y - p_z));
@@ -3761,15 +3762,15 @@ float TerrainGenerator3D::_ground(real_t p_x, real_t p_z) const {
 		const real_t w = nest->nest_w_world;
 		const float g_nest = nest->_ground(p_x, p_z);
 		if (d >= w || Math::is_nan(g_nest)) {
-			return Math::is_nan(g_nest) ? _ground_own(p_x, p_z) : g_nest;
+			return Math::is_nan(g_nest) ? _ground_own(p_x, p_z, p_belt) : g_nest;
 		}
 		const float t = float(Math::smoothstep(real_t(0.0), w, d));
-		return Math::lerp(_ground_own(p_x, p_z), g_nest, t);
+		return Math::lerp(_ground_own(p_x, p_z, p_belt), g_nest, t);
 	}
-	return _ground_own(p_x, p_z);
+	return _ground_own(p_x, p_z, p_belt);
 }
 
-float TerrainGenerator3D::_ground_own(real_t p_x, real_t p_z) const {
+float TerrainGenerator3D::_ground_own(real_t p_x, real_t p_z, real_t p_belt) const {
 	float g = _ground_detail(p_x, p_z);
 	if (Math::is_nan(g)) {
 		return g;
@@ -3811,22 +3812,26 @@ float TerrainGenerator3D::_ground_own(real_t p_x, real_t p_z) const {
 		// raised the valley floor as a whole), averaged over a disc of half the belt's inner width. With the whole
 		// change taken out the belt stood metres proud of the eroded valley round it, a step at its edge and the river
 		// in a trench below the floor.
-		if (!chan_buckets.is_empty()) {
-			real_t radius = 0.0;
-			const float w = _channel_corridor(p_x, p_z, &radius);
-			if (w > 0.0f && radius > 0.0f) {
-				// A Gaussian over a Vogel (golden angle) disc of 24 taps: rings of a few taps alias the gullies' rows into
-				// stripes across the belt.
-				float sum = 0.0f, wsum = 0.0f;
-				for (int i = 0; i < 24; i++) {
-					const real_t t = Math::sqrt((real_t(i) + 0.5f) / 24.0f);
-					const real_t ang = real_t(i) * real_t(2.39996323);
-					const float wt = float(Math::exp(-2.0f * t * t));
-					sum += wt * _tile_sample(TILE_DELTA, p_x + radius * t * Math::cos(ang), p_z + radius * t * Math::sin(ang));
-					wsum += wt;
-				}
-				tiles = Math::lerp(tiles, sum / wsum, w);
+		// p_belt > 0: the ground as a belt of that disc radius will leave it, for the cut that lays the belt
+		// (_cut_river_channels): its bed set on the tiles' relief before the belt smoothed it lay up to a metre over
+		// the floor the belt then left, the water under the ground.
+		real_t radius = p_belt;
+		float w = p_belt > 0.0f ? 1.0f : 0.0f;
+		if (w < 1.0f && !chan_buckets.is_empty()) {
+			w = _channel_corridor(p_x, p_z, &radius);
+		}
+		if (w > 0.0f && radius > 0.0f) {
+			// A Gaussian over a Vogel (golden angle) disc of 24 taps: rings of a few taps alias the gullies' rows into
+			// stripes across the belt.
+			float sum = 0.0f, wsum = 0.0f;
+			for (int i = 0; i < 24; i++) {
+				const real_t t = Math::sqrt((real_t(i) + 0.5f) / 24.0f);
+				const real_t ang = real_t(i) * real_t(2.39996323);
+				const float wt = float(Math::exp(-2.0f * t * t));
+				sum += wt * _tile_sample(TILE_DELTA, p_x + radius * t * Math::cos(ang), p_z + radius * t * Math::sin(ang));
+				wsum += wt;
 			}
+			tiles = Math::lerp(tiles, sum / wsum, w);
 		}
 		g += tiles * _water_fade(p_x, p_z) * keep;
 		if (has_sea) {
@@ -9807,6 +9812,7 @@ void TerrainGenerator3D::_cut_river_channels() {
 	river_snap.clear();
 	river_course.clear();
 	river_course_to.clear();
+	river_course_stage.clear();
 	if (n <= 0 || river_receivers.size() != uint32_t(n) || water_body.size() != uint32_t(n)) {
 		return;
 	}
@@ -9819,6 +9825,7 @@ void TerrainGenerator3D::_cut_river_channels() {
 	river_snap.resize(n);
 	river_course.resize(n);
 	river_course_to.resize(n);
+	river_course_stage.resize(n);
 	for (int i = 0; i < n; i++) {
 		river_stage[i] = Math::NaN;
 		river_cut_half[i] = 0.0f;
@@ -9903,6 +9910,17 @@ void TerrainGenerator3D::_cut_river_channels() {
 				for (int q = 0; q < cm; q++) {
 					qcell[q] = k + q;
 				}
+				int dense_sub = 1; // the finer points per grid segment once a meandered reach is densified
+				// The belt's smoothing disc at a point (_ground_own): half the corridor's inner width over the widest
+				// point of its channel piece (48 points, as the pieces are cut below).
+				auto belt_r = [&](int p_q) -> real_t {
+					const int a0 = (p_q / 47) * 47, a1 = MIN(a0 + 47, cm - 1);
+					real_t most = 0.0;
+					for (int t = a0; t <= a1; t++) {
+						most = MAX(most, wv[t]);
+					}
+					return 0.5f * CHANNEL_CORRIDOR_IN * 0.5f * most;
+				};
 				// The course onto the eroded ground's low line. The rivers were routed on the coarse grid before the
 				// droplet tiles, which then cut gullies beside that line and dropped their load along it (on a steep
 				// reach metres of it: the course ran along a ridge of their deposits). Each point moves across its
@@ -9942,7 +9960,7 @@ void TerrainGenerator3D::_cut_river_channels() {
 							const int o = si - R;
 							const bool pinned = (q == 0 || q == cm - 1) && o != 0;
 							const Vector2 at = p2[q] + perp[q] * real_t(o);
-							const float g = _ground(at.x, at.y);
+							const float g = _ground(at.x, at.y, belt_r(q));
 							cost[q * S + si] = pinned || !Math::is_finite(g) ? 1e9f : g + 0.05f * float(Math::abs(o));
 						}
 					}
@@ -10032,6 +10050,7 @@ void TerrainGenerator3D::_cut_river_channels() {
 							}
 							river_course_to[c] = cells[k + q + 1];
 						}
+						dense_sub = sub;
 						p2 = dp;
 						wv = dw;
 						qcell = dq;
@@ -10087,7 +10106,7 @@ void TerrainGenerator3D::_cut_river_channels() {
 						dq *= t * t * (3.0f - 2.0f * t);
 					}
 					dep[q] = dq;
-					const real_t gq = _ground(p2[q].x, p2[q].y);
+					const real_t gq = _ground(p2[q].x, p2[q].y, belt_r(q));
 					const real_t tq = Math::is_finite(gq) ? gq - dq : (val.is_empty() ? real_t(result_min) : val[val.size() - 1]);
 					val.push_back(tq);
 					wt.push_back(1.0);
@@ -10109,6 +10128,8 @@ void TerrainGenerator3D::_cut_river_channels() {
 				}
 				// Falling at least RIVER_MIN_SLOPE, and the mean-flow surface (0.6 of the depth over the bed) never rising.
 				real_t stage_up = 1e30f;
+				LocalVector<real_t> stv;
+				stv.resize(cm);
 				for (int q = 0; q < cm; q++) {
 					if (q > 0) {
 						bed[q] = MIN(bed[q], bed[q - 1] - RIVER_MIN_SLOPE * (sv[q] - sv[q - 1]));
@@ -10118,11 +10139,30 @@ void TerrainGenerator3D::_cut_river_channels() {
 					if (end_level > -1e29f) {
 						st = MAX(st, end_level);
 					}
+					stv[q] = st;
 					const int c = cells[qcell[q]];
 					if (water_body[c] == 0) {
-						float &rs = river_stage[c];
-						rs = Math::is_nan(rs) ? float(st) : MIN(rs, float(st));
+						// A cell's stage is its own point's (on a densified reach the finer points between carry theirs
+						// in river_course_stage): the least over every point standing for the cell put a steep reach's
+						// water half a cell's fall under its banks, and one stage for all a cell's points a staircase.
+						if (q % dense_sub == 0) {
+							float &rs = river_stage[c];
+							rs = Math::is_nan(rs) ? float(st) : MIN(rs, float(st));
+						}
 						river_cut_half[c] = MAX(river_cut_half[c], float(0.5f * wv[q]));
+					}
+				}
+				if (dense_sub > 1) {
+					for (int q = 0; (q + 1) * dense_sub < cm; q++) {
+						const int c = cells[k + q];
+						if (water_body[c] != 0 || river_course[c].size() != uint32_t(dense_sub - 1)) {
+							continue;
+						}
+						LocalVector<float> &run = river_course_stage[c];
+						run.resize(dense_sub - 1);
+						for (int i = 1; i < dense_sub; i++) {
+							run[i - 1] = float(stv[q * dense_sub + i]);
+						}
 					}
 				}
 				// Where the bed runs under the ground's bankfull top (through a bump), the banks lie back at no more than
@@ -10132,7 +10172,7 @@ void TerrainGenerator3D::_cut_river_channels() {
 				bankv.resize(cm);
 				const real_t repose = real_t(1.5 / TerrainDMath::tan(Math::deg_to_rad(35.0)));
 				for (int q = 0; q < cm; q++) {
-					const real_t gq = _ground(p2[q].x, p2[q].y);
+					const real_t gq = _ground(p2[q].x, p2[q].y, belt_r(q));
 					bankv[q] = Math::is_finite(gq) ? MAX(gq - (bed[q] + dep[q]), real_t(0.0)) * repose : real_t(0.0);
 				}
 				// How hard the course bends (Channel.bend): the cross-stream tilt of the bed in a bend, A h / R per unit of
@@ -12016,28 +12056,35 @@ Array TerrainGenerator3D::_rivers(real_t p_min_area, bool p_cells, bool p_karst)
 			}
 			k = e;
 		}
+		std::vector<float> sstage; // the finer points' own stages (river_course_stage), NaN elsewhere
 		// A meandered cut reach's finer points between its cells (_cut_river_channels), so the water follows the bends
 		// as the cut does rather than cutting their corners: marked 2, the point already on the channel's course.
 		if (!p_cells && river_course.size() == uint32_t(n) && river_course_to.size() == uint32_t(n)) {
 			std::vector<Vector3> xp;
 			std::vector<int32_t> xc;
 			std::vector<uint8_t> xs;
+			std::vector<float> xst;
 			for (size_t q = 0; q < spts.size(); q++) {
 				xp.push_back(spts[q]);
 				xc.push_back(scell[q]);
 				xs.push_back(son[q]);
+				xst.push_back(Math::NaN);
 				const int c = scell[q];
 				if (son[q] == 0 && q + 1 < spts.size() && son[q + 1] == 0 && river_course_to[c] == scell[q + 1] && !river_course[c].is_empty()) {
-					for (const Vector2 &v : river_course[c]) {
+					const bool staged_run = river_course_stage.size() == uint32_t(n) && river_course_stage[c].size() == river_course[c].size();
+					for (uint32_t i = 0; i < river_course[c].size(); i++) {
+						const Vector2 v = river_course[c][i];
 						xp.push_back(Vector3(v.x, spts[q].y, v.y));
 						xc.push_back(c);
 						xs.push_back(2);
+						xst.push_back(staged_run ? river_course_stage[c][i] : Math::NaN);
 					}
 				}
 			}
 			spts.swap(xp);
 			scell.swap(xc);
 			son.swap(xs);
+			sstage.swap(xst);
 		}
 		const int sm = int(spts.size());
 		PackedVector3Array points;
@@ -12063,7 +12110,8 @@ Array TerrainGenerator3D::_rivers(real_t p_min_area, bool p_cells, bool p_karst)
 				// mouth); the run below keeps it from rising again.
 				if (river_stage.size() == uint32_t(n) && river_cut_half.size() == uint32_t(n)) {
 					const int c = scell[k];
-					const float st = river_stage[c];
+					// A finer point on a meandered reach: the cut's own stage there (a cell's holds for its point alone).
+					const float st = (size_t(k) < sstage.size() && !Math::is_nan(sstage[k])) ? sstage[k] : river_stage[c];
 					if (!Math::is_nan(st) && (touch_mask.size() != uint32_t(n) || touch_mask[c] <= 0.0f)) {
 						const Vector3 a = spts[MAX(k - 1, 0)], b = spts[MIN(k + 1, sm - 1)];
 						Vector2 side(-(b.z - a.z), b.x - a.x);

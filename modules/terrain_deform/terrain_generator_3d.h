@@ -376,6 +376,8 @@ private:
 	// A meandered reach's finer points from each cell to the next along it (river_course_to), for the water's course.
 	LocalVector<LocalVector<Vector2>> river_course;
 	LocalVector<int32_t> river_course_to;
+	// The mean-flow surface at each of those finer points (the cut's own profile along them; NaN-free, empty off them).
+	LocalVector<LocalVector<float>> river_course_stage;
 	void _cut_river_channels();
 	int lip_bx = 0, lip_bz = 0;
 	void _wait_ground_readers();
@@ -848,8 +850,8 @@ private:
 	Ref<Image> _grid_image(const LocalVector<float> &p_grid) const;
 	Node *_get_terrain_node() const;
 	// The final ground at a world point: simulated (bicubic) plus the detail filter.
-	float _ground(real_t p_x, real_t p_z) const;
-	float _ground_own(real_t p_x, real_t p_z) const;
+	float _ground(real_t p_x, real_t p_z, real_t p_belt = 0.0) const;
+	float _ground_own(real_t p_x, real_t p_z, real_t p_belt = 0.0) const;
 	// Nesting (docs/ideas/steep-ranges.md, "Fix 4: a nested fine run"): a generator whose nest_parent is another one
 	// with a result runs as the finer levels of that one's V-cycle over its own rect (edges held at the parent's
 	// ground, the parent's rivers entering as inflows, a relaxation band nest_blend wide), and the parent's ground
