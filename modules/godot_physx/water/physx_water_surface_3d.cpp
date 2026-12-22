@@ -6417,7 +6417,8 @@ void PhysXWaterSurface3D::_disconnect_terrain() {
 	terrain_connected = ObjectID();
 }
 
-// Holes opened or closed: measure the seabed again when they touch the simulated square (shore depth, swash, shore
+// Holes opened or closed, or the ground edited at run time (WorldGround.ground_edited): measure the seabed again when
+// they touch the simulated square (shore depth, swash, shore
 // foam and contact wetness all follow from it).
 void PhysXWaterSurface3D::_on_terrain_holes_changed(const Rect2 &p_rect) {
 	if (!seabed_from_floor || Engine::get_singleton()->is_editor_hint() || cell_depth.is_empty()) {
@@ -8577,6 +8578,13 @@ void PhysXWaterSurface3D::_notification(int p_what) {
 			_origin_y(); // before the contract can hand this node to a worker
 			WorldContracts::register_water(this);
 			_connect_terrain();
+			// A run-time ground edit (a crater, a trench) under the square measures the seabed again, as a hole does.
+			if (WorldGround *g = WorldContracts::ground()) {
+				const Callable cb = callable_mp(this, &PhysXWaterSurface3D::_on_terrain_holes_changed);
+				if (!g->is_connected(SNAME("ground_edited"), cb)) {
+					g->connect(SNAME("ground_edited"), cb);
+				}
+			}
 			_rebuild();
 			set_physics_process_internal(true);
 			set_process_internal(true);
@@ -8586,6 +8594,12 @@ void PhysXWaterSurface3D::_notification(int p_what) {
 			breaker_job.pending = false;
 			WorldContracts::unregister_water(this);
 			_disconnect_terrain();
+			if (WorldGround *g = WorldContracts::ground()) {
+				const Callable cb = callable_mp(this, &PhysXWaterSurface3D::_on_terrain_holes_changed);
+				if (g->is_connected(SNAME("ground_edited"), cb)) {
+					g->disconnect(SNAME("ground_edited"), cb);
+				}
+			}
 			set_physics_process_internal(false);
 			set_process_internal(false);
 			_set_underwater_shown(false);

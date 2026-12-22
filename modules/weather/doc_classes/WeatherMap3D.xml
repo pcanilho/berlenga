@@ -245,6 +245,12 @@
 				The eddies' spread per component over sigma_u: the IEC Kaimal spectrum's variance at wavelengths under two [member eddy_size], averaged over the three axes (about 0.3 for 4 m eddies).
 			</description>
 		</method>
+		<method name="get_ground_edit_reads" qualifiers="const">
+			<return type="int" />
+			<description>
+				Terrain heights read again after run-time ground edits (WorldGround.ground_edited): the terrain wind's cells and the weather cells whose centres lie in an edit.
+			</description>
+		</method>
 		<method name="get_roughness_now" qualifiers="const">
 			<return type="float" />
 			<description>

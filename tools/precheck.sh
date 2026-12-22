@@ -29,8 +29,9 @@
 #                       Scene-scale totals are judged on the PC's memory smoke launch (pc-jobs/BATCH-RULES.md).
 #                       --no-memory skips it
 #   tests    (~10 min)  the bench test suites that guard engine modules: docs/bench/vegetation --test on lavapipe (its
-#                       queries, streaming, LOD and draw blocks need a renderer), docs/bench/grass --test headless and
-#                       docs/bench/landscape_edits/edits_test.gd headless (run-time ground edits, ~1 min);
+#                       queries, streaming, LOD and draw blocks need a renderer), docs/bench/grass --test headless,
+#                       docs/bench/landscape_edits/edits_test.gd headless (run-time ground edits, ~1 min) and
+#                       docs/bench/landscape_edits/follow_test.gd headless (snow, weather, ground, rivers follow an edit);
 #                       fails on a non-zero exit, a FAIL result line, a missing result line or a crash (--no-tests skips it);
 #                       fails at once when the binary has no PhysX module (build with physx_sdk) and stops a launch at
 #                       the first script parse/load error instead of idling to the timeout
@@ -422,6 +423,7 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	run_suite vegetation VEG docs/bench/vegetation 1
 	run_suite grass GRASS docs/bench/grass 0
 	run_suite landscape_edits EDITS docs/bench/landscape_edits 0 edits_test.gd
+	run_suite landscape_follow FOLLOW docs/bench/landscape_edits 0 follow_test.gd
 fi
 
 # GPU lifetime (14 Dec): RenderingDevice prints "RD lifetime:" when a resource is queued for disposal on a frame after

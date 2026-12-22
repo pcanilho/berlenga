@@ -264,6 +264,8 @@ private:
 
 	float _point_value(const PackedFloat32Array &p_values, int p_index, float p_default) const;
 	void _queue_build();
+	void _on_ground_edited(const Rect2 &p_area);
+	uint64_t ground_edit_builds = 0;
 	void _build();
 	void _build_inner();
 	void _build_mesh();
@@ -487,6 +489,7 @@ public:
 
 	// Rebuild now (ground rays need the ground in the physics space).
 	void rebuild();
+	int64_t get_ground_edit_builds() const { return int64_t(ground_edit_builds); }
 	// Water surface height at a world position, -INF off the river or where it's dry.
 	float sample_height(const Vector3 &p_world_pos) const;
 	// The water contract (WorldWater): this water's surface, -INF where it has none.

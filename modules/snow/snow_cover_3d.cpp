@@ -37,6 +37,7 @@
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
+#include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/os/os.h"
 
@@ -4735,6 +4736,73 @@ void SnowCover3D::refresh_heights() {
 	}
 }
 
+void SnowCover3D::_clear_cell_pack(int p_i) {
+	const int nn = resolution * resolution;
+	cell_swe.write[p_i] = 0.0f;
+	cell_liquid.write[p_i] = 0.0f;
+	cell_density.write[p_i] = 100.0f;
+	cell_albedo.write[p_i] = ALBEDO_FRESH;
+	for (Vector<float> *f : { &cell_new_depth, &cell_crust, &cell_crust_cycles, &cell_crust_burial, &cell_crust_wet, &cell_hoar, &cell_hoar_layer, &cell_hoar_burial, &cell_hoar_age, &cell_cups, &cell_slush, &cell_packed, &cell_glaze, &cell_wind_slab, &cell_slab_cover, &cell_depth_hoar, &cell_sas_x, &cell_sas_z, &cell_lap, &cell_lap_deep, &cell_lap_cover, &cell_lap_in }) {
+		if (f->size() == nn) {
+			f->write[p_i] = 0.0f;
+		}
+	}
+	if (layer_n.size() == nn) {
+		layer_n.write[p_i] = 0;
+	}
+}
+
+// A crater or trench made at run time (Landscape3D.edit_heights through WorldGround.ground_edited). The cells over
+// it read their ground again (the ground query carries the edit layer). Where the ground moved the pack went with
+// the soil: thrown out of the bowl, or buried under the lip and ejecta, which land on the snow (winter shelling
+// leaves the bowl bare inside a dark ring of thrown soil, white snow past it). 1 mm only keeps float noise out: the
+// ejecta of Glasstone and Dolan's crater fades to nothing at 2.15 radii. Sx is baked again from the new ground, so
+// drift fills the bowl over the next storms.
+void SnowCover3D::_on_ground_edited(const Rect2 &p_area) {
+	const int n = resolution;
+	if (owner || !origin_valid || cell_ground.size() != n * n || cell_swe.size() != n * n) {
+		return;
+	}
+	const float cs = _cell_size();
+	const int x0 = MAX(int(Math::floor(p_area.position.x / cs)) - origin_cell.x, 0);
+	const int x1 = MIN(int(Math::floor(p_area.get_end().x / cs)) - origin_cell.x, n - 1);
+	const int z0 = MAX(int(Math::floor(p_area.position.y / cs)) - origin_cell.y, 0);
+	const int z1 = MIN(int(Math::floor(p_area.get_end().y / cs)) - origin_cell.y, n - 1);
+	if (x0 > x1 || z0 > z1) {
+		return;
+	}
+	_finish_background(true);
+	_finish_sx(true);
+	Vector<uint8_t> only;
+	only.resize(n * n);
+	only.fill(0);
+	for (int z = z0; z <= z1; z++) {
+		for (int x = x0; x <= x1; x++) {
+			only.write[z * n + x] = 1;
+		}
+	}
+	const Vector<float> before = cell_ground;
+	_sample_heights(z0, z1 + 1, &only);
+	int cleared = 0;
+	for (int z = z0; z <= z1; z++) {
+		for (int x = x0; x <= x1; x++) {
+			const int i = z * n + x;
+			// A roof's or ice's cover (shelter) is not the ground that moved.
+			const bool sheltered = cell_shelter.size() == n * n && cell_shelter[i] > 0.0f;
+			if (!sheltered && Math::abs(cell_ground[i] - before[i]) > 0.001f) {
+				_clear_cell_pack(i);
+				cleared++;
+			}
+		}
+	}
+	ground_edit_cells += cleared;
+	sx_valid = false;
+	last_step_hours = 0.0f;
+	update_count++;
+	_publish_cells();
+	_upload();
+}
+
 // ---------------------------------------------------------------------------------------------------------
 // Queries
 
@@ -5402,6 +5470,12 @@ void SnowCover3D::_notification(int p_what) {
 			active = this;
 			if (!owner) {
 				WorldContracts::register_snow(this);
+				if (WorldGround *g = WorldContracts::ground()) {
+					const Callable cb = callable_mp(this, &SnowCover3D::_on_ground_edited);
+					if (!g->is_connected(SNAME("ground_edited"), cb)) {
+						g->connect(SNAME("ground_edited"), cb);
+					}
+				}
 			}
 			if (cell_swe.size() != resolution * resolution) {
 				_allocate();
@@ -5437,6 +5511,12 @@ void SnowCover3D::_notification(int p_what) {
 		case NOTIFICATION_EXIT_TREE: {
 			_finish_background(true);
 			WorldContracts::unregister_snow(this);
+			if (WorldGround *g = WorldContracts::ground()) {
+				const Callable cb = callable_mp(this, &SnowCover3D::_on_ground_edited);
+				if (g->is_connected(SNAME("ground_edited"), cb)) {
+					g->disconnect(SNAME("ground_edited"), cb);
+				}
+			}
 			if (WeatherMap3D *weather = WeatherMap3D::get_active()) {
 				weather->clear_surface_water_source(this);
 			}
@@ -5770,6 +5850,7 @@ void SnowCover3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("add_drift", "position", "radius", "depth", "density"), &SnowCover3D::add_drift, DEFVAL(300.0f));
 	ClassDB::bind_method(D_METHOD("add_mound", "position", "radius", "volume", "density", "ceiling", "taper"), &SnowCover3D::add_mound, DEFVAL(300.0f), DEFVAL(1e30f), DEFVAL(0.8f)); // 1e30, not INF: binding generators (godot-rust) need a finite literal.
 	ClassDB::bind_method(D_METHOD("refresh_heights"), &SnowCover3D::refresh_heights);
+	ClassDB::bind_method(D_METHOD("get_ground_edit_cells"), &SnowCover3D::get_ground_edit_cells);
 	ClassDB::bind_method(D_METHOD("get_map_rect"), &SnowCover3D::get_map_rect);
 	ClassDB::bind_method(D_METHOD("get_depth_at", "position"), &SnowCover3D::get_depth_at);
 	ClassDB::bind_method(D_METHOD("get_swe_at", "position"), &SnowCover3D::get_swe_at);

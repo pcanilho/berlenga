@@ -117,8 +117,58 @@ Measured (docs/bench/landscape_edits/edits_test.gd, cloud container, 5 cores, 1 
 of 5 to 10 m one a frame took 5.4 ms in all, the worst frame 0.5 ms (4 chunks re-measured); all 20 in one frame
 3.6 ms. Not yet measured on a phone; at a few times slower per core the worst frame stays a few milliseconds.
 
+## Snow and water over edits (follow-up)
+
+Under the connected-world rule an edit reaches every system that keeps its own copy of the ground. Each one already
+re-reads the ground when it moves; what an edit needs is the same read over the edited rectangle, keeping the rest of
+its state (a full refresh would throw away the pack's history, the pore water, the ruts).
+
+### What shipped games do (latest first)
+
+- Planet Coaster 2 (2024) re-runs its water over terraformed ground: a GPU shallow-water sim plus a CPU hydrostatic pipe
+  model on 1 m cells, so a dug hole next to a pool fills.
+- Timberborn (update 6, 2024; 1.0, 2025) keeps a per-cell water column over its voxel terrain: dynamite and digging
+  lower the cells and water flows in on the next ticks.
+- Cities: Skylines II (2023) runs water over the terrain and re-reads the heights under a terraform.
+- None of them recomputes the whole map's hydrology on an edit: the local water model sees the new ground and the
+  flow follows. Global depression filling (Priority-Flood, Barnes et al. 2014; Fill-Spill-Merge, Barnes et al. 2021)
+  is O(N log N) over the whole map with no local update, so it stays a generator step.
+- Snow on a battlefield: satellite and ground photographs of winter shelling (Debaltseve 2023, "black crater in the
+  snow") show the snow gone from the bowl and buried under a dark ring of ejecta, white snow past it.
+[Planet Coaster 2](https://gamedeveloper.com/programming/deep-dive-crafting-detailed-and-dynamic-water-in-planet-coaster-2), [Timberborn](https://godisageek.com/2024/10/timberborn-update-adds-new-physics-mod-support-and-more/),
+[Fill-Spill-Merge](https://esurf.copernicus.org/articles/9/105/2021/), [snow craters](https://euromaidanpress.com/?p=387842)
+
+### The rules
+
+- Snow (`SnowCover3D`): on `WorldGround.ground_edited` the cells over the rectangle read their ground again (the
+  ground query carries the edit layer). Where the ground moved, the pack went with the soil: thrown out of the bowl,
+  or buried under the lip and ejecta (Glasstone's ejecta lands on the snow, it does not lift it), so those cells lose
+  their snow, liquid water and layers; past the ejecta the pack stays. Sx (Winstral et al. 2002) is baked again from
+  the new ground, so wind drift fills the bowl over the next storms, as drifted-in shell holes do. A threshold of
+  1 mm of ground movement only keeps float noise out: Glasstone's ejecta already fades to nothing at 2.15 Ra.
+- Snow surface (`SnowSurface3D`): the near snow mesh's ground lattice re-reads the rectangle.
+- Weather (`WeatherMap3D`): the terrain wind's heights (MicroMet curvature and Sx, 8 m cells) and the orographic
+  heights under its cells re-read the rectangle, so the lee and the snow line are measured on the edited ground.
+- Ground (`GroundSurface3D`): its lattice re-reads the rectangle, keeping pore water, ruts, deposits and the beach
+  table; rain then runs off into the bowl and stands there through the runoff it already models (shallow water,
+  infiltration by the soil's conductivity, Rawls et al. 1982), so a crater in clay holds a pond, one in sand drains.
+- Lakes and seas (`PhysXWaterSurface3D`): an edit under the simulated square measures the seabed again, as a terrain
+  hole does (shore depth, swash, shore foam, contact wetness; the run-up slope keeps its 2 m bake). A crater dug below a
+  lake's level next to it fills to the lake's level: a lake's shore holds the table at its level.
+- Rivers (`PhysXRiver3D`): an edit over a river's bed builds it again. A river that measures its bed through a base
+  height source (the uncarved ground) adds the edit layer to the ground the water sees, not to the channel it carves,
+  so the gradually varied flow solve makes a pool over the bowl and a riffle over the lip; a river measuring by rays
+  already meets the edited collision.
+- Dune slacks (`TerrainGenerator3D.get_water_table_depth_at`): the table's depth is measured from the edited ground, so
+  a crater in a slack reaches the summer table.
+
 ### Not covered
 
-- The generator's own products stay as generated (rivers, lakes, the data map's slope and wetness): run-time edits do
-  not re-route water. A river or lake over an edit keeps its surface.
-- Snow cover heights follow their own source.
+- No global re-route: a crater does not move a river's course or make a new lake from its basin; the generator's
+  drainage stays as generated.
+- Groundwater outside dune slacks and beach tables: the world has no water-table field, so a crater fills from rain
+  and from a lake or sea beside it only. No data source for a world-wide table was found; documented, not invented.
+- Measured (docs/bench/landscape_edits/follow_test.gd): a 4 m crater under 60 mm of snow on 1 m cells clears 256
+  cells (bowl and lip bare, the pack 40 m off unchanged); a stream of 0.5 m3/s down a 0.27 slope over it pools 1.14 m
+  deep, its surface 0.1 m over the downstream lip. Lakes' remeasure needs the GPU solver: not run headless.
+- Dust thrown past the ejecta onto snow (light-absorbing impurity): no measured deposit for a blast; skipped.
