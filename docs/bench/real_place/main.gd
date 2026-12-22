@@ -8,7 +8,7 @@ extends Node3D
 #   --out=a.png    raster and path-traced shots (a_raster.png, a_pt.png)
 #   --res=WxH      window size (default 960x540)
 #   --pt-spp=N     path-traced samples per pixel (default 64)
-#   --modes=raster,pt   which shots to take (default both)
+#   --modes=raster,pt   which shots to take (default both); --settle=N raster frames before the shot (default 24)
 #   --cam=E,N,H    camera position in LV95 metres and metres above the lake, or +H above the ground (default: on the
 #                  lakeside promenade at eye height)
 #   --look=E,N,H   the point it looks at
@@ -110,6 +110,8 @@ func _ready() -> void:
 	mat.set_surface_class(int(codes["grass"]), TerrainMaterial3D.TARGET_NONE)
 	mat.set_surface_class(int(codes["asphalt"]), TerrainMaterial3D.TARGET_ASPHALT)
 	mat.set_surface_class(int(codes["paving"]), TerrainMaterial3D.TARGET_PAVING)
+	if codes.has("gravel"):
+		mat.set_surface_class(int(codes["gravel"]), TerrainMaterial3D.TARGET_GRAVEL)
 	mat.set_surface_class(int(codes["rock"]), TerrainMaterial3D.TARGET_ROCK)
 	mat.set_surface_class(int(codes["building"]), TerrainMaterial3D.TARGET_CONCRETE)
 	mat.surface_class_map = cls
@@ -190,21 +192,37 @@ func _water(w: float, h: float) -> void:
 	water.position = Vector3(0, float(place.get("water_level", 0.0)), 0)
 	add_child(water)
 
-# The surveyed broadleaf trees as lime (Tilia): the city names "a long row of limes" and cedars and sequoias on the
-# quays (lausanne.ch, Quais d'Ouchy). The importer tells broadleaf from evergreen crowns by the leaf-off lidar; the
-# engine has no cedar or sequoia, so evergreen and unsure crowns are left out rather than drawn as the wrong tree,
-# and the hero view keeps them out of frame.
+# The surveyed trees, each as the species the importer gave it (place.json "species": a TreeGenerator preset name;
+# empty when its leaf type is unsure, and then left out rather than drawn as the wrong tree).
+const PRESETS := {
+	"lime": TreeGenerator.PRESET_LIME, "beech": TreeGenerator.PRESET_BEECH,
+	"sycamore maple": TreeGenerator.PRESET_SYCAMORE_MAPLE, "ash": TreeGenerator.PRESET_ASH,
+	"oak": TreeGenerator.PRESET_OAK, "norway spruce": TreeGenerator.PRESET_NORWAY_SPRUCE,
+	"silver fir": TreeGenerator.PRESET_SILVER_FIR, "scots pine": TreeGenerator.PRESET_SCOTS_PINE,
+	"larch": TreeGenerator.PRESET_LARCH, "white willow": TreeGenerator.PRESET_WHITE_WILLOW,
+	"black alder": TreeGenerator.PRESET_BLACK_ALDER,
+}
+
 func _trees(w: float, h: float) -> void:
-	var g := TreeGenerator.new()
-	g.seed = 7
-	g.set_preset(TreeGenerator.PRESET_LIME)
-	var sp := g.make_species(false, 3)
+	var names := []
+	for t in place["trees"]:
+		var sn := String(t.get("species", "lime"))
+		if sn != "" and PRESETS.has(sn) and not names.has(sn):
+			names.append(sn)
+	var species := []
+	for k in names.size():
+		var g := TreeGenerator.new()
+		g.seed = 7 + k
+		g.set_preset(PRESETS[names[k]])
+		species.append(g.make_species(false, 3))
 	survey = PlantSurvey.new()
 	for t in place["trees"]:
-		if int(t.get("leaf", 0)) != 0:
+		var k := names.find(String(t.get("species", "lime")))
+		if k < 0:
 			continue
 		var xz := to_xz(float(t["x"]), float(t["y"]))
-		survey.add_plant(Vector3(xz.x, 0.0, xz.y), float(t["height"]), float(t["crown"]), 0)
+		survey.add_plant(Vector3(xz.x, 0.0, xz.y), float(t["height"]), float(t["crown"]), k)
+	print("REAL_PLACE trees: %d placed as %s" % [survey.get_count(), names])
 	survey.complete = true
 	survey.area = Rect2(-w * 0.5, -h * 0.5, w, h)
 	field = VegetationField3D.new()
@@ -212,7 +230,7 @@ func _trees(w: float, h: float) -> void:
 	field.far_volume = false
 	field.tile_size = 32.0
 	var b := Biome.new()
-	b.species = [sp]
+	b.species = species
 	field.biome = b
 	field.plant_survey = survey
 	add_child(field)
@@ -269,7 +287,7 @@ func _shots(out: String) -> void:
 		while n < 2 or ((int(RenderingServer.get_rendering_not_ready_reasons()) & mask) != 0 and Time.get_ticks_msec() - start < 900000):
 			await RenderingServer.frame_post_draw
 			n += 1
-		for f in (4 if mode == "pt" else 24):
+		for f in (4 if mode == "pt" else int(kv.get("settle", "24"))):
 			await get_tree().process_frame
 		await RenderingServer.frame_post_draw
 		var path: String = out.get_basename() + "_" + mode + ".png"

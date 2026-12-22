@@ -23,11 +23,28 @@ STAC = "https://data.geo.admin.ch/api/stac/v0.9/collections/"
 API = "https://api3.geo.admin.ch/rest/services/api/MapServer/"
 SP = 0.5  # metres per sample
 
+# Species mixes per leaf type (deciduous, evergreen), as (TreeGenerator preset name, share).
+SPECIES = {
+    # Quais d'Ouchy: the city names "a long row of limes" and cedars and sequoias (lausanne.ch, Quais d'Ouchy). The
+    # generator has no cedar or sequoia, so evergreens are left out.
+    "ouchy": ([("lime", 1.0)], []),
+    # Swiss Jura, stem numbers by main species (Swiss NFI, production region Jura, lfi.ch result tables; NFI1 is the
+    # newest open table found with stems by species for the region). "Other broadleaves" (12%) go to the commonest
+    # broadleaf, beech; pine is Scots pine, the Jura's pine.
+    "jura": ([("beech", 31143 + 6027), ("sycamore maple", 5564), ("ash", 3992), ("oak", 3321)],
+             [("norway spruce", 21669), ("silver fir", 17571), ("scots pine", 2711), ("larch", 343)],
+             # Broadleaves within 25 m of the water: the lakeside softwood and alder-ash woods' trees (Delarze,
+             # Gonseth, Eggenberg and Vust 2015, Lebensräume der Schweiz, 6.1.2 and 6.1.4). No stem shares are
+             # published for lake belts: equal shares.
+             [("white willow", 1.0), ("black alder", 1.0), ("ash", 1.0)]),
+}
+
 # Class codes in classes.png (the bench maps them to TerrainMaterial3D targets).
 CLASS_WATER = 1
 CLASS_GRASS = 30  # left to the material's rules (soil + grass fields)
 CLASS_ASPHALT = 50
 CLASS_PAVING = 51
+CLASS_GRAVEL = 52
 CLASS_ROCK = 61  # rip-rap and boulders on the shore
 CLASS_BUILDING = 70
 
@@ -120,6 +137,44 @@ def lake_bed(b, lake, raw, W, H):
     return bed
 
 
+def read_window(path, r0, r1, c0, c1):
+    """Rows r0:r1, cols c0:c1 of a tiled GeoTIFF's first page, decoding only the tiles it touches (national rasters)."""
+    with tifffile.TiffFile(path) as tf:
+        p = tf.pages[0]
+        th, tw = p.tilelength, p.tilewidth
+        nx = (p.imagewidth + tw - 1) // tw
+        out = np.zeros((r1 - r0, c1 - c0), p.dtype)
+        fh = tf.filehandle
+        for ty in range(r0 // th, (r1 - 1) // th + 1):
+            for tx in range(c0 // tw, (c1 - 1) // tw + 1):
+                i = ty * nx + tx
+                fh.seek(p.dataoffsets[i])
+                tile = p.decode(fh.read(p.databytecounts[i]), i)[0].reshape(th, tw)
+                y0, x0 = ty * th, tx * tw
+                ys, ye, xs, xe = max(r0, y0), min(r1, y0 + th), max(c0, x0), min(c1, x0 + tw)
+                out[ys - r0:ye - r0, xs - c0:xe - c0] = tile[ys - y0:ye - y0, xs - x0:xe - x0]
+        return out
+
+
+def deciduous_share(b, raw):
+    """FOEN's forest mix rate (NFI): the share of deciduous crowns per 10 m cell, nationwide, from Sentinel-1/2
+    (data.geo.admin.ch, ch.bafu.landesforstinventar-waldmischungsgrad). Over bbox b: (array 0-1 or NaN, origin E, N)."""
+    coll = "ch.bafu.landesforstinventar-waldmischungsgrad"
+    path = os.path.join(raw, "landesforstinventar-waldmischungsgrad_2056.tif")
+    if not os.path.exists(path):
+        j = json.load(urllib.request.urlopen(STAC + coll + "/items", timeout=60))
+        fetch(list(j["features"][0]["assets"].values())[0]["href"], path)
+    with tifffile.TiffFile(path) as tf:
+        tags = tf.pages[0].tags
+        e0, n0 = tags["ModelTiepointTag"].value[3:5]
+        cs = tags["ModelPixelScaleTag"].value[0]
+    c0, c1 = int((b[0] - e0) // cs) - 3, int((b[2] - e0) // cs) + 4
+    r0, r1 = int((n0 - b[3]) // cs) - 3, int((n0 - b[1]) // cs) + 4
+    w = read_window(path, r0, r1, c0, c1).astype(np.float32)
+    w[w < 0] = np.nan
+    return w / 100.0, e0 + c0 * cs, n0 - r0 * cs, cs
+
+
 def mosaic(b, tiles, read, res, chans=None):
     """A raster over bbox b at res metres from 1 km tiles; read(tile) gives the tile's array (north row first)."""
     w = int(round((b[2] - b[0]) / res))
@@ -201,6 +256,8 @@ def main():
     ap.add_argument("--raw", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--lake", type=float, default=372.0, help="height of the engine's 0 (lake level, m)")
+    ap.add_argument("--species", default="jura", choices=sorted(SPECIES), help="species mix for the surveyed trees")
+    ap.add_argument("--mix", action="store_true", help="use FOEN's 10 m forest mix rate for stand leaf type")
     ap.add_argument("--bathy", default="", help="swissBATHY3D lake for the lake bed (e.g. lacleman); swissALTI3D "
                     "holds lakes as flat surfaces")
     a = ap.parse_args()
@@ -329,9 +386,11 @@ def main():
                     hw.append(run)
                 if min(hw) > 0.5:
                     widths.append(sum(hw))
-        rd["width"] = float(np.median(widths)) if len(widths) >= 5 else None
-        if rd["width"] is None:
-            continue
+        # The photo's measure where it agrees with the TLM width class (shadows, verges and parked cars throw it), else
+        # the class's own width.
+        nominal = float(re.match(r"(\d+)m", rd["type"]).group(1))
+        meas = float(np.median(widths)) if len(widths) >= 5 else 0.0
+        rd["width"] = meas if 0.7 * nominal <= meas <= 1.5 * nominal else nominal
         # Rasterise the carriageway at 0.5 m.
         yy, xx = np.mgrid[0:H, 0:W]
         ce = b[0] + (xx + 0.5) * SP
@@ -354,8 +413,15 @@ def main():
     water = (dtm - a.lake) < water_level + 0.15
     slope = np.hypot(*np.gradient(dtm, SP))
     canopy = chm > 1.5
-    cls = np.full((H, W), CLASS_PAVING, np.uint8)
-    cls[green & ~canopy] = CLASS_GRASS
+    # Open ground that is not green: grey and unsaturated is sealed or gravel (paving within 30 m of a building, gravel
+    # farther out: yards against tracks); anything else (stubble, bare soil, dry grass) is left to the material's
+    # rules like grass.
+    mx, mn = sg.max(axis=2), sg.min(axis=2)
+    grey = ((mx - mn) < 0.12 * (mx + 1)) & (sg.mean(axis=2) > 80)
+    near_bld = ndi.binary_dilation(bld, iterations=60)
+    cls = np.full((H, W), CLASS_GRASS, np.uint8)
+    cls[grey & ~green & ~canopy] = CLASS_GRAVEL
+    cls[grey & ~green & ~canopy & near_bld] = CLASS_PAVING
     cls[road_mask] = CLASS_ASPHALT
     # Under the canopy the photo shows leaves: take the nearest class seen from above.
     # (Not from the road: a roadside crown would spread asphalt under itself.)
@@ -395,13 +461,24 @@ def main():
             rads.append(d)
         trees.append({"x": float(b[0] + (ix + 0.5) * SP), "y": float(b[3] - (iy + 0.5) * SP), "height": round(h, 2),
                       "crown": round(float(np.mean(rads)), 2)})
-    # Leaf type per tree from the leaf-off penetration under the inner half of its crown: deciduous (0) where at least
-    # 60% of last returns reach the ground, evergreen (1) under 30%, unknown (2) between.
+    # Leaf type per tree, from two signals:
+    # - the summer photo (SWISSIMAGE is flown leaf-on): the sunlit half of the inner crown, as excess green
+    #   (2G - R - B, Woebbecke et al. 1995). Broadleaf crowns read bright yellow-green, conifers dark blue-green
+    #   (Waser et al. 2017 map Swiss leaf type wall to wall from the same aerial imagery);
+    # - leaf-off lidar penetration, when the lidar was flown leaf-off (December to April): the share of last returns
+    #   reaching the ground under the inner half of the crown, high under a bare broadleaf crown and low under an
+    #   evergreen one (Kim, McGaughey, Andersen and Schreuder 2009, Remote Sens. Environ. 113:1575).
+    # Deciduous (0) at excess green 60 or more; else the leaf-off lidar if it was flown leaf-off (60% ground or more:
+    # deciduous, under 30%: evergreen); else unknown (2) until the stand mix below decides.
+    month = 0
     if flown:
         import datetime
         t = datetime.datetime(1980, 1, 6) + datetime.timedelta(seconds=float(np.median(flown)) + 1e9 - 18)
+        month = t.month
         log("lidar flown about", t.date().isoformat(), "(adjusted GPS time)")
+    leaf_off = month in (12, 1, 2, 3, 4)
     yy, xx = np.mgrid[0:H, 0:W]
+    pf = photo.astype(np.int16)
     for tr in trees:
         cx, cy = (tr["x"] - b[0]) / SP - 0.5, (b[3] - tr["y"]) / SP - 0.5
         r = max(2.0, 0.5 * tr["crown"] / SP)
@@ -409,10 +486,64 @@ def main():
         d = (xx[y0:y1, x0:x1] - cx) ** 2 + (yy[y0:y1, x0:x1] - cy) ** 2 <= r * r
         g, v = int(last_g[y0:y1, x0:x1][d].sum()), int(last_v[y0:y1, x0:x1][d].sum())
         pen = g / max(1, g + v)
+        px = pf[int(y0 * 5):int(y1 * 5), int(x0 * 5):int(x1 * 5)].reshape(-1, 3)
+        exg = 0.0
+        if len(px):
+            lum = px.sum(axis=1)
+            lit = px[lum >= np.median(lum)].mean(axis=0)
+            exg = float(2 * lit[1] - lit[0] - lit[2])
         tr["leaf_off_ground"] = round(pen, 2)
-        tr["leaf"] = 0 if pen >= 0.6 else (1 if pen < 0.3 else 2)
+        tr["excess_green"] = round(exg, 1)
+        if exg >= 60:
+            tr["leaf"] = 0  # bright broadleaf green: no conifer reads like this in the summer photo
+        elif leaf_off and (pen >= 0.6 or pen < 0.3):
+            tr["leaf"] = 0 if pen >= 0.6 else 1
+        else:
+            tr["leaf"] = 2
+    # In forest, FOEN's 10 m deciduous share gives each stand its mix (Sentinel time series, so it sees the leaves
+    # fall); within each 50 m block the greenest crowns take the deciduous places. Single trees and narrow belts the
+    # 10 m map blurs keep the photo's call.
+    if a.mix:
+        share, me, mn, mcs = deciduous_share(b, a.raw)
+        blocks = {}
+        for tr in trees:
+            i, j = int((mn - tr["y"]) // mcs), int((tr["x"] - me) // mcs)
+            p = share[max(0, i - 1):i + 2, max(0, j - 1):j + 2]
+            p = p[np.isfinite(p)]
+            if p.size < 5:
+                continue  # not a stand on the map
+            tr["stand_deciduous"] = round(float(p.mean()), 2)
+            blocks.setdefault((int(tr["x"] // 50), int(tr["y"] // 50)), []).append(tr)
+        for blk in blocks.values():
+            n_dec = int(round(sum(t["stand_deciduous"] for t in blk)))
+            blk.sort(key=lambda t: -t["excess_green"])
+            for k, t in enumerate(blk):
+                if t["excess_green"] >= 60:
+                    t["leaf"] = 0
+                else:
+                    t["leaf"] = 0 if k < n_dec else 1
+    elif not leaf_off:
+        for tr in trees:
+            if tr["leaf"] == 2 and tr["excess_green"] < 35:
+                tr["leaf"] = 1
     log("trees", len(trees), "deciduous", sum(t["leaf"] == 0 for t in trees), "evergreen",
         sum(t["leaf"] == 1 for t in trees))
+    # Species within a leaf type: from the place's own source where it names them, else drawn by the region's
+    # forest-inventory shares (a fixed hash of the position, so reruns agree). Unknown leaf type gets none.
+    mix = SPECIES[a.species]
+    shore = ndi.distance_transform_edt(~water) * SP
+    for tr in trees:
+        if tr["leaf"] == 2 or not mix[tr["leaf"]]:
+            tr["species"] = ""
+            continue
+        m = mix[tr["leaf"]]
+        i, j = min(int((b[3] - tr["y"]) / SP), H - 1), min(int((tr["x"] - b[0]) / SP), W - 1)
+        if tr["leaf"] == 0 and len(mix) > 2 and mix[2] and shore[i, j] < 25.0:
+            m = mix[2]  # the lakeside belt
+        names, shares = zip(*m)
+        u = ((int(tr["x"] * 2) * 73856093) ^ (int(tr["y"] * 2) * 19349663)) % 100000 / 100000.0
+        tr["species"] = names[int(np.searchsorted(np.cumsum(shares) / sum(shares), u, side="right"))]
+    log("species", {k: sum(t["species"] == k for t in trees) for k in sorted({t["species"] for t in trees})})
 
     # Breaklines: where the ground steps by more than 0.8 m within one sample (walls, quay edges), traced as chains
     # of step pixels; top and foot heights read a metre either side.
@@ -488,7 +619,7 @@ def main():
     json.dump({
         "source": "Federal Office of Topography swisstopo (swissALTI3D, SWISSIMAGE 10 cm, swissSURFACE3D, swissTLM3D)",
         "bbox": b, "spacing": SP, "lake": a.lake, "water_level": round(water_level, 3), "samples": [W + 1, H + 1], "texels": [W, H],
-        "classes": {"water": CLASS_WATER, "grass": CLASS_GRASS, "asphalt": CLASS_ASPHALT, "paving": CLASS_PAVING,
+        "classes": {"water": CLASS_WATER, "grass": CLASS_GRASS, "asphalt": CLASS_ASPHALT, "paving": CLASS_PAVING, "gravel": CLASS_GRAVEL,
                     "rock": CLASS_ROCK, "building": CLASS_BUILDING},
         "trees": trees, "breaklines": lines, "markings": marks,
         "roads": [{"name": r["name"], "type": r["type"], "width": r.get("width"), "points": r["points"]} for r in roads],
