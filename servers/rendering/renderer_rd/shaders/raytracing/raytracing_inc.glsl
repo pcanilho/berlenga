@@ -13,6 +13,35 @@
 // payloads, little live state across calls). With RT_SHADOW_CALL_COMPACT (rendering/pathtracing/shadow_call_compact)
 // the callable inverts the instance transform itself instead of receiving it (48 B), and the flags word carries the
 // result back: 112 B instead of 164.
+#ifdef RT_SHADOW_CALL_BATCH
+// rendering/pathtracing/inline_shadow_call_batch (N > 0): the query gathers up to N custom hit group candidates while it
+// traverses
+// and calls each hit group's shadow callable once, after the traversal, for all of that group's candidates (multi-hit
+// traversal as prefetching: Wald 2026, "Ordered Front-to-back Any-Hit Traversal in RTX"). Nothing is called inside the
+// traversal loop, so the query's own state is not kept across a call, and a ray an opaque caster blocks calls nothing.
+#ifndef RT_SHADOW_CALL_BATCH_MAX
+#define RT_SHADOW_CALL_BATCH_MAX 2u
+#endif
+struct RTShadowCallCandidate {
+	mat4x3 object_to_world;
+	float hit_t;
+	uint geometry_idx;
+	uint primitive;
+	uint flags; // RT_SHADOW_CALL_FRONT_FACING.
+	vec2 bary;
+	int instance_id;
+	uint sbt_record; // Caller only: the hit group whose callable decides it.
+};
+struct RTShadowCallData {
+	vec3 ray_origin;
+	uint mask; // In: the candidates this call decides (bits), all of this callable's hit group.
+	vec3 ray_direction;
+	uint pad;
+	vec3 throughput; // In: the light let through so far. Out: after these candidates.
+	uint flags; // Out: RT_SHADOW_CALL_ACCEPT when one of them blocks the ray.
+	RTShadowCallCandidate candidates[RT_SHADOW_CALL_BATCH_MAX];
+};
+#else
 struct RTShadowCallData {
 	mat4x3 object_to_world;
 #ifndef RT_SHADOW_CALL_COMPACT
@@ -31,7 +60,9 @@ struct RTShadowCallData {
 	uint result; // Out: RT_SHADOW_CALL_*.
 #endif
 };
+#endif
 #define RT_SHADOW_CALL_FRONT_FACING 1u
+#define RT_SHADOW_CALL_SIMILAR_MEDIUM 2u // In: the ray's SHADOW_SIMILAR_MEDIUM_FLAG.
 #define RT_SHADOW_CALL_IGNORE 0u // The light goes on past it (throughput updated).
 #define RT_SHADOW_CALL_ACCEPT 1u // It blocks the ray.
 
@@ -493,6 +524,12 @@ bool is_sample_zero(uint packed) {
 // surfaces block it (a bounce ray finds the sky past them from its own vertex there), only cut-out holes let it through.
 const uint SKY_SHADOW_FLAG = (1u << 29);
 const uint SHADOW_RAY_FLAG = (1u << 25);
+// Shadow ray input (on peel rays the bit is PEEL_HAS_CONTINUATION_FLAG): the ray starts at a scattering event of the
+// similar medium (scene_raytracing_raygen.glsl rt_medium_similar()), so a scattering medium it leaves dims it by
+// sigma_a + sigma_s (1 - g), the similar medium's extinction, not by the medium's own.
+const uint SHADOW_SIMILAR_MEDIUM_FLAG = (1u << 30);
+// The input flags the shadow rays a shader traces start with (SHADOW_SIMILAR_MEDIUM_FLAG); set around a light sample.
+uint rt_shadow_input_flags = 0u;
 uint set_shadow_ray(uint packed) {
 	return packed | SHADOW_RAY_FLAG;
 }

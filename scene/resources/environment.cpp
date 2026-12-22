@@ -1546,6 +1546,8 @@ void Environment::_bind_methods() {
 	// per candidate inline (docs/ideas/inline-shadow-rays.md).
 	GLOBAL_DEF("rendering/pathtracing/inline_shadow_rays", false);
 	GLOBAL_DEF("rendering/pathtracing/inline_shadow_rays_auto", true);
+	// Off until the RTX 4090 meadow shows backlit grass inline with batched calls beating traced rays.
+	GLOBAL_DEF("rendering/pathtracing/inline_shadow_rays_auto_batched", false);
 	GLOBAL_DEF_RST("rendering/pathtracing/inline_shadow_callables", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/opaque_shadow_traversal", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/ignore_raster_only_discards", true);
@@ -1555,6 +1557,7 @@ void Environment::_bind_methods() {
 	GLOBAL_DEF_RST("rendering/pathtracing/shadow_resolve_at_end", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/shading_normal_adaptation", false);
 	GLOBAL_DEF_RST("rendering/pathtracing/shadow_call_compact", true);
+	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/inline_shadow_call_batch", PROPERTY_HINT_RANGE, "0,4,1"), 2);
 	GLOBAL_DEF("rendering/pathtracing/shadow_fallback_elision", true);
 
 	ADD_GROUP("Pathtracing", "pathtracing_");

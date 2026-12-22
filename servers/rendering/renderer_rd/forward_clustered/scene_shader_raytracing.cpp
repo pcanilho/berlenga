@@ -122,8 +122,25 @@ bool SceneShaderRaytracing::use_inline_shadow_rays() {
 	if (bool(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/inline_shadow_rays")) || bool(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/use_simple_shadows"))) {
 		return true;
 	}
-	return GLOBAL_GET_CACHED(bool, "rendering/pathtracing/inline_shadow_rays_auto") && shadow_callable_materials.get() == 0 &&
-			procedural_instance_count.get() == 0 && !GLOBAL_GET_CACHED(bool, "rendering/pathtracing/linear_swept_spheres");
+	if (!GLOBAL_GET_CACHED(bool, "rendering/pathtracing/inline_shadow_rays_auto") || procedural_instance_count.get() != 0 ||
+			GLOBAL_GET_CACHED(bool, "rendering/pathtracing/linear_swept_spheres")) {
+		return false;
+	}
+	// inline_shadow_rays_auto_batched (off until the 4090 says): materials that need their own shadow any-hit (grass
+	// BACKLIGHT) no longer send the rays back to the pipeline when the query gathers their candidates and calls each
+	// hit group's shadow callable once after the walk (inline_shadow_call_batch). Exact either way; only the cost moves.
+	// UINT32_MAX (no traced frame yet) still waits for one.
+	const uint32_t callable_materials = shadow_callable_materials.get();
+	if (callable_materials != 0 && callable_materials != UINT32_MAX && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/inline_shadow_rays_auto_batched") && _shadow_callables_enabled() && _shadow_call_batch() > 0) {
+		return true;
+	}
+	return callable_materials == 0;
+}
+
+// rendering/pathtracing/inline_shadow_call_batch (restart), clamped as the shaders are built with it.
+int SceneShaderRaytracing::_shadow_call_batch() {
+	static const int batch = CLAMP(int(GLOBAL_GET("rendering/pathtracing/inline_shadow_call_batch")), 0, 4);
+	return batch;
 }
 
 // Inline shadow rays hand custom hit groups' candidates to their shadow callables instead of tracing the ray again
@@ -2184,6 +2201,12 @@ bool SceneShaderRaytracing::_prepare_variant_sources(uint32_t p_rt_flags, Varian
 	if (shadow_call_compact) {
 		inject_define(sources, "#define RT_SHADOW_CALL_COMPACT\n");
 	}
+	// rendering/pathtracing/inline_shadow_call_batch: custom candidates gathered during the query, one callable call per
+	// hit group after it (raytracing_inc.glsl, RTShadowCallData).
+	const int shadow_call_batch = _shadow_call_batch();
+	if (shadow_call_batch > 0) {
+		inject_define(sources, vformat("#define RT_SHADOW_CALL_BATCH\n#define RT_SHADOW_CALL_BATCH_MAX %du\n", shadow_call_batch));
+	}
 	// rendering/pathtracing/raygen_inline_shadows: the raygen's own shadow rays (media, light cache) inline as well.
 	static const bool raygen_inline_shadows = bool(GLOBAL_GET("rendering/pathtracing/raygen_inline_shadows"));
 	if (raygen_inline_shadows) {
@@ -3492,6 +3515,13 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		defines += "\n#define RT_INLINE_SHADOWS_ONLY\n";
 		WARN_PRINT("BERLENGA_RT_INLINE_SHADOWS_ONLY=1: shadow rays never use the pipeline; custom shaders' shadows are approximate.");
 	}
+	// BERLENGA_RT_RADIANCE_OPAQUE=1 (environment, read at startup), timing only: camera and bounce rays take every
+	// candidate as opaque (no any-hit for them; cut-outs drawn solid), shadow rays unchanged. Measures what an opaque
+	// open sea for those rays could save (docs/ideas/water.md, "An opaque open sea per ray type").
+	if (OS::get_singleton()->get_environment("BERLENGA_RT_RADIANCE_OPAQUE").strip_edges() == "1") {
+		defines += "\n#define RT_RADIANCE_OPAQUE\n";
+		WARN_PRINT("BERLENGA_RT_RADIANCE_OPAQUE=1: camera and bounce rays run no any-hit; cut-outs are drawn solid (timing only).");
+	}
 	if (GLOBAL_GET("rendering/pathtracing/linear_swept_spheres") && RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_LINEAR_SWEPT_SPHERES)) {
 		defines += "\n#define RT_LSS\n";
 	}
@@ -3504,14 +3534,15 @@ void SceneShaderRaytracing::init(const String p_defines) {
 	if (GLOBAL_GET("rendering/pathtracing/medium_free_flight_first")) {
 		defines += "\n#define RT_MEDIUM_FREE_FLIGHT_FIRST\n";
 	}
-	// At most this many scattering events in water a path (-1: no limit); past them the water attenuates by similarity.
+	// At most this many scattering events in water a path with its own phase function (-1: no limit); past them the
+	// path walks the similar medium (scene_raytracing_raygen.glsl rt_medium_similar()).
 	// The environment variable BERLENGA_MEDIUM_MAX_SCATTER overrides it, for A/B launches that cannot rely on an
 	// override.cfg being read (9 Dec: a batch runner's launch traced the setting's default).
 	int medium_max_scatter = GLOBAL_GET("rendering/pathtracing/medium_max_scatter_events");
 	if (OS::get_singleton()->has_environment("BERLENGA_MEDIUM_MAX_SCATTER")) {
 		medium_max_scatter = OS::get_singleton()->get_environment("BERLENGA_MEDIUM_MAX_SCATTER").to_int();
 	}
-	print_line(vformat("Path tracing: at most %d scattering events in a medium a path (-1: no limit).", medium_max_scatter));
+	print_line(vformat("Path tracing: at most %d scattering events in a medium a path, then its similar medium (-1: no limit).", medium_max_scatter));
 	if (medium_max_scatter >= 0) {
 		defines += "\n#define RT_MEDIUM_MAX_SCATTER " + itos(medium_max_scatter) + "\n";
 	}

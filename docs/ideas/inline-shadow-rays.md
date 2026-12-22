@@ -428,6 +428,50 @@ Lavapipe 480x270 4 spp, shadow_rays bench: forest --albedo-opacity auto picks in
 casters auto picks inline, 88 dB vs traced. Bench --shadow-rays=auto. The 4090 decides on the deer wood (TreeGenerator
 leaves) and the plain casters/forest timings.
 
+## Backlit grass inline: gathered candidates, one call per hit group (13 Dec 2026)
+
+The meadow keeps automatic mode on traced rays because the grass's shadow is its BACKLIGHT and ALBEDO from
+fragment() state (fire, mud, salt, frost, snow, wetness): only the shader can decide a candidate, so each one went to
+its callable from inside the ray query loop. On the 4090 that cost two hand-offs per candidate with the query's state
+and the hit shader's state kept across each call (9 Dec section above).
+
+What others do, newest first:
+- Wald 2026, "Ordered Front-to-back Any-Hit Traversal in RTX" (arXiv 2605.16697): gathering several hits per
+  traversal and processing them afterwards behaves as prefetching and wins once rays meet many candidates.
+- NVIDIA path tracing best practices (2026): RayQuery suits shadow rays; keep live state across calls small; keep
+  any-hit work light. Nothing on callables inside a query loop.
+- Assassin's Creed Shadows (SIGGRAPH 2025 Advances): alpha-tested vegetation was the costliest part; they replaced it
+  with opaque triangles scaled by average opacity (half the cost, slightly biased) and keep vertex-animated grass out
+  of the BVH. Not taken: Paulo's rule is no visual loss, and our grass is traced.
+- NVIDIA patent US 12,333,642 (2025): shadow-map lookups stand in for alpha-tested casters. Not taken (an
+  approximation, and a raster dependency in the path tracer).
+
+Built (setting `rendering/pathtracing/inline_shadow_call_batch`, restart, int, default 2; 0 = the old per-candidate
+calls): the query gathers up to N custom hit group candidates while it traverses (transform, t, primitive, barycentrics,
+facing, SBT record) and calls nothing inside the loop. After the walk, a ray that an opaque caster blocked calls
+nothing at all; otherwise each hit group's callable is called once for all of its gathered candidates (a bit mask in
+the callable data), and the callable runs the same any-hit body on each in turn. Transmittance multiplies, so the
+order does not change the shadow. A batch that fills up is decided at once in the loop and gathering starts again, so
+the result stays exact and needs no pipeline fallback (shadow_fallback_elision may have compiled it out).
+
+Cloud (lavapipe 480x270): traced vs inline at batch 0, 2 and 4 identical (max diff 0) on the shadow_rays casters
+`--custom` (back-lit blade, own any-hit), forest `--custom`, and the grass bench with grass (GrassField3D, BACKLIGHT).
+RADV navi31 stats, casters `--custom`, base closest hit: batch 0 52.7k instructions, scratch 32 KB, stack 848 B;
+batch 2 62.3k, 62 KB, 960 B (the pipeline's largest stack stays the raygen's 992 B); batch 4 63.3k, 62 KB, 1120 B.
+RADV's ray query is software traversal, so its scratch does not carry over to NVIDIA; the stack and the number of
+calls do. The 4090 decides (pc-jobs/next-batch-inline-batch.md): if inline at batch 2 or 4 beats traced on the
+meadow, automatic mode should stop counting backlit materials as a reason to trace.
+
+## Automatic mode with batched calls (14 Dec 2026)
+
+The piece the batch section left for after the 4090: `rendering/pathtracing/inline_shadow_rays_auto_batched`
+(per frame, default off). With it on, automatic mode also goes inline in frames where custom shaders need their own
+shadow any-hit (the meadow's backlit grass and bamboo), as long as the shadow callables are built
+(`inline_shadow_callables`) and the call batch is above 0. Procedural primitives and swept spheres still keep the rays
+traced, and the first frames (no traced frame counted yet) still wait. Nothing new is decided in the shaders: the
+inline query with batched calls is the path the batch section proved exact, so only the choice of path moves.
+Default off: the 4090 meadow decides (pc-jobs/next-batch-inline-batch.md, I4), with the same pass rule as I1-I3.
+
 ## Lavapipe crash with shadow callables (21 Dec)
 
 The trees bench stands (`--stands --plot=0 --far=400 --spp=1`, with or without `--wind`) segfault on lavapipe (Mesa

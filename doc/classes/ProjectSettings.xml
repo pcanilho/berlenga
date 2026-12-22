@@ -2862,6 +2862,36 @@
 			Number of solver velocity iterations. The greater the number of iterations, the more accurate the simulation will be, at the cost of CPU performance.
 			[b]Note:[/b] This needs to be at least [code]2[/code] in order for friction to work, as friction is applied using the non-penetration impulse from the previous iteration.
 		</member>
+		<member name="physics/physx_3d/water/breakers_crest_spacing" type="float" setter="" getter="" default="0.2">
+			Metres between the cross-sections of a [PhysXWaterSurface3D]'s plunging lips along a breaking crest. Finer spacing gives smoother lips and more rings to build each frame. Takes effect on the next frame.
+		</member>
+		<member name="physics/physx_3d/water/breakers_gpu" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], a [PhysXWaterSurface3D]'s plunging lips are shaped on the GPU: the CPU finds the breaking crests and writes one small record per ring of the lip, and the water's vertex shader (and the path tracer's dynamic vertex stage) bends a fixed mesh of ring slots into the curl. If [code]false[/code], the CPU builds the lip mesh each frame. The same lips either way. Off until it is timed on a GPU. Takes effect on the next frame.
+		</member>
+		<member name="physics/physx_3d/water/breakers_gpu_root" type="bool" setter="" getter="" default="false">
+			With [member physics/physx_3d/water/breakers_gpu], if [code]true[/code], each lip ring is moved so its root sits on the water surface as drawn this frame, instead of on crest heights read back from the GPU a frame or more behind. Takes effect on the next frame.
+		</member>
+		<member name="physics/physx_3d/water/breakers_gpu_samples" type="int" setter="" getter="" default="8">
+			With [member physics/physx_3d/water/breakers_gpu], the number of points along each lip ring's curl, from [code]2[/code] to [code]32[/code]. More points give a rounder curl at the cost of more vertices. Takes effect on the next frame.
+		</member>
+		<member name="physics/physx_3d/water/breakers_gpu_splash" type="bool" setter="" getter="" default="false">
+			With [member physics/physx_3d/water/breakers_gpu], if [code]true[/code], each lip also draws the splash-up: a second, shorter tube thrown up ahead of the crest where the plunging jet lands, rising to about the crest's height and fading over a fraction of the wave period. Takes effect on the next frame.
+		</member>
+		<member name="physics/physx_3d/water/breakers_thread" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], a [PhysXWaterSurface3D] builds its plunging lips on a thread of their own while the frame goes on, and applies them on the next frame. If [code]false[/code], they are built on the main thread. The same lips either way. Takes effect on the next frame.
+		</member>
+		<member name="physics/physx_3d/water/live_water_gpu" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], [PhysXLiveWater3D] solves its water on the GPU as a compute shader and reads the water back a few ticks behind for queries and the surface. If [code]false[/code], it solves on the CPU. The same water either way. Streaming areas, the editor and runs with no rendering device stay on the CPU. Off until it is timed on a GPU.
+		</member>
+		<member name="physics/physx_3d/water/multigrid_flow" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the water flow bakes (sea and lake currents, rivers round rocks) solve with multigrid-preconditioned conjugate gradients. If [code]false[/code], they use the older SOR sweeps. The same flow either way.
+		</member>
+		<member name="physics/physx_3d/water/shader_feature_variants" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], a [PhysXWaterSurface3D]'s shader compiles in only the features that node uses, which makes a lighter compile with the same picture. If [code]false[/code], every node compiles every feature.
+		</member>
+		<member name="physics/physx_3d/water/shared_memory_fft" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], the ocean FFT runs each line's whole transform in shared memory, two dispatches a step. If [code]false[/code], it runs one dispatch per butterfly stage. The same wave field either way. Off until it is timed on a GPU.
+		</member>
 		<member name="rendering/2d/batching/item_buffer_size" type="int" setter="" getter="" default="16384">
 			Maximum number of canvas item commands that can be batched into a single draw call.
 		</member>
@@ -3257,6 +3287,18 @@
 		<member name="rendering/gpu_driven/shadow_thinning" type="bool" setter="" getter="" default="true">
 			Coverage-preserving thinning of blade MultiMeshes in directional shadow maps (see [method RenderingServer.multimesh_set_shadow_thinning]). Read every frame.
 		</member>
+		<member name="rendering/gpu_driven/software_raster" type="bool" setter="" getter="" default="false">
+			If [code]true[/code] (with [member rendering/forward_clustered/visibility_resolve] and [member rendering/gpu_driven/cluster_culling] on), the camera's depth pre-pass rasterizes the clusters of static opaque meshes whose triangles are small on screen (see [member rendering/gpu_driven/software_raster_max_edge_px]) in a compute pass into a 64-bit visibility buffer instead of drawing them, as Nanite does, and the visibility resolve shades them. Small triangles waste most of a hardware rasterizer's work on 2x2 quads and per-triangle setup. Needs 64-bit buffer atomics. Not used with MSAA, several views or in reflection probes. Read every frame.
+		</member>
+		<member name="rendering/gpu_driven/software_raster_edge_bound" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], [member rendering/gpu_driven/software_raster] decides per cluster from the cluster's longest triangle edge, measured when the mesh's clusters are built and projected at the cluster's nearest depth, as Nanite does, instead of estimating the mean edge from the cluster's size and triangle count. A cluster with one long thin triangle then stays in hardware. Clusters built without the measure keep the estimate. Override with the [code]BERLENGA_SW_RASTER_EDGE_BOUND[/code] environment variable ([code]0[/code] or [code]1[/code]). Read every frame.
+		</member>
+		<member name="rendering/gpu_driven/software_raster_max_edge_px" type="float" setter="" getter="" default="2.0">
+			The longest mean triangle edge, in pixels, of a cluster that [member rendering/gpu_driven/software_raster] rasterizes in compute; larger clusters are drawn by the hardware rasterizer. Read every frame.
+		</member>
+		<member name="rendering/gpu_driven/software_raster_vertex_reuse" type="bool" setter="" getter="" default="false">
+			If [code]true[/code] (with [member rendering/gpu_driven/software_raster] on when meshes load), each mesh cluster also gets a list of its distinct vertices, and the software rasterizer transforms each of them once into shared memory instead of once per triangle corner, as Nanite does. The lists take about 1.3 times the memory of the clusters' indices. The image is the same. Override with the [code]BERLENGA_SW_RASTER_VERTEX_REUSE[/code] environment variable ([code]0[/code] or [code]1[/code]). Changing this setting requires a restart.
+		</member>
 		<member name="rendering/gpu_driven/visible_record_filter" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] (with [member rendering/gpu_driven/multimesh_culling] on), the camera's depth pre-pass also writes triangle IDs, and the opaque and motion vector color passes draw only the GPU-culled [MultiMesh] instances that kept at least one pixel of the pre-pass. The others would fail the depth test in every pixel, so the picture does not change. Used only when the pre-pass already writes normals and roughness (SSAO, SSIL, SSR, SDFGI or a shader reading the normal buffer), and not with MSAA, VoxelGI, in reflection probes or with several views. Read every frame.
 		</member>
@@ -3602,6 +3644,9 @@
 		<member name="rendering/pathtracing/indirect_reuse_variable_rate_budget" type="float" setter="" getter="" default="0.75">
 			The average cost of a pixel that takes the diffuse bounce, in samples, that [member rendering/pathtracing/indirect_reuse_variable_rate] keeps, in steps of 1/16. Pixels without a settled history always trace their bounce, and settled ones at least one frame in 8 on average, so a low budget may not be met.
 		</member>
+		<member name="rendering/pathtracing/inline_shadow_call_batch" type="int" setter="" getter="" default="2">
+			When above [code]0[/code], an inline shadow ray (see [member rendering/pathtracing/inline_shadow_callables]) gathers up to this many surfaces of custom shaders it passes while it walks the acceleration structure, and runs each shader's shadow test once after the walk, for all of its surfaces, instead of once per surface during it. A ray that something opaque blocks runs none. More surfaces than that are tested in batches as the walk goes. The shadows are the same. [code]0[/code] tests each surface as the walk meets it. Changing this setting requires a restart.
+		</member>
 		<member name="rendering/pathtracing/inline_shadow_callables" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], an inline shadow ray (see [member rendering/pathtracing/inline_shadow_rays]) that meets a surface of a custom shader with its own any-hit pass (alpha scissor, transparency, [code]TRANSMISSION[/code] or [code]BACKLIGHT[/code], such as grass and leaves) runs that shader's any-hit code as a callable shader and stays inline. If [code]false[/code], such a ray is traced again through the ray tracing pipeline. The shadows are the same either way. Changing this setting requires a restart.
 		</member>
@@ -3614,6 +3659,10 @@
 		<member name="rendering/pathtracing/inline_shadow_rays_auto" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], shadow rays are inline ray queries (as with [member rendering/pathtracing/inline_shadow_rays]) in the frames where they can decide every candidate themselves: no material traced in the last frame needs its own any-hit code for shadows (a custom shader's cut-out that is not its albedo's alpha, transparency, [code]TRANSMISSION[/code] or [code]BACKLIGHT[/code]), and the scene has no procedural primitives or linear swept spheres. Shaders with [code]render_mode rt_opacity_albedo[/code] (such as tree leaf cards) are decided in the query from their albedo alpha. Otherwise the rays are traced through the pipeline. The image is the same either way. Read every frame.
 			[b]Note:[/b] Only has an effect when path tracing is enabled on the active [Environment].
+		</member>
+		<member name="rendering/pathtracing/inline_shadow_rays_auto_batched" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], [member rendering/pathtracing/inline_shadow_rays_auto] also makes shadow rays inline in frames where custom shaders need their own any-hit code for shadows (such as grass with [code]BACKLIGHT[/code]), as long as [member rendering/pathtracing/inline_shadow_callables] is on and [member rendering/pathtracing/inline_shadow_call_batch] is above [code]0[/code]: the ray gathers those surfaces as it walks the acceleration structure and runs each shader's shadow test once after the walk. Procedural primitives and linear swept spheres still keep the rays traced. The image is the same either way. Read every frame.
+			[b]Note:[/b] Off by default until measured faster than traced rays on foliage-heavy scenes.
 		</member>
 		<member name="rendering/pathtracing/light_reuse" type="bool" setter="" getter="" default="false">
 			Where a camera ray first hits a surface, the positional light it picks is kept per pixel (ReSTIR DI: spatiotemporal reservoir resampling, Bitterli et al. 2020) and resampled the next frame together with the pixel's own pick from the frame before and two neighbours' picks, each weighted by the balance heuristic over the surfaces' unshadowed contributions. A light one pixel found lights the pixels around it and stays found, so scenes with many lights in range are less noisy at the same samples per pixel. Shadows are not reused, so soft shadow edges keep their shape and the image stays unbiased. Uses 48 bytes of video memory per internal-resolution pixel (100 MB at 1920x1080).
@@ -3707,6 +3756,9 @@
 		</member>
 		<member name="rendering/pathtracing/precompile/recorded_variants" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the path tracing pipeline variants a project traces (its sample count, bounces, denoiser and the material features in use) are recorded in the shader cache, and on the next launch on the same device path tracing is set up on the first rendered frame and those variants are built in the background, as Unreal's bundled PSO cache does. The first traced frame then finds its pipeline built instead of being drawn raster while it compiles. Needs [member rendering/pathtracing/async_shader_compilation]. While they build, [method RenderingServer.get_rendering_not_ready_reasons] reports [constant RenderingServer.RENDERING_NOT_READY_PIPELINE_PRECOMPILE].
+		</member>
+		<member name="rendering/pathtracing/pt_only_culling" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], path-traced frames with traced transparency ([member rendering/pathtracing/max_transparency_layers] above [code]0[/code]) leave out the culling work only the raster draw reads: per-instance pairing (voxel GI, lightmap probes, projectors), the occlusion buffer and the render list walk over instances without a screen overlay. The ray-traced instance lists are gathered as before. Occluder nodes then no longer hide instances from the frame, so instances behind them stay in the TLAS whatever [member rendering/pathtracing/cull_min_size]. Read each frame.
 		</member>
 		<member name="rendering/pathtracing/raygen_inline_shadows" type="bool" setter="" getter="" default="false">
 			If [code]true[/code] and [member rendering/pathtracing/inline_shadow_rays] is on, the shadow rays the path tracer casts outside surface shading (light scattered in haze, water and simulated gas, the transparent pass's light cache, light leaving subsurface scattering) are inline ray queries as well, decided exactly as the traced ones. The image is the same, but each of those places gets its own copy of the shadow query, which makes the ray generation shader much larger (off by default until measured on hardware). Changing this setting requires a restart.
@@ -3808,7 +3860,7 @@
 			If [code]true[/code], a path inside a scattering medium (water whose material sets [code]SCATTERING[/code]) draws where it next scatters before tracing the segment, and the trace stops there, so a surface beyond the scattering point is never shaded only to be dropped. The image is the same in expectation. If [code]false[/code], the segment is traced to the surface first and the scattering point drawn after, as before. Takes effect after a restart.
 		</member>
 		<member name="rendering/pathtracing/medium_max_scatter_events" type="int" setter="" getter="" default="-1">
-			The most times a path may scatter inside a scattering medium (water whose material sets [code]SCATTERING[/code]). Past that, the medium no longer scatters the path: its forward scattering is folded into the extinction ([code]sigma_a + sigma_s (1 - g)[/code], the similarity relation), which is cheaper but approximate. [code]-1[/code] sets no limit (the full random walk). Takes effect after a restart.
+			The most times a path may scatter inside a scattering medium (water whose material sets [code]SCATTERING[/code]) with the medium's own phase function. Past that, the path walks the similar medium (the first-order similarity relation): scattering [code]sigma_s (1 - g)[/code] with an isotropic phase function, whose events are about [code]1 / (1 - g)[/code] times rarer (ten times for water's [code]g[/code] of 0.9) and carry the multiple scattering; shadow rays from those events leave the water through the same medium. Cheaper and approximate; [code]0[/code] walks the similar medium from the first event. [code]-1[/code] sets no limit (the full random walk). The environment variable [code]BERLENGA_MEDIUM_MAX_SCATTER[/code] overrides it. Takes effect after a restart.
 		</member>
 		<member name="rendering/pathtracing/medium_probe_light_path" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the rays the path tracer sends from a point inside water only to find the surface over it (the sky's and lamps' light reaching the water, and the start of a path leaving a thin layer) run a custom water material's [code]IN_ANY_HIT[/code] branch instead of its whole surface, and the sky light's way out past the surface is a visibility ray that runs no hit shader. A water shader's [code]IN_ANY_HIT[/code] branch must set the same [code]TRANSMISSION[/code], [code]IOR[/code], [code]ABSORPTION[/code] and [code]SCATTERING[/code] as its surface (foam may come from the mesh). If [code]false[/code], those rays shade the whole surface, as before. Takes effect after a restart.
@@ -4139,6 +4191,9 @@
 			- [code]vulkan[/code] (default), Vulkan from native drivers. If [member rendering/rendering_device/fallback_to_vulkan] is enabled, this is used as a fallback if Direct3D 12 is not supported.
 			- [code]d3d12[/code], Direct3D 12 from native drivers. If [member rendering/rendering_device/fallback_to_d3d12] is enabled, this is used as a fallback if Vulkan is not supported.
 			[b]Note:[/b] Starting with Godot 4.6, new projects are configured by default to use [code]d3d12[/code] on Windows. Projects created before Godot 4.6 keep [code]vulkan[/code] for compatibility reasons, but it is recommended to switch them manually to [code]d3d12[/code].
+		</member>
+		<member name="rendering/rendering_device/engine_order" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the commands of each render graph level (which are independent of each other) are ordered so that the frame changes between copy, draw and compute work as few times as possible, chosen over the whole frame rather than level by level. On NVIDIA GPUs before Blackwell each such change on one queue (a subchannel switch) makes the front end wait for the GPU to go idle. Frames are unchanged. Followed at run time. [code]RD_GRAPH_STATS=1[/code] prints the changes per frame with this order and with the per-level type order. The environment variable [code]RD_ENGINE_ORDER[/code] ([code]0[/code] or [code]1[/code]) overrides this setting.
 		</member>
 		<member name="rendering/rendering_device/fallback_to_d3d12" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the Forward+ renderer will fall back to Direct3D 12 if Vulkan is not supported. The fallback is always attempted regardless of this setting if Vulkan driver support was disabled at compile time.

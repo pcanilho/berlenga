@@ -17,6 +17,7 @@ share: "ocean-swell.jpg"
   *Refraction off, then on: the posts shift at the surface and the floor darkens with depth.*
 
 - **Murky water** (same setting): scattering media; `IOR`, `ABSORPTION` and `SCATTERING` in shaders; glTF `KHR_materials_scatter` draft.
+- **Scattering cap** (`rendering/pathtracing/medium_max_scatter_events`): past the cap, paths in water go on scattering in the similar medium, keeping its multiple scattering.
 
   ![The pool with clear and with murky water](media/murky-water.jpg)
 
