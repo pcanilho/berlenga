@@ -12,7 +12,9 @@
    "name": "rendering/pathtracing/curved_mirror_motion",
    "type": "bool",
    "default": "true",
-   "about": "If `true`, the specular motion vectors DLSS Ray Reconstruction receives follow each reflector's curvature: a mirror of curvature k shows a point at distance d at virtual depth d / (1 + 2kd), magnified by the same ratio (thin mirror equation), so reflections in car bodies, chrome and curved panels move at the right speed instead of smearing."
+   "about": "If `true`, the specular motion vectors DLSS Ray Reconstruction receives follow each reflector's curvature: a mirror of curvature k shows a point at distance d at virtual depth d / (1 + 2kd), magnified by the same ratio (thin mirror equation), so reflections in car bodies, chrome and curved panels move at the right speed instead of smearing.",
+   "page": "dlss-ray-reconstruction",
+   "title": "DLSS Ray Reconstruction"
   },
   {
    "name": "rendering/pathtracing/debug_heatmap_max_ticks",
@@ -1242,6 +1244,17 @@
    "settings": [],
    "note": "",
    "what": "when Ray Reconstruction is off: samples after the first spread over the pixel (R2 sequence), so sub-pixel detail antialiases instead of sparkling.",
+   "page": "dlss-ray-reconstruction",
+   "title": "DLSS Ray Reconstruction",
+   "topic": ""
+  },
+  {
+   "name": "Curved mirror motion",
+   "settings": [
+    "rendering/pathtracing/curved_mirror_motion"
+   ],
+   "note": "",
+   "what": "reflections in curved chrome, car bodies and panels move at the right speed instead of smearing.",
    "page": "dlss-ray-reconstruction",
    "title": "DLSS Ray Reconstruction",
    "topic": ""
@@ -4911,6 +4924,32 @@
    "topic": "Shore"
   },
   {
+   "name": "Breakers off the main thread",
+   "settings": [
+    "physics/physx_3d/water/breakers_thread"
+   ],
+   "note": "",
+   "what": "plunging lips are built on the surface's own thread.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Shore"
+  },
+  {
+   "name": "Breakers on the GPU",
+   "settings": [
+    "physics/physx_3d/water/breakers_gpu",
+    "breakers_gpu_samples",
+    "breakers_gpu_root",
+    "breakers_gpu_splash",
+    "breakers_crest_spacing"
+   ],
+   "note": "",
+   "what": "plunging lips shaped on the GPU, with roots on the drawn surface and splash-up ahead of each landing jet.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Shore"
+  },
+  {
    "name": "Shore wetness",
    "settings": [
     "contact_wetness"
@@ -6177,6 +6216,18 @@
    ],
    "note": "",
    "what": "the splash keeps drawing while the main scene loads on a thread, with a progress line and phase label through warm-up, and hands over to the game's own loading screen.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Texture mip and mirror guide views",
+   "settings": [
+    "Environment.RT_DEBUG_TEXTURE_MIP",
+    "RT_DEBUG_MIRROR_GUIDES"
+   ],
+   "note": "",
+   "what": "path tracing debug views of the mip level each surface samples, and of the guides Ray Reconstruction gets on mirrors.",
    "page": "quality-and-performance",
    "title": "Quality and performance",
    "topic": ""

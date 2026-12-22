@@ -13,3 +13,4 @@ aliases: ["/features/other/"]
 - **Fewer shader compiles** (`rendering/shader_compiler/share_identical_compiles`, `early_variant_groups`): identical shader code compiles once, and motion-vector variants start compiling as soon as TAA or a temporal upscaler turns on.
 - **Long stills in bands** (`rendering/pathtracing/max_samples_per_dispatch`): high-sample path traced stills trace in short bands, so the GPU never times out.
 - **Boot splash** (`application/boot_splash/show_progress`): the splash keeps drawing while the main scene loads on a thread, with a progress line and phase label through warm-up, and hands over to the game's own loading screen.
+- **Texture mip and mirror guide views** (`Environment.RT_DEBUG_TEXTURE_MIP`, `RT_DEBUG_MIRROR_GUIDES`): path tracing debug views of the mip level each surface samples, and of the guides Ray Reconstruction gets on mirrors.
