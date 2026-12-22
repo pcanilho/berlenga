@@ -106,6 +106,7 @@ public:
 		uint32_t multimesh_jobs = 0;
 		uint32_t copies = 0; // Visible-list slots the MultiMesh jobs may walk.
 		uint32_t overflows = 0; // MultiMesh jobs past their entries (read back this frame).
+		uint32_t cut_mismatches = 0; // MultiMesh copies whose block filled to other than its reserved size (read back); always 0.
 		uint32_t requests = 0; // Read back this frame.
 		uint32_t touches = 0;
 		uint32_t tables = 0;
