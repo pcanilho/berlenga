@@ -1,1 +1,5 @@
-{}
+{
+"dlss-ray-reconstruction#curved-mirror-motion": "YNNN",
+"open-worlds#path-traced-culling": "YNNN",
+"quality-and-performance#texture-mip-and-mirror-guide-views": "YNNN"
+}

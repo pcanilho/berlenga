@@ -24,6 +24,7 @@
 "exposure#natural-vignetting": "????",
 "exposure#hdr-output": "YYYN",
 "dlss-ray-reconstruction#pixel-antialiasing": "????",
+"dlss-ray-reconstruction#curved-mirror-motion": "YNNN",
 "terrain#mountain-generation": "????",
 "terrain#world-cache": "YYYY",
 "terrain#live-water-edits": "????",
@@ -436,6 +437,7 @@
 "quality-and-performance#fewer-shader-compiles": "?YYN",
 "quality-and-performance#long-stills-in-bands": "YNNN",
 "quality-and-performance#boot-splash": "YYYY",
+"quality-and-performance#texture-mip-and-mirror-guide-views": "YNNN",
 "physics#path-traced-smoke-and-fire": "YNNN",
 "physics#lit-smoke-in-raster": "N???",
 "physics#smoke-on-the-ground": "????",
@@ -595,6 +597,13 @@
 "name": "HDR output",
 "id": "hdr-output",
 "r": "YYYN"
+},
+{
+"page": "dlss-ray-reconstruction",
+"title": "DLSS Ray Reconstruction",
+"name": "Curved mirror motion",
+"id": "curved-mirror-motion",
+"r": "YNNN"
 },
 {
 "page": "terrain",
@@ -798,6 +807,13 @@
 "name": "Boot splash",
 "id": "boot-splash",
 "r": "YYYY"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
+"name": "Texture mip and mirror guide views",
+"id": "texture-mip-and-mirror-guide-views",
+"r": "YNNN"
 },
 {
 "page": "physics",
