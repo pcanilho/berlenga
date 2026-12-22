@@ -43,7 +43,9 @@ layout(set = 0, binding = 8, std140) uniform Params {
 	uint specular; // bit 0: the lower half of the block images holds reflection rays; bit 1: specular occlusion
 	float trace_cutoff; // roughness from which no reflection ray is cast (the diffuse SH stands in)
 	float trace_fade; // roughness band below the cutoff over which the traced reflection hands over to the SH
-	uint pad;
+	int spec_rows; // the row the reflection half starts at: the buffers' block rows (block_size.y without dynamic resolution)
+	ivec2 prev_full_size; // last frame's full_size and block_size, which the history was laid out by (dynamic resolution)
+	ivec2 prev_block_size;
 }
 params;
 
@@ -70,18 +72,23 @@ ivec2 gather_pixel(ivec2 p_block) {
 }
 
 // The block images hold the diffuse gather in rows [0, block_size.y) and, with reflections on, the reflection rays in
-// the rows below (the raygen's launch is twice as tall). Every pass keeps to its own half.
+// the rows from spec_rows (the raygen's launch is twice as tall; with dynamic resolution the reflection half stays at
+// the buffers' rows while block_size follows the render size). Every pass keeps to its own half.
 bool is_spec(ivec2 b) {
-	return b.y >= params.block_size.y;
+	return b.y >= params.spec_rows;
 }
 
 ivec2 half_origin(ivec2 b) {
-	return ivec2(0, is_spec(b) ? params.block_size.y : 0);
+	return ivec2(0, is_spec(b) ? params.spec_rows : 0);
+}
+
+bool in_half(ivec2 bt, ivec2 org, ivec2 p_size) {
+	ivec2 q = bt - org;
+	return all(greaterThanEqual(q, ivec2(0))) && all(lessThan(q, p_size));
 }
 
 bool in_half(ivec2 bt, ivec2 org) {
-	ivec2 q = bt - org;
-	return all(greaterThanEqual(q, ivec2(0))) && all(lessThan(q, params.block_size));
+	return in_half(bt, org, params.block_size);
 }
 
 // The raster normal-roughness buffer's roughness (dynamic-object flag folded above 0.5).
@@ -153,13 +160,13 @@ void temporal_spec(ivec2 b) {
 		float f = 1.0 - smoothstep(0.1, max(params.trace_cutoff, 0.11), r);
 		vec2 uv = (uv_virtual.x < 0.0) ? uv_surface : mix(uv_surface, uv_virtual, f);
 		if (uv.x >= 0.0) {
-			vec2 bq = uv * vec2(params.full_size) / float(params.block) - 0.5;
+			vec2 bq = uv * vec2(params.prev_full_size) / float(params.block) - 0.5;
 			ivec2 b0 = ivec2(floor(bq));
 			vec2 fr = bq - vec2(b0);
 			for (int i = 0; i < 4; i++) {
 				ivec2 o = ivec2(i & 1, i >> 1);
 				ivec2 bt = b0 + o + org;
-				if (!in_half(bt, org)) {
+				if (!in_half(bt, org, params.prev_block_size)) {
 					continue;
 				}
 				vec4 t0 = imageLoad(src2, bt);
@@ -234,13 +241,13 @@ void temporal(ivec2 b) {
 		float dist_prev = length(pp);
 		if (clip.w > 0.0) {
 			vec2 uv = clip.xy / clip.w * 0.5 + 0.5;
-			vec2 bq = uv * vec2(params.full_size) / float(params.block) - 0.5;
+			vec2 bq = uv * vec2(params.prev_full_size) / float(params.block) - 0.5;
 			ivec2 b0 = ivec2(floor(bq));
 			vec2 f = bq - vec2(b0);
 			for (int i = 0; i < 4; i++) {
 				ivec2 o = ivec2(i & 1, i >> 1);
 				ivec2 bt = b0 + o;
-				if (any(lessThan(bt, ivec2(0))) || any(greaterThanEqual(bt, params.block_size))) {
+				if (any(lessThan(bt, ivec2(0))) || any(greaterThanEqual(bt, params.prev_block_size))) {
 					continue;
 				}
 				vec4 t0 = imageLoad(src2, bt);
@@ -464,7 +471,7 @@ void resolve(ivec2 p) {
 	float t = traced ? smoothstep(params.trace_cutoff - params.trace_fade, params.trace_cutoff, r) : 1.0;
 	vec3 traced_spec = vec3(0.0);
 	if (t < 1.0) {
-		const ivec2 org = ivec2(0, params.block_size.y);
+		const ivec2 org = ivec2(0, params.spec_rows);
 		vec3 acc = vec3(0.0);
 		float aw = 0.0;
 		for (int i = 0; i < 4; i++) {
@@ -508,6 +515,9 @@ void main() {
 	const ivec2 extent = ivec2(params.block_size.x, params.block_size.y * ((params.specular & 1u) != 0u ? 2 : 1));
 	if (any(greaterThanEqual(id, extent))) {
 		return;
+	}
+	if (id.y >= params.block_size.y) {
+		id.y += params.spec_rows - params.block_size.y; // the reflection half's rows
 	}
 	if (pass.mode == 0) {
 		temporal(id);

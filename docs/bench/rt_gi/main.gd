@@ -15,6 +15,8 @@ extends Node3D
 #   --floor-rough=R   the room floor's roughness (default 0.9; 0.15 for a polished floor, the reflections' test)
 #   --no-sun          the sun off (sky light alone: tells the indirect light apart from direct-light differences)
 #   --metal-box       the box a polished metal (roughness 0.05, metallic 1): sharp reflections
+#   --dlss=S          DLSS upscaling from S of the output (NVIDIA only)
+#   --dynres=FPS      dynamic resolution towards FPS under DLSS (docs/ideas/dynamic-resolution.md; needs --dlss)
 # Run with --fixed-fps 30. Judge with tools/rt_gi_psnr.py (PSNR of raster and tier against pt, whole frame and the
 # room interior).
 
@@ -46,6 +48,12 @@ func _ready() -> void:
 	var res: PackedStringArray = String(kv.get("res", "640x360")).split("x")
 	get_window().size = Vector2i(int(res[0]), int(res[1]))
 	pan = kv.has("pan")
+	if kv.has("dlss"):
+		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_DLSS
+		get_viewport().scaling_3d_scale = float(kv["dlss"])
+	if kv.has("dynres"):
+		ProjectSettings.set_setting("rendering/scaling_3d/dynamic_resolution", true)
+		ProjectSettings.set_setting("rendering/scaling_3d/dynamic_resolution_target_fps", float(kv["dynres"]))
 
 	env = Environment.new()
 	env.background_mode = Environment.BG_SKY
@@ -114,6 +122,7 @@ func _ready() -> void:
 		frame = 0
 		if mode != "raster":
 			await _wait_ready(shot_name)
+			frame = 0 # --pan: every launch reaches the still at the same camera angle, however long the wait
 		for f in (pt_frames if mode == "pt" else frames):
 			await get_tree().process_frame
 		if time_frames > 0:
