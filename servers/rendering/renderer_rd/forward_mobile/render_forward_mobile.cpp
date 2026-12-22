@@ -764,6 +764,11 @@ RID RenderForwardMobile::_setup_render_pass_uniform_set(RenderListType p_render_
 		RD::Uniform u_occlusion(RD::UNIFORM_TYPE_TEXTURE, 35, sdfgi.is_valid() ? sdfgi->occlusion_texture : texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_3D_WHITE));
 		uniforms.push_back(u_occlusion);
 	}
+	{
+		// The GPU-culled MultiMeshes' lists (scene_forward_mobile.glsl, binding 36; docs/ideas/mobile-multimesh-culling.md).
+		RD::Uniform u_lists(RD::UNIFORM_TYPE_STORAGE_BUFFER, 36, _mm_cull_list_buffer());
+		uniforms.push_back(u_lists);
+	}
 
 	if (p_sdfgi_targets) {
 		// The SDF variant's voxel targets (scene_forward_mobile_inc.glsl, MODE_RENDER_SDF).
@@ -1161,6 +1166,16 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 	// Lightmaps need to be set up before _fill_render_list as it depends on them.
 	_setup_lightmaps(p_render_data, *p_render_data->lightmaps, p_render_data->scene_data->cam_transform);
 
+	// MultiMesh culling per record (docs/ideas/mobile-multimesh-culling.md): this render's jobs, the camera's first.
+	// Reflection probes and multiview draw every record. As RendererSceneCull::_render_scene() decides
+	// visibility_record_ranges.
+	_mm_cull_begin();
+	mm_cull.frame_time = float(p_render_data->scene_data->time);
+	mm_cull.record_ranges = supports_multimesh_record_ranges() && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_visibility_range") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_culling") && !is_reflection_probe && p_render_data->scene_data->view_count == 1;
+	if (!is_reflection_probe && p_render_data->scene_data->view_count == 1) {
+		_mm_cull_set_view(p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_transform, false, p_render_data->scene_data);
+	}
+
 	// fill our render lists early so we can find out if we use various features
 	_fill_render_list(RENDER_LIST_OPAQUE, p_render_data, PASS_MODE_COLOR);
 	if (scene_state.used_opaque_stencil) {
@@ -1172,6 +1187,8 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 
 	_fill_instance_data(RENDER_LIST_OPAQUE);
 	_fill_instance_data(RENDER_LIST_ALPHA);
+	_mm_cull_clear_view();
+	_mm_cull_dispatch(false);
 
 	if (p_render_data->render_info) {
 		p_render_data->render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_VISIBLE][RSE::VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME] = p_render_data->instances->size();
@@ -2020,11 +2037,16 @@ void RenderForwardMobile::_render_shadow_append(RID p_framebuffer, const PagedAr
 
 	PassMode pass_mode = p_use_dp ? PASS_MODE_SHADOW_DP : PASS_MODE_SHADOW;
 
+	// MultiMesh culling per record in this shadow view (not dual-paraboloid, whose projection is no frustum).
+	if (!p_use_dp) {
+		_mm_cull_set_view(p_projection, p_transform, true, &scene_data);
+	}
 	uint32_t render_list_from = render_list[RENDER_LIST_SECONDARY].elements.size();
 	_fill_render_list(RENDER_LIST_SECONDARY, &render_data, pass_mode, true);
 	uint32_t render_list_size = render_list[RENDER_LIST_SECONDARY].elements.size() - render_list_from;
 	render_list[RENDER_LIST_SECONDARY].sort_by_key_range(render_list_from, render_list_size);
 	_fill_instance_data(RENDER_LIST_SECONDARY, render_list_from, render_list_size, false);
+	_mm_cull_clear_view();
 
 	{
 		//regular forward for now
@@ -2053,6 +2075,7 @@ void RenderForwardMobile::_render_shadow_append(RID p_framebuffer, const PagedAr
 
 void RenderForwardMobile::_render_shadow_process() {
 	RenderingDevice *rd = RenderingDevice::get_singleton();
+	_mm_cull_dispatch(true); // The shadow views' jobs, before their draws (_render_shadow_end()).
 	if (scene_state.instance_buffer[RENDER_LIST_SECONDARY].get_size(0u) > 0u) {
 		rd->buffer_flush(scene_state.instance_buffer[RENDER_LIST_SECONDARY]._get(0u));
 	}
@@ -2707,12 +2730,28 @@ void RenderForwardMobile::_fill_instance_data(RenderListType p_render_list, uint
 		instance_data.material_feedback_index = material_feedback_index;
 		instance_data.set_uv_scale(uv_scale);
 
-		scene_state.curr_gpu_ptr[p_render_list][i + p_offset] = instance_data;
-
 		RenderElementInfo &element_info = rl->element_info[p_offset + i];
 
-		// Sets lod_index and uses_lightmap at once.
+		// Sets lod_index and uses_lightmap at once (and no cull command).
 		element_info.value = uint32_t(surface->sort.sort_key1 & 0x1FF);
+
+		// A large MultiMesh culled per record in this view (docs/ideas/mobile-multimesh-culling.md): its draws are
+		// indirect, a command per LOD band, the vertex stage reading each record through the job's list.
+		uint32_t list_word = 0;
+		if (mm_cull.view_valid) {
+			uint32_t list_offset = 0;
+			uint32_t bands = 0;
+			uint32_t band_skip = 0;
+			const uint32_t command = _mm_cull_element(surface, element_info.lod_index, list_offset, bands, band_skip);
+			if (command != 0) {
+				element_info.cull_command = command;
+				element_info.cull_bands = bands;
+				list_word = list_offset + 1;
+			}
+		}
+		memcpy(&instance_data.compressed_aabb_position[3], &list_word, sizeof(uint32_t));
+
+		scene_state.curr_gpu_ptr[p_render_list][i + p_offset] = instance_data;
 	}
 
 	if (p_update_buffer && element_total > 0u) {
@@ -3261,7 +3300,20 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 
 			bool indirect = bool(surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT);
 
-			if (emulate_point_size) {
+			if (element_info.cull_command != 0) {
+				// Culled per record (docs/ideas/mobile-multimesh-culling.md): an indirect draw per LOD band, its instance
+				// count from the band's survivors, its first instance where the band's list starts.
+				const uint32_t first = element_info.cull_command - 1;
+				const uint32_t band_skip = mm_cull.jobs[mm_cull.command_counters[first] / MM_CULL_MAX_BANDS].assembly[2];
+				for (uint32_t b = 0; b < element_info.cull_bands; b++) {
+					if (b > 0) {
+						index_array_rd = mesh_storage->mesh_surface_get_index_array(mesh_surface, _mm_band_lod(element_info.lod_index, band_skip, b));
+						RD::get_singleton()->draw_list_bind_index_array(draw_list, index_array_rd);
+						prev_index_array_rd = index_array_rd;
+					}
+					RD::get_singleton()->draw_list_draw_indirect(draw_list, true, mm_cull.command_buffer, (first + b) * 5 * sizeof(uint32_t), 1, 0);
+				}
+			} else if (emulate_point_size) {
 				if (indirect) {
 					WARN_PRINT("Indirect draws are not supported when emulating point size.");
 				}
@@ -4223,10 +4275,13 @@ RenderForwardMobile::RenderForwardMobile() {
 	const bool root_hdr_render_target = GLOBAL_GET("rendering/viewport/hdr_2d");
 	global_pipeline_data_required.use_hdr_render_target = root_hdr_render_target;
 	global_pipeline_data_required.use_ldr_render_target = !root_hdr_render_target;
+
+	_mm_cull_init();
 }
 
 RenderForwardMobile::~RenderForwardMobile() {
 	RSG::light_storage->directional_shadow_atlas_set_size(0);
+	_mm_cull_free();
 
 	if (sdfgi_region_ubo.is_valid()) {
 		RD::get_singleton()->free_rid(sdfgi_region_ubo);
