@@ -49,3 +49,28 @@ swissTLM3D road axes and checked against SWISSIMAGE, where 10 cm pixels show the
    swisstopo credit in the README References.
 
 A loop (a slow walk along the promenade) comes after the still passes.
+
+## Built (22 Dec)
+
+`tools/survey/swisstopo_import.py --bbox E0,N0,E1,N1 --raw DIR --out DIR --bathy lacleman` fetches everything at run
+time (nothing binary in the repository) and writes `heights.r32`, `classes.png`, `ortho.png` and `place.json`.
+`docs/bench/real_place` loads them (`--data=DIR --test`, `--out=` raster and PT pair). For the east quay
+(2538100,1150800,2538612,1151056):
+
+- Heights: swissALTI3D, with the lake bed from swissBATHY3D (2 m grid, bilinear) under the flat lake surface, which
+  swissALTI3D holds at 372.13 m. Down to 3.9 m deep inside the box.
+- Trees: 697 tops from the lidar canopy (lmf with Popescu and Wynne's deciduous crown-width window). Leaf type comes
+  from leaf-off penetration: swissSURFACE3D was flown about 5 April 2025 (the points' GPS time), before limes leaf out,
+  so a bare broadleaf crown lets most last returns reach the ground and an evergreen one does not (Kim et al. 2009,
+  Remote Sens. Environ. 113:1575). At least 60% ground: deciduous (330 trees); under 30%: evergreen (211); between:
+  unsure. The avenue rows come out deciduous all along, as the city's "long row of limes" says. Only deciduous trees
+  are placed, as lime; the rest are left out, and the hero view keeps them out of frame.
+- Roads: swissTLM3D carriageways only ("6m Road" class and wider), widths measured across each axis on the photo.
+- Paint: white and yellow parts of the 10 cm photo on the carriageway, thinned to centre lines; 0.08-0.6 m wide and at
+  least 1 m long (VSS SN 640 850 line widths), which drops pale riprap stones and pedestrians.
+- Breaklines: ground steps over 0.8 m per sample, away from buildings and off the lake bed, traced along each
+  skeleton's longest path; at least 0.6 m between top and foot.
+- Lawn: GrassField3D on the grass class only (sealed classes carry no plants), mown 4-10 cm.
+
+Open: species beyond lime (cedar, sequoia: the trees thread), swissBUILDINGS3D, the far ring (Copernicus DEM), and
+the photo check.

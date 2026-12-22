@@ -8,9 +8,12 @@ extends Node3D
 #   --out=a.png    raster and path-traced shots (a_raster.png, a_pt.png)
 #   --res=WxH      window size (default 960x540)
 #   --pt-spp=N     path-traced samples per pixel (default 64)
-#   --cam=E,N,H    camera position in LV95 metres and metres above the lake (default: on the promenade)
+#   --modes=raster,pt   which shots to take (default both)
+#   --cam=E,N,H    camera position in LV95 metres and metres above the lake, or +H above the ground (default: on the
+#                  lakeside promenade at eye height)
 #   --look=E,N,H   the point it looks at
 #   --fov=DEG      vertical field of view (default 50)
+#   --trees=0      leave the surveyed trees out; --lines=0 the breaklines; --paint=0 the road paint (for timing)
 
 var kv := {}
 var fails := 0
@@ -37,7 +40,18 @@ func to_xz(e: float, n: float) -> Vector2:
 func to_v3(s: String) -> Vector3:
 	var p := s.split(",")
 	var xz := to_xz(float(p[0]), float(p[1]))
-	return Vector3(xz.x, float(p[2]), xz.y)
+	var y := float(p[2])
+	if p[2].begins_with("+"):
+		y += ground_at(xz)
+	return Vector3(xz.x, y, xz.y)
+
+# The survey's height at a scene point (nearest sample).
+func ground_at(xz: Vector2) -> float:
+	var bb: Array = place["bbox"]
+	var sp := float(place["spacing"])
+	var i := clampi(int(round((xz.x + 0.5 * (float(bb[2]) - float(bb[0]))) / sp)), 0, heights.get_width() - 1)
+	var j := clampi(int(round((xz.y + 0.5 * (float(bb[3]) - float(bb[1]))) / sp)), 0, heights.get_height() - 1)
+	return heights.get_pixel(i, j).r
 
 func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
@@ -112,7 +126,8 @@ func _ready() -> void:
 			# least 0.20; this sRGB sits inside its chromaticity box at about 0.4.
 			tm.color = Color(0.86, 0.69, 0.12)
 		marks.append(tm)
-	mat.markings = marks
+	if kv.get("paint", "1") != "0":
+		mat.markings = marks
 	land.material = mat
 
 	var lines := []
@@ -130,21 +145,25 @@ func _ready() -> void:
 		for q in pts:
 			bl.add_point(to_xz(float(q["x"]), float(q["y"])), float(q["top"]), float(q["bottom"]))
 		lines.append(bl)
-	land.breaklines = lines
+	if kv.get("lines", "1") != "0":
+		land.breaklines = lines
 	add_child(land)
 
 	cam = Camera3D.new()
 	cam.fov = float(kv.get("fov", "50"))
 	cam.far = 4000.0
 	add_child(cam)
-	cam.position = to_v3(String(kv.get("cam", "2538330,1150918,3.7")))
-	cam.look_at(to_v3(String(kv.get("look", "2538470,1150868,4.0"))))
+	cam.position = to_v3(String(kv.get("cam", "2538328,1150906,+1.7")))
+	cam.look_at(to_v3(String(kv.get("look", "2538472,1150856,+2.5"))))
 	cam.make_current()
 	land.camera = land.get_path_to(cam)
 	land.rebuild()
 
 	_water(w, h)
-	_trees(w, h)
+	if kv.get("trees", "1") != "0":
+		_trees(w, h)
+	if kv.get("grass", "1") != "0":
+		_grass()
 	for f in 6:
 		await get_tree().process_frame
 	if kv.has("test"):
@@ -171,7 +190,10 @@ func _water(w: float, h: float) -> void:
 	water.position = Vector3(0, float(place.get("water_level", 0.0)), 0)
 	add_child(water)
 
-# The surveyed trees as lime (Tilia), the quays' avenue tree (lausanne.ch, Quais d'Ouchy), placed by the survey.
+# The surveyed broadleaf trees as lime (Tilia): the city names "a long row of limes" and cedars and sequoias on the
+# quays (lausanne.ch, Quais d'Ouchy). The importer tells broadleaf from evergreen crowns by the leaf-off lidar; the
+# engine has no cedar or sequoia, so evergreen and unsure crowns are left out rather than drawn as the wrong tree,
+# and the hero view keeps them out of frame.
 func _trees(w: float, h: float) -> void:
 	var g := TreeGenerator.new()
 	g.seed = 7
@@ -179,6 +201,8 @@ func _trees(w: float, h: float) -> void:
 	var sp := g.make_species(false, 3)
 	survey = PlantSurvey.new()
 	for t in place["trees"]:
+		if int(t.get("leaf", 0)) != 0:
+			continue
 		var xz := to_xz(float(t["x"]), float(t["y"]))
 		survey.add_plant(Vector3(xz.x, 0.0, xz.y), float(t["height"]), float(t["crown"]), 0)
 	survey.complete = true
@@ -198,6 +222,16 @@ func _trees(w: float, h: float) -> void:
 	add_child(dm)
 	field.data_map = field.get_path_to(dm)
 	data_map = dm
+
+# Lawn on the grass class (the class map's sealed and paved ground carries none: TerrainMaterial3D plant shares). Park
+# lawns in Swiss towns are mown to 4-6 cm (Grün Stadt Zürich, Rasenpflege); blades grow to about 10 cm between cuts.
+func _grass() -> void:
+	var g := GrassField3D.new()
+	g.radius = 60.0
+	g.blade_height = Vector2(0.04, 0.10)
+	add_child(g)
+	if data_map:
+		g.data_map = g.get_path_to(data_map)
 
 func _test() -> void:
 	for f in 4:
@@ -222,9 +256,10 @@ func _shots(out: String) -> void:
 	var spp := int(kv.get("pt-spp", "64"))
 	await get_tree().physics_frame
 	await get_tree().physics_frame
-	data_map.bake()
-	field.populate()
-	for mode in ["raster", "pt"]:
+	if field:
+		data_map.bake()
+		field.populate()
+	for mode in String(kv.get("modes", "raster,pt")).split(","):
 		env.pathtracing_enabled = mode == "pt"
 		env.pathtracing_samples_per_pixel = spp if mode == "pt" else 1
 		ProjectSettings.settings_changed.emit()

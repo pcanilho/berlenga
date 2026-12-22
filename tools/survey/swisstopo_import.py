@@ -85,6 +85,41 @@ def tiles_for(b):
             for n in range(int(b[1] // 1000), int((b[3] - 1e-6) // 1000) + 1)]
 
 
+def lake_bed(b, lake, raw, W, H):
+    """The lake bed over bbox b at SP (north row first), from swissBATHY3D's ESRI ASCII grid tiles; NaN off the data."""
+    item = "swissbathy3d_" + lake
+    z = os.path.join(raw, item + ".zip")
+    if not os.path.exists(z):
+        j = json.load(urllib.request.urlopen(STAC + "ch.swisstopo.swissbathy3d/items/" + item, timeout=60))
+        fetch([v["href"] for k, v in j["assets"].items() if "esriasciigrid" in k][0], z)
+    bed = np.full((H, W), np.nan, np.float32)
+    ce = b[0] + (np.arange(W) + 0.5) * SP
+    cn = b[3] - (np.arange(H) + 0.5) * SP
+    with zipfile.ZipFile(z) as zf:
+        names = zf.namelist()
+        for (te, tn) in tiles_for(b):
+            nm = [x for x in names if x.endswith("_%d_%d.asc" % (te, tn))]
+            if not nm:
+                continue
+            with zf.open(nm[0]) as f:
+                hdr = {}
+                for _ in range(6):
+                    k, v = f.readline().decode().split()
+                    hdr[k.lower()] = float(v)
+                g = np.loadtxt(f, dtype=np.float32)
+            g[g == hdr["nodata_value"]] = np.nan
+            cs, x0, y1 = hdr["cellsize"], hdr["xllcorner"], hdr["yllcorner"] + hdr["nrows"] * hdr["cellsize"]
+            cols = (ce - x0) / cs - 0.5
+            rows = (y1 - cn) / cs - 0.5
+            ic = (ce >= x0) & (ce < x0 + hdr["ncols"] * cs)
+            ir = (cn < y1) & (cn >= y1 - hdr["nrows"] * cs)
+            rr, cc = np.meshgrid(rows[ir], cols[ic], indexing="ij")
+            sub = ndi.map_coordinates(g, [rr, cc], order=1, mode="nearest", cval=np.nan)
+            blk = bed[np.ix_(ir, ic)]
+            bed[np.ix_(ir, ic)] = np.where(np.isfinite(sub), sub, blk)
+    return bed
+
+
 def mosaic(b, tiles, read, res, chans=None):
     """A raster over bbox b at res metres from 1 km tiles; read(tile) gives the tile's array (north row first)."""
     w = int(round((b[2] - b[0]) / res))
@@ -166,6 +201,8 @@ def main():
     ap.add_argument("--raw", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--lake", type=float, default=372.0, help="height of the engine's 0 (lake level, m)")
+    ap.add_argument("--bathy", default="", help="swissBATHY3D lake for the lake bed (e.g. lacleman); swissALTI3D "
+                    "holds lakes as flat surfaces")
     a = ap.parse_args()
     b = [float(v) for v in a.bbox.split(",")]
     os.makedirs(a.raw, exist_ok=True)
@@ -177,6 +214,22 @@ def main():
     # and column repeat the edge.
     dtm = mosaic(b, tiles, lambda t: tifffile.imread(stac_asset("ch.swisstopo.swissalti3d", t, "_0.5_", a.raw)), SP)
     H, W = dtm.shape
+    # The lake's surface: swissALTI3D holds lakes as one flat level (the lidar's own water returns scatter below it, as
+    # the laser enters the water), so take the commonest height of the low ground.
+    low = dtm[dtm < a.lake + 1.0]
+    if low.size > 100:
+        v, n = np.unique(np.round(low, 2), return_counts=True)
+        water_level = float(v[np.argmax(n)]) - a.lake
+    else:
+        water_level = 0.0
+    log("water level", round(water_level, 3), "m above --lake")
+    if a.bathy:
+        # The lake bed under the flat surface: swissBATHY3D (2 m, LN02 like swissALTI3D), sampled bilinearly.
+        bed = lake_bed(b, a.bathy, a.raw, W, H)
+        surf = a.lake + water_level
+        lake = (np.abs(dtm - surf) < 0.03) & np.isfinite(bed) & (bed < surf - 0.05)
+        dtm = np.where(lake, bed, dtm).astype(np.float32)
+        log("lake bed", int(lake.sum()), "cells, deepest", round(float(surf - dtm.min()), 1), "m")
     grid = np.pad(dtm, ((0, 1), (0, 1)), mode="edge") - a.lake
     grid.astype("<f4").tofile(os.path.join(a.out, "heights.r32"))
     log("heights", W + 1, H + 1, "range", float(grid.min()), float(grid.max()))
@@ -191,6 +244,13 @@ def main():
     # Lidar: swissSURFACE3D classes 2 ground, 3 vegetation, 6 building, 17 bridge.
     veg = np.full((H, W), -1e9, np.float32)
     bld = np.zeros((H, W), bool)
+    # Last returns per cell, on the ground and in vegetation: swissSURFACE3D flies leaf-off (early spring), when a bare
+    # broadleaf crown lets most pulses through to the ground and an evergreen one stops them. The leaf-off penetration
+    # split of deciduous and evergreen crowns: Kim, McGaughey, Andersen and Schreuder 2009 (Remote Sens. Environ.
+    # 113:1575); Reitberger et al. 2008 for single trees.
+    last_g = np.zeros((H, W), np.int32)
+    last_v = np.zeros((H, W), np.int32)
+    flown = []
     for t in tiles:
         z = stac_asset("ch.swisstopo.swisssurface3d", t, ".las|.laz", a.raw)
         las_path = z
@@ -211,15 +271,11 @@ def main():
         np.maximum.at(veg, (iy[v], ix[v]), zz[v].astype(np.float32))
         k = c == 6
         bld[iy[k], ix[k]] = True
-    # The lake's surface: swissALTI3D holds lakes as one flat level (the lidar's own water returns scatter below it, as
-    # the laser enters the water), so take the commonest height of the low ground.
-    low = dtm[dtm < a.lake + 1.0]
-    if low.size > 100:
-        v, n = np.unique(np.round(low, 2), return_counts=True)
-        water_level = float(v[np.argmax(n)]) - a.lake
-    else:
-        water_level = 0.0
-    log("water level", round(water_level, 3), "m above --lake")
+        last = np.asarray(l.return_number)[m] == np.asarray(l.number_of_returns)[m]
+        np.add.at(last_g, (iy[last & (c == 2)], ix[last & (c == 2)]), 1)
+        np.add.at(last_v, (iy[last & (c == 3)], ix[last & (c == 3)]), 1)
+        if hasattr(l, "gps_time") and m.any():
+            flown.append(float(np.median(np.asarray(l.gps_time)[m])))
     chm = np.where(veg > -1e8, veg - dtm, 0.0).astype(np.float32)
     chm = np.maximum(chm, 0.0)
 
@@ -302,9 +358,10 @@ def main():
     cls[green & ~canopy] = CLASS_GRASS
     cls[road_mask] = CLASS_ASPHALT
     # Under the canopy the photo shows leaves: take the nearest class seen from above.
+    # (Not from the road: a roadside crown would spread asphalt under itself.)
     hidden = canopy & ~road_mask
     if hidden.any():
-        idx = ndi.distance_transform_edt(hidden, return_distances=False, return_indices=True)
+        idx = ndi.distance_transform_edt(hidden | (cls == CLASS_ASPHALT), return_distances=False, return_indices=True)
         cls[hidden] = cls[idx[0][hidden], idx[1][hidden]]
     shore = ndi.binary_dilation(water, iterations=8) & ~water & (slope > 0.45) & ~road_mask
     cls[shore] = CLASS_ROCK
@@ -338,12 +395,31 @@ def main():
             rads.append(d)
         trees.append({"x": float(b[0] + (ix + 0.5) * SP), "y": float(b[3] - (iy + 0.5) * SP), "height": round(h, 2),
                       "crown": round(float(np.mean(rads)), 2)})
-    log("trees", len(trees))
+    # Leaf type per tree from the leaf-off penetration under the inner half of its crown: deciduous (0) where at least
+    # 60% of last returns reach the ground, evergreen (1) under 30%, unknown (2) between.
+    if flown:
+        import datetime
+        t = datetime.datetime(1980, 1, 6) + datetime.timedelta(seconds=float(np.median(flown)) + 1e9 - 18)
+        log("lidar flown about", t.date().isoformat(), "(adjusted GPS time)")
+    yy, xx = np.mgrid[0:H, 0:W]
+    for tr in trees:
+        cx, cy = (tr["x"] - b[0]) / SP - 0.5, (b[3] - tr["y"]) / SP - 0.5
+        r = max(2.0, 0.5 * tr["crown"] / SP)
+        x0, x1, y0, y1 = int(max(0, cx - r)), int(min(W, cx + r + 1)), int(max(0, cy - r)), int(min(H, cy + r + 1))
+        d = (xx[y0:y1, x0:x1] - cx) ** 2 + (yy[y0:y1, x0:x1] - cy) ** 2 <= r * r
+        g, v = int(last_g[y0:y1, x0:x1][d].sum()), int(last_v[y0:y1, x0:x1][d].sum())
+        pen = g / max(1, g + v)
+        tr["leaf_off_ground"] = round(pen, 2)
+        tr["leaf"] = 0 if pen >= 0.6 else (1 if pen < 0.3 else 2)
+    log("trees", len(trees), "deciduous", sum(t["leaf"] == 0 for t in trees), "evergreen",
+        sum(t["leaf"] == 1 for t in trees))
 
     # Breaklines: where the ground steps by more than 0.8 m within one sample (walls, quay edges), traced as chains
     # of step pixels; top and foot heights read a metre either side.
     gy, gx = np.gradient(dtm, SP)
-    step = (np.hypot(gx, gy) * SP > 0.8 * 0.5) & ~bld
+    # Not at buildings (swissALTI3D cuts them out, leaving steps at their footprints) and not on the lake bed.
+    land = (dtm - a.lake) > water_level + 0.3
+    step = (np.hypot(gx, gy) * SP > 0.8 * 0.5) & ~ndi.binary_dilation(bld, iterations=6) & ndi.binary_erosion(land, iterations=2)
     step = ndi.binary_opening(step, iterations=1) | step
     sk = skeletonize(step)
     lab = label(sk, connectivity=2)
@@ -351,12 +427,12 @@ def main():
     for rp in regionprops(lab):
         if rp.area * SP < 10.0:
             continue
-        pts = rp.coords  # (row, col)
-        # Order along the principal axis, then thin to about one point per 2 m.
-        c = pts - pts.mean(axis=0)
-        u = np.linalg.svd(c, full_matrices=False)[2][0]
-        order = np.argsort(c @ u)
-        pts = pts[order][:: max(1, int(2.0 / SP))]
+        # The skeleton's longest path (a wall's run, not its spurs), thinned to about one point per 2 m.
+        y0, x0 = rp.bbox[:2]
+        path = longest_path(rp.image)
+        if len(path) * SP < 10.0:
+            continue
+        pts = [(y0 + r, x0 + c) for (r, c) in path][:: max(1, int(2.0 / SP))]
         out = []
         for (iy, ix) in pts:
             nx, ny = gx[iy, ix], -gy[iy, ix]  # uphill in (E, N)
@@ -369,6 +445,10 @@ def main():
                 return float(dtm[min(max(py, 0), H - 1), min(max(px, 0), W - 1)] - a.lake)
             out.append({"x": e_, "y": n_, "top": hat(e_ + nx, n_ + ny), "bottom": hat(e_ - nx, n_ - ny),
                         "up": [float(nx), float(ny)]})
+        # A wall: at least 0.6 m between top and foot on average, and the top on one side all along.
+        drop = np.mean([q["top"] - q["bottom"] for q in out])
+        if drop < 0.6 or len(out) < 3:
+            continue
         lines.append(out)
     log("breaklines", len(lines))
 
