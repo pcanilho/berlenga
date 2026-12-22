@@ -328,6 +328,61 @@ float quick_hash(vec2 pos) {
 	return fract(magic.z * fract(dot(pos, magic.xy)));
 }
 
+// Receiver plane depth bias (Isidoro, "Shadow Mapping: GPU-based Tips and Techniques", GDC 2006; Unity's built-in
+// pipeline, UnityGetReceiverPlaneDepthBias). A PCF tap away from the pixel's own shadow-map position compares the stored
+// depth with the pixel's depth, but the receiver's surface is not at that depth there: on a face turned from the sun
+// some taps land behind its own surface and self-shadow, a per-pixel speckle (moire with the disk rotation) that any
+// tiny change of the geometry reshuffles. The receiver's plane in shadow space comes from the screen derivatives of the
+// view-space position (exact: a 2x2 quad always shades one triangle) through the cascade's matrix; each tap then compares
+// at the plane's depth under it. xy: depth change per atlas uv, z: a margin of one texel's depth change towards the light
+// (a hardware PCF tap compares one reference against four texel centres). The slope is capped at 10:1 in world units
+// (84 degrees), so faces edge-on to the sun do not push taps through nearby casters.
+vec3 directional_receiver_plane(mat4 p_matrix, vec3 p_vertex_ddx, vec3 p_vertex_ddy, vec2 p_texel, vec3 p_light_dir) {
+	vec3 du = (p_matrix * vec4(p_vertex_ddx, 0.0)).xyz;
+	vec3 dv = (p_matrix * vec4(p_vertex_ddy, 0.0)).xyz;
+	float det = du.x * dv.y - du.y * dv.x;
+	if (abs(det) < 1e-24) {
+		return vec3(0.0);
+	}
+	vec2 g = vec2(dv.y * du.z - du.y * dv.z, du.x * dv.z - dv.x * du.z) / det;
+	float uv_per_m = length(vec3(p_matrix[0].x, p_matrix[1].x, p_matrix[2].x));
+	float z_per_m = length(vec3(p_matrix[0].z, p_matrix[1].z, p_matrix[2].z));
+	float g_max = 10.0 * z_per_m / max(uv_per_m, 1e-12);
+	float g_len = length(g);
+	if (g_len > g_max) {
+		g *= g_max / g_len;
+	}
+	float towards_light = (p_matrix * vec4(p_light_dir, 0.0)).z >= 0.0 ? 1.0 : -1.0;
+	return vec3(g, towards_light * dot(p_texel, abs(g)));
+}
+
+half sample_directional_pcf_shadow_rp(texture2D shadow, vec2 shadow_pixel_size, vec4 coord, float taa_frame_count, vec3 p_plane) {
+	vec2 pos = coord.xy;
+	float depth = coord.z + p_plane.z;
+
+	if (sc_directional_soft_shadow_samples() == 0) {
+		return half(textureProj(sampler2DShadow(shadow, shadow_sampler), vec4(pos, depth, 1.0)));
+	}
+
+	mat2 disk_rotation;
+	{
+		float r = quick_hash(gl_FragCoord.xy + vec2(taa_frame_count * 5.588238)) * 2.0 * M_PI;
+		float sr = sin(r);
+		float cr = cos(r);
+		disk_rotation = mat2(vec2(cr, -sr), vec2(sr, cr));
+	}
+
+	float avg = 0.0;
+
+	SPEC_CONSTANT_LOOP_ANNOTATION
+	for (uint i = 0; i < sc_directional_soft_shadow_samples(); i++) {
+		vec2 offset = shadow_pixel_size * (disk_rotation * scene_data_block.data.directional_soft_shadow_kernel[i].xy);
+		avg += textureProj(sampler2DShadow(shadow, shadow_sampler), vec4(pos + offset, depth + dot(p_plane.xy, offset), 1.0));
+	}
+
+	return half(avg * (1.0 / float(sc_directional_soft_shadow_samples())));
+}
+
 half sample_directional_pcf_shadow(texture2D shadow, vec2 shadow_pixel_size, vec4 coord, float taa_frame_count) {
 	vec2 pos = coord.xy;
 	float depth = coord.z;
