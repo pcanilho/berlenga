@@ -98,7 +98,7 @@ void rt_texture_cone(in GeometryData geom, vec3 world_normal) {
 	if (nn <= 1e-24 || uv_area <= 1e-14) {
 		return;
 	}
-	rt_cone_uv_lod = 0.5 * log2(uv_area / sqrt(nn)) + rt_cone_footprint_log2;
+	rt_cone_uv_lod = 0.5 * log2(uv_area / sqrt(nn)) + rt_cone_footprint_log2 + log2(RT_TEXTURE_CONE_SCALE);
 
 	// Anisotropic footprint (JCGT 2021, sec. 4.3 / 5): the cone meets the triangle's plane in an ellipse,
 	// its minor axis the width across the ray and its major axis width / cos along the ray's projection.
@@ -118,8 +118,8 @@ void rt_texture_cone(in GeometryData geom, vec3 world_normal) {
 	}
 	vec3 major_dir = cross(plane_n, minor_dir);
 	float cos_plane = max(abs(dot(plane_n, dir)), 0.05);
-	vec3 major_axis = major_dir * (width / cos_plane);
-	vec3 minor_axis = minor_dir * width;
+	vec3 major_axis = major_dir * (RT_TEXTURE_CONE_SCALE * width / cos_plane);
+	vec3 minor_axis = minor_dir * (RT_TEXTURE_CONE_SCALE * width);
 	rt_cone_uv_dx = vec2(dot(grad_u, major_axis), dot(grad_v, major_axis));
 	rt_cone_uv_dy = vec2(dot(grad_u, minor_axis), dot(grad_v, minor_axis));
 	vec4 grads = vec4(rt_cone_uv_dx, rt_cone_uv_dy);
@@ -159,8 +159,8 @@ void rt_streaming_report(uint p_geometry_idx) {
 	vec2 dy;
 	if ((mat.flags & RT_MAT_FLAG_TRIPLANAR) != 0u) {
 		// Triplanar UVs are scaled world positions: the footprint across the ray (the sharper axis).
-		dx = vec2(rt_cone_width * mat.uv1_scale.x, 0.0);
-		dy = vec2(0.0, rt_cone_width * mat.uv1_scale.y);
+		dx = vec2(RT_TEXTURE_CONE_SCALE * rt_cone_width * mat.uv1_scale.x, 0.0);
+		dy = vec2(0.0, RT_TEXTURE_CONE_SCALE * rt_cone_width * mat.uv1_scale.y);
 	} else if (rt_cone_uv_grad) {
 		dx = rt_cone_uv_dx * mat.uv1_scale.xy;
 		dy = rt_cone_uv_dy * mat.uv1_scale.xy;
