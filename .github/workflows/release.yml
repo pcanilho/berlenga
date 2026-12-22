@@ -276,6 +276,7 @@ jobs:
           path: |
             berlenga-windows-*.zip
             hashes-windows*.md
+          retention-days: ${{ inputs.build_only && 14 || 3 }}
 
   macos:
     permissions:
@@ -368,6 +369,7 @@ jobs:
           path: |
             berlenga-macos-universal-*.zip
             hashes-macos.md
+          retention-days: ${{ inputs.build_only && 14 || 3 }}
 
   linux:
     permissions:
@@ -465,6 +467,7 @@ jobs:
             berlenga-linux-*.zip
             berlenga-gdextension-api-*.zip
             hashes-linux-*.md
+          retention-days: ${{ inputs.build_only && 14 || 3 }}
 
   # Export templates for Windows x86_64 and Linux x86_64/arm64, debug and release, with the same
   # modules as the editors (PhysX included). The publish job packs them into one .tpz.
@@ -564,6 +567,7 @@ jobs:
         with:
           name: template-${{ matrix.b.platform }}-${{ matrix.b.arch }}-${{ matrix.b.target }}${{ matrix.precision == 'double' && '-double' || '' }}
           path: tpl/
+          retention-days: ${{ inputs.build_only && 14 || 3 }}
 
   # Web, Android, macOS and iOS export templates. PhysX, Blast and Flow have no SDK for these
   # platforms, so the godot_physx module is left out of them (Jolt/Godot Physics remain).
@@ -650,6 +654,7 @@ jobs:
         with:
           name: template-${{ matrix.v.name }}-${{ matrix.target }}${{ matrix.precision == 'double' && '-double' || '' }}
           path: tpl/
+          retention-days: ${{ inputs.build_only && 14 || 3 }}
 
   android-libs:
     permissions:
@@ -714,7 +719,7 @@ jobs:
           name: android-libs-${{ matrix.target }}-${{ matrix.precision }}
           path: platform/android/java/lib/libs/
           # only the pack job reads these
-          retention-days: 3
+          retention-days: ${{ inputs.build_only && 14 || 3 }}
 
   android-templates:
     permissions:
@@ -782,6 +787,7 @@ jobs:
         with:
           name: template-android${{ matrix.precision == 'double' && '-double' || '' }}
           path: tpl/
+          retention-days: ${{ inputs.build_only && 14 || 3 }}
 
   apple-templates:
     permissions:
@@ -888,6 +894,7 @@ jobs:
         with:
           name: template-${{ matrix.platform }}
           path: tpl/
+          retention-days: ${{ inputs.build_only && 14 || 3 }}
 
   publish:
     permissions:
@@ -1037,3 +1044,24 @@ jobs:
           done
           echo "::error::Could not push the changelog move to main."
           exit 1
+
+      # Keep the newest three published build-* releases; delete drafts and older releases with their tags
+      # (Paulo, 22 Dec: old builds are not needed, and each carries several GB of assets). The site's What's new
+      # then lists the builds still released.
+      - name: Trim old releases
+        if: steps.publish.outputs.published == 'true' && !cancelled()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate \
+            --jq '.[] | select(.tag_name | startswith("build-")) | [.id, .tag_name, .draft, .created_at] | @tsv' |
+            sort -t$'\t' -k4,4r > releases.tsv
+          kept=0
+          while IFS=$'\t' read -r id tag draft created; do
+            if [ "$draft" = false ] && [ "$kept" -lt 3 ]; then
+              kept=$((kept + 1)); echo "keep $tag"; continue
+            fi
+            echo "delete $tag (draft=$draft, $created)"
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id" || echo "::warning::could not delete release $tag"
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" 2>/dev/null || true
+          done < releases.tsv
