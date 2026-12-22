@@ -988,11 +988,20 @@ float depth_r(vec2 world_xz, vec2 cuv_r) {
 	float d = grid_bspline(shore_depth_tex, cuv_r).r;
 #ifdef WATER_HAS_SHORE_GROUND
 	if (WF_SHORE_GROUND_ON) {
-		vec2 guv = (world_xz - shore_ground_rect.xy) / shore_ground_rect.zw;
-		if (guv.x >= 0.0 && guv.y >= 0.0 && guv.x <= 1.0 && guv.y <= 1.0) {
-			float g = texture(shore_ground_tex, guv).r;
-			if (g < 1.0e4) {
-				d = water_level - g;
+		// The four samples round the point, as _shore_ground_at() reads them on the CPU: none past the ground (a
+		// 1e5 sentinel). The texture's own bilinear filter blended the sentinel into the ground beside it, so the
+		// last tenth of a texel before the generated ground ended read a ground thousands of metres up (dry sand).
+		vec2 gsz = vec2(textureSize(shore_ground_tex, 0));
+		vec2 gp = (world_xz - shore_ground_rect.xy) / shore_ground_rect.zw * gsz - 0.5;
+		if (all(greaterThanEqual(gp, vec2(0.0))) && all(lessThanEqual(gp, gsz - 1.0))) {
+			ivec2 g0 = min(ivec2(gp), ivec2(gsz) - 2);
+			vec2 gf = gp - vec2(g0);
+			float ga = texelFetch(shore_ground_tex, g0, 0).r;
+			float gb = texelFetch(shore_ground_tex, g0 + ivec2(1, 0), 0).r;
+			float gc = texelFetch(shore_ground_tex, g0 + ivec2(0, 1), 0).r;
+			float gd = texelFetch(shore_ground_tex, g0 + ivec2(1, 1), 0).r;
+			if (max(max(ga, gb), max(gc, gd)) < 1.0e4) {
+				d = water_level - mix(mix(ga, gb, gf.x), mix(gc, gd, gf.x), gf.y);
 			}
 		}
 	}

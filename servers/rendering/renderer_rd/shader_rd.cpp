@@ -1251,7 +1251,12 @@ void ShaderRD::enable_group(int p_group) {
 	for (const RID &version_rid : version_owner.get_owned_list()) {
 		Version *version = version_owner.get_or_null(version_rid);
 		version->mutex->lock();
-		_compile_version_start(version, p_group);
+		// A version whose code changed since its last compile (dirty), or that has none yet, compiles every enabled
+		// group, this one included, when a variant is next asked for. Starting only this group here would clear dirty
+		// and leave the other groups' variants on the old code, while the material's uniform layout follows the new.
+		if (!version->dirty && !version->variants.is_empty()) {
+			_compile_version_start(version, p_group);
+		}
 		version->mutex->unlock();
 	}
 }

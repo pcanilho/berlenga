@@ -82,20 +82,6 @@
 #include "vehicle/physx_vehicle_3d.h"
 #include "vehicle/physx_vehicle_wheel_3d.h"
 #include "vehicle/physx_winch_3d.h"
-#include "water/physx_boat_3d.h"
-#include "water/physx_buoyancy_3d.h"
-#include "water/physx_live_water_3d.h"
-#include "water/physx_river_3d.h"
-#include "water/physx_sea_cave_water_3d.h"
-#include "water/physx_water_mist_3d.h"
-#include "water/physx_water_pusher_3d.h"
-#include "water/physx_water_spray_3d.h"
-#include "water/physx_water_surface_3d.h"
-#include "water/oasis_springs_3d.h"
-#include "water/physx_water_wake_3d.h"
-#include "water/physx_waterfalls_3d.h"
-#include "water/water_ripple_probe.h"
-#include "water/water_raster_reflections.h"
 
 #include "core/config/project_settings.h"
 #include "core/object/callable_mp.h"
@@ -159,20 +145,6 @@ void initialize_godot_physx_module(ModuleInitializationLevel p_level) {
 		GDREGISTER_CLASS(PhysXLensFlareSettings);
 		GDREGISTER_CLASS(PhysXLensFlare3D);
 		GDREGISTER_INTERNAL_CLASS(PhysXLensFlareEffect);
-		// Runtime-bridge MVP probe, not public API yet -- see water/water_ripple_probe.h.
-		GDREGISTER_CLASS(WaterRippleProbe);
-		GDREGISTER_CLASS(PhysXWaterSurface3D);
-		GDREGISTER_CLASS(OasisSprings3D);
-		GDREGISTER_CLASS(PhysXBuoyancy3D);
-		GDREGISTER_CLASS(PhysXRiver3D);
-		GDREGISTER_CLASS(PhysXBoat3D);
-		GDREGISTER_CLASS(PhysXWaterWake3D);
-		GDREGISTER_CLASS(PhysXWaterSpray3D);
-		GDREGISTER_CLASS(PhysXLiveWater3D);
-		GDREGISTER_CLASS(PhysXSeaCaveWater3D);
-		GDREGISTER_CLASS(PhysXWaterMist3D);
-		GDREGISTER_CLASS(PhysXWaterPusher3D);
-		GDREGISTER_CLASS(PhysXWaterfalls3D);
 		// Runtime-bridge MVP probe, not public API yet -- see vehicle/godot_physx_vehicle_probe.h.
 		GDREGISTER_CLASS(GodotPhysXVehicleProbe);
 		GDREGISTER_CLASS(PhysXVehicle3D);
@@ -230,7 +202,6 @@ void uninitialize_godot_physx_module(ModuleInitializationLevel p_level) {
 		PhysXLensFlareEffect::free_shared();
 		PhysXGIEffect::free_shared();
 		PXTGI3D::free_shared();
-		WaterRasterReflections::free_shared();
 	}
 #ifdef GODOT_PHYSX_FLOW
 	if (p_level == MODULE_INITIALIZATION_LEVEL_SCENE) {

@@ -236,6 +236,11 @@ bool sc_use_sdfgi() {
 	return (sc_packed_3() & 1U) != 0;
 }
 
+// Screen-space ambient occlusion (Environment.ssao_enabled), from the depth prepass.
+bool sc_use_ssao() {
+	return (sc_packed_3() & 2U) != 0;
+}
+
 // The froxel volumetric fog (rendering/environment/volumetric_fog/mobile/enabled).
 bool sc_use_volumetric_fog() {
 	return ((sc_packed_1() >> 31) & 1U) != 0;
@@ -250,14 +255,18 @@ layout(constant_id = 3) const bool sc_emulate_point_size = false;
 #ifdef POINT_SIZE_USED
 
 #define VERTEX_INDEX (sc_emulate_point_size ? gl_InstanceIndex : gl_VertexIndex)
-#define INSTANCE_INDEX (sc_emulate_point_size ? (gl_VertexIndex / 6) : gl_InstanceIndex)
+#define RAW_INSTANCE_INDEX (sc_emulate_point_size ? (gl_VertexIndex / 6) : gl_InstanceIndex)
 
 #else
 
 #define VERTEX_INDEX gl_VertexIndex
-#define INSTANCE_INDEX gl_InstanceIndex
+#define RAW_INSTANCE_INDEX gl_InstanceIndex
 
 #endif
+
+// INSTANCE_INDEX: the draw's instance, or for a GPU-culled MultiMesh the record its view's list names
+// (vertex_instance_index, set at the top of the vertex stage's main()).
+#define INSTANCE_INDEX vertex_instance_index
 
 // Like the luminance multiplier, but it is only for sky and reflection probes
 // since they are always LDR.
@@ -367,7 +376,7 @@ scene_data_block;
 
 struct InstanceData {
 	highp mat3x4 transform;
-	vec4 compressed_aabb_position_pad; // Only .xyz is used. .w is padding.
+	vec4 compressed_aabb_position_pad; // .xyz the compressed box; .w a GPU-culled MultiMesh's list offset + 1 (uint bits)
 	vec3 compressed_aabb_size_pad; // Only .xyz is used.
 	uint material_feedback_index; // Index into the material feedback buffer.
 	vec4 uv_scale;
@@ -423,6 +432,13 @@ layout(set = 1, binding = 9) uniform texture2D depth_buffer;
 layout(set = 1, binding = 10) uniform texture2D color_buffer;
 #define multiviewSampler sampler2D
 #endif // USE_MULTIVIEW
+
+// Screen-space ambient occlusion (Environment.ssao_enabled; docs/ideas/mobile-ssao-water.md), from the depth prepass.
+#ifdef USE_MULTIVIEW
+layout(set = 1, binding = 33) uniform texture2DArray ao_buffer;
+#else
+layout(set = 1, binding = 33) uniform texture2D ao_buffer;
+#endif
 
 layout(set = 1, binding = 11) uniform sampler decal_sampler;
 

@@ -4407,9 +4407,14 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 	}
 
 	const bool occlusion = c.view_occlusion && !p_paged;
+	// A surface drawn in the blended pass composites its records in their own order: its job keeps record order
+	// (multimesh_cull.glsl, MM_JOB_ORDERED), as the records draw with culling off. Its own job, so an opaque surface of
+	// the same instance keeps the cheaper unordered append (keyed apart by a constant over all 64 bits: the fields below
+	// already cover every bit).
+	const bool ordered = p_surface->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_ALPHA;
 	// Surfaces sorted per LOD keep their own job: their bands start at their own distances. A paged surface's job is
 	// its own too (no occlusion, one band).
-	const uint64_t key = (uint64_t(uintptr_t(inst)) << 16) ^ uint64_t(c.view_id & 0x7FFF) ^ (occlusion ? 0x8000 : 0) ^ (bands > 1 ? (uint64_t(p_surface->surface_index + 1) << 56) : 0) ^ (p_paged ? (uint64_t(p_surface->surface_index + 1) << 40) ^ (uint64_t(1) << 63) : 0);
+	const uint64_t key = (uint64_t(uintptr_t(inst)) << 16) ^ uint64_t(c.view_id & 0x7FFF) ^ (occlusion ? 0x8000 : 0) ^ (bands > 1 ? (uint64_t(p_surface->surface_index + 1) << 56) : 0) ^ (p_paged ? (uint64_t(p_surface->surface_index + 1) << 40) ^ (uint64_t(1) << 63) : 0) ^ (ordered ? uint64_t(0x9E3779B97F4A7C15) : 0);
 	uint32_t job_index;
 	const uint32_t *found = forced ? forced : c.job_of.getptr(key);
 	if (found) {
@@ -4430,7 +4435,9 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 			return 0;
 		}
 		// Two-phase prepass (step 5e): room for the records phase 1 hides, a count then the records.
-		const bool rejects = c.two_phase && c.view_recull && !occlusion && !p_paged;
+		// (Not an ordered job's: phase 2 appends past phase 1's records, out of record order. The blended pass draws after
+		// the colour pass's re-cull, which an ordered job runs whole.)
+		const bool rejects = c.two_phase && c.view_recull && !occlusion && !p_paged && !ordered;
 		const uint64_t entries = uint64_t(count) * bands + (rejects ? count + 1 : 0);
 		c.job_needed = uint32_t(MIN(MAX(uint64_t(c.job_needed), c.jobs.size() + c.job_spill + 1), uint64_t(UINT32_MAX)));
 		c.list_needed = uint32_t(MIN(MAX(uint64_t(c.list_needed), c.list_used + c.list_spill + entries), uint64_t(UINT32_MAX)));
@@ -4469,7 +4476,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		job.format_2d = layout.format_2d ? 1 : 0;
 		job.list_offset = c.list_used;
 		job.counter = c.jobs.size() * MM_CULL_MAX_BANDS;
-		job.flags = (occlusion ? 1 : 0) | (ranges && inst->fade_near ? 2 : 0) | (ranges && inst->fade_far ? 4 : 0) | (c.view_recull && !occlusion && !p_paged ? 8 : 0);
+		job.flags = (occlusion ? 1 : 0) | (ranges && inst->fade_near ? 2 : 0) | (ranges && inst->fade_far ? 4 : 0) | (c.view_recull && !occlusion && !p_paged ? 8 : 0) | (ordered ? 16 : 0);
 		job.range[0] = inst->fade_near_begin;
 		job.range[1] = inst->fade_near_end;
 		job.range[2] = inst->fade_far_begin;
@@ -4515,7 +4522,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		c.jobs.push_back(job);
 		c.job_multimesh.push_back(inst->data->base);
 		c.job_of.insert(key, job_index);
-		c.job_visible_ok.push_back(c.visible_filter_view && !c.view_shadow && !dag ? 1 : 0);
+		c.job_visible_ok.push_back(c.visible_filter_view && !c.view_shadow && !dag && !ordered ? 1 : 0); // blended: not in the prepass
 		c.job_visible_source.push_back(0xFFFFFFFF);
 	}
 
@@ -5019,6 +5026,11 @@ void RenderForwardClustered::_mm_cull_run_prepare(const LocalVector<uint32_t> &p
 	RD *rd = RD::get_singleton();
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	r_run = MultiMeshCull::CullRun();
+	for (uint32_t i : p_jobs) {
+		if (c.jobs[i].flags & 16) {
+			r_run.ordered.push_back(i); // MODE_ORDER after the cull (_mm_cull_run_dispatch())
+		}
+	}
 	c.batch_needed += p_jobs.size();
 	// Batched (Vulkanised 2026, "GPU driven rendering"; as the batched Instance State): ~400 dispatches of a few
 	// hundred records each left the GPU idle between them. Off: one dispatch per job (the A/B baseline).
@@ -5123,6 +5135,17 @@ void RenderForwardClustered::_mm_cull_run_dispatch(RD::ComputeListID p_list, con
 			c.stat_cull_dispatches++;
 		}
 		c.stat_cull_jobs += p_run.entry_count;
+	}
+	if (!p_run.ordered.is_empty()) {
+		// Blended MultiMeshes' lists in record order: one workgroup per job closes the holes its cull left.
+		rd->compute_list_add_barrier(p_list);
+		rd->compute_list_bind_compute_pipeline(p_list, c.pipeline_order);
+		rd->compute_list_bind_uniform_set(p_list, c.frame_set, 0);
+		for (uint32_t i : p_run.ordered) {
+			uint32_t push[8] = { i, 0, p_run_mode, 0, 0, 0, 0, 0 };
+			rd->compute_list_set_push_constant(p_list, push, sizeof(push));
+			rd->compute_list_dispatch(p_list, 1, 1, 1);
+		}
 	}
 }
 
@@ -5857,6 +5880,9 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 	//p_render_data->scene_data->subsurface_scatter_width = subsurface_scatter_size;
 	p_render_data->scene_data->calculate_motion_vectors = motion_vectors_required;
+	// Stochastic texture filtering needs something to average its choices over frames: TAA or a temporal upscaler
+	// (FSR2, MetalFX temporal, DLSS, DLAA). Never in reflection probes, which keep one frame.
+	p_render_data->scene_data->stochastic_filtering = !is_reflection_probe && GLOBAL_GET_CACHED(bool, "rendering/textures/stochastic_filtering") && (rb->get_use_taa() || RSE::scaling_3d_mode_type(rb->get_scaling_3d_mode()) == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL);
 	p_render_data->scene_data->directional_light_count = 0;
 	p_render_data->scene_data->opaque_prepass_threshold = 0.99f;
 
@@ -8913,7 +8939,9 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		RD::Uniform u;
 		u.binding = 47; // 43 is PR 441's cull lists, 44-46 Mega Geometry
 		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
-		u.append_id(page_feedback.get_uniform_rid());
+		// Depth-only passes (no render data: shadows, material and UV2 bakes) never write it: their own buffer, as for
+		// binding 42, so the frame graph does not order them after the colour pass through it.
+		u.append_id(p_render_data == nullptr ? page_feedback.get_unused_uniform_rid() : page_feedback.get_uniform_rid());
 		uniforms.push_back(u);
 	}
 	for (int i = 0; i < 2; i++) {
@@ -9140,6 +9168,14 @@ RID RenderForwardClustered::_setup_sdfgi_render_pass_uniform_set(RID p_albedo_te
 		v.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
 		v.append_id(shadow_views_bind.is_valid() ? shadow_views_bind : _shadow_views_buffer(0));
 		uniforms.push_back(v);
+	}
+	{
+		// Page feedback: the SDF pass is depth-only and never writes it, but its shader declares the binding.
+		RD::Uniform u;
+		u.binding = 47;
+		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		u.append_id(page_feedback.get_unused_uniform_rid());
+		uniforms.push_back(u);
 	}
 
 	if (scene_shader.default_shader_sdfgi_rd.is_null()) {
@@ -10678,6 +10714,7 @@ RenderForwardClustered::RenderForwardClustered() {
 		modes.push_back("\n#define MODE_CLUSTER_FILL\n");
 		modes.push_back("\n#define MODE_MARK\n");
 		modes.push_back("\n#define MODE_CULL\n#define MM_CULL_BATCHED\n"); // One dispatch per run, MultiMeshes by address.
+		modes.push_back("\n#define MODE_ORDER\n"); // Blended MultiMeshes' lists back in record order.
 		mm_cull.shader.initialize(modes);
 		const bool batched_cull = RD::get_singleton()->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS);
 		if (!batched_cull) {
@@ -10692,6 +10729,7 @@ RenderForwardClustered::RenderForwardClustered() {
 		mm_cull.pipeline_cluster = RD::get_singleton()->compute_pipeline_create(mm_cull.shader.version_get_shader(mm_cull.shader_version, 2));
 		mm_cull.pipeline_cluster_fill = RD::get_singleton()->compute_pipeline_create(mm_cull.shader.version_get_shader(mm_cull.shader_version, 3));
 		mm_cull.pipeline_mark = RD::get_singleton()->compute_pipeline_create(mm_cull.shader.version_get_shader(mm_cull.shader_version, 4));
+		mm_cull.pipeline_order = RD::get_singleton()->compute_pipeline_create(mm_cull.shader.version_get_shader(mm_cull.shader_version, 6));
 		mm_cull.cluster_supported = RD::get_singleton()->has_feature(RD::SUPPORTS_DRAW_INDIRECT_COUNT);
 		// A lone mesh's cluster job has no records: set 1 gets a stand-in.
 		{

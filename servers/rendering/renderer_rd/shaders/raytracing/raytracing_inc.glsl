@@ -66,6 +66,47 @@ struct RTShadowCallData {
 #define RT_SHADOW_CALL_IGNORE 0u // The light goes on past it (throughput updated).
 #define RT_SHADOW_CALL_ACCEPT 1u // It blocks the ray.
 
+#if defined(RT_STAGE_SHADE) && defined(RT_STAGE_CLOSEST_HIT)
+// rendering/pathtracing/path_core 2 (wavefront): a material's shade kernel, its closest hit's code compiled as a compute
+// shader (scene_raytracing_raygen.glsl #[closest_hit], RT_STAGE_CLOSEST_HIT stays set). It shades a hit the extend pass
+// recorded (rt_wf_record()), so the hit built-ins are the record's, set by the kernel's main() before the hit's code runs:
+// the same values the closest hit would have read, so the same shading.
+int rt_sh_custom_index = 0;
+int rt_sh_geometry_index = 0;
+int rt_sh_primitive = 0;
+int rt_sh_cluster = -1;
+int rt_sh_instance = 0;
+uint rt_sh_hit_kind = 0xFEu;
+float rt_sh_hit_t = 0.0;
+mat4x3 rt_sh_object_to_world = mat4x3(1.0);
+mat4x3 rt_sh_world_to_object = mat4x3(1.0);
+vec3 rt_sh_ray_origin = vec3(0.0);
+vec3 rt_sh_ray_dir = vec3(0.0, 0.0, 1.0);
+uvec2 rt_sh_pixel = uvec2(0u);
+#define gl_HitTEXT rt_sh_hit_t
+#define gl_WorldRayOriginEXT rt_sh_ray_origin
+#define gl_WorldRayDirectionEXT rt_sh_ray_dir
+#define gl_ObjectToWorldEXT rt_sh_object_to_world
+#define gl_WorldToObjectEXT rt_sh_world_to_object
+#define gl_PrimitiveID rt_sh_primitive
+#define gl_InstanceCustomIndexEXT rt_sh_custom_index
+#define gl_GeometryIndexEXT rt_sh_geometry_index
+#define gl_InstanceID rt_sh_instance
+#define gl_HitKindEXT rt_sh_hit_kind
+#define gl_ClusterIDNV rt_sh_cluster
+#define gl_HitKindFrontFacingTriangleEXT 0xFEu
+#define gl_HitKindBackFacingTriangleEXT 0xFFu
+// As the extend pass launched it: the band's rows from offset_y, the frame's columns in the launch's word 6 (as the
+// path core's passes carry it), so RT_LAUNCH_ID and RT_LAUNCH_SIZE are the pixel's and the frame's.
+#define gl_LaunchIDEXT uvec3(rt_sh_pixel.x, rt_sh_pixel.y - rt_launch_band.offset_y, 0u)
+#define gl_LaunchSizeEXT uvec3(rt_launch_band.orca_width_seed & 0xffffu, rt_launch_band.height, 1u)
+// No nested traces in a compute shader: the hit's shadow and sky rays wait for the resume pass (rt_shadow_resolve(),
+// rt_sky_visibility()), and these switches are never on where the wavefront runs (RenderRaytracing::path_wavefront_wanted()).
+#undef USE_SER
+#undef USE_RAY_QUERY_SHADOWS
+#undef RT_INLINE_SHADOW_CALLABLES
+#endif
+
 #ifdef RT_STAGE_CALLABLE
 // The shadow callable (scene_raytracing_raygen.glsl #[callable]) runs a hit group's any-hit for a ray query candidate:
 // the hit's built-ins come from its callable data, copied into these by its main().
