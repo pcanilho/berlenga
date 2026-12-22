@@ -4400,3 +4400,55 @@ lips match (the remaining pixel differences are spray particles, which differ ru
   rates, not shape; a lead for the spray if it ever follows the splash sheet.
 - Crest spacing (`breakers_crest_spacing`, 0.2 m): 0.1 m gives about 1.3x the rings on the curl view.
 
+
+## River water is not pure water (22 Dec, the far shallow river read as land)
+
+A smooth reach 0.5 m deep, seen 300 to 1000 m away at about 23 degrees, showed its bed (RGB 99, 91, 77) and read as
+land. At that angle the surface reflects only about 8% (Fresnel), so what the eye gets is nearly all the light coming
+up out of the water. Two things were wrong with that light, in raster and path tracer alike.
+
+### 1. The water was nearly pure
+
+The river took pure water plus a hand-set tint (absorption 0.6, 0.14, 0.1 per metre, scattering 0.09). Real rivers
+carry dissolved organic matter (CDOM, the tea colour) and a fine wash load at every flow, and those dominate their
+optics:
+
+- **Dissolved organic matter.** The median absorption at 440 nm over 110 Waikato river sites, 2018-2023, is 0.96 per
+  metre (Waikato Regional Council, Regional river water quality monitoring programme: data report 2023, TR24-09, 2024).
+  The spectrum is not one exponential: Brezonik et al. 2015 (Remote Sensing of Environment 157, 199-215) fit 400-460
+  nm and 460-650 nm apart; for waters under 5 per metre at 440 nm, S = 0.0088 and 0.009 per nm. At the bands (650, 550,
+  450 nm) 0.96 gives 0.15, 0.36 and 0.88 per metre: far more than pure water in the green and blue (0.065, 0.02).
+- **Wash load, from clarity.** Black disc visibility is 4.8 over the beam attenuation at 550 nm (Davies-Colley 1988;
+  Zaneveld and Pegau 2003). In 96 New Zealand rivers at baseflow it spans 0.25 to 10.75 m, 7% under 1.2 m and 31% over
+  4 m, and suspended matter gives 87% of the attenuation on average (Davies-Colley and Close 1990, Hydrobiologia 208,
+  "Water colour and clarity of New Zealand rivers under baseflow conditions"). Default 3 m, about the middle: c(550) =
+  1.6 per metre; less pure water and the CDOM leaves 1.2 for particles, taken as mineral fines at their own absorption
+  and scattering per kg/m3 (water_sediment.h, Babin et al. 2003): about 5.5 mg/L, the turbidity of a few NTU those
+  surveys report.
+- **Pure water** itself now: Pope and Fry 1997 absorption (0.36, 0.065, 0.02) and Morel 1974 scattering (0.0022 at 500
+  nm, as lambda^-4.32: 0.0007, 0.0015, 0.0035).
+
+Built: `PhysXRiver3D.dissolved_organic_absorption` (440 nm, per metre, 0.96) and `clarity` (black disc, m, 3; 0 = no
+wash load). The wash load adds to the sediment contract's load, so a flood still browns it on top. A peat or blackwater
+stream is 5-25 per metre (Brezonik et al. 2015); a glacial river's clarity is under 0.5 m; a spring-fed chalk stream's
+over 5.
+
+### 2. The light out of the water was 1.78 times too bright
+
+Radiance crossing from water into air spreads into a solid angle n squared larger, so the radiance above is the
+radiance below over n^2 = 1.78 (Nicodemus 1963; Mobley 1994, Light and Water, 4.3; Veach 1997, 5.2). This is the bulk of
+why a wet or submerged bed reads darker than the same bed dry: Lekner and Dorf 1988's 1 - p, p = 0.475, is the same
+factor with the surface's mean reflectance. Neither renderer had it:
+
+- **Path tracer.** The refraction lobe left the eta^2 scale out, "it cancels once a path leaves the medium again". It
+  does for a path that leaves through the surface by the lobe, but not for light found by next event estimation in the
+  water: the sun and lamps through the surface come in as irradiance (power), which is right as it is. So the bed and
+  the water's own sun-lit glow came out n^2 too bright from the air, while the sky-in-water estimate
+  (`rt_water_sky_direct`), which also left n^2 out, happened to cancel. Now the lobe carries PBRT's radiance-mode scale
+  (n_i / n_t)^2 (not for caustic photons, which carry power), and the sky-in-water estimate takes its n^2.
+- **Raster.** `water_clear_through_ex()` (bed, its caustics, in-scattered sun and sky, the turbid two-stream) and
+  `water_lamp_beams()` now return their light over n^2; the underwater surface's view up through Snell's window takes
+  n^2. The surface's own transmittance stays the blend's.
+
+Left to the path tracer only: the light the surface reflects back down onto the bed (1 / (1 - 0.48 R), a few percent
+over a dark bed).

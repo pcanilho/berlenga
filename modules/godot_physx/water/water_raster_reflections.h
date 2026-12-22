@@ -382,7 +382,8 @@ vec3 water_lamp_beams(vec3 p_s, vec3 t, float p_len, float p_level, vec3 p_st, v
 		}
 		total += raster_lamp_color[i].rgb * sum;
 	}
-	return max(p_sc, vec3(0.0)) * total;
+	// Seen from the air: over n squared, as water_clear_through_ex()'s light.
+	return max(p_sc, vec3(0.0)) * total * (1.0 / (1.333 * 1.333));
 }
 
 // The bed seen through clear water was lit on the screen by each lamp as if in air: straight, undimmed. Its lamp
@@ -694,7 +695,15 @@ vec3 water_clear_through_ex(sampler2D p_screen, sampler2D p_depth, vec3 p_s, vec
 		seen = mix(seen, scr * (1.0 - held), turbid);
 		r_seen = seen;
 	}
-	return seen + single;
+	// Everything above is radiance under the surface. Crossing it into air the light spreads into a solid angle n
+	// squared larger, so the radiance the eye gets is the radiance below over n squared (the n-squared law of radiance:
+	// Nicodemus 1963; Mobley 1994, Light and Water, 4.3; the same factor Lekner and Dorf 1988 give as 1 - p for a
+	// wetted surface, and why a submerged bed reads darker than the same bed dry). The surface's own transmittance is
+	// the blend's (the reflection's alpha). The light the surface sends back down onto the bed again is the path
+	// tracer's (a few percent over a dark bed: 1 / (1 - 0.48 R)).
+	const float INV_N2 = 1.0 / (1.333 * 1.333);
+	r_seen *= INV_N2;
+	return (seen + single) * INV_N2;
 }
 
 // The mirror ray from view-space point p_vtx (normal p_n) marched over the screen's depth (screen_reflections):
