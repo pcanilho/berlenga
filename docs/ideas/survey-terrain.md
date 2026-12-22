@@ -143,12 +143,30 @@ one side and bottom on the other), and the wall between the two edges is its own
 line's side height (3dfier's soft-to-hard stitching), since a surveyed DEM smears a wall over a cell. Far levels draw
 the plain grid. Details below are fixed when it is built.
 
-## Item 4: drawn lines (later)
+## Item 4: drawn lines
 
 Road paint and slab joints as a distance-field mask sampled in the material: sharp close up from a coarse texture.
-Known techniques: Green 2007 (Valve, alpha-tested magnification), multi-channel SDF for corners (Chlumsky 2015, Sloup
-2018), Hlynka and Mould GI 2026 (relative SDF keeps thin lines through downsampling). Researched in full before it is
-built.
+
+What others do (research, 22 Dec 2026, newest first):
+
+- Hlynka and Mould, "Multi-Colour Distance Fields", Graphics Interface 2026: a one-channel field (RelSDF) that stores
+  the distance to the nearest line centre scaled by that line's own width, so 1 to 2 texel lines survive a cutoff
+  that erases them in a plain SDF. It still rounds sharp corners and shows wavy edges on thin lines; corners are left
+  to MSDF.
+- Chlumsky, "Shape Decomposition for Multi-channel Distance Fields" (2015) and msdfgen: three channels whose median
+  keeps sharp corners under bilinear filtering; Sloup 2018 for its construction.
+- Green, "Improved Alpha-Tested Magnification for Vector Textures and Special Effects", SIGGRAPH 2007 (Valve): one
+  channel, an alpha test at 0.5 with a smoothstep over the screen-space derivative for antialiasing.
+- Games draw road paint as spline decals (Activision, Advances 2023: splined decals for roads), which costs a draw per
+  decal and a decal pass; the material route reads one texture in the ground's own shader.
+
+Chosen design: survey markings are vectors (a centre line, a width, a dash pattern), so the engine bakes the field
+itself and does not need a general shape decomposition. Each texel stores two signed distances in metres: across the
+stroke to its edge, and along it to the nearest dash end. Both are linear over a texel, so bilinear filtering
+reproduces them exactly, and max(across, along) is the exact rectangle distance with square corners (the same
+reason MSDF's median keeps corners, with two channels because a dash has two pairs of parallel sides). The
+material thresholds at 0 with Green's derivative smoothstep. Where two strokes overlap a texel the nearer wins, as
+in any SDF bake. To be built after item 3 merges.
 
 ## Sources
 
@@ -170,3 +188,6 @@ built.
 - Esri, ArcGIS terrain dataset surface feature types (hardline, softline) docs.
 - Kidner, Ware, Sparkes and Jones, "Multiscale Terrain and Topographic Modelling with the Implicit TIN", Transactions
   in GIS 4(4), 2000.
+- Hlynka and Mould, "Multi-Colour Distance Fields", Graphics Interface 2026.
+- Chlumsky, "Shape Decomposition for Multi-channel Distance Fields", 2015; msdfgen.
+- Green, "Improved Alpha-Tested Magnification for Vector Textures and Special Effects", SIGGRAPH 2007 courses.

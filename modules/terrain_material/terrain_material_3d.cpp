@@ -621,6 +621,9 @@ float tm_gc_grain(vec2 p_world, float s, float cover, out float tone, out vec3 g
 			c += vformat("uniform sampler2D tm_%s_height_tex : hint_default_black, filter_linear_mipmap, repeat_enable;\n", LAYER_NAMES[i]);
 		}
 	}
+	if (marking_texture.is_valid()) {
+		c += "uniform sampler2D tm_mk_map : filter_linear, repeat_disable;\nuniform vec4 tm_mk_rect = vec4(0.0, 0.0, 1.0, 1.0);\nuniform vec4 tm_mk_paint[16];\n";
+	}
 	// The surface class map (docs/ideas/survey-terrain.md, item 1): the targets' index map, with mips by the most common
 	// target (_rebuild_class_targets), the surface slots its table uses, and the tint map.
 	const int sf_used = _used_surfaces();
@@ -3856,6 +3859,31 @@ TM_SC_TINT	sn = normalize(wn + dn);
 	}
 )";
 	}
+	if (marking_texture.is_valid()) {
+		// Drawn lines (docs/ideas/survey-terrain.md, item 4): the stroke's rectangle distance from its two baked
+		// distances, exact under bilinear filtering (each is linear over a texel), so edges and dash ends stay sharp;
+		// antialiased over the pixel's footprint (Green 2007). A stroke thinner than the footprint is drawn a footprint
+		// wide at its share of it (phone-wire AA, Persson 2012), so far lines fade instead of breaking up. Not in the
+		// virtual texture's pages (IN_BAKE_PASS): they are drawn over them at the pixel's own resolution.
+		c += R"(	if (!IN_BAKE_PASS) {
+		vec2 mk_uv = (wp.xz - tm_mk_rect.xy) / tm_mk_rect.zw;
+		if (all(greaterThanEqual(mk_uv, vec2(0.0))) && all(lessThanEqual(mk_uv, vec2(1.0)))) {
+			vec4 mk = textureLod(tm_mk_map, mk_uv, 0.0);
+			float mk_aa = max(tm_fp0, 1e-4);
+			float mk_we = max(2.0 * mk.b, mk_aa);
+			float mk_d = max(abs(mk.r) - 0.5 * mk_we, mk.g);
+			float mk_cov = (1.0 - smoothstep(-0.5 * mk_aa, 0.5 * mk_aa, mk_d)) * min(2.0 * mk.b / mk_we, 1.0);
+			if (mk_cov > 1e-3) {
+				ivec2 mk_sz = textureSize(tm_mk_map, 0);
+				vec4 mk_p = tm_mk_paint[clamp(int(texelFetch(tm_mk_map, clamp(ivec2(mk_uv * vec2(mk_sz)), ivec2(0), mk_sz - 1), 0).a + 0.5), 0, 15)];
+				albedo = mix(albedo, mk_p.rgb, mk_cov);
+				rough = mix(rough, mk_p.a, mk_cov);
+				porosity = mix(porosity, 0.0, mk_cov); // a sealed film
+			}
+		}
+	}
+)";
+	}
 	if (ground_deform_enabled) {
 		// The ground's pore water (GroundSurface3D's wet map: a wet margin round still water, runoff, the swash) on the
 		// terrain past the patch, as the path tracer already draws it (g_wet): never wetted twice with the rain's.
@@ -4327,6 +4355,16 @@ void TerrainMaterial3D::_update_params() {
 				set_shader_parameter("tm_" + n + "_height_tex", l->get_height_texture());
 			}
 		}
+	}
+	if (marking_texture.is_valid()) {
+		set_shader_parameter("tm_mk_map", marking_texture);
+		set_shader_parameter("tm_mk_rect", Vector4(marking_baked_rect.position.x, marking_baked_rect.position.y, marking_baked_rect.size.x, marking_baked_rect.size.y));
+		PackedVector4Array paint;
+		for (int i = 0; i < 16; i++) {
+			const Color c = i < int(marking_palette.size()) ? marking_palette[i] : Color(0, 0, 0, 1);
+			paint.push_back(Vector4(c.r, c.g, c.b, c.a));
+		}
+		set_shader_parameter("tm_mk_paint", paint);
 	}
 	if (class_targets_texture.is_valid()) {
 		set_shader_parameter("tm_sc_map", class_targets_texture);
@@ -4824,6 +4862,94 @@ float TerrainMaterial3D::get_surface_plant_share_at(const Vector3 &p_position) c
 	return total > 1e-6f ? grow / total : 1.0f;
 }
 
+void TerrainMaterial3D::set_markings(const TypedArray<TerrainMarking> &p_markings) {
+	markings = p_markings;
+	bake_markings();
+}
+
+void TerrainMaterial3D::set_marking_rect(const Rect2 &p_rect) {
+	marking_rect = p_rect;
+	bake_markings();
+}
+
+void TerrainMaterial3D::set_marking_texel(float p_metres) {
+	marking_texel = MAX(p_metres, 0.005f);
+	bake_markings();
+}
+
+// The field over marking_rect (or the markings' bounds, grown by a metre), at marking_texel metres or coarser where
+// that would pass 4096 texels a side. Paints in linear colour.
+void TerrainMaterial3D::bake_markings() {
+	Ref<Image> img;
+	Ref<ImageTexture> tex;
+	LocalVector<Color> palette;
+	Rect2 r = marking_rect;
+	if (!markings.is_empty()) {
+		if (r.size.x <= 0.0f || r.size.y <= 0.0f) {
+			r = TerrainMarking::bounds(markings).grow(1.0f);
+		}
+		const float tx = MAX(marking_texel, float(MAX(r.size.x, r.size.y)) / 4096.0f);
+		const int w = MAX(1, int(Math::ceil(r.size.x / tx)));
+		const int h = MAX(1, int(Math::ceil(r.size.y / tx)));
+		r.size = Vector2(w * tx, h * tx);
+		img = TerrainMarking::bake(markings, r, w, h, palette);
+		for (Color &c : palette) {
+			const float rough = c.a;
+			c = c.srgb_to_linear();
+			c.a = rough;
+		}
+		if (img.is_valid()) {
+			tex = ImageTexture::create_from_image(img);
+		}
+	}
+	const bool had = marking_texture.is_valid();
+	{
+		RWLockWrite guard(class_lock);
+		marking_image = img;
+		marking_palette = palette;
+		marking_baked_rect = r;
+	}
+	marking_texture = tex;
+	if (tex.is_valid() && !ground_color_registered) {
+		WorldContracts::register_ground_color(this);
+		ground_color_registered = true;
+	}
+	if (had != tex.is_valid()) {
+		update_shader();
+	} else {
+		_update_params();
+	}
+	emit_changed();
+}
+
+// The paint over a point (its nearest texel, as the shader at full size), 0 or 1; under the class lock.
+float TerrainMaterial3D::_marking_at(const Vector2 &p_xz, Color &r_paint) const {
+	if (marking_image.is_null() || marking_baked_rect.size.x <= 0.0f) {
+		return 0.0f;
+	}
+	const Vector2 uv = (p_xz - marking_baked_rect.position) / marking_baked_rect.size;
+	if (uv.x < 0.0f || uv.y < 0.0f || uv.x > 1.0f || uv.y > 1.0f) {
+		return 0.0f;
+	}
+	const int w = marking_image->get_width(), h = marking_image->get_height();
+	const Color m = marking_image->get_pixel(CLAMP(int(uv.x * w), 0, w - 1), CLAMP(int(uv.y * h), 0, h - 1));
+	if (MAX(Math::abs(m.r) - m.b, m.g) >= 0.0f) {
+		return 0.0f;
+	}
+	const int pi = CLAMP(int(m.a + 0.5f), 0, MAX(0, int(marking_palette.size()) - 1));
+	if (marking_palette.is_empty()) {
+		return 0.0f;
+	}
+	r_paint = marking_palette[pi];
+	return 1.0f;
+}
+
+float TerrainMaterial3D::get_marking_coverage_at(const Vector3 &p_position) const {
+	RWLockRead guard(class_lock);
+	Color paint;
+	return _marking_at(Vector2(p_position.x, p_position.z), paint);
+}
+
 // A scan's map from a file (no import: the art folders are .gdignore'd), mipmapped; grey keeps only its luminance
 // (a green grass scan as the fibre detail of straw, whose colour the layer sets).
 static Ref<Texture2D> _tm_scan_texture(const String &p_path, bool p_normal, bool p_grey) {
@@ -5053,14 +5179,18 @@ Color TerrainMaterial3D::contract_ground_albedo_at(const Vector3 &p_position) co
 	float cw[TARGET_MAX];
 	float rules = 1.0f;
 	Color tint(0, 0, 0, 0);
+	Color paint;
+	float painted = 0.0f;
 	{
 		RWLockRead guard(class_lock);
 		_class_weights_at(Vector2(p_position.x, p_position.z), cw, rules);
 		tint = _tint_at(Vector2(p_position.x, p_position.z));
+		painted = _marking_at(Vector2(p_position.x, p_position.z), paint);
 	}
 	auto finish = [&](const Color &p_c) -> Color {
-		// The tint map's colour is the mean: the blend's own mean gives way to it by its alpha.
-		return tint.a > 0.0f ? Color(Math::lerp(p_c.r, tint.r, tint.a), Math::lerp(p_c.g, tint.g, tint.a), Math::lerp(p_c.b, tint.b, tint.a), p_c.a) : p_c;
+		// The tint map's colour is the mean: the blend's own mean gives way to it by its alpha. Paint over both, sealed.
+		const Color t = tint.a > 0.0f ? Color(Math::lerp(p_c.r, tint.r, tint.a), Math::lerp(p_c.g, tint.g, tint.a), Math::lerp(p_c.b, tint.b, tint.a), p_c.a) : p_c;
+		return painted > 0.0f ? Color(paint.r, paint.g, paint.b, 0.0f) : t;
 	};
 	const TerrainGenerator3D *gen = Object::cast_to<TerrainGenerator3D>(ObjectDB::get_instance(generator_id));
 	if (!gen || !gen->has_result()) {
@@ -5220,6 +5350,15 @@ void TerrainMaterial3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_surface_plant_share", "surface", "share"), &TerrainMaterial3D::set_surface_plant_share);
 	ClassDB::bind_method(D_METHOD("get_surface_plant_share", "surface"), &TerrainMaterial3D::get_surface_plant_share);
 	ClassDB::bind_method(D_METHOD("has_surface_classes"), &TerrainMaterial3D::has_surface_classes);
+	ClassDB::bind_method(D_METHOD("set_markings", "markings"), &TerrainMaterial3D::set_markings);
+	ClassDB::bind_method(D_METHOD("get_markings"), &TerrainMaterial3D::get_markings);
+	ClassDB::bind_method(D_METHOD("set_marking_rect", "rect"), &TerrainMaterial3D::set_marking_rect);
+	ClassDB::bind_method(D_METHOD("get_marking_rect"), &TerrainMaterial3D::get_marking_rect);
+	ClassDB::bind_method(D_METHOD("set_marking_texel", "metres"), &TerrainMaterial3D::set_marking_texel);
+	ClassDB::bind_method(D_METHOD("get_marking_texel"), &TerrainMaterial3D::get_marking_texel);
+	ClassDB::bind_method(D_METHOD("bake_markings"), &TerrainMaterial3D::bake_markings);
+	ClassDB::bind_method(D_METHOD("get_marking_field"), &TerrainMaterial3D::get_marking_field);
+	ClassDB::bind_method(D_METHOD("get_marking_coverage_at", "position"), &TerrainMaterial3D::get_marking_coverage_at);
 	ClassDB::bind_method(D_METHOD("get_surface_class_at", "position"), &TerrainMaterial3D::get_surface_class_at);
 	ClassDB::bind_method(D_METHOD("get_surface_plant_share_at", "position"), &TerrainMaterial3D::get_surface_plant_share_at);
 	ClassDB::bind_method(D_METHOD("get_surface_weights_at", "position"), &TerrainMaterial3D::get_surface_weights_at);
@@ -5235,6 +5374,10 @@ void TerrainMaterial3D::_bind_methods() {
 	for (int i = 0; i < OVERLAY_MAX; i++) {
 		ADD_PROPERTYI(PropertyInfo(Variant::OBJECT, String(OVERLAY_NAMES[i]) + "_scan", PROPERTY_HINT_RESOURCE_TYPE, "TerrainMaterialLayer"), "set_overlay", "get_overlay", i);
 	}
+	ADD_GROUP("Markings", "marking");
+	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "markings", PROPERTY_HINT_ARRAY_TYPE, MAKE_RESOURCE_TYPE_HINT("TerrainMarking")), "set_markings", "get_markings");
+	ADD_PROPERTY(PropertyInfo(Variant::RECT2, "marking_rect", PROPERTY_HINT_NONE, "suffix:m"), "set_marking_rect", "get_marking_rect");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "marking_texel", PROPERTY_HINT_RANGE, "0.005,1,0.005,or_greater,suffix:m"), "set_marking_texel", "get_marking_texel");
 	ADD_GROUP("Surface classes", "");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "surface_class_map", PROPERTY_HINT_RESOURCE_TYPE, "Image"), "set_surface_class_map", "get_surface_class_map");
 	ADD_PROPERTY(PropertyInfo(Variant::RECT2, "surface_class_rect", PROPERTY_HINT_NONE, "suffix:m"), "set_surface_class_rect", "get_surface_class_rect");

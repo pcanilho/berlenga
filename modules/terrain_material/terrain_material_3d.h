@@ -22,6 +22,7 @@
 #include "core/os/rw_lock.h"
 #include "scene/resources/image_texture.h"
 #include "scene/resources/texture.h"
+#include "terrain_marking.h"
 
 #include "modules/world/world_contracts.h"
 
@@ -155,6 +156,16 @@ private:
 	Ref<ImageTexture> surface_tint_texture;
 	Ref<Image> tint_image; // RGBA8 copy for the CPU contract
 	float surface_plant_share[SURFACE_MAX] = {}; // the share of each species' density that grows on each surface slot
+	// Drawn lines (docs/ideas/survey-terrain.md, item 4): the markings, baked over marking_rect (their bounds when it is
+	// empty) at marking_texel metres into a two-distance field, and their paints.
+	TypedArray<TerrainMarking> markings;
+	Rect2 marking_rect;
+	float marking_texel = 0.05f;
+	Rect2 marking_baked_rect;
+	Ref<Image> marking_image;
+	Ref<ImageTexture> marking_texture;
+	LocalVector<Color> marking_palette;
+	float _marking_at(const Vector2 &p_xz, Color &r_paint) const;
 	mutable RWLock class_lock; // the class and tint images, read by placement threads through the contracts
 	void _rebuild_class_targets();
 	int _used_surfaces() const;
@@ -258,6 +269,15 @@ public:
 	Ref<Image> get_surface_tint_map() const { return surface_tint_map; }
 	void set_surface_tint_rect(const Rect2 &p_rect);
 	Rect2 get_surface_tint_rect() const { return surface_tint_rect; }
+	void set_markings(const TypedArray<TerrainMarking> &p_markings);
+	TypedArray<TerrainMarking> get_markings() const { return markings; }
+	void set_marking_rect(const Rect2 &p_rect);
+	Rect2 get_marking_rect() const { return marking_rect; }
+	void set_marking_texel(float p_metres);
+	float get_marking_texel() const { return marking_texel; }
+	void bake_markings();
+	Ref<Image> get_marking_field() const { return marking_image; }
+	float get_marking_coverage_at(const Vector3 &p_position) const;
 	void set_surface_plant_share(Surface p_surface, float p_share);
 	float get_surface_plant_share(Surface p_surface) const;
 	bool has_surface_classes() const { return class_targets.is_valid(); }

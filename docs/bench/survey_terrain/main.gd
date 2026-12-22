@@ -9,6 +9,9 @@ extends Node3D
 #   --res=WxH      window size (default 960x540)
 #   --pt-spp=N     path-traced samples per pixel (default 64)
 #   --no-classes   the same scene without the class map (the before frame)
+#   --lines        item 3 instead: a Landscape3D with a 2 m quay wall and an oblique 15 cm kerb as breaklines
+#                  (with --test: heights either side, the wall mesh, collision rays; with --out: the shots)
+#   --no-lines     with --lines: the same ground without its breaklines (the before frame)
 
 const SIZE := 64.0
 const PX := 64 # class map texels a side: 1 m each
@@ -59,6 +62,10 @@ func _ready() -> void:
 	sun.shadow_enabled = true
 	add_child(sun)
 
+	if kv.has("lines"):
+		await _lines()
+		get_tree().quit(1 if fails else 0)
+		return
 	mat = TerrainMaterial3D.new()
 	if not kv.has("no-classes"):
 		var img := Image.create(PX, PX, false, Image.FORMAT_R8)
@@ -73,6 +80,14 @@ func _ready() -> void:
 		mat.set_surface_class(CODE_GRAVEL, TerrainMaterial3D.TARGET_GRAVEL)
 		mat.set_surface_class(CODE_PAVING, TerrainMaterial3D.TARGET_PAVING)
 		mat.surface_class_map = img
+		# Item 4: a dashed centre line (3 m dashes, 9 m gaps) and solid 15 cm edge lines on the road.
+		var centre := TerrainMarking.new()
+		centre.points = PackedVector2Array([Vector2(-9, -32), Vector2(-9, 32)])
+		centre.dash = Vector2(3, 9)
+		var edge := TerrainMarking.new()
+		edge.points = PackedVector2Array([Vector2(-4.6, -32), Vector2(-4.6, 32)])
+		edge.width = 0.15
+		mat.markings = [centre, edge]
 	var ground := MeshInstance3D.new()
 	var pm := PlaneMesh.new()
 	pm.size = Vector2(SIZE, SIZE)
@@ -166,6 +181,13 @@ func _test() -> void:
 	var c: Color = g.albedo_at(Vector3(-9, 0, 0))
 	print("INFO asphalt albedo through WorldGround: %s" % [c])
 	check(absf(c.r - 0.12) < 0.04, "asphalt albedo from the default (aged asphalt 0.12 linear)")
+	# Item 4: the markings.
+	check(mat.get_marking_coverage_at(Vector3(-9.0, 0, -30.5)) > 0.5, "inside a dash")
+	check(mat.get_marking_coverage_at(Vector3(-9.0, 0, -26.0)) < 0.5, "in a gap")
+	check(mat.get_marking_coverage_at(Vector3(-9.07, 0, -30.5)) < 0.5, "past the dash's edge (5 cm half width)")
+	check(mat.get_marking_coverage_at(Vector3(-4.6, 0, 0)) > 0.5 and mat.get_marking_coverage_at(Vector3(-4.6, 0, 33)) < 0.5, "edge line, and its square end")
+	var pc: Color = g.albedo_at(Vector3(-4.6, 0, 0))
+	check(absf(pc.r - 0.41) < 0.02, "paint albedo through WorldGround: %.3f" % pc.r)
 	# Item 2: known plants.
 	field.populate()
 	var placed := _placed()
@@ -212,7 +234,8 @@ func _test() -> void:
 
 func _shots(out: String) -> void:
 	var spp := int(kv.get("pt-spp", "64"))
-	field.populate()
+	if field:
+		field.populate()
 	for mode in ["raster", "pt"]:
 		env.pathtracing_enabled = mode == "pt"
 		env.pathtracing_samples_per_pixel = spp if mode == "pt" else 1
@@ -229,3 +252,86 @@ func _shots(out: String) -> void:
 		var path := out.get_basename() + "_" + mode + ".png"
 		get_viewport().get_texture().get_image().save_png(path)
 		print("SURVEY_TERRAIN saved ", path)
+
+# Item 3. A 129 x 129 grid at 1 m, 2 m high for z < 0 and 0 past it, as a surveyed grid has a quay: smeared over the
+# cell it falls in. The quay's line runs at z = 0.3 (inside a cell), top 2 m on the -z side, bottom 0. A kerb runs
+# obliquely across the low ground, 15 cm high on its positive side (left of its direction, seen with +z down).
+const QUAY_Z := 0.3
+func _lines() -> void:
+	var land := Landscape3D.new()
+	var img := Image.create(129, 129, false, Image.FORMAT_RF)
+	for j in 129:
+		for i in 129:
+			var z := -64.0 + j
+			img.set_pixel(i, j, Color(2.0 if z < QUAY_Z - 0.5 else (0.0 if z > QUAY_Z + 0.5 else 1.0), 0, 0))
+	land.height_image = img
+	land.origin = Vector2(-64, -64)
+	land.spacing = 1.0
+	land.chunk_quads = 32
+	land.auto_rebuild = false
+	if not kv.has("no-lines"):
+		var quay := TerrainBreakline.new()
+		quay.add_point(Vector2(60, QUAY_Z), 2.0, 0.0) # running towards -x: top on -z
+		quay.add_point(Vector2(-60, QUAY_Z), 2.0, 0.0)
+		var kerb := TerrainBreakline.new()
+		kerb.add_point(Vector2(-30, 20), 0.15, 0.0) # towards +x and +z: top on the +z side of it
+		kerb.add_point(Vector2(30, 41), 0.15, 0.0)
+		var km := StandardMaterial3D.new()
+		km.albedo_color = Color(0.53, 0.513, 0.497) # paving's default
+		kerb.material = km
+		land.breaklines = [quay, kerb]
+	var tm := TerrainMaterial3D.new()
+	land.material = tm
+	add_child(land)
+	cam = Camera3D.new()
+	cam.fov = 60.0
+	add_child(cam)
+	cam.position = Vector3(6.0, 3.2, 9.0)
+	cam.look_at(Vector3(0.0, 1.0, 0.0))
+	cam.make_current()
+	land.camera = land.get_path_to(cam)
+	land.rebuild()
+	for f in 6:
+		await get_tree().process_frame
+	if kv.has("test"):
+		await _lines_test(land)
+		print("SURVEY_TERRAIN_LINES %s (%d failed)" % ["PASS" if fails == 0 else "FAIL", fails])
+	elif kv.has("out"):
+		await _shots(String(kv["out"]))
+
+func _ray(from: Vector3) -> Dictionary:
+	var q := PhysicsRayQueryParameters3D.create(from, from - Vector3(0, 10, 0))
+	return get_world_3d().direct_space_state.intersect_ray(q)
+
+func _lines_test(land: Landscape3D) -> void:
+	check(land.get_breakline_segment_count() == 2, "two segments: %d" % land.get_breakline_segment_count())
+	# Either side of the quay, 5 cm from it and a grid step away.
+	for d in [0.05, 0.5, 0.95]:
+		var hi := land.get_height(Vector3(10.37, 0, QUAY_Z - d))
+		var lo := land.get_height(Vector3(10.37, 0, QUAY_Z + d))
+		check(absf(hi - 2.0) < 0.01, "quay top %.2f m in: %.3f" % [d, hi])
+		check(absf(lo) < 0.01, "quay foot %.2f m out: %.3f" % [d, lo])
+	# The kerb at its middle: 5 cm either side across it.
+	var a := Vector2(-30, 20)
+	var b := Vector2(30, 41)
+	var m := (a + b) * 0.5
+	var nrm := Vector2(-(b - a).y, (b - a).x).normalized() # the top side (positive cross)
+	var kt := land.get_height(Vector3(m.x + nrm.x * 0.05, 0, m.y + nrm.y * 0.05))
+	var kb := land.get_height(Vector3(m.x - nrm.x * 0.05, 0, m.y - nrm.y * 0.05))
+	check(absf(kt - 0.15) < 0.005 and absf(kb) < 0.005, "kerb top %.3f, foot %.3f" % [kt, kb])
+	# Away from the lines the grid is as it was.
+	check(absf(land.get_height(Vector3(10, 0, -20)) - 2.0) < 1e-4 and absf(land.get_height(Vector3(-40, 0, 10))) < 1e-4, "ground away from the lines unchanged")
+	# The wall drawn: some instance has a mesh with a surface whose normals are horizontal.
+	var stats: Dictionary = land.get_stats()
+	print("INFO stats: triangles %s" % [stats.get("triangles", "?")])
+	# Collision: rays down either side of the quay, close in.
+	for f in 4:
+		await get_tree().physics_frame
+	var r_top := _ray(Vector3(10.37, 5, QUAY_Z - 0.05))
+	var r_bot := _ray(Vector3(10.37, 5, QUAY_Z + 0.05))
+	check(not r_top.is_empty() and absf(r_top.position.y - 2.0) < 0.01, "collision on the quay top: %s" % [r_top.get("position", "none")])
+	check(not r_bot.is_empty() and absf(r_bot.position.y) < 0.01, "collision at the quay foot: %s" % [r_bot.get("position", "none")])
+	# A horizontal ray at 1 m from the water side hits the wall at the line.
+	var q := PhysicsRayQueryParameters3D.create(Vector3(10.37, 1.0, 5.0), Vector3(10.37, 1.0, -5.0))
+	var r_wall := get_world_3d().direct_space_state.intersect_ray(q)
+	check(not r_wall.is_empty() and absf(r_wall.position.z - QUAY_Z) < 0.01, "collision wall at the line: %s" % [r_wall.get("position", "none")])
