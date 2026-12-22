@@ -1518,6 +1518,17 @@
    "topic": "Generation"
   },
   {
+   "name": "Rounded knobs",
+   "settings": [
+    "TerrainGenerator3D.knob_limit"
+   ],
+   "note": "",
+   "what": "lone soft-ground knobs one grid cell wide settle into rounded hummocks instead of sharp cones; knobs by a channel and on hard rock stay as they are.",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "Generation"
+  },
+  {
    "name": "River deposition",
    "settings": [
     "deposition"
@@ -1534,7 +1545,7 @@
     "meander_age"
    ],
    "note": "",
-   "what": "bends grow and migrate across flat valley floors; cut-off loops leave oxbows that silt up, and the river water follows the new course.",
+   "what": "bends grow and migrate across flat valley floors; cut-off loops leave oxbows that silt up, and the river water follows the new course. Rivers cut into eroded ground wind in natural bends, each deepening to a pool under its outer bank, and the valley floor along them stays smooth.",
    "page": "terrain",
    "title": "Terrain",
    "topic": "Rivers, coasts and lakes"

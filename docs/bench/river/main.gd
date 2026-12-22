@@ -101,6 +101,13 @@ var water_params := {}
 var bench_env: Environment
 var night_attributes: CameraAttributesPractical
 var river: Node3D
+# --read-race=N: N rebuilds on the physics tick while a thread reads the water (WorldWater height, depth, flow, high water)
+# the whole time, as vegetation streaming does through WorldWater; then quit. A read must never see a rebuild half done.
+var read_race := 0
+var race_thread: Thread
+var race_stop := false
+var race_reads := 0
+var race_wet := 0
 var boxes: Array[RigidBody3D] = []
 var n := 0
 
@@ -149,6 +156,7 @@ func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--view="): view = a.substr(7)
 		elif a == "--raster": raster = true
+		elif a.begins_with("--read-race="): read_race = int(a.substr(12))
 		elif a == "--report": report = true
 		elif a == "--mist": mist_report = true
 		elif a.begins_with("--bake-time="): bake_time = int(a.substr(12))
@@ -651,7 +659,46 @@ func _slab(p_size: Vector3, p_pos: Vector3, p_rot: Vector3, p_mat: Material, p_l
 	add_child(body)
 
 
+func _race_reads(points: PackedVector3Array, water: WorldWater) -> void:
+	var k := 0
+	while not race_stop:
+		var p := points[k % points.size()]
+		k += 1
+		var h: float = water.height_at(p) # as vegetation streaming reads it
+		water.high_water_at(p)
+		water.depth_at(p)
+		water.flow_at(p)
+		race_reads += 1
+		if is_finite(h):
+			race_wet += 1
+
+
+func _exit_tree() -> void:
+	if race_thread != null and race_thread.is_started():
+		race_stop = true
+		race_thread.wait_to_finish()
+
+
 func _physics_process(_delta: float) -> void:
+	if read_race > 0 and river != null and river.is_inside_tree():
+		if race_thread == null:
+			# The points are picked here: _across reads the sections (main thread only).
+			var rng := RandomNumberGenerator.new()
+			rng.seed = 7
+			var points := PackedVector3Array()
+			for i in 4096:
+				points.push_back(_across(rng.randf_range(0.0, 40.0), rng.randf_range(-1.2, 1.2)) + Vector3(0, rng.randf_range(-0.5, 0.5), 0))
+			race_thread = Thread.new()
+			race_thread.start(_race_reads.bind(points, WorldContracts.get_water()))
+		elif read_race > 1:
+			river.call("rebuild")
+			read_race -= 1
+		else:
+			race_stop = true
+			race_thread.wait_to_finish()
+			print("read race: %d reads (%d on water) across the rebuilds: PASS" % [race_reads, race_wet])
+			get_tree().quit()
+			read_race = 0
 	if silt != Vector2.ZERO and river != null and river.is_inside_tree():
 		river.call("add_sediment", _across(3.0, silt_bank), silt.x, silt.y)
 
@@ -791,7 +838,7 @@ func _process(_delta: float) -> void:
 		await RenderingServer.frame_post_draw
 		get_viewport().get_texture().get_image().save_png(out)
 		get_tree().quit()
-	elif out == "" and n >= frames:
+	elif out == "" and n >= frames and race_thread == null:
 		get_tree().quit()
 
 # --shadow-bar=Y: a 10 m x 1 m board hung 5 m up toward the sun over the point where the view's centre meets the height

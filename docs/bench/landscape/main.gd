@@ -115,6 +115,8 @@ extends Node3D
 #   --karst-stub=sx,sz,cap,rx,rz[,lag_days,base]|auto  a WorldCaves stub: one stream sink (on the river nearest sx,sz;
 #                         cap m3/s) feeding one spring at rx,rz; auto picks a sink a third down river 1 taking all
 #                         its water, and a spring 250 m off river 2. --map prints the karst rivers and the balance
+#   --gen-set=prop:value,...  TerrainGenerator3D properties set before it generates
+#   --height-probe=x0,z0,w,d,step,path  the generator's heights over a rect as raw float32 rows, then quit
 #   --map=path.png        save a top-down map of the generated land (hillshade, water, rivers, falls) and quit
 #                         (--map-clean: without the red fall markers, for docs pairs)
 #   --mesh=landscape|grid ground: Landscape3D, 1 m with LODs (default), or the 4 m grid mesh; --lod-error=px (2)
@@ -474,6 +476,10 @@ func _ready() -> void:
 		return
 	if args.has("dune-map"):
 		_save_dune_map(args["dune-map"])
+		get_tree().quit(0)
+		return
+	if args.has("height-probe"):
+		_height_probe(args["height-probe"])
 		get_tree().quit(0)
 		return
 	if args.has("map"):
@@ -2541,6 +2547,42 @@ func check(ok: bool, what: String, gap := false) -> void:
 
 # --- Terrain -----------------------------------------------------------------------------------------------------
 
+# --height-probe=x0,z0,w,d,step,path: the generator's heights over that rect every step m, as raw float32 rows
+# (w / step + 1 columns), then quit. For hillshades of one spot without a render.
+func _height_probe(spec: String) -> void:
+	var a := spec.split(",")
+	var x0 := float(a[0])
+	var z0 := float(a[1])
+	var w := float(a[2])
+	var d := float(a[3])
+	var st := float(a[4])
+	var nx := int(w / st) + 1
+	var nz := int(d / st) + 1
+	var buf := PackedFloat32Array()
+	buf.resize(nx * nz)
+	for j in nz:
+		for i in nx:
+			buf[j * nx + i] = gen.get_height(Vector3(x0 + i * st, 0, z0 + j * st))
+	var f := FileAccess.open(a[5], FileAccess.WRITE)
+	f.store_buffer(buf.to_byte_array())
+	print("[landscape] height probe %d x %d to %s" % [nx, nz, a[5]])
+	# The generator's own grids beside it (cells, not the per-point detail): heights as EXR, geology as PNG.
+	var hi := gen.get_height_image()
+	if hi:
+		hi.save_exr(a[5] + ".height.exr")
+	var di := gen.get_drainage_image()
+	if di:
+		di.save_exr(a[5] + ".drainage.exr")
+	var si := gen.get_sediment_image()
+	if si:
+		si.save_exr(a[5] + ".sediment.exr")
+	var gi := gen.get_geology_image()
+	if gi:
+		gi.save_png(a[5] + ".geology.png")
+	print("[landscape] one-cell hills lowered: %d" % gen.get_last_spikes_capped())
+	print("[landscape] grids: height %s, cell %.1f m, size %s" % [str(hi.get_size()) if hi else "none", gen.cell_size, str(gen.size)])
+
+
 func _generate() -> void:
 	var layout: String = args.get("layout", "range")
 	var range_nodes: Array[Node3D] = []
@@ -2699,6 +2741,10 @@ func _generate() -> void:
 		gen.refine_steps = int(args["refine"])
 	if args.has("steps"):
 		gen.steps = int(args["steps"]) # rivers drop sediment where they slow (Yuan et al. 2019)
+	if args.has("gen-set"): # --gen-set=prop:value,...: any TerrainGenerator3D property (numbers and true/false)
+		for kv in args["gen-set"].split(","):
+			var pv: PackedStringArray = kv.split(":")
+			gen.set(pv[0], str_to_var(pv[1]))
 	add_child(gen)
 	# --coast-guide=x,z,x,z,...[;beach]: sea inside the closed line (repeat the first point) or left of an open one;
 	# --beach-guide=x,z,x,z,...;width;beach: a drawn beach (0: cliffs) along the coast within width of the line.

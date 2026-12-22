@@ -46,6 +46,7 @@
 "terrain#cliff-ledges": "YYYY",
 "terrain#scree": "YYYY",
 "terrain#fallen-blocks": "YYYY",
+"terrain#rounded-knobs": "YYYY",
 "terrain#river-deposition": "YYYY",
 "terrain#meandering-rivers": "YYYY",
 "terrain#rivers-fed-by-rain-and-snowmelt": "YYYY",
@@ -73,7 +74,7 @@
 "terrain#landscape3d-collision": "YYYY",
 "terrain#collision-on-drawn-relief": "YYYY",
 "terrain#terrain-deformation": "YYYY",
-"terrain#surface-class-maps": "YYYN",
+"terrain#surface-class-maps": "YYYY",
 "terrain#breaklines": "YYYY",
 "terrain#road-markings": "YYYN",
 "ground#footprints-in-ground": "YYYY",
@@ -836,6 +837,13 @@
 {
 "page": "terrain",
 "title": "Terrain",
+"name": "Rounded knobs",
+"id": "rounded-knobs",
+"r": "YYYY"
+},
+{
+"page": "terrain",
+"title": "Terrain",
 "name": "River deposition",
 "id": "river-deposition",
 "r": "YYYY"
@@ -1027,7 +1035,7 @@
 "title": "Terrain",
 "name": "Surface class maps",
 "id": "surface-class-maps",
-"r": "YYYN"
+"r": "YYYY"
 },
 {
 "page": "terrain",
