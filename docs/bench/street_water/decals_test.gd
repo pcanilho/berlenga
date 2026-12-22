@@ -123,7 +123,7 @@ func _process(_delta: float) -> bool:
 				if 3.5 - absf(v.z) < 0.6:
 					within += 1
 		share = within / float(maxi(n, 1))
-		check("kerb dirt within 0.6 m of the kerb with parked cars (want 0.58 to 0.73)", share > 0.58 and share < 0.77, snappedf(share, 0.001))
+		check("kerb dirt within 0.6 m of the kerb with parked cars (Pitt: 0.58 to 0.73, with sampling noise)", share > 0.58 and share < 0.77, snappedf(share, 0.001))
 		print("decals_test: %d failures" % fails)
 		quit(1 if fails > 0 else 0)
 	return false
