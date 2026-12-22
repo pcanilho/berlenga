@@ -2531,7 +2531,13 @@ RTSurfaceData *RenderRaytracing::process_surface_dag_level(
 		entry->cache.last_used_frame = current_frame;
 		return entry->cache.ptr;
 	}
+	// Keeps the verdict that this level can't be a cluster BLAS: _free_dag_level() clears it, and without it the next
+	// instance at this level would try the cluster path again, fail, and free the plain BLAS this one just queued for
+	// its build ("BLAS argument is not valid" every frame, no path tracing, where cached levels are plain BLASes on a
+	// device with cluster acceleration structures).
+	const bool cluster_unsupported = entry->cluster_unsupported;
 	_free_dag_level(*entry);
+	entry->cluster_unsupported = cluster_unsupported;
 	entry->cache.cached_counter = p_surface_invalidation_counter;
 	entry->cache.cached_rid_version = p_mesh_rid_version;
 	entry->cache.last_used_frame = current_frame;
