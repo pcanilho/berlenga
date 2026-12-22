@@ -283,10 +283,10 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 	}
 
 	// A surface drawn in the blended pass keeps its records' order (Job flag 16, multimesh_cull.glsl MODE_ORDER), in a
-	// job of its own (bit 63: a user-space pointer shifted by 16 never sets it), as on Forward+.
+	// job of its own (keyed apart by a constant over all 64 bits), as on Forward+.
 	const bool ordered = p_surface->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_ALPHA;
 	// Surfaces sorted per LOD keep their own job: their bands start at their own distances.
-	const uint64_t key = (uint64_t(uintptr_t(inst)) << 16) ^ uint64_t(c.view_id & 0xFFFF) ^ (bands > 1 ? (uint64_t(p_surface->surface_index + 1) << 56) : 0) ^ (ordered ? (uint64_t(1) << 63) : 0);
+	const uint64_t key = (uint64_t(uintptr_t(inst)) << 16) ^ uint64_t(c.view_id & 0xFFFF) ^ (bands > 1 ? (uint64_t(p_surface->surface_index + 1) << 56) : 0) ^ (ordered ? uint64_t(0x9E3779B97F4A7C15) : 0);
 	uint32_t job_index;
 	const uint32_t *found = c.job_of.getptr(key);
 	if (found) {
