@@ -3656,6 +3656,7 @@ void RenderForwardClustered::_software_raster_run(const RenderDataRD *p_render_d
 		RID *pipeline = sw.emit_pipelines.getptr(fb_format);
 		if (!pipeline) {
 			RD::PipelineRasterizationState raster_state;
+			raster_state.full_rate_shading = true; // Berlenga: adaptive VRS. One visibility id per pixel.
 			raster_state.cull_mode = RD::POLYGON_CULL_DISABLED;
 			RD::PipelineDepthStencilState depth_state;
 			depth_state.enable_depth_test = true;

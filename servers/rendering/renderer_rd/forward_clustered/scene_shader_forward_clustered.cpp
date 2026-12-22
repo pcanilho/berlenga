@@ -1202,6 +1202,7 @@ RID SceneShaderForwardClustered::ShaderData::get_visibility_resolve_pipeline(RD:
 	specialization_constants.push_back(sc);
 
 	RD::PipelineRasterizationState raster_state;
+	raster_state.full_rate_shading = true; // Berlenga: adaptive VRS. The resolve picks each pixel's own triangle and builds 2x2 quads per pixel.
 	raster_state.cull_mode = RD::POLYGON_CULL_DISABLED;
 	RD::PipelineDepthStencilState depth_stencil_state; // no test, no write
 	RD::PipelineColorBlendState blend_state = RD::PipelineColorBlendState::create_disabled(3); // as the opaque colour pipelines (_create_pipeline)
@@ -1245,6 +1246,7 @@ RID SceneShaderForwardClustered::ShaderData::get_visibility_resolve_normal_rough
 	specialization_constants.push_back(sc);
 
 	RD::PipelineRasterizationState raster_state;
+	raster_state.full_rate_shading = true; // Berlenga: adaptive VRS. The resolve picks each pixel's own triangle and builds 2x2 quads per pixel.
 	raster_state.cull_mode = RD::POLYGON_CULL_DISABLED;
 	RD::PipelineDepthStencilState depth_stencil_state; // no test, no write
 	RD::PipelineColorBlendState blend_state = RD::PipelineColorBlendState::create_disabled(1);

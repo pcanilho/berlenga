@@ -78,6 +78,9 @@ in the colour pass as well, so a coarse discard would drop pixels the depth prep
 (color_after_prepass), so grass and plant crossfades keep VRS. Screen-reading surfaces (water, glass) are peeled per
 pixel against the front layer's depth and refract the screen copy per pixel: 1x1.
 
+22 Dec merge: the visibility buffer resolve (one draw per material that keeps its own pixels and builds 2x2 quads
+per pixel for derivatives) and the software raster's visibility id emit are created at 1x1 as well.
+
 ## Cloud check (8 Dec, lavapipe)
 
 Lavapipe (Mesa 25/26) does not expose VK_KHR_fragment_shading_rate, so the cloud cannot draw coarse pixels. The two
