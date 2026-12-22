@@ -3,12 +3,16 @@ description: Builds (or restores from cache) the PhysX 5, Blast and Flow SDKs fo
 
 inputs:
   platform:
-    description: "Target platform: host (Windows/Linux, the default), android or ios (arm64, CPU only, no Flow)."
+    description: "Target platform: host (Windows/Linux, the default), android or ios (arm64, CPU only)."
     required: false
     default: host
+  flow-generated:
+    description: "iOS only: Flow's generated shader headers from a Linux Flow build (the android build leaves them in physx-sdk/flow/_generated/linux-x86_64/release). Empty builds iOS without Flow."
+    required: false
+    default: ""
 
 # The SDK revision and the build presets/patches are pinned in modules/godot_physx/misc,
-# so the cache key is the hash of that directory plus the runner OS and arch.
+# so the cache key is the hash of that directory and this file plus the runner OS and arch.
 
 runs:
   using: composite
@@ -22,11 +26,12 @@ runs:
           ${{ github.workspace }}/../physx-sdk/blast/_build/*/release/blast-sdk
           ${{ github.workspace }}/../physx-sdk/flow/include
           ${{ github.workspace }}/../physx-sdk/flow/_build/*/release
-        key: physx-sdk|${{ inputs.platform == 'host' && format('{0}-{1}', runner.os, runner.arch) || inputs.platform }}|${{ hashFiles('modules/godot_physx/misc/**') }}
+          ${{ github.workspace }}/../physx-sdk/flow/_generated/*/release
+        key: physx-sdk|${{ inputs.platform == 'host' && format('{0}-{1}', runner.os, runner.arch) || inputs.platform }}${{ inputs.flow-generated != '' && '-flow' || '' }}|${{ hashFiles('modules/godot_physx/misc/**', '.github/actions/physx-sdk/action.yml') }}
 
     - uses: ./.github/actions/apt-update
       if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'Linux'
-    - name: Build PhysX and Blast (Android / iOS)
+    - name: Build PhysX, Blast and Flow (Android / iOS)
       if: steps.cache.outputs.cache-hit != 'true' && inputs.platform != 'host'
       shell: bash
       run: |
@@ -46,8 +51,16 @@ runs:
           fi
         fi
         mkdir -p "$RUNNER_TEMP/boostinc" && ln -sfn "$boost" "$RUNNER_TEMP/boostinc/boost"
+        # Flow's shader headers come from its Linux build: the Android build makes them,
+        # iOS takes them from there (inputs.flow-generated) or goes without Flow.
+        flow=()
+        if [ "${{ inputs.platform }}" = android ]; then
+          flow=(--flow)
+        elif [ -n "${{ inputs.flow-generated }}" ]; then
+          flow=(--flow --flow-generated "${{ inputs.flow-generated }}")
+        fi
         CPLUS_INCLUDE_PATH="$RUNNER_TEMP/boostinc" python3 modules/godot_physx/misc/build_physx.py \
-          --platform "${{ inputs.platform }}" --blast --src "$GITHUB_WORKSPACE/../physx-sdk" --jobs 4
+          --platform "${{ inputs.platform }}" --blast "${flow[@]}" --src "$GITHUB_WORKSPACE/../physx-sdk" --jobs 4
 
     - name: Build PhysX, Blast and Flow
       if: steps.cache.outputs.cache-hit != 'true' && inputs.platform == 'host'
@@ -79,7 +92,8 @@ runs:
           ${{ github.workspace }}/../physx-sdk/blast/_build/*/release/blast-sdk
           ${{ github.workspace }}/../physx-sdk/flow/include
           ${{ github.workspace }}/../physx-sdk/flow/_build/*/release
-        key: physx-sdk|${{ inputs.platform == 'host' && format('{0}-{1}', runner.os, runner.arch) || inputs.platform }}|${{ hashFiles('modules/godot_physx/misc/**') }}
+          ${{ github.workspace }}/../physx-sdk/flow/_generated/*/release
+        key: physx-sdk|${{ inputs.platform == 'host' && format('{0}-{1}', runner.os, runner.arch) || inputs.platform }}${{ inputs.flow-generated != '' && '-flow' || '' }}|${{ hashFiles('modules/godot_physx/misc/**', '.github/actions/physx-sdk/action.yml') }}
       continue-on-error: true
 
     - name: Export scons arguments
@@ -98,6 +112,7 @@ runs:
           blast="$root/blast/_build/${{ inputs.platform }}-arm64/release/blast-sdk"
           args="physx_sdk=$physx"
           if [ -d "$blast/include" ]; then args="$args blast_sdk=$blast"; fi
+          if [ -f "$root/flow/_build/${{ inputs.platform }}-arm64/release/libnvflow_static.a" ]; then args="$args flow_sdk=$root/flow"; fi
           echo "PhysX scons arguments: $args"
           echo "PHYSX_SCONS_ARGS=$args" >> "$GITHUB_ENV"
           exit 0
