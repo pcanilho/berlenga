@@ -34,7 +34,10 @@
 
 #include "core/input/haptics.h"
 #include "core/os/main_loop.h"
+#include "core/os/mutex.h"
 #include "drivers/unix/os_unix.h"
+
+#include <atomic>
 
 class GodotJavaWrapper;
 class GodotIOJavaWrapper;
@@ -74,6 +77,27 @@ private:
 
 	MainLoop *main_loop = nullptr;
 
+	// The ADPF Thermal API (docs/ideas/mobile-thermal-scaling.md), loaded from libandroid.so when first asked for, so
+	// the export's minimum SDK stays: the status from its listener (API 30), the headroom (API 31) polled at most once
+	// a second, as the NDK reference asks, and cached.
+	struct Thermal {
+		bool loaded = false;
+		void *library = nullptr;
+		void *manager = nullptr;
+		int (*get_current_status)(void *) = nullptr;
+		float (*get_headroom)(void *, int) = nullptr;
+		int (*register_listener)(void *, void (*)(void *, int), void *) = nullptr;
+		int (*unregister_listener)(void *, void (*)(void *, int), void *) = nullptr;
+		void (*release_manager)(void *) = nullptr;
+		std::atomic<int> status{ -1 }; // AThermalStatus; -1 (ATHERMAL_STATUS_ERROR): unknown
+		Mutex headroom_mutex;
+		uint64_t headroom_msec = 0;
+		float headroom = -1.0f;
+	};
+	mutable Thermal thermal;
+	void _thermal_load() const;
+	static void _thermal_status_changed(void *p_data, int p_status);
+
 	struct FontInfo {
 		String font_name;
 		HashSet<String> lang;
@@ -95,6 +119,10 @@ private:
 
 	void _load_system_font_config() const;
 	String get_system_property(const char *key) const;
+
+protected:
+	virtual ThermalState _get_thermal_state() const override;
+	virtual float _get_thermal_headroom(int p_forecast_seconds) const override;
 
 public:
 	static const char *ANDROID_EXEC_PATH;

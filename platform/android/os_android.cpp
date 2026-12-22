@@ -1140,4 +1140,92 @@ void OS_Android::load_platform_gdextensions() const {
 }
 
 OS_Android::~OS_Android() {
+	if (thermal.manager) {
+		if (thermal.unregister_listener) {
+			thermal.unregister_listener(thermal.manager, &OS_Android::_thermal_status_changed, &thermal);
+		}
+		thermal.release_manager(thermal.manager);
+		thermal.manager = nullptr;
+	}
+	if (thermal.library) {
+		dlclose(thermal.library);
+		thermal.library = nullptr;
+	}
+}
+
+// ADPF Thermal API (NDK thermal.h; docs/ideas/mobile-thermal-scaling.md). Resolved by name so older devices, where
+// the functions do not exist, answer unknown.
+void OS_Android::_thermal_load() const {
+	if (thermal.loaded) {
+		return;
+	}
+	thermal.loaded = true;
+	thermal.library = dlopen("libandroid.so", RTLD_NOW | RTLD_LOCAL);
+	if (!thermal.library) {
+		return;
+	}
+	void *(*acquire)() = (void *(*)())dlsym(thermal.library, "AThermal_acquireManager");
+	thermal.release_manager = (void (*)(void *))dlsym(thermal.library, "AThermal_releaseManager");
+	thermal.get_current_status = (int (*)(void *))dlsym(thermal.library, "AThermal_getCurrentThermalStatus");
+	thermal.get_headroom = (float (*)(void *, int))dlsym(thermal.library, "AThermal_getThermalHeadroom"); // API 31
+	thermal.register_listener = (int (*)(void *, void (*)(void *, int), void *))dlsym(thermal.library, "AThermal_registerThermalStatusListener");
+	thermal.unregister_listener = (int (*)(void *, void (*)(void *, int), void *))dlsym(thermal.library, "AThermal_unregisterThermalStatusListener");
+	if (!acquire || !thermal.release_manager || !thermal.get_current_status) {
+		return; // Before API 30.
+	}
+	thermal.manager = acquire();
+	if (!thermal.manager) {
+		return;
+	}
+	thermal.status.store(thermal.get_current_status(thermal.manager));
+	if (thermal.register_listener && thermal.register_listener(thermal.manager, &OS_Android::_thermal_status_changed, &thermal) != 0) {
+		thermal.register_listener = nullptr; // Poll instead.
+	}
+	print_verbose(vformat("Android thermal API: status %d, headroom %s.", thermal.status.load(), thermal.get_headroom ? "available" : "not available"));
+}
+
+void OS_Android::_thermal_status_changed(void *p_data, int p_status) {
+	// On a binder thread.
+	static_cast<Thermal *>(p_data)->status.store(p_status);
+}
+
+OS::ThermalState OS_Android::_get_thermal_state() const {
+	_thermal_load();
+	if (!thermal.manager) {
+		return THERMAL_STATE_UNKNOWN;
+	}
+	if (!thermal.register_listener) {
+		thermal.status.store(thermal.get_current_status(thermal.manager));
+	}
+	// AThermalStatus: NONE 0, LIGHT 1, MODERATE 2 (some throttling, no significant impact), SEVERE 3,
+	// CRITICAL 4, EMERGENCY 5, SHUTDOWN 6; ERROR -1.
+	const int status = thermal.status.load();
+	if (status < 0) {
+		return THERMAL_STATE_UNKNOWN;
+	} else if (status == 0) {
+		return THERMAL_STATE_NOMINAL;
+	} else if (status <= 2) {
+		return THERMAL_STATE_FAIR;
+	} else if (status == 3) {
+		return THERMAL_STATE_SERIOUS;
+	}
+	return THERMAL_STATE_CRITICAL;
+}
+
+float OS_Android::_get_thermal_headroom(int p_forecast_seconds) const {
+	_thermal_load();
+	if (!thermal.manager || !thermal.get_headroom) {
+		return -1.0f;
+	}
+	MutexLock lock(thermal.headroom_mutex);
+	const uint64_t now = get_ticks_msec();
+	if (thermal.headroom_msec == 0 || now - thermal.headroom_msec >= 1000) {
+		thermal.headroom_msec = now;
+		const float h = thermal.get_headroom(thermal.manager, MAX(p_forecast_seconds, 0));
+		// NaN: unsupported, or asked too often; keep the last answer.
+		if (!Math::is_nan(h)) {
+			thermal.headroom = MAX(h, 0.0f);
+		}
+	}
+	return thermal.headroom;
 }

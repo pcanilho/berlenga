@@ -4056,6 +4056,27 @@
 		<member name="rendering/quality/remember_choice" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], [RenderingQuality] keeps the player's choice, or an automatic pick, in [code]user://rendering_quality.cfg[/code] and applies it on the next run over [member rendering/quality/level].
 		</member>
+		<member name="rendering/quality/thermal/enabled" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], [RenderingQuality] follows [method OS.get_thermal_state] and [method OS.get_thermal_headroom] in steps, in the order a 2025 mobile case study found best: first the largest dynamic resolution scale comes down, then the frame rate. Going hotter applies at once; cooling down goes back one step per [member rendering/quality/thermal/recover_seconds]. Takes effect only on platforms that report a thermal state (Android, iOS, macOS).
+		</member>
+		<member name="rendering/quality/thermal/fair_max_scale" type="float" setter="" getter="" default="0.85">
+			With [member rendering/quality/thermal/enabled], the largest dynamic resolution scale while the device is warm (thermal step [code]1[/code]).
+		</member>
+		<member name="rendering/quality/thermal/forecast_seconds" type="int" setter="" getter="" default="10">
+			With [member rendering/quality/thermal/enabled], how far ahead the thermal headroom is forecast, in seconds (Android 11 and up).
+		</member>
+		<member name="rendering/quality/thermal/min_fps" type="float" setter="" getter="" default="30.0">
+			With [member rendering/quality/thermal/enabled], the lowest frame rate cap the hot steps set ([member Engine.max_fps] is restored when the device cools down).
+		</member>
+		<member name="rendering/quality/thermal/quality_drop" type="bool" setter="" getter="" default="false">
+			With [member rendering/quality/thermal/enabled], if [code]true[/code], the hot steps ([code]3[/code] and up) also drop every quality group one level.
+		</member>
+		<member name="rendering/quality/thermal/recover_seconds" type="float" setter="" getter="" default="30.0">
+			With [member rendering/quality/thermal/enabled], the seconds the device must stay cooler before the thermal step goes back one step.
+		</member>
+		<member name="rendering/quality/thermal/serious_max_scale" type="float" setter="" getter="" default="0.7">
+			With [member rendering/quality/thermal/enabled], the largest dynamic resolution scale while the device is hot (thermal step [code]2[/code] and up).
+		</member>
 		<member name="rendering/raytraced_gi/converged_ray_rate" type="float" setter="" getter="" default="0.5">
 			Share of the diffuse gather's blocks that trace a ray in a frame once their history is full ([member rendering/raytraced_gi/temporal_max_frames]); the rest keep their history for that frame. [code]1[/code] traces every block every frame.
 		</member>
@@ -4294,7 +4315,7 @@
 			[b]Note:[/b] Changing this property requires a restart to take effect.
 		</member>
 		<member name="rendering/scaling_3d/dynamic_resolution" type="bool" setter="" getter="" default="false">
-			If [code]true[/code], a path-traced view upscaled by DLSS lowers and raises the size it renders at, frame to frame, to hold [member rendering/scaling_3d/dynamic_resolution_target_fps]. The render buffers keep the size [member rendering/scaling_3d/scale] gives them; each frame renders into part of them, so no history is lost when the size moves. Frames that use a feature that needs the whole size (transparent shaders reading the screen or depth texture, compositor effects, MSAA, depth of field) render at the whole size.
+			If [code]true[/code], a path-traced view upscaled by DLSS, or a Mobile renderer view upscaled by FSR 1 or [constant Viewport.SCALING_3D_MODE_GSR], lowers and raises the size it renders at, frame to frame, to hold [member rendering/scaling_3d/dynamic_resolution_target_fps]. The render buffers keep the size [member rendering/scaling_3d/scale] gives them; each frame renders into part of them, so no history is lost when the size moves. Frames that use a feature that needs the whole size (transparent shaders reading the screen or depth texture, compositor effects, MSAA, depth of field) render at the whole size.
 		</member>
 		<member name="rendering/scaling_3d/dynamic_resolution_headroom" type="float" setter="" getter="" default="0.05">
 			The share of the frame time budget kept free by [member rendering/scaling_3d/dynamic_resolution].
@@ -4308,9 +4329,18 @@
 		<member name="rendering/scaling_3d/fsr_sharpness" type="float" setter="" getter="" default="0.2">
 			Determines how sharp the upscaled image will be when using the FSR upscaling mode. Sharpness halves with every whole number. Values go from 0.0 (sharpest) to 2.0. Values above 2.0 won't make a visible difference.
 		</member>
+		<member name="rendering/scaling_3d/gsr_edge_direction" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], [constant Viewport.SCALING_3D_MODE_GSR] weighs its filter along edge direction (Snapdragon GSR 1's edge-direction variant): finer edges, a little more cost.
+		</member>
+		<member name="rendering/scaling_3d/gsr_edge_sharpness" type="float" setter="" getter="" default="2.0">
+			The sharpening [constant Viewport.SCALING_3D_MODE_GSR] applies on edges. Higher values sharpen more.
+		</member>
+		<member name="rendering/scaling_3d/gsr_edge_threshold" type="float" setter="" getter="" default="8.0">
+			The luma difference, out of [code]255[/code], above which [constant Viewport.SCALING_3D_MODE_GSR] treats a pixel as an edge and runs its full filter; other pixels take a bilinear tap. Lower values sharpen more pixels at more cost.
+		</member>
 		<member name="rendering/scaling_3d/mode" type="int" setter="" getter="" default="0">
 			Sets the scaling 3D mode. Bilinear scaling renders at different resolution to either undersample or supersample the viewport. FidelityFX Super Resolution 1.0, abbreviated to FSR, is an upscaling technology that produces high quality images at fast framerates by using a spatially-aware upscaling algorithm. FSR is slightly more expensive than bilinear, but it produces significantly higher image quality. On particularly low-end GPUs, the added cost of FSR may not be worth it (compared to using bilinear scaling with a slightly higher resolution scale to match performance).
-			[b]Note:[/b] FSR is only effective when using the Forward+ rendering method, not Mobile or Compatibility. If using an incompatible rendering method, FSR will fall back to bilinear scaling.
+			[b]Note:[/b] FSR is only effective when using the Forward+ or Mobile rendering method, not Compatibility. If using an incompatible rendering method, FSR will fall back to bilinear scaling.
 		</member>
 		<member name="rendering/scaling_3d/mode.ios" type="int" setter="" getter="">
 			iOS override for [member rendering/scaling_3d/mode]. This allows selecting the MetalFX spatial and MetalFX temporal scaling modes, which are exclusive to platforms where the Metal rendering driver is used.
