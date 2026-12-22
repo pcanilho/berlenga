@@ -36,6 +36,7 @@
 #include "core/io/resource_saver.h"
 #include "core/object/class_db.h"
 #include "core/object/script_backtrace.h"
+#include "core/os/os.h"
 #include "core/os/semaphore.h"
 #include "core/os/thread.h"
 #include "core/templates/safe_refcount.h"
@@ -147,6 +148,9 @@ class OS : public Object {
 	GDCLASS(OS, Object);
 
 	mutable HashMap<String, bool> feature_cache;
+	int last_thermal_state = -1; // ThermalState
+	uint64_t last_thermal_poll_msec = 0;
+
 
 	class LoggerBind : public ::Logger {
 	public:
@@ -267,6 +271,18 @@ public:
 	uint64_t get_static_memory_usage() const;
 	uint64_t get_static_memory_peak_usage() const;
 	Dictionary get_memory_info() const;
+
+	enum ThermalState {
+		THERMAL_STATE_UNKNOWN = ::OS::THERMAL_STATE_UNKNOWN,
+		THERMAL_STATE_NOMINAL = ::OS::THERMAL_STATE_NOMINAL,
+		THERMAL_STATE_FAIR = ::OS::THERMAL_STATE_FAIR,
+		THERMAL_STATE_SERIOUS = ::OS::THERMAL_STATE_SERIOUS,
+		THERMAL_STATE_CRITICAL = ::OS::THERMAL_STATE_CRITICAL,
+	};
+	ThermalState get_thermal_state() const;
+	float get_thermal_headroom(int p_forecast_seconds = 0) const;
+	// Called once a frame from the main loop: emits thermal_state_changed when the state moved.
+	void poll_thermal_state();
 
 	void delay_usec(int p_usec) const;
 	void delay_msec(int p_msec) const;
@@ -704,6 +720,7 @@ VARIANT_BITFIELD_CAST(CoreBind::ResourceSaver::SaverFlags);
 VARIANT_ENUM_CAST(CoreBind::OS::RenderingDriver);
 VARIANT_ENUM_CAST(CoreBind::OS::SystemDir);
 VARIANT_ENUM_CAST(CoreBind::OS::StdHandleType);
+VARIANT_ENUM_CAST(CoreBind::OS::ThermalState);
 
 VARIANT_ENUM_CAST(CoreBind::Geometry2D::PolyBooleanOperation);
 VARIANT_ENUM_CAST(CoreBind::Geometry2D::PolyJoinType);

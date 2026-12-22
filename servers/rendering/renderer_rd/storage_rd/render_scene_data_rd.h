@@ -81,6 +81,10 @@ public:
 	float volumetric_fog_inv_length = 0.0;
 	float volumetric_fog_detail_spread = 0.0;
 	uint32_t volumetric_fog_sampling = 0; // RSE::EnvironmentVolumetricFogSampling
+	// The Mobile renderer's screen-space ambient occlusion (docs/ideas/mobile-ssao-water.md): how much it darkens
+	// direct light and how much of it the material AO channel follows. Forward+ keeps these in its own data and leaves 0.
+	float ssao_light_affect = 0.0;
+	float ssao_ao_affect = 0.0;
 
 	uint32_t directional_light_count = 0;
 	float dual_paraboloid_side = 0.0;
@@ -239,7 +243,8 @@ private:
 		uint32_t volumetric_fog_sampling;
 
 		float buffer_uv_scale[2]; // dynamic resolution: render size / internal size (scene_data_inc.glsl)
-		float buffer_uv_scale_pad[2];
+		float ssao_light_affect; // Mobile SSAO (above); 0 in Forward+.
+		float ssao_ao_affect;
 	};
 
 	struct UBODATA {
