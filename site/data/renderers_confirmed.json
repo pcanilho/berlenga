@@ -456,6 +456,7 @@
 "water#oasis-springs": "YYYY",
 "water#ocean-detail": "YYYN",
 "water#ocean-swell": "YYYN",
+"water#one-pass-ocean-transform": "YYYN",
 "water#path-traced-ocean": "YNNN",
 "water#plunging-breakers": "YYYN",
 "water#raster-reflections": "NYYN",

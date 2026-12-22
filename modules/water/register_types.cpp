@@ -48,7 +48,7 @@ void initialize_water_module(ModuleInitializationLevel p_level) {
 	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/water/shader_feature_variants"), true);
 	// The ocean FFT: each line's whole transform in shared memory, two dispatches a step (water_fft_rows.glsl);
 	// off = one dispatch per butterfly stage (water_fft.glsl). The same field either way.
-	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/water/shared_memory_fft"), false); // on once timed on a GPU
+	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/water/shared_memory_fft"), true); // on since the 4090 A/B (22 Dec)
 	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/water/breakers_thread"), true);
 	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/water/breakers_gpu"), false); // on once the 4090 judges it
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "physics/physx_3d/water/breakers_gpu_samples", PROPERTY_HINT_RANGE, "2,32,1"), 8);

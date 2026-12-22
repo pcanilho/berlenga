@@ -4828,6 +4828,17 @@
    "topic": "Sea and lakes"
   },
   {
+   "name": "One-pass ocean transform",
+   "settings": [
+    "physics/physx_3d/water/shared_memory_fft"
+   ],
+   "note": "",
+   "what": "each wave layer's transform runs whole in shared memory, two passes a step instead of one per stage; the same waves.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Sea and lakes"
+  },
+  {
    "name": "Whitecaps by wind speed",
    "settings": [
     "whitecap_auto",
