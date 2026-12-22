@@ -360,7 +360,9 @@
    "name": "rendering/pathtracing/path_core",
    "type": "int",
    "default": "0",
-   "about": "How the path tracer runs each frame's paths."
+   "about": "How the path tracer runs each frame's paths.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance"
   },
   {
    "name": "rendering/pathtracing/persistent_instances",
@@ -6253,6 +6255,17 @@
    ],
    "note": "",
    "what": "under DLSS, the render size follows a frame-rate target, for path tracing and raster alike, including the ray-traced GI tier, SDFGI, VoxelGI and the software rasterizer.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Wavefront path tracing",
+   "settings": [
+    "rendering/pathtracing/path_core"
+   ],
+   "note": "",
+   "what": "bounces can run as a wavefront, hits sorted by material and each material shaded by its own compute kernel, for the same image. The path core runs the frame in pools of rows, so its path state stays small.",
    "page": "quality-and-performance",
    "title": "Quality and performance",
    "topic": ""

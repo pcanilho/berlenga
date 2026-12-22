@@ -4084,7 +4084,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/cull_min_size", PROPERTY_HINT_RANGE, "0,5,0.01,suffix:°"), 0.0);
 	GLOBAL_DEF("rendering/pathtracing/offscreen_record_cull", true);
 	GLOBAL_DEF("rendering/pathtracing/tiny_far_cull", false);
-	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/path_core", PROPERTY_HINT_ENUM, "Megakernel,One Dispatch Per Bounce"), 0);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/path_core", PROPERTY_HINT_ENUM, "Megakernel,One Dispatch Per Bounce,Wavefront"), 0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/tiny_far_cull_pixels", PROPERTY_HINT_RANGE, "0.25,32,0.25"), 4.0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/relative_origin_grid", PROPERTY_HINT_RANGE, "0,65536,1,suffix:m"), 64.0);
 	GLOBAL_DEF("rendering/pathtracing/transparency_at_output_size", true);
