@@ -31,6 +31,10 @@ extends Node3D
 #                     REALTIME (wall ms per frame: mean, median, 95th percentile) and REALTIME_CPU (medians of the main
 #                     thread's process and physics steps, render-thread CPU, frame setup and GPU time); --fg[=N] adds DLSS frame generation
 #                     at Nx (2, 3, 4; 0 = most the GPU allows), --reflex=M sets Reflex; FG_REPORT gives shown fps and latency
+#   --falls-ab=KIND[,N]  with --realtime: in the timed frames, the waterfalls' KIND (column: the broken columns'
+#                     streaks; sheet: the contact sheets' mesh; effects: spray, puffs, mist and veil; all: the whole
+#                     PhysXWaterfalls3D) shown and hidden in turn every N frames (16), the first 3 after each switch
+#                     not counted; FALLS_AB gives the GPU and wall medians of each state (cost measured in one launch)
 #   --sr-preset=X --rr-preset=X  DLSS Super Resolution / Ray Reconstruction preset (A/B of the transformer models)
 #   --boulders=D     rockfall blocks below cliffs at density D (default 1, 0 none), grey stand-ins
 #   --no-far         no rock far tier (big stones and landmarks to 4 km), the before frame
@@ -11543,8 +11547,39 @@ func _time_realtime() -> void:
 	var split := {"process": PackedFloat64Array(), "physics": PackedFloat64Array(), "render_cpu": PackedFloat64Array(), "setup_cpu": PackedFloat64Array(), "gpu": PackedFloat64Array()}
 	var vp_rid := get_viewport().get_viewport_rid()
 	RenderingServer.viewport_set_measure_render_time(vp_rid, true)
+	# --falls-ab=KIND[,N]: interleaved on/off blocks in this one launch (drift between launches is larger than the cost).
+	var ab_nodes: Array[Node3D] = []
+	var ab_block := 16
+	var ab_kind := ""
+	var ab_gpu := {true: PackedFloat64Array(), false: PackedFloat64Array()}
+	var ab_wall := {true: PackedFloat64Array(), false: PackedFloat64Array()}
+	if args.has("falls-ab"):
+		var ab_parts := String(args["falls-ab"]).split(",")
+		ab_kind = ab_parts[0]
+		if ab_parts.size() > 1:
+			ab_block = maxi(int(ab_parts[1]), 6)
+		for wfn in get_tree().root.find_children("*", "PhysXWaterfalls3D", true, false):
+			if ab_kind == "all":
+				ab_nodes.append(wfn)
+				continue
+			for ch in wfn.get_children(true):
+				var nm := String(ch.name)
+				var pick := false
+				match ab_kind:
+					"column": pick = nm.begins_with("FallColumn")
+					"effects": pick = nm.begins_with("FallSpray") or nm.begins_with("FallMist") or nm.begins_with("FallVeil")
+					"sheet": pick = ch is MeshInstance3D and ch.material_override is ShaderMaterial and ch.material_override.shader != null and ch.material_override.shader.code.contains("wet_margin")
+				if pick and ch is Node3D:
+					ab_nodes.append(ch)
+		_log("FALLS_AB kind=%s nodes=%d block=%d" % [ab_kind, ab_nodes.size(), ab_block])
 	var last := Time.get_ticks_usec()
 	for i in int(args.get("time-frames", "240")):
+		var ab_on := true
+		if not ab_nodes.is_empty():
+			ab_on = (i / ab_block) % 2 == 0
+			if i % ab_block == 0:
+				for abn in ab_nodes:
+					abn.visible = ab_on
 		await RenderingServer.frame_post_draw
 		var now := Time.get_ticks_usec()
 		ms.append((now - last) / 1000.0)
@@ -11554,6 +11589,9 @@ func _time_realtime() -> void:
 		split["render_cpu"].append(RenderingServer.viewport_get_measured_render_time_cpu(vp_rid))
 		split["setup_cpu"].append(RenderingServer.get_frame_setup_time_cpu())
 		split["gpu"].append(RenderingServer.viewport_get_measured_render_time_gpu(vp_rid))
+		if not ab_nodes.is_empty() and i % ab_block >= 3:
+			ab_gpu[ab_on].append(split["gpu"][split["gpu"].size() - 1])
+			ab_wall[ab_on].append(ms[ms.size() - 1])
 		if not args.has("time-frames") and _timing_settled(ms, float(args.get("time-ci", "0"))):
 			_log("REALTIME time-ci settled at %d frames (tol %s)" % [ms.size(), args["time-ci"]])
 			break
@@ -11563,6 +11601,16 @@ func _time_realtime() -> void:
 		v.sort()
 		parts.append("%s_ms=%.2f %s_p95=%.2f" % [k, v[v.size() / 2], k, v[mini(v.size() - 1, int(v.size() * 0.95))]])
 	_log("REALTIME_CPU " + " ".join(parts))
+	if not ab_nodes.is_empty():
+		for abn in ab_nodes:
+			abn.visible = true
+		var med := func(a: PackedFloat64Array) -> float:
+			var s := a.duplicate()
+			s.sort()
+			return s[s.size() / 2] if s.size() > 0 else 0.0
+		var g_on: float = med.call(ab_gpu[true])
+		var g_off: float = med.call(ab_gpu[false])
+		_log("FALLS_AB kind=%s frames_on=%d frames_off=%d on_gpu_ms=%.3f off_gpu_ms=%.3f cost_gpu_ms=%.3f on_wall_ms=%.2f off_wall_ms=%.2f" % [ab_kind, ab_gpu[true].size(), ab_gpu[false].size(), g_on, g_off, g_on - g_off, med.call(ab_wall[true]), med.call(ab_wall[false])])
 	var sorted := ms.duplicate()
 	sorted.sort()
 	var mean := 0.0
