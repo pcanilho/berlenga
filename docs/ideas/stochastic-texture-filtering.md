@@ -53,10 +53,12 @@ the layer functions split into a height part and a colour part.
     Unreal's TAA does. Spatiotemporal blue noise (Wolfe et al. 2022) is the better source the papers use; it is the
     first refinement if the 4090 crops show residual noise.
   - Path tracer: true whenever the setting is on (read when the hit shaders are built). The random number is a PCG
-    hash of the path's random state, which is not advanced, so the path's own samples are unchanged.
+    hash of the path's random state with a stream constant, which is not advanced, so the path's own samples are
+    unchanged and the pick is independent of the hit's next light, sky or lobe choice.
   - Mobile and Compatibility: always false.
 - TerrainMaterial3D: `tm_pick4` (eq. 5 and 6) picks the projection for the colour reads; `tm_hex` takes the
-  rescaled number and reads one tile. The macro copy picks its own plane with the number turned by the golden ratio.
+  rescaled number and reads one tile. The macro copy picks its own plane with a PCG hash of the number (`tm_xi_stream`): its read multiplies the detail's,
+  and a product of two picks is unbiased only with independent numbers.
   Bakes (the virtual texture's pages) see false and keep the full blend.
 
 ## Checks
@@ -75,3 +77,22 @@ The 7 Dec valley A/B ran when the S1 frame was main-thread bound (about 400 ms o
 frame time could not show the saving. Since then the valley's main thread is about 7.6 ms (headless, 9 Dec), and the
 4090 line judges the bench's GPU time (gpu_ms, perf_gate) rather than the frame time: S1 raster with DLSS and the
 path traced S1, setting on and off in separate launches (the path tracer reads it at shader build), VT off.
+
+## Path traced convergence (22 Dec)
+
+The cloud crop check on the PR (a ridged mesh, `TerrainMaterial3D.new()` with high-contrast noise albedo) found STF on
+converging 8/255 darker than off on a slope at 16 and 64 spp. Found on lavapipe with a smaller copy of that scene
+(480x270, 4 spp a frame, 32 frames, linear averages):
+
+- The cause was a min(): the mud subsoil step capped the whole ground albedo at 0.9, also where there is no mud. A
+  clamp after the pick caps one chosen texel at a time, not their blend, and converges elsewhere (the estimator is
+  unbiased only through linear steps, Pharr et al. 2024). With noise of ratio up to 2 the cap bound on most texels:
+  1.4% darker with direct light only. The cap now applies only where the subsoil lightens a rut.
+- Two correlations fixed on the way, both needed for an unbiased estimate though neither moved this scene: the PT
+  number equalled the hit's next rand() (now its own stream) and the rock's macro pick was the detail's number shifted
+  by a constant (now a hash).
+- After the fix, direct light: on vs off 57.1 dB on the worst 64 px tile (4x4 filtered) against a 50.0 dB noise
+  floor, mean difference 0.00/255. Real ground scans (albedo, old cap): 54.7 dB against 51.1, 0.17% darker.
+- Rule for TerrainMaterial3D and any shader using STOCHASTIC_RANDOM: between the chosen reads and the output, only
+  sums and products with deterministic factors; a clamp, a threshold or a product of two chosen reads needs its own
+  independent number or must come before the choice.
