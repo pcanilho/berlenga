@@ -61,6 +61,7 @@ GroundHeightQuery GroundHeightQuery::make(const Node3D *p_from, const NodePath &
 float GroundHeightQuery::height(Vector3 p_position) const {
 	const Vector3 p(p_position.x, y0, p_position.z);
 	float h = Math::NaN;
+	bool edited = edited_source;
 	if (deformer) {
 		h = deformer->get_height(p);
 	} else if (data_map && data_map->get_map_rect().has_point(Vector2(p.x, p.z))) {
@@ -78,14 +79,15 @@ float GroundHeightQuery::height(Vector3 p_position) const {
 		PhysicsDirectSpaceState3D::RayResult rr;
 		if (space->intersect_ray(rp, rr)) {
 			h = rr.position.y;
+			edited = true; // the collision is the edited ground's (Landscape3D builds it with the edit layer)
 		}
 	}
 	if (Math::is_finite(h)) {
 		if (const WorldGround *wg = WorldContracts::ground()) {
 			// relief_at's x carries the run-time edits (Landscape3D.edit_heights) over the generated heightfield.
 			if (relief) {
-				h += (float)wg->relief_at(p).x - (edited_source ? wg->edit_at(p) : 0.0f);
-			} else if (!edited_source) {
+				h += (float)wg->relief_at(p).x - (edited ? wg->edit_at(p) : 0.0f);
+			} else if (!edited) {
 				h += wg->edit_at(p);
 			}
 		}
