@@ -113,12 +113,35 @@ individual-tree detection output (lidR `locate_trees` with a local maximum filte
   `min_height`; the understory is still generated. Off for a partial list (a few landmark trees).
 - RockField3D known stones: not now; rocks are rarely surveyed one by one (boulder fields come as class polygons).
 
-## Item 3: breaklines in Landscape3D (later)
+## Item 3: breaklines in Landscape3D
 
 Polylines with a top and bottom height; the chunk mesher inserts them as constrained edges at the near levels so a
-wall, quay or kerb is a vertical face with its own material and matching collision; far levels drop them. To be
-researched in full before it is built (constrained Delaunay in a grid mesher, how shipped engines cut terrain for
-walls, GIS hard breaklines).
+wall, quay or kerb is a vertical face with its own material and matching collision; far levels drop them.
+
+What others do (research, 22 Dec 2026, newest first):
+
+- Unreal Engine 5.8 (2026) adds Mesh Terrain (experimental): a partitioned 3D mesh in place of the heightfield, with a
+  Spline Remesh modifier that adds resolution along splines. Its own docs are thin and third-party write-ups call it
+  heavier to stream and collide than Landscape. It is the newest shipped sign that a grid alone cannot hold hard
+  edges, but it replaces the whole terrain rather than cutting one.
+- Malyshau, "Six Ways to Draw Vangers with WebGPU" (arXiv 2608.17390, 2026): of six ways to draw a two-layer height
+  field, only the fitted TIN mesh builds explicit walls, and it is also the fastest on every adapter tested; a quarter
+  of its vertex insertions go to one slab-edge discontinuity. Explicit wall triangles are the cheap way to draw them.
+- Activision, Advances 2023 (Call of Duty): the terrain has no vertical faces; holes are 1-bit cutout maps and walls,
+  kerbs and cliffs are separate meshes blended in with height-map skirts. Cities: Skylines II (quays patch 2024)
+  builds quays and retaining walls as network meshes over the heightmap. UE Landscape does the same with spline
+  meshes plus "deform landscape to spline". So games keep the wall as its own mesh and fit the ground to it.
+- GIS: ArcGIS terrain datasets and TINs take hard breaklines (a discontinuity the triangulation must keep as edges,
+  z from the line) and soft ones (edges only); a 2.5D TIN cannot hold a truly vertical face, so a wall is two
+  constraints a little apart (Kidner et al., Transactions in GIS 4(4), 2000: footprint plus a shrunken inner outline).
+  3dfier (Ledoux et al. 2021) adds vertical wall triangles where lifted neighbouring polygons differ in height, and
+  moves soft (natural) heights toward hard (man-made) ones, never water.
+
+Chosen design, from these: the mesher keeps the line as constrained edges (hard breakline: z from the line, top on
+one side and bottom on the other), and the wall between the two edges is its own triangles with its own material, as
+3dfier's walls and the games' separate wall meshes. Grid heights in the one-cell band beside the line move to the
+line's side height (3dfier's soft-to-hard stitching), since a surveyed DEM smears a wall over a cell. Far levels draw
+the plain grid. Details below are fixed when it is built.
 
 ## Item 4: drawn lines (later)
 
@@ -140,3 +163,10 @@ built.
 - Karam et al., "Thermal and microclimatic behavior of OASIS schoolyard paving materials", arXiv 2408.08317 (2024).
 - lidR `locate_trees` / `lmf` reference (hmin default 2 m).
 - Mishkinis, "Advanced Terrain Texture Splatting", 2013 (height blending).
+- Epic, Mesh Terrain (experimental), Unreal Engine 5.8 release, 2026; Unreal forums "Spline Remesh Modifier for UE 5.8
+  Mesh Landscape" (July 2026).
+- Malyshau, "Six Ways to Draw Vangers with WebGPU", arXiv 2608.17390, 2026.
+- Paradox, Cities: Skylines II "Quays and Piers" patch notes, 2024.
+- Esri, ArcGIS terrain dataset surface feature types (hardline, softline) docs.
+- Kidner, Ware, Sparkes and Jones, "Multiscale Terrain and Topographic Modelling with the Implicit TIN", Transactions
+  in GIS 4(4), 2000.
