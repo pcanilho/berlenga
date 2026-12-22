@@ -10111,22 +10111,49 @@ void TerrainGenerator3D::_cut_river_channels() {
 				}
 				// How hard the course bends (Channel.bend): the cross-stream tilt of the bed in a bend, A h / R per unit of
 				// depth across the half width (Engelund 1974; Johannesson and Parker 1989), with the scour factor A = 4
-				// (Odgaard 1981: 2.5 to 6 in sand and gravel beds), so a = A (W / 2) / R; eased over three points.
+				// (Odgaard 1981: 2.5 to 6 in sand and gravel beds), so a = A (W / 2) / R. The radius is the circle's
+				// through the course a bankfull width up and down from the point (a turn between two grid points of a
+				// course snapped to the low line is not a bend a width or less across). Bars and pools in bends are an
+				// alluvial bed's: pool-riffle reaches, under about 2 % (Montgomery and Buffington 1997, GSA Bulletin
+				// 109); on plane-bed reaches (1-3 %) and steeper step-pool and cascade ones the bed is set by its coarse
+				// load, so the tilt fades out between 1.5 % and 3 % of the bed's slope over ten widths.
 				LocalVector<real_t> bendv;
 				bendv.resize(cm);
+				auto along = [&](real_t p_at) {
+					const real_t at = CLAMP(p_at, real_t(0.0), sv[cm - 1]);
+					int lo = 0, hi = cm - 1;
+					while (hi - lo > 1) {
+						const int mid = (lo + hi) / 2;
+						(sv[mid] <= at ? lo : hi) = mid;
+					}
+					const real_t seg = sv[hi] - sv[lo];
+					return p2[lo].lerp(p2[hi], seg > 1e-6f ? (at - sv[lo]) / seg : real_t(0.0));
+				};
 				for (int q = 0; q < cm; q++) {
 					bendv[q] = 0.0;
-					if (q > 0 && q < cm - 1) {
-						const Vector2 t1 = p2[q] - p2[q - 1], t2 = p2[q + 1] - p2[q];
-						const real_t l = 0.5f * (t1.length() + t2.length());
-						if (l > 1e-3f) {
-							const real_t ang = Math::atan2(t1.x * t2.y - t1.y * t2.x, t1.dot(t2));
-							bendv[q] = CLAMP(4.0f * 0.5f * wv[q] * ang / l, real_t(-1.0), real_t(1.0));
-						}
+					const real_t w = wv[q];
+					if (sv[q] < w || sv[cm - 1] - sv[q] < w) {
+						continue;
 					}
-				}
-				for (int q = 1; q < cm - 1; q++) {
-					bendv[q] = (bendv[q - 1] + 2.0f * bendv[q] + bendv[q + 1]) * 0.25f;
+					const Vector2 pa = along(sv[q] - w), pb = p2[q], pc = along(sv[q] + w);
+					const Vector2 t1 = pb - pa, t2 = pc - pb;
+					const real_t l = 0.5f * (t1.length() + t2.length());
+					if (l < 1e-3f) {
+						continue;
+					}
+					const real_t ang = Math::atan2(t1.x * t2.y - t1.y * t2.x, t1.dot(t2));
+					// The bed's slope over ten widths.
+					int q0 = q, q1 = q;
+					while (q0 > 0 && sv[q] - sv[q0] < 5.0f * w) {
+						q0--;
+					}
+					while (q1 < cm - 1 && sv[q1] - sv[q] < 5.0f * w) {
+						q1++;
+					}
+					const real_t run = sv[q1] - sv[q0];
+					const real_t slope = run > 1.0f ? MAX(bed[q0] - bed[q1], real_t(0.0)) / run : real_t(0.0);
+					const real_t alluvial = 1.0f - real_t(Math::smoothstep(0.015, 0.03, double(slope)));
+					bendv[q] = CLAMP(4.0f * 0.5f * w * ang / l, real_t(-1.0), real_t(1.0)) * alluvial;
 				}
 				// In pieces of 48 points (overlapping by one): each ground read near a channel walks all its points.
 				for (int a = 0; a < cm - 1; a += 47) {
