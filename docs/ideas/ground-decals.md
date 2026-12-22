@@ -19,9 +19,11 @@ the relief (RoadRelief3D: ruts, patches, potholes, inlets) and the water in it, 
   (Pitt 1979). Both as cited by Sutherland (StormCon 2009).
 - Raster and path tracing: Godot's clustered Decal nodes; the fork's path tracer projects the same decals from its
   decal acceleration structure, so one set of nodes serves both.
-- Free textures (CC0): ambientCG's Decal category (AsphaltDamage001 cracks, ManholeCover001 to 011 gully grates and
-  covers, ChewingGum001/002, TireTracks001, the RoadLines markings) and ShareTextures' surface imperfection decals
-  (stains, dirt). No CC0 oil stain found on ambientCG.
+- Free textures (CC0): ambientCG's Decal category (AsphaltDamage001, a repair patch rather than cracks;
+  ManholeCover001 to 011, all round or rectangular covers, no slotted gully grate; ChewingGum001/002; TireTracks001,
+  opaque sand, unused) and ShareTextures' decals (masks, normals and gloss, no colour). No CC0 crack or oil stain
+  decal found, so the cracks are cut from Poly Haven's Asphalt 02 scan (Rob Tuytel, 3 m) by
+  tools/ground/derive_crack_decals.py, and oil and grime take ShareTextures' masks with measured colours.
 
 ## What we build
 
@@ -46,8 +48,10 @@ Cost: Godot's clustered decals cost per pixel per overlapping decal. A 100 m str
 sets places about 150 decals, a few per screen tile near the camera. That should sit inside the 0.3 ms budget; an
 estimate until a 4090 run times it.
 
-The node is new and opt-in; nothing changes for scenes without it. The textures go to art-src (Gitea LFS) with a
-README credit line each; the road bench uses them once they are there.
+The node is new and opt-in; nothing changes for scenes without it. The textures are in art-src (Gitea LFS)
+`ground/decals/` (CREDIT.txt there; README References): `cracks/` (11, wheel paths), `oil/` (ShareTextures 16, 18,
+19 masks, albedo about 0.03 for used motor oil, glossy), `grime/` (ShareTextures 10, 11, 13, albedo about 0.09),
+`patch/`, `gum/`, `cover/` (ambientCG). `docs/bench/street_water` takes them with `--decals=DIR`.
 
 Left out: marks on pavements and in parking bays (no data on where), and decals following non-road ground.
 

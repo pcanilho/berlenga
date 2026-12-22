@@ -11,6 +11,8 @@ extends Node3D
 #   --bench          GPU cost: no shots; after the shower, the mean frame time over 600 frames with the water running,
 #                    then 600 with it held (simulating off), and their difference. Run without --fixed-fps, vsync off.
 #   --resolution=N   the water's cells a side (default 512 at 2.5 cm)
+#   --decals=DIR     a GroundDecalScatter3D on the road (docs/ideas/ground-decals.md) with the street decals in DIR
+#                    (art-src ground/decals: cracks, oil, grime, patch, gum, cover)
 #
 # Raster shots: --fixed-fps 30.
 var t := 0
@@ -75,6 +77,9 @@ void fragment() {
 	road.material_override = mat
 	add_child(road)
 	road.rebuild()
+	for a in args:
+		if a.begins_with("--decals="):
+			_add_decals(a.substr(9))
 	var focus := Marker3D.new(); focus.name = "Focus"; focus.position = Vector3(-6, 0, 0.5); add_child(focus)
 	water = ClassDB.instantiate("StreetWater3D")
 	water.name = "Water"
@@ -107,6 +112,51 @@ void fragment() {
 	if pt:
 		tyre.queue_free() # the cloud's software ray tracer crashes on a moving instance; the water's tyre still runs
 		tyre = MeshInstance3D.new()
+
+func _tex(path: String) -> Texture2D:
+	var img := Image.load_from_file(path)
+	if img == null:
+		push_error("no decal texture " + path)
+		return null
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
+
+# One GroundDecalSet per kind of mark, from the files in dir/kind (each <name>_albedo.png, _normal.png, _orm.png).
+# Densities: per 100 m of each line (per 100 m2 for ANYWHERE), placements as docs/ideas/ground-decals.md.
+func _add_decals(dir: String):
+	var scatter = ClassDB.instantiate("GroundDecalScatter3D")
+	scatter.name = "Decals"
+	var kinds := [
+		# kind, placement, size min, size max, density, stop boost, along the road
+		["oil", 0, Vector2(0.3, 0.3), Vector2(0.7, 0.6), 40.0, 3.0, false],
+		["cracks", 1, Vector2(0.8, 0.25), Vector2(1.6, 0.5), 25.0, 0.0, true],
+		["grime", 2, Vector2(0.6, 0.3), Vector2(1.4, 0.5), 60.0, 0.0, true],
+		["patch", 3, Vector2(0.8, 0.8), Vector2(1.5, 1.5), 1.0, 0.0, false],
+		["gum", 3, Vector2(0.15, 0.15), Vector2(0.3, 0.3), 2.0, 0.0, false],
+		["cover", 4, Vector2(0.9, 0.5), Vector2(0.9, 0.5), 0.0, 0.0, true],
+	]
+	var sets := []
+	for k in kinds:
+		var sub: String = dir.path_join(k[0])
+		var files := DirAccess.get_files_at(sub)
+		for f in files:
+			if not f.ends_with("_albedo.png"):
+				continue
+			var base: String = sub.path_join(f.trim_suffix("_albedo.png"))
+			var ds = ClassDB.instantiate("GroundDecalSet")
+			ds.placement = k[1]
+			ds.albedo_texture = _tex(base + "_albedo.png")
+			ds.normal_texture = _tex(base + "_normal.png")
+			ds.orm_texture = _tex(base + "_orm.png")
+			ds.size_min = k[2]; ds.size_max = k[3]
+			ds.density = k[4] / maxf(1.0, float(files.size()) / 3.0) if k[1] != 4 else 0.0
+			ds.stop_boost = k[5]
+			ds.along_road = k[6]
+			sets.append(ds)
+	scatter.sets = sets
+	road.add_child(scatter)
+	scatter.rebuild()
+	print("decals: ", scatter.get_decal_count(), " from ", sets.size(), " sets")
 
 func _shot(tag: String):
 	get_viewport().get_texture().get_image().save_png(out + "_" + tag + ".png")
