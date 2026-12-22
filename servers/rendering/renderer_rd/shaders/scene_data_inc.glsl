@@ -21,6 +21,7 @@
 #define SCENE_DATA_FLAGS_BAKE_PASS (1 << 15)
 #define SCENE_DATA_FLAGS_STOCHASTIC_FILTERING (1 << 16)
 #define SCENE_DATA_FLAGS_MOTION_PREVIOUS_VERTEX (1 << 17) // rendering/gpu_driven/motion_previous_vertex
+#define SCENE_DATA_FLAGS_RECEIVER_PLANE_BIAS (1 << 18) // rendering/lights_and_shadows/directional_shadow/receiver_plane_bias
 
 struct SceneData {
 	mat4 projection_matrix;
