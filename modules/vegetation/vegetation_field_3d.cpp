@@ -4349,6 +4349,12 @@ MultiMeshInstance3D *VegetationField3D::_cell_node(const PlaceSetup &p_setup, in
 		// meets the same loss with Preserve Area (it dilates the open edges of what survives); these meshes already
 		// keep their area through their own LODs, so they keep those.
 		RS::get_singleton()->mesh_set_cluster_lod(p_draw_mesh->get_rid(), false);
+		// Streamed pages are the exception: their foliage hierarchy dilates open borders and bounds each group's error
+		// by the area its simplification loses (docs/ideas/cluster-blas-main.md, "Leaves"). Built only with geometry
+		// streaming on. Leaf cards stay out of that simplification while the shader reduces them: the pages drop each
+		// group of cards only once the shader has shrunk every card in it to nothing, and the shader grows the survivors
+		// on pages too, so both paths draw the same leaves ("Leaf cards in the pages").
+		PlantGenerator::set_cluster_foliage(p_draw_mesh);
 	}
 	MultiMeshInstance3D *mmi = memnew(MultiMeshInstance3D);
 	mmi->set_lod_bias(_lod_scale(p_xforms));

@@ -36,8 +36,39 @@ layout(push_constant, std430) uniform Params {
 	float edge_sharpness;
 	float pad;
 	vec2 half_screen_pixel_size;
+	vec2 part_uv_max;
+	vec2 pad2;
 }
 params;
+
+// Dynamic resolution (docs/ideas/dynamic-resolution.md): the part rendered this frame ends at part_uv_max, its last
+// texel's centre in the source (2 without dynamic resolution, when the texture's edge bounds every tap). Taps past it
+// read as the sampler reads past the texture's edge: mirrored by the smart and wide blurs' nearest mirror sampler
+// (mirroring the UV is exact), clamped by the plain blur's linear clamp sampler.
+bool part_only() {
+	return params.part_uv_max.x < 1.5;
+}
+
+vec2 part_mirror_uv(vec2 p_uv) {
+	const vec2 edge = params.part_uv_max + 0.5 * params.half_screen_pixel_size;
+	return mix(p_uv, 2.0 * edge - p_uv, greaterThan(p_uv, edge));
+}
+
+vec2 part_clamp_uv(vec2 p_uv) {
+	return part_only() ? min(p_uv, params.part_uv_max) : p_uv;
+}
+
+// The edges past the part read as past the image's edge (an image load out of bounds reads 0).
+float load_edges(ivec2 p_pos) {
+	if (part_only() && any(greaterThanEqual(p_pos, ivec2(params.part_uv_max / params.half_screen_pixel_size + 0.5)))) {
+		return 0.0;
+	}
+	return imageLoad(source_edges, p_pos).r;
+}
+
+vec4 part_tap(vec2 p_coord, ivec2 p_offset) {
+	return textureLod(source_ssil, part_mirror_uv(p_coord + vec2(p_offset) * params.half_screen_pixel_size), 0.0);
+}
 
 vec4 unpack_edges(float p_packed_val) {
 	uint packed_val = uint(p_packed_val * 255.5);
@@ -59,17 +90,26 @@ void add_sample(vec4 p_ssil_value, float p_edge_value, inout vec4 r_sum, inout f
 
 #ifdef MODE_WIDE
 vec4 sample_blurred_wide(ivec2 p_pos, vec2 p_coord) {
-	vec4 ssil_value = textureLodOffset(source_ssil, vec2(p_coord), 0.0, ivec2(0, 0));
-	vec4 ssil_valueL = textureLodOffset(source_ssil, vec2(p_coord), 0.0, ivec2(-2, 0));
-	vec4 ssil_valueT = textureLodOffset(source_ssil, vec2(p_coord), 0.0, ivec2(0, -2));
-	vec4 ssil_valueR = textureLodOffset(source_ssil, vec2(p_coord), 0.0, ivec2(2, 0));
-	vec4 ssil_valueB = textureLodOffset(source_ssil, vec2(p_coord), 0.0, ivec2(0, 2));
+	vec4 ssil_value, ssil_valueL, ssil_valueT, ssil_valueR, ssil_valueB;
+	if (part_only()) {
+		ssil_value = textureLod(source_ssil, p_coord, 0.0);
+		ssil_valueL = part_tap(p_coord, ivec2(-2, 0));
+		ssil_valueT = part_tap(p_coord, ivec2(0, -2));
+		ssil_valueR = part_tap(p_coord, ivec2(2, 0));
+		ssil_valueB = part_tap(p_coord, ivec2(0, 2));
+	} else {
+		ssil_value = textureLodOffset(source_ssil, vec2(p_coord), 0.0, ivec2(0, 0));
+		ssil_valueL = textureLodOffset(source_ssil, vec2(p_coord), 0.0, ivec2(-2, 0));
+		ssil_valueT = textureLodOffset(source_ssil, vec2(p_coord), 0.0, ivec2(0, -2));
+		ssil_valueR = textureLodOffset(source_ssil, vec2(p_coord), 0.0, ivec2(2, 0));
+		ssil_valueB = textureLodOffset(source_ssil, vec2(p_coord), 0.0, ivec2(0, 2));
+	}
 
-	vec4 edgesLRTB = unpack_edges(imageLoad(source_edges, p_pos).r);
-	edgesLRTB.x *= unpack_edges(imageLoad(source_edges, p_pos + ivec2(-2, 0)).r).y;
-	edgesLRTB.z *= unpack_edges(imageLoad(source_edges, p_pos + ivec2(0, -2)).r).w;
-	edgesLRTB.y *= unpack_edges(imageLoad(source_edges, p_pos + ivec2(2, 0)).r).x;
-	edgesLRTB.w *= unpack_edges(imageLoad(source_edges, p_pos + ivec2(0, 2)).r).z;
+	vec4 edgesLRTB = unpack_edges(load_edges(p_pos));
+	edgesLRTB.x *= unpack_edges(load_edges(p_pos + ivec2(-2, 0))).y;
+	edgesLRTB.z *= unpack_edges(load_edges(p_pos + ivec2(0, -2))).w;
+	edgesLRTB.y *= unpack_edges(load_edges(p_pos + ivec2(2, 0))).x;
+	edgesLRTB.w *= unpack_edges(load_edges(p_pos + ivec2(0, 2))).z;
 
 	float sum_weight = 0.8;
 	vec4 sum = ssil_value * sum_weight;
@@ -89,11 +129,20 @@ vec4 sample_blurred_wide(ivec2 p_pos, vec2 p_coord) {
 
 #ifdef MODE_SMART
 vec4 sample_blurred(ivec2 p_pos, vec2 p_coord) {
-	vec4 vC = textureLodOffset(source_ssil, vec2(p_coord), 0.0, ivec2(0, 0));
-	vec4 vL = textureLodOffset(source_ssil, vec2(p_coord), 0.0, ivec2(-1, 0));
-	vec4 vT = textureLodOffset(source_ssil, vec2(p_coord), 0.0, ivec2(0, -1));
-	vec4 vR = textureLodOffset(source_ssil, vec2(p_coord), 0.0, ivec2(1, 0));
-	vec4 vB = textureLodOffset(source_ssil, vec2(p_coord), 0.0, ivec2(0, 1));
+	vec4 vC, vL, vT, vR, vB;
+	if (part_only()) {
+		vC = textureLod(source_ssil, p_coord, 0.0);
+		vL = part_tap(p_coord, ivec2(-1, 0));
+		vT = part_tap(p_coord, ivec2(0, -1));
+		vR = part_tap(p_coord, ivec2(1, 0));
+		vB = part_tap(p_coord, ivec2(0, 1));
+	} else {
+		vC = textureLodOffset(source_ssil, vec2(p_coord), 0.0, ivec2(0, 0));
+		vL = textureLodOffset(source_ssil, vec2(p_coord), 0.0, ivec2(-1, 0));
+		vT = textureLodOffset(source_ssil, vec2(p_coord), 0.0, ivec2(0, -1));
+		vR = textureLodOffset(source_ssil, vec2(p_coord), 0.0, ivec2(1, 0));
+		vB = textureLodOffset(source_ssil, vec2(p_coord), 0.0, ivec2(0, 1));
+	}
 
 	float packed_edges = imageLoad(source_edges, p_pos).r;
 	vec4 edgesLRTB = unpack_edges(packed_edges);
@@ -126,10 +175,10 @@ void main() {
 
 	vec4 center = textureLod(source_ssil, uv, 0.0);
 
-	vec4 value = textureLod(source_ssil, vec2(uv + vec2(-half_pixel.x * 3, -half_pixel.y)), 0.0) * 0.2;
-	value += textureLod(source_ssil, vec2(uv + vec2(+half_pixel.x, -half_pixel.y * 3)), 0.0) * 0.2;
-	value += textureLod(source_ssil, vec2(uv + vec2(-half_pixel.x, +half_pixel.y * 3)), 0.0) * 0.2;
-	value += textureLod(source_ssil, vec2(uv + vec2(+half_pixel.x * 3, +half_pixel.y)), 0.0) * 0.2;
+	vec4 value = textureLod(source_ssil, part_clamp_uv(uv + vec2(-half_pixel.x * 3, -half_pixel.y)), 0.0) * 0.2;
+	value += textureLod(source_ssil, part_clamp_uv(uv + vec2(+half_pixel.x, -half_pixel.y * 3)), 0.0) * 0.2;
+	value += textureLod(source_ssil, part_clamp_uv(uv + vec2(-half_pixel.x, +half_pixel.y * 3)), 0.0) * 0.2;
+	value += textureLod(source_ssil, part_clamp_uv(uv + vec2(+half_pixel.x * 3, +half_pixel.y)), 0.0) * 0.2;
 
 	vec4 sampled = value + center * 0.2;
 
