@@ -1650,19 +1650,9 @@ bool sample_surface_lobe(HitData h, MaterialResult m, vec3 N, vec3 V, inout Path
 			if (volume) {
 				// Into the medium through a front face, out of it through a back face (raygen tracks it).
 				float ior = m.ior;
-				float eta = h.is_front_face ? 1.0 / ior : ior;
-				if (!sampleDielectricRefraction(rand2(ps.rng_state), N, h.geometry_normal, V, material, eta,
+				if (!sampleDielectricRefraction(rand2(ps.rng_state), N, h.geometry_normal, V, material, h.is_front_face ? 1.0 / ior : ior,
 							trans_dir, trans_weight, refracted)) {
 					return false;
-				}
-				// Radiance crossing into a denser medium is n squared higher there (the n-squared law of radiance;
-				// Veach 1997, 5.2; PBRT's radiance-mode BTDF scale 1 / eta'^2): a camera path entering the water
-				// takes (n_i / n_t)^2 = 1 / 1.78, one leaving it 1.78. Light found at a vertex in the water by next
-				// event estimation (the sun or a lamp through the surface, as irradiance) is not, so without it a
-				// bed or the water's own light seen from the air came out 1.78 times too bright (docs/ideas/water.md
-				// "River water is not pure water"). Photons carry power, not radiance: they cross unscaled.
-				if (refracted && (ps.packed_bounces_flags & CAUSTIC_PHOTON_FLAG) == 0u) {
-					trans_weight *= eta * eta;
 				}
 			} else if (!sampleThinTransmission(rand2(ps.rng_state), N, h.geometry_normal, V, material, trans_dir, trans_weight)) {
 				return false;
