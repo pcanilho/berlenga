@@ -853,7 +853,9 @@ vec3 rt_water_sky_direct(vec3 x, vec3 p_dir, float g, vec3 p_sigma_t, inout uint
 	float rs = (n * ci - ct) / (n * ci + ct);
 	float rp = (ci - n * ct) / (ci + n * ct);
 	float tf = 1.0 - 0.5 * (rs * rs + rp * rp);
-	vec3 e = exp(-p_sigma_t * ps.hit_t) * (tf * rt_volume_hg(dot(d, p_dir), g) / pdf);
+	// The sky's radiance in the water along d: its transmitted share, n squared higher than in the air (the n-squared
+	// law of radiance, as the refraction lobe carries it for a path that leaves through the surface itself).
+	vec3 e = exp(-p_sigma_t * ps.hit_t) * (tf * n * n * rt_volume_hg(dot(d, p_dir), g) / pdf);
 	if (max(e.r, max(e.g, e.b)) <= 1e-5) {
 		return vec3(0.0);
 	}

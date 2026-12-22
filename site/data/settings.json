@@ -1096,10 +1096,23 @@
    "name": "Cached far sun shadows",
    "settings": [
     "rendering/lights_and_shadows/directional_shadow/far_cascades_cached",
+    "rendering/lights_and_shadows/mobile/cached_shadows",
     "far_cascades_every_other_frame"
    ],
    "note": "",
    "what": "the sun's far shadows redraw still casters only when they change, and moving ones each frame; optionally the far cascades redraw every other frame while the sun and camera hold still.",
+   "page": "lighting",
+   "title": "Lighting",
+   "topic": ""
+  },
+  {
+   "name": "Cached shadows on Mobile",
+   "settings": [
+    "rendering/lights_and_shadows/mobile/cached_shadows",
+    "mobile/cached_shadow_restore"
+   ],
+   "note": "",
+   "what": "the Mobile renderer keeps still casters of sun and lamp shadows in a cache, redrawn only where they change, and draws moving ones over it each frame; on tile-based GPUs the cache is restored inside the moving casters' shadow pass.",
    "page": "lighting",
    "title": "Lighting",
    "topic": ""
@@ -1111,6 +1124,17 @@
    ],
    "note": "",
    "what": "the Mobile renderer lights every surface from SDFGI's probe grid, the way Forward+ lights moving objects, with a smaller cascade (`mobile/cascade_size` 64) sized for phones.",
+   "page": "lighting",
+   "title": "Lighting",
+   "topic": ""
+  },
+  {
+   "name": "Ambient occlusion on Mobile",
+   "settings": [
+    "Environment.ssao_enabled"
+   ],
+   "note": "",
+   "what": "the Mobile renderer draws Forward+'s screen-space ambient occlusion from a depth prepass, with normals rebuilt from depth, and shades only ambient light with it.",
    "page": "lighting",
    "title": "Lighting",
    "topic": ""
@@ -1654,6 +1678,17 @@
    ],
    "note": "",
    "what": "rock, scree, soil, alluvium and sand from the generator's geology, height-blended, steep faces textured on tilted planes in eight directions so scans don't stretch, erosion detail, wetness and snow; layer textures are hex-tiled (Mikkelsen 2022), so no tiling repeat shows, and scanned textures can serve as detail around the geology's own colours (`TerrainMaterialLayer.detail_only`), on every layer and overlay from one manifest (`load_scan_set()`); faces past the angle of repose draw as rock, and rock keeps its large-scale structure at range. In dry climates the ground breaks into patches of bare soil and plant cover by the year's rain, and that cover cures to straw in the dry season and greens again in the wet one, by the weather's soil moisture (`climate_bare_soil`, `cured_cover_color`). Rock faces weather by aspect, with lichen rosettes in colonies, moss on shaded ledges and seep stripes down gullies (`tm_face_weathering`, `tm_latitude`); in dry climates old faces take desert varnish, black curtains hanging from their lips and orange-brown low over the foot (`tm_varnish`).",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "Ground"
+  },
+  {
+   "name": "Ground page cache",
+   "settings": [
+    "rendering/terrain/virtual_texture/enabled"
+   ],
+   "note": "",
+   "what": "the ground material is baked into pages around the camera once and read back each frame, on Forward+ and Mobile, with the bake's pipelines compiled ahead so the first bake never holds up a frame.",
    "page": "terrain",
    "title": "Terrain",
    "topic": "Ground"
@@ -4561,6 +4596,15 @@
    "topic": ""
   },
   {
+   "name": "Water on phones",
+   "settings": [],
+   "note": "no setting",
+   "what": "water surfaces, rivers, waterfalls, wakes and floating bodies need no PhysX, so they build for Android, iOS, macOS and the web, and render with their reflections on the Mobile renderer.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Light in water"
+  },
+  {
    "name": "Shadows on water",
    "settings": [
     "wave_shadows"
@@ -6246,6 +6290,31 @@
    "topic": ""
   },
   {
+   "name": "Phone haptics",
+   "settings": [
+    "Haptics",
+    "HapticPattern",
+    "input_devices/haptics/*"
+   ],
+   "note": "",
+   "what": "crisp taps, presets, patterns and Apple `.ahap` files on iOS and Android, each played in the richest form the phone supports, with an enable switch, master strength and a rate limit.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Phone audio sessions",
+   "settings": [
+    "AudioSession",
+    "audio/general/android/session_category"
+   ],
+   "note": "",
+   "what": "the audio category can change at runtime, calls and other apps interrupt cleanly, headphone and Bluetooth changes are reported, and the game's music bus goes quiet while the player's own music plays.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
    "name": "Dynamic resolution",
    "settings": [
     "rendering/scaling_3d/dynamic_resolution",
@@ -6255,6 +6324,17 @@
    ],
    "note": "",
    "what": "under DLSS, the render size follows a frame-rate target, for path tracing and raster alike, including the ray-traced GI tier, SDFGI, VoxelGI and the software rasterizer.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Compressed scans",
+   "settings": [
+    "rendering/textures/scans/compress"
+   ],
+   "note": "",
+   "what": "scanned ground, stone and bark textures loaded at run time take a quarter of their uncompressed memory, BC7 and BC5 on desktop GPUs and ASTC and EAC on phones, compressed once and kept in the world cache.",
    "page": "quality-and-performance",
    "title": "Quality and performance",
    "topic": ""

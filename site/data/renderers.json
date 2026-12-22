@@ -10,8 +10,10 @@
 "lighting#inline-shadow-rays": "YNNN",
 "lighting#shadow-roulette": "YNNN",
 "lighting#flickering-lights": "YYYY",
-"lighting#cached-far-sun-shadows": "NYNN",
+"lighting#cached-far-sun-shadows": "NYYN",
+"lighting#cached-shadows-on-mobile": "NNYN",
 "lighting#bounced-light-on-mobile": "NYYN",
+"lighting#ambient-occlusion-on-mobile": "????",
 "materials#back-lighting": "YYYY",
 "materials#transmission": "YYYY",
 "materials#raster-refraction-through-solids": "NYYY",
@@ -58,6 +60,7 @@
 "terrain#climate-maps": "YYYY",
 "terrain#terrain-data-maps": "YYYY",
 "terrain#ground-material": "YYYY",
+"terrain#ground-page-cache": "YYYN",
 "terrain#far-sun-shadows": "NYYY",
 "terrain#sky-occlusion": "NYYY",
 "terrain#rock-detail": "YYYY",
@@ -298,6 +301,7 @@
 "sky-and-clouds#cloud-shadows": "YYYN",
 "sky-and-clouds#sky-light-under-clouds": "YYYY",
 "sky-and-clouds#sun-projector": "YYYN",
+"water#water-on-phones": "????",
 "water#shadows-on-water": "YYYN",
 "water#refraction": "YNNN",
 "water#two-layer-refraction": "NYNN",
@@ -392,7 +396,7 @@
 "open-worlds#stone-clusters": "YYYY",
 "open-worlds#far-stand-ins": "YYYY",
 "open-worlds#world-partition": "YYYY",
-"open-worlds#cached-far-sun-shadows": "NYNN",
+"open-worlds#cached-far-sun-shadows": "NYYN",
 "open-worlds#shadow-caster-culling": "NYYY",
 "open-worlds#plant-culling-on-mobile": "NYYN",
 "open-worlds#texture-streaming": "YYYN",
@@ -439,7 +443,10 @@
 "quality-and-performance#long-stills-in-bands": "YNNN",
 "quality-and-performance#boot-splash": "YYYY",
 "quality-and-performance#texture-mip-and-mirror-guide-views": "YNNN",
+"quality-and-performance#phone-haptics": "????",
+"quality-and-performance#phone-audio-sessions": "????",
 "quality-and-performance#dynamic-resolution": "YYNN",
+"quality-and-performance#compressed-scans": "YYYY",
 "quality-and-performance#wavefront-path-tracing": "YNNN",
 "quality-and-performance#thermal-state": "YYYY",
 "quality-and-performance#thermal-quality-steps": "NNYN",
@@ -570,7 +577,14 @@
 "title": "Lighting",
 "name": "Cached far sun shadows",
 "id": "cached-far-sun-shadows",
-"r": "NYNN"
+"r": "NYYN"
+},
+{
+"page": "lighting",
+"title": "Lighting",
+"name": "Cached shadows on Mobile",
+"id": "cached-shadows-on-mobile",
+"r": "NNYN"
 },
 {
 "page": "lighting",
@@ -900,6 +914,13 @@
 "name": "Ground material",
 "id": "ground-material",
 "r": "YYYY"
+},
+{
+"page": "terrain",
+"title": "Terrain",
+"name": "Ground page cache",
+"id": "ground-page-cache",
+"r": "YYYN"
 },
 {
 "page": "terrain",
@@ -3244,7 +3265,7 @@
 "title": "Open worlds",
 "name": "Cached far sun shadows",
 "id": "cached-far-sun-shadows",
-"r": "NYNN"
+"r": "NYYN"
 },
 {
 "page": "open-worlds",
@@ -3574,6 +3595,13 @@
 "name": "Dynamic resolution",
 "id": "dynamic-resolution",
 "r": "YYNN"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
+"name": "Compressed scans",
+"id": "compressed-scans",
+"r": "YYYY"
 },
 {
 "page": "quality-and-performance",

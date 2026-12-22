@@ -2479,7 +2479,9 @@ void fragment() {
 			t_prev = t;
 		}
 	}
-	vec3 surf = from_above * (1.0 - fresnel) + mirrored * fresnel;
+	// The world above, seen from under the water, crowded into Snell's window: its radiance n squared higher than in
+	// the air (the n-squared law of radiance; water_clear_through_ex() takes it back out for an eye above the water).
+	vec3 surf = from_above * (1.0 - fresnel) * (1.333 * 1.333) + mirrored * fresnel;
 	// Foam from below: a lit, rough layer that lets little through.
 	surf = mix(surf, foam_color.rgb * (underwater_sky_radiance + underwater_sun_irradiance * sun_visibility(p_w) / PI) * 0.5, foam * 0.85);
 	float z_cam = max(MODEL_MATRIX[3].y + water_level - cam.y, 0.0);
