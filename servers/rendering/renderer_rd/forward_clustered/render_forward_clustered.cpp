@@ -9061,6 +9061,14 @@ RID RenderForwardClustered::_setup_sdfgi_render_pass_uniform_set(RID p_albedo_te
 		uniforms.push_back(u);
 	}
 	{
+		// Page feedback (PAGE_FEEDBACK, PageFeedbackRD): the SDF pass runs the materials' fragment() as well.
+		RD::Uniform u;
+		u.binding = 47;
+		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		u.append_id(page_feedback.get_uniform_rid());
+		uniforms.push_back(u);
+	}
+	{
 		// Single-pass cascades: the cascade of each multi-view job's list entry (CullListViews) and the merged pass's
 		// ShadowViews (docs/ideas/shadow-caching.md).
 		RD::Uniform u;
