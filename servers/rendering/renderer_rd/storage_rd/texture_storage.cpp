@@ -1949,7 +1949,9 @@ Ref<Image> TextureStorage::texture_2d_get(RID p_texture) const {
 		ERR_FAIL_V_MSG(Ref<Image>(), vformat("Texture %s has no data.", path_str));
 	}
 
-	if (tex->format != tex->validated_format) {
+	// A format the device can't sample (ASTC/ETC2 on desktop GPUs) was decompressed at upload: hand back the decoded
+	// image, as converting into a compressed format isn't possible.
+	if (tex->format != tex->validated_format && !Image::is_format_compressed(tex->format)) {
 		image->convert(tex->format);
 	}
 
@@ -1973,7 +1975,9 @@ Ref<Image> TextureStorage::texture_2d_layer_get(RID p_texture, int p_layer) cons
 		const String &path_str = tex->path.is_empty() ? "with no path" : vformat("with path '%s'", tex->path);
 		ERR_FAIL_V_MSG(Ref<Image>(), vformat("Texture %s has no data.", path_str));
 	}
-	if (tex->format != tex->validated_format) {
+	// A format the device can't sample (ASTC/ETC2 on desktop GPUs) was decompressed at upload: hand back the decoded
+	// image, as converting into a compressed format isn't possible.
+	if (tex->format != tex->validated_format && !Image::is_format_compressed(tex->format)) {
 		image->convert(tex->format);
 	}
 
@@ -2003,7 +2007,7 @@ Vector<Ref<Image>> TextureStorage::texture_3d_get(RID p_texture) const {
 			const String &path_str = tex->path.is_empty() ? "with no path" : vformat("with path '%s'", tex->path);
 			ERR_FAIL_V_MSG(Vector<Ref<Image>>(), vformat("Texture %s has no data.", path_str));
 		}
-		if (tex->format != tex->validated_format) {
+		if (tex->format != tex->validated_format && !Image::is_format_compressed(tex->format)) {
 			img->convert(tex->format);
 		}
 

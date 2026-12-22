@@ -38,6 +38,7 @@
 #import "drivers/apple_embedded/os_apple_embedded.h"
 #import "drivers/coreaudio/audio_driver_coreaudio.h"
 #include "main/main.h"
+#include "servers/audio/audio_session.h"
 
 #import <AVFoundation/AVFoundation.h>
 #import <AudioToolbox/AudioServices.h>
@@ -49,15 +50,6 @@ extern int apple_embedded_main(int, char **);
 extern void apple_embedded_finish();
 
 @implementation GDTAppDelegateService
-
-enum {
-	SESSION_CATEGORY_AMBIENT,
-	SESSION_CATEGORY_MULTI_ROUTE,
-	SESSION_CATEGORY_PLAY_AND_RECORD,
-	SESSION_CATEGORY_PLAYBACK,
-	SESSION_CATEGORY_RECORD,
-	SESSION_CATEGORY_SOLO_AMBIENT
-};
 
 static GDTViewController *mainViewController = nil;
 
@@ -91,52 +83,121 @@ static GDTViewController *mainViewController = nil;
 		return NO;
 	}
 
-	[[NSNotificationCenter defaultCenter]
-			addObserver:self
-			   selector:@selector(onAudioInterruption:)
-				   name:AVAudioSessionInterruptionNotification
-				 object:[AVAudioSession sharedInstance]];
+	NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+	AVAudioSession *session = [AVAudioSession sharedInstance];
+	BOOL lifecycle_notifications = NO;
+#if defined(IOS_ENABLED) && defined(__IPHONE_27_0) && __IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_27_0
+	// iOS 27 models interruptions as deactivation and resumption; the begin/end notification is deprecated
+	// there because its end event can go missing (Apple, "Handling audio interruptions").
+	if (@available(iOS 27.0, *)) {
+		lifecycle_notifications = YES;
+		[center addObserver:self selector:@selector(onAudioSessionDidBecomeInactive:) name:AVAudioSessionDidBecomeInactiveNotification object:session];
+		[center addObserver:self selector:@selector(onAudioSessionResumptionRecommendation:) name:AVAudioSessionResumptionRecommendationNotification object:session];
+	}
+#endif
+	if (!lifecycle_notifications) {
+		[center addObserver:self selector:@selector(onAudioInterruption:) name:AVAudioSessionInterruptionNotification object:session];
+	}
+	[center addObserver:self selector:@selector(onAudioRouteChange:) name:AVAudioSessionRouteChangeNotification object:session];
+	[center addObserver:self selector:@selector(onSilenceSecondaryAudioHint:) name:AVAudioSessionSilenceSecondaryAudioHintNotification object:session];
+	[center addObserver:self selector:@selector(onMediaServicesReset:) name:AVAudioSessionMediaServicesWereResetNotification object:session];
 
+	// Startup category from the project settings (AudioSession::Category has the same values).
 	int sessionCategorySetting = GLOBAL_GET("audio/general/ios/session_category");
-
-	// Initialize with default Ambient category.
-	AVAudioSessionCategory category = AVAudioSessionCategoryAmbient;
-	AVAudioSessionCategoryOptions options = 0;
-
-	if (GLOBAL_GET("audio/general/ios/mix_with_others")) {
-		options |= AVAudioSessionCategoryOptionMixWithOthers;
+	uint32_t sessionOptions = bool(GLOBAL_GET("audio/general/ios/mix_with_others")) ? AudioSession::OPTION_MIX_WITH_OTHERS : 0;
+	OS_AppleEmbedded::apply_audio_session_category(sessionCategorySetting, sessionOptions);
+	if (AudioSession::get_singleton()) {
+		AudioSession::get_singleton()->notify_category_applied(AudioSession::Category(CLAMP(sessionCategorySetting, 0, AudioSession::CATEGORY_MAX - 1)), sessionOptions);
+		// The user's music may already be playing.
+		if (session.secondaryAudioShouldBeSilencedHint) {
+			AudioSession::get_singleton()->notify_secondary_audio_hint(true);
+		}
 	}
-
-	if (sessionCategorySetting == SESSION_CATEGORY_MULTI_ROUTE) {
-		category = AVAudioSessionCategoryMultiRoute;
-	} else if (sessionCategorySetting == SESSION_CATEGORY_PLAY_AND_RECORD) {
-		category = AVAudioSessionCategoryPlayAndRecord;
-		options |= AVAudioSessionCategoryOptionDefaultToSpeaker;
-		options |= AVAudioSessionCategoryOptionAllowBluetoothA2DP;
-		options |= AVAudioSessionCategoryOptionAllowAirPlay;
-	} else if (sessionCategorySetting == SESSION_CATEGORY_PLAYBACK) {
-		category = AVAudioSessionCategoryPlayback;
-	} else if (sessionCategorySetting == SESSION_CATEGORY_RECORD) {
-		category = AVAudioSessionCategoryRecord;
-	} else if (sessionCategorySetting == SESSION_CATEGORY_SOLO_AMBIENT) {
-		category = AVAudioSessionCategorySoloAmbient;
-	}
-
-	[[AVAudioSession sharedInstance] setCategory:category withOptions:options error:nil];
 
 	return YES;
 }
 
 - (void)onAudioInterruption:(NSNotification *)notification {
-	if ([notification.name isEqualToString:AVAudioSessionInterruptionNotification]) {
-		if ([[notification.userInfo valueForKey:AVAudioSessionInterruptionTypeKey] isEqualToNumber:[NSNumber numberWithInt:AVAudioSessionInterruptionTypeBegan]]) {
-			NSLog(@"Audio interruption began");
-			OS_AppleEmbedded::get_singleton()->on_focus_out();
-		} else if ([[notification.userInfo valueForKey:AVAudioSessionInterruptionTypeKey] isEqualToNumber:[NSNumber numberWithInt:AVAudioSessionInterruptionTypeEnded]]) {
-			NSLog(@"Audio interruption ended");
-			OS_AppleEmbedded::get_singleton()->on_focus_in();
+	AudioSession *audio_session = AudioSession::get_singleton();
+	const NSUInteger type = [notification.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue];
+	if (type == AVAudioSessionInterruptionTypeBegan) {
+		NSLog(@"Audio interruption began");
+		OS_AppleEmbedded::get_singleton()->on_focus_out();
+		if (audio_session) {
+			audio_session->notify_interruption_began();
+		}
+	} else if (type == AVAudioSessionInterruptionTypeEnded) {
+		NSLog(@"Audio interruption ended");
+		const NSUInteger options = [notification.userInfo[AVAudioSessionInterruptionOptionKey] unsignedIntegerValue];
+		OS_AppleEmbedded::get_singleton()->on_focus_in();
+		if (audio_session) {
+			audio_session->notify_interruption_ended((options & AVAudioSessionInterruptionOptionShouldResume) != 0);
 		}
 	}
+}
+
+#if defined(IOS_ENABLED) && defined(__IPHONE_27_0) && __IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_27_0
+- (void)onAudioSessionDidBecomeInactive:(NSNotification *)notification API_AVAILABLE(ios(27.0)) {
+	AVAudioSessionDeactivationContext *context = notification.userInfo[AVAudioSessionDeactivationContextKey];
+	if (context == nil || context.source != AVAudioSessionDeactivationSourceSystem) {
+		return; // The game deactivated its own session.
+	}
+	NSLog(@"Audio session deactivated by the system");
+	OS_AppleEmbedded::get_singleton()->on_focus_out();
+	if (AudioSession::get_singleton()) {
+		AudioSession::get_singleton()->notify_interruption_began();
+	}
+}
+
+- (void)onAudioSessionResumptionRecommendation:(NSNotification *)notification API_AVAILABLE(ios(27.0)) {
+	AVAudioSessionResumptionContext *context = notification.userInfo[AVAudioSessionResumptionContextKey];
+	const bool should_resume = context != nil && context.recommendation == AVAudioSessionResumptionRecommendationShouldResume;
+	NSLog(@"Audio session resumption recommended: %d", should_resume);
+	OS_AppleEmbedded::get_singleton()->on_focus_in();
+	if (AudioSession::get_singleton()) {
+		AudioSession::get_singleton()->notify_interruption_ended(should_resume);
+	}
+}
+#endif
+
+- (void)onAudioRouteChange:(NSNotification *)notification {
+	AudioSession *audio_session = AudioSession::get_singleton();
+	if (!audio_session) {
+		return;
+	}
+	AudioSession::RouteChangeReason reason = AudioSession::ROUTE_CHANGE_OTHER;
+	switch ([notification.userInfo[AVAudioSessionRouteChangeReasonKey] unsignedIntegerValue]) {
+		case AVAudioSessionRouteChangeReasonNewDeviceAvailable:
+			reason = AudioSession::ROUTE_CHANGE_NEW_DEVICE;
+			break;
+		case AVAudioSessionRouteChangeReasonOldDeviceUnavailable:
+			reason = AudioSession::ROUTE_CHANGE_OLD_DEVICE_UNAVAILABLE;
+			break;
+		case AVAudioSessionRouteChangeReasonCategoryChange:
+			reason = AudioSession::ROUTE_CHANGE_CATEGORY_CHANGE;
+			break;
+		case AVAudioSessionRouteChangeReasonOverride:
+			reason = AudioSession::ROUTE_CHANGE_OVERRIDE;
+			break;
+		case AVAudioSessionRouteChangeReasonUnknown:
+			reason = AudioSession::ROUTE_CHANGE_UNKNOWN;
+			break;
+		default:
+			break;
+	}
+	audio_session->notify_route_changed(reason);
+}
+
+- (void)onSilenceSecondaryAudioHint:(NSNotification *)notification {
+	if (AudioSession::get_singleton()) {
+		const NSUInteger type = [notification.userInfo[AVAudioSessionSilenceSecondaryAudioHintTypeKey] unsignedIntegerValue];
+		AudioSession::get_singleton()->notify_secondary_audio_hint(type == AVAudioSessionSilenceSecondaryAudioHintTypeBegin);
+	}
+}
+
+- (void)onMediaServicesReset:(NSNotification *)notification {
+	NSLog(@"Media services were reset");
+	OS_AppleEmbedded::get_singleton()->on_media_services_reset();
 }
 
 - (void)applicationDidReceiveMemoryWarning:(UIApplication *)application {

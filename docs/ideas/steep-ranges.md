@@ -29,7 +29,7 @@ of peaks shows its snow line from the city in raster and path traced. Thin snow 
 
 **A fall off a face.** The generator emits falls where rivers cross hard bands or drop off a hanging valley's lip
 (`get_waterfalls(min_area, min_height)`, fall lips, notches, plunge pools, gorges). PhysXWaterfalls3D
-(modules/godot_physx/water/physx_waterfalls_3d.h) draws contact falls (sheet on the rock, self-aeration, Chanson
+(modules/water/physx_waterfalls_3d.h) draws contact falls (sheet on the rock, self-aeration, Chanson
 1993) and free falls (jet break-up after L_b = 6 q^0.32, Horeni 1956, then a column of clumps), with spray, mist that
 wets the rock, the roar, wind drift, and the WorldWater contract. The landscape bench `--hanging` builds a lake in a
 side bowl over a glacial trough that drops 316 m free off the lip, on three guides. Flow is per month

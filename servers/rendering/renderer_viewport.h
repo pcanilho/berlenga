@@ -56,6 +56,7 @@ public:
 		RID scenario;
 
 		RSE::ViewportScaling3DMode scaling_3d_mode = RSE::VIEWPORT_SCALING_3D_MODE_BILINEAR;
+		RSE::ViewportScaling3DMode scaling_3d_mode_used = RSE::VIEWPORT_SCALING_3D_MODE_OFF; // after the fallbacks (_configure_3d_render_buffers)
 		float scaling_3d_scale = 1.0;
 		float fsr_sharpness = 0.2f;
 		float texture_mipmap_bias = 0.0f;

@@ -19,6 +19,13 @@
 #else
 #define IN_SHADOW_PASS false
 #endif
+// IN_BAKE_PASS: render_material()'s bake pass (scenario_bake_material), where BAKE_OUTPUT0..3 go to the attachments
+// (the terrain virtual texture's pages), as on Forward+.
+#ifdef MODE_RENDER_MATERIAL
+#define SHADER_IN_BAKE_PASS bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_BAKE_PASS)
+#else
+#define SHADER_IN_BAKE_PASS false
+#endif
 
 #ifdef USE_MULTIVIEW
 #define OUTPUT_IS_MULTIVIEW true
@@ -870,8 +877,13 @@ void main() {
 #else
 #define IN_SHADOW_PASS false
 #endif
-// BAKE_OUTPUT0..3 have no bake pass here (render_material()'s, Forward+ only): written and dropped.
-vec4 bake_output_unused;
+// IN_BAKE_PASS: render_material()'s bake pass (scenario_bake_material), where BAKE_OUTPUT0..3 go to the attachments
+// (the terrain virtual texture's pages), as on Forward+.
+#ifdef MODE_RENDER_MATERIAL
+#define SHADER_IN_BAKE_PASS bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_BAKE_PASS)
+#else
+#define SHADER_IN_BAKE_PASS false
+#endif
 uvec2 page_feedback_unused; // PAGE_FEEDBACK: Forward+ only
 
 #ifdef USE_MULTIVIEW
@@ -1350,6 +1362,11 @@ void main() {
 	float specular_highp = 0.5;
 	vec3 emission_highp = vec3(0.0);
 	float emission_indirect = 1.0; // Written by EMISSION_INDIRECT; no indirect emission here.
+	// BAKE_OUTPUT0..3: what a material writes to the attachments in the bake pass (IN_BAKE_PASS).
+	vec4 bake_output0 = vec4(0.0);
+	vec4 bake_output1 = vec4(0.0);
+	vec4 bake_output2 = vec4(0.0);
+	vec4 bake_output3 = vec4(0.0);
 	float transmission = 0.0; // Written by TRANSMISSION; path tracing only.
 	float ior = 0.0; // Written by IOR; path tracing only.
 	vec3 absorption = vec3(0.0); // Written by ABSORPTION; path tracing only.
@@ -2123,7 +2140,20 @@ void main() {
 
 #endif // USE_LIGHTMAP
 
-	// skipping ssao, do we remove ssao totally?
+#if !defined(MODE_RENDER_DEPTH) && !defined(MODE_RENDER_MOTION_VECTORS)
+	// Screen-space ambient occlusion from the depth prepass, combined as Forward+ does: it darkens ambient light, and
+	// direct light by ssao_light_affect.
+	if (sc_use_ssao()) {
+		vec2 ao_uv = screen_uv * vec2(scene_data.buffer_uv_scale_x, scene_data.buffer_uv_scale_y);
+#ifdef USE_MULTIVIEW
+		half ssao = half(texture(sampler2DArray(ao_buffer, SAMPLER_LINEAR_CLAMP), vec3(ao_uv, ViewIndex)).r);
+#else
+		half ssao = half(texture(sampler2D(ao_buffer, SAMPLER_LINEAR_CLAMP), ao_uv).r);
+#endif
+		ao = min(ao, ssao);
+		ao_light_affect = mix(ao_light_affect, max(ao_light_affect, half(scene_data.ssao_light_affect)), half(scene_data.ssao_ao_affect));
+	}
+#endif
 
 	uint reflection_probe_count = sc_reflection_probes(8);
 	if (reflection_probe_count > 0) {
@@ -2748,6 +2778,15 @@ void main() {
 #ifdef MODE_RENDER_DEPTH
 
 #ifdef MODE_RENDER_MATERIAL
+
+	if (bool(scene_data.flags & SCENE_DATA_FLAGS_BAKE_PASS)) {
+		albedo_output_buffer = bake_output0;
+		normal_output_buffer = bake_output1;
+		orm_output_buffer = bake_output2;
+		emission_output_buffer = bake_output3;
+		depth_output_buffer.r = -vertex.z;
+		return;
+	}
 
 	albedo_output_buffer.rgb = albedo;
 	albedo_output_buffer.a = alpha;

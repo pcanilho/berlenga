@@ -57,6 +57,10 @@ public:
 
 		SHADER_VERSION_DEPTH_PASS_WITH_SDF, // SDFGI voxelisation (rendering/global_illumination/sdfgi/mobile/enabled).
 
+		// The camera's depth prepass, drawn only when screen-space ambient occlusion is on (Environment.ssao_enabled).
+		SHADER_VERSION_DEPTH_PASS,
+		SHADER_VERSION_DEPTH_PASS_MULTIVIEW,
+
 		SHADER_VERSION_MAX
 	};
 
@@ -83,6 +87,8 @@ public:
 		SHADER_GROUP_FP16_MULTIVIEW,
 		SHADER_GROUP_FP32_SDF,
 		SHADER_GROUP_FP16_SDF,
+		SHADER_GROUP_FP32_DEPTH,
+		SHADER_GROUP_FP16_DEPTH,
 	};
 
 	struct ShaderSpecialization {
@@ -147,7 +153,8 @@ public:
 
 			struct {
 				uint32_t use_sdfgi : 1; // SDFGI probes light the surface (rendering/global_illumination/sdfgi/mobile/enabled).
-				uint32_t padding_3 : 31;
+				uint32_t use_ssao : 1; // Screen-space ambient occlusion from the depth prepass (Environment.ssao_enabled).
+				uint32_t padding_3 : 30;
 			};
 		};
 	};
@@ -290,6 +297,7 @@ public:
 		bool writes_modelview_or_projection = false;
 		bool uses_world_coordinates = false;
 		bool uses_billboard_transform = false;
+		bool uses_bake_output = false; // writes BAKE_OUTPUT0..3 (scenario_bake_material's bake pass)
 
 		bool stencil_enabled = false;
 		uint32_t stencil_flags = 0;
@@ -405,6 +413,7 @@ public:
 	void enable_fp16_shader_group();
 	void enable_multiview_shader_group();
 	void enable_sdf_shader_group();
+	void enable_depth_shader_group();
 	bool is_multiview_shader_group_enabled() const;
 };
 

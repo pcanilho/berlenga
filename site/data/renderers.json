@@ -12,6 +12,7 @@
 "lighting#flickering-lights": "YYYY",
 "lighting#cached-far-sun-shadows": "NYNN",
 "lighting#bounced-light-on-mobile": "NYYN",
+"lighting#ambient-occlusion-on-mobile": "????",
 "materials#back-lighting": "YYYY",
 "materials#transmission": "YYYY",
 "materials#raster-refraction-through-solids": "NYYY",
@@ -34,7 +35,7 @@
 "terrain#touch-ups": "YYYY",
 "terrain#coarse-to-fine-erosion": "YYYY",
 "terrain#tile-erosion": "YYYY",
-"terrain#material-detail": "YYYN",
+"terrain#material-detail": "YYYY",
 "terrain#rock-layers-and-waterfalls": "YYYY",
 "terrain#glacial-erosion": "YYYY",
 "terrain#valley-fill": "YYYY",
@@ -57,54 +58,55 @@
 "terrain#geology-maps": "YYYY",
 "terrain#climate-maps": "YYYY",
 "terrain#terrain-data-maps": "YYYY",
-"terrain#ground-material": "YYYN",
-"terrain#far-sun-shadows": "NYYN",
-"terrain#sky-occlusion": "NYYN",
-"terrain#rock-detail": "YYYN",
+"terrain#ground-material": "YYYY",
+"terrain#ground-page-cache": "YYYN",
+"terrain#far-sun-shadows": "NYYY",
+"terrain#sky-occlusion": "NYYY",
+"terrain#rock-detail": "YYYY",
 "terrain#solifluction-lobes": "YYYY",
 "terrain#terracettes": "YYYY",
 "terrain#cliff-relief": "YYYY",
-"terrain#far-blend": "YYYN",
+"terrain#far-blend": "YYYY",
 "terrain#landscape3d": "YYYY",
 "terrain#landscape3d-collision": "YYYY",
 "terrain#collision-on-drawn-relief": "YYYY",
 "terrain#terrain-deformation": "YYYY",
-"ground#footprints-in-ground": "YYYN",
+"ground#footprints-in-ground": "YYYY",
 "ground#soft-ground": "YYYY",
-"ground#deep-mud": "YYYN",
-"ground#scans-in-prints-and-ruts": "YYYN",
-"ground#peat-bogs": "YYYN",
-"ground#hidden-and-loose-stones": "YYYN",
+"ground#deep-mud": "YYYY",
+"ground#scans-in-prints-and-ruts": "YYYY",
+"ground#peat-bogs": "YYYY",
+"ground#hidden-and-loose-stones": "YYYY",
 "ground#tyre-clogging": "YYYY",
 "ground#treads-and-chains": "YYYY",
 "ground#belly-drag": "YYYY",
 "ground#winch": "YYYY",
-"ground#worn-tracks": "YYYN",
-"ground#stream-fords": "YYYN",
+"ground#worn-tracks": "YYYY",
+"ground#stream-fords": "YYYY",
 "ground#vehicles-in-water": "YYYN",
 "ground#mud-on-vehicles": "YYYY",
 "ground#mud-spray": "YYYN",
 "ground#mud-splats": "YYYY",
-"ground#mud-on-plants": "YNNN",
+"ground#mud-on-plants": "YYYY",
 "ground#muddy-water": "YYYN",
-"ground#tracked-mud": "YYYN",
+"ground#tracked-mud": "YYYY",
 "ground#ruts-that-stay": "YYYY",
-"ground#flood-silt": "YYYN",
-"ground#mud-slides": "YYYN",
+"ground#flood-silt": "YYYY",
+"ground#mud-slides": "YYYY",
 "ground#mud-on-legs": "YYYY",
-"ground#standing-water": "YYYN",
-"ground#frozen-ground": "YYYN",
-"ground#desiccation-cracks": "YYYN",
+"ground#standing-water": "YYYY",
+"ground#frozen-ground": "YYYY",
+"ground#desiccation-cracks": "YYYY",
 "ground#thrown-sand": "YYYN",
-"ground#wind-ripples": "YYYN",
+"ground#wind-ripples": "YYYY",
 "ground#blowing-sand": "YYYY",
 "ground#dust": "YYYN",
-"ground#sand-glints": "YYYN",
-"ground#rain-pits": "YYYN",
-"ground#adhesion-warts": "YYYN",
-"ground#wet-sand": "YYYN",
-"ground#swash-marks": "YYYN",
-"ground#runoff-channels": "YYYN",
+"ground#sand-glints": "YYYY",
+"ground#rain-pits": "YYYY",
+"ground#adhesion-warts": "YYYY",
+"ground#wet-sand": "YYYY",
+"ground#swash-marks": "YYYY",
+"ground#runoff-channels": "YYYY",
 "rocks#rock-generator": "YYYY",
 "rocks#tafoni": "YYYY",
 "rocks#close-up-detail": "YYYY",
@@ -127,76 +129,76 @@
 "rocks#ledge-slabs": "YYYY",
 "rocks#karst-springs": "YYYN",
 "rocks#caves": "YYYY",
-"vegetation#plant-placement": "YYNN",
-"vegetation#streamed-placement": "YYNN",
-"vegetation#placement-by-geology": "YYNN",
-"vegetation#placement-by-climate": "YYNN",
-"vegetation#survey-species-mix": "YYNN",
-"vegetation#ready-made-setups": "YYNN",
-"vegetation#density-masks": "YYNN",
-"vegetation#worn-paths": "YYNN",
-"vegetation#cereal-crops": "YYNN",
-"vegetation#crop-fields": "YYNN",
-"vegetation#hedgerows-and-margins": "YYNN",
-"vegetation#clear-of-boulders": "YYNN",
-"vegetation#waterfall-spray": "YYNN",
-"vegetation#plant-cover-map": "YYYN",
-"vegetation#canopy-shade": "YYNN",
-"vegetation#grass": "YYNN",
+"vegetation#plant-placement": "YYYY",
+"vegetation#streamed-placement": "YYYY",
+"vegetation#placement-by-geology": "YYYY",
+"vegetation#placement-by-climate": "YYYY",
+"vegetation#survey-species-mix": "YYYY",
+"vegetation#ready-made-setups": "YYYY",
+"vegetation#density-masks": "YYYY",
+"vegetation#worn-paths": "YYYY",
+"vegetation#cereal-crops": "YYYY",
+"vegetation#crop-fields": "YYYY",
+"vegetation#hedgerows-and-margins": "YYYY",
+"vegetation#clear-of-boulders": "YYYY",
+"vegetation#waterfall-spray": "YYYY",
+"vegetation#plant-cover-map": "YYYY",
+"vegetation#canopy-shade": "YYYY",
+"vegetation#grass": "YYYY",
 "vegetation#grass-on-the-gpu": "YYYN",
-"vegetation#grass-edge-fade": "YYNN",
-"vegetation#far-grass-in-sunlight": "YYYN",
+"vegetation#grass-edge-fade": "YYYY",
+"vegetation#far-grass-in-sunlight": "YYYY",
 "vegetation#grass-edge-match": "YYYN",
-"vegetation#grass-under-undergrowth": "YYNN",
-"vegetation#seasonal-grass": "YYNN",
-"vegetation#layered-meadow": "YYNN",
-"vegetation#tall-meadow": "YYNN",
-"vegetation#dry-tussocks": "YYNN",
-"vegetation#trampling": "YYNN",
-"vegetation#ground-cover": "YYNN",
-"vegetation#plant-generator": "YYNN",
-"vegetation#plants-by-season": "YYNN",
-"vegetation#forest-floor": "YYNN",
-"vegetation#stand-age": "YYNN",
-"vegetation#deer-browsing": "YYNN",
-"vegetation#game-trails": "YYNN",
-"vegetation#avalanche-tracks": "YYNN",
-"vegetation#turf-overhangs": "YYNN",
-"vegetation#boar-rooting": "YYNN",
-"vegetation#hay-meadows": "YYNN",
-"vegetation#grazing-roughs-and-dung": "YYNN",
-"vegetation#snowmelt-sward": "YYNN",
-"vegetation#flood-wrack": "YYNN",
-"vegetation#fairy-rings": "YYNN",
-"vegetation#dewy-webs": "YYNN",
-"vegetation#anthills-and-molehills": "YYNN",
-"vegetation#stand-margins": "YYNN",
-"vegetation#rock-foot": "YYNN",
-"vegetation#plants-on-and-between-stones": "YYNN",
-"vegetation#plants-on-deadwood": "YYNN",
-"vegetation#woodland-mushrooms": "YYNN",
-"vegetation#leaf-drift": "YYNN",
+"vegetation#grass-under-undergrowth": "YYYY",
+"vegetation#seasonal-grass": "YYYY",
+"vegetation#layered-meadow": "YYYY",
+"vegetation#tall-meadow": "YYYY",
+"vegetation#dry-tussocks": "YYYY",
+"vegetation#trampling": "YYYY",
+"vegetation#ground-cover": "YYYY",
+"vegetation#plant-generator": "YYYY",
+"vegetation#plants-by-season": "YYYY",
+"vegetation#forest-floor": "YYYY",
+"vegetation#stand-age": "YYYY",
+"vegetation#deer-browsing": "YYYY",
+"vegetation#game-trails": "YYYY",
+"vegetation#avalanche-tracks": "YYYY",
+"vegetation#turf-overhangs": "YYYY",
+"vegetation#boar-rooting": "YYYY",
+"vegetation#hay-meadows": "YYYY",
+"vegetation#grazing-roughs-and-dung": "YYYY",
+"vegetation#snowmelt-sward": "YYYY",
+"vegetation#flood-wrack": "YYYY",
+"vegetation#fairy-rings": "YYYY",
+"vegetation#dewy-webs": "YYYY",
+"vegetation#anthills-and-molehills": "YYYY",
+"vegetation#stand-margins": "YYYY",
+"vegetation#rock-foot": "YYYY",
+"vegetation#plants-on-and-between-stones": "YYYY",
+"vegetation#plants-on-deadwood": "YYYY",
+"vegetation#woodland-mushrooms": "YYYY",
+"vegetation#leaf-drift": "YYYY",
 "vegetation#pollen-clouds": "YYYN",
 "vegetation#seed-down": "YYYY",
 "vegetation#falling-leaves": "YYYY",
-"vegetation#wetland-plants": "YYNN",
-"vegetation#waterside-plants": "YYNN",
-"vegetation#bog-plants": "YYNN",
-"vegetation#atlantic-heath": "YYNN",
-"vegetation#mediterranean-scrub": "YYNN",
-"vegetation#dune-plants": "YYNN",
-"vegetation#salt-marsh-and-shingle-plants": "YYNN",
-"vegetation#alpine-and-scree-plants": "YYNN",
-"vegetation#bamboo-groves": "YYNN",
-"vegetation#desert-plants": "YYNN",
-"vegetation#beaver-ponds-and-meadows": "YYNN",
-"vegetation#leaf-wear": "YYNN",
-"vegetation#bending": "YYNN",
+"vegetation#wetland-plants": "YYYY",
+"vegetation#waterside-plants": "YYYY",
+"vegetation#bog-plants": "YYYY",
+"vegetation#atlantic-heath": "YYYY",
+"vegetation#mediterranean-scrub": "YYYY",
+"vegetation#dune-plants": "YYYY",
+"vegetation#salt-marsh-and-shingle-plants": "YYYY",
+"vegetation#alpine-and-scree-plants": "YYYY",
+"vegetation#bamboo-groves": "YYYY",
+"vegetation#desert-plants": "YYYY",
+"vegetation#beaver-ponds-and-meadows": "YYYY",
+"vegetation#leaf-wear": "YYYY",
+"vegetation#bending": "YYYY",
 "vegetation#pollen-puffs": "YYYN",
-"vegetation#sun-and-shade-growth": "YYNN",
-"vegetation#per-stem-sway": "YYNN",
-"vegetation#near-and-far-meshes": "YYNN",
-"vegetation#far-thinning": "YYNN",
+"vegetation#sun-and-shade-growth": "YYYY",
+"vegetation#per-stem-sway": "YYYY",
+"vegetation#near-and-far-meshes": "YYYY",
+"vegetation#far-thinning": "YYYY",
 "vegetation#far-plants-as-volume": "YYYY",
 "vegetation#plant-impostors": "NYYY",
 "vegetation#gpu-placed-instances": "YYYN",
@@ -298,6 +300,7 @@
 "sky-and-clouds#cloud-shadows": "YYYN",
 "sky-and-clouds#sky-light-under-clouds": "YYYY",
 "sky-and-clouds#sun-projector": "YYYN",
+"water#water-on-phones": "????",
 "water#shadows-on-water": "YYYN",
 "water#refraction": "YNNN",
 "water#two-layer-refraction": "NYNN",
@@ -354,7 +357,7 @@
 "snow#stones-in-snow": "YYYY",
 "snow#spindrift": "YYYY",
 "snow#melt-freeze-crusts": "YYYY",
-"snow#snow-grain": "YYYN",
+"snow#snow-grain": "YYYY",
 "snow#suncups": "YYYY",
 "snow#rotten-snow-and-slush": "YYYY",
 "snow#surface-hoar": "YYYY",
@@ -386,7 +389,7 @@
 "open-worlds#erosion-on-demand": "YYYY",
 "open-worlds#world-cache": "YYYY",
 "open-worlds#streaming-sources": "YYYY",
-"open-worlds#streamed-placement": "YYNN",
+"open-worlds#streamed-placement": "YYYY",
 "open-worlds#far-forms": "YYYY",
 "open-worlds#canopy-map": "YYYY",
 "open-worlds#stone-clusters": "YYYY",
@@ -413,10 +416,10 @@
 "level-design#place-setup": "YYYY",
 "level-design#world-map": "YYYY",
 "level-design#shot-list": "YYYY",
-"level-design#species-mix": "YYNN",
+"level-design#species-mix": "YYYY",
 "level-design#outline-fill": "YYYY",
 "level-design#keep-out-areas": "YYYY",
-"level-design#hand-placed-plants": "YYNN",
+"level-design#hand-placed-plants": "YYYY",
 "level-design#biome-map": "YYYY",
 "level-design#sculpt-layers": "YYYY",
 "level-design#generate": "YYYY",
@@ -424,12 +427,12 @@
 "level-design#ranges-and-guides": "YYYY",
 "level-design#touch-ups": "YYYY",
 "level-design#painted-maps": "YYYY",
-"level-design#ground-material": "YYYN",
+"level-design#ground-material": "YYYY",
 "level-design#data-maps": "YYYY",
-"level-design#placement-rules": "YYNN",
-"level-design#density-masks": "YYNN",
+"level-design#placement-rules": "YYYY",
+"level-design#density-masks": "YYYY",
 "level-design#rocks": "YYYY",
-"level-design#ground-type": "YYYN",
+"level-design#ground-type": "YYYY",
 "level-design#weather": "YYYY",
 "level-design#snow": "YYYY",
 "quality-and-performance#quality-levels": "YYYY",
@@ -439,8 +442,17 @@
 "quality-and-performance#long-stills-in-bands": "YNNN",
 "quality-and-performance#boot-splash": "YYYY",
 "quality-and-performance#texture-mip-and-mirror-guide-views": "YNNN",
+"quality-and-performance#phone-haptics": "????",
+"quality-and-performance#phone-audio-sessions": "????",
 "quality-and-performance#dynamic-resolution": "YYNN",
+"quality-and-performance#compressed-scans": "YYYY",
 "quality-and-performance#wavefront-path-tracing": "YNNN",
+"quality-and-performance#thermal-state": "YYYY",
+"quality-and-performance#thermal-quality-steps": "NNYN",
+"quality-and-performance#dynamic-resolution-on-mobile": "NNYN",
+"quality-and-performance#gsr-1-upscaling": "NYYN",
+"quality-and-performance#fsr-1-on-mobile": "NYYN",
+"quality-and-performance#phone-quality-rows": "NNYN",
 "physics#path-traced-smoke-and-fire": "YNNN",
 "physics#lit-smoke-in-raster": "NYYN",
 "physics#smoke-on-the-ground": "YYYN",
@@ -450,7 +462,7 @@
 "physics#burning-objects": "YYYN",
 "physics#burning-buildings": "YYYN",
 "physics#burning-logs": "YYYN",
-"physics#debris-flows": "YYYN",
+"physics#debris-flows": "YYYY",
 "physics#spot-fires": "YYYN",
 "physics#crown-fire": "YYYN",
 "physics#fire-clouds": "YYYY",
@@ -732,7 +744,7 @@
 "title": "Terrain",
 "name": "Material detail",
 "id": "material-detail",
-"r": "YYYN"
+"r": "YYYY"
 },
 {
 "page": "terrain",
@@ -893,6 +905,13 @@
 "title": "Terrain",
 "name": "Ground material",
 "id": "ground-material",
+"r": "YYYY"
+},
+{
+"page": "terrain",
+"title": "Terrain",
+"name": "Ground page cache",
+"id": "ground-page-cache",
 "r": "YYYN"
 },
 {
@@ -900,21 +919,21 @@
 "title": "Terrain",
 "name": "Far sun shadows",
 "id": "far-sun-shadows",
-"r": "NYYN"
+"r": "NYYY"
 },
 {
 "page": "terrain",
 "title": "Terrain",
 "name": "Sky occlusion",
 "id": "sky-occlusion",
-"r": "NYYN"
+"r": "NYYY"
 },
 {
 "page": "terrain",
 "title": "Terrain",
 "name": "Rock detail",
 "id": "rock-detail",
-"r": "YYYN"
+"r": "YYYY"
 },
 {
 "page": "terrain",
@@ -942,7 +961,7 @@
 "title": "Terrain",
 "name": "Far blend",
 "id": "far-blend",
-"r": "YYYN"
+"r": "YYYY"
 },
 {
 "page": "terrain",
@@ -977,7 +996,7 @@
 "title": "Prints, mud and sand",
 "name": "Footprints in ground",
 "id": "footprints-in-ground",
-"r": "YYYN"
+"r": "YYYY"
 },
 {
 "page": "ground",
@@ -991,28 +1010,28 @@
 "title": "Prints, mud and sand",
 "name": "Deep mud",
 "id": "deep-mud",
-"r": "YYYN"
+"r": "YYYY"
 },
 {
 "page": "ground",
 "title": "Prints, mud and sand",
 "name": "Scans in prints and ruts",
 "id": "scans-in-prints-and-ruts",
-"r": "YYYN"
+"r": "YYYY"
 },
 {
 "page": "ground",
 "title": "Prints, mud and sand",
 "name": "Peat bogs",
 "id": "peat-bogs",
-"r": "YYYN"
+"r": "YYYY"
 },
 {
 "page": "ground",
 "title": "Prints, mud and sand",
 "name": "Hidden and loose stones",
 "id": "hidden-and-loose-stones",
-"r": "YYYN"
+"r": "YYYY"
 },
 {
 "page": "ground",
@@ -1047,14 +1066,14 @@
 "title": "Prints, mud and sand",
 "name": "Worn tracks",
 "id": "worn-tracks",
-"r": "YYYN"
+"r": "YYYY"
 },
 {
 "page": "ground",
 "title": "Prints, mud and sand",
 "name": "Stream fords",
 "id": "stream-fords",
-"r": "YYYN"
+"r": "YYYY"
 },
 {
 "page": "ground",
@@ -1089,7 +1108,7 @@
 "title": "Prints, mud and sand",
 "name": "Mud on plants",
 "id": "mud-on-plants",
-"r": "YNNN"
+"r": "YYYY"
 },
 {
 "page": "ground",
@@ -1103,7 +1122,7 @@
 "title": "Prints, mud and sand",
 "name": "Tracked mud",
 "id": "tracked-mud",
-"r": "YYYN"
+"r": "YYYY"
 },
 {
 "page": "ground",
@@ -1117,14 +1136,14 @@
 "title": "Prints, mud and sand",
 "name": "Flood silt",
 "id": "flood-silt",
-"r": "YYYN"
+"r": "YYYY"
 },
 {
 "page": "ground",
 "title": "Prints, mud and sand",
 "name": "Mud slides",
 "id": "mud-slides",
-"r": "YYYN"
+"r": "YYYY"
 },
 {
 "page": "ground",
@@ -1138,21 +1157,21 @@
 "title": "Prints, mud and sand",
 "name": "Standing water",
 "id": "standing-water",
-"r": "YYYN"
+"r": "YYYY"
 },
 {
 "page": "ground",
 "title": "Prints, mud and sand",
 "name": "Frozen ground",
 "id": "frozen-ground",
-"r": "YYYN"
+"r": "YYYY"
 },
 {
 "page": "ground",
 "title": "Prints, mud and sand",
 "name": "Desiccation cracks",
 "id": "desiccation-cracks",
-"r": "YYYN"
+"r": "YYYY"
 },
 {
 "page": "ground",
@@ -1166,7 +1185,7 @@
 "title": "Prints, mud and sand",
 "name": "Wind ripples",
 "id": "wind-ripples",
-"r": "YYYN"
+"r": "YYYY"
 },
 {
 "page": "ground",
@@ -1187,42 +1206,42 @@
 "title": "Prints, mud and sand",
 "name": "Sand glints",
 "id": "sand-glints",
-"r": "YYYN"
+"r": "YYYY"
 },
 {
 "page": "ground",
 "title": "Prints, mud and sand",
 "name": "Rain pits",
 "id": "rain-pits",
-"r": "YYYN"
+"r": "YYYY"
 },
 {
 "page": "ground",
 "title": "Prints, mud and sand",
 "name": "Adhesion warts",
 "id": "adhesion-warts",
-"r": "YYYN"
+"r": "YYYY"
 },
 {
 "page": "ground",
 "title": "Prints, mud and sand",
 "name": "Wet sand",
 "id": "wet-sand",
-"r": "YYYN"
+"r": "YYYY"
 },
 {
 "page": "ground",
 "title": "Prints, mud and sand",
 "name": "Swash marks",
 "id": "swash-marks",
-"r": "YYYN"
+"r": "YYYY"
 },
 {
 "page": "ground",
 "title": "Prints, mud and sand",
 "name": "Runoff channels",
 "id": "runoff-channels",
-"r": "YYYN"
+"r": "YYYY"
 },
 {
 "page": "rocks",
@@ -1383,112 +1402,112 @@
 "title": "Vegetation",
 "name": "Plant placement",
 "id": "plant-placement",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Streamed placement",
 "id": "streamed-placement",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Placement by geology",
 "id": "placement-by-geology",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Placement by climate",
 "id": "placement-by-climate",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Survey species mix",
 "id": "survey-species-mix",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Ready-made setups",
 "id": "ready-made-setups",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Density masks",
 "id": "density-masks",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Worn paths",
 "id": "worn-paths",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Cereal crops",
 "id": "cereal-crops",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Crop fields",
 "id": "crop-fields",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Hedgerows and margins",
 "id": "hedgerows-and-margins",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Clear of boulders",
 "id": "clear-of-boulders",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Waterfall spray",
 "id": "waterfall-spray",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Plant cover map",
 "id": "plant-cover-map",
-"r": "YYYN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Canopy shade",
 "id": "canopy-shade",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Grass",
 "id": "grass",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
@@ -1502,14 +1521,14 @@
 "title": "Vegetation",
 "name": "Grass edge fade",
 "id": "grass-edge-fade",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Far grass in sunlight",
 "id": "far-grass-in-sunlight",
-"r": "YYYN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
@@ -1523,203 +1542,203 @@
 "title": "Vegetation",
 "name": "Grass under undergrowth",
 "id": "grass-under-undergrowth",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Seasonal grass",
 "id": "seasonal-grass",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Layered meadow",
 "id": "layered-meadow",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Tall meadow",
 "id": "tall-meadow",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Dry tussocks",
 "id": "dry-tussocks",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Trampling",
 "id": "trampling",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Ground cover",
 "id": "ground-cover",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Plant generator",
 "id": "plant-generator",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Plants by season",
 "id": "plants-by-season",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Forest floor",
 "id": "forest-floor",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Stand age",
 "id": "stand-age",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Deer browsing",
 "id": "deer-browsing",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Game trails",
 "id": "game-trails",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Avalanche tracks",
 "id": "avalanche-tracks",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Turf overhangs",
 "id": "turf-overhangs",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Boar rooting",
 "id": "boar-rooting",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Hay meadows",
 "id": "hay-meadows",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Grazing roughs and dung",
 "id": "grazing-roughs-and-dung",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Snowmelt sward",
 "id": "snowmelt-sward",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Flood wrack",
 "id": "flood-wrack",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Fairy rings",
 "id": "fairy-rings",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Dewy webs",
 "id": "dewy-webs",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Anthills and molehills",
 "id": "anthills-and-molehills",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Stand margins",
 "id": "stand-margins",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Rock foot",
 "id": "rock-foot",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Plants on and between stones",
 "id": "plants-on-and-between-stones",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Plants on deadwood",
 "id": "plants-on-deadwood",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Woodland mushrooms",
 "id": "woodland-mushrooms",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Leaf drift",
 "id": "leaf-drift",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
@@ -1747,91 +1766,91 @@
 "title": "Vegetation",
 "name": "Wetland plants",
 "id": "wetland-plants",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Waterside plants",
 "id": "waterside-plants",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Bog plants",
 "id": "bog-plants",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Atlantic heath",
 "id": "atlantic-heath",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Mediterranean scrub",
 "id": "mediterranean-scrub",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Dune plants",
 "id": "dune-plants",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Salt marsh and shingle plants",
 "id": "salt-marsh-and-shingle-plants",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Alpine and scree plants",
 "id": "alpine-and-scree-plants",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Bamboo groves",
 "id": "bamboo-groves",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Desert plants",
 "id": "desert-plants",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Beaver ponds and meadows",
 "id": "beaver-ponds-and-meadows",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Leaf wear",
 "id": "leaf-wear",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Bending",
 "id": "bending",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
@@ -1845,28 +1864,28 @@
 "title": "Vegetation",
 "name": "Sun and shade growth",
 "id": "sun-and-shade-growth",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Per-stem sway",
 "id": "per-stem-sway",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Near and far meshes",
 "id": "near-and-far-meshes",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
 "title": "Vegetation",
 "name": "Far thinning",
 "id": "far-thinning",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "vegetation",
@@ -2972,7 +2991,7 @@
 "title": "Snow",
 "name": "Snow grain",
 "id": "snow-grain",
-"r": "YYYN"
+"r": "YYYY"
 },
 {
 "page": "snow",
@@ -3196,7 +3215,7 @@
 "title": "Open worlds",
 "name": "Streamed placement",
 "id": "streamed-placement",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "open-worlds",
@@ -3385,7 +3404,7 @@
 "title": "Level design",
 "name": "Species mix",
 "id": "species-mix",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "level-design",
@@ -3406,7 +3425,7 @@
 "title": "Level design",
 "name": "Hand-placed plants",
 "id": "hand-placed-plants",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "level-design",
@@ -3462,7 +3481,7 @@
 "title": "Level design",
 "name": "Ground material",
 "id": "ground-material",
-"r": "YYYN"
+"r": "YYYY"
 },
 {
 "page": "level-design",
@@ -3476,14 +3495,14 @@
 "title": "Level design",
 "name": "Placement rules",
 "id": "placement-rules",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "level-design",
 "title": "Level design",
 "name": "Density masks",
 "id": "density-masks",
-"r": "YYNN"
+"r": "YYYY"
 },
 {
 "page": "level-design",
@@ -3497,7 +3516,7 @@
 "title": "Level design",
 "name": "Ground type",
 "id": "ground-type",
-"r": "YYYN"
+"r": "YYYY"
 },
 {
 "page": "level-design",
@@ -3572,9 +3591,58 @@
 {
 "page": "quality-and-performance",
 "title": "Quality and performance",
+"name": "Compressed scans",
+"id": "compressed-scans",
+"r": "YYYY"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
 "name": "Wavefront path tracing",
 "id": "wavefront-path-tracing",
 "r": "YNNN"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
+"name": "Thermal state",
+"id": "thermal-state",
+"r": "YYYY"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
+"name": "Thermal quality steps",
+"id": "thermal-quality-steps",
+"r": "NNYN"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
+"name": "Dynamic resolution on Mobile",
+"id": "dynamic-resolution-on-mobile",
+"r": "NNYN"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
+"name": "GSR 1 upscaling",
+"id": "gsr-1-upscaling",
+"r": "NYYN"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
+"name": "FSR 1 on Mobile",
+"id": "fsr-1-on-mobile",
+"r": "NYYN"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
+"name": "Phone quality rows",
+"id": "phone-quality-rows",
+"r": "NNYN"
 },
 {
 "page": "physics",
@@ -3644,7 +3712,7 @@
 "title": "Physics (PhysX 5)",
 "name": "Debris flows",
 "id": "debris-flows",
-"r": "YYYN"
+"r": "YYYY"
 },
 {
 "page": "physics",
