@@ -10,7 +10,8 @@
 "lighting#inline-shadow-rays": "YNNN",
 "lighting#shadow-roulette": "YNNN",
 "lighting#flickering-lights": "YYYY",
-"lighting#cached-far-sun-shadows": "NYNN",
+"lighting#cached-far-sun-shadows": "NYYN",
+"lighting#cached-shadows-on-mobile": "NNYN",
 "lighting#bounced-light-on-mobile": "NYYN",
 "lighting#ambient-occlusion-on-mobile": "????",
 "materials#back-lighting": "YYYY",
@@ -395,7 +396,7 @@
 "open-worlds#stone-clusters": "YYYY",
 "open-worlds#far-stand-ins": "YYYY",
 "open-worlds#world-partition": "YYYY",
-"open-worlds#cached-far-sun-shadows": "NYNN",
+"open-worlds#cached-far-sun-shadows": "NYYN",
 "open-worlds#shadow-caster-culling": "NYYY",
 "open-worlds#plant-culling-on-mobile": "NYYN",
 "open-worlds#texture-streaming": "YYYN",
@@ -576,7 +577,14 @@
 "title": "Lighting",
 "name": "Cached far sun shadows",
 "id": "cached-far-sun-shadows",
-"r": "NYNN"
+"r": "NYYN"
+},
+{
+"page": "lighting",
+"title": "Lighting",
+"name": "Cached shadows on Mobile",
+"id": "cached-shadows-on-mobile",
+"r": "NNYN"
 },
 {
 "page": "lighting",
@@ -3257,7 +3265,7 @@
 "title": "Open worlds",
 "name": "Cached far sun shadows",
 "id": "cached-far-sun-shadows",
-"r": "NYNN"
+"r": "NYYN"
 },
 {
 "page": "open-worlds",
