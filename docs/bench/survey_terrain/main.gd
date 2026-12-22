@@ -12,6 +12,8 @@ extends Node3D
 #   --lines        item 3 instead: a Landscape3D with a 2 m quay wall and an oblique 15 cm kerb as breaklines
 #                  (with --test: heights either side, the wall mesh, collision rays; with --out: the shots)
 #   --no-lines     with --lines: the same ground without its breaklines (the before frame)
+#   --showcase     with --out: one frame of all four together for the site, no stand-in plants: a marked asphalt road,
+#                  a 15 cm kerb up to a paved walk, and a 2 m quay wall down to gravel (--res=1920x1080)
 
 const SIZE := 64.0
 const PX := 64 # class map texels a side: 1 m each
@@ -63,6 +65,10 @@ func _ready() -> void:
 	sun.shadow_enabled = true
 	add_child(sun)
 
+	if kv.has("showcase"):
+		await _showcase()
+		get_tree().quit()
+		return
 	if kv.has("lines"):
 		await _lines()
 		get_tree().quit(1 if fails else 0)
@@ -378,3 +384,78 @@ func _lines_test(land: Landscape3D) -> void:
 	var q := PhysicsRayQueryParameters3D.create(Vector3(10.37, 1.0, 5.0), Vector3(10.37, 1.0, -5.0))
 	var r_wall := get_world_3d().direct_space_state.intersect_ray(q)
 	check(not r_wall.is_empty() and absf(r_wall.position.z - QUAY_Z) < 0.01, "collision wall at the line: %s" % [r_wall.get("position", "none")])
+
+# The site frame: items 1, 3 and 4 on one Landscape3D (item 2 has no real plant meshes in this bench, so none in frame).
+# Across x: an asphalt road (x -10..0) with 10 cm edge lines and a dashed centre line (3 m dashes, 9 m gaps), a 15 cm
+# kerb at x = 0 up to a paved walk, a quay wall at x = 6 down 2 m to gravel. Heights as a 1 m survey grid would hold
+# them; the breaklines give the sharp edges and the walls.
+const SC_KERB_X := 0.0
+const SC_QUAY_X := 6.0
+const SC_N := 513 # grid points a side, 1 m apart: the walls run past the view's far end
+const SC_HALF := 256.0
+func _showcase() -> void:
+	var land := Landscape3D.new()
+	var img := Image.create(SC_N, SC_N, false, Image.FORMAT_RF)
+	for j in SC_N:
+		for i in SC_N:
+			var x := -SC_HALF + i
+			img.set_pixel(i, j, Color(0.0 if x < SC_KERB_X else (0.15 if x < SC_QUAY_X else -2.0), 0, 0))
+	land.height_image = img
+	land.origin = Vector2(-SC_HALF, -SC_HALF)
+	land.spacing = 1.0
+	land.chunk_quads = 32
+	land.auto_rebuild = false
+	# The top side is left of a line's direction (positive cross): the kerb runs towards -z (top on +x, the walk),
+	# the quay towards +z (top on -x, the walk).
+	var kerb := TerrainBreakline.new()
+	kerb.add_point(Vector2(SC_KERB_X, SC_HALF - 4), 0.15, 0.0)
+	kerb.add_point(Vector2(SC_KERB_X, -SC_HALF + 4), 0.15, 0.0)
+	var km := StandardMaterial3D.new()
+	km.albedo_color = Color(0.53, 0.513, 0.497) # paving's default
+	km.roughness = 0.9
+	kerb.material = km
+	var quay := TerrainBreakline.new()
+	quay.add_point(Vector2(SC_QUAY_X, -SC_HALF + 4), 0.15, -2.0)
+	quay.add_point(Vector2(SC_QUAY_X, SC_HALF - 4), 0.15, -2.0)
+	land.breaklines = [kerb, quay]
+	land.breakline_levels = int(kv.get("bl-levels", "6")) # every level in view, so the wall runs to the horizon
+	var tm := TerrainMaterial3D.new()
+	var px := SC_N - 1
+	var cimg := Image.create(px, px, false, Image.FORMAT_R8)
+	for j in px:
+		for i in px:
+			var x := -SC_HALF + (i + 0.5)
+			cimg.set_pixel(i, j, Color8(CODE_ROAD if x < SC_KERB_X and x > -10.0 else (CODE_PAVING if x >= SC_KERB_X and x < SC_QUAY_X else (CODE_GRAVEL if x >= SC_QUAY_X else CODE_GRASS)), 0, 0))
+	tm.surface_class_rect = Rect2(-SC_HALF, -SC_HALF, 2.0 * SC_HALF, 2.0 * SC_HALF)
+	tm.set_surface_class(CODE_GRASS, TerrainMaterial3D.TARGET_NONE)
+	tm.set_surface_class(CODE_ROAD, TerrainMaterial3D.TARGET_ASPHALT)
+	tm.set_surface_class(CODE_GRAVEL, TerrainMaterial3D.TARGET_GRAVEL)
+	tm.set_surface_class(CODE_PAVING, TerrainMaterial3D.TARGET_PAVING)
+	tm.surface_class_map = cimg
+	var centre := TerrainMarking.new()
+	centre.points = PackedVector2Array([Vector2(-5, -SC_HALF), Vector2(-5, SC_HALF)])
+	centre.dash = Vector2(3, 9)
+	var e1 := TerrainMarking.new()
+	e1.points = PackedVector2Array([Vector2(-0.4, -SC_HALF), Vector2(-0.4, SC_HALF)])
+	var e2 := TerrainMarking.new()
+	e2.points = PackedVector2Array([Vector2(-9.6, -SC_HALF), Vector2(-9.6, SC_HALF)])
+	tm.markings = [centre, e1, e2]
+	land.material = tm
+	add_child(land)
+	cam = Camera3D.new()
+	cam.fov = 55.0
+	add_child(cam)
+	# From the gravel below the quay, looking back up over the wall, the walk and the kerb to the road.
+	cam.position = Vector3(16.0, 3.0, 12.0)
+	cam.look_at(Vector3(0.0, -0.6, -6.0))
+	# Low sun from across the gravel, so the wall's face takes it and the kerb casts a line of shadow.
+	for c in get_children():
+		if c is DirectionalLight3D:
+			c.rotation_degrees = Vector3(-30, 65, 0)
+	cam.make_current()
+	land.camera = land.get_path_to(cam)
+	land.rebuild()
+	for f in 6:
+		await get_tree().process_frame
+	if kv.has("out"):
+		await _shots(String(kv["out"]))
