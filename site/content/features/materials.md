@@ -29,6 +29,8 @@ summary: "Clearcoat, back lighting, thin-glass transmission, subsurface scatteri
 
   *Clearcoat: sharp coat highlights, as in raster.*
 
+- **Normal maps at grazing views** (`rendering/pathtracing/shading_normal_adaptation`): normal-mapped grass, bark and rock keep their detail seen edge-on; the shading normal bends only where its reflection would dip below the surface.
+
 - **Subsurface scattering** (`rendering/pathtracing/subsurface_scattering`, radius `subsurface_scattering_scale`): random walk inside closed meshes; skin, wax and marble soften and thin parts glow when backlit.
 
   ![Backlit skin slabs 2 to 20 cm thick, subsurface scattering off and on](media/subsurface.jpg)
