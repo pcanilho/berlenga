@@ -281,6 +281,8 @@ void SnowCover3D::_allocate() {
 	_finish_sx(true);
 	const int nn = resolution * resolution;
 	cell_ground.resize(nn);
+	cell_edit.resize(nn);
+	cell_edit.fill(0.0f);
 	cell_swe.resize(nn);
 	cell_liquid.resize(nn);
 	cell_density.resize(nn);
@@ -379,6 +381,7 @@ void SnowCover3D::_sample_heights(int p_from_row, int p_to_row, const Vector<uin
 	const int n = resolution;
 	const GroundQuery q = _ground_query();
 	const float cs = _cell_size();
+	const WorldGround *wg = WorldContracts::ground();
 	for (int z = p_from_row; z < p_to_row; z++) {
 		for (int x = 0; x < n; x++) {
 			const int i = z * n + x;
@@ -424,6 +427,9 @@ void SnowCover3D::_sample_heights(int p_from_row, int p_to_row, const Vector<uin
 			// With no height source the ground is a downward ray on the collision mask: whatever it hit may be a roof.
 			cell_shelter.write[i] = q.has_source() ? shelter : 1.0f;
 			cell_ground.write[i] = Math::is_finite(h) ? h : q.y0;
+			if (cell_edit.size() == n * n) {
+				cell_edit.write[i] = wg ? wg->edit_at(at) : 0.0f;
+			}
 		}
 	}
 	steep_dirty = true;
@@ -461,7 +467,7 @@ void SnowCover3D::_shift(Vector2i p_new_origin) {
 	const Vector2i d = p_new_origin - origin_cell;
 	// The pack is history: cells that stay keep theirs. Cells entering the square take the world tier's pack
 	// where there is one, else the state of the nearest cell that was inside it.
-	Vector<float> *fields[] = { &cell_ground, &cell_shelter, &cell_swe, &cell_liquid, &cell_density, &cell_albedo, &cell_runoff, &cell_sx, &cell_new_depth, &cell_canopy, &cell_recess, &cell_canopy_load, &cell_crust, &cell_crust_cycles, &cell_crust_burial, &cell_crust_wet, &cell_hoar, &cell_hoar_layer, &cell_hoar_burial, &cell_hoar_age, &cell_cups, &cell_seal, &cell_slush, &cell_packed, &cell_glaze, &cell_wind_slab, &cell_slab_cover, &cell_depth_hoar, &cell_sas_x, &cell_sas_z, &cell_sun_dose, &cell_climate_precip, &cell_water, &cell_ice, &cell_white_ice, &cell_lap, &cell_lap_deep, &cell_lap_cover, &cell_lap_in, &cell_salt_pack, &cell_salt_seen };
+	Vector<float> *fields[] = { &cell_ground, &cell_edit, &cell_shelter, &cell_swe, &cell_liquid, &cell_density, &cell_albedo, &cell_runoff, &cell_sx, &cell_new_depth, &cell_canopy, &cell_recess, &cell_canopy_load, &cell_crust, &cell_crust_cycles, &cell_crust_burial, &cell_crust_wet, &cell_hoar, &cell_hoar_layer, &cell_hoar_burial, &cell_hoar_age, &cell_cups, &cell_seal, &cell_slush, &cell_packed, &cell_glaze, &cell_wind_slab, &cell_slab_cover, &cell_depth_hoar, &cell_sas_x, &cell_sas_z, &cell_sun_dose, &cell_climate_precip, &cell_water, &cell_ice, &cell_white_ice, &cell_lap, &cell_lap_deep, &cell_lap_cover, &cell_lap_in, &cell_salt_pack, &cell_salt_seen };
 	Vector<uint8_t> fresh;
 	fresh.resize(n * n);
 	for (Vector<float> *f : fields) {
@@ -4781,15 +4787,22 @@ void SnowCover3D::_on_ground_edited(const Rect2 &p_area) {
 			only.write[z * n + x] = 1;
 		}
 	}
-	const Vector<float> before = cell_ground;
+	// What the edit layer held under each cell when its ground was last read: the edit moved the ground by the
+	// difference (a re-read of unedited ground can differ by more than a millimetre from a coarser first read).
+	if (cell_edit.size() != n * n) {
+		cell_edit.resize(n * n);
+		cell_edit.fill(0.0f);
+	}
+	const Vector<float> before = cell_edit;
+	const bool roofs = _ground_query().has_source(); // without a source every cell is marked as maybe under a roof
 	_sample_heights(z0, z1 + 1, &only);
 	int cleared = 0;
 	for (int z = z0; z <= z1; z++) {
 		for (int x = x0; x <= x1; x++) {
 			const int i = z * n + x;
 			// A roof's or ice's cover (shelter) is not the ground that moved.
-			const bool sheltered = cell_shelter.size() == n * n && cell_shelter[i] > 0.0f;
-			if (!sheltered && Math::abs(cell_ground[i] - before[i]) > 0.001f) {
+			const bool sheltered = roofs && cell_shelter.size() == n * n && cell_shelter[i] > 0.0f;
+			if (!sheltered && Math::abs(cell_edit[i] - before[i]) > 0.001f) {
 				_clear_cell_pack(i);
 				cleared++;
 			}

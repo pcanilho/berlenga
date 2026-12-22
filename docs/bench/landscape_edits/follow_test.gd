@@ -66,6 +66,8 @@ func _initialize() -> void:
 	var snow_ray := SnowCover3D.new()
 	world.add_child(snow_ray)
 	snow_ray.follow_target = snow_ray.get_path_to(target)
+	await process_frame
+	snow_ray.add_snow(60.0, 100.0, false)
 
 	var weather := WeatherMap3D.new()
 	world.add_child(weather)
@@ -135,6 +137,14 @@ func _initialize() -> void:
 	check(snow.get_swe_at(p) < 0.01, "no snow left in the bowl (%.2f mm)" % snow.get_swe_at(p))
 	check(snow.get_swe_at(lip_at) < 0.01, "the lip buries the snow (%.2f mm)" % snow.get_swe_at(lip_at))
 	check(absf(snow.get_swe_at(far_at) - swe_far0) < 0.01, "the pack past the ejecta stays (%.1f mm)" % snow.get_swe_at(far_at))
+	# Nothing cleared past the ejecta's end (2.15 radii, 8.6 m): a ring at 10.5 to 20 m (past the last cleared 1 m cell and its interpolation) keeps the pack.
+	var ring_bare := 0
+	for k in 72:
+		for rr: float in [10.5, 12.0, 16.0, 20.0]:
+			var q: Vector3 = p + Vector3(cos(k * TAU / 72.0), 0, sin(k * TAU / 72.0)) * rr
+			if snow.get_swe_at(q) < swe_far0 - 0.01:
+				ring_bare += 1
+	check(ring_bare == 0, "the pack past the ejecta's end is whole (%d of 288 points short)" % ring_bare)
 
 	# A query by collision ray: the edit once, not twice.
 	var hit := false
@@ -146,6 +156,7 @@ func _initialize() -> void:
 	await physics_frame
 	await physics_frame
 	var ray_h: float = snow_ray.sample_ground_height(p)
+	check(snow_ray.get_ground_edit_cells() > 0 and snow_ray.get_swe_at(p) < 0.01, "a cover reading by rays clears the bowl too (%d cells)" % snow_ray.get_ground_edit_cells())
 	check(hit and absf(ray_h - land.get_height(p)) < 0.05, "a ray-read ground takes the crater once (%.2f vs %.2f)" % [ray_h, land.get_height(p)])
 
 	check(weather.get_ground_edit_reads() > reads0, "the weather read its terrain heights again (%d)" % (weather.get_ground_edit_reads() - reads0))

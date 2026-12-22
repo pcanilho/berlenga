@@ -141,6 +141,7 @@ class SnowCover3D : public Node3D, public WorldSnowProvider {
 	Vector2i origin_cell;
 	bool origin_valid = false;
 	Vector<float> cell_ground; // m
+	Vector<float> cell_edit; // m, the run-time ground edit (WorldGround.edit_at) when the cell's ground was read
 	Vector<float> cell_swe; // mm water, ice and liquid
 	Vector<float> cell_liquid; // mm
 	Vector<float> cell_density; // kg/m3

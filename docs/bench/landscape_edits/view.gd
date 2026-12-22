@@ -138,7 +138,7 @@ func _initialize() -> void:
 	if args.has("snow"):
 		var snow := SnowCover3D.new()
 		snow.extent = 128.0
-		snow.resolution = 256
+		snow.resolution = int(args.get("snow-res", "256"))
 		world.add_child(snow)
 		snow.follow_target = snow.get_path_to(cam)
 		snow.height_source = snow.get_path_to(land)
