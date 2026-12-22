@@ -575,7 +575,14 @@ vec3 water_clear_through_ex(sampler2D p_screen, sampler2D p_depth, vec3 p_s, vec
 			float d1 = texture(p_depth, q).r;
 			// Reverse Z: behind the surface is a smaller depth than the surface's own. All four texels the
 			// filtered colour read blends: one on a rock's edge left a dotted outline of it on the water.
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+			// No textureGather in GLSL ES 3.0: the same 2x2 footprint, fetched.
+			ivec2 g_sz = textureSize(p_depth, 0);
+			ivec2 g0 = clamp(ivec2(floor(q * vec2(g_sz) - 0.5)), ivec2(0), g_sz - 2);
+			vec4 d4 = vec4(texelFetch(p_depth, g0 + ivec2(0, 1), 0).r, texelFetch(p_depth, g0 + ivec2(1, 1), 0).r, texelFetch(p_depth, g0 + ivec2(1, 0), 0).r, texelFetch(p_depth, g0, 0).r);
+#else
 			vec4 d4 = textureGather(p_depth, q, 0);
+#endif
 			if (max(max(d4.x, d4.y), max(d4.z, d4.w)) <= d_s) {
 				uv_r = q;
 				len = 1e4;
