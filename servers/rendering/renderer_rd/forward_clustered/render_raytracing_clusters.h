@@ -66,10 +66,15 @@ struct RTClusterInstance;
 
 // An opacity micromap of a surface's LOD 0 triangles (render_raytracing_omm.cpp) for its cluster templates: one int32
 // index per triangle in mesh order, so cluster c reads the index buffer at its first triangle.
+namespace RendererSceneRenderImplementation {
+struct RTOmmEntry;
+} // namespace RendererSceneRenderImplementation
+
 struct RTClusterOmm {
 	uint64_t serial = 0; // RTOmmEntry::serial; a micromap is never rebuilt under one.
 	RID micromap;
 	RID index_buffer;
+	const RendererSceneRenderImplementation::RTOmmEntry *entry = nullptr; // Its primitive levels, for plain BLASes over a subset (cached levels).
 };
 
 // Cluster LOD (docs/ideas/cluster-lod-streaming.md): a captured copy of a surface with a cluster LOD hierarchy

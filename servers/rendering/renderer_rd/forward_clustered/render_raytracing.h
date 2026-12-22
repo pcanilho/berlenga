@@ -1409,6 +1409,9 @@ struct RTOmmEntry {
 	RID micromap;
 	RID index_buffer; // One int32 a primitive: a micromap entry or a special index.
 	LocalVector<RD::MicromapUsage> index_usages; // The primitives' references per level, special indices left out.
+	// Each primitive's subdivision level (0: a special index), so a BLAS over a subset of the primitives (a plain
+	// cached cluster LOD level) can give the exact usage counts VK_EXT_opacity_micromap requires.
+	LocalVector<uint8_t> primitive_levels;
 	RTSurfaceData *surface = nullptr; // The surface's own BLAS with the micromap, for single-surface and expanded MultiMesh instances.
 	LocalVector<RTMeshGroupKey> groups; // The mesh group BLASes that carry it.
 	LocalVector<RID> deformed_blases; // Captured surfaces' classic BLASes built with it (RD frees them with it).
@@ -1782,6 +1785,10 @@ private:
 		uint32_t vertex_offset = 0;
 		uint32_t vertex_stride = 0;
 		bool cluster_unsupported = false;
+		// A plain level's micromap references: its triangles' entries copied from the hierarchy's micromap index
+		// buffer, and the micromap's serial (0: built without one).
+		RID omm_index_buffer;
+		uint64_t omm_serial = 0;
 	};
 	HashMap<uint32_t, RTDagLevels> dag_levels;
 	HashMap<uint64_t, RTDagLevelEntry> dag_level_cache;
