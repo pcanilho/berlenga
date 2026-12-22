@@ -545,3 +545,17 @@ first bake never waits on a compile at draw time. Lavapipe, same scene: the debu
 off changes the image by mean 0.65 (Forward+ 0.64); Mobile vs Forward+ differs by the same 1.17 with the cache on and
 off; with the cache on, the bake adds 5 surface-time pipeline compiles and no draw-time ones. GPU page feedback
 (PAGE_FEEDBACK) stays Forward+ only: Mobile keeps the distance rule. Phone timing waits for real devices.
+
+### Page feedback on by default (RTX 4090, 22 Dec)
+
+Landscape bench raster, 1920x1080, `--fixed-fps 30`, one launch with per-shot switches (on, off, on, off after a
+warm shot; settled `--gpu-profile` blocks only):
+
+| | on | off | on (repeat) | off (repeat) |
+|---|---|---|---|---|
+| GPU frame | 26.95 ms | 27.52 ms | 27.35 ms | 27.40 ms |
+| opaque pass | 0.65 ms | 0.70 ms | 0.70 ms | 0.70 ms |
+
+Stills on vs off match at 53.6 dB, the same as on vs on (52.2 dB): no blurred ground. Video memory is the same (the
+three 1 MB feedback buffers exist either way). The run printed no page counts; the cloud count (80% of ground pixels
+read pages with it on, 61% without) stands. Feedback is on by default; the distance rule stays as prefetch.

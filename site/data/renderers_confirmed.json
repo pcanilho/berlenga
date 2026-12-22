@@ -281,6 +281,7 @@
 "terrain#ground-material": "YYYY",
 "terrain#ground-material-on-compatibility": "NNNY",
 "terrain#ground-page-cache": "YYYN",
+"terrain#ground-pages-by-view": "NYNN",
 "terrain#ice-worn-rock": "YYYY",
 "terrain#imported-heightmaps": "YYYY",
 "terrain#landscape3d": "YYYY",
