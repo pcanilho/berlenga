@@ -1,0 +1,99 @@
+# Berlenga: runs a release run's macOS editor on a macOS runner with each renderer and GPU driver, to check native
+# Metal (and MoltenVK for comparison). Test branch only; not on main.
+name: Metal smoke
+on:
+  push:
+    branches: [claude/metal-smoke]
+
+permissions: {}
+
+jobs:
+  metal:
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ${{ matrix.os == 'self-hosted' && fromJSON('["self-hosted", "macOS"]') || matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26]
+    timeout-minutes: 300
+    env:
+      SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Restore build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: metal-smoke-${{ matrix.os }}|${{ github.sha }}
+          restore-keys: |
+            metal-smoke-${{ matrix.os }}|
+            release-macos-editor|
+
+      - name: Setup Python and SCons
+        uses: ./.github/actions/godot-deps
+
+      - name: Setup Vulkan SDK
+        run: sh misc/scripts/install_vulkan_sdk_macos.sh
+
+      - name: Build (arm64 editor)
+        run: |
+          sw_vers; system_profiler SPDisplaysDataType | head -30
+          scons platform=macos arch=arm64 target=editor optimize=speed lto=none debug_symbols=yes accesskit=no cache_path="$SCONS_CACHE" cache_limit=7
+          mkdir -p ed/Berlenga.app/Contents/MacOS
+          cp bin/godot.macos.editor.arm64 ed/Berlenga.app/Contents/MacOS/Godot
+
+      - name: Save build cache
+        if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: metal-smoke-${{ matrix.os }}|${{ github.sha }}
+        continue-on-error: true
+
+      - name: Run each driver and renderer
+        run: |
+          G=$PWD/ed/Berlenga.app/Contents/MacOS/Godot
+          P=$PWD/misc/ci/metal_smoke
+          mkdir -p out
+          "$G" --headless --path "$P" --import > out/import.log 2>&1 || true
+          set +e
+          run() {
+            name=$1; shift
+            # macOS has no coreutils timeout: perl's alarm kills a hung run after 300 s.
+            SMOKE_OUT=$PWD/out/$name.png perl -e 'alarm shift; exec @ARGV' 300 "$G" --path "$P" --verbose "$@" > out/$name.log 2>&1
+            echo "== $name exit $?"
+            grep -E "METAL_SMOKE|Metal [0-9]|Vulkan [0-9]|ERROR|Device #|Using Device" out/$name.log | head -15
+          }
+          run default
+          run metal_forward_plus --rendering-driver metal --rendering-method forward_plus
+          run metal_mobile --rendering-driver metal --rendering-method mobile
+          run moltenvk_forward_plus --rendering-driver vulkan --rendering-method forward_plus
+          run moltenvk_mobile --rendering-driver vulkan --rendering-method mobile
+          run compatibility --rendering-method gl_compatibility
+          # #627: the crash on quit was intermittent (4 of 6 runs), so run native Metal Forward+ five more times.
+          for i in 2 3 4 5 6; do run "metal_forward_plus_$i" --rendering-driver metal --rendering-method forward_plus; done
+          # #626: on MoltenVK every SphereMesh was missing (1024 and 4096 triangles), boxes drew; and every Forward+
+          # run after the first drew nothing at all (the first run logged "Error writing pipeline cache data").
+          # Controls: a subdivided box (3072 triangles) and a cylinder. Pipeline cache off to test the second symptom.
+          cfg() { { echo "[rendering]"; echo "shader_compiler/shader_cache/enabled=false"; for kv in "$@"; do echo "$kv"; done; } > "$P/override.cfg"; }
+          cfg "rendering_device/pipeline_cache/enable=false"; run mvk_nopc --rendering-driver vulkan --rendering-method forward_plus
+          cfg "rendering_device/pipeline_cache/enable=false"; run mvk_mobile_nopc --rendering-driver vulkan --rendering-method mobile
+          cfg "rendering_device/pipeline_cache/enable=false" "gpu_driven/cluster_culling=false"; run mvk_nopc_no_clusters --rendering-driver vulkan --rendering-method forward_plus
+          cfg; run mvk_pc --rendering-driver vulkan --rendering-method forward_plus
+          ls -la "$HOME/Library/Application Support/Godot/app_userdata/Metal Smoke" "$HOME/Library/Application Support/Godot/app_userdata/Metal Smoke/vulkan" 2>&1 | head -20
+          MVK_CONFIG_LOG_LEVEL=3 run mvk_mobile_mvklog --rendering-driver vulkan --rendering-method mobile
+          rm -f "$P/override.cfg"
+          ls -la out
+
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: metal-smoke-${{ matrix.os }}
+          path: out
