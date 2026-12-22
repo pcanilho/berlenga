@@ -750,6 +750,11 @@ public:
 	// cached against, so its readers compute.
 	virtual const Object *contract_relief_object() const { return nullptr; }
 	virtual void contract_relief_state(void (*p_add)(void *p_user, const void *p_data, size_t p_size), void *p_user) const {}
+	// The run-time height edits' part of contract_relief_at's x (Landscape3D.edit_heights, docs/ideas/landscape-runtime-edits.md):
+	// m the ground was raised (+) or dug (-) over the heightfield at the point's xz since the source made it; 0 none.
+	// contract_relief_at includes it, so readers adding x stand on the edited ground; readers that add x only where
+	// the share y is over 0 add this instead where it is not. Thread-safe.
+	virtual float contract_relief_edit_at(const Vector3 &p_position) const { return 0.0f; }
 	virtual ~WorldReliefProvider() {}
 };
 
@@ -891,6 +896,12 @@ public:
 	// p_recess false: the relief without the cliff kit's recess (for the kit itself, which is fitted to the unrecessed
 	// face). The relief producer applies the recess (recess_at) when p_recess is true.
 	Vector2 relief_at(const Vector3 &p_position, bool p_steps = true, bool p_recess = true) const;
+	// The run-time height edits at the point's xz (m, + raised; 0 none): the part of relief_at's x the ground's edits
+	// make (Landscape3D.edit_heights). For readers that add relief_at's x only where its share is over 0.
+	float edit_at(const Vector3 &p_position) const;
+	// An edit producer reports that the ground's surface moved over an area at run time (a crater, a trench): signal
+	// ground_edited(area). Placers lay what sits there again on exclusions_changed, which the producer emits too.
+	void notify_ground_edited(const Rect2 &p_area);
 	// The cliff kit's recess at a point of the drawn, unrecessed face (WorldRecessProvider): x depth m back along the
 	// face's horizontal outward normal, y share (0..1). (0, 0) with no producer. Thread-safe for the built-in producers.
 	Vector2 recess_at(const Vector3 &p_position) const;

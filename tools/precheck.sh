@@ -29,7 +29,8 @@
 #                       Scene-scale totals are judged on the PC's memory smoke launch (pc-jobs/BATCH-RULES.md).
 #                       --no-memory skips it
 #   tests    (~10 min)  the bench test suites that guard engine modules: docs/bench/vegetation --test on lavapipe (its
-#                       queries, streaming, LOD and draw blocks need a renderer) and docs/bench/grass --test headless;
+#                       queries, streaming, LOD and draw blocks need a renderer), docs/bench/grass --test headless and
+#                       docs/bench/landscape_edits/edits_test.gd headless (run-time ground edits, ~1 min);
 #                       fails on a non-zero exit, a FAIL result line, a missing result line or a crash (--no-tests skips it);
 #                       fails at once when the binary has no PhysX module (build with physx_sdk) and stops a launch at
 #                       the first script parse/load error instead of idling to the timeout
@@ -388,8 +389,8 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	probe="$OUT/.class_probe.gd"
 	printf 'extends SceneTree\nfunc _init():\n\tprint("HAS_PHYSX ", ClassDB.class_exists("PhysXRiver3D"))\n\tquit()\n' >"$probe"
 	HAS_PHYSX=$(timeout 120 "$GODOT" --headless --script "$probe" 2>/dev/null | grep -m1 '^HAS_PHYSX' | cut -d' ' -f2)
-	run_suite() { # name tag project needs_renderer
-		local name=$1 tag=$2 proj=$3 gpu=$4 rc log="$OUT/test_$1.log"
+	run_suite() { # name tag project needs_renderer [SceneTree test script, instead of the main scene's --test]
+		local name=$1 tag=$2 proj=$3 gpu=$4 script=${5:-} rc log="$OUT/test_$1.log"
 		[ -f "$proj/project.godot" ] || { result SKIP "tests $name (no $proj on this tree)"; return; }
 		if [ "$gpu" = 1 ] && [ -z "${ICD:-}" ]; then result SKIP "tests $name (no lavapipe)"; return; fi
 		if [ "$HAS_PHYSX" != true ]; then
@@ -400,6 +401,8 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 		bench_snapshot "$proj"
 		if [ "$gpu" = 1 ]; then
 			run_watched 2400 "$log" env VK_ICD_FILENAMES="$ICD" xvfb-run -a "$GODOT" --path "$proj" -- --test
+		elif [ -n "$script" ]; then
+			run_watched 1800 "$log" "$GODOT" --headless --path "$proj" --script "$script"
 		else
 			run_watched 1800 "$log" "$GODOT" --headless --path "$proj" -- --test
 		fi
@@ -418,6 +421,7 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	}
 	run_suite vegetation VEG docs/bench/vegetation 1
 	run_suite grass GRASS docs/bench/grass 0
+	run_suite landscape_edits EDITS docs/bench/landscape_edits 0 edits_test.gd
 fi
 
 # GPU lifetime (14 Dec): RenderingDevice prints "RD lifetime:" when a resource is queued for disposal on a frame after

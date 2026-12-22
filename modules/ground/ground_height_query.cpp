@@ -20,6 +20,7 @@
 
 #include "modules/world/world_contracts.h"
 
+#include "modules/terrain_deform/landscape_3d.h"
 #include "modules/terrain_deform/terrain_data_map_3d.h"
 #include "modules/terrain_deform/terrain_deformer_3d.h"
 #include "modules/terrain_deform/terrain_generator_3d.h"
@@ -37,6 +38,7 @@ GroundHeightQuery GroundHeightQuery::make(const Node3D *p_from, const NodePath &
 		q.data_map = nullptr;
 	}
 	q.generator = Object::cast_to<TerrainGenerator3D>(src);
+	q.edited_source = Object::cast_to<Landscape3D>(src) != nullptr || (q.deformer && q.deformer->get_backend() == TerrainDeformer3D::BACKEND_LANDSCAPE);
 	if (src && !q.deformer && !q.generator && !Object::cast_to<TerrainDataMap3D>(src)) {
 		if (src->has_method("get_height")) {
 			q.getter = src;
@@ -78,9 +80,14 @@ float GroundHeightQuery::height(Vector3 p_position) const {
 			h = rr.position.y;
 		}
 	}
-	if (relief && Math::is_finite(h)) {
+	if (Math::is_finite(h)) {
 		if (const WorldGround *wg = WorldContracts::ground()) {
-			h += (float)wg->relief_at(p).x;
+			// relief_at's x carries the run-time edits (Landscape3D.edit_heights) over the generated heightfield.
+			if (relief) {
+				h += (float)wg->relief_at(p).x - (edited_source ? wg->edit_at(p) : 0.0f);
+			} else if (!edited_source) {
+				h += wg->edit_at(p);
+			}
 		}
 	}
 	return h;

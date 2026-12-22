@@ -1011,8 +1011,9 @@ void RockField3D::_rest(const TerrainGenerator3D *p_gen, Stone &r_stone, const L
 		real_t h = rf_height(p_gen, Vector3(p_x, 0, p_z));
 		if (wg) {
 			const Vector2 r = wg->relief_at(Vector3(p_x, h, p_z));
-			if (r.y > 0.0f && Math::is_finite(r.x)) {
-				h += r.x;
+			// Where the relief's share is 0 only the run-time edits (WorldGround.edit_at), not the terracettes' steps.
+			if (Math::is_finite(r.x)) {
+				h += r.y > 0.0f ? real_t(r.x) : real_t(wg->edit_at(Vector3(p_x, h, p_z)));
 			}
 		}
 		return h;
@@ -1924,8 +1925,9 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 							}
 							if (pwg) {
 								const Vector2 rl = pwg->relief_at(Vector3(bk.x, h, bk.z), true, false);
-								if (rl.y > 0.0f && Math::is_finite(rl.x)) {
-									h += rl.x;
+								// Where the relief's share is 0 only the run-time edits (WorldGround.edit_at), not the terracettes' steps.
+								if (Math::is_finite(rl.x)) {
+									h += rl.y > 0.0f ? real_t(rl.x) : real_t(pwg->edit_at(Vector3(bk.x, h, bk.z)));
 								}
 							}
 							return bk.y - h;
@@ -7981,8 +7983,9 @@ Node3D *RockField3D::_spawn_breakable(Group &p_grp, int p_k, uint64_t p_key, boo
 			real_t g = rf_height(gen, p_at);
 			if (wg) {
 				const Vector2 rl = wg->relief_at(Vector3(p_at.x, g, p_at.z));
-				if (rl.y > 0.0f && Math::is_finite(rl.x)) {
-					g += rl.x;
+				// Where the relief's share is 0 only the run-time edits (WorldGround.edit_at), not the terracettes' steps.
+				if (Math::is_finite(rl.x)) {
+					g += rl.y > 0.0f ? real_t(rl.x) : real_t(wg->edit_at(Vector3(p_at.x, g, p_at.z)));
 				}
 			}
 			return g;
@@ -8118,8 +8121,9 @@ Node3D *RockField3D::_spawn_breakable(Group &p_grp, int p_k, uint64_t p_key, boo
 						const real_t hf = g;
 						if (wg) {
 							const Vector2 rl = wg->relief_at(Vector3(q.x, g, q.z));
-							if (rl.y > 0.0f && Math::is_finite(rl.x)) {
-								g += rl.x;
+							// Where the relief's share is 0 only the run-time edits (WorldGround.edit_at), not the terracettes' steps.
+							if (Math::is_finite(rl.x)) {
+								g += rl.y > 0.0f ? real_t(rl.x) : real_t(wg->edit_at(Vector3(q.x, g, q.z)));
 							}
 						}
 						deepest = MAX(deepest, MAX(g, hf) - q.y);
@@ -8211,8 +8215,9 @@ bool RockField3D::_under_ground(const Vector3 &p_point) const {
 	const real_t hf = g;
 	if (const WorldGround *wg = WorldContracts::ground()) {
 		const Vector2 rl = wg->relief_at(Vector3(p_point.x, g, p_point.z));
-		if (rl.y > 0.0f && Math::is_finite(rl.x)) {
-			g += rl.x;
+		// Where the relief's share is 0 only the run-time edits (WorldGround.edit_at), not the terracettes' steps.
+		if (Math::is_finite(rl.x)) {
+			g += rl.y > 0.0f ? real_t(rl.x) : real_t(wg->edit_at(Vector3(p_point.x, g, p_point.z)));
 		}
 	}
 	return MAX(g, hf) > p_point.y;
@@ -8371,8 +8376,9 @@ bool RockField3D::_socket_build(const Transform3D &p_seat, const Ref<ArrayMesh> 
 			const real_t hf = g;
 			if (wg) {
 				const Vector2 rl = wg->relief_at(Vector3(x, g, z));
-				if (rl.y > 0.0f && Math::is_finite(rl.x)) {
-					g += rl.x;
+				// Where the relief's share is 0 only the run-time edits (WorldGround.edit_at), not the terracettes' steps.
+				if (Math::is_finite(rl.x)) {
+					g += rl.y > 0.0f ? real_t(rl.x) : real_t(wg->edit_at(Vector3(x, g, z)));
 				}
 			}
 			g = MAX(g, hf);
@@ -9607,8 +9613,9 @@ void RockField3D::_place_ledges(const TerrainGenerator3D *p_gen, Layer p_layer, 
 		real_t h = rf_height(p_gen, Vector3(p_x, 0, p_z));
 		if (wg) {
 			const Vector2 r = wg->relief_at(Vector3(p_x, h, p_z));
-			if (r.y > 0.0f && Math::is_finite(r.x)) {
-				h += r.x;
+			// Where the relief's share is 0 only the run-time edits (WorldGround.edit_at), not the terracettes' steps.
+			if (Math::is_finite(r.x)) {
+				h += r.y > 0.0f ? real_t(r.x) : real_t(wg->edit_at(Vector3(p_x, h, p_z)));
 			}
 		}
 		return h;
@@ -11677,8 +11684,9 @@ void RockField3D::_kit_square(const TerrainGenerator3D *p_gen, const Vector2i &p
 		real_t h = rf_height(p_gen, p_q);
 		if (kwg && Math::is_finite(h)) {
 			const Vector2 rl = kwg->relief_at(Vector3(p_q.x, h, p_q.z), true, false);
-			if (rl.y > 0.0f && Math::is_finite(rl.x)) {
-				h += rl.x;
+			// Where the relief's share is 0 only the run-time edits (WorldGround.edit_at), not the terracettes' steps.
+			if (Math::is_finite(rl.x)) {
+				h += rl.y > 0.0f ? real_t(rl.x) : real_t(kwg->edit_at(Vector3(p_q.x, h, p_q.z)));
 			}
 		}
 		return h;

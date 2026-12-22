@@ -1,0 +1,2 @@
+### Added
+- `Landscape3D.edit_heights()` and `add_crater()`: run-time ground edits (add, set, lower, raise) with disturbed-soil and scorch marks. Only touched chunks re-mesh at every LOD with matching edges; collision, `get_height()`, the ground contract, plants, rocks, the terrain material and the virtual texture follow. Edits save in `height_edits` and apply on load. `TerrainDeformer3D` can target a `Landscape3D`. Off until used.

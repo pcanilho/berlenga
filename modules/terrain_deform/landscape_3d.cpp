@@ -48,7 +48,7 @@
 // Frames an unused mesh (and so its BLAS) stays, in case the camera comes back.
 static const uint64_t MESH_TTL = 600;
 // Error of the levels below COARSE in a chunk not read in full: never picked.
-static const float UNREAD = 1e30f;
+static const float UNREAD = Landscape3D::UNREAD_ERROR;
 // rebuild() reads before the first frame the chunks whose 4 m grid would be off by more than this many times
 // lod_error there; the rest the view needs come in over the next frames, nearest first.
 static const real_t FIRST_VIEW_SLACK = 4.0;
@@ -3750,6 +3750,48 @@ void Landscape3D::_refresh_area() {
 			}
 		}
 	}
+	// The run-time edits back over what was read again (the source's heights), as every read adds them.
+	if (has_edits.load()) {
+		RWLockWrite hl(heights_lock);
+		const int zs = ((gz0 + 3) / 4) * 4, xs = (gx0 + 3) & ~3;
+		if (streaming) {
+			for (int z = zs; z <= MIN(gz1, gh - 1); z += 4) {
+				for (int x = xs; x <= MIN(gx1, gw - 1); x += 4) {
+					if (paged) {
+						coarse[size_t(z / 4) * cgw + x / 4] += _edit_point(x, z);
+					} else {
+						heights[size_t(z) * gw + x] += _edit_point(x, z);
+					}
+				}
+			}
+			if (!paged) {
+				// The chunks drawn between the 4 m points: their other points, interpolated again above (each once:
+				// neighbours share their edges).
+				const int mw = gx1 - gx0 + 1;
+				LocalVector<uint8_t> done;
+				done.resize_initialized(size_t(mw) * (gz1 - gz0 + 1));
+				for (const int ci : measure) {
+					const int cx = ci % cw, cz = ci / cw;
+					for (int z = cz * chunk_quads; z <= MIN((cz + 1) * chunk_quads, gh - 1); z++) {
+						for (int x = cx * chunk_quads; x <= MIN((cx + 1) * chunk_quads, gw - 1); x++) {
+							uint8_t &d = done[size_t(z - gz0) * mw + x - gx0];
+							if (d || ((x & 3) == 0 && (z & 3) == 0)) {
+								continue;
+							}
+							d = 1;
+							heights[size_t(z) * gw + x] += _edit_point(x, z);
+						}
+					}
+				}
+			}
+		} else {
+			for (int z = gz0; z <= MIN(gz1, gh - 1); z++) {
+				for (int x = gx0; x <= MIN(gx1, gw - 1); x++) {
+					heights[size_t(z) * gw + x] += _edit_point(x, z);
+				}
+			}
+		}
+	}
 	TerrainClimate::parallel_for(int(measure.size()), [&](int k) {
 		const int ci = measure[k];
 		_measure_chunk(ci % cw, ci / cw);
@@ -3944,6 +3986,7 @@ void Landscape3D::_coarse_block_task(uint32_t p_block, void *p_userdata) {
 	const int bw = MIN(COARSE_BLOCK, cgw - cx0), bh = MIN(COARSE_BLOCK, cgh - cz0);
 	LocalVector<float> h;
 	_read_block(int(p_block), gen, h, true);
+	_add_edits(cx0 * 4, cz0 * 4, 4, bw, bh, h.ptr(), bw);
 	for (int j = 0; j < bh; j++) {
 		memcpy(coarse.ptr() + size_t(cz0 + j) * cgw + cx0, h.ptr() + j * bw, bw * sizeof(float));
 	}
@@ -3962,6 +4005,7 @@ void Landscape3D::_rough_block_task(uint32_t p_block, void *p_userdata) {
 	const int bw = MIN(COARSE_BLOCK, cgw - cx0), bh = MIN(COARSE_BLOCK, cgh - cz0);
 	LocalVector<float> h;
 	if (_read_block(int(p_block), gen, h, false)) {
+		_add_edits(cx0 * 4, cz0 * 4, 4, bw, bh, h.ptr(), bw);
 		for (int j = 0; j < bh; j++) {
 			memcpy(coarse.ptr() + size_t(cz0 + j) * cgw + cx0, h.ptr() + j * bw, bw * sizeof(float));
 		}
@@ -3996,6 +4040,7 @@ void Landscape3D::_rough_block_task(uint32_t p_block, void *p_userdata) {
 			row[lx] = Math::lerp(a, b, fz);
 		}
 	}
+	_add_edits(cx0 * 4, cz0 * 4, 4, bw, bh, coarse.ptr() + size_t(cz0) * cgw + cx0, cgw);
 	block_exact[p_block] = 0;
 }
 
@@ -4005,6 +4050,11 @@ void Landscape3D::_block_task(uint32_t p_index, void *p_userdata) {
 		return;
 	}
 	job.done = _read_block(job.block, static_cast<const TerrainGenerator3D *>(p_userdata), job.h, true);
+	if (job.done) {
+		const int bx_n = (cgw + COARSE_BLOCK - 1) / COARSE_BLOCK;
+		const int cx0 = (job.block % bx_n) * COARSE_BLOCK, cz0 = (job.block / bx_n) * COARSE_BLOCK;
+		_add_edits(cx0 * 4, cz0 * 4, 4, MIN(COARSE_BLOCK, cgw - cx0), MIN(COARSE_BLOCK, cgh - cz0), job.h.ptr(), MIN(COARSE_BLOCK, cgw - cx0));
+	}
 }
 
 // The next rough blocks to read in full, nearest the camera first.
@@ -4299,6 +4349,8 @@ void Landscape3D::_height_task(uint32_t p_index, void *p_userdata) {
 	const TerrainGenerator3D *gen = static_cast<const TerrainGenerator3D *>(p_userdata);
 	HeightJob &job = height_jobs[p_index];
 	_read_page(job.chunk, gen, job.h);
+	// The run-time edits over the source's heights (the world cache keeps the source's).
+	_add_edits((job.chunk % cw) * chunk_quads, (job.chunk / cw) * chunk_quads, 1, chunk_quads + 1, chunk_quads + 1, job.h.ptr(), chunk_quads + 1);
 	_measure(job.h.ptr(), chunk_quads + 1, job.error, job.min_h, job.max_h, 1, &job.steep);
 }
 
@@ -5181,6 +5233,23 @@ bool Landscape3D::rebuild() {
 		} else {
 			heights.resize(gw * gh);
 		}
+		// The run-time edits: a saved layer read now, and one made on another grid moved onto this one, before the
+		// heights are read (each read adds it).
+		if (!edit_data_pending.is_empty()) {
+			HashMap<Vector2i, EditTile> loaded;
+			Vector2 lo = origin;
+			real_t ls = spacing;
+			if (_parse_edit_data(edit_data_pending, loaded, lo, ls)) {
+				edit_tiles = loaded;
+				edit_origin = lo;
+				edit_spacing = ls;
+			}
+			edit_data_pending.clear();
+		}
+		_move_edits_to_grid();
+		_edit_bounds();
+		edit_gen++;
+		edit_state_hash = 0;
 		_bump_height_gen();
 	}
 	for (int l = 0; l < levels; l++) {
@@ -5260,6 +5329,11 @@ bool Landscape3D::rebuild() {
 				heights[z * gw + x] = Math::is_nan(h) ? 0.0f : h;
 			}
 		}
+	}
+	if (!paged) {
+		// The edits over the whole grid (paged, each block of the 4 m grid took them as it was read).
+		RWLockWrite hl(heights_lock);
+		_add_edits(0, 0, 1, gw, gh, heights.ptr(), gw);
 	}
 	_bump_height_gen(); // the heights filled in
 	const uint64_t t_src = OS::get_singleton()->get_ticks_usec();
@@ -5658,6 +5732,11 @@ AABB Landscape3D::get_aabb() const {
 Dictionary Landscape3D::get_stats() const {
 	Dictionary d;
 	d["refresh_msec"] = last_refresh_msec;
+	d["edit_tiles"] = edit_tiles.size();
+	d["edits_pending"] = edit_queue.size();
+	d["edits_applied"] = int64_t(edits_applied);
+	d["last_edit_msec"] = last_edit_msec;
+	d["last_edit_chunks"] = last_edit_chunks;
 	d["relief_msec"] = last_relief_msec;
 	d["refresh_wait_msec"] = last_refresh_wait_msec;
 	d["rereads"] = int(reread_pending.size());
@@ -5745,8 +5824,11 @@ void Landscape3D::_update_stand_map(const Vector3 &p_camera) {
 	WorldStand *st = WorldContracts::stand();
 	WorldFire *fire = WorldContracts::fire();
 	const bool has_fire = fire && fire->has_provider();
-	if (!st && !has_fire) {
+	// The run-time edits' marks (disturbed soil, scorch) go into the same map.
+	const bool marks = has_edits.load();
+	if (!st && !has_fire && !marks) {
 		_clear_stand_map();
+		stand_edit_gen = UINT64_MAX;
 		return;
 	}
 	const real_t step = 64.0;
@@ -5757,9 +5839,11 @@ void Landscape3D::_update_stand_map(const Vector3 &p_camera) {
 	const bool moved = origin != stand_origin;
 	const bool stand_changed = moved || gen != stand_generation || sid != stand_id;
 	const bool fire_changed = moved || has_fire != stand_fire || fgen != stand_burn_generation;
-	if (!stand_changed && !fire_changed) {
+	const bool marks_changed = moved || stand_edit_gen != (marks ? edit_gen : UINT64_MAX - 1);
+	if (!stand_changed && !fire_changed && !marks_changed) {
 		return;
 	}
+	stand_edit_gen = marks ? edit_gen : UINT64_MAX - 1;
 	const int R = STAND_RES;
 	const real_t texel = STAND_SIZE / real_t(R);
 	const int G = int(STAND_SIZE / 2.0) + 1;
@@ -5812,9 +5896,13 @@ void Landscape3D::_update_stand_map(const Vector3 &p_camera) {
 			stand_any_burn = stand_any_burn || b >= 0.0f;
 		}
 	}
-	if (!stand_any && !stand_any_burn) {
+	if (!stand_any && !stand_any_burn && !marks) {
 		_unpublish_stand_map();
 		return;
+	}
+	const Transform3D stand_inv = is_inside_tree() ? get_global_transform().affine_inverse() : Transform3D();
+	if (marks) {
+		heights_lock.read_lock(); // the layer, read below (unlocked after the texels)
 	}
 	// RGBA8: r trail wear, g fresh rooting, b burn: 1 - years / BURN_YEARS (0 never burnt, so a scar as old as that
 	// still reads as burnt; TerrainMaterial3D fades the char over those years), a unused.
@@ -5848,12 +5936,22 @@ void Landscape3D::_update_stand_map(const Vector3 &p_camera) {
 				const float b1 = Math::lerp(burn_v(stand_burn[(iz + 1) * G + ix]), burn_v(stand_burn[(iz + 1) * G + ix + 1]), fx);
 				b = Math::lerp(b0, b1, fz);
 			}
+			if (marks) {
+				// Disturbed soil reads as fresh turned soil (the rooting look), scorch as a fresh burn (char).
+				const Vector3 lp = stand_inv.xform(Vector3(origin.x + (x + 0.5) * texel, 0.0, origin.y + (z + 0.5) * texel));
+				const Vector2 m = _marks_at_local((lp.x - this->origin.x) / spacing, (lp.z - this->origin.y) / spacing);
+				g = MAX(g, float(m.x));
+				b = MAX(b, float(m.y));
+			}
 			const int i = (z * R + x) * 4;
 			w[i] = stand_any ? stand_trail[z * R + x] : 0;
 			w[i + 1] = uint8_t(CLAMP(g * 255.0f, 0.0f, 255.0f));
 			w[i + 2] = uint8_t(CLAMP(b * 255.0f + 0.5f, 0.0f, 255.0f));
 			w[i + 3] = 0;
 		}
+	}
+	if (marks) {
+		heights_lock.read_unlock();
 	}
 	Ref<Image> img = Image::create_from_data(R, R, false, Image::FORMAT_RGBA8, data);
 	if (stand_texture.is_valid() && stand_texture->get_width() == R && stand_texture->get_format() == Image::FORMAT_RGBA8) {
@@ -6035,7 +6133,13 @@ Vector2 Landscape3D::contract_relief_at(const Vector3 &p_position, bool p_steps,
 	Vector2 r;
 	{
 		RWLockRead hl(heights_lock);
-		r = _relief_at_local(xf.affine_inverse().xform(p_position), p_steps, &drawn, &tn, &dir);
+		const Vector3 lp = xf.affine_inverse().xform(p_position);
+		r = _relief_at_local(lp, p_steps, &drawn, &tn, &dir);
+		// The run-time edits (docs/ideas/landscape-runtime-edits.md): placers set what they lay at the source's
+		// heightfield plus this, so they stand on the edited ground.
+		if (has_edits.load() && Math::is_finite(r.x)) {
+			r.x += _edit_at_local((lp.x - origin.x) / spacing, (lp.z - origin.y) / spacing);
+		}
 	}
 	// The cliff kit's recess, asked outside the lock (its producer fits its pillars to the unrecessed face through
 	// this same contract): the drawn face steps back by the recess offset (along the pillar's normal, as the mesh
@@ -6059,6 +6163,11 @@ void Landscape3D::contract_relief_state(void (*p_add)(void *p_user, const void *
 	p_add(p_user, grid, sizeof(grid));
 	const int32_t dims[] = { gw, gh };
 	p_add(p_user, dims, sizeof(dims));
+	// The run-time edits (relief_at carries them).
+	if (has_edits.load()) {
+		const uint64_t eh = const_cast<Landscape3D *>(this)->_edit_hash();
+		p_add(p_user, &eh, sizeof(eh));
+	}
 	// Streamed from a generator: the heights are its heights at the grid's points, so its result stands for them
 	// (hashing the 4 m grid and pages of a large world took seconds after each touch-up).
 	if (const TerrainGenerator3D *sg = _stream_generator()) {
@@ -6107,7 +6216,7 @@ static void ls_map_span(const Rect2 &p_area, const Vector2 &p_org, real_t p_size
 }
 
 void Landscape3D::_update_relief_map(const Vector3 &p_camera) {
-	if (!_has_heights() || (cliff_relief <= 0.0 && bank_relief <= 0.0)) {
+	if (!_has_heights() || (cliff_relief <= 0.0 && bank_relief <= 0.0 && !has_edits.load())) {
 		_clear_relief_map();
 		_clear_cliff_map();
 		return;
@@ -6148,9 +6257,12 @@ void Landscape3D::_update_relief_map(const Vector3 &p_camera) {
 			for (int x = x0; x < x1; x++) {
 				// Without the terracettes' steps: a 3 m step pattern sampled at texel centres aliases, and placers on the
 				// GPU add the steps at their own roots (wc_terracette_step).
-				Vector2 r = _relief_at_local(Vector3(org.x + (x + 0.5) * texel, 0.0, org.y + (z + 0.5) * texel), false);
+				const Vector3 lp(org.x + (x + 0.5) * texel, 0.0, org.y + (z + 0.5) * texel);
+				Vector2 r = _relief_at_local(lp, false);
 				if (Math::is_nan(r.x)) {
 					r = Vector2(0.0, 0.0);
+				} else if (has_edits.load()) {
+					r.x += _edit_at_local((lp.x - origin.x) / spacing, (lp.z - origin.y) / spacing); // as relief_at
 				}
 				w[(z * R + x) * 2] = Math::make_half_float(float(r.x));
 				w[(z * R + x) * 2 + 1] = Math::make_half_float(float(r.y));
@@ -6161,7 +6273,7 @@ void Landscape3D::_update_relief_map(const Vector3 &p_camera) {
 	{
 		const uint16_t *w = reinterpret_cast<const uint16_t *>(relief_data.ptr());
 		for (int i = 0; i < R * R && !any; i++) {
-			any = (w[i * 2 + 1] & 0x7fff) != 0 && !(w[i * 2 + 1] & 0x8000);
+			any = ((w[i * 2 + 1] & 0x7fff) != 0 && !(w[i * 2 + 1] & 0x8000)) || (w[i * 2] & 0x7fff) != 0;
 		}
 	}
 	if (!any) {
@@ -6317,6 +6429,13 @@ void Landscape3D::_notification(int p_what) {
 		case NOTIFICATION_ENTER_WORLD: {
 			_create_instances();
 			_auto_connect();
+			if (!edit_registry.has(this)) {
+				edit_registry.push_back(this);
+			}
+			if (!exclusion_registered) {
+				WorldExclusion3D::register_source(this);
+				exclusion_registered = true;
+			}
 			if (!relief_registered) {
 				WorldContracts::register_relief(this);
 				relief_registered = true;
@@ -6332,6 +6451,17 @@ void Landscape3D::_notification(int p_what) {
 		} break;
 		case NOTIFICATION_EXIT_WORLD: {
 			_auto_disconnect();
+			edit_registry.erase(this);
+			if (exclusion_registered) {
+				WorldExclusion3D::unregister_source(this);
+				exclusion_registered = false;
+				if (has_edits.load() && WorldContracts::get_singleton() && edit_points.has_area()) {
+					// Its clearings go with it.
+					const Vector3 o = get_global_transform().origin;
+					const Rect2 r(origin + Vector2(edit_points.position) * spacing + Vector2(o.x, o.z), Vector2(edit_points.size) * spacing);
+					WorldContracts::get_singleton()->emit_signal(SNAME("exclusions_changed"), r);
+				}
+			}
 			{
 				const Callable rcb = callable_mp(this, &Landscape3D::_on_recess_changed);
 				if (WorldContracts::ground()->is_connected(SNAME("recess_changed"), rcb)) {
@@ -6384,6 +6514,10 @@ void Landscape3D::_notification(int p_what) {
 			// when the view or the heights changed, then the next chunks to read.
 			_finish_meshes(false);
 			_finish_heights(false);
+			// Run-time edits between worker batches; after a few frames of batches the mesh batch is stopped for them.
+			if (!edit_queue.is_empty() && (_edits_safe() || ++edit_wait_frames > 2)) {
+				_apply_edits();
+			}
 			// Chunks a touch-up changed are read again before any new meshes: until then the old ones stay drawn, and
 			// meshes built from the old heights would only be built again.
 			if (!reread_pending.is_empty()) {
@@ -6452,6 +6586,10 @@ Landscape3D::Landscape3D() {
 }
 
 Landscape3D::~Landscape3D() {
+	edit_registry.erase(this);
+	if (exclusion_registered) {
+		WorldExclusion3D::unregister_source(this);
+	}
 	clear();
 }
 
@@ -6541,6 +6679,19 @@ void Landscape3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_chunk_lod_error", "chunk", "level"), &Landscape3D::get_chunk_lod_error);
 	ClassDB::bind_method(D_METHOD("get_chunk_triangles", "chunk"), &Landscape3D::get_chunk_triangles);
 	ClassDB::bind_method(D_METHOD("get_height", "global_position"), &Landscape3D::get_height);
+	ClassDB::bind_method(D_METHOD("edit_heights", "rect", "heights", "mode", "weight", "marks", "clear", "clear_above"), &Landscape3D::edit_heights, DEFVAL(EDIT_ADD), DEFVAL(1.0), DEFVAL(Ref<Image>()), DEFVAL(3), DEFVAL(0.05));
+	ClassDB::bind_method(D_METHOD("add_crater", "global_position", "radius", "depth", "clear"), &Landscape3D::add_crater, DEFVAL(-1.0), DEFVAL(3));
+	ClassDB::bind_method(D_METHOD("flush_edits"), &Landscape3D::flush_edits);
+	ClassDB::bind_method(D_METHOD("clear_edits"), &Landscape3D::clear_edits);
+	ClassDB::bind_method(D_METHOD("has_height_edits"), &Landscape3D::has_height_edits);
+	ClassDB::bind_method(D_METHOD("get_edit_tile_count"), &Landscape3D::get_edit_tile_count);
+	ClassDB::bind_method(D_METHOD("get_pending_edit_count"), &Landscape3D::get_pending_edit_count);
+	ClassDB::bind_method(D_METHOD("get_edit_offset", "global_position"), &Landscape3D::get_edit_offset);
+	ClassDB::bind_method(D_METHOD("get_edit_marks", "global_position"), &Landscape3D::get_edit_marks);
+	ClassDB::bind_method(D_METHOD("get_source_height", "global_position"), &Landscape3D::get_source_height);
+	ClassDB::bind_method(D_METHOD("set_height_edits", "data"), &Landscape3D::set_height_edits);
+	ClassDB::bind_method(D_METHOD("get_height_edits"), &Landscape3D::get_height_edits);
+	ClassDB::bind_method(D_METHOD("get_grid_size"), &Landscape3D::get_grid_size);
 	ClassDB::bind_method(D_METHOD("get_virtual_texture"), &Landscape3D::get_virtual_texture);
 	ClassDB::bind_method(D_METHOD("get_aabb"), &Landscape3D::get_aabb);
 	ClassDB::bind_method(D_METHOD("get_stats"), &Landscape3D::get_stats);
@@ -6579,4 +6730,11 @@ void Landscape3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "collision_mask", PROPERTY_HINT_LAYERS_3D_PHYSICS), "set_collision_mask", "get_collision_mask");
 	ADD_GROUP("", "");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "physics_material", PROPERTY_HINT_RESOURCE_TYPE, "PhysicsMaterial"), "set_physics_material", "get_physics_material");
+	// The run-time edits, saved with the scene (docs/ideas/landscape-runtime-edits.md).
+	ADD_PROPERTY(PropertyInfo(Variant::PACKED_BYTE_ARRAY, "height_edits", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_height_edits", "get_height_edits");
+	ADD_SIGNAL(MethodInfo("heights_edited", PropertyInfo(Variant::RECT2, "area")));
+	BIND_ENUM_CONSTANT(EDIT_ADD);
+	BIND_ENUM_CONSTANT(EDIT_SET);
+	BIND_ENUM_CONSTANT(EDIT_LOWER);
+	BIND_ENUM_CONSTANT(EDIT_RAISE);
 }

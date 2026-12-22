@@ -14,6 +14,16 @@
 	<tutorials>
 	</tutorials>
 	<methods>
+		<method name="add_crater">
+			<return type="void" />
+			<param index="0" name="global_position" type="Vector3" />
+			<param index="1" name="radius" type="float" />
+			<param index="2" name="depth" type="float" default="-1.0" />
+			<param index="3" name="clear" type="int" default="3" />
+			<description>
+				Adds a surface burst crater at [param position] (X and Z): a paraboloid bowl of apparent radius [param radius] and depth [param depth] ([code]-1[/code] for dry soil, half the radius), a lip cresting at 1.25 radii a quarter of the depth up, and ejecta thinning to 2.15 radii (Glasstone and Dolan 1977). The bowl is marked disturbed and scorched; plants and grass in [param clear] go. See [method edit_heights].
+			</description>
+		</method>
 		<method name="check_occluder">
 			<return type="bool" />
 			<description>
@@ -36,6 +46,31 @@
 			<return type="void" />
 			<description>
 				Frees the chunks, meshes and heights.
+			</description>
+		</method>
+		<method name="clear_edits">
+			<return type="void" />
+			<description>
+				Removes every edit: the ground, collision, marks and cleared plants go back to the source.
+			</description>
+		</method>
+		<method name="edit_heights">
+			<return type="void" />
+			<param index="0" name="rect" type="Rect2" />
+			<param index="1" name="heights" type="Image" />
+			<param index="2" name="mode" type="int" enum="Landscape3D.EditMode" default="0" />
+			<param index="3" name="weight" type="float" default="1.0" />
+			<param index="4" name="marks" type="Image" default="null" />
+			<param index="5" name="clear" type="int" default="3" />
+			<param index="6" name="clear_above" type="float" default="0.05" />
+			<description>
+				Edits the ground in [param rect] (global X and Z) at run time. [param heights] is a float image over the rect, pixel-centred: offsets in metres for [constant EDIT_ADD], target heights for the others; a second channel, when present, weights each pixel; NaN pixels are skipped. [param mode] picks how it applies, [param weight] scales it (0 to 1). [param marks] (optional) holds disturbed soil in R and scorch in G (0 to 1) for the terrain material. Points that move more than [param clear_above] metres, or are marked, clear the [WorldExclusion3D] kinds in [param clear] (plants and grass by default). Only touched chunks re-mesh, at every level with matching edges; collision tiles, [method get_height], [method WorldGround.relief_at], [method WorldGround.edit_at] and the virtual texture follow together, and [signal heights_edited] reports the rect. The edit applies between worker batches, at the latest a few frames later; [method flush_edits] applies it at once. The world cache keeps the unedited source heights.
+			</description>
+		</method>
+		<method name="flush_edits">
+			<return type="void" />
+			<description>
+				Applies the queued edits now, cancelling any mesh batch that reads the grid (it is made again).
 			</description>
 		</method>
 		<method name="get_aabb" qualifiers="const">
@@ -104,6 +139,32 @@
 				The ground material's runtime virtual texture while this landscape owns it ([code]rendering/terrain/virtual_texture/enabled[/code], a [TerrainMaterial3D] as [member material]), else [code]null[/code].
 			</description>
 		</method>
+		<method name="get_edit_marks" qualifiers="const">
+			<return type="Vector2" />
+			<param index="0" name="global_position" type="Vector3" />
+			<description>
+				Returns the edits' marks at [param position]: disturbed soil in X and scorch in Y, 0 to 1.
+			</description>
+		</method>
+		<method name="get_edit_offset" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="global_position" type="Vector3" />
+			<description>
+				Returns how far the edits moved the ground at [param position], in metres.
+			</description>
+		</method>
+		<method name="get_edit_tile_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns how many 64-point tiles of the edit layer are held.
+			</description>
+		</method>
+		<method name="get_grid_size" qualifiers="const">
+			<return type="Vector2i" />
+			<description>
+				Returns the height grid's points along X and Z.
+			</description>
+		</method>
 		<method name="get_height" qualifiers="const">
 			<return type="float" />
 			<param index="0" name="global_position" type="Vector3" />
@@ -135,6 +196,19 @@
 				Triangles in the occluder built for [member terrain_occluder] (0 while there is none).
 			</description>
 		</method>
+		<method name="get_pending_edit_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns how many edits wait to be applied.
+			</description>
+		</method>
+		<method name="get_source_height" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="global_position" type="Vector3" />
+			<description>
+				Returns [method get_height] without the edits.
+			</description>
+		</method>
 		<method name="get_stats" qualifiers="const">
 			<return type="Dictionary" />
 			<description>
@@ -146,6 +220,12 @@
 			<param index="0" name="chunk" type="Vector2i" />
 			<description>
 				Whether the chunk has a collision body now.
+			</description>
+		</method>
+		<method name="has_height_edits" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] when any edit is held.
 			</description>
 		</method>
 		<method name="is_chunk_loaded" qualifiers="const">
@@ -235,6 +315,9 @@
 		<member name="collision_target" type="NodePath" setter="set_collision_target" getter="get_collision_target" default="NodePath(&quot;&quot;)">
 			The node the bodies follow, usually the player. Empty: the camera.
 		</member>
+		<member name="height_edits" type="PackedByteArray" setter="set_height_edits" getter="get_height_edits" default="PackedByteArray()">
+			The run-time edits, saved with the scene and applied on load (see [method edit_heights]). Empty when nothing was edited.
+		</member>
 		<member name="height_image" type="Image" setter="set_height_image" getter="get_height_image">
 			Heights as an image, one pixel per grid point from [member origin], used when [member source] is empty.
 		</member>
@@ -287,4 +370,26 @@
 			Rebuilds the landscape.
 		</member>
 	</members>
+	<signals>
+		<signal name="heights_edited">
+			<param index="0" name="area" type="Rect2" />
+			<description>
+				Emitted when edits were applied, with the changed area in global X and Z.
+			</description>
+		</signal>
+	</signals>
+	<constants>
+		<constant name="EDIT_ADD" value="0" enum="EditMode">
+			Adds the image's values to the ground.
+		</constant>
+		<constant name="EDIT_SET" value="1" enum="EditMode">
+			Moves the ground to the image's heights.
+		</constant>
+		<constant name="EDIT_LOWER" value="2" enum="EditMode">
+			Lowers the ground to the image's heights where it is above them.
+		</constant>
+		<constant name="EDIT_RAISE" value="3" enum="EditMode">
+			Raises the ground to the image's heights where it is below them.
+		</constant>
+	</constants>
 </class>
