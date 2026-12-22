@@ -42,6 +42,7 @@ extends Node3D
 #   --wader-speed=U  the legs' speed (m/s), e.g. 4 for running through the shallows
 #   --wader-contact  the legs also in the world_contact group (WaterBodyContacts: ripples and the Froude-gated white
 #                   water round bodies; docs/ideas/water.md "White water round bodies in the water")
+#   --bubbles       PhysXWaterBubbles3D: a breathing body under water in the submerged view and a vent on the floor
 #   --stack         a sea stack (8 x 6 m, 10 m tall) in 3 m of water at z = -30: wave impact spray up its face, the
 #                   waves reflected off it and the lee behind it; --view=stack looks at its face from the side,
 #                   --view=stack_top straight down on it and its lee
@@ -144,6 +145,9 @@ var tracer_pos := PackedVector3Array()
 var tracer_rng := RandomNumberGenerator.new()
 var n := 0
 var water: Node3D
+var bubbles_on := false
+var bubbles: Node3D
+var bubble_rng := RandomNumberGenerator.new()
 var sea_series := PackedFloat32Array()
 var height_out := ""
 var whitecap_winds := PackedFloat32Array()
@@ -236,6 +240,7 @@ func _ready() -> void:
 		elif a.begins_with("--wader-speed="): wader_speed = float(a.substr(14))
 		elif a == "--wader-contact": wader_contact = true
 		elif a == "--stack": stack = true
+		elif a == "--bubbles": bubbles_on = true
 		elif a.begins_with("--shadow-bar="): _add_shadow_bar.call_deferred(float(a.substr(13)))
 		elif a == "--clip-test": _add_clip_test.call_deferred()
 		elif a == "--contact": contact = true
@@ -483,6 +488,18 @@ func _ready() -> void:
 			push_error("--node=%s: the water has no such property (a shader uniform takes --water=)" % k)
 		water.set(k, node_params[k])
 	add_child(water)
+	if bubbles_on:
+		# PhysXWaterBubbles3D (docs/ideas/water.md "Bubbles"): a body breathing under water in the submerged view, and a
+		# steady vent on the floor (emit_bubble) so a still always has bubbles at every height.
+		bubbles = ClassDB.instantiate("PhysXWaterBubbles3D")
+		water.add_child(bubbles)
+		var diver := Node3D.new()
+		diver.add_to_group("world_contact")
+		diver.set_meta("touch_radius", 0.25)
+		diver.set_meta("bubble_breath", true)
+		diver.position = Vector3(-3.0, -1.9, -10.5)
+		add_child(diver)
+		bubble_rng.seed = 11
 	var wm: ShaderMaterial = water.call("get_water_material")
 	for k in water_params:
 		if wm: wm.set_shader_parameter(k, water_params[k])
@@ -728,6 +745,10 @@ func _add_wader() -> void:
 
 
 func _physics_process(delta: float) -> void:
+	if bubbles != null:
+		for i in 3:
+			var r := bubble_rng.randf_range(0.0006, 0.003)
+			bubbles.emit_bubble(Vector3(-1.5 + bubble_rng.randf_range(-0.1, 0.1), -2.3, -11.5 + bubble_rng.randf_range(-0.1, 0.1)), r)
 	if wader != null:
 		wader.position.x = minf(wader.position.x + wader_speed * delta, 4.0)
 	if boat != null:

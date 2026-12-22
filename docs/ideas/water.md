@@ -2324,7 +2324,9 @@ measured:
   analogy sqrt(2 sigma / (rho d) + g d / 2) takes over (0.23 m/s at 5 mm, 0.707 sqrt(g d) for caps, Davies and
   Taylor 1950). We take the smaller of the two.
 - Growth on the way up: Boyle, r ~ p^-1/3 (a bubble from 10 m comes up 26% wider).
-- Breath: 15 breaths a minute and a 0.5 L tidal volume at rest, compressed to the depth's pressure.
+- Breath: 15 breaths a minute and a 0.5 L tidal volume at rest, compressed to the depth's pressure. A breath is
+  metered by volume, so its bubbles are drawn by the volume they carry (the spectrum times a^3): a few hundred,
+  most of the air in the centimetre ones.
 - Look: an air pocket seen from water reflects totally past 48.6 degrees from its axis (silver rim), and lets the
   view through its middle.
 

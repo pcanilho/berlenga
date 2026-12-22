@@ -42,7 +42,7 @@ class PhysXWaterSurface3D;
 // - Breathing out: a body with the meta "bubble_breath" true, wholly under water, breathes out a tidal volume every
 //   breath_period at its top.
 // Sizes follow the measured spectra (Deane and Stokes 2002): radius^-3/2 below the Hinze scale (1 mm), radius^-10/3
-// above it. Rise speed: the smaller of a solid sphere's terminal speed (natural water's surfactants immobilise the
+// above it; a breath's by the volume they carry. Rise speed: the smaller of a solid sphere's terminal speed (natural water's surfactants immobilise the
 // interface: Schiller and Naumann 1933's drag, Clift, Grace and Weber 1978) and Mendelson's 1967 wave analogy for
 // deformed and cap bubbles.
 class PhysXWaterBubbles3D : public Node3D {

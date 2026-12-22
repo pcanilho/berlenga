@@ -23,6 +23,7 @@
 #include "physx_water_surface_3d.h"
 #include "water_body_contacts.h"
 
+#include "core/config/engine.h"
 #include "core/object/class_db.h"
 #include "modules/world/world_contracts.h"
 #include "scene/3d/camera_3d.h"
@@ -165,9 +166,18 @@ void PhysXWaterBubbles3D::_build() {
 }
 
 float PhysXWaterBubbles3D::_sample_radius(bool p_breath) {
+	if (p_breath) {
+		// A breath is metered by its volume, so its bubbles are drawn by the volume they carry: the spectrum above the
+		// Hinze scale times a^3, a^-1/3, inverted (cumulative a^2/3). Most of the air goes up in the larger ones.
+		const float lo = MAX(min_radius, HINZE_RADIUS);
+		const float hi = max_radius * 4.0f;
+		const float l = Math::pow(lo, 2.0f / 3.0f);
+		const float h = Math::pow(hi, 2.0f / 3.0f);
+		return Math::pow(l + rng->randf() * (h - l), 1.5f);
+	}
 	// Inverse of the piecewise power-law spectrum's cumulative count between lo and hi.
-	const float lo = p_breath ? MAX(min_radius, 0.001f) : min_radius;
-	const float hi = p_breath ? max_radius * 4.0f : max_radius;
+	const float lo = min_radius;
+	const float hi = max_radius;
 	const float a = HINZE_RADIUS;
 	const float m1 = lo < a ? 2.0f * (1.0f / Math::sqrt(lo) - 1.0f / Math::sqrt(MIN(hi, a))) : 0.0f;
 	const float l2 = MAX(lo, a);
@@ -304,8 +314,9 @@ void PhysXWaterBubbles3D::_physics_step(double p_delta) {
 			const float scale = (ext.x / 0.3f) * (ext.x / 0.3f) * CLAMP(t.entry_speed / 5.0f, 0.0f, 2.0f);
 			const int burst = MIN(int(float(entry_bubbles) * scale), MAX_PER_TICK);
 			for (int i = 0; i < burst; i++) {
-				const Vector3 o(rng->randf_range(-1.0f, 1.0f) * ext.x, rng->randf_range(-1.0f, 0.2f) * ext.y, rng->randf_range(-1.0f, 1.0f) * ext.x);
-				_emit(w, pos + o, _sample_radius(false), flow);
+				// The cavity it opens behind it, from the surface down about its own height.
+				const Vector3 p(pos.x + rng->randf_range(-1.0f, 1.0f) * ext.x, surface - rng->randf() * 2.0f * ext.y, pos.z + rng->randf_range(-1.0f, 1.0f) * ext.x);
+				_emit(w, p, _sample_radius(false), flow);
 			}
 		}
 		if (t.entry_time >= 0.0f) {

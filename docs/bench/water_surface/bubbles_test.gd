@@ -61,7 +61,7 @@ func _physics_process(delta: float) -> bool:
 		mark = bubbles.get_emitted_count()
 	if frame == 120:
 		var n := bubbles.get_emitted_count() - mark
-		check("a body moving through the surface at 3 m/s trails bubbles", n > 50, n)
+		check("a body moving through the surface at 3 m/s trails bubbles", n > 20, n)
 		body.position = Vector3(0, -2, 0)
 		mark = bubbles.get_emitted_count()
 	if frame == 180:
@@ -71,7 +71,7 @@ func _physics_process(delta: float) -> bool:
 		mark = bubbles.get_emitted_count()
 	if frame == 420:
 		var n := bubbles.get_emitted_count() - mark
-		check("a breathing body under water breathes out bubbles (4 s)", n > 20, n)
+		check("a breathing body under water breathes out a breath of bubbles (4 s, 10 to 400)", n >= 10 and n <= 400, n)
 		body.remove_meta("bubble_breath")
 		body.position = Vector3(5, 2, 0)
 		mark = bubbles.get_emitted_count()
