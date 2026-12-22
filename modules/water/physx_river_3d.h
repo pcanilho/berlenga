@@ -177,6 +177,7 @@ private:
 	float clarity = 3.0f;
 	void _optics_material();
 	Ref<ShaderMaterial> water_material;
+	int water_type = 0; // WaterTypes::Type
 	bool carve = false;
 	float carve_depth = 1.0f; // m below the uncarved ground at the centre
 	float carve_bank_slope = 0.5f; // m of rise per m outside the banks
@@ -274,6 +275,8 @@ private:
 
 	float _point_value(const PackedFloat32Array &p_values, int p_index, float p_default) const;
 	void _queue_build();
+	void _on_ground_edited(const Rect2 &p_area);
+	uint64_t ground_edit_builds = 0;
 	void _build();
 	void _build_inner();
 	void _build_mesh();
@@ -533,9 +536,14 @@ public:
 	Array get_waterfalls() const;
 	void set_water_material(const Ref<ShaderMaterial> &p_material);
 	Ref<ShaderMaterial> get_water_material() const { return water_material; }
+	// A measured water type (water_types.h) written into the material's medium; 0 = Custom, the material's own.
+	void set_water_type(int p_type);
+	int get_water_type() const { return water_type; }
+	float get_water_sighting_range() const;
 
 	// Rebuild now (ground rays need the ground in the physics space).
 	void rebuild();
+	int64_t get_ground_edit_builds() const { return int64_t(ground_edit_builds); }
 	// Water surface height at a world position, -INF off the river or where it's dry.
 	float sample_height(const Vector3 &p_world_pos) const;
 	// The water contract (WorldWater): this water's surface, -INF where it has none.

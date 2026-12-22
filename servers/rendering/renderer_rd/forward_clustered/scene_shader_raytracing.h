@@ -98,7 +98,7 @@ public:
 		RT_FLAG_SCENE_NO_GROUND = (1 << 13), // Ground Deform (patch and terrain), with its sand grain glints.
 		RT_FLAG_SCENE_NO_MUD = (1 << 14), // Mud (a vehicle's body mud).
 		RT_FLAG_SCENE_NO_CANOPY_WET = (1 << 15), // wetness_canopy (a leaf's intercepted water and beads).
-		RT_FLAG_SCENE_NO_MOVING_WET = (1 << 16), // wetness_moving (slipstream and wiper).
+		RT_FLAG_SCENE_NO_MOVING_WET = (1 << 16), // wetness_moving (slipstream and wiper) and wetness_body (a body's own water).
 		RT_FLAG_SCENE_NO_HAIR = (1 << 17), // BaseMaterial3D Hair (shader HAIR is not elided).
 		RT_FLAG_SKY_NEE_ENABLED = (1 << 18), // rendering/pathtracing/sky_light_sampling (raytracing_sky_nee_inc.glsl).
 		// Indirect light reuse's passes after the trace, in a variant of their own (render_forward_clustered_pt.cpp): the

@@ -14,7 +14,7 @@ share: "home-lights.jpg"
 - **Light reuse** (`rendering/pathtracing/light_reuse`, off by default): ReSTIR DI reuses light samples across pixels and frames.
 - **Indirect light reuse** (`rendering/pathtracing/indirect_reuse`, off by default): ReSTIR GI; rooms and shade lit by bounced light are far less noisy at the same samples.
 - **Inline shadow rays** (`rendering/pathtracing/inline_shadow_rays_auto`; `inline_shadow_call_batch`, `inline_shadow_rays_auto_batched`): shadow rays run inline when no material needs its own shadow test; custom shaders run theirs once after the walk.
-- **Shadow roulette** (`rendering/pathtracing/shadow_transmittance_roulette`, off by default): shadow rays through dense grass and other back-lit casters end early by Russian roulette.
+- **Shadow roulette** (`rendering/pathtracing/shadow_transmittance_roulette`): shadow rays through dense grass and other back-lit casters end early by Russian roulette.
 
   ![A window-lit room at 4 samples per pixel, indirect light reuse off and on](media/indirect-reuse.jpg)
 

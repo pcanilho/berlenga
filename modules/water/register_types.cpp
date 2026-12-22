@@ -24,6 +24,7 @@
 #include "physx_live_water_3d.h"
 #include "physx_river_3d.h"
 #include "physx_sea_cave_water_3d.h"
+#include "physx_water_bubbles_3d.h"
 #include "physx_water_mist_3d.h"
 #include "physx_water_pusher_3d.h"
 #include "physx_water_spray_3d.h"
@@ -72,6 +73,7 @@ void initialize_water_module(ModuleInitializationLevel p_level) {
 	GDREGISTER_CLASS(PhysXBoat3D);
 	GDREGISTER_CLASS(PhysXWaterWake3D);
 	GDREGISTER_CLASS(PhysXWaterSpray3D);
+	GDREGISTER_CLASS(PhysXWaterBubbles3D);
 	GDREGISTER_CLASS(PhysXLiveWater3D);
 	GDREGISTER_CLASS(PhysXSeaCaveWater3D);
 	GDREGISTER_CLASS(PhysXWaterMist3D);

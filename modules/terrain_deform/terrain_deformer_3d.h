@@ -23,6 +23,7 @@
 #include "scene/3d/node_3d.h"
 
 class CollisionShape3D;
+class Landscape3D;
 class MeshInstance3D;
 class HeightMapShape3D;
 
@@ -58,6 +59,7 @@ public:
 		BACKEND_NONE,
 		BACKEND_TERRAIN3D,
 		BACKEND_HEIGHT_MAP,
+		BACKEND_LANDSCAPE, // a Landscape3D, through its run-time edits (edit_heights)
 	};
 
 private:
@@ -96,6 +98,9 @@ public:
 		real_t height_scale = 1.0;
 		real_t height_offset = 0.0;
 		bool map_changed = false;
+		// Landscape3D: heights written this apply, by grid point, sent as one edit_heights (EDIT_SET) on commit
+		Object *landscape = nullptr;
+		HashMap<Vector2i, float> writes;
 	};
 
 	// Opens Terrain3D (by name) or a CollisionShape3D's HeightMapShape3D as a grid of world heights.

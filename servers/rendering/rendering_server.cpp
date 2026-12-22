@@ -3815,6 +3815,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/directional_shadow/soft_shadow_filter_quality", PROPERTY_HINT_ENUM, "Hard (Fastest),Soft Very Low (Faster),Soft Low (Fast),Soft Medium (Average),Soft High (Slow),Soft Ultra (Slowest)"), 2);
 	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/soft_shadow_filter_quality.mobile", 0);
 	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/16_bits", true);
+	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/receiver_plane_bias", false);
 	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/screen_space_shadows", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/lights_and_shadows/directional_shadow/screen_space_shadows_thickness", PROPERTY_HINT_RANGE, "0.0005,0.05,0.0005"), 0.005);
 
@@ -4039,7 +4040,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/light_visibility_memory", true);
 	GLOBAL_DEF("rendering/pathtracing/light_reuse", false);
 	GLOBAL_DEF("rendering/pathtracing/curved_mirror_motion", true);
-	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/shadow_transmittance_roulette", PROPERTY_HINT_RANGE, "0,1,0.01"), 0.0);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/shadow_transmittance_roulette", PROPERTY_HINT_RANGE, "0,1,0.01"), 0.25);
 	GLOBAL_DEF("rendering/pathtracing/indirect_reuse", false);
 	GLOBAL_DEF("rendering/pathtracing/indirect_reuse_enhanced", false);
 	GLOBAL_DEF("rendering/pathtracing/indirect_reuse_guiding", false);
@@ -4065,6 +4066,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/subsurface_scattering_scale", PROPERTY_HINT_RANGE, "0.0001,1,0.0001,or_greater,suffix:m"), 0.01);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/caustics_area", PROPERTY_HINT_RANGE, "4,512,0.1,or_greater,suffix:m"), 16.0);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/caustics_cascades", PROPERTY_HINT_RANGE, "1,3,1"), 3);
+	GLOBAL_DEF("rendering/pathtracing/caustics_volume", false);
 	GLOBAL_DEF("rendering/pathtracing/radiance_cache", true);
 	// The ray-traced GI tier (docs/ideas/raster-selective-rt-tier.md): raster frames, diffuse GI from a traced gather.
 	GLOBAL_DEF("rendering/raytraced_gi/enabled", false);

@@ -662,6 +662,10 @@ vec3 rt_volume_direct(vec3 x, vec3 p_dir, float g, bool p_cloud_beam, bool p_wat
 		if (max(beam.r, max(beam.g, beam.b)) <= 0.0) {
 			continue;
 		}
+		if (p_water && li == 0u && rt_caustics_volume_enabled()) {
+			// The waves' focusing in the water itself: light shafts (raytracing_caustics_inc.glsl, the column map).
+			beam *= rt_caustics_ratio(x);
+		}
 		sum += light.emission * beam * rt_volume_hg(dot(L, p_dir), g) * lights_shadow_transmittance(light, x, L, 10000.0, 0xFFu, rng);
 	}
 	uint g_start, g_count, c_start, c_count;
@@ -1157,12 +1161,34 @@ void rt_caustics_photon_cascade(vec3 p_center, uint p_cascade, uint p_write, uve
 	}
 	vec3 entry = start + dir * ps.hit_t;
 	vec3 o = offset_ray_origin(entry, ps.offset_normal, ps.hit_t);
-	vec3 p;
-	if (rt_caustics_land(o, ps.next_ray_dir, width, rng, p)) {
-		rt_caustics_deposit(f, p_write, p, 0u);
+	vec3 p_bent;
+	vec3 p_straight;
+	bool bent_lands = rt_caustics_land(o, ps.next_ray_dir, width, rng, p_bent);
+	if (bent_lands) {
+		rt_caustics_deposit(f, p_write, p_bent, 0u);
 	}
-	if (rt_caustics_land(o, dir, width, rng, p)) {
-		rt_caustics_deposit(f, p_write, p, 1u);
+	bool straight_lands = rt_caustics_land(o, dir, width, rng, p_straight);
+	if (straight_lands) {
+		rt_caustics_deposit(f, p_write, p_straight, 1u);
+	}
+	// The column map (light shafts, raytracing_caustics_inc.glsl): both twins at the same depth below the surface,
+	// RT_CAUSTICS_VOLUME_DEPTH or the nearer of their floors, from the traces already made.
+	CausticsFrame fv;
+	if (p_cascade == 0u && rt_caustics_volume_enabled() && rt_caustics_volume_frame(p_center, fv)) {
+		float down_bent = max(dot(ps.next_ray_dir, -fv.L), 0.05);
+		float down_straight = max(dot(dir, -fv.L), 0.05);
+		float h = RT_CAUSTICS_VOLUME_DEPTH;
+		if (bent_lands) {
+			h = min(h, dot(entry - p_bent, fv.L));
+		}
+		if (straight_lands) {
+			h = min(h, dot(entry - p_straight, fv.L));
+		}
+		if (h > 0.05) {
+			uint entry_depth = uint(rt_caustics_depth(fv, entry));
+			rt_caustics_volume_deposit(fv, p_write, entry + ps.next_ray_dir * (h / down_bent), false, entry_depth);
+			rt_caustics_volume_deposit(fv, p_write, entry + dir * (h / down_straight), true, entry_depth);
+		}
 	}
 }
 
@@ -1240,6 +1266,16 @@ void rt_caustics_photon(uvec2 p_pixel, uint p_frame, vec3 p_cam_pos, vec3 p_cam_
 		for (uint k = 0u; k < share; k++) {
 			uint i = tid * share + k;
 			if (i < slot_uints) {
+				rt_caustics.data[base + i] = 0u;
+			}
+		}
+	}
+	if (rt_caustics_volume_enabled()) {
+		uint base = RT_CAUSTICS_VOLUME_BASE + clear * RT_CAUSTICS_VOLUME_SLOT_UINTS;
+		uint share = (RT_CAUSTICS_VOLUME_SLOT_UINTS + threads - 1u) / threads;
+		for (uint k = 0u; k < share; k++) {
+			uint i = tid * share + k;
+			if (i < RT_CAUSTICS_VOLUME_SLOT_UINTS) {
 				rt_caustics.data[base + i] = 0u;
 			}
 		}
@@ -5649,11 +5685,35 @@ void main() {
 				wet = 0.0;
 			}
 		}
+		// A body's own water (material.cpp wetness_body, body_wet_at()): where it leads, the facing no longer thins it.
+		float bw = 0.0;
+		if (rt_material_wetness_body(mat)) {
+			uint bw_iuo = geometries[h.geometry_idx].instance_uniforms_ofs;
+			if (bw_iuo != 0xFFFFFFFFu) {
+				bw = body_wet_at(global_shader_uniforms.data[bw_iuo + 15u], h.hit_pos + rt_origin.xyz) * wetness.y;
+			}
+			if (wetness.w < 0.5) {
+				wet = 0.0; // the body's water is all its wetness: wetness_amount only scales it
+			}
+		}
+		bool bw_leads = bw > wet;
 		wet = clamp(wet, 0.0, 1.0) * smoothstep(-0.6, 0.2, h.geometry_normal.y);
 		wet = max(wet, g_wet); // the ground's own pore water: never wetted twice
+		if (bw_leads) {
+			wet = max(wet, clamp(bw, 0.0, 1.0));
+		}
 		float wet_factor = mix(1.0, 0.2, (1.0 - m.metalness) * wetness.x);
 		m.albedo = mix(m.albedo, rain_wet_albedo(m.albedo), wet * rain_wet_share(wetness.x, m.metalness));
 		m.roughness *= mix(1.0, wet_factor, 0.5 * wet);
+		if (bw > 0.0) {
+			// Drops standing on the body, at full detail (footprint 0), as the raster's.
+			vec4 bead = rain_surface_beads(h.hit_pos + rt_origin.xyz, m.normal, bw * smoothstep(-0.8, 0.3, m.normal.y), 0.0);
+			if (bead.w > 0.0) {
+				m.normal = normalize(m.normal - bead.xyz);
+				m.roughness = mix(m.roughness, 0.05, bead.w);
+				m.specular = mix(m.specular, 0.5, bead.w);
+			}
+		}
 		if (rt_material_wetness_canopy(mat) && wetness.w > 0.5) {
 			// Water beaded on a waxy leaf, at full detail (footprint 0), as the raster's rain_surface_beads().
 			vec4 bead = rain_surface_beads(h.hit_pos + rt_origin.xyz, m.normal, wet * smoothstep(-0.2, 0.6, m.normal.y), 0.0);

@@ -91,3 +91,7 @@ Ground that takes prints and changes with the weather. The ground material itsel
 
 - **Swash marks** (`GroundSurface3D.swash_marks`): each wave leaves a thin scalloped ridge of sand at its highest reach, and higher waves smooth older lines.
 - **Runoff channels** (`GroundSurface3D.runoff_channels`): water seeping out of a beach after the tide, and rain the ground cannot take, cuts a braided net of rills from the top of the seepage face and lays the sand down at their foot on a low-tide terrace; on soil it cuts gullies along ruts and spreads a fan below, faster on softer ground.
+
+## Street marks
+
+- **Street decals** (`GroundDecalScatter3D`, `GroundDecalSet`): oil drips, cracks, kerb grime, patches, gum and drain covers placed where traffic and runoff leave them.

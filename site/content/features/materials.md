@@ -46,6 +46,8 @@ summary: "Clearcoat, back lighting, thin-glass transmission, subsurface scatteri
 
   *Wet surfaces: the more porous, the darker and glossier when wet; raster and path traced match.*
 
+- **Wet skin** (BaseMaterial3D `wetness_body`, `PhysXSkinWetness3D`): skin darkens and beads where rain or wading wets it, then dries, raster and path traced.
+
 - Shaders writing `BACKLIGHT` or `TRANSMISSION` tint their shadows.
 - Textures filter like raster (ray cones, anisotropic).
 - Even, tinted glass shadows.

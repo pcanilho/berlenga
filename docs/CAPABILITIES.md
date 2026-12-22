@@ -15,6 +15,7 @@ in the scene.
 - **Rivers, lakes and meanders** (`meander_age`, `river_runoff`): depressions fill and spill into lakes, rivers meander and leave oxbows.
 - **Coasts and beaches** (`TerrainGuide3D` Coast, Beach): drawn bays, shores and islands with beaches toward their natural profile.
 - **Guides and touch-ups** (`TerrainGuide3D`, `TerrainBrush3D`): draw ridges, valleys and rock bars before erosion; brush edits re-solve lakes and rivers.
+- **Run-time edits** (`Landscape3D.add_crater`, `edit_heights`; `WorldGround.ground_edited`): craters and trenches cut while the game runs and saved with the scene; collision, plants, snow, weather and water follow.
 - **Imported heightmaps** (`base_height_map`): another tool's heightmap becomes the ground, with rivers, rock, soil and detail worked out on it.
 - **Climate maps** (`TerrainDataMap3D.bake_climate()`): temperature, rain and snow lines from height, slope and the prevailing wind, read by every system.
 - **Terrain material** (`TerrainMaterial3D`): rock, soil, scree and sand from the generator's maps, scanned textures, erosion detail below the vertex spacing, kept under path tracing.

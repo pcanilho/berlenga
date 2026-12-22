@@ -261,6 +261,14 @@
    "title": "Water"
   },
   {
+   "name": "rendering/pathtracing/caustics_volume",
+   "type": "bool",
+   "default": "false",
+   "about": "If `true`, `rendering/pathtracing/caustics` also lights the water itself: the sun focused by the waves runs down through it in shafts, seen from under the surface.",
+   "page": "water",
+   "title": "Water"
+  },
+  {
    "name": "rendering/pathtracing/clearcoat",
    "type": "bool",
    "default": "true",
@@ -593,7 +601,7 @@
   {
    "name": "rendering/pathtracing/shadow_transmittance_roulette",
    "type": "float",
-   "default": "0.0",
+   "default": "0.25",
    "about": "Above `0`, a shadow ray filtered through back-lit, glass or blended casters (grass blades, leaves, curtains) goes on past one only while the light it still carries exceeds this share; below it, Russian roulette keeps the ray with probability light / threshold and divides its light by that probability, or stops it there.",
    "page": "lighting",
    "title": "Lighting"
@@ -1274,6 +1282,18 @@
    ],
    "note": "",
    "what": "porous surfaces darken and turn glossier as the weather map gets wet, raster and path traced; walls run with wind-driven rain in streaks that lean with the wind while lee walls stay drier, and moving bodies such as vehicles blow their water back; `get_wetness_shader_code()` for ShaderMaterials.",
+   "page": "materials",
+   "title": "Materials",
+   "topic": ""
+  },
+  {
+   "name": "Wet skin",
+   "settings": [
+    "wetness_body",
+    "PhysXSkinWetness3D"
+   ],
+   "note": "",
+   "what": "skin darkens and beads where rain or wading wets it, then dries, raster and path traced.",
    "page": "materials",
    "title": "Materials",
    "topic": ""
@@ -1989,6 +2009,31 @@
    "topic": "Ground"
   },
   {
+   "name": "Run-time edits",
+   "settings": [
+    "Landscape3D.edit_heights",
+    "add_crater",
+    "clear_edits",
+    "height_edits"
+   ],
+   "note": "",
+   "what": "craters and trenches cut into the drawn ground while the game runs and are saved with the scene; collision, paths, rocks and plants follow. A crater takes the bowl, lip and ejecta of a surface burst, with turned soil and scorch on the ground.",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "Ground"
+  },
+  {
+   "name": "Edits other systems follow",
+   "settings": [
+    "WorldGround.ground_edited"
+   ],
+   "note": "",
+   "what": "snow, weather, ground puddles, lakes and rivers read again only the edited area. Snow over a crater is thrown out or buried, a crater on a stream fills to its sill, and drifts fill the bowl over later storms.",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "Ground"
+  },
+  {
    "name": "Footprints in ground",
    "settings": [
     "GroundSurface3D",
@@ -2419,6 +2464,18 @@
    "page": "ground",
    "title": "Prints, mud and sand",
    "topic": "Sand"
+  },
+  {
+   "name": "Street decals",
+   "settings": [
+    "GroundDecalScatter3D",
+    "GroundDecalSet"
+   ],
+   "note": "",
+   "what": "oil drips, cracks, kerb grime, patches, gum and drain covers placed where traffic and runoff leave them.",
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Street marks"
   },
   {
    "name": "Rock generator",
@@ -4831,6 +4888,17 @@
    "topic": "Light in water"
   },
   {
+   "name": "Water types",
+   "settings": [
+    "water_type"
+   ],
+   "note": "",
+   "what": "measured water from clear open ocean through coastal and turbid water to clear springs, tannin rivers and blackwater swamps, raster and path traced; `get_water_sighting_range()`.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Light in water"
+  },
+  {
    "name": "Scattering cap",
    "settings": [
     "rendering/pathtracing/medium_max_scatter_events"
@@ -5226,6 +5294,29 @@
    ],
    "note": "",
    "what": "fog, scattering, Snell's window, image split at the water line. In raster, omni and spot lights glow and scatter in the water, as under path tracing.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Under water"
+  },
+  {
+   "name": "Bubbles",
+   "settings": [
+    "PhysXWaterBubbles3D"
+   ],
+   "note": "",
+   "what": "air bubbles from moving bodies, entries, propellers and breath, sized and rising as measured, growing toward the surface, reflecting the water's light and catching the sun.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Under water"
+  },
+  {
+   "name": "Light shafts",
+   "settings": [
+    "rendering/pathtracing/caustics_volume",
+    "underwater_caustic_shafts"
+   ],
+   "note": "",
+   "what": "sunlight focused by the waves runs down through the water in shafts, seen from below.",
    "page": "water",
    "title": "Water",
    "topic": "Under water"

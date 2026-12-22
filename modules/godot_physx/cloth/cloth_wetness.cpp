@@ -50,7 +50,7 @@ void ClothWetness::rain_directions(const Vector3 &p_wind, Vector3 r_dirs[4], flo
 	}
 }
 
-void ClothWetness::step(Node3D *p_node, const AABB &p_world_box, const Vector3 &p_wind, float p_dt, float p_capacity, bool p_weather, bool &r_update_catch) {
+void ClothWetness::step(Node3D *p_node, const AABB &p_world_box, const Vector3 &p_wind, float p_dt, float p_capacity, bool p_weather, bool &r_update_catch, float p_faces, float p_surface_temperature, bool p_falling_rate) {
 	r_update_catch = false;
 	if (p_dt <= 0.0f) {
 		return;
@@ -90,10 +90,18 @@ void ClothWetness::step(Node3D *p_node, const AABB &p_world_box, const Vector3 &
 	}
 	water += rain / 3600.0f * p_dt; // mm/h of rain = kg/m2/h
 	const float es = 6.108f * Math::exp(17.27f * air_t / (air_t + 237.3f)); // hPa, saturation (Tetens)
-	const float deficit = MAX(es * (1.0f - CLAMP(humidity, 0.0f, 1.0f)), 0.0f);
+	float deficit = MAX(es * (1.0f - CLAMP(humidity, 0.0f, 1.0f)), 0.0f);
+	if (!Math::is_nan(p_surface_temperature)) {
+		// A warm face: saturation at its own temperature against the air's vapour pressure.
+		const float ts = p_surface_temperature;
+		deficit = MAX(6.108f * Math::exp(17.27f * ts / (ts + 237.3f)) - es * CLAMP(humidity, 0.0f, 1.0f), 0.0f);
+	}
 	const float u = Math::sqrt(p_wind.x * p_wind.x + p_wind.z * p_wind.z);
-	float evap = 2.0f * 0.26f * (1.0f + 0.54f * u) * deficit / 86400.0f; // kg/m2/s, both faces
-	evap *= CLAMP(wetness / 0.2f, 0.1f, 1.0f);
+	float evap = p_faces * 0.26f * (1.0f + 0.54f * u) * deficit / 86400.0f; // kg/m2/s over the faces
+	const float evap_band = evap; // the waded band dries as open water while it holds any
+	if (p_falling_rate) {
+		evap *= CLAMP(wetness / 0.2f, 0.1f, 1.0f);
+	}
 	water = CLAMP(water - evap * p_dt, 0.0f, capacity);
 	wetness = water / capacity;
 
@@ -117,7 +125,7 @@ void ClothWetness::step(Node3D *p_node, const AABB &p_world_box, const Vector3 &
 		wade_depth = MIN(MAX(wade_depth, surface - lowest + 0.03f), tall);
 		wade_wet += (1.0f - wade_wet) * (1.0f - Math::exp(-p_dt / 2.0f));
 	} else if (wade_wet > 0.0f) {
-		wade_wet = MAX(wade_wet - evap * p_dt / capacity, 0.0f);
+		wade_wet = MAX(wade_wet - (p_falling_rate ? evap : evap_band) * p_dt / capacity, 0.0f);
 		if (wade_wet <= 0.01f) {
 			wade_wet = 0.0f;
 			wade_depth = 0.0f;

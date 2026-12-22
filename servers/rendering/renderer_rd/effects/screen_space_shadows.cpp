@@ -60,7 +60,11 @@ void ScreenSpaceShadows::process(RID p_depth, RID p_output, const Size2i &p_size
 	push_constant.surface_thickness = p_surface_thickness;
 	push_constant.bilinear_threshold = 0.02;
 	push_constant.shadow_contrast = p_contrast;
-	push_constant.ignore_edge_pixels = 0;
+	// Bend's IgnoreEdgePixels, which its notes advise for scenes with many large flat surfaces: on flat ground far
+	// away at a grazing view, neighbouring depths differ by more than the 2% bilinear threshold, so the pixels there are
+	// taken for edges and shade the ground they belong to (thin dark lines along the depth bands; also dark dots on lit
+	// silhouettes). An edge pixel then casts no shadow itself; the caster's other pixels still do.
+	push_constant.ignore_edge_pixels = 1;
 
 	RID sss_shader = shader.version_get_shader(shader_version, 0);
 	RD::Uniform u_depth(RD::UNIFORM_TYPE_TEXTURE, 0, Vector<RID>({ p_depth }));
