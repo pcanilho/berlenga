@@ -1,3 +1,3 @@
 ### Fixed
 
-- Path tracing: many samples a pixel (a 16 sample still) no longer crawl at about 12 s a frame while the cost is unmeasured. The trace now splits samples into runs of one sample over the whole frame, and no dispatch holds fewer invocations than the GPU keeps in flight (read from the driver on NVIDIA and AMD under Vulkan).
+- Path tracing: the first frames after a change to many samples a pixel no longer trace as thousands of one-row dispatches, seconds a frame. Runs of samples now cover as many pixels as they can, the first dispatches are sized to the GPU, and the cost is measured from the first trace that returns (#684).
