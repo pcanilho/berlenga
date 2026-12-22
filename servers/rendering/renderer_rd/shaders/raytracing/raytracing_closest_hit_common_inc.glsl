@@ -1046,6 +1046,38 @@ vec3 rt_emissive_to_world(uint p_base, vec3 p_obj) {
 			dot(uintBitsToFloat(uvec4(rt_light_grid[p_base + 8u], rt_light_grid[p_base + 9u], rt_light_grid[p_base + 10u], rt_light_grid[p_base + 11u])), p));
 }
 
+// A cached LOD level's triangle table (RTClusters::StaticLevel::light_table): a 16-byte header {cluster count,
+// triangle count}, then per level cluster {first triangle, the level's triangles before it}.
+layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer RTEmissiveLevelTriangles {
+	uvec2 rows[];
+};
+
+// The p_n-th triangle of the geometry's light sampling set, as an index buffer triangle: a cached LOD level samples its
+// own triangles (the ones its BLAS holds, so a light sample lands on the surface rays hit), others the first
+// primitive_count triangles.
+uint rt_emissive_level_triangle(GeometryData p_geom, uint p_n) {
+	if (p_geom.emissive_triangles_address == 0ul) {
+		return p_n;
+	}
+	RTEmissiveLevelTriangles table = RTEmissiveLevelTriangles(p_geom.emissive_triangles_address);
+	uint count = table.rows[0].x;
+	if (count == 0u) {
+		return 0u;
+	}
+	uint lo = 0u;
+	uint hi = count;
+	while (lo + 1u < hi) {
+		uint mid = (lo + hi) >> 1u;
+		if (table.rows[2u + mid].y <= p_n) {
+			lo = mid;
+		} else {
+			hi = mid;
+		}
+	}
+	uvec2 row = table.rows[2u + lo];
+	return row.x + (p_n - min(row.y, p_n));
+}
+
 // A triangle's world-space corners.
 void rt_emissive_triangle(uint p_base, GeometryData p_geom, uint p_prim, out vec3 r_p0, out vec3 r_p1, out vec3 r_p2, out uint r_i0, out uint r_i1, out uint r_i2) {
 	get_triangle_indices_ex(p_geom, p_prim, r_i0, r_i1, r_i2);
@@ -1233,7 +1265,9 @@ vec3 lights_emissive_sample(vec3 p_origin, vec3 N, vec3 V, MaterialProperties ma
 	if (triangles == 0u) {
 		return vec3(0.0);
 	}
-	uint prim = min(uint(rand(rng_state) * float(triangles)), triangles - 1u);
+	uint prim = rt_emissive_level_triangle(geom, min(uint(rand(rng_state) * float(triangles)), triangles - 1u));
+	// A level built from streamed pages: the triangle's corners and attributes come from its page.
+	rt_resolve_streamed(geom, prim);
 	vec3 p0, p1, p2;
 	uint i0, i1, i2;
 	rt_emissive_triangle(base, geom, prim, p0, p1, p2, i0, i1, i2);
@@ -1384,10 +1418,12 @@ float rt_emissive_hit_weight(uint p_geometry_idx, uint p_prim, vec3 p_from, vec3
 		return 1.0;
 	}
 	GeometryData geom = geometries[p_geometry_idx];
+	uint triangles = max(geom.primitive_count, 1u);
+	rt_resolve_streamed(geom, p_prim);
 	vec3 p0, p1, p2;
 	uint i0, i1, i2;
 	rt_emissive_triangle(rt_emissive_entry_base(e - 1u), geom, p_prim, p0, p1, p2, i0, i1, i2);
-	float pdf_l = rt_emissive_pdf(e - 1u, max(geom.primitive_count, 1u), p0, p1, p2, p_from, p_hit);
+	float pdf_l = rt_emissive_pdf(e - 1u, triangles, p0, p1, p2, p_from, p_hit);
 	return rt_mis_power(p_bsdf_pdf, pdf_l);
 }
 

@@ -1,0 +1,2 @@
+### Fixed
+- Geometry streaming: paged MultiMesh plants no longer lose leaves or whole copies while their pages load. Each copy takes its room in the draw record as one block, records are sized from the cut each copy draws once its pages are in, and room is kept for every copy's always-resident root cut; a streamed surface draws from pages only once its page requests have stopped (the vertex path draws it until then); and a paged MultiMesh handed back to the vertex path draws from a cull job of its own (it drew nothing before).
