@@ -162,6 +162,8 @@ Prints, ruts, mud, frozen ground and sand: [Prints, mud and sand]({{< relref "gr
 
   *A bare slope at 2 m, left without scans, right with scanned joints, fractures and grit.*
 
+- **Ground page cache** (`rendering/terrain/virtual_texture/enabled`): the ground material is baked into pages around the camera once and read back each frame, on Forward+ and Mobile, with the bake's pipelines compiled ahead so the first bake never holds up a frame.
+
 - **Far sun shadows** (`TerrainMaterial3D.far_shadow_start`, `TerrainGenerator3D.sun_shadow_window`): past the shadow maps' reach, ridges cast the low sun's shadow across distant terrain in raster, kept sharp in a window round the camera on large worlds.
 
 - **Sky occlusion** (`TerrainGenerator3D.sky_occlusion`, `TerrainMaterial3D.sky_occlusion`): raster ground is lit only by the sky its hills leave open, from a horizon bake and the live sky, matching path tracing at dusk.
