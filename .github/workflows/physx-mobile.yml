@@ -82,9 +82,13 @@ jobs:
             generate_android_binaries=no physx_sdk="$PHYSX_SDK" blast_sdk="$BLAST_SDK" \
             cache_path="$SCONS_CACHE" cache_limit=7
           ls -la platform/android/java/lib/libs/debug/arm64-v8a/ || true
-          # The module's classes must be in the binary.
-          so=$(ls platform/android/java/lib/libs/debug/arm64-v8a/libgodot_android.so)
-          "$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -C "$so" | grep -c "physx::PxCreatePhysics\|GodotPhysXServer3D" 
+          # The module's classes and Blast must be in the binary. The template is stripped (no symbol
+          # table), so look for the registered class names and Blast's exported C API instead.
+          so=platform/android/java/lib/libs/debug/arm64-v8a/libgodot_android.so
+          classes=$(strings "$so" | grep -cE '^PhysX[A-Z][A-Za-z]+3D$')
+          blast=$(strings "$so" | grep -c '^NvBlastAssetCreateFamily$')
+          echo "PhysX node classes: $classes, Blast C API: $blast"
+          test "$classes" -ge 20 && test "$blast" -ge 1
 
       - name: Save build cache
         if: ${{ !cancelled() }}
