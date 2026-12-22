@@ -13,6 +13,7 @@
 "lighting#cached-far-sun-shadows": "NYYN",
 "lighting#cached-shadows-on-mobile": "NNYN",
 "lighting#bounced-light-on-mobile": "NYYN",
+"lighting#thin-geometry-ambient-occlusion": "NYYN",
 "lighting#ambient-occlusion-on-mobile": "????",
 "materials#back-lighting": "YYYY",
 "materials#transmission": "YYYY",
@@ -595,6 +596,13 @@
 "title": "Lighting",
 "name": "Bounced light on Mobile",
 "id": "bounced-light-on-mobile",
+"r": "NYYN"
+},
+{
+"page": "lighting",
+"title": "Lighting",
+"name": "Thin-geometry ambient occlusion",
+"id": "thin-geometry-ambient-occlusion",
 "r": "NYYN"
 },
 {

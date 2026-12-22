@@ -94,6 +94,7 @@
 "lighting#bounced-light-on-mobile": "NYYN",
 "lighting#cached-far-sun-shadows": "NYYN",
 "lighting#cached-shadows-on-mobile": "NNYN",
+"lighting#thin-geometry-ambient-occlusion": "NYYN",
 "lighting#emissive-surfaces-as-lights": "YNNN",
 "lighting#flickering-lights": "YYYY",
 "lighting#indirect-light-reuse": "YNNN",
