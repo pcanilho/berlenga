@@ -487,22 +487,25 @@ def main():
         g, v = int(last_g[y0:y1, x0:x1][d].sum()), int(last_v[y0:y1, x0:x1][d].sum())
         pen = g / max(1, g + v)
         px = pf[int(y0 * 5):int(y1 * 5), int(x0 * 5):int(x1 * 5)].reshape(-1, 3)
-        exg = 0.0
+        exg, gch = 0.0, 0.0
         if len(px):
             lum = px.sum(axis=1)
             lit = px[lum >= np.median(lum)].mean(axis=0)
             exg = float(2 * lit[1] - lit[0] - lit[2])
+            gch = float(lit[1] / max(1.0, lit.sum()))  # green chromaticity: the colour, whatever the light
         tr["leaf_off_ground"] = round(pen, 2)
         tr["excess_green"] = round(exg, 1)
-        if exg >= 60:
+        tr["green_chroma"] = round(gch, 4)
+        if exg >= 60 and gch >= 0.40:
             tr["leaf"] = 0  # bright broadleaf green: no conifer reads like this in the summer photo
         elif leaf_off and (pen >= 0.6 or pen < 0.3):
             tr["leaf"] = 0 if pen >= 0.6 else 1
         else:
             tr["leaf"] = 2
     # In forest, FOEN's 10 m deciduous share gives each stand its mix (Sentinel time series, so it sees the leaves
-    # fall); within each 50 m block the greenest crowns take the deciduous places. Single trees and narrow belts the
-    # 10 m map blurs keep the photo's call.
+    # fall); within each 50 m block the crowns of highest green chromaticity (G / (R + G + B), which a sunlit edge does
+    # not raise as it raises excess green) take the deciduous places. Single trees and narrow belts the 10 m map blurs
+    # keep the photo's call. Trees in a stand grow stand-grown forms, the rest open-grown.
     if a.mix:
         share, me, mn, mcs = deciduous_share(b, a.raw)
         blocks = {}
@@ -513,19 +516,21 @@ def main():
             if p.size < 5:
                 continue  # not a stand on the map
             tr["stand_deciduous"] = round(float(p.mean()), 2)
+            tr["stand"] = True
             blocks.setdefault((int(tr["x"] // 50), int(tr["y"] // 50)), []).append(tr)
         for blk in blocks.values():
             n_dec = int(round(sum(t["stand_deciduous"] for t in blk)))
-            blk.sort(key=lambda t: -t["excess_green"])
+            blk.sort(key=lambda t: -t["green_chroma"])
             for k, t in enumerate(blk):
-                if t["excess_green"] >= 60:
+                if t["excess_green"] >= 60 and t["green_chroma"] >= 0.40:
                     t["leaf"] = 0
                 else:
                     t["leaf"] = 0 if k < n_dec else 1
-    elif not leaf_off:
-        for tr in trees:
-            if tr["leaf"] == 2 and tr["excess_green"] < 35:
-                tr["leaf"] = 1
+    # Still unsure (outside the stands, no leaf-off lidar): green chromaticity alone, split at 0.384, midway between
+    # the lakeside broadleaf belt (median 0.395) and the Joux spruce-fir forest (median 0.373) in the 2023 photo.
+    for tr in trees:
+        if tr["leaf"] == 2 and "green_chroma" in tr:
+            tr["leaf"] = 0 if tr["green_chroma"] >= 0.384 else 1
     log("trees", len(trees), "deciduous", sum(t["leaf"] == 0 for t in trees), "evergreen",
         sum(t["leaf"] == 1 for t in trees))
     # Species within a leaf type: from the place's own source where it names them, else drawn by the region's
@@ -595,7 +600,22 @@ def main():
     # Yellow paint reads pale in the photo (about 190, 189, 141): red and green alike, blue well below.
     yellow = ((gray[..., 0] > 150) & (gray[..., 1] > 150) & (np.abs(gray[..., 0] - gray[..., 1]) < 30)
               & (gray[..., 1] - gray[..., 2] > 35))
-    for paint, mask in ((0, white & near), (1, yellow & near)):
+    # White paint by contrast with the surface around it (a light, aged asphalt can be as bright as fresh paint
+    # elsewhere): at least 20 above the 2.5 m mean, unsaturated and not dark.
+    lum = gray.mean(axis=2).astype(np.float32)
+    bg = ndi.uniform_filter(lum, size=25)
+    paint_white = (lum - bg > 20) & (sat < 35) & (gray.min(axis=2) > 140)
+    # and on the asphalt itself: grey asphalt on both sides of the stroke within 0.6 m, so a pale verge or kerb along the
+    # edge, bright beside grass, is not taken for a line.
+    asph10 = ndi.binary_closing((sat < 30) & (lum > 90) & ~paint_white, iterations=2)
+    both = ndi.uniform_filter(asph10.astype(np.float32), size=13) > 0.6
+    paint_white &= both
+    # and clear of vegetation by 0.8 m (light verge gravel runs along the grass; Swiss rural edge lines sit 0.25-0.5 m
+    # in from the asphalt edge, VSS SN 640 850, so most stay).
+    g16 = gray.astype(np.int16)
+    veg10 = (2 * g16[..., 1] - g16[..., 0] - g16[..., 2]) > 20
+    paint_white &= ~ndi.binary_dilation(veg10, iterations=8)
+    for paint, mask in ((0, paint_white & near), (1, yellow & near)):
         lab = label(ndi.binary_closing(mask, iterations=1), connectivity=2)
         for rp in regionprops(lab):
             if rp.area < 25:

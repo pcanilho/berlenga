@@ -72,5 +72,36 @@ time (nothing binary in the repository) and writes `heights.r32`, `classes.png`,
   skeleton's longest path; at least 0.6 m between top and foot.
 - Lawn: GrassField3D on the grass class only (sealed classes carry no plants), mown 4-10 cm.
 
-Open: species beyond lime (cedar, sequoia: the trees thread), swissBUILDINGS3D, the far ring (Copernicus DEM), and
-the photo check.
+Open at Ouchy: species beyond lime (cedar, sequoia: the trees thread), swissBUILDINGS3D, the far ring (Copernicus DEM),
+and the photo check.
+
+## Photo check at Ouchy, and the move to Lac de Joux (22 Dec)
+
+Two lausanne.ch photos of the quay (used for comparison only) show the lakeside promenade lined with plane trees
+(Platanus x hispanica), not limes, a concrete parapet with benches and lamps along the water, and the Chablais Alps
+across the lake. None of the three is in the engine yet, so an Ouchy frame would need stand-ins. They are filed for
+their owners (trees, props, far terrain), and Ouchy waits for them.
+
+The first hero is the south-east shore of Lac de Joux (Vaud Jura, 1004 m), where every surface and species already
+exists: lake, a willow and alder belt, meadows and hay fields, a road with yellow cycle-lane and white centre dashes,
+and spruce, fir and beech forest.
+
+    swisstopo_import.py --bbox 2512300,1165500,2513324,1166268 --lake 1004 --bathy lacdejoux --species jura --mix
+
+- Leaf type per tree: FOEN's forest mix rate (NFI, 10 m, Sentinel-1/2; data.geo.admin.ch,
+  ch.bafu.landesforstinventar-waldmischungsgrad, the share of deciduous crowns) sets each stand's mix. Within each 50 m
+  block, the crowns with the highest green chromaticity G / (R + G + B) in the 2023 photo take the deciduous places.
+  Chromaticity, unlike excess green, does not rise on a sunlit edge. Outside stands it splits alone at 0.384, midway
+  between the lakeside belt (median 0.395) and the forest (median 0.373). The leaf-off lidar test is used only when the
+  lidar was flown December to April; here it was flown 14 November 2024.
+- Species within a leaf type: Swiss NFI stem numbers for the Jura production region (lfi.ch result tables; NFI1 is the
+  newest open table found with stems by species per region): spruce 21.7, fir 17.6, pine 2.7, larch 0.3 million;
+  beech 31.1 (plus other broadleaves 6.0), maple 5.6, ash 4.0, oak 3.3 million. Broadleaves within 25 m of the
+  water are the lakeside softwood and alder-ash species (Delarze et al. 2015), in equal shares.
+- Form: trees in a mapped stand grow the stand-grown form, the rest open-grown.
+- Not used, by licence: the 2026 national species-share map (Zenodo, CC BY-NC) and the EnviDat 10 m dominant-species
+  map (CC BY-SA).
+
+Result: 2,380 trees (942 spruce, 746 fir, 121 pine, 9 larch, 241 beech, 112 ash, 84 willow, 66 alder, 34 maple, 25 oak),
+the lake bed to 23 m, the road at its swissTLM3D width class (6 m), and 118 white and 341 yellow paint strokes, checked
+stroke by stroke on the 10 cm photo.

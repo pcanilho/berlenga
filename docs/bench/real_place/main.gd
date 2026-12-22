@@ -204,24 +204,27 @@ const PRESETS := {
 }
 
 func _trees(w: float, h: float) -> void:
-	var names := []
+	# One field species per (preset, form): trees in a mapped stand grow the stand-grown form, the rest open-grown.
+	var keys := []
 	for t in place["trees"]:
-		var sn := String(t.get("species", "lime"))
-		if sn != "" and PRESETS.has(sn) and not names.has(sn):
-			names.append(sn)
+		var key := _tree_key(t)
+		if key != "" and not keys.has(key):
+			keys.append(key)
 	var species := []
-	for k in names.size():
+	for k in keys.size():
+		var parts: PackedStringArray = String(keys[k]).split("|")
 		var g := TreeGenerator.new()
 		g.seed = 7 + k
-		g.set_preset(PRESETS[names[k]])
-		species.append(g.make_species(false, 3))
+		g.set_preset(PRESETS[parts[0]])
+		species.append(g.make_species(parts[1] == "stand", 3))
 	survey = PlantSurvey.new()
 	for t in place["trees"]:
-		var k := names.find(String(t.get("species", "lime")))
+		var k := keys.find(_tree_key(t))
 		if k < 0:
 			continue
 		var xz := to_xz(float(t["x"]), float(t["y"]))
 		survey.add_plant(Vector3(xz.x, 0.0, xz.y), float(t["height"]), float(t["crown"]), k)
+	var names := keys
 	print("REAL_PLACE trees: %d placed as %s" % [survey.get_count(), names])
 	survey.complete = true
 	survey.area = Rect2(-w * 0.5, -h * 0.5, w, h)
@@ -250,6 +253,12 @@ func _grass() -> void:
 	add_child(g)
 	if data_map:
 		g.data_map = g.get_path_to(data_map)
+
+func _tree_key(t: Dictionary) -> String:
+	var sn := String(t.get("species", "lime"))
+	if sn == "" or not PRESETS.has(sn):
+		return ""
+	return sn + ("|stand" if bool(t.get("stand", false)) else "|open")
 
 func _test() -> void:
 	for f in 4:
