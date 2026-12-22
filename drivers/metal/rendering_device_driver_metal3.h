@@ -34,6 +34,7 @@
 #include "drivers/metal/rendering_device_driver_metal.h"
 
 #include <Metal/Metal.hpp>
+#include <dispatch/dispatch.h>
 
 namespace MTL3 {
 
@@ -44,26 +45,11 @@ class API_AVAILABLE(macos(11.0), ios(14.0), tvos(14.0)) RenderingDeviceDriverMet
 	NS::SharedPtr<MTL::CommandQueue> device_queue;
 
 	struct Fence {
-		virtual void signal(MTL::CommandBuffer *p_cmd_buffer) = 0;
-		virtual Error wait(uint32_t p_timeout_ms) = 0;
-		virtual ~Fence() = default;
-	};
-
-	struct FenceEvent : Fence {
-		NS::SharedPtr<MTL::SharedEvent> event;
-		uint64_t value = 0;
-		FenceEvent(NS::SharedPtr<MTL::SharedEvent> p_event) :
-				event(p_event) {}
-		void signal(MTL::CommandBuffer *p_cb) override;
-		Error wait(uint32_t p_timeout_ms) override;
-	};
-
-	struct FenceSemaphore : Fence {
-		dispatch_semaphore_t semaphore;
-		FenceSemaphore() :
-				semaphore(dispatch_semaphore_create(0)) {}
-		void signal(MTL::CommandBuffer *p_cb) override;
-		Error wait(uint32_t p_timeout_ms) override;
+		dispatch_group_t group = nullptr;
+		Fence();
+		~Fence();
+		void signal(MTL::CommandBuffer *p_cb);
+		Error wait(uint32_t p_timeout_ms);
 	};
 
 	struct Semaphore {
@@ -76,6 +62,8 @@ class API_AVAILABLE(macos(11.0), ios(14.0), tvos(14.0)) RenderingDeviceDriverMet
 	Vector<MDCommandBuffer *> command_buffers;
 
 	Error _create_device() override;
+	// Commits a command buffer and logs its error if the GPU fails it.
+	void _commit(MDCommandBuffer *p_cmd_buffer);
 	Error _execute_and_present_barriers(CommandQueueID p_cmd_queue, VectorView<SemaphoreID> p_wait_semaphores, VectorView<CommandBufferID> p_cmd_buffers, VectorView<SemaphoreID> p_cmd_semaphores, FenceID p_cmd_fence, VectorView<SwapChainID> p_swap_chains);
 	Error _execute_and_present(CommandQueueID p_cmd_queue, VectorView<SemaphoreID> p_wait_semaphores, VectorView<CommandBufferID> p_cmd_buffers, VectorView<SemaphoreID> p_cmd_semaphores, FenceID p_cmd_fence, VectorView<SwapChainID> p_swap_chains);
 
