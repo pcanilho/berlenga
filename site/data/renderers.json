@@ -19,6 +19,7 @@
 "materials#raster-refraction-through-solids": "NYYY",
 "materials#clearcoat": "YYYY",
 "materials#normal-maps-at-grazing-views": "YNNN",
+"materials#glints-on-tiny-curved-surfaces": "YNNN",
 "materials#subsurface-scattering": "YNNN",
 "materials#wet-surfaces": "YYYY",
 "materials#stochastic-texture-filtering": "YYNN",
@@ -644,6 +645,13 @@
 "title": "Materials",
 "name": "Normal maps at grazing views",
 "id": "normal-maps-at-grazing-views",
+"r": "YNNN"
+},
+{
+"page": "materials",
+"title": "Materials",
+"name": "Glints on tiny curved surfaces",
+"id": "glints-on-tiny-curved-surfaces",
 "r": "YNNN"
 },
 {
