@@ -1265,6 +1265,38 @@ void WorldGround::coarse_cover_points(const Vector2 *p_points, int p_count, Vect
 	}
 }
 
+float WorldGround::plant_share_at(const Vector3 &p_position) const {
+	float r;
+	if (GDVIRTUAL_CALL(_plant_share_at, p_position, r)) {
+		return r;
+	}
+	if (const LocalVector<WorldGroundColorProvider *> *list = WorldContracts::ground_color_providers_list()) {
+		for (const WorldGroundColorProvider *g : *list) {
+			const float v = g->contract_ground_plant_share_at(p_position);
+			if (v >= 0.0f) {
+				return MIN(v, 1.0f);
+			}
+		}
+	}
+	return 1.0f;
+}
+
+int WorldGround::surface_class_at(const Vector3 &p_position) const {
+	int r;
+	if (GDVIRTUAL_CALL(_surface_class_at, p_position, r)) {
+		return r;
+	}
+	if (const LocalVector<WorldGroundColorProvider *> *list = WorldContracts::ground_color_providers_list()) {
+		for (const WorldGroundColorProvider *g : *list) {
+			const int v = g->contract_ground_surface_class_at(p_position);
+			if (v >= 0) {
+				return v;
+			}
+		}
+	}
+	return -1;
+}
+
 Color WorldGround::albedo_at(const Vector3 &p_position) const {
 	Color r;
 	if (GDVIRTUAL_CALL(_albedo_at, p_position, r)) {
@@ -1332,6 +1364,10 @@ void WorldGround::_bind_methods() {
 	GDVIRTUAL_BIND(_stones_near, "rect");
 	ClassDB::bind_method(D_METHOD("albedo_at", "position"), &WorldGround::albedo_at);
 	GDVIRTUAL_BIND(_albedo_at, "position");
+	ClassDB::bind_method(D_METHOD("plant_share_at", "position"), &WorldGround::plant_share_at);
+	GDVIRTUAL_BIND(_plant_share_at, "position");
+	ClassDB::bind_method(D_METHOD("surface_class_at", "position"), &WorldGround::surface_class_at);
+	GDVIRTUAL_BIND(_surface_class_at, "position");
 	ClassDB::bind_method(D_METHOD("relief_at", "position", "steps", "recess"), &WorldGround::relief_at, DEFVAL(true), DEFVAL(true));
 	GDVIRTUAL_BIND(_relief_at, "position");
 	ClassDB::bind_method(D_METHOD("recess_at", "position"), &WorldGround::recess_at);
