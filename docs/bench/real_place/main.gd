@@ -1,0 +1,242 @@
+extends Node3D
+# A real place from open survey data (docs/ideas/real-place-hero.md): the Quais d'Ouchy, Lausanne, built from
+# swisstopo's free geodata by tools/survey/swisstopo_import.py. Source: Federal Office of Topography swisstopo.
+#
+# python3 tools/survey/swisstopo_import.py --bbox 2538100,1150800,2538612,1151056 --raw RAW --out DATA
+# godot --path docs/bench/real_place --rendering-driver vulkan -- --data=DATA [options]
+#   --test         checks against the survey, PASS/FAIL, quit
+#   --out=a.png    raster and path-traced shots (a_raster.png, a_pt.png)
+#   --res=WxH      window size (default 960x540)
+#   --pt-spp=N     path-traced samples per pixel (default 64)
+#   --cam=E,N,H    camera position in LV95 metres and metres above the lake (default: on the promenade)
+#   --look=E,N,H   the point it looks at
+#   --fov=DEG      vertical field of view (default 50)
+
+var kv := {}
+var fails := 0
+var place: Dictionary
+var centre := Vector2()
+var land: Landscape3D
+var mat: TerrainMaterial3D
+var field: VegetationField3D
+var survey: PlantSurvey
+var data_map: TerrainDataMap3D
+var cam: Camera3D
+var env: Environment
+var heights: Image
+
+func check(ok: bool, what: String) -> void:
+	print(("PASS " if ok else "FAIL ") + what)
+	if not ok:
+		fails += 1
+
+# LV95 (east, north) to the scene's x, z: the box's centre at the origin, north towards -z.
+func to_xz(e: float, n: float) -> Vector2:
+	return Vector2(e - centre.x, -(n - centre.y))
+
+func to_v3(s: String) -> Vector3:
+	var p := s.split(",")
+	var xz := to_xz(float(p[0]), float(p[1]))
+	return Vector3(xz.x, float(p[2]), xz.y)
+
+func _ready() -> void:
+	for a in OS.get_cmdline_user_args():
+		var p: PackedStringArray = a.trim_prefix("--").split("=", true, 1)
+		kv[p[0]] = p[1] if p.size() > 1 else "1"
+	var res: PackedStringArray = String(kv.get("res", "960x540")).split("x")
+	get_window().size = Vector2i(int(res[0]), int(res[1]))
+	var dir := String(kv.get("data", ""))
+	place = JSON.parse_string(FileAccess.get_file_as_string(dir.path_join("place.json")))
+	if place == null or place.is_empty():
+		push_error("REAL_PLACE: no place.json in --data=%s (run tools/survey/swisstopo_import.py)" % dir)
+		get_tree().quit(2)
+		return
+	var bb: Array = place["bbox"]
+	centre = Vector2((bb[0] + bb[2]) * 0.5, (bb[1] + bb[3]) * 0.5)
+	var w := float(bb[2]) - float(bb[0])
+	var h := float(bb[3]) - float(bb[1])
+	var sp := float(place["spacing"])
+
+	env = Environment.new()
+	env.background_mode = Environment.BG_SKY
+	var sky := Sky.new()
+	sky.sky_material = ProceduralSkyMaterial.new()
+	env.sky = sky
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	env.tonemap_mode = Environment.TONE_MAPPER_AGX
+	var we := WorldEnvironment.new()
+	we.environment = env
+	add_child(we)
+	# The sun of a clear June morning at Lausanne (46.51 N): about 40 degrees up in the east-south-east.
+	var sun := DirectionalLight3D.new()
+	sun.rotation_degrees = Vector3(-40, 115, 0)
+	sun.shadow_enabled = true
+	add_child(sun)
+
+	# Heights (metres above the lake), the class map, markings and breaklines.
+	var smp: Array = place["samples"]
+	var buf := FileAccess.get_file_as_bytes(dir.path_join("heights.r32"))
+	heights = Image.create_from_data(int(smp[0]), int(smp[1]), false, Image.FORMAT_RF, buf)
+	land = Landscape3D.new()
+	land.height_image = heights
+	land.origin = Vector2(-w * 0.5, -h * 0.5)
+	land.spacing = sp
+	land.chunk_quads = 64
+	land.auto_rebuild = false
+	land.collision_enabled = true
+	land.collision_radius = maxf(w, h)
+	land.breakline_levels = int(kv.get("bl-levels", "3"))
+
+	mat = TerrainMaterial3D.new()
+	var cls := Image.load_from_file(dir.path_join("classes.png"))
+	cls.convert(Image.FORMAT_R8)
+	var codes: Dictionary = place["classes"]
+	mat.surface_class_rect = Rect2(-w * 0.5, -h * 0.5, w, h)
+	mat.set_surface_class(int(codes["water"]), TerrainMaterial3D.TARGET_SAND) # the lake bed by the shore
+	mat.set_surface_class(int(codes["grass"]), TerrainMaterial3D.TARGET_NONE)
+	mat.set_surface_class(int(codes["asphalt"]), TerrainMaterial3D.TARGET_ASPHALT)
+	mat.set_surface_class(int(codes["paving"]), TerrainMaterial3D.TARGET_PAVING)
+	mat.set_surface_class(int(codes["rock"]), TerrainMaterial3D.TARGET_ROCK)
+	mat.set_surface_class(int(codes["building"]), TerrainMaterial3D.TARGET_CONCRETE)
+	mat.surface_class_map = cls
+	var marks := []
+	for m in place["markings"]:
+		var tm := TerrainMarking.new()
+		var pts := PackedVector2Array()
+		for q in m["points"]:
+			pts.append(to_xz(float(q[0]), float(q[1])))
+		tm.points = pts
+		tm.width = float(m["width"])
+		if int(m["paint"]) == 1:
+			# Yellow (Swiss bus stops and no-stopping zigzags). EN 1436 yellow class Y1 has a luminance factor of at
+			# least 0.20; this sRGB sits inside its chromaticity box at about 0.4.
+			tm.color = Color(0.86, 0.69, 0.12)
+		marks.append(tm)
+	mat.markings = marks
+	land.material = mat
+
+	var lines := []
+	for L in place["breaklines"]:
+		# A breakline's top side is on the left of its direction (as seen from above, north up): walk each line so
+		# that the importer's uphill normal is on that side.
+		var pts: Array = L.duplicate()
+		if pts.size() >= 2:
+			var a: Vector2 = to_xz(float(pts[0]["x"]), float(pts[0]["y"]))
+			var b: Vector2 = to_xz(float(pts[1]["x"]), float(pts[1]["y"]))
+			var up: Array = pts[0]["up"]
+			if (b - a).cross(Vector2(float(up[0]), -float(up[1]))) < 0.0:
+				pts.reverse()
+		var bl := TerrainBreakline.new()
+		for q in pts:
+			bl.add_point(to_xz(float(q["x"]), float(q["y"])), float(q["top"]), float(q["bottom"]))
+		lines.append(bl)
+	land.breaklines = lines
+	add_child(land)
+
+	cam = Camera3D.new()
+	cam.fov = float(kv.get("fov", "50"))
+	cam.far = 4000.0
+	add_child(cam)
+	cam.position = to_v3(String(kv.get("cam", "2538330,1150918,3.7")))
+	cam.look_at(to_v3(String(kv.get("look", "2538470,1150868,4.0"))))
+	cam.make_current()
+	land.camera = land.get_path_to(cam)
+	land.rebuild()
+
+	_water(w, h)
+	_trees(w, h)
+	for f in 6:
+		await get_tree().process_frame
+	if kv.has("test"):
+		await _test()
+		print("REAL_PLACE %s (%d failed)" % ["PASS" if fails == 0 else "FAIL", fails])
+		get_tree().quit(1 if fails else 0)
+		return
+	if kv.has("out"):
+		await _shots(String(kv["out"]))
+	get_tree().quit()
+
+# The lake's surface at the survey's lake level (0), past the box too, so the view across the water has no edge.
+func _water(w: float, h: float) -> void:
+	var water := MeshInstance3D.new()
+	var pm := PlaneMesh.new()
+	pm.size = Vector2(8000, 8000)
+	water.mesh = pm
+	var wm := StandardMaterial3D.new()
+	# Clear lake water over a pale bed: a dielectric (IOR 1.33) reflection over transmitted colour.
+	wm.albedo_color = Color(0.05, 0.12, 0.13)
+	wm.roughness = 0.04
+	wm.metallic_specular = 0.5
+	water.material_override = wm
+	water.position = Vector3(0, float(place.get("water_level", 0.0)), 0)
+	add_child(water)
+
+# The surveyed trees as lime (Tilia), the quays' avenue tree (lausanne.ch, Quais d'Ouchy), placed by the survey.
+func _trees(w: float, h: float) -> void:
+	var g := TreeGenerator.new()
+	g.seed = 7
+	g.set_preset(TreeGenerator.PRESET_LIME)
+	var sp := g.make_species(false, 3)
+	survey = PlantSurvey.new()
+	for t in place["trees"]:
+		var xz := to_xz(float(t["x"]), float(t["y"]))
+		survey.add_plant(Vector3(xz.x, 0.0, xz.y), float(t["height"]), float(t["crown"]), 0)
+	survey.complete = true
+	survey.area = Rect2(-w * 0.5, -h * 0.5, w, h)
+	field = VegetationField3D.new()
+	field.populate_on_ready = false
+	field.far_volume = false
+	field.tile_size = 32.0
+	var b := Biome.new()
+	b.species = [sp]
+	field.biome = b
+	field.plant_survey = survey
+	add_child(field)
+	var dm := TerrainDataMap3D.new()
+	dm.size = maxf(w, h)
+	dm.resolution = 512
+	add_child(dm)
+	field.data_map = field.get_path_to(dm)
+	data_map = dm
+
+func _test() -> void:
+	for f in 4:
+		await get_tree().physics_frame
+	# Heights: the scene's ground at the survey's samples (the importer's grid, read back through Landscape3D).
+	var bb: Array = place["bbox"]
+	var sp := float(place["spacing"])
+	var worst := 0.0
+	for k in 200:
+		var i := (k * 37) % (heights.get_width() - 1)
+		var j := (k * 53) % (heights.get_height() - 1)
+		var want := heights.get_pixel(i, j).r
+		var x := -0.5 * (float(bb[2]) - float(bb[0])) + i * sp
+		var z := -0.5 * (float(bb[3]) - float(bb[1])) + j * sp
+		worst = maxf(worst, absf(land.get_height(Vector3(x, 0, z)) - want))
+	check(worst < 0.05, "ground at 200 survey samples within 5 cm (worst %.3f m)" % worst)
+	check(place["trees"].size() > 50, "surveyed trees: %d" % place["trees"].size())
+	check(place["markings"].size() > 20, "road paint traced: %d" % place["markings"].size())
+	check(place["breaklines"].size() > 0, "breaklines: %d" % place["breaklines"].size())
+
+func _shots(out: String) -> void:
+	var spp := int(kv.get("pt-spp", "64"))
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	data_map.bake()
+	field.populate()
+	for mode in ["raster", "pt"]:
+		env.pathtracing_enabled = mode == "pt"
+		env.pathtracing_samples_per_pixel = spp if mode == "pt" else 1
+		ProjectSettings.settings_changed.emit()
+		var mask := RenderingServer.RENDERING_NOT_READY_PIPELINE_COMPILATION | RenderingServer.RENDERING_NOT_READY_RT_SHADER_COMPILATION | RenderingServer.RENDERING_NOT_READY_RT_PENDING_SURFACES
+		var n := 0
+		var start := Time.get_ticks_msec()
+		while n < 2 or ((int(RenderingServer.get_rendering_not_ready_reasons()) & mask) != 0 and Time.get_ticks_msec() - start < 900000):
+			await RenderingServer.frame_post_draw
+			n += 1
+		for f in (4 if mode == "pt" else 24):
+			await get_tree().process_frame
+		await RenderingServer.frame_post_draw
+		var path: String = out.get_basename() + "_" + mode + ".png"
+		get_viewport().get_texture().get_image().save_png(path)
+		print("REAL_PLACE saved ", path)
