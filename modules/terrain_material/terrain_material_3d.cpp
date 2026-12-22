@@ -3674,11 +3674,7 @@ void fragment() {
 	vec2 gd = ground_mud_rim_tint(vec2(ground_d.b, ground_d.a < 0.0 ? 1.0 : ground_d.a), ground_mud_rim(ground_mud));
 	albedo *= gd.x;
 	rough = clamp(rough * gd.y, 0.0, 1.0);
-	// The subsoil only lightens, and not past 0.9 (dry clay and silt). Ground it leaves alone (factor 1: no mud, no rut)
-	// keeps its albedo as it is: a cap on the whole albedo also clamped every bright ground (snow) and, under stochastic
-	// texture filtering, capped one chosen texel at a time instead of their blend, so STF converged 1.4% darker than off
-	// (a min() is not linear in the chosen read; Pharr et al. 2024).
-	albedo = max(albedo, min(albedo * ground_mud_subsoil(wp.xz, ground_d.r, wn.y, ground_mud.x), vec3(0.9)));
+	albedo = min(albedo * ground_mud_subsoil(wp.xz, ground_d.r, wn.y, ground_mud.x), vec3(0.9));
 	{
 		vec3 gts = ground_mud.x > 0.0 ? ground_tyre_smear(wp.xz, ground_d, ground_h4, sn.y, length(tm_dpx)) : vec3(0.0, 0.0, 1.0);
 		if (gts.z != 1.0) {
