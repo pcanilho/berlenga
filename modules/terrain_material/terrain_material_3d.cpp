@@ -616,6 +616,22 @@ void tm_plane(vec3 p, float tilt, int k, float scale, out vec2 uv, out vec3 t, o
 	uv = vec2(dot(p, t), dot(p, b)) * scale;
 }
 
+// A second uniform number, independent of xi, for a choice whose result multiplies another chosen read: the expected
+// product of two one-tap estimates is the product of their filtered values only when their random numbers are
+// independent (Pharr et al. 2024, sec. 4); a number derived from xi by a shift (a Cranley-Patterson rotation) makes the
+// two choices functions of each other and the product converges to something else. A PCG hash of xi's bits
+// (Jarzynski and Olano, JCGT 9(3) 2020). Negative stays negative (no stochastic filtering).
+float tm_xi_stream(float xi) {
+	if (xi < 0.0) {
+		return -1.0;
+	}
+	uint v = floatBitsToUint(xi) ^ 0xbb67ae85u;
+	v = v * 747796405u + 2891336453u;
+	v = ((v >> ((v >> 28u) + 4u)) ^ v) * 277803737u;
+	v = (v >> 22u) ^ v;
+	return float(v >> 8u) * (1.0 / 16777216.0);
+}
+
 // Stochastic texture filtering's choice among up to four weights (Pharr et al. 2024, eq. 5): the one chosen with
 // probability equal to its weight takes their whole sum, the others none, and xi is rescaled into [0, 1) inside the
 // chosen interval for the next choice (eq. 6). A negative xi leaves the weights as they are.
@@ -1174,8 +1190,8 @@ float tm_terracette_var(vec3 p, vec2 grad, float width) {
 			// self-similar over these scales (joints and fractures at every size), loose grains and stones are not (a
 			// scree scan six times over is a field of flat boulders).
 			o += vformat("\tTmProj pm = tm_projection(p, n, tm_%s_scale * 0.1667, cliff);\n", p_n);
-			// Its own choice, from the random number turned by the golden ratio (a Cranley-Patterson rotation).
-			o += "\tvec4 pma = vec4(pm.w0, pm.w1, pm.w2, pm.w3);\n\tfloat pmx = xi < 0.0 ? -1.0 : fract(xi + 0.61803399);\n\tvec4 pmw = tm_pick4(pma, pmx);\n";
+			// Its own choice, from a number independent of the detail's: the two reads are multiplied below.
+			o += "\tvec4 pma = vec4(pm.w0, pm.w1, pm.w2, pm.w3);\n\tfloat pmx = tm_xi_stream(xi);\n\tvec4 pmw = tm_pick4(pma, pmx);\n";
 			if (a) {
 				o += "\tvec3 macro_a = vec3(0.0);\n";
 				o += each("pm", vformat("\t\tmacro_a += tm_hex_a(tm_%s_albedo_tex, $P.uv$K + 0.37, vec2(dot(dpx, $P.t$K), dot(dpx, $P.b$K)) * tm_%s_scale * 0.1667, vec2(dot(dpy, $P.t$K), dot(dpy, $P.b$K)) * tm_%s_scale * 0.1667, false, $X).rgb * $W[$K];\n", p_n, p_n, p_n));
