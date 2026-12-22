@@ -9505,6 +9505,16 @@ int RockField3D::build_area(const Rect2 &p_rect) {
 	_watch_stand();
 	_watch_ground();
 	int built = 0;
+	// A long build on the caller's thread says how far it has got every 10 s (a stalled-looking launch is killed
+	// by watchdogs that go by output; the valley bench's 1.2 km square takes ~100 s on a 4090 PC).
+	uint64_t said = t0;
+	auto progress = [&](const char *p_stage) {
+		const uint64_t now = OS::get_singleton()->get_ticks_usec();
+		if (now - said >= 10000000) {
+			said = now;
+			print_line(vformat("RockField3D build_area: %s, %d cells built in %d ms", p_stage, built, int((now - t0) / 1000)));
+		}
+	};
 	_update_detail_radii();
 	_prepare_rivers();
 	_update_cover(true);
@@ -9530,6 +9540,7 @@ int RockField3D::build_area(const Rect2 &p_rect) {
 				if (!cells.has(key)) {
 					_build_cell(key);
 					built++;
+					progress("cells");
 				}
 			}
 		}
@@ -9559,6 +9570,7 @@ int RockField3D::build_area(const Rect2 &p_rect) {
 				}
 				_build_cell(key);
 				built++;
+				progress("tail blocks");
 			}
 		}
 	}
@@ -9570,6 +9582,7 @@ int RockField3D::build_area(const Rect2 &p_rect) {
 	// starts the builds, the second places them.
 	if (close_up_enabled) {
 		for (int pass = 0; pass < 64; pass++) {
+			progress("close-up shapes");
 			close_dirty = true;
 			_update_close_up(true);
 			if (close_jobs.is_empty()) {
