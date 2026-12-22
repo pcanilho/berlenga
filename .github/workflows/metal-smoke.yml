@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26]
+        os: [macos-26]
     timeout-minutes: 300
     env:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
@@ -44,7 +44,7 @@ jobs:
       - name: Build (arm64 editor)
         run: |
           sw_vers; system_profiler SPDisplaysDataType | head -30
-          scons platform=macos arch=arm64 target=editor optimize=speed lto=none debug_symbols=no accesskit=no cache_path="$SCONS_CACHE" cache_limit=7
+          scons platform=macos arch=arm64 target=editor optimize=speed lto=none debug_symbols=yes accesskit=no cache_path="$SCONS_CACHE" cache_limit=7
           mkdir -p ed/Berlenga.app/Contents/MacOS
           cp bin/godot.macos.editor.arm64 ed/Berlenga.app/Contents/MacOS/Godot
 
@@ -76,14 +76,20 @@ jobs:
           run moltenvk_forward_plus --rendering-driver vulkan --rendering-method forward_plus
           run moltenvk_mobile --rendering-driver vulkan --rendering-method mobile
           run compatibility --rendering-method gl_compatibility
-          # MoltenVK bisect of #626 (a static mesh missing): every GPU-driven switch off, then one at a time.
-          FLAGS="cluster_culling color_pass_occlusion cluster_lod color_pass_skip_cutout instance_state instance_state_batched multimesh_cull_batched shadow_thinning motion_previous_vertex multimesh_culling prepass_motion_vectors occlusion_culling prepass_occlusion shadow_receiver_mask visible_record_filter multimesh_lod multimesh_visibility_range"
-          { echo "[rendering]"; for f in $FLAGS; do echo "gpu_driven/$f=false"; done; } > "$P/override.cfg"
-          run moltenvk_gpu_driven_all_off --rendering-driver vulkan --rendering-method forward_plus
-          for f in $FLAGS; do
-            printf '[rendering]\ngpu_driven/%s=false\n' "$f" > "$P/override.cfg"
-            run "moltenvk_off_$f" --rendering-driver vulkan --rendering-method forward_plus
-          done
+          # #627: the crash on quit is intermittent, so run native Metal Forward+ three more times (debug symbols on).
+          for i in 2 3 4; do run "metal_forward_plus_$i" --rendering-driver metal --rendering-method forward_plus; done
+          # #626: SphereMesh (64x32 = 4096 triangles, the cluster_culling_min_triangles default) is missing on
+          # MoltenVK, BoxMesh and a 1024-triangle sphere are the controls. Shader cache off in every run, because
+          # cached shaders from an earlier run confounded the previous bisect.
+          cfg() { { echo "[rendering]"; echo "shader_compiler/shader_cache/enabled=false"; for kv in "$@"; do echo "$kv"; done; } > "$P/override.cfg"; }
+          cfg; run mvk_base --rendering-driver vulkan --rendering-method forward_plus
+          cfg "gpu_driven/cluster_culling=false"; run mvk_no_cluster_culling --rendering-driver vulkan --rendering-method forward_plus
+          cfg "gpu_driven/cluster_culling_min_triangles=1048576"; run mvk_cluster_min_max --rendering-driver vulkan --rendering-method forward_plus
+          cfg "gpu_driven/cluster_lod=false"; run mvk_no_cluster_lod --rendering-driver vulkan --rendering-method forward_plus
+          cfg "gpu_driven/occlusion_culling=false" "gpu_driven/color_pass_occlusion=false" "gpu_driven/prepass_occlusion=false"; run mvk_no_occlusion --rendering-driver vulkan --rendering-method forward_plus
+          cfg; run mvk_mobile_base --rendering-driver vulkan --rendering-method mobile
+          cfg "gpu_driven/cluster_culling=false"; run mvk_mobile_no_cluster_culling --rendering-driver vulkan --rendering-method mobile
+          cfg; run metal_base_nocache --rendering-driver metal --rendering-method forward_plus
           rm -f "$P/override.cfg"
           ls -la out
 
