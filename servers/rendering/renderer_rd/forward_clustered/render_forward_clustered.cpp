@@ -10527,6 +10527,7 @@ void RenderForwardClustered::motion_vectors_requested() {
 
 RenderForwardClustered::RenderForwardClustered() {
 	singleton = this;
+	RendererRD::MeshStorage::get_singleton()->set_cluster_builds_enabled(true); // Collected in process_cluster_builds() each frame.
 	preserve_front_facing_when_mirrored = GLOBAL_GET("rendering/shading/overrides/preserve_front_facing_when_mirrored");
 	early_variant_groups = GLOBAL_GET("rendering/shader_compiler/early_variant_groups");
 
