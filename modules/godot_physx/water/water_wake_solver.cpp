@@ -411,11 +411,19 @@ void WaterWakeSolver::step(double p_delta, const Vector2 &p_center, const Vector
 	}
 	memcpy(w + 96, prof, 32);
 
+	// No sources leaves src empty: ptrw() is then null, and memset on a null pointer (even of 0 bytes) lets the
+	// compiler drop the null check where src is copied into the bound call below, which then crashed the first step
+	// after the last body stopped churning white water.
 	PackedFloat32Array src;
-	src.resize(MIN(p_sources.size(), WaterWakeSolverGPU::MAX_SOURCES) * 8);
-	float *sw = src.ptrw();
-	memset(sw, 0, src.size() * sizeof(float));
-	for (int i = 0; i < src.size() / 8; i++) {
+	const int source_count = int(MIN(p_sources.size(), int64_t(WaterWakeSolverGPU::MAX_SOURCES)));
+	if (source_count > 0) {
+		src.resize(source_count * 8);
+	}
+	float *sw = source_count > 0 ? src.ptrw() : nullptr;
+	if (sw != nullptr) {
+		memset(sw, 0, src.size() * sizeof(float));
+	}
+	for (int i = 0; i < source_count; i++) {
 		sw[i * 8 + 0] = p_sources[i].world_xz.x;
 		sw[i * 8 + 1] = p_sources[i].world_xz.y;
 		sw[i * 8 + 2] = p_sources[i].radius;
