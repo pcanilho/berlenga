@@ -24,4 +24,5 @@ share: "home-lights.jpg"
 - Shadow-only casters bounce light.
 - **Cached far sun shadows** (`rendering/lights_and_shadows/directional_shadow/far_cascades_cached`, Forward+; `far_cascades_every_other_frame`, off by default): the sun's far shadows redraw still casters only when they change, and moving ones each frame; optionally the far cascades redraw every other frame while the sun and camera hold still.
 - **Bounced light on Mobile** (`rendering/global_illumination/sdfgi/mobile/enabled`, off by default): the Mobile renderer lights every surface from SDFGI's probe grid, the way Forward+ lights moving objects, with a smaller cascade (`mobile/cascade_size` 64) sized for phones.
+- **Ambient occlusion on Mobile** (`Environment.ssao_enabled`): the Mobile renderer draws Forward+'s screen-space ambient occlusion from a depth prepass, with normals rebuilt from depth, and shades only ambient light with it.
 - Lit raster transparents and rain (`rendering/pathtracing/max_transparency_layers` 0), still traced in reflections.

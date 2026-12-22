@@ -414,7 +414,7 @@ void SceneShaderForwardMobile::ShaderData::_create_pipeline(PipelineKey p_pipeli
 				// Alpha does not write to depth.
 				depth_stencil_state.enable_depth_write = false;
 			}
-		} else if (p_pipeline_key.version == SHADER_VERSION_SHADOW_PASS || p_pipeline_key.version == SHADER_VERSION_SHADOW_PASS_MULTIVIEW || p_pipeline_key.version == SHADER_VERSION_SHADOW_PASS_DP || p_pipeline_key.version == SHADER_VERSION_DEPTH_PASS_WITH_SDF) {
+		} else if (p_pipeline_key.version == SHADER_VERSION_SHADOW_PASS || p_pipeline_key.version == SHADER_VERSION_SHADOW_PASS_MULTIVIEW || p_pipeline_key.version == SHADER_VERSION_SHADOW_PASS_DP || p_pipeline_key.version == SHADER_VERSION_DEPTH_PASS_WITH_SDF || p_pipeline_key.version == SHADER_VERSION_DEPTH_PASS || p_pipeline_key.version == SHADER_VERSION_DEPTH_PASS_MULTIVIEW) {
 			// Contains nothing (the SDF pass writes images into an empty framebuffer).
 		} else if (p_pipeline_key.version == SHADER_VERSION_DEPTH_PASS_WITH_MATERIAL) {
 			// Writes to normal and roughness in opaque way.
@@ -425,7 +425,7 @@ void SceneShaderForwardMobile::ShaderData::_create_pipeline(PipelineKey p_pipeli
 	} else {
 		if (p_pipeline_key.version == SHADER_VERSION_COLOR_PASS || p_pipeline_key.version == SHADER_VERSION_COLOR_PASS_MULTIVIEW || p_pipeline_key.version == SHADER_VERSION_LIGHTMAP_COLOR_PASS || p_pipeline_key.version == SHADER_VERSION_LIGHTMAP_COLOR_PASS_MULTIVIEW || p_pipeline_key.version == SHADER_VERSION_MOTION_VECTORS_MULTIVIEW) {
 			blend_state = blend_state_opaque;
-		} else if (p_pipeline_key.version == SHADER_VERSION_SHADOW_PASS || p_pipeline_key.version == SHADER_VERSION_SHADOW_PASS_MULTIVIEW || p_pipeline_key.version == SHADER_VERSION_SHADOW_PASS_DP || p_pipeline_key.version == SHADER_VERSION_DEPTH_PASS_WITH_SDF) {
+		} else if (p_pipeline_key.version == SHADER_VERSION_SHADOW_PASS || p_pipeline_key.version == SHADER_VERSION_SHADOW_PASS_MULTIVIEW || p_pipeline_key.version == SHADER_VERSION_SHADOW_PASS_DP || p_pipeline_key.version == SHADER_VERSION_DEPTH_PASS_WITH_SDF || p_pipeline_key.version == SHADER_VERSION_DEPTH_PASS || p_pipeline_key.version == SHADER_VERSION_DEPTH_PASS_MULTIVIEW) {
 			// Contains nothing (the SDF pass writes images into an empty framebuffer).
 		} else if (p_pipeline_key.version == SHADER_VERSION_DEPTH_PASS_WITH_MATERIAL) {
 			// Writes to normal and roughness in opaque way.
@@ -638,6 +638,11 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 
 				// SDFGI voxelisation, only compiled when Mobile SDFGI is enabled.
 				shader_versions.push_back(ShaderRD::VariantDefine(fp16 ? SHADER_GROUP_FP16_SDF : SHADER_GROUP_FP32_SDF, base_define + "\n#define MODE_RENDER_DEPTH\n#define MODE_RENDER_SDF\n", false)); // SHADER_VERSION_DEPTH_PASS_WITH_SDF
+
+				// The camera's depth prepass, only compiled once screen-space ambient occlusion needs it.
+				int shader_group_depth = fp16 ? SHADER_GROUP_FP16_DEPTH : SHADER_GROUP_FP32_DEPTH;
+				shader_versions.push_back(ShaderRD::VariantDefine(shader_group_depth, base_define + "\n#define MODE_RENDER_DEPTH\n", false)); // SHADER_VERSION_DEPTH_PASS
+				shader_versions.push_back(ShaderRD::VariantDefine(shader_group_depth, base_define + "\n#define USE_MULTIVIEW\n#define MODE_RENDER_DEPTH\n", false)); // SHADER_VERSION_DEPTH_PASS_MULTIVIEW
 			}
 		}
 
@@ -1077,6 +1082,10 @@ void SceneShaderForwardMobile::enable_fp16_shader_group() {
 
 void SceneShaderForwardMobile::enable_sdf_shader_group() {
 	shader.enable_group(use_fp16 ? SHADER_GROUP_FP16_SDF : SHADER_GROUP_FP32_SDF);
+}
+
+void SceneShaderForwardMobile::enable_depth_shader_group() {
+	shader.enable_group(use_fp16 ? SHADER_GROUP_FP16_DEPTH : SHADER_GROUP_FP32_DEPTH);
 }
 
 void SceneShaderForwardMobile::enable_multiview_shader_group() {
