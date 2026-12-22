@@ -77,6 +77,8 @@ in the scene.
 - **Far stand-ins** (`HLOD3D`, `impostors`): static meshes merge per cell; far trees draw as octahedral impostors.
 - **Streaming sources** (`StreamingSource3D`): load terrain, plants, rocks and collision ahead of a moving player or vehicle.
 - **World cache** (`world/cache/enabled`): generated terrain, clouds and plants are stored and reloaded on the next launch.
+- **Geometry streaming** (`rendering/streaming/geometry_streaming`, opt-in): mesh detail loads in fixed pages into one memory pool, drawn by raster and path tracing.
+- **Software rasterizer** (`rendering/gpu_driven/software_raster`, opt-in): clusters of tiny triangles rasterized in compute.
 - **Far from the origin** (`rendering/pathtracing/relative_origin_grid`): camera-relative tracing; double precision editor and templates.
 
 ## Rendering
@@ -90,6 +92,9 @@ in the scene.
 - **Animated plants traced** (`tet_cages`): swaying plants traced through tetrahedral cages, one structure shared by every instance.
 - **Opacity micromaps** (`opacity_micromaps`): cut-out leaves traced without any-hit shaders.
 - **Persistent instances** (`persistent_instances`): unchanged objects cost no per-frame work.
+- **Cluster geometry** (`cluster_acceleration_structures`, opt-in): RTX Mega Geometry cluster structures with a cluster LOD cut per copy.
+- **Inline shadow rays** (`inline_shadow_rays_auto`): shadow rays run inline when no material needs its own shadow test.
+- **Shadow roulette** (`shadow_transmittance_roulette`, opt-in): shadow rays through dense grass end early by Russian roulette.
 - **Media** (`medium_max_scatter_events`): fog, smoke, water and snow haze traced as participating media.
 - **Materials**: subsurface scattering, clearcoat, thin transmission, strand hair and wet surfaces, matching raster.
 
@@ -123,11 +128,12 @@ in the scene.
 - **Platforms**: editor on Windows and Linux (x86_64, arm64), macOS raster only; export templates for Windows, Linux, Web, Android, macOS and iOS (Jolt off desktop).
 - **C++ and Rust** (GDExtension): the fork's API file ships with each release, single and double precision.
 - **Quality levels** (`rendering/quality/level`): Low to Ultra, with a first-run pick.
+- **Phone haptics** (`Haptics`, `HapticPattern`, `.ahap` loader; settings `input_devices/haptics/enabled`, `intensity`, `min_interval_ms`, `low_power_scale`, `debug_log`): presets, transients, continuous events and patterns with intensity and sharpness curves; capability queries and a tier. iOS: Core Haptics and UIKit feedback generators, everything (live parameter changes too). Android, richest first: primitive compositions (API 31+, transients only; sharpness picks the primitive), basic envelopes (API 36, sharpness kept, transients become 2 shortest ramps), amplitude waveforms (sharpness dropped, transients become 12 ms pulses, curves in 20 ms steps), on/off waveforms (strength dropped, 20 ms pulses); attack, decay and release are dropped. Presets below API 33 use View haptic feedback. Web: `navigator.vibrate()` on/off timings. Desktop, editor and headless: silent no-ops. `Input.vibrate_handheld()` keeps its platform calls behind the same switches.
+- **Phone audio sessions** (`AudioSession`; settings `audio/general/ios/*`, `audio/general/android/session_category`, `duck_others`, `audio/general/mobile/silence_bus_on_other_audio`, `pause_on_headphones_unplugged`): runtime category, interruptions with a should-resume flag (iOS 27 lifecycle notifications where built with that SDK), output route and route changes, other-audio hint (mutes the `Music` bus by default), media services reset on iOS, Android audio focus with `USAGE_GAME` (Ambient takes none, as before).
 
 ## In progress
 On branches, waiting on a GPU check before they merge.
 - **Terrain virtual texturing**: the ground's material baked into a streamed virtual texture.
-- **Cluster geometry** (RTX Mega Geometry): cluster acceleration structures for dense meshes and relief.
 - **Enhanced ReSTIR**: full path reuse for direct and indirect light.
 - **Sampling budgets**: sky samples, cloud lighting and bounce light selection sized to the frame.
 - **DLSS preset** as a player setting.

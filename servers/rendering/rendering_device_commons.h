@@ -1236,6 +1236,9 @@ public:
 		// 64-bit integer atomics on storage buffers (Vulkan 1.2 shaderBufferInt64Atomics): the software rasterizer's
 		// depth and ID test (docs/ideas/software-raster.md).
 		SUPPORTS_BUFFER_INT64_ATOMICS,
+		// Indirect draws whose commands start past instance 0 (Vulkan drawIndirectFirstInstance): the Mobile
+		// MultiMesh cull's LOD bands (docs/ideas/mobile-multimesh-culling.md). Missing on Adreno 5xx.
+		SUPPORTS_DRAW_INDIRECT_FIRST_INSTANCE,
 	};
 
 	enum SubgroupOperations {
