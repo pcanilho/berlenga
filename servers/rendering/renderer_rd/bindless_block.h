@@ -81,6 +81,8 @@ private:
 	RID uniform_set;
 	bool needs_refinalize = false;
 	bool released_for_swap = false; // Sets released by texture_replaced(), not by a texture going away.
+
+	bool _scrub_dead_textures();
 	uint64_t version = 0;
 	mutable LocalVector<RID> consumer_sets; // Made by create_uniform_set(); released on a swap too.
 
