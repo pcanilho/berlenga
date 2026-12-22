@@ -25,8 +25,8 @@
 // A breakline (docs/ideas/survey-terrain.md, item 3): a polyline on the ground with a top and a bottom height per
 // point, drawn by Landscape3D as a vertical face (a wall, quay or kerb). Its points are in the Landscape3D's own space
 // (x, z). The top is on the positive side, where (b - a) x (p - a) > 0 in (x, z): a line running towards +x has its
-// top at +z. A closed line joins its last point to its first. An open line's wall tapers to nothing at its two ends
-// (both sides take the mean of the end's top and bottom), so the ground never cracks past an end.
+// top at +z. A closed line joins its last point to its first. An open line's wall tapers to nothing over the last grid
+// step at each end (both sides take the mean of the end's top and bottom there), so the ground never cracks past it.
 class TerrainBreakline : public Resource {
 	GDCLASS(TerrainBreakline, Resource);
 

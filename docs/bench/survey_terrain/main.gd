@@ -25,6 +25,7 @@ var fails := 0
 var mat: TerrainMaterial3D
 var field: VegetationField3D
 var survey: PlantSurvey
+var data_map: TerrainDataMap3D
 var cam: Camera3D
 var env: Environment
 
@@ -151,6 +152,21 @@ func _plants() -> void:
 	field.biome = b
 	field.plant_survey = survey
 	add_child(field)
+	# The ground for the placement map: a flat collider under the plane.
+	var body := StaticBody3D.new()
+	var cs := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = Vector3(SIZE + 8.0, 1.0, SIZE + 8.0)
+	cs.shape = box
+	cs.position = Vector3(0, -0.5, 0)
+	body.add_child(cs)
+	add_child(body)
+	var dm := TerrainDataMap3D.new()
+	dm.size = SIZE
+	dm.resolution = 64
+	add_child(dm)
+	field.data_map = field.get_path_to(dm)
+	data_map = dm
 
 func _placed() -> Array:
 	var out := []
@@ -189,6 +205,9 @@ func _test() -> void:
 	var pc: Color = g.albedo_at(Vector3(-4.6, 0, 0))
 	check(absf(pc.r - 0.41) < 0.02, "paint albedo through WorldGround: %.3f" % pc.r)
 	# Item 2: known plants.
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	data_map.bake()
 	field.populate()
 	var placed := _placed()
 	var known := [Vector3(-9, 0, -10), Vector3(-20, 0, 8), Vector3(12, 0, 3)]
@@ -225,6 +244,9 @@ func _test() -> void:
 	var inst: Array = field.get_instances_near(0, Vector3(12, 0, 3), 0.5)
 	if inst.size() > 0:
 		print("INFO instance near the 12 m plant: %s" % [inst[0]])
+	check(inst.size() > 0 and absf((inst[0].transform as Transform3D).basis.y.length() - 1.0) < 1e-3, "12 m plant: the 12 m form at scale 1")
+	inst = field.get_instances_near(0, Vector3(-9, 0, -10), 0.5)
+	check(inst.size() > 0 and absf((inst[0].transform as Transform3D).basis.y.length() - 10.0 / 12.0) < 1e-3, "10 m plant: the nearer 12 m form (by log height) scaled to 10 m")
 	# A complete survey: no generated crowned plants inside its area.
 	survey.complete = true
 	survey.area = Rect2(-SIZE * 0.5, -SIZE * 0.5, SIZE, SIZE)
@@ -235,6 +257,9 @@ func _test() -> void:
 func _shots(out: String) -> void:
 	var spp := int(kv.get("pt-spp", "64"))
 	if field:
+		await get_tree().physics_frame
+		await get_tree().physics_frame
+		data_map.bake()
 		field.populate()
 	for mode in ["raster", "pt"]:
 		env.pathtracing_enabled = mode == "pt"
@@ -249,7 +274,7 @@ func _shots(out: String) -> void:
 		for f in (4 if mode == "pt" else 24):
 			await get_tree().process_frame
 		await RenderingServer.frame_post_draw
-		var path := out.get_basename() + "_" + mode + ".png"
+		var path: String = out.get_basename() + "_" + mode + ".png"
 		get_viewport().get_texture().get_image().save_png(path)
 		print("SURVEY_TERRAIN saved ", path)
 
@@ -304,7 +329,7 @@ func _ray(from: Vector3) -> Dictionary:
 	return get_world_3d().direct_space_state.intersect_ray(q)
 
 func _lines_test(land: Landscape3D) -> void:
-	check(land.get_breakline_segment_count() == 2, "two segments: %d" % land.get_breakline_segment_count())
+	check(land.get_breakline_segment_count() == 6, "six segments (two lines, each with a taper step at both ends): %d" % land.get_breakline_segment_count())
 	# Either side of the quay, 5 cm from it and a grid step away.
 	for d in [0.05, 0.5, 0.95]:
 		var hi := land.get_height(Vector3(10.37, 0, QUAY_Z - d))

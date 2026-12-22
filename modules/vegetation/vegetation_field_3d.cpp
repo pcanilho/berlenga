@@ -2311,6 +2311,9 @@ void VegetationField3D::_read_plant_survey(PlaceSetup &r_setup) const {
 		}
 		const Vector3 pos = survey->get_position(i);
 		const float h = survey->get_height(i);
+		if (h < survey->get_min_height()) {
+			continue; // under the survey's own detection floor (lidR lmf hmin, 2 m): not a record to place
+		}
 		const float c = survey->get_crown_radius(i);
 		int best = -1;
 		float best_d = 1e30f;

@@ -2017,25 +2017,46 @@ void Landscape3D::_build_breaklines() {
 			continue;
 		}
 		const bool closed = bl->is_closed() && n >= 3;
-		const int count = closed ? n : n - 1;
+		// The line's points with their heights; an open line gets a point a grid step in from each end (or half its
+		// first or last segment, if shorter) carrying the end's heights, and its ends take their mean: the wall
+		// tapers to nothing over that last step.
+		LocalVector<Vector2> lp;
+		LocalVector<float> lt, lb;
+		for (int k = 0; k < n; k++) {
+			lp.push_back(pts[k]);
+			lt.push_back(MAX(top[k], bottom[k]));
+			lb.push_back(bottom[k]);
+		}
+		if (!closed) {
+			const real_t in0 = MIN(spacing, 0.5 * lp[0].distance_to(lp[1]));
+			const Vector2 p0 = lp[0] + (lp[1] - lp[0]).normalized() * in0;
+			const int m = int(lp.size());
+			const real_t in1 = MIN(spacing, 0.5 * lp[m - 1].distance_to(lp[m - 2]));
+			const Vector2 p1 = lp[m - 1] + (lp[m - 2] - lp[m - 1]).normalized() * in1;
+			lp.insert(m - 1, p1);
+			lt.insert(m - 1, lt[m - 1]);
+			lb.insert(m - 1, lb[m - 1]);
+			lp.insert(1, p0);
+			lt.insert(1, lt[0]);
+			lb.insert(1, lb[0]);
+			const int e = int(lp.size()) - 1;
+			lt[0] = lb[0] = 0.5f * (lt[0] + lb[0]);
+			lt[e] = lb[e] = 0.5f * (lt[e] + lb[e]);
+		}
+		const int np = int(lp.size());
+		const int count = closed ? np : np - 1;
 		for (int k = 0; k < count; k++) {
 			TerrainBreaklineMesh::Segment s;
-			const int k1 = (k + 1) % n;
-			s.a = pts[k];
-			s.b = pts[k1];
+			const int k1 = (k + 1) % np;
+			s.a = lp[k];
+			s.b = lp[k1];
 			if (s.a.distance_to(s.b) < 1e-3f) {
 				continue;
 			}
-			s.top_a = MAX(top[k], bottom[k]);
-			s.bottom_a = bottom[k];
-			s.top_b = MAX(top[k1], bottom[k1]);
-			s.bottom_b = bottom[k1];
-			if (!closed && k == 0) {
-				s.top_a = s.bottom_a = 0.5f * (s.top_a + s.bottom_a);
-			}
-			if (!closed && k == count - 1) {
-				s.top_b = s.bottom_b = 0.5f * (s.top_b + s.bottom_b);
-			}
+			s.top_a = lt[k];
+			s.bottom_a = lb[k];
+			s.top_b = lt[k1];
+			s.bottom_b = lb[k1];
 			s.line = li;
 			const int si = int(bl_segs.size());
 			bl_segs.push_back(s);
