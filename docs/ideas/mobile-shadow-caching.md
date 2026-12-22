@@ -73,6 +73,23 @@ and lamp_shadow_rate benches (lavapipe, Mobile).
 and objects; GPU time comes from the device's own profiler (Android GPU Inspector / Xcode GPU capture) or
 `--gpu-profile`. One Android and one iOS device, cache off, on with Draw In Pass, on with Copy.
 
-## Results
+## Results (cloud, lavapipe, 22 Dec; no phone timings yet)
 
-See the end of this file once measured.
+Shadow draw calls per frame from the viewport's render info (Mobile now sums every shadow pass), means over
+frames 100-160 (placed casters count as moving for their first 90 frames).
+
+| Bench | Cache off | Cache on |
+|---|---|---|
+| shadow_cache, still camera and sun, 3,000 still casters, 200 sliding boxes | 3,913 draws, 925 k prims | 395 draws, 4.7 k prims |
+| shadow_cache defaults (camera walks and turns, sun turns, 400 swaying plants) | 4,351 draws | 1,801 (p95 2,611) |
+| lamp_shadow_rate, 3 omni (cube) lamps, 40 still boxes each, 1 mover each | 297 | 8 |
+| the same with spot lamps | 186 | 5 |
+
+Images:
+- Cache off against main: byte-identical (shadow_cache shots 120 and 159; lamp bench omni and spot).
+- Draw In Pass against Copy: byte-identical in every shot.
+- Lamps, cache on against off: byte-identical.
+- Sun, cache on against off: 913 and 1,589 px differ of 129,600 at 480x270 (PSNR 52-57 dB), the same kind and size
+  as Forward+'s own cache against its uncached draw on the same bench (692 px, 62 dB at frame 39 against 726 px,
+  61 dB on Mobile): cascade texel LOD and depth-range slack, not lost casters.
+- Clang -fsyntax-only float and double: clean.
