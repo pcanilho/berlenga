@@ -102,7 +102,13 @@ else:
 env.Append(LIBPATH=[physx_lib])
 if env["platform"] == "windows":
     env.Append(LINKFLAGS=[x + ".lib" for x in physx_libs])
-elif env["platform"] in ("linuxbsd", "android", "ios"):
+elif env["platform"] == "ios":
+    # The iOS template is a static archive that Xcode links at export:
+    # platform/ios/SCsub merges every LIBS node into libgodot.ios.*.a with
+    # `libtool -static`, so hand it the archives themselves (by path), not
+    # -l names, and they travel inside the template.
+    env.Append(LIBS=[env.File(os.path.join(physx_lib, "lib%s.a" % x)) for x in physx_libs])
+elif env["platform"] in ("linuxbsd", "android"):
     # SCons' own LIBS mechanism resolves libFoo.a and adds -lFoo, so no
     # per-platform name formatting is needed here the way MSVC's LINKFLAGS
     # above needs the literal ".lib" suffix.
@@ -181,9 +187,11 @@ if blast_sdk:
             _godot_physx_copy_runtime_dll(
                 os.path.join(blast_lib_dir, _blast_lib_name + ".dll"), _blast_lib_name + ".dll"
             )
-    elif env["platform"] in ("android", "ios"):
-        # Static archives (build_blast_plain.py --static): a phone app links
-        # everything into the engine binary, nothing to copy beside it.
+    elif env["platform"] == "ios":
+        # Static archives merged into the iOS template library (see PhysX above).
+        env.Append(LIBS=[env.File(os.path.join(blast_lib_dir, "lib%s.a" % x)) for x in blast_libs])
+    elif env["platform"] == "android":
+        # Static archives (build_blast_plain.py --static) linked into libgodot_android.so.
         env.Append(LIBS=blast_libs)
     elif env["platform"] == "linuxbsd":
         env.Append(LIBS=blast_libs)

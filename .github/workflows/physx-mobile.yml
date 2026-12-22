@@ -11,6 +11,9 @@ on:
       ref:
         description: Commit or branch to build
         required: false
+      mac_runner:
+        description: Runner label for the iOS job (macos-15-intel, macos-26, ...)
+        required: false
   push:
     branches: [claude/project-thread-fnbijr]
     paths:
@@ -100,7 +103,8 @@ jobs:
 
   ios:
     name: iOS arm64 (PhysX + Blast + template, build only)
-    runs-on: macos-26
+    # Hosted Apple Silicon Macs were not being acquired (Dec 2026); an Intel Mac cross-builds iOS arm64 the same way.
+    runs-on: ${{ inputs.mac_runner || 'macos-15-intel' }}
     timeout-minutes: 300
     env:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
@@ -151,6 +155,10 @@ jobs:
           scons platform=ios arch=arm64 target=template_debug optimize=speed lto=none debug_symbols=no \
             physx_sdk="$PHYSX_SDK" blast_sdk="$BLAST_SDK" cache_path="$SCONS_CACHE" cache_limit=7
           ls -la bin/
+          # The template archive must carry PhysX and Blast (merged in by platform/ios/SCsub's libtool step).
+          lib=$(ls bin/libgodot.ios.template_debug.arm64.a)
+          nm "$lib" 2>/dev/null | grep -c " T .*PxCreatePhysics" 
+          nm "$lib" 2>/dev/null | grep -c " T _NvBlastAssetCreateFamily"
 
       - name: Save build cache
         if: ${{ !cancelled() }}
