@@ -1,0 +1,8 @@
+{
+	"_comment": "tools/tlas_cpu_gate.py budgets: per settled frame, the most rows rebuilt, TLAS instances written and listed MultiMeshes not kept (docs/ideas/persistent-instances.md, stage C). A ratchet: each step lowers it to what it measured plus about 5%; a change that adds per-frame work raises it in the same commit and says why. History: 22 Dec bd9c235e grass_wind measured 8730 / 1981 / 2370.",
+	"grass_wind": {
+		"frame_rows": 9200,
+		"written_instances": 2100,
+		"mm_not_kept": 2490
+	}
+}

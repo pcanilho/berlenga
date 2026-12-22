@@ -26,8 +26,9 @@ namespace RendererSceneRenderImplementation {
 //
 // Every traced mesh instance whose TLAS entries follow from its own state alone (no deformation, capture, camera
 // billboard or mesh LOD) owns a slot, by rt_index, with fixed ranges of TLAS instances and geometry rows. So does a
-// MultiMesh whose surfaces all expand to one TLAS entry per record; its records' changes renew the instance's
-// rt_generation (DEPENDENCY_CHANGED_MULTIMESH_DATA). The slot records the instance's rt_generation when written.
+// MultiMesh whose surfaces all expand to one TLAS entry per record, or to a GPU record job (multimesh_tlas_records.glsl,
+// stage C: the slot keeps the job and its rows, and the job is queued again each frame as stored); its records'
+// changes renew the instance's rt_generation (DEPENDENCY_CHANGED_MULTIMESH_DATA). The slot records the instance's rt_generation when written.
 // Next frame, an instance whose generation is unchanged and whose slot is still live skips planning and writing:
 // its entries stay in place and its rows stay on the GPU. Everything else (merged MultiMeshes, particles,
 // procedural and deformed instances, decals) is written each frame after the persistent ranges, as before.
@@ -54,6 +55,7 @@ struct RTPersistentInstances {
 		Range tlas;
 		Range transparent;
 		Range rows;
+		Range jobs; // GPU record jobs (stage C).
 		uint32_t instances = 0; // Render info.
 		uint32_t primitives = 0;
 		bool emissive = false;
@@ -97,6 +99,17 @@ struct RTPersistentInstances {
 	LocalVector<uint32_t> material_slots; // Parallel to persistent rows.
 	uint32_t rows_end = 0;
 	LocalVector<uint32_t> dirty_rows; // Persistent rows written since their last upload.
+	// GPU record jobs of the slots (stage C), queued again every frame by RenderRaytracing::_persistent_finish(). Their
+	// entries are persistent row indices; job_blas holds each level's BLAS (RenderRaytracing::MM_RECORD_LEVELS a job), so
+	// the address words can be encoded again when a BLAS moves (job_relocation_serial) and a freed one drops the slot.
+	static constexpr uint32_t JOB_LEVELS = RenderRaytracing::MM_RECORD_LEVELS;
+	LocalVector<RenderRaytracing::MMRecordJob> jobs;
+	LocalVector<RID> job_buffers;
+	LocalVector<RID> job_blas;
+	LocalVector<uint32_t> job_owner;
+	LocalVector<uint8_t> job_live;
+	uint32_t jobs_end = 0;
+	uint64_t job_relocation_serial = 0;
 	bool upload_all = true;
 	uint32_t garbage = 0; // TLAS entries and rows in ranges given up.
 	uint32_t active_transparent = 0; // Persistent transparent entries with a BLAS.
@@ -123,6 +136,8 @@ struct RTPersistentInstances {
 		uint32_t emissive = 0;
 		uint32_t instances = 0;
 		uint32_t primitives = 0;
+		uint32_t jobs = 0; // RenderRaytracing::mm_record_jobs.
+		uint32_t cage_jobs = 0; // RenderRaytracing::cage_jobs: a slot can't hold those (yet).
 	};
 
 	void ensure_slot(uint32_t p_rt_index) {
@@ -239,10 +254,22 @@ struct RTPersistentInstances {
 		}
 	}
 
+	void disable_jobs(const Range &p_range) {
+		for (uint32_t i = p_range.begin; i < p_range.begin + p_range.count; i++) {
+			if (job_live[i]) {
+				job_live[i] = 0;
+				for (uint32_t l = 0; l < RenderRaytracing::MM_RECORD_LEVELS; l++) {
+					unref_blas(job_blas[i * RenderRaytracing::MM_RECORD_LEVELS + l]);
+				}
+			}
+		}
+	}
+
 	void disable_slot(uint32_t p_rt_index) {
 		Slot &slot = slots[p_rt_index];
 		disable_entries(tlas, slot.tlas, false);
 		disable_entries(transparent, slot.transparent, true);
+		disable_jobs(slot.jobs);
 		if (flags[p_rt_index] & SLOT_ENABLED) {
 			enabled--;
 			enabled_instances -= slot.instances;
@@ -258,7 +285,7 @@ struct RTPersistentInstances {
 		}
 		disable_slot(p_rt_index);
 		Slot &slot = slots[p_rt_index];
-		garbage += slot.tlas.capacity + slot.transparent.capacity + slot.rows.capacity;
+		garbage += slot.tlas.capacity + slot.transparent.capacity + slot.rows.capacity + slot.jobs.capacity;
 		if (slot.emissive) {
 			emissive.erase(p_rt_index);
 		}
@@ -279,7 +306,12 @@ struct RTPersistentInstances {
 		rows.clear();
 		motion.clear();
 		material_slots.clear();
-		tlas_end = transparent_end = rows_end = 0;
+		jobs.clear();
+		job_buffers.clear();
+		job_blas.clear();
+		job_owner.clear();
+		job_live.clear();
+		tlas_end = transparent_end = rows_end = jobs_end = 0;
 		dirty_rows.clear();
 		upload_all = true;
 		changed_tlas.clear();

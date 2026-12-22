@@ -25,6 +25,9 @@
 #                       RD_MEMORY_REPORT; tools/vram_gate.py fails when any memory category grows in 3 samples in a row
 #                       (a cache with no bound) and warns on the per-category meadow budget (docs/ideas/vram-budget.md).
 #                       Scene-scale totals are judged on the PC's memory smoke launch (pc-jobs/BATCH-RULES.md).
+#                       The same launch prints BERLENGA_TLAS_CPU_STATS: tools/tlas_cpu_gate.py fails when the settled
+#                       scene's rows rebuilt, instances written or MultiMeshes not kept per frame pass
+#                       tools/tlas_cpu_budget.json (per-frame CPU rebuilds, docs/ideas/persistent-instances.md stage C).
 #                       --no-memory skips it
 #   tests    (~10 min)  the bench test suites that guard engine modules: docs/bench/vegetation --test on lavapipe (its
 #                       queries, streaming, LOD and draw blocks need a renderer) and docs/bench/grass --test headless;
@@ -103,7 +106,8 @@ bench_restore() {
 # every lavapipe launch runs under launch_watched, which stops it at once when its log shows a line its verdict would
 # fail on, and after SILENCE s with no new log output (a hang), instead of idling to its hard limit.
 # launch_watched LIMIT SILENCE LOG KILL_RE EXCLUDE_RE cmd... ; rc 124 = hard limit, 125 = a KILL_RE line, 126 = silent.
-FATAL_RE='Program crashed|Segmentation fault|Aborted|double free|Parse Error|Failed to load script|Failed parse script|Could not find type|Could not find base class'
+# A path tracing hit group that fails to compile (A12 22 Dec: recorded hit groups from another build) fails a launch too.
+FATAL_RE='Program crashed|Segmentation fault|Aborted|double free|Parse Error|Failed to load script|Failed parse script|Could not find type|Could not find base class|compiled, [1-9][0-9]* failed\)'
 launch_watched() {
 	local limit=$1 silence=$2 log=$3 kill_re=$4 excl=$5; shift 5
 	timeout -k 10 "$limit" "$@" >"$log" 2>&1 & local pid=$!
@@ -338,7 +342,7 @@ if [ $QUICK = 0 ] && [ $MEMORY = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && 
 	# settled (pending surfaces left) or too few settled samples came: otherwise the samples taken are judged as usual.
 	bench_snapshot docs/bench/grass
 	# Silence 1200 s: the first PT frames took up to 521 s each on a loaded runner (16 Dec), silent while they draw.
-	launch_watched 1800 1200 "$OUT/memory_grass.log" "$FATAL_RE|RD lifetime:" "" env VK_ICD_FILENAMES=$ICD RD_MEMORY_REPORT=10 RT_MEM_STATS=20 xvfb-run -a "$GODOT" --path docs/bench/grass --rendering-driver vulkan \
+	launch_watched 1800 1200 "$OUT/memory_grass.log" "$FATAL_RE|RD lifetime:" "" env VK_ICD_FILENAMES=$ICD RD_MEMORY_REPORT=10 RT_MEM_STATS=20 BERLENGA_TLAS_CPU_STATS=20 xvfb-run -a "$GODOT" --path docs/bench/grass --rendering-driver vulkan \
 		--fixed-fps 30 --resolution 160x90 -- --wind=7,0 --spp=1 --frames=240 --out="$OUT/memory_grass.png"
 	rc=$?
 	bench_restore docs/bench/grass
@@ -360,6 +364,19 @@ if [ $QUICK = 0 ] && [ $MEMORY = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && 
 		result FAIL "memory grass PT ($(grep -m1 -E 'FAIL|NO SAMPLES' "$OUT/memory_grass.gate"))"
 	else
 		result PASS "memory grass PT ($(grep -m1 -oE 'projected peak [0-9]+ MB' "$OUT/memory_grass.gate"), no category growing)"
+	fi
+	# The same launch's TLAS fill (docs/ideas/persistent-instances.md, stage C): steady-state rows rebuilt, instances
+	# written and MultiMeshes not kept per frame against tools/tlas_cpu_budget.json. The meadow's render thread was the
+	# frame's bound three times (8 Nov, 22 Dec cages, 22 Dec MultiMeshes) because a kind fell back to per-frame work.
+	python3 tools/tlas_cpu_gate.py "$OUT/memory_grass.log" > "$OUT/memory_grass.tlas_gate" 2>&1
+	tgrc=$?
+	cat "$OUT/memory_grass.tlas_gate"
+	if [ $tgrc -eq 0 ]; then
+		result PASS "TLAS fill grass PT ($(grep -m1 -oE 'frame_rows max [0-9]+ \(budget [0-9]+\)' "$OUT/memory_grass.tlas_gate"))"
+	elif [ $rc -eq 124 ] && [ $tgrc -eq 2 ]; then
+		result FAIL "TLAS fill grass PT (timed out before a settled sample; see $OUT/memory_grass.log)"
+	else
+		result FAIL "TLAS fill grass PT ($(grep -m1 -E 'FAIL|NO SAMPLES' "$OUT/memory_grass.tlas_gate"))"
 	fi
 fi
 

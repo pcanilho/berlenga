@@ -2522,6 +2522,7 @@ private:
 	bool _persistent_wanted(const RenderDataRD *p_render_data) const;
 	void _persistent_open(RTViewportState *p_state, const RenderDataRD *p_render_data, const RTPlanContext &p_ctx);
 	void _persistent_finish(RTViewportState *p_state);
+	void _persistent_queue_jobs(RTPersistentInstances &p);
 	void _persistent_free(RTViewportState *p_state);
 	void _persistent_blas_freed(RID p_blas);
 	bool _persistent_blas_referenced(RID p_blas) const;
