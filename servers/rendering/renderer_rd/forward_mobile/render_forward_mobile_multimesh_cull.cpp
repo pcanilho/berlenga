@@ -42,10 +42,12 @@ void RenderForwardMobile::_mm_cull_init() {
 	Vector<String> modes;
 	modes.push_back("\n#define MODE_CULL\n");
 	modes.push_back("\n#define MODE_FILL\n");
+	modes.push_back("\n#define MODE_ORDER\n"); // Blended MultiMeshes' lists back in record order.
 	c.shader.initialize(modes);
 	c.shader_version = c.shader.version_create();
 	c.pipeline_cull = rd->compute_pipeline_create(c.shader.version_get_shader(c.shader_version, 0));
 	c.pipeline_fill = rd->compute_pipeline_create(c.shader.version_get_shader(c.shader_version, 1));
+	c.pipeline_order = rd->compute_pipeline_create(c.shader.version_get_shader(c.shader_version, 2));
 	c.first_instance = rd->has_feature(RD::SUPPORTS_DRAW_INDIRECT_FIRST_INSTANCE);
 
 	Vector<uint8_t> zero;
@@ -280,8 +282,11 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 		}
 	}
 
+	// A surface drawn in the blended pass keeps its records' order (Job flag 16, multimesh_cull.glsl MODE_ORDER), in a
+	// job of its own (bit 63: a user-space pointer shifted by 16 never sets it), as on Forward+.
+	const bool ordered = p_surface->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_ALPHA;
 	// Surfaces sorted per LOD keep their own job: their bands start at their own distances.
-	const uint64_t key = (uint64_t(uintptr_t(inst)) << 16) ^ uint64_t(c.view_id & 0xFFFF) ^ (bands > 1 ? (uint64_t(p_surface->surface_index + 1) << 56) : 0);
+	const uint64_t key = (uint64_t(uintptr_t(inst)) << 16) ^ uint64_t(c.view_id & 0xFFFF) ^ (bands > 1 ? (uint64_t(p_surface->surface_index + 1) << 56) : 0) ^ (ordered ? (uint64_t(1) << 63) : 0);
 	uint32_t job_index;
 	const uint32_t *found = c.job_of.getptr(key);
 	if (found) {
@@ -327,7 +332,7 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 		job.format_2d = layout.format_2d ? 1 : 0;
 		job.list_offset = c.list_used;
 		job.counter = c.jobs.size() * MM_CULL_MAX_BANDS;
-		job.flags = (ranges && inst->fade_near ? 2 : 0) | (ranges && inst->fade_far ? 4 : 0);
+		job.flags = (ranges && inst->fade_near ? 2 : 0) | (ranges && inst->fade_far ? 4 : 0) | (ordered ? 16 : 0);
 		job.range[0] = inst->fade_near_begin;
 		job.range[1] = inst->fade_near_end;
 		job.range[2] = inst->fade_far_begin;
@@ -433,6 +438,24 @@ void RenderForwardMobile::_mm_cull_dispatch(bool p_shadows) {
 			rd->compute_list_dispatch_threads(list, c.jobs[i].count, 1, 1);
 		}
 		rd->compute_list_add_barrier(list);
+		// Blended MultiMeshes' lists in record order: one workgroup per job closes the holes its cull left.
+		bool ordered_bound = false;
+		for (uint32_t i = j0; i < job_count; i++) {
+			if (!(c.jobs[i].flags & 16)) {
+				continue;
+			}
+			if (!ordered_bound) {
+				rd->compute_list_bind_compute_pipeline(list, c.pipeline_order);
+				rd->compute_list_bind_uniform_set(list, c.frame_set, 0);
+				ordered_bound = true;
+			}
+			uint32_t push[8] = { i, 0, 0, 0, 0, 0, 0, 0 };
+			rd->compute_list_set_push_constant(list, push, sizeof(push));
+			rd->compute_list_dispatch(list, 1, 1, 1);
+		}
+		if (ordered_bound) {
+			rd->compute_list_add_barrier(list);
+		}
 	}
 	if (command_count > c0) {
 		rd->compute_list_bind_compute_pipeline(list, c.pipeline_fill);

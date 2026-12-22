@@ -746,6 +746,7 @@ public:
 		RID shader_version;
 		RID pipeline_cull;
 		RID pipeline_fill;
+		RID pipeline_order; // blended MultiMeshes' lists in record order (Job flag 16)
 		bool first_instance = false; // SUPPORTS_DRAW_INDIRECT_FIRST_INSTANCE: LOD bands past the first
 
 		RID job_buffer;
