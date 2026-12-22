@@ -122,7 +122,8 @@ class GroundDecalScatter3D : public Node3D {
 	void _build();
 	void _clear();
 	void _set_changed();
-	float _kerb_scale() const { return parked_kerbs ? 0.5f : 0.13f; // m: 90% within 0.3 m; 70% within 0.6 m }
+	// Kerb dirt's falloff from the kerb (m): 90% within 0.3 m without parking, 70% within 0.6 m with it.
+	float _kerb_scale() const { return parked_kerbs ? 0.5f : 0.13f; }
 
 protected:
 	void _notification(int p_what);

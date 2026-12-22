@@ -21,6 +21,7 @@
 #include "road_relief_3d.h"
 
 #include "core/math/random_pcg.h"
+#include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "scene/3d/decal.h"
 
@@ -239,7 +240,9 @@ void GroundDecalScatter3D::_build() {
 				size = Vector2(RoadRelief3D::INLET_LENGTH, MAX(road->get_gutter_width(), 0.1f));
 			} else {
 				const float t = rng.randf();
-				size = set->get_size_min().lerp(set->get_size_max(), Vector2(t, Math::lerp(t, rng.randf(), 0.5f)));
+				const Vector2 lo = set->get_size_min();
+				const Vector2 hi = set->get_size_max();
+				size = Vector2(Math::lerp(lo.x, hi.x, t), Math::lerp(lo.y, hi.y, Math::lerp(t, rng.randf(), 0.5f)));
 			}
 			float yaw = 0.0f;
 			if (!inlets) {
