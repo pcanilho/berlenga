@@ -703,11 +703,16 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// runs long enough for the system's watchdog to reset the device (Windows TDR after 2 s: VK_ERROR_DEVICE_LOST).
 		// Unreal's path tracer splits its dispatches the same way (r.PathTracing.DispatchSize), and Cycles' render
 		// scheduler sizes each kernel launch in samples from the time the last ones took. Each dispatch is a band of
-		// rows (raytracing_common_inc.glsl, RTLaunchBand); where one row's samples alone are too many (a dense volume
-		// at many samples a pixel), a run of each pixel's samples, the runs adding up in the output image's running
-		// mean, one raytracing list each so the next run waits for the last. The cap is the samples that fit
-		// rendering/pathtracing/max_dispatch_time_ms at the cost measured on the last frames (GPU timestamps), never
-		// above rendering/pathtracing/max_samples_per_dispatch, and small until a cost is measured.
+		// rows (raytracing_common_inc.glsl, RTLaunchBand); where the frame's samples are too many, runs of each pixel's
+		// samples, the runs adding up in the output image's running mean, one raytracing list each so the next run
+		// waits for the last. The cap is the samples that fit rendering/pathtracing/max_dispatch_time_ms at the cost
+		// measured on the last frames (GPU timestamps), never above rendering/pathtracing/max_samples_per_dispatch.
+		// A dispatch's time is its waves of invocations times the samples each traces in turn: so the runs are of as
+		// few samples as the cap allows (one sample of every pixel first, as Cycles' path states and Unreal's passes
+		// each hold one sample), and no dispatch holds fewer invocations than the device keeps in flight
+		// (RD::LIMIT_CONCURRENT_INVOCATIONS), since a smaller one leaves the GPU idle and is no shorter. A 16 sample
+		// still traced as one row of 8 samples a pixel ran 2160 dispatches of 1920 invocations, about 12 s a frame on
+		// an RTX 4090 that holds 196608.
 		// Dynamic resolution (RendererViewport::_update_dynamic_resolution()): the frame is traced at its render size, in
 		// the top left of buffers kept at the internal size (as Unreal's view rect in its buffer extent); the upscaler
 		// reads that part (DLSS's input subrect). The reservoirs that outlive the frame stay on the internal size's grid
@@ -777,19 +782,30 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		const uint64_t spp = (uint64_t)MAX(p_render_data->environment.is_valid() ? RendererEnvironmentStorage::get_singleton()->environment_get_pathtracing_samples_per_pixel(p_render_data->environment) : 1, 1);
 		const uint64_t width = (uint64_t)MAX(rt_size.width, 1);
 		const uint64_t height = (uint64_t)MAX(rt_size.height, 1);
-		// Unmeasured: 16384 samples (8.5 rows of a 1080p frame at one sample a pixel; 262144 before 9 Dec, two rows at
-		// 64 samples a pixel), under the watchdog up to 120 us a sample; a few frames of many small dispatches until
-		// the cost is known.
-		uint64_t cap = ns_per_sample > 0.0 ? uint64_t(MAX(max_dispatch_ns / ns_per_sample, 1.0)) : uint64_t(16384);
+		// The invocations the device keeps in flight (65536 where the driver does not say: a midrange GPU's), never
+		// more than the frame's pixels. Up to that many, a dispatch of one sample a pixel takes one sample's time.
+		static const uint64_t device_invocations = []() {
+			const uint64_t reported = RD::get_singleton()->limit_get(RD::LIMIT_CONCURRENT_INVOCATIONS);
+			return (reported > 0 && reported < ((uint64_t)1 << 30)) ? reported : (uint64_t)65536;
+		}();
+		const uint64_t invocation_floor = MIN(device_invocations, width * height);
+		// Unmeasured: one sample for each invocation in flight (16384 at least), so one wave of one sample a pixel: a
+		// few frames of that until the cost is known.
+		uint64_t cap = ns_per_sample > 0.0 ? uint64_t(MAX(max_dispatch_ns / ns_per_sample, 1.0)) : MAX(invocation_floor, (uint64_t)16384);
 		cap = CLAMP(cap, (uint64_t)4096, max_samples);
+		cap = MAX(cap, invocation_floor);
 		// Runs of samples need the pixel's work around its samples to be its own (raygen): not with indirect light
 		// reuse's reservoir or a co-tenant's depth composite, which traces as bands of whole pixels.
 		// ORCA (RenderRaytracing::orca_wanted()): the sparse pixels trace first and fill the map, cleared here once a
 		// frame, then the others read it; each pass is its own raytracing list so the second waits for the first.
 		const bool orca = RenderRaytracing::orca_wanted(rt_flags) && rt_state->radiance_cache_has_orca && rt_state->radiance_cache_buffer.is_valid();
 		const bool split_samples = !orca && (rt_flags & (SceneShaderRaytracing::RT_FLAG_INDIRECT_REUSE_ENABLED | SceneShaderRaytracing::RT_FLAG_DEPTH_COMPOSITE_ENABLED)) == 0;
-		const uint64_t run_samples = (split_samples && width * spp > cap) ? MAX(cap / width, (uint64_t)1) : spp;
-		const uint32_t band_rows = (uint32_t)CLAMP(cap / (width * run_samples), (uint64_t)1, height);
+		// Runs of as few samples as the cap allows: the whole frame's pixels each take one before any takes a second.
+		const uint64_t run_samples = (split_samples && width * height * spp > cap) ? CLAMP(cap / (width * height), (uint64_t)1, spp) : spp;
+		// Bands of rows: the cap's samples, and never fewer rows than hold the invocations in flight (whole pixels
+		// tracing their samples in turn keep that floor too: fewer rows would not finish sooner).
+		const uint64_t floor_rows = (invocation_floor + width - 1) / width;
+		const uint32_t band_rows = (uint32_t)CLAMP(MAX(cap / (width * run_samples), floor_rows), (uint64_t)1, height);
 		const RID hit_sbt = raytracing->get_shader()->get_hit_sbt(rt_flags);
 		// BERLENGA_PT_DISPATCH_LOG=1: how each trace was cut into dispatches and the cost it was sized at, to tell a
 		// dispatch that ran past the GPU watchdog from a hang or fault inside a short one.
