@@ -121,6 +121,9 @@ public:
 		uint64_t deformation = 0; // Compared for every shader.
 		uint64_t instances = 0; // Compared for every shader.
 		uint64_t source = 0; // Any change rebuilds.
+		// The owner records a capture of some only holds (plant-assemblies.md 7c, 7e): a change rebuilds, the last
+		// capture traced until then (RTCaptureState::records).
+		uint64_t records = 0;
 		uint32_t mode_version = 0; // Any change rebuilds.
 	};
 
@@ -140,7 +143,7 @@ public:
 	}
 
 	static constexpr Recapture needs_recapture(bool p_has_capture, const Stamps &p_previous, const Stamps &p_current, uint32_t p_dependencies) {
-		if (!p_has_capture || p_previous.mode_version != p_current.mode_version || p_previous.source != p_current.source) {
+		if (!p_has_capture || p_previous.mode_version != p_current.mode_version || p_previous.source != p_current.source || p_previous.records != p_current.records) {
 			return RECAPTURE_REBUILD;
 		}
 		if ((changed_dependencies(p_previous, p_current) & p_dependencies) != 0 || p_previous.deformation != p_current.deformation ||
@@ -192,6 +195,10 @@ public:
 		// A mesh part under MultiMesh records (RenderingServer.mesh_set_parts): the part records each record draws
 		// (thinned as raster thins them at the capture's level of detail); 0: not such a part.
 		uint32_t assembly_parts = 0;
+		// A capture of some owner records only (RenderRaytracing::RecordSplit, plant-assemblies.md step 7c): the hash
+		// of their list, so a capture of another set of records is rebuilt. 0: every owner record.
+		uint64_t records_hash = 0;
+		uint32_t records_total = 0; // With records_hash: the copies all owner records would take.
 
 		constexpr uint64_t point_count() const { return uint64_t(vertex_count) * instance_count; }
 		constexpr uint64_t point_index(uint32_t p_instance, uint32_t p_vertex) const { return uint64_t(p_instance) * vertex_count + p_vertex; }
@@ -236,7 +243,10 @@ public:
 		float dead_position[4] = {}; // Where culled instances and non-finite points collapse to.
 		uint32_t rest_position_offset = 0; // In words; read with DRAW_FLAG_REST.
 		uint32_t rest_tbn_offset = 0; // In words.
-		uint32_t pad[2] = {};
+		// A capture of some owner records only: 1 + the first word of its owner record list in the capture records
+		// buffer (RenderRaytracing::capture_records_buffer); 0: the draw's record slots are the owner records.
+		uint32_t record_list = 0;
+		uint32_t pad = 0;
 	};
 	static_assert(sizeof(DrawParams) == 96, "Must match RTCaptureDraw in rt_capture_inc.glsl.");
 

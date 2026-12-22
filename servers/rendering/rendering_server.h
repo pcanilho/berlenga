@@ -238,6 +238,9 @@ public:
 
 	virtual void mesh_set_custom_aabb(RID p_mesh, const AABB &p_aabb) = 0;
 	virtual void mesh_set_cluster_lod(RID p_mesh, bool p_enable) = 0;
+	virtual void mesh_set_cluster_foliage(RID p_mesh, bool p_enable) = 0;
+	// Editor export: the mesh's geometry page files, written into p_dir where missing (docs/ideas/geometry-streaming-pool.md).
+	virtual PackedStringArray mesh_bake_geometry_pages(RID p_mesh, const String &p_dir) = 0;
 	virtual AABB mesh_get_custom_aabb(RID p_mesh) const = 0;
 
 	virtual void mesh_set_path(RID p_mesh, const String &p_path) = 0;
@@ -247,6 +250,7 @@ public:
 	virtual void mesh_set_parts(RID p_mesh, const TypedArray<RID> &p_multimeshes) = 0;
 	virtual TypedArray<RID> mesh_get_parts(RID p_mesh) const = 0;
 	virtual void mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level) = 0;
+	virtual void mesh_set_parts_ray_planes(RID p_mesh, RID p_planes, float p_error) = 0;
 
 	virtual void mesh_surface_remove(RID p_mesh, int p_surface) = 0;
 	virtual void mesh_clear(RID p_mesh) = 0;

@@ -3548,6 +3548,13 @@ void TreeGenerator::_fit_trunk_allometry() {
 		{ PRESET_SILVER_FIR, 0.8278f, 0.6948f, -0.1366f, 0.4239f }, // Abies alba, n 534.
 		{ PRESET_ROWAN, 0.3818f, 0.7431f, -0.3534f, 0.4621f }, // Sorbus aucuparia, n 45.
 		{ PRESET_HORNBEAM, 0.5009f, 0.7246f, -0.1744f, 0.5470f }, // Carpinus betulus, n 9011.
+		// Hazel, a multi-stemmed shrub: the thickest stem's base diameter on the shrub's height, from Pajtik et al. 2025
+		// (Forest Ecosystems 13:100316, Table 2, 30 shrubs 1.5-7.9 m): woody mass on height (e^(-1.368 + 2.727 ln h),
+		// lambda 1.132) set equal to woody mass on the thickest stem's base diameter (e^(-6.674 + 2.442 ln d0) in mm,
+		// lambda 1.388) gives ln h = 0.1910 + 0.8955 ln d0 (cm), the mean shrub (6.9 cm at 6.8 m; measured 1.5-10.8 cm).
+		// Measured at the stem base, so at 1.3 m it bounds the stem from above. No crown bound: a shrub's crown rests
+		// on all its stems, not on the thickest.
+		{ PRESET_HAZEL, 0.1910f, 0.8955f, 0.0f, 0.0f },
 		// No measured fit for these: their genus's European species stands in (trees.md 8j lists the gap).
 		{ PRESET_RED_OAK, -0.5239f, 0.7163f, -1.4370f, 0.8157f },
 		{ PRESET_WHITE_OAK, -0.5239f, 0.7163f, -1.4370f, 0.8157f },
@@ -3600,7 +3607,7 @@ void TreeGenerator::_fit_trunk_allometry() {
 		}
 	}
 	float r_crown = 0.0f;
-	if (!reach.is_empty()) {
+	if (!reach.is_empty() && row->calpha > 0.0f) {
 		reach.sort();
 		const float cr = reach[MIN(int(reach.size()) - 1, int(0.95f * float(reach.size())))];
 		r_crown = 0.01f * Math::exp((Math::log(MAX(cr, 0.1f)) - row->ca) / row->calpha) * 0.5f;
@@ -6334,6 +6341,7 @@ float TreeGenerator::bark_height(BarkKind p_kind, float p_around, float p_along,
 
 TreeGenerator::BarkSet TreeGenerator::shared_bark_sets[BARK_MAX + 1];
 Mutex TreeGenerator::shared_bark_mutex;
+Ref<Texture2D> TreeGenerator::loaded_bark_textures[(TreeGenerator::BARK_MAX + 1) * 3];
 
 bool TreeGenerator::_shared_bark_get(int p_slot, BarkSet &r_set) {
 	MutexLock lock(shared_bark_mutex);
@@ -6344,11 +6352,46 @@ bool TreeGenerator::_shared_bark_get(int p_slot, BarkSet &r_set) {
 	return true;
 }
 
-void TreeGenerator::_shared_bark_put(int p_slot, const BarkSet &p_set) {
+// The first set built for a slot is the process's; a generator that built one at the same time takes it instead, so
+// every set made in the process, on the workers or one after another, holds the same textures. Textures from a set
+// loaded earlier in the process (shared_texture_for_loaded) stand in for the built ones, so loaded and built sets
+// share them too. Each texture carries its slot and channel (_tree_bark_texture), which survive the world cache.
+void TreeGenerator::_shared_bark_put(int p_slot, BarkSet &r_set) {
 	MutexLock lock(shared_bark_mutex);
-	if (shared_bark_sets[p_slot].albedo.is_null()) {
-		shared_bark_sets[p_slot] = p_set;
+	if (shared_bark_sets[p_slot].albedo.is_valid()) {
+		r_set = shared_bark_sets[p_slot];
+		return;
 	}
+	Ref<Texture2D> *tex[3] = { &r_set.albedo, &r_set.normal, &r_set.roughness };
+	for (int k = 0; k < 3; k++) {
+		const Ref<Texture2D> &loaded = loaded_bark_textures[p_slot * 3 + k];
+		if (loaded.is_valid()) {
+			*tex[k] = loaded;
+		} else if (tex[k]->is_valid()) {
+			(*tex[k])->set_meta(SNAME("_tree_bark_texture"), p_slot * 3 + k);
+		}
+	}
+	shared_bark_sets[p_slot] = r_set;
+}
+
+Ref<Texture2D> TreeGenerator::shared_texture_for_loaded(const Ref<Texture2D> &p_loaded) {
+	if (p_loaded.is_null() || !p_loaded->has_meta(SNAME("_tree_bark_texture"))) {
+		return Ref<Texture2D>();
+	}
+	const int key = p_loaded->get_meta(SNAME("_tree_bark_texture"));
+	if (key < 0 || key >= (BARK_MAX + 1) * 3) {
+		return Ref<Texture2D>();
+	}
+	MutexLock lock(shared_bark_mutex);
+	const BarkSet &live = shared_bark_sets[key / 3];
+	const Ref<Texture2D> built = key % 3 == 0 ? live.albedo : (key % 3 == 1 ? live.normal : live.roughness);
+	if (built.is_valid()) {
+		return built;
+	}
+	if (loaded_bark_textures[key].is_null()) {
+		loaded_bark_textures[key] = p_loaded;
+	}
+	return loaded_bark_textures[key];
 }
 
 const TreeGenerator::BarkSet &TreeGenerator::_bark_set(BarkKind p_kind) {
@@ -17795,6 +17838,7 @@ PackedFloat32Array TreeGenerator::_rig_data() const {
 		o[RIG_DIR_Z] = rb.dir.z;
 		o[RIG_GROUP] = float(b == 0 ? 0 : rb.group);
 		o[RIG_MASS] = float(rb.m0);
+		o[RIG_ATTACH] = rb.attach;
 	}
 	return d;
 }
@@ -23217,9 +23261,15 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 				const float rq = MAX(nodes[q].radius, params[PARAM_TIP_RADIUS]);
 				const double ei = double(WOOD_MODULUS) * Math::PI * double(rq) * rq * rq * rq * 0.25;
 				comp += double(nodes[q].length) * moment(q, mid, rb.dir) / ei;
+				rb.bend_profile.push_back(Vector2(axis_offset[q] + nodes[q].length - s0, float(comp)));
 			}
 			if (q0 >= 0 && m_base > 1e-9 && comp > 0.0) {
 				rb.compliance = comp / m_base;
+				for (Vector2 &e : rb.bend_profile) {
+					e.y = float(double(e.y) / comp);
+				}
+			} else {
+				rb.bend_profile.clear();
 			}
 		}
 		// The root plate turns under the stem's foot (trees.md 8k). Detter et al. 2023 (Forests 14:533; 280 trees
@@ -23244,6 +23294,51 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			const double ei = double(WOOD_MODULUS) * Math::PI * double(r) * r * r * r * 0.25;
 			const double stem_c = rb.compliance > 0.0 ? rb.compliance : double(MAX(rb.length, 0.05f)) / (2.0 * ei);
 			rb.compliance = stem_c + 1.0 / k_root;
+			// The plate's tilt carries everything on the stem whole; the stem's own bend grows along it.
+			const double plate = (1.0 / k_root) / rb.compliance;
+			for (Vector2 &e : rb.bend_profile) {
+				e.y = float(plate + (1.0 - plate) * double(e.y));
+			}
+			rb.bend_profile.insert(0, Vector2(0.0f, float(plate)));
+		}
+		// Where each bone forks off its parent, the share of the parent's bend it inherits: a branch rides its parent's
+		// rotation at the fork, not at the parent's tip (Euler-Bernoulli: the slope at s is the integral of M / E I from
+		// the base to s), as beam models of trees join their branches (Kerzenmacher and Gardiner 1998, Sellier and
+		// Fourcaud 2005). Joined at the base joint whole, three stems forking within a metre of each other each took the
+		// others' full bends, and an oak's limb tips moved a metre in a 10 m/s wind while its trunk top moved 16 cm.
+		// A bone with no profile (no axis) is a tapering-free beam under a load at its tip: 2 E I / L is its stiffness,
+		// and its slope at s is (2 s L - s^2) / L^2 of the tip's.
+		for (uint32_t b = 1; b < rig.size(); b++) {
+			RigBone &rb = rig[b];
+			if (rb.parent <= 0) {
+				continue;
+			}
+			const RigBone &pb = rig[rb.parent];
+			const float len = MAX(pb.length, 1e-4f);
+			const float s = CLAMP((rb.pivot - pb.pivot).dot(pb.dir), 0.0f, len);
+			if (s >= len - 1e-3f) {
+				rb.attach = 1.0f;
+				continue;
+			}
+			if (pb.bend_profile.is_empty()) {
+				const float x = s / len;
+				rb.attach = 2.0f * x - x * x;
+				continue;
+			}
+			// Linear between the profile's points (the share at a node's end), from 0 at the pivot.
+			float prev_s = 0.0f;
+			float prev_v = 0.0f;
+			float share = pb.bend_profile[pb.bend_profile.size() - 1].y;
+			for (const Vector2 &e : pb.bend_profile) {
+				if (s <= e.x) {
+					const float t = e.x > prev_s + 1e-6f ? (s - prev_s) / (e.x - prev_s) : 1.0f;
+					share = Math::lerp(prev_v, float(e.y), CLAMP(t, 0.0f, 1.0f));
+					break;
+				}
+				prev_s = e.x;
+				prev_v = e.y;
+			}
+			rb.attach = CLAMP(share, 0.0f, 1.0f);
 		}
 	}
 
@@ -24037,6 +24132,10 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 		// (TREE_LODS' keep), the kept ones grown to keep the leaf area (Cook et al. 2007).
 		mesh->set_parts_thinning(far_shoots ? 0.5f : 1.0f);
 		mesh->set_parts(parts);
+		if (far_shoots && ray_planes) {
+			// The path tracer's last level past the thinned shoots: three crossed opacity-micromap planes (step 7d).
+			PlantGenerator::add_ray_planes(mesh);
+		}
 	}
 	shoot_parts = Array();
 	shoot_sites.clear();
@@ -27409,6 +27508,7 @@ Dictionary TreeGenerator::_source_state() const {
 	s["needle_sprays"] = needle_sprays;
 	s["skip_lods"] = skip_lods;
 	s["shoot_instancing"] = shoot_instancing;
+	s["ray_planes"] = ray_planes;
 	s["bark_relief"] = bark_relief;
 	s["rigged"] = rigged;
 	s["decay_class"] = decay_class;
@@ -27540,6 +27640,7 @@ void TreeGenerator::_restore_source_state(const Dictionary &p_state) {
 	needle_sprays = p_state.get("needle_sprays", needle_sprays);
 	skip_lods = p_state.get("skip_lods", skip_lods);
 	shoot_instancing = p_state.get("shoot_instancing", shoot_instancing);
+	ray_planes = p_state.get("ray_planes", ray_planes);
 	bark_relief = p_state.get("bark_relief", bark_relief);
 	rigged = p_state.get("rigged", rigged);
 	decay_class = p_state.get("decay_class", decay_class);
@@ -27691,6 +27792,7 @@ void TreeGenerator::_copy_generation_state(const TreeGenerator &p_from) {
 	needle_sprays = p_from.needle_sprays;
 	skip_lods = p_from.skip_lods;
 	shoot_instancing = p_from.shoot_instancing;
+	ray_planes = p_from.ray_planes;
 	bark_relief = p_from.bark_relief;
 	rigged = p_from.rigged;
 	decay_class = p_from.decay_class;
@@ -31169,6 +31271,8 @@ void TreeGenerator::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_near_leaf_detail"), &TreeGenerator::get_near_leaf_detail);
 	ClassDB::bind_method(D_METHOD("set_shoot_instancing", "on"), &TreeGenerator::set_shoot_instancing);
 	ClassDB::bind_method(D_METHOD("get_shoot_instancing"), &TreeGenerator::get_shoot_instancing);
+	ClassDB::bind_method(D_METHOD("set_ray_planes", "on"), &TreeGenerator::set_ray_planes);
+	ClassDB::bind_method(D_METHOD("get_ray_planes"), &TreeGenerator::get_ray_planes);
 	ClassDB::bind_method(D_METHOD("set_far_lod1", "enabled"), &TreeGenerator::set_far_lod1);
 	ClassDB::bind_method(D_METHOD("get_far_lod1"), &TreeGenerator::get_far_lod1);
 	ClassDB::bind_method(D_METHOD("request_near_mesh", "key", "variant"), &TreeGenerator::request_near_mesh);
@@ -31285,6 +31389,7 @@ void TreeGenerator::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "near_leaf_range", PROPERTY_HINT_RANGE, "0,200,0.5,suffix:m"), "set_near_leaf_range", "get_near_leaf_range");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "near_leaf_detail"), "set_near_leaf_detail", "get_near_leaf_detail");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "shoot_instancing"), "set_shoot_instancing", "get_shoot_instancing");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ray_planes"), "set_ray_planes", "get_ray_planes");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "far_lod1"), "set_far_lod1", "get_far_lod1");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "light_far_meshes"), "set_light_far_meshes", "get_light_far_meshes");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "forest_spacing", PROPERTY_HINT_RANGE, "1,20,0.1,suffix:m"), "set_forest_spacing", "get_forest_spacing");
@@ -31454,6 +31559,7 @@ void TreeGenerator::_bind_methods() {
 	BIND_ENUM_CONSTANT(RIG_DIR_Z);
 	BIND_ENUM_CONSTANT(RIG_GROUP);
 	BIND_ENUM_CONSTANT(RIG_MASS);
+	BIND_ENUM_CONSTANT(RIG_ATTACH);
 	BIND_ENUM_CONSTANT(PHYLLOTAXIS_ALTERNATE);
 	BIND_ENUM_CONSTANT(PHYLLOTAXIS_OPPOSITE);
 	BIND_ENUM_CONSTANT(PHYLLOTAXIS_WHORLED);

@@ -31,6 +31,7 @@
 #include "environment_storage.h"
 
 #ifdef DEBUG_ENABLED
+#include "core/config/project_settings.h"
 #include "core/os/os.h"
 #endif
 
@@ -473,8 +474,10 @@ void RendererEnvironmentStorage::environment_set_volumetric_fog(RID p_env, bool 
 	Environment *env = environment_owner.get_or_null(p_env);
 	ERR_FAIL_NULL(env);
 #ifdef DEBUG_ENABLED
-	if (OS::get_singleton()->get_current_rendering_method() != "forward_plus" && p_enable) {
-		WARN_PRINT_ONCE_ED("Volumetric fog is only available when using the Forward+ renderer.");
+	// Mobile has its own froxel fog when rendering/environment/volumetric_fog/mobile/enabled is on.
+	const String method = OS::get_singleton()->get_current_rendering_method();
+	if (method != "forward_plus" && !(method == "mobile" && bool(GLOBAL_GET("rendering/environment/volumetric_fog/mobile/enabled"))) && p_enable) {
+		WARN_PRINT_ONCE_ED("Volumetric fog is only available when using the Forward+ renderer, or Mobile with rendering/environment/volumetric_fog/mobile/enabled.");
 	}
 #endif
 	env->volumetric_fog_enabled = p_enable;
@@ -849,8 +852,10 @@ void RendererEnvironmentStorage::environment_set_sdfgi(RID p_env, bool p_enable,
 	Environment *env = environment_owner.get_or_null(p_env);
 	ERR_FAIL_NULL(env);
 #ifdef DEBUG_ENABLED
-	if (OS::get_singleton()->get_current_rendering_method() != "forward_plus" && p_enable) {
-		WARN_PRINT_ONCE_ED("SDFGI is only available when using the Forward+ renderer.");
+	// Mobile reads the SDFGI probes when rendering/global_illumination/sdfgi/mobile/enabled is on.
+	const String method = OS::get_singleton()->get_current_rendering_method();
+	if (method != "forward_plus" && !(method == "mobile" && bool(GLOBAL_GET("rendering/global_illumination/sdfgi/mobile/enabled"))) && p_enable) {
+		WARN_PRINT_ONCE_ED("SDFGI is only available when using the Forward+ renderer, or Mobile with rendering/global_illumination/sdfgi/mobile/enabled.");
 	}
 #endif
 	env->sdfgi_enabled = p_enable;

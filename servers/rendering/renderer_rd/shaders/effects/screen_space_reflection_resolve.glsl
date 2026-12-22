@@ -16,11 +16,15 @@ layout(rgba16f, set = 0, binding = 6) uniform restrict writeonly image2D output_
 
 layout(push_constant, std430) uniform Params {
 	ivec2 screen_size;
-	ivec2 pad;
+	// Dynamic resolution: the half-size texels the frame rendered (0 without it, which uses the whole buffers).
+	ivec2 rendered_half_size;
 }
 params;
 
 void get_sample(float depth, vec3 normal, float roughness, ivec2 pixel_pos, out vec4 color, out float weight) {
+	if (params.rendered_half_size.x > 0) {
+		pixel_pos = min(pixel_pos, params.rendered_half_size - 1);
+	}
 	float sample_depth = texelFetch(source_depth_half, pixel_pos, 0).x;
 	vec4 sample_normal_roughness = texelFetch(source_normal_roughness_half, pixel_pos, 0);
 	vec3 sample_normal = normalize(sample_normal_roughness.xyz * 2.0 - 1.0);
@@ -31,6 +35,10 @@ void get_sample(float depth, vec3 normal, float roughness, ivec2 pixel_pos, out 
 	sample_roughness /= (127.0 / 255.0);
 
 	vec2 uv = (pixel_pos + 0.5) / (params.screen_size * 0.5);
+	if (params.rendered_half_size.x > 0) {
+		// screen_size is the rendered part: into its share of the half-size buffers.
+		uv *= vec2(params.rendered_half_size) / vec2(textureSize(source_color, 0));
+	}
 
 	float mip_level = texelFetch(source_mip_level, pixel_pos, 0).x * 14.0;
 	color = textureLod(source_color, uv, mip_level);

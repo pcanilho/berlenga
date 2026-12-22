@@ -91,6 +91,7 @@ void BootSplash::setup(const Ref<Image> &p_image, const Color &p_bg_color, RSE::
 	for (const String &arg : OS::get_singleton()->get_cmdline_args()) {
 		if (arg.begins_with("--boot-splash-from=")) {
 			page_share = CLAMP(arg.get_slicec('=', 1).to_float(), 0.0, 0.99);
+			carried_on = true;
 			shown = page_share;
 			target = page_share;
 			phase_time = 1.0;
@@ -298,6 +299,11 @@ void BootSplash::_step(double p_delta) {
 			const real_t along = Math::lerp(-1.7, 1.7, u * u * (3.0 - 2.0 * u));
 			intro_light->set_position(Vector3(0.574 * along, 0.819 * along, 1.2));
 			intro_light->set_param(Light3D::PARAM_ENERGY, 4.0 * Math::sin(Math::PI * u));
+			if (u >= 1.0 && intro_viewport->get_update_mode() == SubViewport::UPDATE_ALWAYS) {
+				// The sweep is over and nothing in the view moves (the sky reads no TIME): draw it once more with the
+				// light out, then keep that frame for the crossfade instead of rendering a 3D frame every frame.
+				intro_viewport->set_update_mode(SubViewport::UPDATE_ONCE);
+			}
 		}
 #endif
 		if (intro_time >= INTRO_LENGTH) {
@@ -546,7 +552,7 @@ void BootSplash::_redraw() {
 	// No line for short waits: a progress indicator under a second reads as a flicker (Nielsen, "Response Times:
 	// The 3 Important Limits"). It fades in after LINE_DELAY.
 	const double elapsed = (OS::get_singleton()->get_ticks_usec() - start_usec) / 1000000.0;
-	const float line_alpha = page_share > 0.0 ? alpha : alpha * (float)CLAMP((elapsed - LINE_DELAY) / 0.3, 0.0, 1.0);
+	const float line_alpha = carried_on ? alpha : alpha * (float)CLAMP((elapsed - LINE_DELAY) / 0.3, 0.0, 1.0);
 	if (line_alpha <= 0.0f) {
 		return;
 	}

@@ -154,6 +154,12 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 		PFN_vkCmdTraceRaysKHR CmdTraceRaysKHR = nullptr;
 		PFN_vkGetRayTracingShaderGroupStackSizeKHR GetRayTracingShaderGroupStackSizeKHR = nullptr;
 
+		// Mesh shading (VK_EXT_mesh_shader). Loaded per device like the other extension commands: a static MoltenVK
+		// (macOS, iOS) does not export them, so a direct call fails to link there.
+		PFN_vkCmdDrawMeshTasksEXT CmdDrawMeshTasksEXT = nullptr;
+		PFN_vkCmdDrawMeshTasksIndirectEXT CmdDrawMeshTasksIndirectEXT = nullptr;
+		PFN_vkCmdDrawMeshTasksIndirectCountEXT CmdDrawMeshTasksIndirectCountEXT = nullptr;
+
 		// BERLENGA_PIPELINE_STATS: the driver's own per-executable statistics (VK_KHR_pipeline_executable_properties).
 		PFN_vkGetPipelineExecutablePropertiesKHR GetPipelineExecutablePropertiesKHR = nullptr;
 		PFN_vkGetPipelineExecutableStatisticsKHR GetPipelineExecutableStatisticsKHR = nullptr;
@@ -189,6 +195,7 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 	RenderingShaderContainerFormatVulkan shader_container_format;
 	bool buffer_device_address_support = false;
 	bool draw_indirect_count_support = false;
+	bool buffer_int64_atomics_support = false;
 	// Mesa lavapipe (up to at least 25.2 and main, Dec 2026): handle_draw_indirect() in lvp_execute.c never clears the
 	// count buffer the previous vkCmdDraw*IndirectCount left in its pipe_draw_indirect_info, so a plain indirect draw
 	// after a count draw in the same command buffer draws min(that stale count, drawCount) times: none when it is 0.
@@ -845,6 +852,8 @@ public:
 	virtual const MeshShaderCapabilities &get_mesh_shader_capabilities() override final;
 	virtual void cluster_get_build_sizes(const ClusterOperationLimits &p_limits, uint64_t &r_size, uint64_t &r_scratch_size) override final;
 	virtual void cluster_encode_template(const ClusterTemplateRecord &p_record, uint8_t *r_dst) override final;
+	virtual void cluster_encode_triangles(const ClusterTriangleRecord &p_record, uint8_t *r_dst) override final;
+	virtual ClusterTriangleRecordLayout cluster_get_triangle_record_layout() override final;
 	virtual void cluster_encode_instantiate(const ClusterInstantiateRecord &p_record, uint8_t *r_dst) override final;
 	virtual void cluster_encode_bottom_level(const ClusterBottomLevelRecord &p_record, uint8_t *r_dst) override final;
 	virtual void cluster_encode_move(uint64_t p_src_address, uint8_t *r_dst) override final;
@@ -933,6 +942,11 @@ private:
 		}
 	};
 	HashMap<RTGeneralLibraryKey, RaytracingPipelineID> rt_general_library_cache; // Under rt_hit_group_library_cache_mutex.
+	// Linked pipelines whose Vulkan group order differs from the caller's (raygen, miss, hit groups, callables):
+	// empty hit groups are the link's own groups, since a library needs at least one stage
+	// (VUID-VkRayTracingPipelineCreateInfoKHR-pLibraryInfo-07999). Caller's group index -> Vulkan group index.
+	HashMap<uint64_t, LocalVector<uint32_t>> rt_group_remaps; // Under rt_group_remap_mutex.
+	Mutex rt_group_remap_mutex;
 	Mutex rt_hit_group_library_cache_mutex; // raytracing_pipeline_create() can run off the render thread (async compile lane) concurrently with other callers (e.g. bootstrap builds).
 
 	bool _rt_parallel_library_builds() const;

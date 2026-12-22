@@ -93,6 +93,8 @@ public:
 	// A part of a single instance's mesh (RenderingServer.mesh_set_parts): the instance's transform is the assembly's
 	// (the shaders' ASSEMBLY_MATRIX), not its records'.
 	virtual void set_assembly_single_owner(bool p_enable) {}
+	// Drawn by the path tracer only (a plant's far planes, RenderingServer.mesh_set_parts_ray_planes): raster skips it.
+	virtual void set_ray_only(bool p_enable) {}
 	// Nonzero: this instance and others with the same id are one assembly (a mesh and its parts), whose geometry
 	// updates must not be split across frames (the path tracer's dynamic BLAS scheduler holds or updates them together).
 	virtual void set_assembly_group(uint32_t p_group) {}

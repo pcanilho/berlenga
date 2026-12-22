@@ -255,6 +255,10 @@ layout(set = 0, binding = 2) uniform sampler shadow_sampler;
 #define INSTANCE_FLAGS_SHADOW_VIEW_SHIFT 0
 #define INSTANCE_FLAGS_SHADOW_VIEW_MASK 3
 #define INSTANCE_FLAGS_SHADOW_VIEW_FROM_CULL (1 << 16)
+// A lone mesh drawn by its clusters for the visibility resolve (docs/ideas/software-raster.md): each cluster's draw
+// carries its first triangle as its first instance (multimesh_cull.glsl, MODE_CLUSTER_FILL), not an instance offset.
+// Bit 17, as particle trails only use bits 16-23 for MultiMeshes and particles.
+#define INSTANCE_FLAGS_CLUSTER_TRIANGLE_BASE (1 << 17)
 #define INSTANCE_FLAGS_PARTICLE_TRAIL_SHIFT 16
 #define INSTANCE_FLAGS_FADE_SHIFT 24
 //3 bits of stride
@@ -332,42 +336,9 @@ layout(set = 0, binding = 13, std430) restrict readonly buffer GlobalShaderUnifo
 }
 global_shader_uniforms;
 
-struct SDFVoxelGICascadeData {
-	vec3 position;
-	float to_probe;
-	ivec3 probe_world_offset;
-	float to_cell; // 1/bounds * grid_size
-	vec3 pad;
-	float exposure_normalization;
-};
-
-layout(set = 0, binding = 14, std140) uniform SDFGI {
-	vec3 grid_size;
-	uint max_cascades;
-
-	bool use_occlusion;
-	int probe_axis_size;
-	float probe_to_uvw;
-	float normal_bias;
-
-	vec3 lightprobe_tex_pixel_size;
-	float energy;
-
-	vec3 lightprobe_uv_offset;
-	float y_mult;
-
-	vec3 occlusion_clamp;
-	uint pad3;
-
-	vec3 occlusion_renormalize;
-	uint pad4;
-
-	vec3 cascade_probe_size;
-	uint pad5;
-
-	SDFVoxelGICascadeData cascades[SDFGI_MAX_CASCADES];
-}
-sdfgi;
+#define SDFGI_DATA_SET 0
+#define SDFGI_DATA_BINDING 14
+#include "../scene_forward_sdfgi_data_inc.glsl"
 
 layout(set = 0, binding = 15) uniform sampler DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP;
 

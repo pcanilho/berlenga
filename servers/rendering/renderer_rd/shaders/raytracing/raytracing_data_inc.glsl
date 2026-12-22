@@ -17,7 +17,7 @@ layout(buffer_reference, std430) readonly buffer Uint32Buffer {
 };
 
 // ============================================================================
-// GEOMETRY DATA (matches C++ RT_GeometryData, 160 bytes, 8-byte alignment)
+// GEOMETRY DATA (matches C++ RT_GeometryData, 168 bytes, 8-byte alignment)
 // ============================================================================
 struct GeometryData {
 	uint64_t vertex_address;
@@ -69,6 +69,8 @@ struct GeometryData {
 	// CUSTOM0-3 vertex attributes: bits 0-7 byte offset of the first present one, then 4 bits each (bit 3 present,
 	// bits 0-2 the custom format). See fetch_custom_attrib().
 	uint custom_layout;
+	// Step 5b: a cached LOD level built from streamed pages, its clusters' page table (see rt_resolve_streamed()).
+	uint64_t streamed_clusters_address;
 };
 
 // ============================================================================

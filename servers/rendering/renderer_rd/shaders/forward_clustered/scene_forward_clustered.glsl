@@ -278,7 +278,13 @@ ivec3 multiview_uv(ivec2 uv) {
 FS_IN(11, vec4, combined_projected)
 #else // USE_MULTIVIEW
 #define ViewIndex 0
+// A screen, depth or normal-roughness texture lookup's UV: the view's UV, scaled with dynamic resolution to the
+// rendered part's share of the buffers and kept half a texel inside it (dynamic-resolution.md, phase 2).
 vec2 multiview_uv(vec2 uv) {
+	const vec2 share = vec2(scene_data_block.data.buffer_uv_scale_x, scene_data_block.data.buffer_uv_scale_y);
+	if (any(lessThan(share, vec2(1.0)))) {
+		return min(uv * share, share - 0.5 * scene_data_block.data.screen_pixel_size);
+	}
 	return uv;
 }
 ivec2 multiview_uv(ivec2 uv) {
@@ -458,8 +464,9 @@ float peel_layer_depth(vec2 uv) {
 	}
 	// The 2x2 texels a filtered colour lookup at uv blends: all must agree, judged by the nearest of them, so the
 	// edge of a layer never lets in a pixel of this surface's own image.
-	vec4 second4 = textureGather(sampler2D(peel_depth_second, SAMPLER_NEAREST_CLAMP), uv, 0);
-	vec4 front4 = textureGather(sampler2D(peel_depth, SAMPLER_NEAREST_CLAMP), uv, 0);
+	// uv is the view's; the peel depths are read in the buffers' UVs (dynamic resolution, multiview_uv()).
+	vec4 second4 = textureGather(sampler2D(peel_depth_second, SAMPLER_NEAREST_CLAMP), multiview_uv(uv), 0);
+	vec4 front4 = textureGather(sampler2D(peel_depth, SAMPLER_NEAREST_CLAMP), multiview_uv(uv), 0);
 	float second = max(max(second4.x, second4.y), max(second4.z, second4.w));
 	float front = max(max(front4.x, front4.y), max(front4.z, front4.w));
 	if (second > 0.0 && min(min(second4.x, second4.y), min(second4.z, second4.w)) <= 0.0) {
@@ -483,12 +490,12 @@ float peel_layer_depth(vec2 uv) {
 	if (peel_linear_depth(front) - own_lin <= 0.01 + 0.01 * own_lin) {
 		return 0.0;
 	}
-	vec2 start = FS_FRAG_COORD.xy * scene_data_block.data.screen_pixel_size;
+	vec2 start = FS_FRAG_COORD.xy * implementation_data.frag_coord_scale * scene_data_block.data.screen_pixel_size; // the view's UV
 	// A jump: a step well beyond the last one (a curved surface's slope grows smoothly, even toward its rim).
 	float prev = own_lin;
 	float prev_step = 0.01 + 0.01 * own_lin;
 	for (int i = 1; i <= 8; i++) {
-		float d = textureLod(sampler2D(peel_depth, SAMPLER_NEAREST_CLAMP), mix(start, uv, float(i) * 0.125), 0.0).r;
+		float d = textureLod(sampler2D(peel_depth, SAMPLER_NEAREST_CLAMP), multiview_uv(mix(start, uv, float(i) * 0.125)), 0.0).r;
 		if (d <= 0.0) {
 			return front;
 		}
@@ -557,7 +564,7 @@ layout(location = 1) out uvec2 voxel_gi_buffer;
 // Triangle IDs (a shader version of their own, docs/ideas/visibility-buffer.md: only the framebuffer with the IDs'
 // attachment may take a pipeline whose fragment stage writes location 1): x = 1 + instance data index (24 bits) with the
 // primitive's low byte on top, y = a GPU-culled record's key with bit 31 set (the visible-record filter, step 5j), else
-// the primitive. Phase 1 counts distinct IDs per 2x2 quad (visibility_stats.glsl); the rare collision only merges two
+// the primitive (bits 0-29; bit 30 marks a pixel the software rasterizer drew, docs/ideas/software-raster.md). Phase 1 counts distinct IDs per 2x2 quad (visibility_stats.glsl); the rare collision only merges two
 // triangles in a quad.
 layout(location = 1) out uvec2 visibility_id_output;
 #endif
@@ -1051,6 +1058,10 @@ void fragment_shader(in SceneData scene_data) {
 	float normal_map_depth = 1.0;
 
 	vec2 screen_uv = FS_FRAG_COORD.xy * implementation_data.frag_coord_scale * scene_data.screen_pixel_size;
+	// Where the screen-space buffers (SSAO, SSIL, SSR) hold this pixel: the view's UV inside the part rendered this frame
+	// (dynamic resolution, scene_data_inc.glsl), half a texel inside its edge for bilinear reads. screen_uv itself.
+	const vec2 buffer_uv_scale = vec2(scene_data.buffer_uv_scale_x, scene_data.buffer_uv_scale_y);
+	const vec2 buffer_uv = min(screen_uv * buffer_uv_scale, buffer_uv_scale - 0.5 * scene_data.screen_pixel_size);
 
 	float sss_strength = 0.0;
 
@@ -1097,7 +1108,7 @@ void fragment_shader(in SceneData scene_data) {
 			scene_data.view_matrix[1],
 			scene_data.view_matrix[2],
 			vec4(0.0, 0.0, 0.0, 1.0)));
-	vec2 read_viewport_size = scene_data.viewport_size;
+	vec2 read_viewport_size = scene_data.viewport_size * vec2(scene_data.buffer_uv_scale_x, scene_data.buffer_uv_scale_y); // VIEWPORT_SIZE: the rendered part with dynamic resolution
 
 #ifdef POINT_COORD_USED
 #ifdef POINT_SIZE_USED
@@ -1558,6 +1569,20 @@ void fragment_shader(in SceneData scene_data) {
 
 #if !defined(MODE_RENDER_DEPTH) && !defined(MODE_UNSHADED)
 
+#ifdef LIGHT_ANISOTROPY_USED
+	// The anisotropic lobe's frame squared to the normal it lights. The normal map (and decals) bend `normal` after the
+	// mesh's tangent frame is set, and D_GGX_anisotropic()/V_GGX_anisotropic() take T, B and N as orthonormal: a stale
+	// frame turned a tilt along the tangent into one towards the view. Gram-Schmidt, as pbrt-v4's shading frame and the
+	// path tracer's prepareBRDFData() (brdf_inc.glsl) do: the tangent onto the shaded plane, the binormal across it.
+	{
+		vec3 t_sq = tangent - dot(tangent, normal) * normal;
+		if (dot(t_sq, t_sq) > 1e-12) {
+			tangent = normalize(t_sq);
+			binormal = cross(normal, tangent);
+		}
+	}
+#endif
+
 #ifndef AMBIENT_LIGHT_DISABLED
 // Use bent normal for indirect lighting where possible
 #ifdef BENT_NORMAL_MAP_USED
@@ -1906,9 +1931,9 @@ void fragment_shader(in SceneData scene_data) {
 
 	if (bool(implementation_data.ss_effects_flags & SCREEN_SPACE_EFFECTS_FLAGS_USE_SSAO)) {
 #ifdef USE_MULTIVIEW
-		float ssao = texture(sampler2DArray(ao_buffer, SAMPLER_LINEAR_CLAMP), vec3(screen_uv, ViewIndex)).r;
+		float ssao = texture(sampler2DArray(ao_buffer, SAMPLER_LINEAR_CLAMP), vec3(buffer_uv, ViewIndex)).r;
 #else
-		float ssao = texture(sampler2D(ao_buffer, SAMPLER_LINEAR_CLAMP), screen_uv).r;
+		float ssao = texture(sampler2D(ao_buffer, SAMPLER_LINEAR_CLAMP), buffer_uv).r;
 #endif
 		ao = min(ao, ssao);
 		ao_light_affect = mix(ao_light_affect, max(ao_light_affect, implementation_data.ssao_light_affect), implementation_data.ssao_ao_affect);
@@ -2078,9 +2103,9 @@ void fragment_shader(in SceneData scene_data) {
 
 		if (bool(implementation_data.ss_effects_flags & SCREEN_SPACE_EFFECTS_FLAGS_USE_SSIL)) {
 #ifdef USE_MULTIVIEW
-			vec4 ssil = textureLod(sampler2DArray(ssil_buffer, SAMPLER_LINEAR_CLAMP), vec3(screen_uv, ViewIndex), 0.0);
+			vec4 ssil = textureLod(sampler2DArray(ssil_buffer, SAMPLER_LINEAR_CLAMP), vec3(buffer_uv, ViewIndex), 0.0);
 #else
-			vec4 ssil = textureLod(sampler2D(ssil_buffer, SAMPLER_LINEAR_CLAMP), screen_uv, 0.0);
+			vec4 ssil = textureLod(sampler2D(ssil_buffer, SAMPLER_LINEAR_CLAMP), buffer_uv, 0.0);
 #endif // USE_MULTIVIEW
 			ambient_light *= 1.0 - ssil.a;
 			ambient_light += ssil.rgb * albedo.rgb;
@@ -2093,18 +2118,18 @@ void fragment_shader(in SceneData scene_data) {
 			float ssr_mip_level = 0.0;
 			if (resolve_ssr) {
 #ifdef USE_MULTIVIEW
-				ssr_mip_level = textureLod(sampler2DArray(ssr_mip_level_buffer, SAMPLER_NEAREST_CLAMP), vec3(screen_uv, ViewIndex), 0.0).x;
+				ssr_mip_level = textureLod(sampler2DArray(ssr_mip_level_buffer, SAMPLER_NEAREST_CLAMP), vec3(buffer_uv, ViewIndex), 0.0).x;
 #else
-				ssr_mip_level = textureLod(sampler2D(ssr_mip_level_buffer, SAMPLER_NEAREST_CLAMP), screen_uv, 0.0).x;
+				ssr_mip_level = textureLod(sampler2D(ssr_mip_level_buffer, SAMPLER_NEAREST_CLAMP), buffer_uv, 0.0).x;
 #endif // USE_MULTIVIEW
 
 				ssr_mip_level *= 14.0;
 			}
 
 #ifdef USE_MULTIVIEW
-			vec4 ssr = textureLod(sampler2DArray(ssr_buffer, SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), vec3(screen_uv, ViewIndex), ssr_mip_level);
+			vec4 ssr = textureLod(sampler2DArray(ssr_buffer, SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), vec3(buffer_uv, ViewIndex), ssr_mip_level);
 #else
-			vec4 ssr = textureLod(sampler2D(ssr_buffer, SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), screen_uv, ssr_mip_level);
+			vec4 ssr = textureLod(sampler2D(ssr_buffer, SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), buffer_uv, ssr_mip_level);
 #endif // USE_MULTIVIEW
 
 			if (resolve_ssr) {
@@ -2984,7 +3009,9 @@ void fragment_shader(in SceneData scene_data) {
 #ifdef MODE_VISIBILITY_IDS
 	// x: 1 + the instance data index, the primitive's low byte on top; y: a culled record's key (bit 31 set), else the
 	// primitive (visibility_stats.glsl compares whole IDs; marks read y).
-	visibility_id_output = uvec2(((instance_index_interp & 0xFFFFFFu) + 1u) | ((uint(gl_PrimitiveID) & 0xFFu) << 24u), visibility_record_interp != 0u ? visibility_record_interp : (uint(gl_PrimitiveID) & 0x7FFFFFFFu));
+	// A lone mesh's cluster draw (bits 31-30 = 01): its first triangle plus the draw's primitive, the surface's triangle.
+	uint visibility_primitive = (visibility_record_interp & 0xC0000000u) == 0x40000000u ? (visibility_record_interp & 0x3FFFFFFFu) + uint(gl_PrimitiveID) : uint(gl_PrimitiveID);
+	visibility_id_output = uvec2(((instance_index_interp & 0xFFFFFFu) + 1u) | ((visibility_primitive & 0xFFu) << 24u), (visibility_record_interp & 0x80000000u) != 0u ? visibility_record_interp : (visibility_primitive & 0x3FFFFFFFu));
 #endif
 #ifdef MODE_RENDER_VOXEL_GI
 	if (bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_VOXEL_GI)) { // process voxel_gi_instances

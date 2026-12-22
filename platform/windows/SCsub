@@ -116,7 +116,20 @@ if env["library_type"] == "static_library":
 elif env["library_type"] == "shared_library":
     prog = env.add_shared_library("#bin/godot", sources, PROGSUFFIX=env["PROGSUFFIX"])
 else:
-    prog = env.add_program("#bin/godot", sources, PROGSUFFIX=env["PROGSUFFIX"])
+    # Profile-guided optimization (MSVC, see detect.py): flags on the main program only, so the console wrapper
+    # links as before. The .pgd defaults to the program's name in bin/; an instrumented run needs pgort140.dll beside
+    # it and writes godot.<...>!N.pgc files that the "use" build merges into the .pgd before linking.
+    pgo_link = []
+    if env.msvc and env["pgo"] == "generate":
+        pgo_link = ["/GENPROFILE"]
+    elif env.msvc and env["pgo"] == "use":
+        pgo_link = ["/USEPROFILE"]
+    if pgo_link:
+        prog = env.add_program(
+            "#bin/godot", sources, PROGSUFFIX=env["PROGSUFFIX"], LINKFLAGS=env["LINKFLAGS"] + pgo_link
+        )
+    else:
+        prog = env.add_program("#bin/godot", sources, PROGSUFFIX=env["PROGSUFFIX"])
 arrange_program_clean(prog)
 
 env.Depends(prog, "godot.manifest")

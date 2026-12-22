@@ -2706,6 +2706,14 @@
 				Sets a mesh's blend shape mode.
 			</description>
 		</method>
+		<method name="mesh_set_cluster_foliage">
+			<return type="void" />
+			<param index="0" name="mesh" type="RID" />
+			<param index="1" name="enable" type="bool" />
+			<description>
+				If [param enable] is [code]true[/code], the mesh's triangle surfaces get a foliage cluster LOD hierarchy for geometry streaming pages only (Forward+ only): its simplification pushes open borders, such as leaf and card edges, outward to keep the covered area, so each cluster keeps its own positions. What the mesh draws while resident does not change, including [method mesh_set_cluster_lod]'s choice. Default: [code]false[/code].
+			</description>
+		</method>
 		<method name="mesh_set_cluster_lod">
 			<return type="void" />
 			<param index="0" name="mesh" type="RID" />
@@ -2728,6 +2736,15 @@
 			<param index="1" name="multimeshes" type="RID[]" />
 			<description>
 				Sets parts of [param mesh]: multimeshes whose instances are placed in the mesh's own space, such as the leafy shoots of a tree or the leaves of a plant built from a few shared shapes (an assembly). Every instance of the mesh draws its parts with its own transform, layers, visibility, shadow casting, visibility range, level of detail bias and instance shader parameters, in raster and in the path tracer, without extra nodes. A multimesh of the mesh draws its parts under each of its instances: every instance draws every part instance, in one draw per part that is culled and given its level of detail per instance on the GPU (Forward+ only; the Mobile and Compatibility renderers draw parts of mesh instances only). A part shader reads the instance that owns it with the vertex built-ins [code]ASSEMBLY_MATRIX[/code] (the owner's transform, times its multimesh instance's) and [code]ASSEMBLY_CUSTOM[/code] (that multimesh instance's custom data), since a part's [code]MODEL_MATRIX[/code] includes its own part instance's transform and [code]INSTANCE_CUSTOM[/code] is the part instance's. Instance shader parameters set on the owner are passed to its parts as well. The mesh's bounds include its parts' as they are when this is called, so set the parts after their instances. For the path tracer, set each part multimesh with [method multimesh_set_rt_merged] so all instances of the mesh share one baked structure per part. An empty array removes the parts.
+			</description>
+		</method>
+		<method name="mesh_set_parts_ray_planes">
+			<return type="void" />
+			<param index="0" name="mesh" type="RID" />
+			<param index="1" name="planes" type="RID" />
+			<param index="2" name="error" type="float" />
+			<description>
+				Sets [param planes], a multimesh placed in the mesh's space like a part, as what the path tracer traces in place of every part of [param mesh] (see [method mesh_set_parts]) for each instance of a multimesh of the mesh where [param error], in the mesh's units and scaled by the instance, is under four times the mesh LOD threshold in pixels (Forward+): the last level of detail of a plant, such as three crossed alpha-scissor planes of its crown, whose opacity micromaps then do the alpha test (van Antwerpen et al., "Real-time Path Tracing of Massive Dynamic Foliage", 2026). Raster never draws it. The path tracer takes the planes only with its mesh levels of detail on ([code]rendering/pathtracing/mesh_lod[/code] and [code]rendering/pathtracing/mesh_lod_ray_planes[/code]), never while the other parts are captured (wind), nor when the mesh LOD threshold is 0 or the camera is orthogonal. An invalid [param planes] or an [param error] of 0 removes them.
 			</description>
 		</method>
 		<method name="mesh_set_parts_thinning">

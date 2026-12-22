@@ -81,6 +81,22 @@
 				Adds [param kg] of mineral dust to the column over [param position] (see [member dust_storms]).
 			</description>
 		</method>
+		<method name="add_gust_front">
+			<return type="int" />
+			<param index="0" name="origin" type="Vector3" />
+			<param index="1" name="direction" type="Vector2" />
+			<param index="2" name="peak" type="float" />
+			<param index="3" name="half_width" type="float" default="2000.0" />
+			<param index="4" name="reach" type="float" default="10000.0" />
+			<param index="5" name="speed" type="float" default="15.0" />
+			<param index="6" name="rise" type="float" default="60.0" />
+			<param index="7" name="decay" type="float" default="130.0" />
+			<param index="8" name="depth" type="float" default="400.0" />
+			<param index="9" name="age" type="float" default="0.0" />
+			<description>
+				Sends a gust front across the map and returns its id: a thunderstorm's outflow, a train's slipstream, a blast. It leaves [param origin] along [param direction] (x, z) at [param speed] m/s; where it has reached, [method get_wind_at] adds [param peak] m/s along [param direction] at 10 m above the ground, rising over [param rise] seconds and then dying away with time constant [param decay] (Xhelaj, Burlando and Solari 2020). Its strength fades across its path as a Gaussian of [param half_width] metres, over the last 40% of [param reach], and with height on the outflow profile of Wood et al. 2001 ([param depth] the height where the speed above the profile's nose has halved; a front shallower than 55 m peaks at its nose, 0.18 [param depth], instead of at 10 m). The defaults are a thunderstorm gust front from observations (docs/ideas/gust-fronts.md). The four nearest the camera also reach the shaders' [code]weather_wind[/code]. A front ends by itself once spent, or with [method remove_gust_front]. Its clock runs in real time, not scaled by [member time_scale]; [param age] starts it that many seconds along, as if added earlier.
+			</description>
+		</method>
 		<method name="add_shelter_box">
 			<return type="int" />
 			<param index="0" name="box" type="AABB" />
@@ -178,6 +194,12 @@
 			<return type="void" />
 			<description>
 				Removes every canopy and shelter box added from code.
+			</description>
+		</method>
+		<method name="clear_gust_fronts">
+			<return type="void" />
+			<description>
+				Removes every gust front ([method add_gust_front]).
 			</description>
 		</method>
 		<method name="clear_storms">
@@ -808,6 +830,28 @@
 				Height (m) of the valley fog's top over [param position], [code]-INF[/code] where the cell has none. Answers [method WorldWeather.valley_fog_top_at].
 			</description>
 		</method>
+		<method name="get_gust_front_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				The number of live gust fronts ([method add_gust_front]).
+			</description>
+		</method>
+		<method name="get_gust_front_wind_at" qualifiers="const">
+			<return type="Vector3" />
+			<param index="0" name="position" type="Vector3" />
+			<param index="1" name="height_above_ground" type="float" default="10.0" />
+			<description>
+				The gust fronts' share of [method get_wind_at] at [param position], [param height_above_ground] metres up (m/s).
+			</description>
+		</method>
+		<method name="gust_front_profile" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="height" type="float" />
+			<param index="1" name="depth" type="float" />
+			<description>
+				A gust front's strength at [param height] metres above the ground for a front of [param depth] (Wood, Kwok, Motteram and Fletcher 2001: [code]1.55 (z / depth)^(1/6) (1 - erf(0.70 z / depth))[/code]), 1 at 10 m, or at the nose ([code]0.18 depth[/code]) when that is lower.
+			</description>
+		</method>
 		<method name="get_vortex_count" qualifiers="const">
 			<return type="int" />
 			<description>
@@ -1225,6 +1269,13 @@
 			<param index="0" name="id" type="int" />
 			<description>
 				Removes a town added with [method add_town_light]. Unknown ids are ignored.
+			</description>
+		</method>
+		<method name="remove_gust_front">
+			<return type="void" />
+			<param index="0" name="id" type="int" />
+			<description>
+				Removes the gust front [param id] ([method add_gust_front]).
 			</description>
 		</method>
 		<method name="remove_vortex">

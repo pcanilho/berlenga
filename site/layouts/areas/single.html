@@ -19,6 +19,17 @@
     </div>
   </section>
   {{ end }}
+  {{ $g := .Params.group }}{{ $stems := slice }}{{ range where (site.GetPage "/features").Pages "Params.group" $g }}{{ $stems = $stems | append .File.ContentBaseName }}{{ end }}
+  {{ $rows := slice }}{{ range (site.Data.renderers.rows | default slice) }}{{ if in $stems .page }}{{ $rows = $rows | append . }}{{ end }}{{ end }}
+  {{ with $rows }}
+  <section class="a-rtab" id="renderers">
+    <h2>Renderer support</h2>
+    <p>Lines whose renderers have been checked. The switch at the top hides the lines a renderer does not draw.</p>
+    <div class="tw"><table><thead><tr><th>Feature</th><th>Path traced</th><th>Forward+</th><th>Mobile</th><th>Compatibility</th></tr></thead><tbody>
+    {{ range . }}<tr><td><a href="{{ printf "/features/%s/#%s" .page .id | relURL }}">{{ .name }}</a></td>{{ range $c := split .r "" }}<td class="{{ cond (eq $c "Y") "y" (cond (eq $c "N") "n" "q") }}">{{ cond (eq $c "Y") "Yes" (cond (eq $c "N") "No" "Not checked") }}</td>{{ end }}</tr>
+    {{ end }}</tbody></table></div>
+  </section>
+  {{ end }}
   <div class="a-boxes">
     {{ with .Params.setup }}<div class="a-box"><h2>Set up</h2><ol>{{ range . }}<li>{{ . | markdownify }}</li>{{ end }}</ol></div>{{ end }}
     {{ $u := strings.TrimPrefix "/" .RelPermalink }}{{ $tp := where (site.GetPage "/tech").Pages.ByWeight "Params.area.u" $u }}{{ with $tp }}<div class="a-box"><h2>How it works</h2><ul>{{ range . }}<li><a href="{{ .RelPermalink }}">{{ .Title }}</a></li>{{ end }}</ul></div>{{ end }}

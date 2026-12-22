@@ -271,7 +271,8 @@ void visibility_resolve_triangle(uint p_instance, uint p_primitive, vec2 p_frag_
 	// Perspective-correct barycentrics of the pixel centre from the corners' clip positions (homogeneous 2D
 	// rasterization, Olano and Greer 1997): solve sum(b_i * (x_i, y_i, w_i)) ~ (ndc.x, ndc.y, 1). Valid when a corner
 	// is behind the eye, as clipping would leave it.
-	vec2 ndc = p_frag_xy * scene_data_block.data.screen_pixel_size * 2.0 - 1.0;
+	// frag_coord_scale: 1, or with dynamic resolution the render size's part to the view (the scene shader's screen_uv).
+	vec2 ndc = p_frag_xy * implementation_data.frag_coord_scale * scene_data_block.data.screen_pixel_size * 2.0 - 1.0;
 	mat3 m = mat3(clip[0].xyw, clip[1].xyw, clip[2].xyw);
 	vec3 l = inverse(m) * vec3(ndc, 1.0);
 	vec3 b = l / (l.x + l.y + l.z);
@@ -313,9 +314,15 @@ void main() {
 	ivec2 pixel = ivec2(gl_FragCoord.xy);
 	uvec2 id = texelFetch(usampler2D(visibility_ids_texture, SAMPLER_NEAREST_CLAMP), pixel, 0).xy;
 	uint instance = (id.x & 0xFFFFFFu) - 1u;
-	// A GPU-culled MultiMesh record (y bit 31) carries no full primitive: drawn forward, never here.
+	// A GPU-culled MultiMesh record (y bit 31) carries no full primitive: drawn forward, never here. Bit 30: a pixel the
+	// software rasterizer drew (software_raster.glsl), whose normal and roughness the prepass did not write: the
+	// normal-roughness resolve (MODE_RENDER_NORMAL_ROUGHNESS) takes only those.
+#ifdef MODE_RENDER_NORMAL_ROUGHNESS
+	bool mine = id.x != 0u && (id.y & 0xC0000000u) == 0x40000000u && visibility_resolve_elements.data[instance].material == draw_call.instance_index;
+#else
 	bool mine = id.x != 0u && (id.y & 0x80000000u) == 0u && visibility_resolve_elements.data[instance].material == draw_call.instance_index;
-	uvec2 key = mine ? uvec2(instance, id.y) : uvec2(0xFFFFFFFFu);
+#endif
+	uvec2 key = mine ? uvec2(instance, id.y & 0x3FFFFFFFu) : uvec2(0xFFFFFFFFu);
 
 	uvec2 quad_keys[4];
 	quad_keys[0] = subgroupQuadBroadcast(key, 0u);
@@ -325,7 +332,9 @@ void main() {
 	if (quad_keys[0].x == 0xFFFFFFFFu && quad_keys[1].x == 0xFFFFFFFFu && quad_keys[2].x == 0xFFFFFFFFu && quad_keys[3].x == 0xFFFFFFFFu) {
 		discard; // the whole quad: no derivative needs it
 	}
-#if defined(MODE_SEPARATE_SPECULAR)
+#if defined(MODE_RENDER_NORMAL_ROUGHNESS)
+	vec4 own_normal_roughness = vec4(0.0);
+#elif defined(MODE_SEPARATE_SPECULAR)
 	vec4 own_diffuse = vec4(0.0);
 	vec4 own_specular = vec4(0.0);
 #else
@@ -346,7 +355,9 @@ void main() {
 		visibility_resolve_triangle(k.x, k.y, gl_FragCoord.xy);
 		fragment_shader(scene_data_block.data);
 		if (all(equal(k, key))) {
-#if defined(MODE_SEPARATE_SPECULAR)
+#if defined(MODE_RENDER_NORMAL_ROUGHNESS)
+			own_normal_roughness = normal_roughness_output_buffer;
+#elif defined(MODE_SEPARATE_SPECULAR)
 			own_diffuse = diffuse_buffer;
 			own_specular = specular_buffer;
 #else
@@ -360,7 +371,9 @@ void main() {
 	if (!mine) {
 		discard; // another material's pixel: it only lent its lane to the quad's derivatives
 	}
-#if defined(MODE_SEPARATE_SPECULAR)
+#if defined(MODE_RENDER_NORMAL_ROUGHNESS)
+	normal_roughness_output_buffer = own_normal_roughness;
+#elif defined(MODE_SEPARATE_SPECULAR)
 	diffuse_buffer = own_diffuse;
 	specular_buffer = own_specular;
 #else

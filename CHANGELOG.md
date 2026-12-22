@@ -6,6 +6,55 @@ Every pull request adds its entry as a file in `changelog.d/` (see [changelog.d/
 
 ## Unreleased
 
+## build-21375e38 (2026-12-21)
+
+### Fixed
+- Path tracing: empty hit groups (pending slots, the sentinel) are no longer built as shaderless pipeline libraries (VUID-VkRayTracingPipelineCreateInfoKHR-pLibraryInfo-07999); they are the linked pipeline's own groups, with group handles remapped to the same order.
+
+## build-b69c41aa (2026-12-20)
+
+### Fixed
+- Anisotropic materials with a normal map light correctly in raster: the anisotropic lobe now uses a tangent frame squared to the normal-mapped normal, as the path tracer does.
+- Plant impostors and ray planes take the tree leaf shader's per-tree crown tone (and other uniforms left at their shader default), which they read as zero before.
+- Path tracing: a captured plant MultiMesh whose kept records changed dropped out of the traced scene for a frame or two.
+- Far grass seen from behind no longer turns its blended normal towards the ground: raster and path traced far swards take the sun and slope light on both blade faces.
+- Raster grass no longer takes almost the whole sky in the gaps between near blades: an undercoat counts the taller sward's leaves above it, and the ground under the sward sees the sky through every layer (`grass_ground_ao()`, also in TerrainMaterial3D). Far swards are unchanged.
+- GPU MultiMesh culling: a MultiMesh with instance bones (rigged trees) is culled per drawn instance, not per bone record, so its draw no longer skins instances past the last one.
+- Plant sets loaded from the world cache share the trees' bark and moss textures and the ray-plane shader with every other set in the process, as freshly grown sets do, instead of holding a copy each; sets grown on several workers at once share them too.
+- Path tracing: captured MultiMesh copies (grass) run their shader with their own instance transform, as raster does. Every blade of a tile had read the tile's origin as its base and its height off the node, so captured grass shaded a tile at a time and too light.
+- The path tracer's primitive count for MultiMesh records written on the GPU now counts the level of detail each record traces and leaves out culled records, instead of the full mesh for every record.
+- The visibility resolve's shaders compile again since mesh parts landed, and mesh parts are drawn forward instead of resolved.
+- Rigged trees: a branch now rides its parent's bend only as far as its fork (`TreeGenerator.RIG_ATTACH`), so stems that fork low no longer stack each other's whole bends and crowns sway by the measured amounts.
+- Hazel stems follow measured hazel shrubs (thickest stem 6.9 cm at 6.8 m, was 23 cm), so the shrub sways in the wind instead of standing rigid.
+
+### Added
+- Android: the boot splash ring shows from the first frame of a launch. The app draws it natively while the engine starts and hands over to the engine's splash in the same place; the system launch screen takes the splash colour, without an icon.
+- Dynamic resolution for path-traced views under DLSS: the render size moves frame to frame inside fixed buffers to hold a frame-rate target (`rendering/scaling_3d/dynamic_resolution`), keeping reuse history across size changes.
+- `ArrayMesh.ray_planes` / `RenderingServer.mesh_set_parts_ray_planes`: a stand-in the path tracer traces in place of a mesh's parts for far instances of a MultiMesh of it (with `rendering/pathtracing/mesh_lod`), switched per instance at four times the mesh LOD threshold. `PlantGenerator.add_ray_planes` bakes three crossed opacity-micromap planes of a plant's parts; tree far meshes with instanced shoots carry them (`TreeGenerator.ray_planes`, on). The planes carry each side's leaves and the crown's own shade (the shoots' visibility over the planes', with leaf scattering), so far crowns keep the shoots' brightness.
+- Path tracing: grass past the rest distance traces as instances of a few shared rest blades (`render_mode rt_vertex_rest_variants`, `RenderingServer.instance_set_rt_rest_variants()`), each copy through its own rest transform, instead of a captured BLAS per tile. Blades a tile drops at rest take no TLAS row. Hits still shade every blade from its own instance data.
+- Landscape bench: a `--shots` line can set its own DLSS scale (`--realtime=S`), DLSS presets (`--sr-preset`, `--rr-preset`) and timed frames (`--time-frames`), so scale and model A/Bs share one launch.
+- Grass and landscape benches: `--time-ci=TOL` stops a timed window once its median is settled to TOL (fixed `--time-frames` windows unchanged).
+- Merged path-traced MultiMeshes carry their surface's opacity micromap, so cut-out leaves skip the any-hit there too: small MultiMeshes, tree shoots and bamboo twigs under MultiMesh records, and their wind captures.
+- Mobile renderer: SDFGI bounced light (`rendering/global_illumination/sdfgi/mobile/enabled`, off by default). Mobile voxelises the scene into SDFGI's cascades with its own SDF pass, updates the probes as Forward+ does, and every surface reads the probe grid (the per-object lookup Forward+ uses for moving objects; Mobile has no screen-space gather). Cascades are 64 cells (`mobile/cascade_size`, 64 or 128) instead of 128.
+- Mobile renderer: volumetric fog (`rendering/environment/volumetric_fog/mobile/enabled`, off by default). The same froxel fog as Forward+ (sun and its shadow, fog volumes, omni, spot and area lights) in a smaller grid (`mobile/volume_size` 48, `mobile/volume_depth` 32), composited by opaque, transparent and sky passes.
+- Windows release builds can be made with link-time code generation and profile-guided optimisation (`pgo=generate|use`, release workflow `codegen` input) (#581).
+- Path tracer: `rendering/pathtracing/shading_normal_adaptation` (off) keeps normal-mapped detail at grazing views, adapting the shading normal only where its reflection of the view would go below the surface (Iray).
+- Shading language: `render_mode rt_vertex_far_rigid`, a far rest (`rt_vertex_far_rest`) for fields of many small copies such as grass: where the path tracer rests the surface it traces rigid instances of the rest mesh and never builds a tetrahedral cage for it.
+- SSAO visibility-bitmask mode (`rendering/environment/ssao/visibility_bitmask`, off by default; thickness `visibility_bitmask_thickness`): a horizon scan where each depth sample is a slab of finite thickness, so thin geometry such as grass and foliage occludes only what it covers.
+- Rigged trees (TreeWind3D) publish a motion bound from their solved bone poses: GPU MultiMesh culling grows their boxes by it, and cached sun shadow cascades with texels over four times it keep their shadows instead of redrawing them every frame.
+- Weather: `WeatherMap3D.add_gust_front` sends a travelling gust front across the map (a squall's outflow, a train's slipstream): every wind reader, the world contract's `wind_at` and the shaders' `weather_wind` feel it, with a measured rise and decay, a Gaussian across its path and the Wood et al. outflow profile with height.
+
+### Changed
+- Path tracing with `rendering/pathtracing/mesh_lod`: a captured mesh part under MultiMesh records (plants in wind, such as bamboo twigs) is captured only for the records (plants) that keep their motion. Each record rests on its own once out of view past the rest distance with its shadow out of view too, past the capture budget's distance (now counted record by record, nearest first), or, with a declared `GeometryInstance3D.vertex_motion_bound`, once that motion is under four times the mesh LOD threshold on screen. Resting records trace the part's level of detail and far planes.
+- Path tracing with `rendering/pathtracing/mesh_lod`: a MultiMesh of wind-rigged trees (MultiMesh instance bones, such as TreeWind3D's) is captured tree by tree. Each tree keeps its sway until it rests by the same tests as plant parts (out of view with its shadow out of view, past the capture budget's distance, or its `vertex_motion_bound` under the on-screen tolerance); resting trees trace rigid in their bind pose.
+- The vertex capture budget counts a rigged tree as one copy instead of one per bone, and no longer flips captures on and off at its edge.
+- Precheck: every lavapipe launch stops at its first failing log line and after a silence limit (hang), instead of running to its hard timeout.
+- Precheck memory stage: a run that reaches the 1800 s limit after the scene settled is judged on the settled samples it took (at least 8), instead of failing; it still fails when surfaces were pending or too few samples came.
+- With `rendering/pathtracing/mesh_lod`, the path tracer traces each tree in a MultiMesh at the level raster draws it, with raster's thinned and grown shoots (mesh parts under MultiMesh records), instead of every shoot at the nearest tree's level.
+- Scanned normal maps loaded at run time (terrain layers, stones, cliffs, caves, snow, mud, sand) are now BC5 compressed, a quarter of their memory, with `rendering/textures/scans/compress`.
+- Screen-space sun shadows are on by default in Forward+ (`directional_shadow/screen_space_shadows`); they bring near grass closer to the path-traced image.
+- Trees: thin twigs in the shadow-only wood levels are simplified along their axis within the level's error, cutting shadow wood triangles by about a third on trees grown without instanced shoots.
+
 ## build-a82e46af (2026-12-16)
 
 ### Changed

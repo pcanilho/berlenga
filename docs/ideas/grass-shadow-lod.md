@@ -95,3 +95,9 @@ a visual loss in vegetation, so it does not go on by default.
 
 Paulo's pick (card, 13 Dec 21:12Z): ship it opt-in. `directional_shadow/screen_space_shadows` now defaults to off; a
 scene of solid casters (stones, buildings) can turn it on, or `BERLENGA_SCREEN_SPACE_SHADOWS=1` for a test.
+
+Default flipped on (Paulo's pick, card 16 Dec 09:20Z). Measured against the path tracer on the grass bench (16 Dec,
+meadow bands, display space), the near sward was the larger error: raster near +39% brighter than PT with the sun in
+front, +17% with screen-space shadows on (+26% -> +10% with the sun behind), far bands unchanged. With the near-grass
+sky occlusion on main (b448f64573) the near band is +30% off and +7% on. The backlit-leaf darkening above remains the
+known cost. `BERLENGA_SCREEN_SPACE_SHADOWS=0` or the setting turns it off.

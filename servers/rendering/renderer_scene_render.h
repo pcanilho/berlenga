@@ -279,6 +279,9 @@ public:
 	int environment_get_pathtracing_max_bounces(RID p_env) const;
 	RSE::PathtracingDenoiser environment_get_pathtracing_denoiser(RID p_env) const;
 	virtual bool pathtracing_is_used(RID p_env, RID p_viewport) const { return false; }
+	// False when the path tracer draws only its screen overlays from the culled raster list (traced transparency):
+	// the cull then leaves out the raster-only work (pairing, occlusion buffer).
+	virtual bool pathtracing_uses_raster_list() const { return true; }
 	// A raster frame that traces its diffuse GI (docs/ideas/raster-selective-rt-tier.md): the culler gathers the
 	// ray-traced instance lists for it but keeps the raster shadow work.
 	virtual bool raytraced_gi_is_used(RID p_env, RID p_viewport) const { return false; }

@@ -17,6 +17,9 @@
 </details>
 {{ end }}
 {{ end }}
+<div class="pf-side"><p class="navhead">Renderer</p><div class="pf" role="group" aria-label="Renderer" data-pf-pick><button data-pf="" aria-pressed="true">All</button><button data-pf="p" aria-pressed="false">Path traced</button><button data-pf="f" aria-pressed="false">Forward+</button><button data-pf="m" aria-pressed="false">Mobile</button><button data-pf="c" aria-pressed="false">Compatibility</button></div></div>
+<p class="navhead">Platforms</p>
+<ul>{{ with site.GetPage "/mobile" }}<li><a href="{{ .RelPermalink }}" {{ if eq $cur . }}class="on" aria-current="page"{{ end }}>{{ .Title }}</a></li>{{ end }}</ul>
 {{ with site.GetPage "/tech" }}<p class="navhead">Technology</p>
 <ul>
   {{ range .Pages.ByWeight }}<li><a href="{{ .RelPermalink }}" {{ if eq $cur . }}class="on" aria-current="page"{{ end }}>{{ .Title }}</a></li>{{ end }}

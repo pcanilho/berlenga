@@ -96,7 +96,8 @@ transforms inside it, drawn in raster and traced in the path tracer. Target: a d
    records' reach (the farthest a record's mesh reaches from its origin, `MultiMesh.reach` in RD storage), with s the
    scale at the job's deepest band (GPU cull) or the part mesh's deepest level (the owner mesh's AABB). A part draw's
    band starts at band x count x views, as the cull fill writes multi-view jobs.
-7. **Voxel far LOD** (next): Nanite Voxels in UE 5.9 (experimental docs, read 14 Dec): clusters of at most 128 4x4x4
+7. **Far trees: clustered LOD + opacity micromaps** (Paulo's pick 15 Dec 10:24Z, replacing "voxels next"). The research
+   that led to it, kept below, first read the voxel option: Nanite Voxels in UE 5.9 (experimental docs, read 14 Dec): clusters of at most 128 4x4x4
    bricks, chosen per cluster where their error is below the triangles', per-voxel normal distributions sampled
    stochastically, no billboards; the docs say nothing on ray tracing. Repo start point: vegetation_voxel_lod.cpp.
    Research 15 Dec (latest first):
@@ -121,6 +122,129 @@ transforms inside it, drawn in raster and traced in the path tracer. Target: a d
    at this scale uses clustered triangle LOD, OMMs and aggregates. A voxel far LOD here would need its own traced form
    (procedural AABB hit groups over bricks, or a triangle/OMM stand-in), or the path tracer and raster would disagree,
    as UE's shadows do.
+   Plan, from the NVIDIA paper's model mapped onto what the fork has (15 Dec, fork main 8f57f5cc):
+   - Where the path tracer is now. A rested part under records is one merged BLAS of all P part records at the
+     instance's level (the level of the MultiMesh's nearest point), entered once per owner record. Far trees trace
+     every shoot at near-tree detail, which raster thins (step 6). A captured (wind) part is one capture of every
+     owner record's thinned parts at that one level. The merged MultiMesh BLASes carry no opacity micromap
+     (opacity-micromaps.md left merged MultiMeshes as a follow-up), so every leaf hit runs the any-hit.
+   - 7a. **Per-record levels in the path tracer** (the paper's clustered LOD at the granularity the fork already
+     has, raster's thinning bands). Each owner record takes the level raster's cull gives it (multimesh_cull.glsl:
+     the gap to the record's box times the LOD multiplier, against the part mesh's switch lengths scaled by the
+     record), never finer than the instance's. A level's merged BLAS holds the first parts_thinned(P, step, level)
+     part records at that mesh LOD, each grown by sqrt(P / kept) about its origin as the vertex shader grows it; it is
+     shared by every owner record and every instance at that level (one entry per part MultiMesh, surface and level).
+     Hits take the growth back when they put the part record's transform back (FLAG_INSTANCE_XFORM), so vertex()
+     sees what raster's MODEL_MATRIX gives. The path tracer then traces what raster draws, at the paper's 1 px rule
+     (Godot's screen-space edge test).
+   - 7b. **Micromaps on merged MultiMesh BLASes**: a copy's triangles are the source's in order, so the merged
+     BLAS's micromap index buffer is the surface micromap's replicated per copy (as the replicated index buffer is),
+     per mesh LOD (a micromap is baked per LOD index buffer). Two-state on indirect rays (Indiana Jones, Valence).
+   - 7c. **Rigid past an animation cutoff**: the capture holds only the owner records near enough for wind to show
+     (the paper bounds animation error in screen space); farther records take 7a's rested levels.
+     Built (16 Dec). What is captured today: tree parts are not (TreeGenerator's leaf shaders are `rt_vertex_static`);
+     the captured parts under records are PlantGenerator's (bamboo twigs, `rt_vertex_far_rest`). Rigged trees
+     (TreeWind3D, leaves as geometry, `rt_vertex_frozen`) do sway in the path tracer within the wind range: their
+     MultiMesh was captured whole, every tree or none (corrected 16 Dec; split by tree in 7e). Before, such a part was captured or rested as one block per MultiMesh: a stand straddling
+     the capture budget's distance kept every plant's capture, and the planes (7d) stayed out of any captured group.
+     Sources: the paper is unreadable here (ACM fetch fails); summaries give an animation cutoff past which plants
+     become rigid instances, and 1 px edge contraction / 4 px OMM and instance merging tolerances (Jon Peddie,
+     "AMD, Nvidia rework foliage rendering"). Unreal's ray tracing stops evaluating world position offset past a radius
+     (r.RayTracing.Geometry.StaticMeshes.WPO.CullingRadius, 120 m default; instanced meshes not at all by default, as
+     each instance would need its own BLAS; Ray Tracing Performance Guide, UE 5.9). Built per owner record:
+     - `RenderRaytracing::RecordSplit`, once a frame with the capture budget (`_update_capture_budget()`), per owner
+       MultiMesh, under `rendering/pathtracing/mesh_lod`, for parts whose shader may rest: a record rests when out of
+       view past `vertex_capture_rest_distance` and its shadow cannot fall in view either (Paulo, 16 Dec: off-screen
+       trees still cast moving shadows; `_rest_view_sees()` sweeps the box along each shadowing directional light to
+       a box height below its base, and whole instances take the same test under mesh_lod), past the budget's distance (records
+       are the budget's candidates one by one, nearest first), or, with a declared `vertex_motion_bound`, once the
+       bound is under 4 x the LOD threshold on screen (`MeshStorage::motion_rests()`, the planes' 4 px): Paulo's rule
+       (16 Dec), the falloff is the sway's size on screen, so trees and tall plants keep it farther than herbs.
+       Bamboo and other VegetationField3D plants declare no bound yet (asked of the vegetation thread, from their
+       measured wind law), so in view they keep their sway at any distance until the budget.
+     - The capture draws the kept records only: `RTCaptureDraw::record_list` points at their list
+       (`rt_capture_record_lists`, set binding 2) and the vertex stage reads record slot r as the r-th listed record. A
+       different set of records is another capture (`Stamps::records`: rebuilt, not refit); since 7e the last capture
+       and the set it holds (`RTCaptureState::records`) are traced until the new one is recorded.
+     - Hits read the owner record (ASSEMBLY_CUSTOM) through `RTAssemblyRecords::owner_list_address` (48 bytes now), the
+       list stored in whole entries of the same buffer.
+     - The resting records go through `_push_part_levels()` as an uncaptured part does: per-record levels (7a) and the
+       far planes (7d), which now keep a captured group's resting records instead of leaving the whole group.
+     - Lavapipe, 16 moso bamboo (one MultiMesh, 24 twig parts each) from 8 m to 520 m ahead and 4 behind the camera
+       (20-90 m), wind 6 m/s, `RT_RECORD_SPLIT=0` is the before: capture estimate 246 -> 190 MB and traced
+       primitives 3.01 M -> 2.50 M (the 4 behind rest; 12 keep their capture), frames alike but for a frame of wind.
+       With the shadow test, 13 keep it (2.58 M): the nearest plant behind casts its shadow into the view.
+       Under a 60 MB budget the block could not fit, so before every plant rested, the one at 8 m included; now
+       the budget's distance lands at 14.9 m and that plant keeps its capture.
+   - 7e. **Rigged trees split by tree** (16 Dec, Paulo: the sway rule is on screen, with a falloff, and trees and
+     anything bigger keep it farther; "otherwise we get a very different scene"). TreeWind3D trees are one
+     MultiMesh whose records are bones (47-48 a tree, read in a row by each drawn instance), captured whole up to the
+     wind range: a 13.5 M vertex beech is about 0.8 GB of capture a tree. Sources, newest first: Unreal 5.9 Nanite
+     Foliage stops animating trees under a screen size (Animation Min Screen Size, default 0.1) and renders them in
+     their bind pose, and notes virtual shadow maps need animation off in the distance; Epic (forum, July 2026)
+     says instanced skinned meshes are not ray traced and per-tree world position offset BLASes are costly, so limit
+     simulated instances (Dynamic Wind caps active instances, 256 by default); NVIDIA's massive dynamic foliage
+     (HPG 2026, summaries) turns plants past an animation cutoff into single rigid instances, close hero trees still
+     skinned. Built:
+     - The split counts trees, not bone records (`_rt_bone_records()`: a MultiMesh of instance bones whose drawn
+       instances carry no per-copy COLOR/CUSTOM the hit would read by copy). A tree's root bone places its box.
+       Records rest by 7c's tests: out of view past the rest distance with its shadow out of view, past the budget's
+       distance, or TreeWind3D's published `vertex_motion_bound` (its largest sway) under 4 px on screen.
+     - The capture draws the kept trees only (the record list remap now applies to any captured MultiMesh, not only
+       to parts). The resting trees trace rigid in their bind pose: one expanded entry over the surface's own BLAS,
+       one TLAS instance each, placed by its root bone (`PendingMMSurface::rested_records`; never merged).
+     - Fixed with it, in the budget: copies were counted as MultiMesh records, so a 47-bone tree weighed 47 trees
+       and a stand alone filled the budget, resting every grass blade and bamboo in view (reserved "never rest"
+       ran to hundreds of GB). Copies are drawn instances now.
+     - Budget hysteresis: the distance shrinks at once to where the captures fit and grows back only with a tenth of
+       the room to spare. Resting a capture lowers the measured bytes per estimated byte (each entry's fixed
+       overhead), which let it back in: 8 hazels flipped their sixth tree every 11 frames.
+     - A change of set no longer drops the surface: a records-only rebuild keeps the entry's last capture bound
+       (`CaptureBinding::keeps_capture`) and gather reads the set it holds, its complement resting, until the
+       scheduler records the new set. Before, every change of set left the surface out for 1-2 frames (grass and
+       bamboo under 7c too). Far planes follow the held set.
+     - Lavapipe, 8 hazels (1.5 M vertices, 6.6 m) at 6-140 m ahead and 2 behind, 1 GB budget: before, all 8
+       captured, measured 1418 MB over the budget; now 5 kept (45 m), 970 MB, settled with no flips, frames alike.
+       Forced alternation of the kept set every 11 frames: no dropped frame. A beech stand does not get ready on
+       lavapipe (0.8 GB a tree); the 4090 run measures it.
+   - 7d. **Last level, three opacity-micromap planes per plant**: past the coarsest thinned level, a tree becomes
+     three perpendicular quads through its crown with a two-state micromap of its coverage and baked shading per
+     micro-triangle (the paper's final level, used only when cheaper than the triangles at 4 px of error). Raster
+     keeps HLOD impostors there; the planes are the traced form of the same far tree.
+     Paulo's pick (15 Dec 20:18Z, card): the planes, as the paper has them. Built (15 Dec):
+     - Engine: `RenderingServer.mesh_set_parts_ray_planes(mesh, planes_multimesh, error)` / `ArrayMesh.ray_planes`
+       + `ray_planes_error`. The scene cull adds the planes as one more part under records, ray-only (raster's
+       `_fill_render_list` skips it). Per owner record, `MeshStorage::ray_planes_take()` tests the planes' error,
+       scaled by the record, against the gap to the whole plant's box at 4 x the LOD threshold (the paper's 4 px):
+       the planes part enters that record and every other part leaves it out, so exactly one form traces it. Planes
+       stay out for an assembly whose parts are captured (wind; a capture holds every owner record) and without
+       `rendering/pathtracing/mesh_lod`.
+     - Bake: `PlantGenerator.add_ray_planes(mesh, size)`: the parts alone (not the trunk), flattened, rastered
+       orthographically onto planes X, Y, Z through their box centre, 4 x 4 samples a texel. Alpha is the coverage
+       dithered to two states (4 x 4 Bayer), so the runtime opacity micromap bake makes a two-state micromap whose
+       mean opacity is the parts'; albedo, back light and tangent-space normal of the nearest leaf on each side (two
+       atlas rows, the shader picks by FRONT_FACING). Error = the parts' area-weighted mean distance to their nearest
+       plane (a geometric error, as the LOD edge lengths are). Shader keeps the leaf shader's per-tree crown tone
+       (ASSEMBLY_MATRIX hash). Not baked: fire/wear state.
+     - Crown energy (16 Dec, after the first planes came out about a quarter brighter than the shoots on lavapipe,
+       sun and sky alike). Two causes. (1) The bake read the leaf shader's `crown_tint_variation` as 0, since
+       `get_shader_parameter()` is nil for a uniform left at its default: every far tree took the untinted tone
+       (HLOD impostors too). Uniforms now fall back to the shader's default; planes' albedo matches the shoots within
+       1%. (2) The shoots shade each other through the whole crown; three planes only where a ray crosses another
+       plane. As prefiltered occlusion (Lacewell, Burley, Boulos and Shirley 2008), each texel's face scales by the
+       ratio of its leaves' visibility among the shoots (13 sky directions, exact, from 1024 x 1024 depth maps of
+       the parts along each; 512 lit 3-10% more leaves) to the planes' own visibility at the texel (the other two
+       planes' coverage), per side: reflection by the lights on the face's side, back light by those beyond.
+       That ratio alone came out about 15% too dark under the sky: what the shoots intercept they partly scatter on
+       (the path tracer's bounces), so it is taken to the power sqrt(1 - sigma), sigma the leaves' reflectance plus
+       transmittance per channel (Goudriaan 1977's extinction for scattering leaves). Lavapipe, 7 deer-wood beech
+       at 250 m, crown mean sRGB, planes vs shoots: 110/140/90 vs 110/142/84 (shoots launch to launch 1-2 levels);
+       before: 134/155/113 vs 112/141/90. Sun-only checks on lavapipe were unusable (linear output with no sky came
+       out red), so the 4090 A/B judges the sun-lit side.
+     - TreeGenerator: far meshes with instanced shoots call it (`ray_planes`, on); stages plant_sets_v15 /
+       plant_variants_v12 (v13/v10 before the fork-bend rigs merged).
+   Each step: raster and path traced 100% crop against the grown plant, BLAS memory and TLAS counts on the deer wood
+   stand, plant suites.
 8. **Grass and bamboo** (vegetation thread): bamboo twigs as parts on main 2dacd512 (off until step 4).
 
 ## Shared steps (modules/vegetation/plant_parts.h)
