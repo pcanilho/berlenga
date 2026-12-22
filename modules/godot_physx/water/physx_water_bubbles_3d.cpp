@@ -1,0 +1,468 @@
+/**************************************************************************/
+/*  physx_water_bubbles_3d.cpp                                            */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                                BERLENGA                                */
+/*                          https://berlenga.dev                          */
+/**************************************************************************/
+/* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
+/*                                                                        */
+/* This Source Code Form is subject to the terms of the Mozilla Public    */
+/* License, v. 2.0. If a copy of the MPL was not distributed with this    */
+/* file, You can obtain one at https://mozilla.org/MPL/2.0/.              */
+/*                                                                        */
+/* Portions Copyright (c) 2014-present Godot Engine contributors (see     */
+/* AUTHORS.md) and (c) 2007-2014 Juan Linietsky, Ariel Manzur, under the  */
+/* MIT license in LICENSE.txt.                                            */
+/**************************************************************************/
+
+#include "physx_water_bubbles_3d.h"
+
+#include "physx_boat_3d.h"
+#include "physx_buoyancy_3d.h"
+#include "physx_water_surface_3d.h"
+#include "water_body_contacts.h"
+
+#include "core/object/class_db.h"
+#include "modules/world/world_contracts.h"
+#include "scene/3d/camera_3d.h"
+#include "scene/3d/gpu_particles_3d.h"
+#include "scene/3d/physics/rigid_body_3d.h"
+#include "scene/main/viewport.h"
+#include "scene/main/window.h"
+#include "scene/resources/3d/primitive_meshes.h"
+#include "scene/resources/material.h"
+
+namespace {
+
+constexpr float GRAVITY = 9.81f;
+constexpr float WATER_DENSITY = 999.1f; // kg/m3 at 15 C
+constexpr float WATER_KINEMATIC_VISCOSITY = 1.139e-6f; // m2/s at 15 C
+constexpr float SURFACE_TENSION = 0.0735f; // N/m, air-water at 15 C
+constexpr float ATMOSPHERE = 101325.0f; // Pa
+constexpr float HINZE_RADIUS = 0.001f; // m: the spectrum's break (Deane and Stokes 2002)
+constexpr float EXHALE_SECONDS = 1.5f; // the out-breath's share of a 4 s breath (about 1:1.5 in to out)
+constexpr int MAX_PER_TICK = 256;
+
+// Each bubble's age, time to the surface, radius at the surface and rise speed ride in CUSTOM; it grows as it rises
+// (Boyle) and is retired at the surface.
+const char *PARTICLES_SHADER = R"(
+shader_type particles;
+render_mode disable_force;
+
+void process() {
+	CUSTOM.x += DELTA;
+	if (CUSTOM.x >= CUSTOM.y) {
+		ACTIVE = false;
+	}
+	float depth = max(CUSTOM.y - CUSTOM.x, 0.0) * CUSTOM.w;
+	float r = CUSTOM.z * pow(101325.0 / (101325.0 + 9801.0 * depth), 1.0 / 3.0);
+	TRANSFORM[0].xyz = vec3(r, 0.0, 0.0);
+	TRANSFORM[1].xyz = vec3(0.0, r, 0.0);
+	TRANSFORM[2].xyz = vec3(0.0, 0.0, r);
+}
+)";
+
+// An air pocket seen from the water: Fresnel from the water side (relative index 1.333), so the rim past the critical
+// angle (48.6 degrees) is a whole mirror, and the middle mostly lets the view through. The see-through share is
+// hashed away (discard), as everywhere in the engine, and the reflection is a smooth mirror.
+const char *BUBBLE_SHADER = R"(
+shader_type spatial;
+render_mode cull_back, shadows_disabled;
+
+void fragment() {
+	float c = clamp(dot(NORMAL, VIEW), 0.0, 1.0);
+	const float n = 1.333;
+	float s2 = (1.0 - c * c) * n * n;
+	float f = 1.0;
+	if (s2 < 1.0) {
+		float ct = sqrt(1.0 - s2);
+		float rs = (n * c - ct) / (n * c + ct);
+		float rp = (c - n * ct) / (c + n * ct);
+		f = 0.5 * (rs * rs + rp * rp);
+	}
+	ALBEDO = vec3(1.0);
+	METALLIC = 1.0;
+	ROUGHNESS = 0.03;
+	ALPHA = f;
+	ALPHA_HASH_SCALE = 1.0;
+}
+)";
+
+} // namespace
+
+float PhysXWaterBubbles3D::rise_speed(float p_radius) {
+	const float d = 2.0f * MAX(p_radius, 1e-5f);
+	// A solid sphere (surfactant-covered bubble): U^2 Cd(Re) = 4/3 g d, Cd from Schiller and Naumann (Re < 800, then
+	// Newton's 0.44). The left side grows with U, so bisect.
+	float lo = 0.0f;
+	float hi = 3.0f;
+	for (int i = 0; i < 40; i++) {
+		const float u = 0.5f * (lo + hi);
+		const float re = MAX(u * d / WATER_KINEMATIC_VISCOSITY, 1e-6f);
+		const float cd = re < 800.0f ? 24.0f / re * (1.0f + 0.15f * Math::pow(re, 0.687f)) : 0.44f;
+		if (u * u * cd < 4.0f / 3.0f * GRAVITY * d) {
+			lo = u;
+		} else {
+			hi = u;
+		}
+	}
+	const float solid = 0.5f * (lo + hi);
+	// Deformed and spherical-cap bubbles: Mendelson's wave analogy, which tends to 0.707 sqrt(g d) (Davies and Taylor).
+	const float wave = Math::sqrt(2.0f * SURFACE_TENSION / (WATER_DENSITY * d) + GRAVITY * d * 0.5f);
+	return MIN(solid, wave);
+}
+
+float PhysXWaterBubbles3D::radius_at_depth(float p_radius, float p_depth) {
+	return p_radius * Math::pow(ATMOSPHERE / (ATMOSPHERE + WATER_DENSITY * GRAVITY * MAX(p_depth, 0.0f)), 1.0f / 3.0f);
+}
+
+PhysXWaterSurface3D *PhysXWaterBubbles3D::_water() const {
+	PhysXWaterSurface3D *w = Object::cast_to<PhysXWaterSurface3D>(ObjectDB::get_instance(water_id));
+	if (w == nullptr && is_inside_tree() && !water_surface_path.is_empty()) {
+		w = Object::cast_to<PhysXWaterSurface3D>(get_node_or_null(water_surface_path));
+	}
+	return w;
+}
+
+void PhysXWaterBubbles3D::_build() {
+	if (particles != nullptr) {
+		return;
+	}
+	Ref<Shader> process_shader;
+	process_shader.instantiate();
+	process_shader->set_code(PARTICLES_SHADER);
+	Ref<ShaderMaterial> process_material;
+	process_material.instantiate();
+	process_material->set_shader(process_shader);
+
+	Ref<Shader> draw_shader;
+	draw_shader.instantiate();
+	draw_shader->set_code(BUBBLE_SHADER);
+	Ref<ShaderMaterial> draw_material;
+	draw_material.instantiate();
+	draw_material->set_shader(draw_shader);
+
+	Ref<SphereMesh> sphere;
+	sphere.instantiate();
+	sphere->set_radius(1.0f);
+	sphere->set_height(2.0f);
+	sphere->set_radial_segments(10);
+	sphere->set_rings(5);
+	sphere->set_material(draw_material);
+
+	particles = memnew(GPUParticles3D);
+	particles->set_name("Bubbles");
+	particles->set_amount(max_bubbles);
+	particles->set_lifetime(600.0); // retired by the shader at the surface
+	particles->set_emitting(false);
+	particles->set_use_local_coordinates(false);
+	particles->set_process_material(process_material);
+	particles->set_draw_pass_mesh(0, sphere);
+	particles->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+	particles->set_visibility_aabb(AABB(Vector3(-64.0f, -48.0f, -64.0f), Vector3(128.0f, 56.0f, 128.0f)));
+	add_child(particles, false, INTERNAL_MODE_FRONT);
+}
+
+float PhysXWaterBubbles3D::_sample_radius(bool p_breath) {
+	// Inverse of the piecewise power-law spectrum's cumulative count between lo and hi.
+	const float lo = p_breath ? MAX(min_radius, 0.001f) : min_radius;
+	const float hi = p_breath ? max_radius * 4.0f : max_radius;
+	const float a = HINZE_RADIUS;
+	const float m1 = lo < a ? 2.0f * (1.0f / Math::sqrt(lo) - 1.0f / Math::sqrt(MIN(hi, a))) : 0.0f;
+	const float l2 = MAX(lo, a);
+	const float k2 = Math::pow(a, 11.0f / 6.0f) * 3.0f / 7.0f; // continuity at the break
+	const float m2 = hi > a ? k2 * (Math::pow(l2, -7.0f / 3.0f) - Math::pow(hi, -7.0f / 3.0f)) : 0.0f;
+	float u = rng->randf() * (m1 + m2);
+	if (u < m1) {
+		const float inv = 1.0f / Math::sqrt(lo) - 0.5f * u;
+		return 1.0f / (inv * inv);
+	}
+	u -= m1;
+	return Math::pow(Math::pow(l2, -7.0f / 3.0f) - u / k2, -3.0f / 7.0f);
+}
+
+void PhysXWaterBubbles3D::_emit(PhysXWaterSurface3D *p_water, const Vector3 &p_pos, float p_radius, const Vector3 &p_drift) {
+	if (particles == nullptr) {
+		return;
+	}
+	const float surface = p_water->sample_height(p_pos);
+	if (!Math::is_finite(surface) || p_pos.y >= surface) {
+		return;
+	}
+	const float depth = surface - p_pos.y;
+	const float u = rise_speed(p_radius);
+	const float r = radius_at_depth(p_radius, depth);
+	Transform3D xf;
+	xf.basis = Basis().scaled(Vector3(r, r, r));
+	xf.origin = p_pos;
+	particles->emit_particle(xf, Vector3(p_drift.x, u, p_drift.z), Color(1, 1, 1, 1), Color(0.0f, depth / u, p_radius, u),
+			GPUParticles3D::EMIT_FLAG_POSITION | GPUParticles3D::EMIT_FLAG_ROTATION_SCALE | GPUParticles3D::EMIT_FLAG_VELOCITY | GPUParticles3D::EMIT_FLAG_CUSTOM);
+	emitted_total++;
+}
+
+int PhysXWaterBubbles3D::_take(Tracked &r_t, float p_count) {
+	r_t.carry += MAX(p_count, 0.0f);
+	const int n = MIN(int(r_t.carry), MAX_PER_TICK);
+	r_t.carry -= float(int(r_t.carry));
+	return n;
+}
+
+void PhysXWaterBubbles3D::emit_bubble(const Vector3 &p_position, float p_radius) {
+	PhysXWaterSurface3D *w = _water();
+	ERR_FAIL_NULL(w);
+	_build();
+	_emit(w, p_position, CLAMP(p_radius, 1e-5f, 0.1f), w->sample_flow(p_position));
+}
+
+void PhysXWaterBubbles3D::_physics_step(double p_delta) {
+	PhysXWaterSurface3D *w = _water();
+	if (w == nullptr || p_delta <= 0.0) {
+		return;
+	}
+	water_id = w->get_instance_id();
+	_build();
+	const float dt = float(p_delta);
+
+	// Keep the particles' (world-space) draw bounds around the camera.
+	if (Viewport *vp = get_viewport()) {
+		if (Camera3D *cam = vp->get_camera_3d()) {
+			const Vector3 cp = cam->get_global_position();
+			particles->set_global_position(Vector3(cp.x, w->get_global_position().y + w->get_water_level(), cp.z));
+		}
+	}
+
+	// The bodies: world_contact nodes, and the bodies PhysXBuoyancy3D floats.
+	LocalVector<Node3D *> bodies;
+	for (Node *n : get_tree()->get_nodes_in_group(SNAME("world_contact"))) {
+		if (Node3D *n3 = Object::cast_to<Node3D>(n)) {
+			bodies.push_back(n3);
+		}
+	}
+	// The floating bodies and boats, found again about once a second (not every tick: a walk of the whole tree).
+	scan_clock -= dt;
+	if (scan_clock <= 0.0f) {
+		scan_clock = 1.0f;
+		floaters.clear();
+		boats.clear();
+		const TypedArray<Node> fl = get_tree()->get_root()->find_children("*", "PhysXBuoyancy3D", true, false);
+		for (int i = 0; i < fl.size(); i++) {
+			floaters.push_back(Object::cast_to<Node>(fl[i])->get_instance_id());
+		}
+		const TypedArray<Node> bt = get_tree()->get_root()->find_children("*", "PhysXBoat3D", true, false);
+		for (int i = 0; i < bt.size(); i++) {
+			boats.push_back(Object::cast_to<Node>(bt[i])->get_instance_id());
+		}
+	}
+	for (const ObjectID &fid : floaters) {
+		PhysXBuoyancy3D *b = Object::cast_to<PhysXBuoyancy3D>(ObjectDB::get_instance(fid));
+		RigidBody3D *body = b ? b->get_body() : nullptr;
+		if (body && !bodies.has(body)) {
+			bodies.push_back(body);
+		}
+	}
+
+	HashMap<ObjectID, Tracked> next;
+	for (Node3D *n3 : bodies) {
+		if (!n3->is_visible_in_tree()) {
+			continue;
+		}
+		const ObjectID id = n3->get_instance_id();
+		Tracked t;
+		if (const Tracked *last = tracked.getptr(id)) {
+			t = *last;
+		}
+		const Vector3 pos = n3->get_global_position();
+		Vector3 vel;
+		if (RigidBody3D *rb = Object::cast_to<RigidBody3D>(n3)) {
+			vel = rb->get_linear_velocity();
+		} else if (t.had_position) {
+			vel = (pos - t.position) / dt;
+			if (vel.length_squared() > 30.0f * 30.0f) {
+				vel = Vector3(); // teleported
+			}
+		}
+		const Vector2 ext = WorldContracts::body_extent(n3, 0.3f);
+		const float surface = w->sample_height(pos);
+		if (!Math::is_finite(surface)) {
+			t.position = pos;
+			t.had_position = true;
+			t.in_water = false;
+			next.insert(id, t);
+			continue;
+		}
+		const Vector3 flow = w->sample_flow(pos);
+		const float bottom = pos.y - ext.y;
+		const float top = pos.y + ext.y;
+		const bool across = bottom < surface && top > surface;
+		const bool under = top <= surface;
+
+		// Falling in: its underside crossed the surface going down this tick.
+		if (t.had_position && !t.in_water && bottom <= surface && t.position.y - ext.y > surface && vel.y < -1.0f) {
+			t.entry_time = 0.0f;
+			t.entry_speed = -vel.y;
+			const float scale = (ext.x / 0.3f) * (ext.x / 0.3f) * CLAMP(t.entry_speed / 5.0f, 0.0f, 2.0f);
+			const int burst = MIN(int(float(entry_bubbles) * scale), MAX_PER_TICK);
+			for (int i = 0; i < burst; i++) {
+				const Vector3 o(rng->randf_range(-1.0f, 1.0f) * ext.x, rng->randf_range(-1.0f, 0.2f) * ext.y, rng->randf_range(-1.0f, 1.0f) * ext.x);
+				_emit(w, pos + o, _sample_radius(false), flow);
+			}
+		}
+		if (t.entry_time >= 0.0f) {
+			t.entry_time += dt;
+			// The cavity's air along its path while it still sinks fast (pinch-off within about a second).
+			if (t.entry_time < 1.0f && vel.y < -0.5f && pos.y < surface) {
+				const float scale = (ext.x / 0.3f) * (ext.x / 0.3f) * CLAMP(t.entry_speed / 5.0f, 0.0f, 2.0f);
+				const int n = _take(t, float(entry_bubbles) * scale * dt * (1.0f - t.entry_time));
+				for (int i = 0; i < n; i++) {
+					const Vector3 o(rng->randf_range(-0.7f, 0.7f) * ext.x, ext.y * rng->randf_range(0.5f, 1.0f), rng->randf_range(-0.7f, 0.7f) * ext.x);
+					_emit(w, pos + o, _sample_radius(false), flow);
+				}
+			} else if (t.entry_time >= 1.0f) {
+				t.entry_time = -1.0f;
+			}
+		}
+
+		// Breaking the surface: air trapped in the bow wave and the cavity behind, once past the Froude onset.
+		if (across) {
+			const Vector3 rel = vel - flow;
+			const float rise = w->sample_vertical_speed(pos);
+			const float speed = Math::sqrt(rel.x * rel.x + rel.z * rel.z + (vel.y - rise) * (vel.y - rise));
+			const float churn = WaterBodyContacts::foam_for(speed, ext.x, GRAVITY, 1.0f).x;
+			if (churn > 0.0f) {
+				const float area = float(Math::PI) * ext.x * ext.x;
+				const int n = _take(t, entrainment_rate * area * churn * dt);
+				const Vector3 back = Vector3(-rel.x, 0.0f, -rel.z).normalized();
+				const float reach = MIN(ext.x, surface - bottom);
+				for (int i = 0; i < n; i++) {
+					const float ang = rng->randf() * float(Math::TAU);
+					const float rr = Math::sqrt(rng->randf()) * ext.x;
+					Vector3 p(pos.x + Math::cos(ang) * rr, surface - rng->randf() * reach, pos.z + Math::sin(ang) * rr);
+					p += back * ext.x * rng->randf();
+					_emit(w, p, _sample_radius(false), flow);
+				}
+			}
+		}
+
+		// Breathing out, wholly under: the tidal volume at that depth's pressure, over the out-breath, at its top.
+		if (under && breath_volume > 0.0f && bool(n3->get_meta(SNAME("bubble_breath"), false))) {
+			t.breath_clock = Math::fmod(t.breath_clock + dt, breath_period);
+			if (t.breath_clock < EXHALE_SECONDS) {
+				const float depth = surface - top;
+				float volume = breath_volume * 1e-3f * ATMOSPHERE / (ATMOSPHERE + WATER_DENSITY * GRAVITY * depth) * MIN(dt, EXHALE_SECONDS - t.breath_clock) / EXHALE_SECONDS;
+				int count = 0;
+				while (volume > 0.0f && count < MAX_PER_TICK / 4) {
+					const float r0 = _sample_radius(true);
+					const float r = radius_at_depth(r0, depth);
+					volume -= 4.0f / 3.0f * float(Math::PI) * r * r * r;
+					const Vector3 o(rng->randf_range(-0.05f, 0.05f), 0.0f, rng->randf_range(-0.05f, 0.05f));
+					_emit(w, Vector3(pos.x, top, pos.z) + o, r0, flow);
+					count++;
+				}
+			}
+		} else {
+			t.breath_clock = 0.0f;
+		}
+
+		t.position = pos;
+		t.had_position = true;
+		t.in_water = bottom <= surface;
+		next.insert(id, t);
+	}
+
+	// Propellers: their wash carries air down from the surface and out of the blades' low-pressure side.
+	for (const ObjectID &bid : boats) {
+		PhysXBoat3D *boat = Object::cast_to<PhysXBoat3D>(ObjectDB::get_instance(bid));
+		RigidBody3D *body = boat ? boat->get_body() : nullptr;
+		if (!body || boat->get_max_thrust() <= 0.0f) {
+			continue;
+		}
+		const float frac = Math::abs(boat->get_applied_thrust()) / boat->get_max_thrust();
+		if (frac <= 0.0f) {
+			continue;
+		}
+		const Transform3D bx = body->get_global_transform();
+		const Vector3 prop = bx.xform(boat->get_propeller_position());
+		Tracked &t = next[boat->get_instance_id()];
+		const int n_prop = _take(t, propeller_rate * frac * dt);
+		const Vector3 aft = -bx.basis.get_column(2).normalized() * (boat->get_applied_thrust() >= 0.0f ? 1.0f : -1.0f);
+		const Vector3 flow = w->sample_flow(prop);
+		for (int i = 0; i < n_prop; i++) {
+			const Vector3 o(rng->randf_range(-0.15f, 0.15f), rng->randf_range(-0.15f, 0.15f), rng->randf_range(-0.15f, 0.15f));
+			_emit(w, prop + aft * rng->randf() * 2.0f + o, _sample_radius(false), flow);
+		}
+	}
+	tracked = next;
+}
+
+void PhysXWaterBubbles3D::_notification(int p_what) {
+	switch (p_what) {
+		case NOTIFICATION_ENTER_TREE: {
+			emitted_total = 0;
+			tracked.clear();
+			scan_clock = 0.0f;
+			if (!Engine::get_singleton()->is_editor_hint()) {
+				set_physics_process_internal(true);
+			}
+		} break;
+		case NOTIFICATION_EXIT_TREE: {
+			set_physics_process_internal(false);
+			water_id = ObjectID();
+		} break;
+		case NOTIFICATION_INTERNAL_PHYSICS_PROCESS: {
+			_physics_step(get_physics_process_delta_time());
+		} break;
+	}
+}
+
+void PhysXWaterBubbles3D::set_water_surface_path(const NodePath &p_path) {
+	water_surface_path = p_path;
+	water_id = ObjectID();
+}
+
+void PhysXWaterBubbles3D::set_max_bubbles(int p_count) {
+	max_bubbles = CLAMP(p_count, 1, 65536);
+	if (particles != nullptr) {
+		particles->set_amount(max_bubbles);
+	}
+}
+
+void PhysXWaterBubbles3D::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("set_water_surface_path", "path"), &PhysXWaterBubbles3D::set_water_surface_path);
+	ClassDB::bind_method(D_METHOD("get_water_surface_path"), &PhysXWaterBubbles3D::get_water_surface_path);
+	ClassDB::bind_method(D_METHOD("set_max_bubbles", "count"), &PhysXWaterBubbles3D::set_max_bubbles);
+	ClassDB::bind_method(D_METHOD("get_max_bubbles"), &PhysXWaterBubbles3D::get_max_bubbles);
+	ClassDB::bind_method(D_METHOD("set_entrainment_rate", "rate"), &PhysXWaterBubbles3D::set_entrainment_rate);
+	ClassDB::bind_method(D_METHOD("get_entrainment_rate"), &PhysXWaterBubbles3D::get_entrainment_rate);
+	ClassDB::bind_method(D_METHOD("set_entry_bubbles", "count"), &PhysXWaterBubbles3D::set_entry_bubbles);
+	ClassDB::bind_method(D_METHOD("get_entry_bubbles"), &PhysXWaterBubbles3D::get_entry_bubbles);
+	ClassDB::bind_method(D_METHOD("set_propeller_rate", "rate"), &PhysXWaterBubbles3D::set_propeller_rate);
+	ClassDB::bind_method(D_METHOD("get_propeller_rate"), &PhysXWaterBubbles3D::get_propeller_rate);
+	ClassDB::bind_method(D_METHOD("set_breath_period", "seconds"), &PhysXWaterBubbles3D::set_breath_period);
+	ClassDB::bind_method(D_METHOD("get_breath_period"), &PhysXWaterBubbles3D::get_breath_period);
+	ClassDB::bind_method(D_METHOD("set_breath_volume", "litres"), &PhysXWaterBubbles3D::set_breath_volume);
+	ClassDB::bind_method(D_METHOD("get_breath_volume"), &PhysXWaterBubbles3D::get_breath_volume);
+	ClassDB::bind_method(D_METHOD("set_min_radius", "radius"), &PhysXWaterBubbles3D::set_min_radius);
+	ClassDB::bind_method(D_METHOD("get_min_radius"), &PhysXWaterBubbles3D::get_min_radius);
+	ClassDB::bind_method(D_METHOD("set_max_radius", "radius"), &PhysXWaterBubbles3D::set_max_radius);
+	ClassDB::bind_method(D_METHOD("get_max_radius"), &PhysXWaterBubbles3D::get_max_radius);
+	ClassDB::bind_method(D_METHOD("get_emitted_count"), &PhysXWaterBubbles3D::get_emitted_count);
+	ClassDB::bind_method(D_METHOD("emit_bubble", "position", "radius"), &PhysXWaterBubbles3D::emit_bubble);
+	ClassDB::bind_static_method("PhysXWaterBubbles3D", D_METHOD("rise_speed", "radius"), &PhysXWaterBubbles3D::rise_speed);
+	ClassDB::bind_static_method("PhysXWaterBubbles3D", D_METHOD("radius_at_depth", "radius", "depth"), &PhysXWaterBubbles3D::radius_at_depth);
+
+	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "water_surface_path", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "PhysXWaterSurface3D"), "set_water_surface_path", "get_water_surface_path");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "max_bubbles", PROPERTY_HINT_RANGE, "1,65536,1"), "set_max_bubbles", "get_max_bubbles");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "entrainment_rate", PROPERTY_HINT_RANGE, "0,5000,1,or_greater"), "set_entrainment_rate", "get_entrainment_rate");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "entry_bubbles", PROPERTY_HINT_RANGE, "0,2000,1,or_greater"), "set_entry_bubbles", "get_entry_bubbles");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "propeller_rate", PROPERTY_HINT_RANGE, "0,5000,1,or_greater"), "set_propeller_rate", "get_propeller_rate");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "breath_period", PROPERTY_HINT_RANGE, "0.5,20,0.1,suffix:s"), "set_breath_period", "get_breath_period");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "breath_volume", PROPERTY_HINT_RANGE, "0,3,0.01,suffix:L"), "set_breath_volume", "get_breath_volume");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "min_radius", PROPERTY_HINT_RANGE, "0.0001,0.01,0.0001,suffix:m"), "set_min_radius", "get_min_radius");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "max_radius", PROPERTY_HINT_RANGE, "0.0005,0.05,0.0001,suffix:m"), "set_max_radius", "get_max_radius");
+}
+
+PhysXWaterBubbles3D::PhysXWaterBubbles3D() {
+	rng.instantiate();
+	rng->set_seed(0x6275626cULL);
+}

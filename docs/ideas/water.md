@@ -1528,8 +1528,8 @@ ones further up.
 - **Compared (960x540, 16 spp, 16 to 32 frames):** water column and rock within about 10% between
   raster and path tracing. Raster's floor is darker and has no caustics; its mirror past the
   critical angle only shows what is on screen. Shots: /mnt/project-files/fork/water/underwater/.
-- **Not built:** raster light shafts, raster caustics, fog on transparent objects under water in
-  raster, bubbles. With several cameras the node follows the active one.
+- **Not built:** fog on transparent objects under water in raster. Raster light shafts ("Light shafts
+  through the waves") and bubbles ("Bubbles") came on 22 Dec. With several cameras the node follows the active one.
 
 ## Step 5f: directional spreading and a shared-memory FFT (10 Nov, audit item 5)
 
@@ -2304,6 +2304,39 @@ is what stretches the pattern into shafts along the sun. Capped at 64 like the m
 lookup fades (the map's edge and the grid's last eighth, and from 3 to 8 reference depths down, where the
 sun's 0.53 degree disc blurs the pattern, as the bed lookup already assumes). One texture read per step, inside the existing march and its budget (0.5 ms fog); nothing
 changes when off. The path tracer needs nothing.
+
+## Bubbles (22 Dec, visual gap backlog)
+
+Under the water nothing rose: no trail behind a swimmer or a boat, no burst where something fell in. The plume
+under whitecaps is drawn by the water shader as milkiness (`bubbles_under`); single bubbles were missing.
+
+Research (latest first): shipped open worlds show bubbles as particles emitted by swimmers, divers, hulls and
+splashes (no 2024-2026 talk on how; the backlog item notes divers' and boats' trails). The physics is old and
+measured:
+- Where air is trapped: Ihmsen et al. 2012 (Unified Spray, Foam and Bubbles) spawn trapped air where the water's
+  relative velocity is high and kinetic energy large; for a body breaking the surface that is the Froude onset our
+  white water already uses (`WaterBodyContacts::foam_for`, Ageorges et al. 2019).
+- Size spectrum under breaking waves: Deane and Stokes 2002 (Nature 418): count per radius goes as a^-3/2 below the
+  Hinze scale (about 1 mm, fragmentation by turbulence stops) and a^-10/3 above it.
+- Rise speed (Clift, Grace and Weber 1978; the 2025 review Gas bubble dynamics, arXiv 2501.02988): natural water carries
+  surfactants that make small bubbles' interfaces rigid, so they rise like solid spheres (Schiller and Naumann
+  1933 drag): about 0.1 m/s at 1 mm across, 0.2 m/s at 2 mm. Larger ones deform, and Mendelson's 1967 wave
+  analogy sqrt(2 sigma / (rho d) + g d / 2) takes over (0.23 m/s at 5 mm, 0.707 sqrt(g d) for caps, Davies and
+  Taylor 1950). We take the smaller of the two.
+- Growth on the way up: Boyle, r ~ p^-1/3 (a bubble from 10 m comes up 26% wider).
+- Breath: 15 breaths a minute and a 0.5 L tidal volume at rest, compressed to the depth's pressure.
+- Look: an air pocket seen from water reflects totally past 48.6 degrees from its axis (silver rim), and lets the
+  view through its middle.
+
+What we build: `PhysXWaterBubbles3D`, one GPUParticles3D per water body, emitted from the CPU (`emit_particle`)
+for bodies breaking the surface (`entrainment_rate`), falling in (`entry_bubbles` and the cavity's air while it
+sinks), PhysXBoat3D propellers (`propeller_rate`) and bodies with the meta `bubble_breath`. Each particle carries
+its time to the surface, radius and rise speed; the particle shader grows it by Boyle and retires it at the
+surface. The draw mesh is a small sphere with water-side Fresnel as a mirror and the see-through share hashed away
+(discard), so raster and the path tracer draw the same bubbles. The rates per area are not measured (no source
+gives bubble counts per body); they are settings. Cost: a few thousand ten-segment spheres, inside the 0.1 ms
+budget. Left out: the zigzag of millimetre bubbles (path instability above Re about 600) and bubbles from
+plunging breakers, which the plume shading covers.
 
 ## Clear water you can see into, shadowed (15 Nov, research for Paulo)
 
