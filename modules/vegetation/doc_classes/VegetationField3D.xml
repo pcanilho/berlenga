@@ -507,6 +507,9 @@
 		<member name="obstacles" type="PackedVector4Array" setter="set_obstacles" getter="get_obstacles" default="PackedVector4Array()">
 			Rocks on the ground that no plant grows through: each a disc (x, ground y, z, radius), the radius where the rock meets the soil, for example from [method TerrainGenerator3D.get_boulders]. A ground plant's stem keeps 3 cm off a rock, a tree's trunk foot and a log's length keep clear of it. A ground plant's leaves reach at most 8 cm in over a rock's foot: one that would reach farther grows smaller and leans away from the rock (down to 45% of its size), or is not placed. Give the widest radius of a rock that bulges out above the soil. Give the same list to the [GrassField3D] layers. Takes effect at the next [method populate].
 		</member>
+		<member name="plant_survey" type="Resource" setter="set_plant_survey" getter="get_plant_survey">
+			Known plants ([PlantSurvey]): each record is placed where it stands as the nearest variant of its species by height and crown form, scaled to its height, and the generated pattern keeps clear of it. A [member PlantSurvey.complete] survey stands in for the generated plants of crowned species inside its area. Mounds, colonnades and logs take no records. Taken at the next [method populate].
+		</member>
 		<member name="rock_field" type="NodePath" setter="set_rock_field" getter="get_rock_field" default="NodePath(&quot;&quot;)">
 			A [RockField3D] whose stones the plants keep out of, as [member obstacles] does, fetched with [method RockField3D.get_obstacles] round each tile just before it is placed and kept in 32 m chunks: no world-wide list of every stone is made, and only the rock cells near the tiles are placed. The placements are the same as with that rock field's stones given as [member obstacles]. Both can be set: the plants keep out of both. Setting it fetches the stones again.
 		</member>

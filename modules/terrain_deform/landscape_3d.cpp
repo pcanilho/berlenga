@@ -821,6 +821,7 @@ uint64_t Landscape3D::_draw_key(uint32_t p_id, int p_mask) const {
 
 void Landscape3D::_release_chunk(int p_chunk) {
 	Chunk &c = chunks[p_chunk];
+	_free_wall(c);
 	if (c.instance.is_valid()) {
 		RS::get_singleton()->free_rid(c.instance);
 		c.instance = RID();
@@ -969,7 +970,8 @@ void Landscape3D::_apply_target() {
 }
 
 uint64_t Landscape3D::_mesh_key(int p_chunk, int p_level, int p_mask) const {
-	return (uint64_t(chunks[p_chunk].gen) << 36) | (uint64_t(p_chunk) << 12) | (uint64_t(p_level) << 9) | uint64_t(p_mask);
+	// gen 23 bits, chunk 23, level 3, mask 14 (edges, cliff relief, breaklines); bit 63 is the tiles' own.
+	return (uint64_t(chunks[p_chunk].gen & 0x7FFFFF) << 40) | (uint64_t(p_chunk & 0x7FFFFF) << 17) | (uint64_t(p_level) << 14) | uint64_t(p_mask & 0x3FFF);
 }
 
 // Vertex data of one chunk mesh, ready for the renderer. Reads only the grid and the indices, so it runs on worker
@@ -1928,6 +1930,10 @@ void Landscape3D::_build_surface(MeshJob &r_job) const {
 		_build_cliff_surface(r_job);
 		return;
 	}
+	if (r_job.mask & MASK_LINES) {
+		_build_breakline_surface(r_job);
+		return;
+	}
 	const int cx = r_job.chunk % cw;
 	const int cz = r_job.chunk / cw;
 	const int s = 1 << r_job.level;
@@ -1972,6 +1978,536 @@ void Landscape3D::_build_surface(MeshJob &r_job) const {
 	r_job.triangles = int(ia.size() / 3);
 }
 
+/* Breaklines (docs/ideas/survey-terrain.md, item 3) */
+
+// The lines cut into segments, and per chunk the segments within a grid step of it. An open line's ends take the
+// mean of their top and bottom, so its wall tapers to nothing there and the ground past the end is whole.
+void Landscape3D::_build_breaklines() {
+	bl_segs.clear();
+	chunk_bl.clear();
+	bl_line_materials.clear();
+	if (breaklines.is_empty() || cw <= 0 || ch <= 0) {
+		return;
+	}
+	if (bl_default_material.is_null()) {
+		// Concrete at the albedo of TerrainMaterial3D's concrete slot (sRGB 0.59: aged concrete about 0.25 to 0.40,
+		// US EPA Cool Pavements compendium, Table 2; pavers 0.23 in situ, Karam et al. 2024).
+		Ref<StandardMaterial3D> m;
+		m.instantiate();
+		m->set_albedo(Color(0.59, 0.584, 0.567));
+		m->set_roughness(0.9);
+		bl_default_material = m;
+	}
+	const real_t size = chunk_quads * spacing;
+	for (int li = 0; li < breaklines.size(); li++) {
+		const Ref<TerrainBreakline> bl = breaklines[li];
+		bl_line_materials.push_back(bl.is_valid() && bl->get_material().is_valid() ? bl->get_material()->get_rid() : bl_default_material->get_rid());
+		if (bl.is_null()) {
+			continue;
+		}
+		const PackedVector2Array pts = bl->get_points();
+		const PackedFloat32Array top = bl->get_top();
+		const PackedFloat32Array bottom = bl->get_bottom();
+		const int n = pts.size();
+		if (n < 2) {
+			continue;
+		}
+		if (top.size() != n || bottom.size() != n) {
+			WARN_PRINT(vformat("Landscape3D: breakline %d has %d points but %d top and %d bottom heights; left out.", li, n, top.size(), bottom.size()));
+			continue;
+		}
+		const bool closed = bl->is_closed() && n >= 3;
+		// The line's points with their heights; an open line gets a point a grid step in from each end (or half its
+		// first or last segment, if shorter) carrying the end's heights, and its ends take their mean: the wall
+		// tapers to nothing over that last step.
+		LocalVector<Vector2> lp;
+		LocalVector<float> lt, lb;
+		for (int k = 0; k < n; k++) {
+			lp.push_back(pts[k]);
+			lt.push_back(MAX(top[k], bottom[k]));
+			lb.push_back(bottom[k]);
+		}
+		if (!closed) {
+			const real_t in0 = MIN(spacing, 0.5 * lp[0].distance_to(lp[1]));
+			const Vector2 p0 = lp[0] + (lp[1] - lp[0]).normalized() * in0;
+			const int m = int(lp.size());
+			const real_t in1 = MIN(spacing, 0.5 * lp[m - 1].distance_to(lp[m - 2]));
+			const Vector2 p1 = lp[m - 1] + (lp[m - 2] - lp[m - 1]).normalized() * in1;
+			lp.insert(m - 1, p1);
+			lt.insert(m - 1, lt[m - 1]);
+			lb.insert(m - 1, lb[m - 1]);
+			lp.insert(1, p0);
+			lt.insert(1, lt[0]);
+			lb.insert(1, lb[0]);
+			const int e = int(lp.size()) - 1;
+			lt[0] = lb[0] = 0.5f * (lt[0] + lb[0]);
+			lt[e] = lb[e] = 0.5f * (lt[e] + lb[e]);
+		}
+		const int np = int(lp.size());
+		const int count = closed ? np : np - 1;
+		for (int k = 0; k < count; k++) {
+			TerrainBreaklineMesh::Segment s;
+			const int k1 = (k + 1) % np;
+			s.a = lp[k];
+			s.b = lp[k1];
+			if (s.a.distance_to(s.b) < 1e-3f) {
+				continue;
+			}
+			s.top_a = lt[k];
+			s.bottom_a = lb[k];
+			s.top_b = lt[k1];
+			s.bottom_b = lb[k1];
+			s.line = li;
+			const int si = int(bl_segs.size());
+			bl_segs.push_back(s);
+			const Vector2 lo = Vector2(MIN(s.a.x, s.b.x), MIN(s.a.y, s.b.y)) - origin - Vector2(spacing, spacing);
+			const Vector2 hi = Vector2(MAX(s.a.x, s.b.x), MAX(s.a.y, s.b.y)) - origin + Vector2(spacing, spacing);
+			const int x0 = CLAMP(int(Math::floor(lo.x / size)), 0, cw - 1), x1 = CLAMP(int(Math::floor(hi.x / size)), 0, cw - 1);
+			const int z0 = CLAMP(int(Math::floor(lo.y / size)), 0, ch - 1), z1 = CLAMP(int(Math::floor(hi.y / size)), 0, ch - 1);
+			if (hi.x < 0.0 || hi.y < 0.0 || lo.x > cw * size || lo.y > ch * size) {
+				continue;
+			}
+			for (int z = z0; z <= z1; z++) {
+				for (int x = x0; x <= x1; x++) {
+					// The chunk's square grown by a step, against the segment (Liang-Barsky).
+					const Vector2 r0 = origin + Vector2(x * size - spacing, z * size - spacing);
+					const Vector2 r1 = r0 + Vector2(size + 2.0 * spacing, size + 2.0 * spacing);
+					const Vector2 d = s.b - s.a;
+					real_t t0 = 0.0, t1 = 1.0;
+					bool in = true;
+					const real_t pp[4] = { -d.x, d.x, -d.y, d.y };
+					const real_t qq[4] = { s.a.x - r0.x, r1.x - s.a.x, s.a.y - r0.y, r1.y - s.a.y };
+					for (int e = 0; e < 4 && in; e++) {
+						if (Math::abs(pp[e]) < 1e-12) {
+							in = qq[e] >= 0.0;
+						} else {
+							const real_t r = qq[e] / pp[e];
+							if (pp[e] < 0.0) {
+								t0 = MAX(t0, r);
+							} else {
+								t1 = MIN(t1, r);
+							}
+							in = t0 <= t1;
+						}
+					}
+					if (in) {
+						chunk_bl[z * cw + x].push_back(si);
+					}
+				}
+			}
+		}
+	}
+}
+
+// Grid points within a step of a line take the line's height on their side (the nearest segment's): a surveyed
+// height grid smears a wall over a cell, and this moves the natural ground to the hard edge, as 3dfier's stitching
+// moves soft heights to hard ones (Ledoux et al. 2021). Points (p_x0 + i, p_z0 + j), rows p_stride apart.
+void Landscape3D::_stamp_breaklines(float *r_h, int p_stride, int p_x0, int p_z0, int p_w, int p_h) const {
+	if (bl_segs.is_empty()) {
+		return;
+	}
+	LocalVector<float> best;
+	for (const TerrainBreaklineMesh::Segment &s : bl_segs) {
+		const Vector2 lo = (Vector2(MIN(s.a.x, s.b.x), MIN(s.a.y, s.b.y)) - origin) / spacing - Vector2(1, 1);
+		const Vector2 hi = (Vector2(MAX(s.a.x, s.b.x), MAX(s.a.y, s.b.y)) - origin) / spacing + Vector2(1, 1);
+		const int i0 = MAX(int(Math::ceil(lo.x)) - p_x0, 0), i1 = MIN(int(Math::floor(hi.x)) - p_x0, p_w - 1);
+		const int j0 = MAX(int(Math::ceil(lo.y)) - p_z0, 0), j1 = MIN(int(Math::floor(hi.y)) - p_z0, p_h - 1);
+		if (i0 > i1 || j0 > j1) {
+			continue;
+		}
+		if (best.is_empty()) {
+			best.resize(size_t(p_w) * p_h);
+			for (float &b : best) {
+				b = 1e30f;
+			}
+		}
+		for (int j = j0; j <= j1; j++) {
+			for (int i = i0; i <= i1; i++) {
+				const Vector2 p = origin + Vector2(p_x0 + i, p_z0 + j) * spacing;
+				float t;
+				const float d = TerrainBreaklineMesh::distance(s, p, t);
+				float &b = best[size_t(j) * p_w + i];
+				if (d >= float(spacing) || d >= b) {
+					continue;
+				}
+				b = d;
+				r_h[size_t(j) * p_stride + i] = s.side(p) >= 0.0f ? s.top(t) : s.bottom(t);
+			}
+		}
+	}
+}
+
+// Cuts the chunk's triangles p_idx (vertex rows of chunk_quads >> p_level + 1, at p_verts, chunk-local) along its
+// breaklines: each crossed triangle becomes convex pieces whose sides follow the lines (hard breaklines: constrained
+// edges whose heights come from the line, ArcGIS terrain datasets; Kidner et al. 2000), each piece taking the line's
+// top or bottom on its side. A point on a side whose neighbour draws no lines (p_mask & MASK_LINES_SIDE << side)
+// takes the neighbour's edge height on both sides, so the wall closes there and the seam is whole. The walls between
+// the cut points go to r_wall_* (triangles, with their line per triangle), when given.
+void Landscape3D::_breakline_triangles(int p_chunk, int p_level, int p_mask, const LocalVector<int> &p_idx, const Vector3 *p_verts, const Vector3 *p_norms, LocalVector<Vector3> &r_verts, LocalVector<Vector3> &r_norms, LocalVector<int> &r_idx, LocalVector<Vector3> *r_wall_verts, LocalVector<Vector3> *r_wall_norms, LocalVector<Vector2> *r_wall_uvs, LocalVector<int> *r_wall_lines) const {
+	using namespace TerrainBreaklineMesh;
+	const int cx = p_chunk % cw, cz = p_chunk / cw;
+	const int s = 1 << p_level;
+	const int n = chunk_quads >> p_level;
+	const int row = n + 1;
+	const real_t step = s * spacing;
+	const real_t span = n * step;
+	const Vector2 corner = origin + Vector2(cx * chunk_quads, cz * chunk_quads) * spacing;
+	r_idx.clear();
+	const LocalVector<int> *ids = chunk_bl.getptr(p_chunk);
+	if (!ids) {
+		r_idx = p_idx;
+		return;
+	}
+	LocalVector<Segment> ls;
+	for (int id : *ids) {
+		Segment g = bl_segs[id];
+		g.a -= corner;
+		g.b -= corner;
+		ls.push_back(g);
+	}
+	// The edge height of a side drawn without lines (the neighbour's plain edge: its own step, doubled when coarser).
+	auto taper = [&](const Vector2 &p, float &r_hh) -> bool {
+		for (int sd = 0; sd < 4; sd++) {
+			if (!(p_mask & (MASK_LINES_SIDE << sd))) {
+				continue;
+			}
+			const real_t e = spacing * 1e-3;
+			const bool on = (sd == 0 && Math::abs(p.y) < e) || (sd == 1 && Math::abs(p.x - span) < e) || (sd == 2 && Math::abs(p.y - span) < e) || (sd == 3 && Math::abs(p.x) < e);
+			if (!on) {
+				continue;
+			}
+			const int es = s * ((p_mask & (1 << sd)) ? 2 : 1);
+			const real_t u = (sd == 0 || sd == 2) ? p.x : p.y;
+			const int k = CLAMP(int(Math::floor(u / (es * spacing))), 0, MAX(0, chunk_quads / es - 1));
+			const float f = float(CLAMP(u / (es * spacing) - k, real_t(0.0), real_t(1.0)));
+			const int fixed = (sd == 0 || sd == 3) ? 0 : chunk_quads;
+			int ax, az, bx, bz;
+			if (sd == 0 || sd == 2) {
+				ax = cx * chunk_quads + k * es;
+				bx = ax + es;
+				az = bz = cz * chunk_quads + fixed;
+			} else {
+				az = cz * chunk_quads + k * es;
+				bz = az + es;
+				ax = bx = cx * chunk_quads + fixed;
+			}
+			r_hh = Math::lerp(_h(ax, az), _h(bx, bz), f);
+			return true;
+		}
+		return false;
+	};
+	struct WallPoint {
+		int seg;
+		float t;
+		Vector2 p;
+		float top, bottom;
+	};
+	LocalVector<WallPoint> wall_points;
+	r_verts.resize(row * row);
+	memcpy(r_verts.ptr(), p_verts, sizeof(Vector3) * row * row);
+	if (p_norms) {
+		r_norms.resize(row * row);
+		memcpy(r_norms.ptr(), p_norms, sizeof(Vector3) * row * row);
+	}
+	LocalVector<int> cand;
+	LocalVector<Piece> pieces;
+	LocalVector<int> pv;
+	for (uint32_t t = 0; t + 2 < p_idx.size(); t += 3) {
+		const int va = p_idx[t], vb = p_idx[t + 1], vc = p_idx[t + 2];
+		const Vector2 pa(p_verts[va].x, p_verts[va].z), pb(p_verts[vb].x, p_verts[vb].z), pc(p_verts[vc].x, p_verts[vc].z);
+		cand.clear();
+		for (uint32_t k = 0; k < ls.size(); k++) {
+			if (touches(ls[k], pa, pb, pc)) {
+				cand.push_back(int(k));
+			}
+		}
+		if (cand.is_empty()) {
+			r_idx.push_back(va);
+			r_idx.push_back(vb);
+			r_idx.push_back(vc);
+			continue;
+		}
+		Piece tri;
+		const int vs[3] = { va, vb, vc };
+		for (int k = 0; k < 3; k++) {
+			Vertex v;
+			v.p = Vector2(p_verts[vs[k]].x, p_verts[vs[k]].z);
+			v.grid = vs[k];
+			tri.push_back(v);
+		}
+		pieces.clear();
+		cut(tri, ls.ptr(), cand.ptr(), int(cand.size()), pieces);
+		const real_t area = (pb - pa).cross(pc - pa);
+		for (Piece &pc_ : pieces) {
+			snap(pc_, ls.ptr(), cand.ptr(), int(cand.size()));
+			bool top = false;
+			side_of(pc_, ls.ptr(), top);
+			pv.clear();
+			for (const Vertex &v : pc_) {
+				if (v.seg < 0) {
+					pv.push_back(v.grid);
+					continue;
+				}
+				const Segment &g = ls[v.seg];
+				float hh;
+				float ht = g.top(v.t), hb = g.bottom(v.t);
+				if (taper(v.p, hh)) {
+					ht = hb = hh;
+				}
+				hh = top ? ht : hb;
+				pv.push_back(int(r_verts.size()));
+				r_verts.push_back(Vector3(v.p.x, hh, v.p.y));
+				if (p_norms) {
+					// The triangle's normals, barycentric at the point.
+					const real_t wa = (pb - v.p).cross(pc - v.p) / area, wb = (pc - v.p).cross(pa - v.p) / area;
+					const real_t wc = 1.0 - wa - wb;
+					r_norms.push_back((p_norms[va] * wa + p_norms[vb] * wb + p_norms[vc] * wc).normalized());
+				}
+				wall_points.push_back({ v.seg, v.t, v.p, ht, hb });
+			}
+			for (uint32_t k = 1; k + 1 < pv.size(); k++) {
+				const Vector2 a2(r_verts[pv[0]].x, r_verts[pv[0]].z), b2(r_verts[pv[k]].x, r_verts[pv[k]].z), c2(r_verts[pv[k + 1]].x, r_verts[pv[k + 1]].z);
+				if (Math::abs((b2 - a2).cross(c2 - a2)) < 1e-9) {
+					continue;
+				}
+				r_idx.push_back(pv[0]);
+				r_idx.push_back(pv[k]);
+				r_idx.push_back(pv[k + 1]);
+			}
+		}
+	}
+	if (!r_wall_verts || wall_points.is_empty()) {
+		return;
+	}
+	struct ByLine {
+		_FORCE_INLINE_ bool operator()(const WallPoint &a, const WallPoint &b) const { return a.seg != b.seg ? a.seg < b.seg : a.t < b.t; }
+	};
+	wall_points.sort_custom<ByLine>();
+	for (uint32_t i = 0; i + 1 < wall_points.size(); i++) {
+		const WallPoint &q0 = wall_points[i];
+		const WallPoint &q1 = wall_points[i + 1];
+		if (q0.seg != q1.seg || q1.t - q0.t < 1e-6f) {
+			continue;
+		}
+		if (q0.top - q0.bottom < 1e-4f && q1.top - q1.bottom < 1e-4f) {
+			continue; // closed here (an open end, a side drawn without lines)
+		}
+		const Segment &g = ls[q0.seg];
+		const Vector2 d = (g.b - g.a).normalized();
+		const Vector3 nn(d.y, 0.0, -d.x); // facing the bottom side
+		const float len = (g.b - g.a).length();
+		const Vector3 t0(q0.p.x, q0.top, q0.p.y), t1(q1.p.x, q1.top, q1.p.y), b0(q0.p.x, q0.bottom, q0.p.y), b1(q1.p.x, q1.bottom, q1.p.y);
+		// Clockwise seen from the bottom side (the front faces here).
+		const Vector3 tri[6] = { t0, b1, t1, t0, b0, b1 };
+		const Vector2 uv[6] = { Vector2(q0.t * len, 0.0), Vector2(q1.t * len, q1.top - q1.bottom), Vector2(q1.t * len, 0.0), Vector2(q0.t * len, 0.0), Vector2(q0.t * len, q0.top - q0.bottom), Vector2(q1.t * len, q1.top - q1.bottom) };
+		for (int k = 0; k < 6; k += 3) {
+			if ((tri[k + 1] - tri[k]).cross(tri[k + 2] - tri[k]).length_squared() < 1e-12) {
+				continue;
+			}
+			for (int j = 0; j < 3; j++) {
+				r_wall_verts->push_back(tri[k + j]);
+				if (r_wall_norms) {
+					r_wall_norms->push_back(nn);
+				}
+				if (r_wall_uvs) {
+					r_wall_uvs->push_back(uv[k + j]);
+				}
+			}
+			if (r_wall_lines) {
+				r_wall_lines->push_back(g.line);
+			}
+		}
+	}
+}
+
+// A chunk drawn with its breaklines: the grid as _build_surface makes it, its triangles cut along the lines, and the
+// walls as surfaces of their own, one per material.
+void Landscape3D::_build_breakline_surface(MeshJob &r_job) const {
+	const int cx = r_job.chunk % cw;
+	const int cz = r_job.chunk / cw;
+	const int s = 1 << r_job.level;
+	const int n = chunk_quads >> r_job.level;
+	const int row = n + 1;
+	LocalVector<Vector3> gv, gn;
+	gv.resize(row * row);
+	gn.resize(row * row);
+	for (int j = 0; j <= n; j++) {
+		for (int i = 0; i <= n; i++) {
+			const int x = cx * chunk_quads + i * s;
+			const int z = cz * chunk_quads + j * s;
+			gv[j * row + i] = Vector3((MIN(x, this->vw - 1) - cx * chunk_quads) * spacing, _h(x, z), (MIN(z, vh - 1) - cz * chunk_quads) * spacing);
+			gn[j * row + i] = _normal(x, z);
+		}
+	}
+	LocalVector<int> idx, kept;
+	_crease_indices(cx, cz, r_job.level, r_job.mask & 15, idx);
+	if (const LocalVector<uint8_t> *hl = chunk_holes.getptr(r_job.chunk)) {
+		for (uint32_t t = 0; t < idx.size(); t += 3) {
+			if (!_hole_tri(hl, r_job.level, idx[t], idx[t + 1], idx[t + 2])) {
+				kept.push_back(idx[t]);
+				kept.push_back(idx[t + 1]);
+				kept.push_back(idx[t + 2]);
+			}
+		}
+	} else {
+		kept = idx;
+	}
+	LocalVector<Vector3> verts, norms, wv, wn;
+	LocalVector<Vector2> wuv;
+	LocalVector<int> ia, wl;
+	_breakline_triangles(r_job.chunk, r_job.level, r_job.mask, kept, gv.ptr(), gn.ptr(), verts, norms, ia, &wv, &wn, &wuv, &wl);
+	PackedVector3Array pv, pn;
+	pv.resize(verts.size());
+	pn.resize(norms.size());
+	memcpy(pv.ptrw(), verts.ptr(), verts.size() * sizeof(Vector3));
+	memcpy(pn.ptrw(), norms.ptr(), norms.size() * sizeof(Vector3));
+	PackedInt32Array pi;
+	pi.resize(ia.size());
+	memcpy(pi.ptrw(), ia.ptr(), ia.size() * sizeof(int));
+	Array arrays;
+	arrays.resize(RSE::ARRAY_MAX);
+	arrays[RSE::ARRAY_VERTEX] = pv;
+	arrays[RSE::ARRAY_NORMAL] = pn;
+	arrays[RSE::ARRAY_INDEX] = pi;
+	RS::get_singleton()->mesh_create_surface_data_from_arrays(&r_job.surface, RSE::PRIMITIVE_TRIANGLES, arrays);
+	r_job.triangles = int(ia.size() / 3);
+	// Walls, grouped by material.
+	r_job.walls.clear();
+	r_job.wall_materials.clear();
+	LocalVector<RID> mats;
+	for (int l : wl) {
+		const RID m = l < int(bl_line_materials.size()) ? bl_line_materials[l] : RID();
+		if (mats.find(m) < 0) {
+			mats.push_back(m);
+		}
+	}
+	for (const RID &m : mats) {
+		PackedVector3Array v, nn;
+		PackedVector2Array uv;
+		for (uint32_t t = 0; t < wl.size(); t++) {
+			const RID tm = wl[t] < int(bl_line_materials.size()) ? bl_line_materials[wl[t]] : RID();
+			if (tm != m) {
+				continue;
+			}
+			for (int k = 0; k < 3; k++) {
+				v.push_back(wv[t * 3 + k]);
+				nn.push_back(wn[t * 3 + k]);
+				uv.push_back(wuv[t * 3 + k]);
+			}
+		}
+		Array wa;
+		wa.resize(RSE::ARRAY_MAX);
+		wa[RSE::ARRAY_VERTEX] = v;
+		wa[RSE::ARRAY_NORMAL] = nn;
+		wa[RSE::ARRAY_TEX_UV] = uv;
+		RenderingServerTypes::SurfaceData sd;
+		RS::get_singleton()->mesh_create_surface_data_from_arrays(&sd, RSE::PRIMITIVE_TRIANGLES, wa);
+		r_job.walls.push_back(sd);
+		r_job.wall_materials.push_back(m);
+		r_job.triangles += v.size() / 3;
+	}
+}
+
+// The height under a point (grid units from the origin) where a breakline crosses its cell: the cut piece of the
+// level 0 triangle that holds it. False away from any line.
+bool Landscape3D::_breakline_height(real_t p_fx, real_t p_fz, real_t &r_h) const {
+	if (bl_segs.is_empty() || p_fx < 0.0 || p_fz < 0.0 || p_fx >= gw - 1 || p_fz >= gh - 1) {
+		return false;
+	}
+	const int x = int(Math::floor(p_fx)), z = int(Math::floor(p_fz));
+	const int cxi = MIN(x / chunk_quads, cw - 1), czi = MIN(z / chunk_quads, ch - 1);
+	const int chunk = czi * cw + cxi;
+	const LocalVector<int> *ids = chunk_bl.getptr(chunk);
+	if (!ids) {
+		return false;
+	}
+	// The cell's two triangles as the level 0 mesh cuts it (the diagonal whose ends differ least, _crease_indices_at).
+	const int lx = x - cxi * chunk_quads, lz = z - czi * chunk_quads;
+	const int row = chunk_quads + 1;
+	const float h00 = _h(x, z), h10 = _h(x + 1, z), h01 = _h(x, z + 1), h11 = _h(x + 1, z + 1);
+	LocalVector<Vector3> gv;
+	gv.resize(row * row);
+	const int v00 = lz * row + lx, v10 = v00 + 1, v01 = v00 + row, v11 = v01 + 1;
+	gv[v00] = Vector3(lx * spacing, h00, lz * spacing);
+	gv[v10] = Vector3((lx + 1) * spacing, h10, lz * spacing);
+	gv[v01] = Vector3(lx * spacing, h01, (lz + 1) * spacing);
+	gv[v11] = Vector3((lx + 1) * spacing, h11, (lz + 1) * spacing);
+	LocalVector<int> idx;
+	if (Math::abs(h00 - h11) <= Math::abs(h10 - h01)) {
+		idx = LocalVector<int>({ v00, v10, v11, v01, v00, v11 });
+	} else {
+		idx = LocalVector<int>({ v00, v10, v01, v10, v11, v01 });
+	}
+	LocalVector<Vector3> verts, norms;
+	LocalVector<int> ia;
+	_breakline_triangles(chunk, 0, 0, idx, gv.ptr(), nullptr, verts, norms, ia, nullptr, nullptr, nullptr, nullptr);
+	const Vector2 p((p_fx - cxi * chunk_quads) * spacing, (p_fz - czi * chunk_quads) * spacing);
+	for (uint32_t t = 0; t + 2 < ia.size(); t += 3) {
+		const Vector3 &a = verts[ia[t]], &b = verts[ia[t + 1]], &c = verts[ia[t + 2]];
+		const Vector2 a2(a.x, a.z), b2(b.x, b.z), c2(c.x, c.z);
+		const real_t area = (b2 - a2).cross(c2 - a2);
+		if (Math::abs(area) < 1e-12) {
+			continue;
+		}
+		const real_t wa = (b2 - p).cross(c2 - p) / area, wb = (c2 - p).cross(a2 - p) / area, wc = 1.0 - wa - wb;
+		const real_t e = -1e-5;
+		if (wa >= e && wb >= e && wc >= e) {
+			r_h = a.y * wa + b.y * wb + c.y * wc;
+			return true;
+		}
+	}
+	return false;
+}
+
+void Landscape3D::_add_mesh_entry(MeshEntry &r_entry, MeshJob &r_job) {
+	RS *rs = RS::get_singleton();
+	r_entry.mesh = rs->mesh_create();
+	rs->mesh_add_surface(r_entry.mesh, r_job.surface);
+	if (!r_job.walls.is_empty()) {
+		r_entry.wall = rs->mesh_create();
+		for (uint32_t i = 0; i < r_job.walls.size(); i++) {
+			rs->mesh_add_surface(r_entry.wall, r_job.walls[i]);
+			rs->mesh_surface_set_material(r_entry.wall, int(i), r_job.wall_materials[i]);
+		}
+	}
+	r_entry.triangles = r_job.triangles;
+}
+
+void Landscape3D::_free_wall(Chunk &r_chunk) {
+	if (r_chunk.wall_instance.is_valid()) {
+		RS::get_singleton()->free_rid(r_chunk.wall_instance);
+		r_chunk.wall_instance = RID();
+	}
+}
+
+// The chunk's walls follow its drawn mesh: shown with it, gone with it.
+void Landscape3D::_sync_wall(int p_chunk) {
+	Chunk &c = chunks[p_chunk];
+	RID wall;
+	if (c.instance.is_valid() && c.mesh_key != UINT64_MAX) {
+		if (const MeshEntry *e = meshes.getptr(c.mesh_key)) {
+			wall = e->wall;
+		}
+	}
+	if (!wall.is_valid()) {
+		_free_wall(c);
+		return;
+	}
+	RS *rs = RS::get_singleton();
+	if (!c.wall_instance.is_valid()) {
+		if (!is_inside_tree() || get_world_3d().is_null()) {
+			return;
+		}
+		c.wall_instance = rs->instance_create();
+		rs->instance_set_scenario(c.wall_instance, get_world_3d()->get_scenario());
+		rs->instance_set_visible(c.wall_instance, is_visible_in_tree());
+		rs->instance_geometry_set_cast_shadows_setting(c.wall_instance, cast_shadows ? RSE::SHADOW_CASTING_SETTING_ON : RSE::SHADOW_CASTING_SETTING_OFF);
+	}
+	const Vector3 corner(origin.x + (p_chunk % cw) * chunk_quads * spacing, 0.0, origin.y + (p_chunk / cw) * chunk_quads * spacing);
+	rs->instance_set_transform(c.wall_instance, get_global_transform() * Transform3D(Basis(), corner));
+	rs->instance_set_base(c.wall_instance, wall);
+}
+
 void Landscape3D::_mesh_task(uint32_t p_index, void *p_userdata) {
 	if (mesh_cancel.load(std::memory_order_relaxed)) {
 		return; // dropped: the ground under it is changing
@@ -1991,6 +2527,7 @@ void Landscape3D::_set_chunk_mesh(int p_chunk, int p_level, int p_mask) {
 	Chunk &c = chunks[p_chunk];
 	const uint64_t key = _mesh_key(p_chunk, p_level, p_mask);
 	if (key == c.mesh_key) {
+		_sync_wall(p_chunk);
 		return;
 	}
 	MeshEntry *e = meshes.getptr(key);
@@ -2003,9 +2540,7 @@ void Landscape3D::_set_chunk_mesh(int p_chunk, int p_level, int p_mask) {
 		job.mask = p_mask;
 		_build_surface(job);
 		MeshEntry entry;
-		entry.mesh = RS::get_singleton()->mesh_create();
-		RS::get_singleton()->mesh_add_surface(entry.mesh, job.surface);
-		entry.triangles = job.triangles;
+		_add_mesh_entry(entry, job);
 		meshes.insert(key, entry);
 		mesh_builds++;
 		e = meshes.getptr(key);
@@ -2033,7 +2568,7 @@ void Landscape3D::_set_chunk_mesh(int p_chunk, int p_level, int p_mask) {
 			if (MIN(c.lod, p_level) == 0) {
 				change = MAX(change, MAX(cliff_relief, bank_relief));
 			}
-			if ((c.mesh_key >> 36) != (key >> 36)) {
+			if ((c.mesh_key >> 40) != (key >> 40)) {
 				change += c.vt_change;
 			}
 		}
@@ -2048,6 +2583,7 @@ void Landscape3D::_set_chunk_mesh(int p_chunk, int p_level, int p_mask) {
 	if (c.instance.is_valid()) {
 		RS::get_singleton()->instance_set_base(c.instance, e->mesh);
 	}
+	_sync_wall(p_chunk);
 }
 
 void Landscape3D::_evict(bool p_all) {
@@ -2059,6 +2595,9 @@ void Landscape3D::_evict(bool p_all) {
 	}
 	for (uint64_t key : gone) {
 		RS::get_singleton()->free_rid(meshes[key].mesh);
+		if (meshes[key].wall.is_valid()) {
+			RS::get_singleton()->free_rid(meshes[key].wall);
+		}
 		meshes.erase(key);
 	}
 }
@@ -2222,6 +2761,92 @@ void Landscape3D::_collision_tile(int p_chunk, bool p_relief) {
 			}
 		}
 	}
+	// Breaklines: the cells they cross and the ring round them leave the heightfield (a sample goes only when all its
+	// cells do) and are a triangle mesh instead, cut along the lines with their walls, as the near mesh draws them.
+	PackedVector3Array wall_faces;
+	LocalVector<uint8_t> band;
+	if (breakline_levels > 0 && chunk_bl.has(p_chunk)) {
+		const int n = chunk_quads;
+		LocalVector<Vector3> gv;
+		gv.resize(row * row);
+		for (int j = 0; j < row; j++) {
+			for (int i = 0; i < row; i++) {
+				gv[j * row + i] = Vector3(i * spacing, w[j * row + i], j * spacing);
+			}
+		}
+		const Vector2 corner = origin + Vector2(cx * chunk_quads, cz * chunk_quads) * spacing;
+		LocalVector<uint8_t> crossed;
+		crossed.resize(n * n);
+		memset(crossed.ptr(), 0, crossed.size());
+		for (int id : chunk_bl[p_chunk]) {
+			TerrainBreaklineMesh::Segment g = bl_segs[id];
+			g.a -= corner;
+			g.b -= corner;
+			const int i0 = MAX(int(Math::floor(MIN(g.a.x, g.b.x) / spacing)) - 1, 0), i1 = MIN(int(Math::floor(MAX(g.a.x, g.b.x) / spacing)) + 1, n - 1);
+			const int j0 = MAX(int(Math::floor(MIN(g.a.y, g.b.y) / spacing)) - 1, 0), j1 = MIN(int(Math::floor(MAX(g.a.y, g.b.y) / spacing)) + 1, n - 1);
+			for (int j = j0; j <= j1; j++) {
+				for (int i = i0; i <= i1; i++) {
+					const Vector2 q00(i * spacing, j * spacing), q11((i + 1) * spacing, (j + 1) * spacing);
+					const Vector2 q10(q11.x, q00.y), q01(q00.x, q11.y);
+					if (TerrainBreaklineMesh::touches(g, q00, q10, q11) || TerrainBreaklineMesh::touches(g, q00, q11, q01)) {
+						crossed[j * n + i] = 1;
+					}
+				}
+			}
+		}
+		band.resize(n * n);
+		memset(band.ptr(), 0, band.size());
+		for (int j = 0; j < n; j++) {
+			for (int i = 0; i < n; i++) {
+				if (!crossed[j * n + i]) {
+					continue;
+				}
+				for (int dj = -1; dj <= 1; dj++) {
+					for (int di = -1; di <= 1; di++) {
+						const int qi = i + di, qj = j + dj;
+						if (qi >= 0 && qj >= 0 && qi < n && qj < n) {
+							band[qj * n + qi] = 1;
+						}
+					}
+				}
+			}
+		}
+		LocalVector<int> idx, kept;
+		_crease_indices(cx, cz, 0, 0, idx);
+		const LocalVector<uint8_t> *hl = chunk_holes.getptr(p_chunk);
+		for (uint32_t t = 0; t < idx.size(); t += 3) {
+			const int qi = MIN(MIN(idx[t] % row, idx[t + 1] % row), idx[t + 2] % row);
+			const int qj = MIN(MIN(idx[t] / row, idx[t + 1] / row), idx[t + 2] / row);
+			if (qi < n && qj < n && band[qj * n + qi] && !(hl && _hole_tri(hl, 0, idx[t], idx[t + 1], idx[t + 2]))) {
+				kept.push_back(idx[t]);
+				kept.push_back(idx[t + 1]);
+				kept.push_back(idx[t + 2]);
+			}
+		}
+		LocalVector<Vector3> verts, norms, wv;
+		LocalVector<int> ia;
+		_breakline_triangles(p_chunk, 0, 0, kept, gv.ptr(), nullptr, verts, norms, ia, &wv, nullptr, nullptr, nullptr);
+		wall_faces.resize(ia.size() + wv.size());
+		Vector3 *fw = wall_faces.ptrw();
+		for (uint32_t k = 0; k < ia.size(); k++) {
+			fw[k] = verts[ia[k]];
+		}
+		for (uint32_t k = 0; k < wv.size(); k++) {
+			fw[ia.size() + k] = wv[k];
+		}
+		for (int j = 0; j < row; j++) {
+			for (int i = 0; i < row; i++) {
+				bool all = true;
+				for (int k = 0; k < 4 && all; k++) {
+					const int qi = i - 1 + (k & 1), qj = j - 1 + (k >> 1);
+					all = qi >= 0 && qj >= 0 && qi < n && qj < n && band[qj * n + qi];
+				}
+				if (all) {
+					w[j * row + i] = Math::NaN;
+				}
+			}
+		}
+	}
 	float lo = c.min_h, hi = c.max_h;
 	c.shape_relief = p_relief;
 	if (p_relief) {
@@ -2240,6 +2865,20 @@ void Landscape3D::_collision_tile(int p_chunk, bool p_relief) {
 				float &v = w[j * row + i];
 				if (Math::is_nan(v)) {
 					continue;
+				}
+				if (!band.is_empty()) {
+					// Next to the breaklines' mesh (which has no relief, as their near chunks draw none): none here.
+					bool by = false;
+					const int n = chunk_quads;
+					for (int k = 0; k < 4 && !by; k++) {
+						const int qi = i - 1 + (k & 1), qj = j - 1 + (k >> 1);
+						by = qi >= 0 && qj >= 0 && qi < n && qj < n && band[qj * n + qi];
+					}
+					if (by) {
+						l = MIN(l, v);
+						u = MAX(u, v);
+						continue;
+					}
 				}
 				const Vector3 p(origin.x + (cx * chunk_quads + i) * spacing, v, origin.y + (cz * chunk_quads + j) * spacing);
 				const Vector2 r = _relief_at_local(p, true, nullptr, nullptr, nullptr);
@@ -2272,6 +2911,14 @@ void Landscape3D::_collision_tile(int p_chunk, bool p_relief) {
 	const real_t half = chunk_quads * spacing * 0.5f;
 	const Vector3 centre(origin.x + cx * chunk_quads * spacing + half, 0.0, origin.y + cz * chunk_quads * spacing + half);
 	ps->body_add_shape(c.body, c.shape, Transform3D(Basis().scaled(Vector3(spacing, 1.0, spacing)), centre));
+	if (!wall_faces.is_empty()) {
+		c.wall_shape = ps->concave_polygon_shape_create();
+		Dictionary wd;
+		wd["faces"] = wall_faces;
+		wd["backface_collision"] = true;
+		ps->shape_set_data(c.wall_shape, wd);
+		ps->body_add_shape(c.body, c.wall_shape, Transform3D(Basis(), Vector3(origin.x + cx * chunk_quads * spacing, 0.0, origin.y + cz * chunk_quads * spacing)));
+	}
 	ps->body_set_collision_layer(c.body, collision_layer);
 	ps->body_set_collision_mask(c.body, collision_mask);
 	if (physics_material.is_valid()) {
@@ -2305,6 +2952,10 @@ void Landscape3D::_free_collision(int p_chunk) {
 	if (c.shape.is_valid()) {
 		PhysicsServer3D::get_singleton()->free_rid(c.shape);
 		c.shape = RID();
+	}
+	if (c.wall_shape.is_valid()) {
+		PhysicsServer3D::get_singleton()->free_rid(c.wall_shape);
+		c.wall_shape = RID();
 	}
 }
 
@@ -2354,6 +3005,7 @@ void Landscape3D::_free_instances() {
 	_free_tile_draws();
 	_free_occluder();
 	for (Chunk &c : chunks) {
+		_free_wall(c);
 		if (c.instance.is_valid()) {
 			RS::get_singleton()->free_rid(c.instance);
 			c.instance = RID();
@@ -2380,6 +3032,7 @@ void Landscape3D::_create_instances() {
 		if (c.mesh_key != UINT64_MAX) {
 			rs->instance_set_base(c.instance, meshes[c.mesh_key].mesh);
 		}
+		_sync_wall(int(i));
 	}
 	_update_transforms();
 	_apply_material();
@@ -2714,6 +3367,10 @@ void Landscape3D::_update_transforms() {
 			const Vector3 corner(origin.x + (i % cw) * chunk_quads * spacing, 0.0, origin.y + (i / cw) * chunk_quads * spacing);
 			RS::get_singleton()->instance_set_transform(chunks[i].instance, xf * Transform3D(Basis(), corner));
 		}
+		if (chunks[i].wall_instance.is_valid()) {
+			const Vector3 corner(origin.x + (i % cw) * chunk_quads * spacing, 0.0, origin.y + (i / cw) * chunk_quads * spacing);
+			RS::get_singleton()->instance_set_transform(chunks[i].wall_instance, xf * Transform3D(Basis(), corner));
+		}
 	}
 	for (const KeyValue<uint32_t, TileDraw> &kv : tile_draws) {
 		if (kv.value.instance.is_valid()) {
@@ -2732,6 +3389,9 @@ void Landscape3D::_apply_material() {
 		if (c.instance.is_valid()) {
 			rs->instance_geometry_set_material_override(c.instance, mat);
 			rs->instance_geometry_set_cast_shadows_setting(c.instance, cast_shadows ? RSE::SHADOW_CASTING_SETTING_ON : RSE::SHADOW_CASTING_SETTING_OFF);
+		}
+		if (c.wall_instance.is_valid()) {
+			rs->instance_geometry_set_cast_shadows_setting(c.wall_instance, cast_shadows ? RSE::SHADOW_CASTING_SETTING_ON : RSE::SHADOW_CASTING_SETTING_OFF);
 		}
 	}
 	for (const KeyValue<uint32_t, TileDraw> &kv : tile_draws) {
@@ -3077,8 +3737,18 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 		// pick, 3 Dec), and the displaced lips left in the mesh still drew a fine horizontal hatch through its shadows
 		// and occlusion. Sides next to a chunk without it keep their edges (bits 5 to 8), like sides next to a
 		// coarser one.
-		auto rel = [&](int p_i) { return MAX(cliff_relief, bank_relief) * last_scale[p_i] >= lod_error * 0.5 && last_scale[p_i] * RELIEF_FADE_M >= 1.0; };
-		if ((cliff_relief > 0.0 || bank_relief > 0.0) && l == 0 && rel(i)) {
+		auto rel = [&](int p_i) { return !(breakline_levels > 0 && chunk_bl.has(p_i)) && MAX(cliff_relief, bank_relief) * last_scale[p_i] >= lod_error * 0.5 && last_scale[p_i] * RELIEF_FADE_M >= 1.0; };
+		if (l < breakline_levels && chunk_bl.has(i)) {
+			// Breaklines at the near levels (no cliff relief on these chunks: the lines are the hard edges). A side
+			// whose neighbour is drawn without lines closes the walls on it.
+			mask |= MASK_LINES;
+			const int nbi[4] = { z > 0 ? i - cw : -1, x < cw - 1 ? i + 1 : -1, z < ch - 1 ? i + cw : -1, x > 0 ? i - 1 : -1 };
+			for (int sd = 0; sd < 4; sd++) {
+				if (nbi[sd] >= 0 && (_ext_of(nbi[sd]) >= breakline_levels || !chunk_bl.has(nbi[sd]))) {
+					mask |= MASK_LINES_SIDE << sd;
+				}
+			}
+		} else if ((cliff_relief > 0.0 || bank_relief > 0.0) && l == 0 && rel(i)) {
 			mask |= 16;
 			const int nbi[4] = { z > 0 ? i - cw : -1, x < cw - 1 ? i + 1 : -1, z < ch - 1 ? i + cw : -1, x > 0 ? i - 1 : -1 };
 			for (int sd = 0; sd < 4; sd++) {
@@ -3598,9 +4268,7 @@ void Landscape3D::_finish_meshes(bool p_wait) {
 	RS *rs = RS::get_singleton();
 	for (MeshJob &job : mesh_jobs) {
 		MeshEntry entry;
-		entry.mesh = rs->mesh_create();
-		rs->mesh_add_surface(entry.mesh, job.surface);
-		entry.triangles = job.triangles;
+		_add_mesh_entry(entry, job);
 		entry.last_used = frame;
 		meshes.insert(job.key, entry);
 		mesh_builds++;
@@ -3627,9 +4295,7 @@ void Landscape3D::_cancel_meshes() {
 			continue;
 		}
 		MeshEntry entry;
-		entry.mesh = rs->mesh_create();
-		rs->mesh_add_surface(entry.mesh, job.surface);
-		entry.triangles = job.triangles;
+		_add_mesh_entry(entry, job);
 		entry.last_used = frame;
 		meshes.insert(job.key, entry);
 		mesh_builds++;
@@ -4349,6 +5015,7 @@ void Landscape3D::_height_task(uint32_t p_index, void *p_userdata) {
 	const TerrainGenerator3D *gen = static_cast<const TerrainGenerator3D *>(p_userdata);
 	HeightJob &job = height_jobs[p_index];
 	_read_page(job.chunk, gen, job.h);
+	_stamp_breaklines(job.h.ptr(), chunk_quads + 1, (job.chunk % cw) * chunk_quads, (job.chunk / cw) * chunk_quads, chunk_quads + 1, chunk_quads + 1);
 	// The run-time edits over the source's heights (the world cache keeps the source's).
 	_add_edits((job.chunk % cw) * chunk_quads, (job.chunk / cw) * chunk_quads, 1, chunk_quads + 1, chunk_quads + 1, job.h.ptr(), chunk_quads + 1);
 	_measure(job.h.ptr(), chunk_quads + 1, job.error, job.min_h, job.max_h, 1, &job.steep);
@@ -5264,6 +5931,7 @@ bool Landscape3D::rebuild() {
 		}
 	}
 	chunks.resize(cw * ch);
+	_build_breaklines();
 	TerrainGenerator3D *gen = Object::cast_to<TerrainGenerator3D>(src);
 	const bool streaming = stream_heights && gen && levels > COARSE + 1;
 	WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
@@ -5332,8 +6000,9 @@ bool Landscape3D::rebuild() {
 		}
 	}
 	if (!paged) {
-		// The edits over the whole grid (paged, each block of the 4 m grid took them as it was read).
 		RWLockWrite hl(heights_lock);
+		_stamp_breaklines(heights.ptr(), gw, 0, 0, gw, gh);
+		// The edits over the whole grid (paged, each block of the 4 m grid took them as it was read).
 		_add_edits(0, 0, 1, gw, gh, heights.ptr(), gw);
 	}
 	_bump_height_gen(); // the heights filled in
@@ -5715,6 +6384,10 @@ real_t Landscape3D::get_height(const Vector3 &p_position) const {
 	const int x = int(Math::floor(fx));
 	const int z = int(Math::floor(fz));
 	const real_t u = fx - x, v = fz - z;
+	real_t bh;
+	if (_breakline_height(fx, fz, bh)) {
+		return bh; // beside a breakline: the side's own height, as the near mesh and the collision have it
+	}
 	return Math::lerp(Math::lerp(_h(x, z), _h(x + 1, z), float(u)), Math::lerp(_h(x, z + 1), _h(x + 1, z + 1), float(u)), float(v));
 }
 
@@ -6505,6 +7178,9 @@ void Landscape3D::_notification(int p_what) {
 				if (c.instance.is_valid()) {
 					RS::get_singleton()->instance_set_visible(c.instance, is_visible_in_tree());
 				}
+				if (c.wall_instance.is_valid()) {
+					RS::get_singleton()->instance_set_visible(c.wall_instance, is_visible_in_tree());
+				}
 			}
 			for (const KeyValue<uint32_t, TileDraw> &kv : tile_draws) {
 				if (kv.value.instance.is_valid()) {
@@ -6702,6 +7378,11 @@ void Landscape3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_height_edits", "data"), &Landscape3D::set_height_edits);
 	ClassDB::bind_method(D_METHOD("get_height_edits"), &Landscape3D::get_height_edits);
 	ClassDB::bind_method(D_METHOD("get_grid_size"), &Landscape3D::get_grid_size);
+	ClassDB::bind_method(D_METHOD("set_breaklines", "lines"), &Landscape3D::set_breaklines);
+	ClassDB::bind_method(D_METHOD("get_breaklines"), &Landscape3D::get_breaklines);
+	ClassDB::bind_method(D_METHOD("set_breakline_levels", "levels"), &Landscape3D::set_breakline_levels);
+	ClassDB::bind_method(D_METHOD("get_breakline_levels"), &Landscape3D::get_breakline_levels);
+	ClassDB::bind_method(D_METHOD("get_breakline_segment_count"), &Landscape3D::get_breakline_segment_count);
 	ClassDB::bind_method(D_METHOD("get_virtual_texture"), &Landscape3D::get_virtual_texture);
 	ClassDB::bind_method(D_METHOD("get_aabb"), &Landscape3D::get_aabb);
 	ClassDB::bind_method(D_METHOD("get_stats"), &Landscape3D::get_stats);
@@ -6730,6 +7411,9 @@ void Landscape3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "stream_heights"), "set_stream_heights", "is_streaming_heights");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "quick_look", PROPERTY_HINT_ENUM, "Off,In the Editor,Always"), "set_quick_look", "get_quick_look");
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "camera", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "Camera3D"), "set_camera", "get_camera");
+	ADD_GROUP("Breaklines", "breakline");
+	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "breaklines", PROPERTY_HINT_ARRAY_TYPE, MAKE_RESOURCE_TYPE_HINT("TerrainBreakline")), "set_breaklines", "get_breaklines");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "breakline_levels", PROPERTY_HINT_RANGE, "0,8,1"), "set_breakline_levels", "get_breakline_levels");
 	ADD_GROUP("Collision", "collision_");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "collision_enabled"), "set_collision_enabled", "is_collision_enabled");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "collision_radius", PROPERTY_HINT_RANGE, "0,2048,1,or_greater,suffix:m"), "set_collision_radius", "get_collision_radius");

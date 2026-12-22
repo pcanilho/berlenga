@@ -18,6 +18,7 @@
 
 #pragma once
 
+#include "terrain_breakline.h"
 #include "terrain_virtual_texture.h"
 
 #include "core/object/worker_thread_pool.h"
@@ -25,6 +26,7 @@
 #include "core/templates/hash_map.h"
 #include "core/templates/hash_set.h"
 #include "core/templates/local_vector.h"
+#include "core/variant/typed_array.h"
 #include "modules/world/world_contracts.h"
 #include "modules/world/world_exclusion_3d.h"
 #include "scene/3d/node_3d.h"
@@ -90,6 +92,8 @@ private:
 		bool loading = false;
 		RID body; // static heightfield near the collision target, at full detail
 		RID shape;
+		RID wall_shape; // its breaklines' ground and walls as a triangle mesh (the heightfield has holes there)
+		RID wall_instance; // its breaklines' walls, drawn with their own materials
 		bool shape_relief = false; // its collision carries the drawn relief (collision_relief, within collision_relief_radius)
 		// Paged heights (fix 2): the chunk's (chunk_quads + 1)^2 heights when read in full, else empty (the 4 m grid
 		// stands in). Errors and range from the 4 m grid, put back when the page is dropped.
@@ -101,6 +105,7 @@ private:
 	};
 	struct MeshEntry {
 		RID mesh;
+		RID wall; // breakline walls (mask & MASK_LINES), else none
 		uint64_t last_used = 0;
 		int triangles = 0;
 		int users = 0;
@@ -119,6 +124,8 @@ private:
 		int level = 0;
 		int mask = 0;
 		RenderingServerTypes::SurfaceData surface;
+		LocalVector<RenderingServerTypes::SurfaceData> walls; // one per wall material
+		LocalVector<RID> wall_materials;
 		int triangles = 0;
 		int tile = -1; // a quadtree tile's index at depth (chunk unused), else -1
 		int depth = 0;
@@ -374,6 +381,26 @@ private:
 	// (chunk_quads^2, tested at its centre). Triangles whose centroid is in a hole quad are left out; such chunks keep the
 	// finest level.
 	HashMap<int, LocalVector<uint8_t>> chunk_holes;
+	// Breaklines (docs/ideas/survey-terrain.md, item 3): the lines, cut into segments in the Landscape3D's own space at
+	// rebuild(), and per chunk the segments within a grid step of it.
+	TypedArray<TerrainBreakline> breaklines;
+	int breakline_levels = 2;
+	LocalVector<TerrainBreaklineMesh::Segment> bl_segs;
+	LocalVector<RID> bl_line_materials; // per line: its material, else the default wall
+	HashMap<int, LocalVector<int>> chunk_bl;
+	Ref<Material> bl_default_material;
+	// Mesh mask bits past the edge (1 to 8) and cliff (16, 32 << side) ones: the chunk cuts its triangles along its
+	// breaklines and draws their walls; a side whose neighbour draws none (its level is past breakline_levels).
+	static const int MASK_LINES = 512;
+	static const int MASK_LINES_SIDE = 1024; // << side, 0 -z, 1 +x, 2 +z, 3 -x
+	void _build_breaklines();
+	void _stamp_breaklines(float *r_h, int p_stride, int p_x0, int p_z0, int p_w, int p_h) const;
+	void _build_breakline_surface(MeshJob &r_job) const;
+	void _breakline_triangles(int p_chunk, int p_level, int p_mask, const LocalVector<int> &p_idx, const Vector3 *p_verts, const Vector3 *p_norms, LocalVector<Vector3> &r_verts, LocalVector<Vector3> &r_norms, LocalVector<int> &r_idx, LocalVector<Vector3> *r_wall_verts, LocalVector<Vector3> *r_wall_norms, LocalVector<Vector2> *r_wall_uvs, LocalVector<int> *r_wall_lines) const;
+	bool _breakline_height(real_t p_fx, real_t p_fz, real_t &r_h) const;
+	void _sync_wall(int p_chunk);
+	void _free_wall(Chunk &r_chunk);
+	static void _add_mesh_entry(MeshEntry &r_entry, MeshJob &r_job);
 	ObjectID hole_source;
 	void _refresh_holes(const Rect2 &p_rect);
 	void _on_holes_changed(const Rect2 &p_rect);
@@ -821,6 +848,11 @@ public:
 	bool is_chunk_loaded(const Vector2i &p_chunk) const;
 	PackedVector3Array get_chunk_triangles(const Vector2i &p_chunk) const;
 	real_t get_height(const Vector3 &p_position) const;
+	void set_breaklines(const TypedArray<TerrainBreakline> &p_lines) { breaklines = p_lines; }
+	TypedArray<TerrainBreakline> get_breaklines() const { return breaklines; }
+	void set_breakline_levels(int p_levels) { breakline_levels = CLAMP(p_levels, 0, 8); }
+	int get_breakline_levels() const { return breakline_levels; }
+	int get_breakline_segment_count() const { return int(bl_segs.size()); }
 	AABB get_aabb() const;
 	Dictionary get_stats() const;
 
