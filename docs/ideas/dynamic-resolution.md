@@ -137,6 +137,13 @@ under DLSS), 34eb839d (two-layer refraction).
   the buffers' size (`DepthPyramid::internal_size`); mesh-shader occlusion scales `viewport_size` by this and last
   frame's `buffer_uv_scale` (the previous-frame UBO now carries last frame's); visibility resolve rects and NDC follow
   the part.
+- **Software rasterizer** (PR 564, landed after phase 2): seed, raster, emit and normal-roughness resolve cover the
+  part (rows of the part's width in the internal-size buffer; the emit and resolve draws take the part as region), its
+  small-triangle split measures pixels at the render height; the visibility stats count the part. Lavapipe, 54 dense
+  spheres, every eligible cluster in software, forced 0.8: software = hardware within 1/255 (7 px); off byte-identical
+  to main 8980cc9c. Mesh LOD follows the output size, as without dynamic resolution (Unreal biases Nanite's LOD to the
+  output the same way), so a forced frame and a native frame of the part's size pick different LODs: compare with
+  `mesh_lod/lod_change/threshold_pixels=0` (then max 7/255, soft shadow noise rotated by the scaled fragment position).
 - **Screen-space effects**: SSAO/SSIL gather, importance, blur and interleave over the part's deinterleaved texels,
   view reconstruction divided by the share, taps clamped to the part; SSIL reprojects into last frame's part; SSR
   downsample, Hi-Z (odd modes from the part's size), march, filter and resolve treat the part as the screen. SSS runs
