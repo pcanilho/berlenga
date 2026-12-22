@@ -206,6 +206,25 @@ void RenderForwardMobile::RenderBufferDataForwardMobile::configure(RenderSceneBu
 	ERR_FAIL_NULL(render_buffers); // Huh? really?
 }
 
+RID RendererSceneRenderImplementation::RenderForwardMobile::RenderBufferDataForwardMobile::get_depth_prepass_fb() {
+	ERR_FAIL_NULL_V(render_buffers, RID());
+
+	const bool use_msaa = render_buffers->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED;
+	Vector<RID> textures;
+	textures.push_back(use_msaa ? render_buffers->get_depth_msaa() : render_buffers->get_depth_texture());
+
+	Vector<RD::FramebufferPass> passes;
+	RD::FramebufferPass pass;
+	pass.depth_attachment = 0;
+	if (use_msaa) {
+		textures.push_back(render_buffers->get_depth_texture()); // Resolved for the compute passes.
+		pass.depth_resolve_attachment = 1;
+	}
+	passes.push_back(pass);
+
+	return FramebufferCacheRD::get_singleton()->get_cache_multipass(textures, passes, render_buffers->get_view_count());
+}
+
 RID RendererSceneRenderImplementation::RenderForwardMobile::RenderBufferDataForwardMobile::get_motion_vectors_fb() {
 	ERR_FAIL_NULL_V(render_buffers, RID());
 
@@ -754,6 +773,16 @@ RID RenderForwardMobile::_setup_render_pass_uniform_set(RenderListType p_render_
 	}
 
 	{
+		// Screen-space ambient occlusion (scene_forward_mobile_inc.glsl, binding 33); white when this view has none.
+		RID ao = rb.is_valid() && rb->has_texture(RB_SCOPE_SSAO, RB_FINAL) ? rb->get_texture(RB_SCOPE_SSAO, RB_FINAL) : RID();
+		if (ao.is_null()) {
+			ao = texture_storage->texture_rd_get_default(is_multiview ? RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_2D_ARRAY_WHITE : RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_WHITE);
+		}
+		RD::Uniform u(RD::UNIFORM_TYPE_TEXTURE, 33, ao);
+		uniforms.push_back(u);
+	}
+
+	{
 		// SDFGI probes (scene_forward_mobile_inc.glsl, bindings 34-35); defaults when this view has no SDFGI.
 		Ref<RendererRD::GI::SDFGI> sdfgi;
 		if (sdfgi_supported && rb.is_valid() && rb->has_custom_data(RB_SCOPE_SDFGI) && p_render_data && p_render_data->reflection_probe.is_null()) {
@@ -946,6 +975,54 @@ void RenderForwardMobile::_sdfgi_prepare(RenderDataRD *p_render_data) {
 	sdfgi->update_light();
 }
 
+bool RenderForwardMobile::_ssao_wanted(const RenderDataRD *p_render_data) const {
+	return p_render_data->render_buffers.is_valid() && p_render_data->reflection_probe.is_null() &&
+			p_render_data->render_buffers->has_custom_data(RB_SCOPE_MOBILE) && is_environment(p_render_data->environment) &&
+			environment_get_ssao_enabled(p_render_data->environment) && get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_UNSHADED;
+}
+
+void RenderForwardMobile::environment_set_ssao_quality(RSE::EnvironmentSSAOQuality p_quality, bool p_half_size, float p_adaptive_target, int p_blur_passes, float p_fadeout_from, float p_fadeout_to) {
+	ERR_FAIL_COND(p_quality < RSE::EnvironmentSSAOQuality::ENV_SSAO_QUALITY_VERY_LOW || p_quality > RSE::EnvironmentSSAOQuality::ENV_SSAO_QUALITY_ULTRA);
+	ssao_quality = { p_quality, p_half_size, p_adaptive_target, p_blur_passes, p_fadeout_from, p_fadeout_to };
+	if (ss_effects) {
+		ss_effects->ssao_set_quality(p_quality, p_half_size, p_adaptive_target, p_blur_passes, p_fadeout_from, p_fadeout_to);
+	}
+}
+
+void RenderForwardMobile::_process_ssao(RenderDataRD *p_render_data) {
+	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
+	Ref<RenderBufferDataForwardMobile> rb_data = rb->get_custom_data(RB_SCOPE_MOBILE);
+	ERR_FAIL_COND(rb_data.is_null());
+
+	if (!ss_effects) {
+		ss_effects = memnew(RendererRD::SSEffects);
+		ss_effects->ssao_set_quality(ssao_quality.quality, ssao_quality.half_size, ssao_quality.adaptive_target, ssao_quality.blur_passes, ssao_quality.fadeout_from, ssao_quality.fadeout_to);
+	}
+
+	RENDER_TIMESTAMP("Process SSAO");
+	RD::get_singleton()->draw_command_begin_label("Process SSAO");
+
+	RendererRD::SSEffects::SSAOSettings settings;
+	settings.radius = environment_get_ssao_radius(p_render_data->environment);
+	settings.intensity = environment_get_ssao_intensity(p_render_data->environment);
+	settings.power = environment_get_ssao_power(p_render_data->environment);
+	settings.detail = environment_get_ssao_detail(p_render_data->environment);
+	settings.horizon = environment_get_ssao_horizon(p_render_data->environment);
+	settings.sharpness = environment_get_ssao_sharpness(p_render_data->environment);
+	settings.full_screen_size = rb->get_internal_size();
+	settings.render_size = rb->get_render_size();
+	ss_effects->ssao_allocate_buffers(rb, rb_data->ssao, settings);
+
+	for (uint32_t v = 0; v < rb->get_view_count(); v++) {
+		// The normals are rebuilt with the projection the depth was drawn with; the SSAO passes linearise their own.
+		RID normal = ss_effects->normal_from_depth(rb, v, p_render_data->scene_data->get_view_projection(v));
+		ss_effects->downsample_depth(rb, v, p_render_data->scene_data->view_projection[v]);
+		ss_effects->generate_ssao(rb, rb_data->ssao, v, normal, p_render_data->scene_data->view_projection[v], settings);
+	}
+
+	RD::get_singleton()->draw_command_end_label();
+}
+
 bool RenderForwardMobile::_volumetric_fog_wanted(const RenderDataRD *p_render_data) const {
 	return volumetric_fog_supported && p_render_data->render_buffers.is_valid() && p_render_data->reflection_probe.is_null() &&
 			p_render_data->render_buffers->has_custom_data(RB_SCOPE_MOBILE) && is_environment(p_render_data->environment) &&
@@ -1045,6 +1122,60 @@ void RenderForwardMobile::_volumetric_fog_update(RenderDataRD *p_render_data) {
 	RD::get_singleton()->draw_command_end_label();
 }
 
+// Why this frame keeps the whole internal size (docs/ideas/mobile-thermal-scaling.md), or nullptr when the passes may
+// draw the render size's part. Each reason reads or writes a buffer at the whole size, or is a pass not given the part.
+const char *RenderForwardMobile::_dynamic_render_size_hold_reason(const RenderDataRD *p_render_data, bool p_depth_override) {
+	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
+	const RID env = p_render_data->environment;
+	if (rb->get_view_count() != 1 || p_render_data->scene_data->view_count != 1) {
+		return "several views";
+	}
+	if (rb->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED) {
+		return "MSAA";
+	}
+	if (scene_state.used_screen_texture || global_surface_data.screen_texture_used) {
+		return "a shader reads the screen texture";
+	}
+	if (scene_state.used_depth_texture || global_surface_data.depth_texture_used) {
+		return "a shader reads the depth texture";
+	}
+	if (p_render_data->scene_data->calculate_motion_vectors || p_depth_override) {
+		return "motion vectors or a depth override";
+	}
+	if (rb->has_texture(RB_SCOPE_VRS, RB_TEXTURE)) {
+		return "variable rate shading";
+	}
+	if (rb->get_screen_space_aa() != RSE::VIEWPORT_SCREEN_SPACE_AA_DISABLED) {
+		return "screen-space anti-aliasing";
+	}
+	if (rb->has_custom_data(RB_SCOPE_SDFGI)) {
+		return "SDFGI";
+	}
+	if (get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_DISABLED) {
+		return "a debug draw";
+	}
+	if (p_render_data->render_region != Rect2i()) {
+		return "a render region";
+	}
+	if (is_environment(env)) {
+		if (environment_get_glow_enabled(env)) {
+			return "glow";
+		}
+		if (environment_get_background(env) == RSE::ENV_BG_CANVAS) {
+			return "a canvas background";
+		}
+	}
+	if (RSG::camera_attributes->camera_attributes_uses_dof(p_render_data->camera_attributes)) {
+		return "depth of field";
+	}
+	for (int t = 0; t < RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_MAX; t++) {
+		if (_has_compositor_effect(RSE::CompositorEffectCallbackType(t), p_render_data)) {
+			return "a compositor effect";
+		}
+	}
+	return nullptr;
+}
+
 void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color &p_default_bg_color) {
 	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
 	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
@@ -1053,8 +1184,6 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 
 	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
 	ERR_FAIL_COND(rb.is_null());
-	// Dynamic resolution (docs/ideas/dynamic-resolution.md) is Forward+ only: this renderer draws the whole size.
-	rb->set_dynamic_render_size_blocked(true);
 
 	Ref<RenderBufferDataForwardMobile> rb_data;
 	if (rb->has_custom_data(RB_SCOPE_MOBILE)) {
@@ -1106,6 +1235,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 	RSE::ViewportMSAA msaa = rb->get_msaa_3d();
 	bool use_msaa = msaa != RSE::VIEWPORT_MSAA_DISABLED;
 	bool resolve_depth_buffer = (use_msaa && has_depth_texture_override); // We'll check more conditions later.
+	bool using_ssao = false; // Decided with the render buffers below.
 
 	bool ce_has_post_opaque = _has_compositor_effect(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_POST_OPAQUE, p_render_data);
 	bool ce_has_pre_transparent = _has_compositor_effect(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_TRANSPARENT, p_render_data);
@@ -1246,6 +1376,14 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 			resolve_depth_buffer = true;
 		}
 
+		// Screen-space ambient occlusion: a depth prepass, resolved when MSAA is on, read by compute passes before the
+		// opaque pass. The opaque pass then loads that depth, so it can't share the post-process subpass's buffers.
+		using_ssao = _ssao_wanted(p_render_data) && (!use_msaa || supports_depth_resolve);
+		if (using_ssao) {
+			using_subpass_post_process = false;
+			scene_shader.enable_depth_shader_group();
+		}
+
 		if (using_subpass_post_process) {
 			// We can do all in one go.
 			framebuffer = rb_data->get_color_fbs(RenderBufferDataForwardMobile::FB_CONFIG_RENDER_AND_POST_PASS, resolve_depth_buffer && supports_depth_resolve);
@@ -1270,6 +1408,30 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 		}
 	} else {
 		ERR_FAIL(); //bug?
+	}
+
+	// Dynamic resolution (docs/ideas/mobile-thermal-scaling.md): under a spatial upscaler that reads a part of its
+	// input, the passes draw the render size's part of the internal-size buffers, with the scene data's screen size set
+	// to the render size, so the part is the frame a buffer of that size would give. Features that read or write the
+	// whole buffers hold the internal size.
+	Size2i render_size = screen_size;
+	if (rb_data.is_valid() && !is_reflection_probe) {
+		const char *reason = _dynamic_render_size_hold_reason(p_render_data, has_depth_texture_override);
+		rb->set_dynamic_render_size_blocked(reason != nullptr);
+		static const char *last_reason = nullptr;
+		if (reason && reason != last_reason && rb->get_render_size() != rb->get_internal_size()) {
+			print_verbose(vformat("DYNRES held at the internal size: %s (docs/ideas/mobile-thermal-scaling.md).", reason));
+		}
+		last_reason = reason;
+		if (!reason) {
+			render_size = rb->get_render_size();
+			if (render_size.x <= 0 || render_size.y <= 0) {
+				render_size = screen_size;
+			}
+			if (render_size != screen_size) {
+				p_render_data->render_region = Rect2i(Point2i(), render_size);
+			}
+		}
 	}
 
 	if (render_target.is_valid()) {
@@ -1299,7 +1461,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 
 	RD::get_singleton()->draw_command_begin_label("Render Setup");
 
-	_setup_environment(p_render_data, is_reflection_probe, screen_size, screen_size, p_default_bg_color, false);
+	_setup_environment(p_render_data, is_reflection_probe, render_size, render_size, p_default_bg_color, false);
 
 	// May have changed due to the above (light buffer enlarged, as an example).
 	_update_render_base_uniform_set();
@@ -1437,6 +1599,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 		}
 		base_specialization.use_volumetric_fog = rb_data.is_valid() && rb->has_custom_data(RB_SCOPE_FOG) && _volumetric_fog_wanted(p_render_data);
 		base_specialization.use_sdfgi = sdfgi_supported && rb_data.is_valid() && rb->has_custom_data(RB_SCOPE_SDFGI) && p_render_data->reflection_probe.is_null();
+		base_specialization.use_ssao = using_ssao;
 
 		base_specialization.scene_use_ambient_cubemap = use_ambient_cubemap;
 		base_specialization.scene_use_reflection_cubemap = use_reflection_cubemap;
@@ -1473,6 +1636,23 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 			}
 		}
 
+		if (using_ssao) {
+			// The camera's depth prepass, then the AO from it, before the opaque pass reads the AO as ambient occlusion.
+			RENDER_TIMESTAMP("Render Depth Pre-Pass");
+			RD::get_singleton()->draw_command_begin_label("Render Depth Pre-Pass");
+
+			_update_render_base_uniform_set();
+			_setup_environment(p_render_data, is_reflection_probe, screen_size, screen_size, p_default_bg_color, true);
+
+			RID rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_OPAQUE, nullptr, RID(), samplers);
+			RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, PASS_MODE_DEPTH, rp_uniform_set, base_specialization, false, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count);
+			_render_list_with_draw_list(&render_list_params, rb_data->get_depth_prepass_fb(), RD::DRAW_CLEAR_DEPTH, Vector<Color>(), 0.0f, 0, p_render_data->render_region);
+
+			RD::get_singleton()->draw_command_end_label();
+
+			_process_ssao(p_render_data);
+		}
+
 		// opaque pass
 		RD::get_singleton()->draw_command_begin_label("Render Opaque");
 
@@ -1481,7 +1661,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 		// Shadow pass can change the base uniform set samplers.
 		_update_render_base_uniform_set();
 
-		_setup_environment(p_render_data, is_reflection_probe, screen_size, screen_size, p_default_bg_color, p_render_data->render_buffers.is_valid());
+		_setup_environment(p_render_data, is_reflection_probe, render_size, render_size, p_default_bg_color, p_render_data->render_buffers.is_valid());
 
 		if (merge_transparent_pass && using_subpass_post_process) {
 			RENDER_TIMESTAMP("Render Opaque + Transparent + Tonemap");
@@ -1512,7 +1692,12 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 			}
 		}
 
-		RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(framebuffer, load_color ? RD::DRAW_CLEAR_DEPTH : (RD::DRAW_CLEAR_COLOR_0 | RD::DRAW_CLEAR_DEPTH), c, 0.0f, 0, p_render_data->render_region, breadcrumb);
+		// With the depth prepass (SSAO) the opaque pass keeps its depth.
+		BitField<RD::DrawFlags> opaque_clear = using_ssao ? BitField<RD::DrawFlags>() : BitField<RD::DrawFlags>(RD::DRAW_CLEAR_DEPTH);
+		if (!load_color) {
+			opaque_clear.set_flag(RD::DRAW_CLEAR_COLOR_0);
+		}
+		RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(framebuffer, opaque_clear, c, 0.0f, 0, p_render_data->render_region, breadcrumb);
 		RD::FramebufferFormatID fb_format = RD::get_singleton()->framebuffer_get_format(framebuffer);
 
 		if (copy_canvas) {
@@ -2974,6 +3159,13 @@ void RenderForwardMobile::_setup_environment(const RenderDataRD *p_render_data, 
 	scene_data->volumetric_fog_inv_length = 0.0;
 	scene_data->volumetric_fog_detail_spread = 0.0;
 	scene_data->volumetric_fog_sampling = 0;
+	// Screen-space ambient occlusion's reach into direct light and the material AO channel, as Forward+ fills them.
+	scene_data->ssao_light_affect = 0.0;
+	scene_data->ssao_ao_affect = 0.0;
+	if (p_opaque_render_buffers && _ssao_wanted(p_render_data)) {
+		scene_data->ssao_light_affect = environment_get_ssao_direct_light_affect(p_render_data->environment);
+		scene_data->ssao_ao_affect = environment_get_ssao_ao_channel_affect(p_render_data->environment);
+	}
 	if (!p_no_fog && p_render_data->render_buffers.is_valid()) {
 		Ref<RendererRD::Fog::VolumetricFog> fog = RendererRD::Fog::get_active(p_render_data->render_buffers.ptr(), p_render_data->environment);
 		if (fog.is_valid()) {
@@ -3015,7 +3207,10 @@ void RenderForwardMobile::_render_list(RenderingDevice::DrawListID p_draw_list, 
 		} break;
 		case PASS_MODE_MOTION_VECTORS: {
 			_render_list_template<PASS_MODE_MOTION_VECTORS>(p_draw_list, p_framebuffer_Format, p_params, p_from_element, p_to_element);
-		}
+		} break;
+		case PASS_MODE_DEPTH: {
+			_render_list_template<PASS_MODE_DEPTH>(p_draw_list, p_framebuffer_Format, p_params, p_from_element, p_to_element);
+		} break;
 	}
 }
 
@@ -3171,7 +3366,10 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 			} break;
 			case PASS_MODE_MOTION_VECTORS: {
 				pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_MOTION_VECTORS_MULTIVIEW;
-			}
+			} break;
+			case PASS_MODE_DEPTH: {
+				pipeline_key.version = p_params->view_count > 1 ? SceneShaderForwardMobile::SHADER_VERSION_DEPTH_PASS_MULTIVIEW : SceneShaderForwardMobile::SHADER_VERSION_DEPTH_PASS;
+			} break;
 		}
 
 		pipeline_key.framebuffer_format_id = framebuffer_format;
@@ -4263,6 +4461,12 @@ RenderForwardMobile::RenderForwardMobile() {
 	scene_shader.init(defines);
 
 	volumetric_fog_supported = GLOBAL_GET("rendering/environment/volumetric_fog/mobile/enabled");
+	if (volumetric_fog_supported && !RD::get_singleton()->texture_is_format_supported_for_usage(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT)) {
+		// The froxel volumes are RGBA16F storage images, sampled by the scene and sky shaders (RendererRD::Fog); the
+		// density atomics fall back to storage buffers on their own (docs/ideas/mobile-volumetric-fog.md).
+		WARN_PRINT("Volumetric fog on the Mobile renderer needs RGBA16F storage images, which this device lacks: the fog stays off (rendering/environment/volumetric_fog/mobile/enabled).");
+		volumetric_fog_supported = false;
+	}
 	if (volumetric_fog_supported) {
 		fog_cluster_shared = memnew(ClusterBuilderSharedDataRD);
 	}
@@ -4296,6 +4500,11 @@ RenderForwardMobile::~RenderForwardMobile() {
 	if (fog_cluster_shared) {
 		memdelete(fog_cluster_shared);
 		fog_cluster_shared = nullptr;
+	}
+
+	if (ss_effects) {
+		memdelete(ss_effects);
+		ss_effects = nullptr;
 	}
 
 	if (ltc.lut1_texture.is_valid()) {
