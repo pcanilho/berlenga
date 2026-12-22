@@ -4,7 +4,7 @@
 
 Berlenga is a Godot 4 fork with Vulkan path tracing and DLSS Ray Reconstruction. Procedural terrain, vegetation and rock, with editor tools for huge worlds, plus a simulated world where weather, water, fire, snow and ground act on each other, with PhysX physics. Based on [NVIDIA-RTX/godot](https://github.com/NVIDIA-RTX/godot).
 
-**[Download](https://github.com/pcanilho/berlenga/releases/latest):** Windows (Ray Reconstruction: add NVIDIA's DLSS, Streamline and Reflex DLLs (Streamline 2.14.16 release) next to the exe; frame generation: also DLSS-G's), Linux x86_64/arm64 (no Ray Reconstruction), macOS (raster only, no PhysX); export templates for Windows and Linux with PhysX (install the `.tpz` from Manage Export Templates). **Docs:** [berlenga.dev](https://berlenga.dev/). **Changes:** [CHANGELOG.md](CHANGELOG.md).
+**[Download](https://github.com/pcanilho/berlenga/releases/latest):** Windows (Ray Reconstruction: add NVIDIA's DLSS, Streamline and Reflex DLLs (Streamline 2.14.16 release) next to the exe; frame generation: also DLSS-G's), Linux x86_64/arm64 (no Ray Reconstruction), macOS (raster only, no PhysX); export templates for Windows and Linux with PhysX and for Android and iOS with PhysX (CPU) (install the `.tpz` from Manage Export Templates). **Docs:** [berlenga.dev](https://berlenga.dev/). **Changes:** [CHANGELOG.md](CHANGELOG.md).
 
 **Coming from Godot:** Godot 4 projects, GDScript, addons and GDExtensions carry over as to Godot 4.8 (one-way once saved); no C#. Path tracing is off until turned on, so a plain project renders as in Godot. [Details](https://berlenga.dev/getting-started/#coming-from-godot).
 

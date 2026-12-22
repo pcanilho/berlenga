@@ -8,7 +8,7 @@ share: "physx-campfire.jpg"
 
 ![PhysX, path traced: cloth flag in wind, a Blast wall broken by a ball, rigid crates, Flow smoke lit by a lamp](media/physx-pathtraced.webp)
 
-Windows x64 and Linux x86_64. Choose `PhysX` or `Jolt Physics` in **Project Settings > Physics > 3D > Physics Engine**.
+Windows x64, Linux x86_64, Android arm64 and iOS (devices). On phones everything runs on the CPU, with cloth, soft bodies and fluids on the built-in solvers; Flow smoke runs where the GPU supports its shaders. Choose `PhysX` or `Jolt Physics` in **Project Settings > Physics > 3D > Physics Engine**.
 - Either engine: tearable cloth, skinned cloth, Blast destruction, Flow smoke and fire, ocean buoyancy, compute-shader fluids.
 - PhysX only: vehicles, CUDA fluids and deformables.
 - **Path-traced smoke and fire** (`rendering/pathtracing/simulated_gas`).

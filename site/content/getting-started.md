@@ -12,7 +12,7 @@ description: "Download Berlenga, turn on path tracing and find the settings."
 - **Windows**: for Ray Reconstruction, add NVIDIA's DLSS, Streamline and Reflex DLLs next to the exe (not shipped).
 - **Linux** x86_64 and arm64: no Ray Reconstruction.
 - **macOS**: raster only, no PhysX. Not notarized: on first launch right-click `Berlenga.app` and choose Open, or run `xattr -cr Berlenga.app`.
-- **Export templates** for Windows and Linux (x86_64, arm64), Web, Android, macOS and iOS: install each `.tpz` from Editor > Manage Export Templates > Install from File. Windows and Linux carry PhysX and its libraries; Web, Android, macOS and iOS use Jolt Physics. Double precision templates cover Windows, Linux, Web and Android.
+- **Export templates** for Windows and Linux (x86_64, arm64), Web, Android, macOS and iOS: install each `.tpz` from Editor > Manage Export Templates > Install from File. Windows and Linux carry PhysX and its libraries, Android and iOS carry PhysX on the CPU; Web and macOS use Jolt Physics. Double precision templates cover Windows, Linux, Web and Android.
 - **GDExtension API**: the files for building C++ and Rust extensions, see [C++ and Rust](#c-and-rust).
 - **Double precision** builds: for very large worlds, where single precision jitters far from the origin. Use double export templates with the double editor and build GDExtensions with `precision=double`; projects open in either.
 
