@@ -1233,6 +1233,7 @@ protected:
 		RID pipeline_cull;
 		RID pipeline_fill;
 		RID pipeline_mark; // step 5j: marks from the prepass's triangle IDs
+		RID pipeline_order; // blended MultiMeshes' lists in record order (Job flag 16)
 
 		struct Job {
 			float node[12];
@@ -1246,7 +1247,7 @@ protected:
 			uint32_t plane_count;
 			uint32_t list_offset;
 			uint32_t counter;
-			uint32_t flags; // 1: also against the depth pyramid
+			uint32_t flags; // 1: also against the depth pyramid; 16: keeps record order (blended pass, MODE_ORDER)
 			uint32_t cull_flags; // the state's CULL flags (instance_state()), 0xFFFFFFFF: none
 			float state_time;
 			uint32_t lod_bands; // LOD levels the records are sorted into (step 3b), 1: all at the element's own
@@ -1327,6 +1328,7 @@ protected:
 			uint32_t groups = 0;
 			LocalVector<uint32_t> singles;
 			LocalVector<RID> buffers; // reached by address: declared to the frame graph (records and states)
+			LocalVector<uint32_t> ordered; // jobs with flag 16, compacted in record order after the cull
 		};
 		float frame_time = 0.0; // the scene's time, as instance_state() stamps the state with
 
