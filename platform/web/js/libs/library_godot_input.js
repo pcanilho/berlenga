@@ -741,6 +741,26 @@ const GodotInput = {
 			navigator.vibrate(p_duration_ms);
 		}
 	},
+
+	godot_js_input_vibrate_supported__proxy: 'sync',
+	godot_js_input_vibrate_supported__sig: 'i',
+	godot_js_input_vibrate_supported: function () {
+		return typeof navigator.vibrate === 'function' ? 1 : 0;
+	},
+
+	// Haptics patterns: vibrate, pause, vibrate... in milliseconds; an empty pattern stops.
+	godot_js_input_vibrate_pattern__proxy: 'sync',
+	godot_js_input_vibrate_pattern__sig: 'vii',
+	godot_js_input_vibrate_pattern: function (p_timings, p_count) {
+		if (typeof navigator.vibrate !== 'function') {
+			return;
+		}
+		const pattern = [];
+		for (let i = 0; i < p_count; i++) {
+			pattern.push(GodotRuntime.getHeapValue(p_timings + i * 4, 'i32'));
+		}
+		navigator.vibrate(pattern.length ? pattern : 0);
+	},
 };
 
 autoAddDeps(GodotInput, '$GodotInput');

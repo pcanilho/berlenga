@@ -42,6 +42,8 @@
 #include "core/extension/gdextension_manager.h"
 #include "core/extension/gdextension_resource_format.h"
 #include "core/extension/godot_instance.h"
+#include "core/input/haptic_pattern.h"
+#include "core/input/haptics.h"
 #include "core/input/input.h"
 #include "core/input/input_map.h"
 #include "core/input/shortcut.h"
@@ -104,6 +106,8 @@ static Ref<ResourceFormatLoaderCrypto> resource_format_loader_crypto;
 static Ref<GDExtensionResourceLoader> resource_loader_gdextension;
 static Ref<ResourceFormatSaverJSON> resource_saver_json;
 static Ref<ResourceFormatLoaderJSON> resource_loader_json;
+static Ref<ResourceFormatLoaderAHAP> resource_loader_ahap;
+static Haptics *_haptics = nullptr;
 
 static CoreBind::ResourceLoader *_resource_loader = nullptr;
 static CoreBind::ResourceSaver *_resource_saver = nullptr;
@@ -258,6 +262,10 @@ void register_core_types() {
 		ResourceLoader::add_resource_format_loader(resource_loader_json);
 	}
 
+	GDREGISTER_CLASS(HapticPattern);
+	resource_loader_ahap.instantiate();
+	ResourceLoader::add_resource_format_loader(resource_loader_ahap);
+
 	GDREGISTER_CLASS(MainLoop);
 	GDREGISTER_CLASS(Translation);
 	GDREGISTER_CLASS(TranslationDomain);
@@ -328,6 +336,7 @@ void register_core_types() {
 
 	GDREGISTER_CLASS(TranslationServer);
 	GDREGISTER_ABSTRACT_CLASS(Input);
+	GDREGISTER_ABSTRACT_CLASS(Haptics);
 	GDREGISTER_CLASS(InputMap);
 	GDREGISTER_CLASS(Expression);
 	GDREGISTER_CLASS(ProjectSettings);
@@ -344,6 +353,7 @@ void register_core_types() {
 	_classdb = memnew(CoreBind::Special::ClassDB);
 	_marshalls = memnew(CoreBind::Marshalls);
 	_engine_debugger = memnew(CoreBind::EngineDebugger);
+	_haptics = memnew(Haptics);
 
 	GDREGISTER_NATIVE_STRUCT(ObjectID, "uint64_t id = 0");
 	GDREGISTER_NATIVE_STRUCT(AudioFrame, "float left;float right");
@@ -363,6 +373,13 @@ void register_core_settings() {
 
 	GLOBAL_DEF("threading/worker_pool/max_threads", -1);
 	GLOBAL_DEF("threading/worker_pool/low_priority_thread_ratio", 0.3);
+
+	// Haptics (core/input/haptics.h). Defaults keep vibrate_handheld() as before.
+	GLOBAL_DEF_BASIC("input_devices/haptics/enabled", true);
+	GLOBAL_DEF_BASIC(PropertyInfo(Variant::FLOAT, "input_devices/haptics/intensity", PROPERTY_HINT_RANGE, "0,1,0.01"), 1.0);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "input_devices/haptics/min_interval_ms", PROPERTY_HINT_RANGE, "0,1000,1,suffix:ms"), 0);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "input_devices/haptics/low_power_scale", PROPERTY_HINT_RANGE, "0,1,0.01"), 0.5);
+	GLOBAL_DEF("input_devices/haptics/debug_log", false);
 }
 
 void register_early_core_singletons() {
@@ -385,6 +402,7 @@ void register_core_singletons() {
 	Engine::get_singleton()->add_singleton(Engine::Singleton("TranslationServer", TranslationServer::get_singleton()));
 	Engine::get_singleton()->add_singleton(Engine::Singleton("Input", Input::get_singleton()));
 	Engine::get_singleton()->add_singleton(Engine::Singleton("InputMap", InputMap::get_singleton()));
+	Engine::get_singleton()->add_singleton(Engine::Singleton("Haptics", Haptics::get_singleton()));
 	Engine::get_singleton()->add_singleton(Engine::Singleton("EngineDebugger", CoreBind::EngineDebugger::get_singleton()));
 	Engine::get_singleton()->add_singleton(Engine::Singleton("GDExtensionManager", GDExtensionManager::get_singleton()));
 	Engine::get_singleton()->add_singleton(Engine::Singleton("ResourceUID", ResourceUID::get_singleton()));
@@ -424,6 +442,7 @@ void unregister_core_types() {
 	memdelete(worker_thread_pool);
 
 	memdelete(_engine_debugger);
+	memdelete(_haptics);
 	memdelete(_marshalls);
 	memdelete(_classdb);
 	memdelete(_engine);
@@ -479,6 +498,9 @@ void unregister_core_types() {
 		ResourceLoader::remove_resource_format_loader(resource_loader_json);
 		resource_loader_json.unref();
 	}
+
+	ResourceLoader::remove_resource_format_loader(resource_loader_ahap);
+	resource_loader_ahap.unref();
 
 	if constexpr (GD_IS_CLASS_ENABLED(GDExtension)) {
 		ResourceLoader::remove_resource_format_loader(resource_loader_gdextension);

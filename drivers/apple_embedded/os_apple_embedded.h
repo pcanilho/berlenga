@@ -54,6 +54,7 @@ private:
 	friend void register_dynamic_symbol(char *name, void *address);
 
 	AudioDriverCoreAudio audio_driver;
+	bool audio_output_paused = false; // AudioSession pause_on_headphones_unplugged.
 
 	AppleEmbedded *apple_embedded = nullptr;
 
@@ -132,6 +133,24 @@ public:
 	virtual String get_processor_name() const override;
 
 	virtual void vibrate_handheld(int p_duration_ms = 500, float p_amplitude = -1.0) override;
+
+	virtual uint32_t get_haptics_capabilities() const override;
+	virtual bool haptics_is_low_power_mode() const override;
+	virtual void haptics_prepare() override;
+	virtual bool haptics_play_preset(int p_preset, float p_scale) override;
+	virtual bool haptics_play_pattern(int p_id, const HapticPattern &p_pattern, float p_scale) override;
+	virtual void haptics_set_parameters(int p_id, float p_intensity_scale, float p_sharpness_offset) override;
+	virtual void haptics_stop(int p_id) override;
+	virtual void haptics_stop_all() override;
+
+	virtual bool audio_session_is_supported() const override { return true; }
+	virtual void audio_session_set_category(int p_category, uint32_t p_options) override;
+	virtual bool audio_session_is_other_audio_playing() const override;
+	virtual int audio_session_get_output_route() const override;
+	virtual void audio_session_set_output_paused(bool p_paused) override;
+	// Applies an AudioSession::Category to AVAudioSession; also used at startup.
+	static void apply_audio_session_category(int p_category, uint32_t p_options);
+	void on_media_services_reset();
 
 	virtual bool _check_internal_feature_support(const String &p_feature) override;
 

@@ -19,6 +19,7 @@
 #define SCENE_DATA_FLAGS_PEEL_ACTIVE (1 << 13)
 #define SCENE_DATA_FLAGS_PEEL_FRONT_COLOR (1 << 14)
 #define SCENE_DATA_FLAGS_BAKE_PASS (1 << 15)
+#define SCENE_DATA_FLAGS_STOCHASTIC_FILTERING (1 << 16)
 #define SCENE_DATA_FLAGS_MOTION_PREVIOUS_VERTEX (1 << 17) // rendering/gpu_driven/motion_previous_vertex
 
 struct SceneData {
@@ -106,6 +107,8 @@ struct SceneData {
 	// (render size / internal size); screen UV (the view's 0..1) times it reads them. 1 without dynamic resolution.
 	float buffer_uv_scale_x;
 	float buffer_uv_scale_y;
-	float buffer_uv_scale_pad0;
-	float buffer_uv_scale_pad1;
+	// The Mobile renderer's screen-space ambient occlusion (docs/ideas/mobile-ssao-water.md); 0 in Forward+, which keeps
+	// its own.
+	float ssao_light_affect;
+	float ssao_ao_affect;
 };

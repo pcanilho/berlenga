@@ -32,6 +32,7 @@
 
 #include "core/templates/paged_allocator.h"
 #include "servers/rendering/multi_uma_buffer.h"
+#include "servers/rendering/renderer_rd/effects/ss_effects.h"
 #include "servers/rendering/renderer_rd/forward_mobile/scene_shader_forward_mobile.h"
 #include "servers/rendering/renderer_rd/multimesh_cull_job_rd.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
@@ -97,6 +98,11 @@ private:
 		virtual void configure(RenderSceneBuffersRD *p_render_buffers) override;
 
 		RID get_motion_vectors_fb();
+		// The camera's depth prepass (screen-space ambient occlusion): the main pass's depth buffer, resolved into the
+		// single-sample depth texture when MSAA is on.
+		RID get_depth_prepass_fb();
+
+		RendererRD::SSEffects::SSAORenderBuffers ssao;
 
 		// The froxel fog's light clusters (lights only); made the first time this viewport draws volumetric fog.
 		ClusterBuilderRD *fog_cluster_builder = nullptr;
@@ -127,6 +133,7 @@ private:
 		PASS_MODE_DEPTH_MATERIAL,
 		PASS_MODE_SDF, // SDFGI voxelisation (rendering/global_illumination/sdfgi/mobile/enabled).
 		PASS_MODE_MOTION_VECTORS,
+		PASS_MODE_DEPTH, // The camera's depth prepass, drawn only for screen-space ambient occlusion.
 	};
 
 	struct RenderElementInfo;
@@ -471,7 +478,21 @@ protected:
 	virtual RID _render_buffers_get_normal_texture(Ref<RenderSceneBuffersRD> p_render_buffers) override;
 	virtual RID _render_buffers_get_velocity_texture(Ref<RenderSceneBuffersRD> p_render_buffers) override;
 
-	virtual void environment_set_ssao_quality(RSE::EnvironmentSSAOQuality p_quality, bool p_half_size, float p_adaptive_target, int p_blur_passes, float p_fadeout_from, float p_fadeout_to) override {}
+	// Screen-space ambient occlusion (docs/ideas/mobile-ssao-water.md): Forward+'s effect, fed by a depth prepass and
+	// normals rebuilt from depth. Made the first time a viewport draws it, so projects without SSAO compile nothing.
+	RendererRD::SSEffects *ss_effects = nullptr;
+	struct SSAOQuality {
+		RSE::EnvironmentSSAOQuality quality = RSE::ENV_SSAO_QUALITY_MEDIUM;
+		bool half_size = true;
+		float adaptive_target = 0.5;
+		int blur_passes = 2;
+		float fadeout_from = 50.0;
+		float fadeout_to = 300.0;
+	} ssao_quality;
+	bool _ssao_wanted(const RenderDataRD *p_render_data) const;
+	void _process_ssao(RenderDataRD *p_render_data);
+
+	virtual void environment_set_ssao_quality(RSE::EnvironmentSSAOQuality p_quality, bool p_half_size, float p_adaptive_target, int p_blur_passes, float p_fadeout_from, float p_fadeout_to) override;
 	virtual void environment_set_ssil_quality(RSE::EnvironmentSSILQuality p_quality, bool p_half_size, float p_adaptive_target, int p_blur_passes, float p_fadeout_from, float p_fadeout_to) override {}
 	virtual void environment_set_ssr_half_size(bool p_half_size) override {}
 	virtual void environment_set_ssr_roughness_quality(RSE::EnvironmentSSRRoughnessQuality p_quality) override {}
@@ -636,6 +657,8 @@ protected:
 	virtual void _render_scene(RenderDataRD *p_render_data, const Color &p_default_bg_color) override;
 
 	virtual void _render_material(const Transform3D &p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, const PagedArray<RenderGeometryInstance *> &p_instances, RID p_framebuffer, const Rect2i &p_region, float p_exposure_normalization) override;
+	virtual void material_bake_prepare(RID p_framebuffer) override;
+	virtual bool material_bake_is_ready(const PagedArray<RenderGeometryInstance *> &p_instances) override;
 	// Per-record visibility ranges (RendererSceneCull) follow the MultiMesh cull (docs/ideas/mobile-multimesh-culling.md).
 	virtual bool supports_multimesh_record_ranges() const override { return _mm_cull_enabled(); }
 	virtual void _render_uv2(const PagedArray<RenderGeometryInstance *> &p_instances, RID p_framebuffer, const Rect2i &p_region) override;
@@ -731,6 +754,7 @@ public:
 				uint32_t use_separate_post_pass : 1;
 				uint32_t use_hdr_render_target : 1;
 				uint32_t use_ldr_render_target : 1;
+				uint32_t use_material_bake : 1; // scenario_bake_material_prepare() gave the bake pass's framebuffer
 			};
 		};
 	};
@@ -809,6 +833,8 @@ public:
 
 	GlobalPipelineData global_pipeline_data_compiled = {};
 	GlobalPipelineData global_pipeline_data_required = {};
+	// The bake pass's framebuffer format (material_bake_prepare()), for the pipelines of materials writing BAKE_OUTPUT.
+	RD::FramebufferFormatID material_bake_framebuffer_format = RD::INVALID_ID;
 
 	typedef Pair<SceneShaderForwardMobile::ShaderData *, SceneShaderForwardMobile::ShaderData::PipelineKey> ShaderPipelinePair;
 

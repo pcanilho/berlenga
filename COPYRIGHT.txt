@@ -384,7 +384,8 @@ Copyright: 2021, Jorrit Rouwe
 License: Expat
 
 Files: modules/godot_physx/*
-Comment: PhysX 5 physics module for Godot
+ modules/water/*
+Comment: PhysX 5 physics module for Godot (modules/water: its water nodes, split out to build without the PhysX SDK)
 Copyright: 2026, Wild Ox Studios
 License: Expat
 
@@ -427,30 +428,34 @@ Files: modules/color_grade/*
  modules/godot_physx/tests/test_flow_loader.h
  modules/godot_physx/tests/test_xpbd_cloth_grid.h
  modules/godot_physx/tests/test_xpbd_cloth_kes.h
- modules/godot_physx/water/flow_poisson.cpp
- modules/godot_physx/water/flow_poisson.h
- modules/godot_physx/water/oasis_springs_3d.cpp
- modules/godot_physx/water/oasis_springs_3d.h
- modules/godot_physx/water/physx_live_water_3d.cpp
- modules/godot_physx/water/physx_live_water_3d.h
- modules/godot_physx/water/physx_river_3d.cpp
- modules/godot_physx/water/physx_river_3d.h
- modules/godot_physx/water/physx_sea_cave_water_3d.cpp
- modules/godot_physx/water/physx_sea_cave_water_3d.h
- modules/godot_physx/water/physx_water_mist_3d.cpp
- modules/godot_physx/water/physx_water_mist_3d.h
- modules/godot_physx/water/physx_water_pusher_3d.cpp
- modules/godot_physx/water/physx_water_pusher_3d.h
- modules/godot_physx/water/physx_waterfalls_3d.cpp
- modules/godot_physx/water/physx_waterfalls_3d.h
- modules/godot_physx/water/water_contact_map.cpp
- modules/godot_physx/water/water_contact_map.h
- modules/godot_physx/water/water_fall_sound.cpp
- modules/godot_physx/water/water_fall_sound.h
- modules/godot_physx/water/water_fft_rows.glsl
- modules/godot_physx/water/water_raster_reflections.cpp
- modules/godot_physx/water/water_raster_reflections.h
- modules/godot_physx/water/water_wake_modes.glsl
+ modules/water/SCsub
+ modules/water/config.py
+ modules/water/register_types.cpp
+ modules/water/register_types.h
+ modules/water/flow_poisson.cpp
+ modules/water/flow_poisson.h
+ modules/water/oasis_springs_3d.cpp
+ modules/water/oasis_springs_3d.h
+ modules/water/physx_live_water_3d.cpp
+ modules/water/physx_live_water_3d.h
+ modules/water/physx_river_3d.cpp
+ modules/water/physx_river_3d.h
+ modules/water/physx_sea_cave_water_3d.cpp
+ modules/water/physx_sea_cave_water_3d.h
+ modules/water/physx_water_mist_3d.cpp
+ modules/water/physx_water_mist_3d.h
+ modules/water/physx_water_pusher_3d.cpp
+ modules/water/physx_water_pusher_3d.h
+ modules/water/physx_waterfalls_3d.cpp
+ modules/water/physx_waterfalls_3d.h
+ modules/water/water_contact_map.cpp
+ modules/water/water_contact_map.h
+ modules/water/water_fall_sound.cpp
+ modules/water/water_fall_sound.h
+ modules/water/water_fft_rows.glsl
+ modules/water/water_raster_reflections.cpp
+ modules/water/water_raster_reflections.h
+ modules/water/water_wake_modes.glsl
  scene/3d/gaze_modifier_3d.cpp
  scene/3d/gaze_modifier_3d.h
  scene/animation/second_order_dynamics.cpp

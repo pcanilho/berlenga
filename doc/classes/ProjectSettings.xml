@@ -492,6 +492,12 @@
 			The base strength of the panning effect for all [AudioStreamPlayer3D] nodes. The panning strength can be further scaled on each Node using [member AudioStreamPlayer3D.panning_strength]. A value of [code]0.0[/code] disables stereo panning entirely, leaving only volume attenuation in place. A value of [code]1.0[/code] completely mutes one of the channels if the sound is located exactly to the left (or right) of the listener.
 			The default value of [code]0.5[/code] is tuned for headphones which means that the opposite side channel goes no lower than 50% of the volume of the nearside channel. You may find that you can set this value higher for speakers to have the same effect since both ears can hear from each speaker.
 		</member>
+		<member name="audio/general/android/duck_others" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], the Android startup category asks for duckable transient audio focus, so other apps' audio is lowered instead of stopped. See [AudioSession].
+		</member>
+		<member name="audio/general/android/session_category" type="int" setter="" getter="" default="0">
+			The Android audio category at startup, as [enum AudioSession.Category]. Ambient (the default) takes no audio focus, so the player's music keeps playing; the others ask for audio focus with the game usage. Change it at runtime with [method AudioSession.set_category].
+		</member>
 		<member name="audio/general/default_playback_type" type="int" setter="" getter="" default="0" experimental="" keywords="stream, sample">
 			Specifies the default playback type of the platform.
 			The default value is set to [b]Stream[/b], as most platforms have no issues mixing streams.
@@ -507,6 +513,12 @@
 		</member>
 		<member name="audio/general/ios/session_category" type="int" setter="" getter="" default="0" keywords="ambient, play, record, solo">
 			Sets the [url=https://developer.apple.com/documentation/avfaudio/avaudiosessioncategory]AVAudioSessionCategory[/url] on iOS. Use the [code]Playback[/code] category to get sound output, even if the phone is in silent mode.
+		</member>
+		<member name="audio/general/mobile/pause_on_headphones_unplugged" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], audio output pauses on iOS and Android when headphones are unplugged, until [method AudioSession.resume_output].
+		</member>
+		<member name="audio/general/mobile/silence_bus_on_other_audio" type="String" setter="" getter="" default="&quot;Music&quot;">
+			The audio bus muted on iOS and Android while the player's own music plays (see [signal AudioSession.secondary_audio_hint_changed]), following Apple's guidance to silence a game's music but not its effects. Empty, or a name no bus has, turns it off.
 		</member>
 		<member name="audio/general/text_to_speech" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], text-to-speech support is enabled on startup, otherwise it is enabled the first time any TTS method is used. See also [method DisplayServer.tts_get_voices] and [method DisplayServer.tts_speak].
@@ -1702,6 +1714,21 @@
 			If [code]true[/code], [method Input.is_action_just_pressed] and [method Input.is_action_just_released] will only return [code]true[/code] if the action is still in the respective state, i.e. an action that is pressed [i]and[/i] released on the same frame will be missed.
 			If [code]false[/code], no input will be lost.
 			[b]Note:[/b] You should in nearly all cases prefer the [code]false[/code] setting. The legacy behavior is to enable supporting old projects that rely on the old logic, without changes to script.
+		</member>
+		<member name="input_devices/haptics/debug_log" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], every [Haptics] call is printed, so a pattern can be checked without a phone.
+		</member>
+		<member name="input_devices/haptics/enabled" type="bool" setter="" getter="" default="true">
+			If [code]false[/code], [Haptics] and [method Input.vibrate_handheld] do nothing. See [member Haptics.enabled].
+		</member>
+		<member name="input_devices/haptics/intensity" type="float" setter="" getter="" default="1.0">
+			Master strength of every haptic, from 0 to 1. See [member Haptics.intensity].
+		</member>
+		<member name="input_devices/haptics/low_power_scale" type="float" setter="" getter="" default="0.5">
+			Strength multiplier while iOS Low Power Mode or Android battery saver is on. [code]1.0[/code] ignores the power mode; [code]0.0[/code] turns haptics off in it.
+		</member>
+		<member name="input_devices/haptics/min_interval_ms" type="int" setter="" getter="" default="0">
+			Shortest time between two haptics in milliseconds; calls closer than this are dropped, so a burst of game events cannot become a constant rumble. [code]0[/code] turns the limit off.
 		</member>
 		<member name="input_devices/joypads/ignore_joypad_on_unfocused_application" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], joypad input (including motion sensors) and LED light changes will be ignored and joypad vibration will be stopped when the application is not focused.
@@ -4489,6 +4516,10 @@
 		</member>
 		<member name="rendering/textures/scans/cpu_device_max_size" type="int" setter="" getter="" default="1024">
 			The largest edge of a scanned texture that systems load from files at run time, on a CPU (software) rendering device only. Larger scans are halved until they fit. [code]0[/code] keeps every scan at full size. GPU devices always keep the full size.
+		</member>
+		<member name="rendering/textures/stochastic_filtering" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], spatial shaders see [code]STOCHASTIC_FILTERING[/code] as [code]true[/code] wherever the frame is averaged afterwards: in the Forward+ renderer when TAA or a temporal upscaler (FSR 2, MetalFX temporal, DLSS) is active, and in the path tracer. A shader can then replace a weighted sum of texture reads (blended layers, projections, tiles) with one read chosen with probability equal to its weight, using [code]STOCHASTIC_RANDOM[/code] (stochastic texture filtering, Pharr et al. 2024). The average over frames is the same as the full sum; the cost is one read instead of several. Shadow passes, reflection probes, the Mobile and Compatibility renderers and views without a temporal resolve always see [code]false[/code].
+			[b]Note:[/b] The path tracer reads this setting when its shaders are built, so changing it there takes a restart.
 		</member>
 		<member name="rendering/textures/streaming/enabled" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], enables texture streaming. This system dynamically loads and unloads texture mipmaps based on visibility, reducing VRAM usage. Useful for projects with many large textures.
