@@ -35,3 +35,15 @@ index 39a8b61..0f566e7 100644
  namespace std { namespace tr1 { using std::is_pod; } }
  #endif
  #else
+diff --git a/blast/source/sdk/extensions/authoring/VHACD/src/FloatMath.cpp b/blast/source/sdk/extensions/authoring/VHACD/src/FloatMath.cpp
+--- a/blast/source/sdk/extensions/authoring/VHACD/src/FloatMath.cpp
++++ b/blast/source/sdk/extensions/authoring/VHACD/src/FloatMath.cpp
+@@ -6,7 +6,7 @@
+ #include <float.h>
+ #include "FloatMath.h"
+ #include <vector>
+-#include <malloc.h>
++#include <stdlib.h> // malloc/free; <malloc.h> is glibc/MSVC only (no Apple)
+ 
+ #define REAL float
+ 
