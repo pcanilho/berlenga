@@ -2970,6 +2970,7 @@ void RenderingServer::_bind_methods() {
 	BIND_ENUM_CONSTANT(RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL);
 	BIND_ENUM_CONSTANT(RSE::VIEWPORT_SCALING_3D_MODE_NEAREST);
 	BIND_ENUM_CONSTANT(RSE::VIEWPORT_SCALING_3D_MODE_DLSS);
+	BIND_ENUM_CONSTANT(RSE::VIEWPORT_SCALING_3D_MODE_GSR);
 	BIND_ENUM_CONSTANT(RSE::VIEWPORT_SCALING_3D_MODE_MAX);
 
 	BIND_ENUM_CONSTANT(RSE::VIEWPORT_UPDATE_DISABLED);
@@ -3929,7 +3930,7 @@ void RenderingServer::init() {
 		String mode_hints;
 		String mode_hints_metal;
 		{
-			Vector<String> mode_hints_arr = { "Bilinear (Fastest):0", "FSR 1.0 (Fast):1", "FSR 2.2 (Slow):2", "MetalFX (Spatial):3", "MetalFX (Temporal):4", "Nearest:5", "NVIDIA DLSS:6" };
+			Vector<String> mode_hints_arr = { "Bilinear (Fastest):0", "FSR 1.0 (Fast):1", "FSR 2.2 (Slow):2", "MetalFX (Spatial):3", "MetalFX (Temporal):4", "Nearest:5", "NVIDIA DLSS:6", "Snapdragon GSR 1 (Fast):7" };
 			mode_hints = String(",").join(mode_hints_arr);
 			mode_hints_metal = String(",").join(mode_hints_arr);
 		}
@@ -3940,6 +3941,10 @@ void RenderingServer::init() {
 	}
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/scaling_3d/scale", PROPERTY_HINT_RANGE, "0.1,2.0,0.0001"), 1.0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/scaling_3d/fsr_sharpness", PROPERTY_HINT_RANGE, "0,2,0.01"), 0.2f);
+	// Snapdragon GSR 1 (docs/ideas/mobile-thermal-scaling.md), Qualcomm's defaults for phones.
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/scaling_3d/gsr_edge_threshold", PROPERTY_HINT_RANGE, "1,32,0.5,suffix:/255"), 8.0f);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/scaling_3d/gsr_edge_sharpness", PROPERTY_HINT_RANGE, "1,2,0.01"), 2.0f);
+	GLOBAL_DEF("rendering/scaling_3d/gsr_edge_direction", false);
 	// Dynamic resolution (docs/ideas/dynamic-resolution.md): under a temporal upscaler, the render size follows the
 	// GPU time to hold the target frame rate, between min_scale of the scale above and the scale itself. Off by default.
 	GLOBAL_DEF("rendering/scaling_3d/dynamic_resolution", false);

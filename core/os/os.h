@@ -305,6 +305,26 @@ public:
 	virtual uint64_t get_static_memory_peak_usage() const;
 	virtual Dictionary get_memory_info() const;
 
+	// The device's thermal state (docs/ideas/mobile-thermal-scaling.md), as Apple's ProcessInfo.thermalState; Android's
+	// thermal statuses map onto it. UNKNOWN where the platform tells nothing.
+	enum ThermalState {
+		THERMAL_STATE_UNKNOWN = -1,
+		THERMAL_STATE_NOMINAL,
+		THERMAL_STATE_FAIR,
+		THERMAL_STATE_SERIOUS,
+		THERMAL_STATE_CRITICAL,
+	};
+	// Overridden by BERLENGA_THERMAL_FORCE for tests (thermal_force_active()).
+	ThermalState get_thermal_state() const;
+	// Android's thermal headroom (0 = no throttling, 1 = severe throttling), forecast p_forecast_seconds ahead;
+	// -1 where the platform gives none.
+	float get_thermal_headroom(int p_forecast_seconds) const;
+
+protected:
+	virtual ThermalState _get_thermal_state() const { return THERMAL_STATE_UNKNOWN; }
+	virtual float _get_thermal_headroom(int p_forecast_seconds) const { return -1.0f; }
+
+public:
 	bool is_separate_thread_rendering_enabled() const { return _separate_thread_render; }
 
 	virtual String get_locale() const;
