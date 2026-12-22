@@ -1350,7 +1350,7 @@ float tm_terracette_var(vec3 p, vec2 grad, float width) {
 			continue;
 		}
 		const String n = String("ov_") + OVERLAY_NAMES[i];
-		c += vformat("\nvoid tm_%s(vec3 p, vec3 n, bool cliff, vec3 dpx, vec3 dpy, out vec3 sd, out float sr, out vec3 sdn, out float sh, out float sm) {\n", n);
+		c += vformat("\nvoid tm_%s(vec3 p, vec3 n, bool cliff, vec3 dpx, vec3 dpy, float xi, out vec3 sd, out float sr, out vec3 sdn, out float sh, out float sm) {\n", n);
 		c += scan_code(n, overlays[i], i == OVERLAY_CLIFF || i == OVERLAY_ROCK_VARIANT);
 		c += "}\n";
 	}
@@ -1403,7 +1403,7 @@ vec2 tm_layer_common(vec3 p, vec3 n, vec3 dpx, vec3 dpy, out vec3 r_dn) {
 		const Ref<TerrainMaterialLayer> &l = layers[i];
 		const String n = LAYER_NAMES[i];
 		const bool has_a = l.is_valid() && l->get_albedo_texture().is_valid();
-		c += vformat("\nvoid tm_%s(vec3 p, vec3 n, bool cliff, vec3 dpx, vec3 dpy, vec4 om, vec4 om2, vec2 lc, vec3 lc_dn, out vec3 albedo, out float rough, out vec3 dn, out float h, out float dm) {\n", n);
+		c += vformat("\nvoid tm_%s(vec3 p, vec3 n, bool cliff, vec3 dpx, vec3 dpy, float xi, vec4 om, vec4 om2, vec2 lc, vec3 lc_dn, out vec3 albedo, out float rough, out vec3 dn, out float h, out float dm) {\n", n);
 		c += "\tvec3 sd;\n\tfloat sr;\n\tvec3 sdn;\n\tfloat sh;\n\tfloat sm;\n\t{\n";
 		c += scan_code(n, l, i == LAYER_ROCK).replace("\n\t", "\n\t\t").replace("\tTmProj", "\t\tTmProj");
 		c += "\t}\n";
