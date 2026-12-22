@@ -237,7 +237,7 @@ void TerrainMaterial3D::_surface_class_code(String &r_code, int p_used) const {
 			const char *ch = "xyzw";
 			const String k = itos(i);
 			eval += vformat("\tvec3 tm_sfa%s = vec3(0.0);\n\tfloat tm_sfr%s = 1.0;\n\tvec3 tm_sfd%s = vec3(0.0);\n\tfloat tm_sfh%s = -1e9;\n", k, k, k, k);
-			eval += vformat("\tif (tm_sfw.%c > 1e-3) {\n\t\tfloat h;\n\t\ttm_%s(wp, tm_pn, cliff, tm_dpx, tm_dpy, tm_lc, tm_lc_dn, tm_sfa%s, tm_sfr%s, tm_sfd%s, h);\n\t\ttm_sfh%s = tm_sfw.%c + h * tm_blend_depth * 2.0;\n\t\ttop = max(top, tm_sfh%s);\n\t}\n", ch[i], n, k, k, k, k, ch[i], k);
+			eval += vformat("\tif (tm_sfw.%c > 1e-3) {\n\t\tfloat h;\n\t\ttm_%s(wp, tm_pn, cliff, tm_dpx, tm_dpy, tm_xi, tm_lc, tm_lc_dn, tm_sfa%s, tm_sfr%s, tm_sfd%s, h);\n\t\ttm_sfh%s = tm_sfw.%c + h * tm_blend_depth * 2.0;\n\t\ttop = max(top, tm_sfh%s);\n\t}\n", ch[i], n, k, k, k, k, ch[i], k);
 			blend += vformat("\t{\n\t\tfloat b = tm_sfw.%c > 1e-3 ? max(tm_sfh%s - top + tm_hb_depth, 0.0) : 0.0;\n\t\ttotal += b;\n\t\talbedo += tm_sfa%s * b;\n\t\trough += tm_sfr%s * b;\n\t\tdn += tm_sfd%s * b;\n\t\tporosity += tm_%s_porosity * b;\n\t\ttm_sf_b += b;\n", ch[i], k, k, k, k, n);
 			if (tint) {
 				blend += vformat("\t\ttm_tmean += tm_%s_tint_mean * b;\n", n);
@@ -1508,7 +1508,7 @@ void tm_surface_class(vec3 wp, float fp, out vec4 cn, out float cs, out vec4 cf,
 			const Ref<TerrainMaterialLayer> &l = surfaces[i];
 			const String n = String("sf_") + SURFACE_NAMES[i];
 			const bool has_a = l.is_valid() && l->get_albedo_texture().is_valid();
-			c += vformat("\nvoid tm_%s(vec3 p, vec3 n, bool cliff, vec3 dpx, vec3 dpy, vec2 lc, vec3 lc_dn, out vec3 albedo, out float rough, out vec3 dn, out float h) {\n", n);
+			c += vformat("\nvoid tm_%s(vec3 p, vec3 n, bool cliff, vec3 dpx, vec3 dpy, float xi, vec2 lc, vec3 lc_dn, out vec3 albedo, out float rough, out vec3 dn, out float h) {\n", n);
 			c += "\tvec3 sd;\n\tfloat sr;\n\tvec3 sdn;\n\tfloat sh;\n";
 			c += scan_code(n, l, false);
 			c += vformat("\talbedo = tm_%s_color.rgb * sd;\n\trough = min(tm_%s_roughness * sr, 1.0);\n\tdn = sdn;\n\th = sh;\n", n, n);
