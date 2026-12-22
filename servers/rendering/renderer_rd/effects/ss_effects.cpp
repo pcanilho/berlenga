@@ -52,6 +52,15 @@ static _FORCE_INLINE_ void store_camera(const Projection &p_mtx, float *p_array)
 SSEffects::SSEffects() {
 	singleton = this;
 
+	// Normals from depth (Mobile's SSAO, which has no normal buffer).
+	{
+		Vector<String> modes;
+		modes.push_back("\n");
+		normal_from_depth_data.shader.initialize(modes);
+		normal_from_depth_data.shader_version = normal_from_depth_data.shader.version_create();
+		normal_from_depth_data.pipeline.create_compute_pipeline(normal_from_depth_data.shader.version_get_shader(normal_from_depth_data.shader_version, 0));
+	}
+
 	// Initialize depth buffer for screen space effects
 	{
 		Vector<String> downsampler_modes;
@@ -429,6 +438,9 @@ void SSEffects::copy_internal_texture_to_last_frame(Ref<RenderSceneBuffersRD> p_
 }
 
 SSEffects::~SSEffects() {
+	normal_from_depth_data.pipeline.free();
+	normal_from_depth_data.shader.version_free(normal_from_depth_data.shader_version);
+
 	{
 		// Cleanup SS Reflections
 		for (int i = 0; i < SCREEN_SPACE_REFLECTION_DOWNSAMPLE_MAX; i++) {
@@ -507,11 +519,63 @@ SSEffects::~SSEffects() {
 
 /* SS Downsampler */
 
+// Dynamic resolution: the UV of the last texel centre of a pass's source part (p_part texels of a p_size texture),
+// which the blur, interleave and importance shaders keep their taps to, as the sampler keeps them to the texture's
+// edge. 2 (no clamp) when the part is the whole texture; an axis the part fills ends at its last texel.
+static void _ss_part_uv_max(float *r_uv_max, const Size2i &p_part, const Size2i &p_size) {
+	if (p_part.x >= p_size.x && p_part.y >= p_size.y) {
+		r_uv_max[0] = 2.0f;
+		r_uv_max[1] = 2.0f;
+		return;
+	}
+	r_uv_max[0] = (float(MIN(p_part.x, p_size.x)) - 0.5f) / float(p_size.x);
+	r_uv_max[1] = (float(MIN(p_part.y, p_size.y)) - 0.5f) / float(p_size.y);
+}
+
 // Dynamic resolution (docs/ideas/dynamic-resolution.md): the part of the full-size buffers rendered this frame. The
 // effects keep their texel sizes (the textures') and dispatch over this part; their view reconstruction divides by its
 // share of the buffer (NDC_to_view_mul / scale), so a texture UV in the part maps to the view's 0..1.
 static Size2i _ss_rendered(const Size2i &p_full, const Size2i &p_render) {
 	return (p_render.x > 0 && p_render.y > 0) ? p_render.min(p_full) : p_full;
+}
+
+RID SSEffects::normal_from_depth(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_view, const Projection &p_projection) {
+	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
+	ERR_FAIL_NULL_V(uniform_set_cache, RID());
+	MaterialStorage *material_storage = MaterialStorage::get_singleton();
+	ERR_FAIL_NULL_V(material_storage, RID());
+
+	const Size2i full_screen_size = p_render_buffers->get_internal_size();
+	if (!p_render_buffers->has_texture(RB_SCOPE_SSDS, RB_NORMAL_FROM_DEPTH)) {
+		p_render_buffers->create_texture(RB_SCOPE_SSDS, RB_NORMAL_FROM_DEPTH, RD::DATA_FORMAT_R8G8B8A8_UNORM, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, full_screen_size, p_render_buffers->get_view_count(), 1);
+	}
+	RID normal = p_render_buffers->get_texture_slice(RB_SCOPE_SSDS, RB_NORMAL_FROM_DEPTH, p_view, 0);
+
+	// Over the part rendered this frame (dynamic resolution); the texture keeps the full size.
+	const Size2i rendered = _ss_rendered(full_screen_size, p_render_buffers->get_render_size());
+
+	NormalFromDepthPushConstant push_constant;
+	MaterialStorage::store_camera(p_projection.inverse(), push_constant.inv_projection);
+	push_constant.size[0] = rendered.x;
+	push_constant.size[1] = rendered.y;
+	push_constant.pad[0] = 0;
+	push_constant.pad[1] = 0;
+
+	RID shader = normal_from_depth_data.shader.version_get_shader(normal_from_depth_data.shader_version, 0);
+	RID nearest_sampler = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
+	RD::Uniform u_depth(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ nearest_sampler, p_render_buffers->get_depth_texture(p_view) }));
+	RD::Uniform u_normal(RD::UNIFORM_TYPE_IMAGE, 1, Vector<RID>({ normal }));
+
+	RD::get_singleton()->draw_command_begin_label("Normals From Depth");
+	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
+	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, normal_from_depth_data.pipeline.get_rid());
+	RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 0, u_depth, u_normal), 0);
+	RD::get_singleton()->compute_list_set_push_constant(compute_list, &push_constant, sizeof(NormalFromDepthPushConstant));
+	RD::get_singleton()->compute_list_dispatch_threads(compute_list, rendered.x, rendered.y, 1);
+	RD::get_singleton()->compute_list_end();
+	RD::get_singleton()->draw_command_end_label();
+
+	return normal;
 }
 
 void SSEffects::downsample_depth(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_view, const Projection &p_projection) {
@@ -938,6 +1002,7 @@ void SSEffects::screen_space_indirect_lighting(Ref<RenderSceneBuffersRD> p_rende
 			RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, ssil.pipelines[SSIL_GENERATE_IMPORTANCE_MAP].get_rid());
 			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(gen_imp_shader, 0, u_ssil_pong_with_sampler), 0);
 			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(gen_imp_shader, 1, u_importance_map), 1);
+			_ss_part_uv_max(ssil.importance_map_push_constant.part_uv_max, rendered_buffer, Size2i(p_ssil_buffers.buffer_width, p_ssil_buffers.buffer_height));
 			RD::get_singleton()->compute_list_set_push_constant(compute_list, &ssil.importance_map_push_constant, sizeof(SSILImportanceMapPushConstant));
 			RD::get_singleton()->compute_list_dispatch_threads(compute_list, rendered_half.x, rendered_half.y, 1);
 			RD::get_singleton()->compute_list_add_barrier(compute_list);
@@ -950,6 +1015,7 @@ void SSEffects::screen_space_indirect_lighting(Ref<RenderSceneBuffersRD> p_rende
 			RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, ssil.pipelines[SSIL_PROCESS_IMPORTANCE_MAPA].get_rid());
 			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(proc_imp_shader_a, 0, u_importance_map_with_sampler), 0);
 			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(proc_imp_shader_a, 1, u_importance_map_pong), 1);
+			_ss_part_uv_max(ssil.importance_map_push_constant.part_uv_max, rendered_half, Size2i(p_ssil_buffers.half_buffer_width, p_ssil_buffers.half_buffer_height));
 			RD::get_singleton()->compute_list_set_push_constant(compute_list, &ssil.importance_map_push_constant, sizeof(SSILImportanceMapPushConstant));
 			RD::get_singleton()->compute_list_dispatch_threads(compute_list, rendered_half.x, rendered_half.y, 1);
 			RD::get_singleton()->compute_list_add_barrier(compute_list);
@@ -962,6 +1028,7 @@ void SSEffects::screen_space_indirect_lighting(Ref<RenderSceneBuffersRD> p_rende
 			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(proc_imp_shader_b, 0, u_importance_map_pong_with_sampler), 0);
 			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(proc_imp_shader_b, 1, u_importance_map), 1);
 			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, ssil.counter_uniform_set, 2);
+			_ss_part_uv_max(ssil.importance_map_push_constant.part_uv_max, rendered_half, Size2i(p_ssil_buffers.half_buffer_width, p_ssil_buffers.half_buffer_height));
 			RD::get_singleton()->compute_list_set_push_constant(compute_list, &ssil.importance_map_push_constant, sizeof(SSILImportanceMapPushConstant));
 			RD::get_singleton()->compute_list_dispatch_threads(compute_list, rendered_half.x, rendered_half.y, 1);
 			RD::get_singleton()->compute_list_add_barrier(compute_list);
@@ -1031,6 +1098,7 @@ void SSEffects::screen_space_indirect_lighting(Ref<RenderSceneBuffersRD> p_rende
 				RD::Uniform u_edges_slice(RD::UNIFORM_TYPE_IMAGE, 0, Vector<RID>({ edges_slices[i] }));
 				RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(blur_shader, 2, u_edges_slice), 2);
 
+				_ss_part_uv_max(ssil.blur_push_constant.part_uv_max, rendered_buffer, Size2i(p_ssil_buffers.buffer_width, p_ssil_buffers.buffer_height));
 				RD::get_singleton()->compute_list_set_push_constant(compute_list, &ssil.blur_push_constant, sizeof(SSILBlurPushConstant));
 
 				// Use the size of the actual buffer we're processing here or we won't cover the entire image.
@@ -1080,6 +1148,7 @@ void SSEffects::screen_space_indirect_lighting(Ref<RenderSceneBuffersRD> p_rende
 		RD::Uniform u_edges(RD::UNIFORM_TYPE_IMAGE, 0, Vector<RID>({ edges }));
 		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 2, u_edges), 2);
 
+		_ss_part_uv_max(ssil.interleave_push_constant.part_uv_max, rendered_buffer, Size2i(p_ssil_buffers.buffer_width, p_ssil_buffers.buffer_height));
 		RD::get_singleton()->compute_list_set_push_constant(compute_list, &ssil.interleave_push_constant, sizeof(SSILInterleavePushConstant));
 
 		RD::get_singleton()->compute_list_dispatch_threads(compute_list, rendered.x, rendered.y, 1);
@@ -1336,6 +1405,7 @@ void SSEffects::generate_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, SSAORe
 			RD::Uniform u_importance_map(RD::UNIFORM_TYPE_IMAGE, 0, Vector<RID>({ importance_map }));
 			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(gen_imp_shader, 1, u_importance_map), 1);
 
+			_ss_part_uv_max(ssao.importance_map_push_constant.part_uv_max, rendered_buffer, Size2i(p_ssao_buffers.buffer_width, p_ssao_buffers.buffer_height));
 			RD::get_singleton()->compute_list_set_push_constant(compute_list, &ssao.importance_map_push_constant, sizeof(SSAOImportanceMapPushConstant));
 			RD::get_singleton()->compute_list_dispatch_threads(compute_list, rendered_half.x, rendered_half.y, 1);
 			RD::get_singleton()->compute_list_add_barrier(compute_list);
@@ -1350,6 +1420,7 @@ void SSEffects::generate_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, SSAORe
 			RD::Uniform u_importance_map_pong(RD::UNIFORM_TYPE_IMAGE, 0, Vector<RID>({ importance_pong }));
 			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(proc_imp_shader_a, 1, u_importance_map_pong), 1);
 
+			_ss_part_uv_max(ssao.importance_map_push_constant.part_uv_max, rendered_half, Size2i(p_ssao_buffers.half_buffer_width, p_ssao_buffers.half_buffer_height));
 			RD::get_singleton()->compute_list_set_push_constant(compute_list, &ssao.importance_map_push_constant, sizeof(SSAOImportanceMapPushConstant));
 			RD::get_singleton()->compute_list_dispatch_threads(compute_list, rendered_half.x, rendered_half.y, 1);
 			RD::get_singleton()->compute_list_add_barrier(compute_list);
@@ -1363,6 +1434,7 @@ void SSEffects::generate_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, SSAORe
 
 			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(proc_imp_shader_b, 1, u_importance_map), 1);
 			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, ssao.counter_uniform_set, 2);
+			_ss_part_uv_max(ssao.importance_map_push_constant.part_uv_max, rendered_half, Size2i(p_ssao_buffers.half_buffer_width, p_ssao_buffers.half_buffer_height));
 			RD::get_singleton()->compute_list_set_push_constant(compute_list, &ssao.importance_map_push_constant, sizeof(SSAOImportanceMapPushConstant));
 			RD::get_singleton()->compute_list_dispatch_threads(compute_list, rendered_half.x, rendered_half.y, 1);
 			RD::get_singleton()->compute_list_add_barrier(compute_list);
@@ -1430,6 +1502,7 @@ void SSEffects::generate_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, SSAORe
 					RD::Uniform u_ao_slices(RD::UNIFORM_TYPE_IMAGE, 0, Vector<RID>({ ao_deinterleaved_slices[i] }));
 					RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(blur_shader, 1, u_ao_slices), 1);
 				}
+				_ss_part_uv_max(ssao.blur_push_constant.part_uv_max, rendered_buffer, Size2i(p_ssao_buffers.buffer_width, p_ssao_buffers.buffer_height));
 				RD::get_singleton()->compute_list_set_push_constant(compute_list, &ssao.blur_push_constant, sizeof(SSAOBlurPushConstant));
 
 				RD::get_singleton()->compute_list_dispatch_threads(compute_list, rendered_buffer.x, rendered_buffer.y, 1);
@@ -1473,6 +1546,7 @@ void SSEffects::generate_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, SSAORe
 			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(interleave_shader, 1, u_ao), 1);
 		}
 
+		_ss_part_uv_max(ssao.interleave_push_constant.part_uv_max, rendered_buffer, Size2i(p_ssao_buffers.buffer_width, p_ssao_buffers.buffer_height));
 		RD::get_singleton()->compute_list_set_push_constant(compute_list, &ssao.interleave_push_constant, sizeof(SSAOInterleavePushConstant));
 
 		RD::get_singleton()->compute_list_dispatch_threads(compute_list, rendered.x, rendered.y, 1);

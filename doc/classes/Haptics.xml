@@ -1,0 +1,238 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="Haptics" inherits="Object" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+	<brief_description>
+		Phone haptics: presets, taps, continuous events and patterns, played in the richest form the device supports.
+	</brief_description>
+	<description>
+		The [Haptics] singleton plays haptic feedback on phones. On iOS it uses Core Haptics and UIKit's feedback generators; on Android it picks, in order, a primitive composition (API 31+), a basic envelope (API 36), an amplitude waveform, or on/off timings; on the web it uses [code]navigator.vibrate()[/code]. On desktop, in the editor and headless, every call does nothing and [method is_supported] returns [code]false[/code].
+		Use [method play_preset] for interface feedback, [method play_transient] for single taps, and [HapticPattern] resources (or Apple [code].ahap[/code] files) for designed effects. [member enabled] and [member intensity] give an in-game settings toggle in one line. Haptics stop when the application loses focus. [method Input.vibrate_handheld] goes through the same switches.
+		[codeblock]
+		Haptics.prepare()
+		Haptics.play_preset(Haptics.PRESET_SUCCESS)
+		var id = Haptics.play_pattern(load("res://haptics/engine_rumble.ahap"))
+		Haptics.set_pattern_parameters(id, throttle, 0.0)
+		[/codeblock]
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="get_capabilities" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns a bit mask of [enum Capability] flags for this device.
+			</description>
+		</method>
+		<method name="get_tier" qualifiers="const">
+			<return type="int" enum="Haptics.Tier" />
+			<description>
+				Returns a coarse summary of [method get_capabilities], to pick a simpler haptic map on weaker motors.
+			</description>
+		</method>
+		<method name="has_capability" qualifiers="const">
+			<return type="bool" />
+			<param index="0" name="capability" type="int" enum="Haptics.Capability" />
+			<description>
+				Returns [code]true[/code] if the device has [param capability].
+			</description>
+		</method>
+		<method name="is_low_power_mode" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] while iOS Low Power Mode or Android battery saver is on. Haptics are then scaled by [member ProjectSettings.input_devices/haptics/low_power_scale].
+			</description>
+		</method>
+		<method name="is_supported" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] if the device can vibrate at all.
+			</description>
+		</method>
+		<method name="play_continuous">
+			<return type="int" />
+			<param index="0" name="duration" type="float" />
+			<param index="1" name="intensity" type="float" default="1.0" />
+			<param index="2" name="sharpness" type="float" default="0.5" />
+			<description>
+				Plays a continuous vibration of [param duration] seconds and returns its id, or [code]-1[/code] if nothing played.
+			</description>
+		</method>
+		<method name="play_pattern">
+			<return type="int" />
+			<param index="0" name="pattern" type="HapticPattern" />
+			<description>
+				Plays [param pattern] and returns its id for [method stop] and [method set_pattern_parameters], or [code]-1[/code] if nothing played (disabled, rate limited, or no haptics).
+			</description>
+		</method>
+		<method name="play_preset">
+			<return type="void" />
+			<param index="0" name="preset" type="int" enum="Haptics.Preset" />
+			<description>
+				Plays a platform-tuned preset: UIKit feedback generators on iOS, View haptic feedback or short compositions with the touch usage on Android.
+			</description>
+		</method>
+		<method name="play_transient">
+			<return type="int" />
+			<param index="0" name="intensity" type="float" default="1.0" />
+			<param index="1" name="sharpness" type="float" default="0.5" />
+			<description>
+				Plays a single short tap and returns its id, or [code]-1[/code] if nothing played. High [param sharpness] feels crisp; low feels dull and heavy.
+			</description>
+		</method>
+		<method name="prepare">
+			<return type="void" />
+			<description>
+				Wakes the haptic hardware so the next event plays without delay. Call it shortly before feedback is expected.
+			</description>
+		</method>
+		<method name="set_pattern_parameters">
+			<return type="void" />
+			<param index="0" name="id" type="int" />
+			<param index="1" name="intensity_scale" type="float" />
+			<param index="2" name="sharpness_offset" type="float" />
+			<description>
+				Changes a playing pattern live: [param intensity_scale] multiplies its strength (0 to 1) and [param sharpness_offset] is added to its sharpness (-1 to 1). Needs [constant CAPABILITY_LIVE_PARAMETERS] (iOS).
+			</description>
+		</method>
+		<method name="stop">
+			<return type="void" />
+			<param index="0" name="id" type="int" />
+			<description>
+				Stops the pattern with this [param id]. On Android and the web only the latest pattern can be stopped, since they play one vibration at a time.
+			</description>
+		</method>
+		<method name="stop_all">
+			<return type="void" />
+			<description>
+				Stops every playing haptic.
+			</description>
+		</method>
+		<method name="supports_amplitude" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] if the device honours strength.
+			</description>
+		</method>
+		<method name="supports_patterns" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] if [method play_pattern] plays something.
+			</description>
+		</method>
+		<method name="supports_primitive" qualifiers="const">
+			<return type="bool" />
+			<param index="0" name="primitive" type="int" enum="Haptics.Primitive" />
+			<description>
+				Returns [code]true[/code] if the Android vibrator supports [param primitive]. Always [code]false[/code] elsewhere.
+			</description>
+		</method>
+		<method name="supports_sharpness" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] if the device honours sharpness.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="enabled" type="bool" setter="set_enabled" getter="is_enabled">
+			If [code]false[/code], every haptic call does nothing. Starts from [member ProjectSettings.input_devices/haptics/enabled].
+		</member>
+		<member name="intensity" type="float" setter="set_intensity" getter="get_intensity">
+			Master strength from 0 to 1, applied to every haptic. Starts from [member ProjectSettings.input_devices/haptics/intensity].
+		</member>
+	</members>
+	<constants>
+		<constant name="CAPABILITY_VIBRATE" value="1" enum="Capability">
+			The device can vibrate.
+		</constant>
+		<constant name="CAPABILITY_AMPLITUDE" value="2" enum="Capability">
+			The device honours strength, not only on and off.
+		</constant>
+		<constant name="CAPABILITY_TRANSIENTS" value="4" enum="Capability">
+			The device plays crisp taps (Core Haptics, Android primitives).
+		</constant>
+		<constant name="CAPABILITY_SHARPNESS" value="8" enum="Capability">
+			The device honours sharpness (Core Haptics, Android 16 envelopes).
+		</constant>
+		<constant name="CAPABILITY_ENVELOPES" value="16" enum="Capability">
+			The device follows strength changes over time.
+		</constant>
+		<constant name="CAPABILITY_PRESETS" value="32" enum="Capability">
+			[method play_preset] plays something.
+		</constant>
+		<constant name="CAPABILITY_LIVE_PARAMETERS" value="64" enum="Capability">
+			[method set_pattern_parameters] changes a playing pattern.
+		</constant>
+		<constant name="CAPABILITY_PATTERNS" value="128" enum="Capability">
+			[method play_pattern] plays something.
+		</constant>
+		<constant name="TIER_NONE" value="0" enum="Tier">
+			No haptics.
+		</constant>
+		<constant name="TIER_BUZZ" value="1" enum="Tier">
+			On and off only.
+		</constant>
+		<constant name="TIER_AMPLITUDE" value="2" enum="Tier">
+			Strength, but no crisp taps.
+		</constant>
+		<constant name="TIER_FULL" value="3" enum="Tier">
+			Crisp taps with strength.
+		</constant>
+		<constant name="PRESET_SELECTION" value="0" enum="Preset">
+			A light tick for a selection change.
+		</constant>
+		<constant name="PRESET_LIGHT" value="1" enum="Preset">
+			A light impact.
+		</constant>
+		<constant name="PRESET_MEDIUM" value="2" enum="Preset">
+			A medium impact.
+		</constant>
+		<constant name="PRESET_HEAVY" value="3" enum="Preset">
+			A heavy impact.
+		</constant>
+		<constant name="PRESET_SOFT" value="4" enum="Preset">
+			A soft, dull impact.
+		</constant>
+		<constant name="PRESET_RIGID" value="5" enum="Preset">
+			A hard, crisp impact.
+		</constant>
+		<constant name="PRESET_SUCCESS" value="6" enum="Preset">
+			A task succeeded.
+		</constant>
+		<constant name="PRESET_WARNING" value="7" enum="Preset">
+			A warning.
+		</constant>
+		<constant name="PRESET_ERROR" value="8" enum="Preset">
+			A task failed.
+		</constant>
+		<constant name="PRESET_MAX" value="9" enum="Preset">
+			Number of presets.
+		</constant>
+		<constant name="PRIMITIVE_CLICK" value="1" enum="Primitive">
+			Android composition primitive: a sharp click.
+		</constant>
+		<constant name="PRIMITIVE_THUD" value="2" enum="Primitive">
+			Android composition primitive: a heavy, low thud.
+		</constant>
+		<constant name="PRIMITIVE_SPIN" value="3" enum="Primitive">
+			Android composition primitive: a spin.
+		</constant>
+		<constant name="PRIMITIVE_QUICK_RISE" value="4" enum="Primitive">
+			Android composition primitive: a quick rising buzz.
+		</constant>
+		<constant name="PRIMITIVE_SLOW_RISE" value="5" enum="Primitive">
+			Android composition primitive: a slow rising buzz.
+		</constant>
+		<constant name="PRIMITIVE_QUICK_FALL" value="6" enum="Primitive">
+			Android composition primitive: a quick falling buzz.
+		</constant>
+		<constant name="PRIMITIVE_TICK" value="7" enum="Primitive">
+			Android composition primitive: a light tick.
+		</constant>
+		<constant name="PRIMITIVE_LOW_TICK" value="8" enum="Primitive">
+			Android composition primitive: a light, low tick.
+		</constant>
+		<constant name="PRIMITIVE_MAX" value="9" enum="Primitive">
+			One past the highest primitive id.
+		</constant>
+	</constants>
+</class>

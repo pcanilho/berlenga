@@ -62,7 +62,7 @@ jobs:
             && jq --slurpfile all /tmp/all.json -f site/tools/release_fallback.jq site/data/release.json > /tmp/rel2.json \
             && mv /tmp/rel2.json site/data/release.json || true
       - name: Settings table
-        run: python site/tools/settings.py
+        run: python site/tools/settings.py && python site/tools/renderers.py
       - name: What's new
         run: python site/tools/whatsnew.py || echo '[]' > site/data/whatsnew.json
       - name: Build

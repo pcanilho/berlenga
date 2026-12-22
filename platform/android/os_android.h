@@ -32,8 +32,12 @@
 
 #include "audio_driver_opensl.h"
 
+#include "core/input/haptics.h"
 #include "core/os/main_loop.h"
+#include "core/os/mutex.h"
 #include "drivers/unix/os_unix.h"
+
+#include <atomic>
 
 class GodotJavaWrapper;
 class GodotIOJavaWrapper;
@@ -60,8 +64,39 @@ private:
 	mutable String remote_fs_dir;
 
 	AudioDriverOpenSL audio_driver_android;
+	// Output pause reasons: app focus (PiP keeps playing), audio focus loss, headphones pulled (AudioSession).
+	bool audio_paused_by_app = false;
+	bool audio_paused_by_focus_loss = false;
+	bool audio_paused_by_route = false;
+	void _update_audio_pause();
+
+	// Haptics device info, read once from Java (core/input/haptics.h).
+	mutable bool haptics_info_loaded = false;
+	mutable Haptics::AndroidDeviceInfo haptics_info;
+	const Haptics::AndroidDeviceInfo &_get_haptics_info() const;
 
 	MainLoop *main_loop = nullptr;
+
+	// The ADPF Thermal API (docs/ideas/mobile-thermal-scaling.md), loaded from libandroid.so when first asked for, so
+	// the export's minimum SDK stays: the status from its listener (API 30), the headroom (API 31) polled at most once
+	// a second, as the NDK reference asks, and cached.
+	struct Thermal {
+		bool loaded = false;
+		void *library = nullptr;
+		void *manager = nullptr;
+		int (*get_current_status)(void *) = nullptr;
+		float (*get_headroom)(void *, int) = nullptr;
+		int (*register_listener)(void *, void (*)(void *, int), void *) = nullptr;
+		int (*unregister_listener)(void *, void (*)(void *, int), void *) = nullptr;
+		void (*release_manager)(void *) = nullptr;
+		std::atomic<int> status{ -1 }; // AThermalStatus; -1 (ATHERMAL_STATUS_ERROR): unknown
+		Mutex headroom_mutex;
+		uint64_t headroom_msec = 0;
+		float headroom = -1.0f;
+	};
+	mutable Thermal thermal;
+	void _thermal_load() const;
+	static void _thermal_status_changed(void *p_data, int p_status);
 
 	struct FontInfo {
 		String font_name;
@@ -84,6 +119,10 @@ private:
 
 	void _load_system_font_config() const;
 	String get_system_property(const char *key) const;
+
+protected:
+	virtual ThermalState _get_thermal_state() const override;
+	virtual float _get_thermal_headroom(int p_forecast_seconds) const override;
 
 public:
 	static const char *ANDROID_EXEC_PATH;
@@ -159,6 +198,21 @@ public:
 	virtual Error move_to_trash(const String &p_path) override;
 
 	void vibrate_handheld(int p_duration_ms, float p_amplitude = -1.0) override;
+
+	virtual uint32_t get_haptics_capabilities() const override;
+	virtual bool haptics_is_primitive_supported(int p_primitive) const override;
+	virtual bool haptics_is_low_power_mode() const override;
+	virtual bool haptics_play_preset(int p_preset, float p_scale) override;
+	virtual bool haptics_play_pattern(int p_id, const HapticPattern &p_pattern, float p_scale) override;
+	virtual void haptics_stop(int p_id) override;
+	virtual void haptics_stop_all() override;
+
+	virtual bool audio_session_is_supported() const override { return true; }
+	virtual void audio_session_set_category(int p_category, uint32_t p_options) override;
+	virtual bool audio_session_is_other_audio_playing() const override;
+	virtual int audio_session_get_output_route() const override;
+	virtual void audio_session_set_output_paused(bool p_paused) override;
+	void on_audio_session_interruption(bool p_began, bool p_should_resume);
 
 	virtual String get_config_path() const override;
 

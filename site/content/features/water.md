@@ -8,6 +8,7 @@ share: "ocean-swell.jpg"
 
 ## Light in water
 
+- **Water on phones** (no setting): water surfaces, rivers, waterfalls, wakes and floating bodies need no PhysX, so they build for Android, iOS, macOS and the web, and render with their reflections on the Mobile renderer.
 - **Shadows on water** (always on): rivers, lakes and the sea take shadows from terrain, objects and clouds in raster, as they already do under path tracing, on the surface and inside the water, seen from above or below; path traced shadows pass through the water, so a shallow bed takes the depth's tint on the way down as well as up. The open sea's raster colour matches the path tracer's. At a low sun, waves shade their own lee sides (`wave_shadows`).
 - **Refraction** (`rendering/pathtracing/refraction`): water and glass blocks bend light by their IOR, with total internal reflection and depth tint; glTF `KHR_materials_volume`, `KHR_materials_ior`.
 - **Two-layer refraction** (`rendering/transparency/refraction_second_layer`): in raster, water and glass refract the water or glass behind them, so a pool shows through a falling stream.
@@ -17,6 +18,7 @@ share: "ocean-swell.jpg"
   *Refraction off, then on: the posts shift at the surface and the floor darkens with depth.*
 
 - **Murky water** (same setting): scattering media; `IOR`, `ABSORPTION` and `SCATTERING` in shaders; glTF `KHR_materials_scatter` draft.
+- **Scattering cap** (`rendering/pathtracing/medium_max_scatter_events`): past the cap, paths in water go on scattering in the similar medium, keeping its multiple scattering.
 
   ![The pool with clear and with murky water](media/murky-water.jpg)
 
@@ -165,6 +167,9 @@ share: "ocean-swell.jpg"
   ![A plunging breaker throwing a sheet of water with spray, raster](media/shore-curl.jpg)
 
   *Plunging breakers: the sheet thrown off the crest, with spray along its thin edge.*
+
+- **Breakers off the main thread** (`physics/physx_3d/water/breakers_thread`): plunging lips are built on the surface's own thread.
+- **Breakers on the GPU** (`physics/physx_3d/water/breakers_gpu`, off by default; `breakers_gpu_samples`, `breakers_gpu_root`, `breakers_gpu_splash`, `breakers_crest_spacing`): plunging lips shaped on the GPU, with roots on the drawn surface and splash-up ahead of each landing jet.
 
 - **Shore wetness** (`contact_wetness` on PhysXWaterSurface3D and PhysXRiver3D): sand, rocks and plants stay wet up to where the waves ran or the river reached, and dry with the weather.
 - **Rock contact foam** (`contact_foam`): white water rings where the sea meets stacks, boulders and cliff feet, widening as each wave arrives, and washes over rock tops just under the surface.

@@ -32,10 +32,25 @@ DROP_WITH_VALUE = {"-o", "-MF", "-MT", "-MQ"}
 DROP = {"-c", "-MD", "-MMD", "-fno-gnu-unique", "-fno-semantic-interposition"}
 
 
+SOURCE_EXT = (".cpp", ".cc", ".c", ".mm", ".m")
+
+
+def built_elsewhere(d):
+    """True when directory d has sources of its own but none is in this build (e.g. Apple- or Windows-only code)."""
+    full = os.path.join(root, d)
+    try:
+        names = os.listdir(full)
+    except OSError:
+        return False
+    return d not in by_dir and any(n.endswith(SOURCE_EXT) for n in names)
+
+
 def flags_for(rel):
     if rel in by_file:
         return by_file[rel]
     d = os.path.dirname(rel)
+    if built_elsewhere(d):
+        return None
     while True:
         if d in by_dir:
             return by_dir[d]
@@ -66,7 +81,7 @@ def run(job):
     rel, precision = job
     found = flags_for(rel)
     if found is None:
-        return rel, precision, None, "no compile flags for this directory (not part of the linux editor build): skipped"
+        return rel, precision, None, "not part of the linux editor build (no flags for its directory): skipped"
     args, cwd = found
     cmd = clean(args, os.path.join(root, rel))
     if precision == "double":

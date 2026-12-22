@@ -32,8 +32,11 @@
 
 #include "core/templates/paged_allocator.h"
 #include "servers/rendering/multi_uma_buffer.h"
+#include "servers/rendering/renderer_rd/effects/ss_effects.h"
 #include "servers/rendering/renderer_rd/forward_mobile/scene_shader_forward_mobile.h"
+#include "servers/rendering/renderer_rd/multimesh_cull_job_rd.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
+#include "servers/rendering/renderer_rd/shaders/forward_clustered/multimesh_cull.glsl.gen.h"
 
 #define RB_SCOPE_MOBILE SNAME("mobile")
 
@@ -95,6 +98,11 @@ private:
 		virtual void configure(RenderSceneBuffersRD *p_render_buffers) override;
 
 		RID get_motion_vectors_fb();
+		// The camera's depth prepass (screen-space ambient occlusion): the main pass's depth buffer, resolved into the
+		// single-sample depth texture when MSAA is on.
+		RID get_depth_prepass_fb();
+
+		RendererRD::SSEffects::SSAORenderBuffers ssao;
 
 		// The froxel fog's light clusters (lights only); made the first time this viewport draws volumetric fog.
 		ClusterBuilderRD *fog_cluster_builder = nullptr;
@@ -125,6 +133,7 @@ private:
 		PASS_MODE_DEPTH_MATERIAL,
 		PASS_MODE_SDF, // SDFGI voxelisation (rendering/global_illumination/sdfgi/mobile/enabled).
 		PASS_MODE_MOTION_VECTORS,
+		PASS_MODE_DEPTH, // The camera's depth prepass, drawn only for screen-space ambient occlusion.
 	};
 
 	struct RenderElementInfo;
@@ -201,6 +210,7 @@ private:
 	uint32_t fog_positional_light_count = 0; // This frame's omni + spot + area lights, for the fog's light loop.
 	void _sdfgi_prepare(RenderDataRD *p_render_data);
 	bool _volumetric_fog_wanted(const RenderDataRD *p_render_data) const;
+	const char *_dynamic_render_size_hold_reason(const RenderDataRD *p_render_data, bool p_depth_override);
 	void _volumetric_fog_prepare(RenderDataRD *p_render_data);
 	void _volumetric_fog_update(RenderDataRD *p_render_data);
 	Vector3i _volumetric_fog_size(const Size2i &p_internal_size) const;
@@ -437,7 +447,10 @@ private:
 			struct {
 				uint32_t lod_index : 8;
 				uint32_t uses_lightmap : 1;
-				uint32_t reserved : 23;
+				// A GPU-culled MultiMesh (docs/ideas/mobile-multimesh-culling.md): its first indirect command + 1 (0: drawn
+				// directly) and its LOD bands, a command each.
+				uint32_t cull_bands : 4;
+				uint32_t cull_command : 19;
 			};
 			uint32_t value;
 		};
@@ -463,7 +476,21 @@ protected:
 	virtual RID _render_buffers_get_normal_texture(Ref<RenderSceneBuffersRD> p_render_buffers) override;
 	virtual RID _render_buffers_get_velocity_texture(Ref<RenderSceneBuffersRD> p_render_buffers) override;
 
-	virtual void environment_set_ssao_quality(RSE::EnvironmentSSAOQuality p_quality, bool p_half_size, float p_adaptive_target, int p_blur_passes, float p_fadeout_from, float p_fadeout_to) override {}
+	// Screen-space ambient occlusion (docs/ideas/mobile-ssao-water.md): Forward+'s effect, fed by a depth prepass and
+	// normals rebuilt from depth. Made the first time a viewport draws it, so projects without SSAO compile nothing.
+	RendererRD::SSEffects *ss_effects = nullptr;
+	struct SSAOQuality {
+		RSE::EnvironmentSSAOQuality quality = RSE::ENV_SSAO_QUALITY_MEDIUM;
+		bool half_size = true;
+		float adaptive_target = 0.5;
+		int blur_passes = 2;
+		float fadeout_from = 50.0;
+		float fadeout_to = 300.0;
+	} ssao_quality;
+	bool _ssao_wanted(const RenderDataRD *p_render_data) const;
+	void _process_ssao(RenderDataRD *p_render_data);
+
+	virtual void environment_set_ssao_quality(RSE::EnvironmentSSAOQuality p_quality, bool p_half_size, float p_adaptive_target, int p_blur_passes, float p_fadeout_from, float p_fadeout_to) override;
 	virtual void environment_set_ssil_quality(RSE::EnvironmentSSILQuality p_quality, bool p_half_size, float p_adaptive_target, int p_blur_passes, float p_fadeout_from, float p_fadeout_to) override {}
 	virtual void environment_set_ssr_half_size(bool p_half_size) override {}
 	virtual void environment_set_ssr_roughness_quality(RSE::EnvironmentSSRRoughnessQuality p_quality) override {}
@@ -628,6 +655,8 @@ protected:
 	virtual void _render_scene(RenderDataRD *p_render_data, const Color &p_default_bg_color) override;
 
 	virtual void _render_material(const Transform3D &p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, const PagedArray<RenderGeometryInstance *> &p_instances, RID p_framebuffer, const Rect2i &p_region, float p_exposure_normalization) override;
+	// Per-record visibility ranges (RendererSceneCull) follow the MultiMesh cull (docs/ideas/mobile-multimesh-culling.md).
+	virtual bool supports_multimesh_record_ranges() const override { return _mm_cull_enabled(); }
 	virtual void _render_uv2(const PagedArray<RenderGeometryInstance *> &p_instances, RID p_framebuffer, const Rect2i &p_region) override;
 	virtual void _render_sdfgi(Ref<RenderSceneBuffersRD> p_render_buffers, const Vector3i &p_from, const Vector3i &p_size, const AABB &p_bounds, const PagedArray<RenderGeometryInstance *> &p_instances, const RID &p_albedo_texture, const RID &p_emission_texture, const RID &p_emission_aniso_texture, const RID &p_geom_facing_texture, float p_exposure_normalization) override;
 	virtual void _render_particle_collider_heightfield(RID p_fb, const Transform3D &p_cam_transform, const Projection &p_cam_projection, const PagedArray<RenderGeometryInstance *> &p_instances) override;
@@ -724,6 +753,78 @@ public:
 			};
 		};
 	};
+
+	/* MultiMesh culling per record (docs/ideas/mobile-multimesh-culling.md) */
+
+	// Forward+'s cull, LOD bands and range fades per record, in the same shader (multimesh_cull.glsl, MODE_CULL then
+	// MODE_FILL): a job per large MultiMesh and view, an indirect draw per surface and band, the vertex stage reading
+	// its record through the job's list (set 1, binding 36). No occlusion, clusters, parts or multi-view jobs.
+	static constexpr uint32_t MM_CULL_MIN_INSTANCES = 64;
+	static constexpr uint32_t MM_CULL_MAX_BANDS = 8; // multimesh_cull.glsl's lod_edge holds 7 band edges
+	static constexpr uint32_t MM_CULL_MAX_COMMANDS = (1u << 19) - 1; // RenderElementInfo::cull_command
+
+	struct MultiMeshCull {
+		MultimeshCullShaderRD shader;
+		RID shader_version;
+		RID pipeline_cull;
+		RID pipeline_fill;
+		RID pipeline_order; // blended MultiMeshes' lists in record order (Job flag 16)
+		bool first_instance = false; // SUPPORTS_DRAW_INDIRECT_FIRST_INSTANCE: LOD bands past the first
+
+		RID job_buffer;
+		RID list_buffer;
+		RID counter_buffer;
+		RID command_buffer;
+		RID command_counter_buffer;
+		RID dummy_buffers[11]; // set 0 bindings 5 to 15 (Forward+'s clusters, occlusion, marks, views, batches)
+		RID dummy_set; // set 1 for a view's job without records (never dispatched)
+		RID occlusion_buffer; // set 2's UBO, enabled 0
+		RID occlusion_set;
+		RID frame_set;
+
+		uint32_t job_capacity = 0;
+		uint32_t list_capacity = 0; // uints
+		uint32_t command_capacity = 0; // 5 uints each
+		uint32_t job_needed = 0;
+		uint32_t list_needed = 0;
+		uint32_t command_needed = 0;
+
+		LocalVector<MultiMeshCullJobRD> jobs;
+		LocalVector<RID> job_multimesh;
+		LocalVector<uint32_t> commands;
+		LocalVector<uint32_t> command_counters;
+		HashMap<uint64_t, uint32_t> job_of;
+		uint32_t list_used = 0;
+		uint32_t jobs_dispatched = 0;
+		uint32_t commands_dispatched = 0;
+
+		// The view jobs are made for (_mm_cull_set_view()), invalid between views.
+		bool view_valid = false;
+		bool view_shadow = false;
+		bool view_shadow_lod = false; // the view's LOD picks take shadow-only levels (RenderSceneDataRD::shadow_pass)
+		uint32_t view_id = 0;
+		Plane view_planes[6];
+		uint32_t view_plane_count = 0;
+		Vector3 view_eye; // the main camera: LOD and ranges go by it, in shadow views too
+		float view_lod_multiplier = 1.0f;
+		float view_lod_threshold = 0.0f;
+		float view_lod_floor = 0.0f; // a shadow view's LOD floor
+		float frame_time = 0.0f;
+		bool record_ranges = false;
+	} mm_cull;
+
+	bool _mm_cull_enabled() const;
+	void _mm_cull_init();
+	void _mm_cull_free();
+	void _mm_cull_begin();
+	void _mm_cull_set_view(const Projection &p_projection, const Transform3D &p_transform, bool p_shadow, const RenderSceneDataRD *p_scene_data);
+	void _mm_cull_clear_view() { mm_cull.view_valid = false; }
+	bool _mm_cull_record_ranges(const GeometryInstanceForwardMobile *p_instance) const;
+	// The element's first command + 1 (0: drawn directly), its list offset and its bands.
+	uint32_t _mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_band_skip);
+	static uint32_t _mm_band_lod(uint32_t p_lod_index, uint32_t p_skip, uint32_t p_band);
+	void _mm_cull_dispatch(bool p_shadows);
+	RID _mm_cull_list_buffer() const;
 
 	GlobalPipelineData global_pipeline_data_compiled = {};
 	GlobalPipelineData global_pipeline_data_required = {};

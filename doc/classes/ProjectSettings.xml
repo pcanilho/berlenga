@@ -492,6 +492,12 @@
 			The base strength of the panning effect for all [AudioStreamPlayer3D] nodes. The panning strength can be further scaled on each Node using [member AudioStreamPlayer3D.panning_strength]. A value of [code]0.0[/code] disables stereo panning entirely, leaving only volume attenuation in place. A value of [code]1.0[/code] completely mutes one of the channels if the sound is located exactly to the left (or right) of the listener.
 			The default value of [code]0.5[/code] is tuned for headphones which means that the opposite side channel goes no lower than 50% of the volume of the nearside channel. You may find that you can set this value higher for speakers to have the same effect since both ears can hear from each speaker.
 		</member>
+		<member name="audio/general/android/duck_others" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], the Android startup category asks for duckable transient audio focus, so other apps' audio is lowered instead of stopped. See [AudioSession].
+		</member>
+		<member name="audio/general/android/session_category" type="int" setter="" getter="" default="0">
+			The Android audio category at startup, as [enum AudioSession.Category]. Ambient (the default) takes no audio focus, so the player's music keeps playing; the others ask for audio focus with the game usage. Change it at runtime with [method AudioSession.set_category].
+		</member>
 		<member name="audio/general/default_playback_type" type="int" setter="" getter="" default="0" experimental="" keywords="stream, sample">
 			Specifies the default playback type of the platform.
 			The default value is set to [b]Stream[/b], as most platforms have no issues mixing streams.
@@ -507,6 +513,12 @@
 		</member>
 		<member name="audio/general/ios/session_category" type="int" setter="" getter="" default="0" keywords="ambient, play, record, solo">
 			Sets the [url=https://developer.apple.com/documentation/avfaudio/avaudiosessioncategory]AVAudioSessionCategory[/url] on iOS. Use the [code]Playback[/code] category to get sound output, even if the phone is in silent mode.
+		</member>
+		<member name="audio/general/mobile/pause_on_headphones_unplugged" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], audio output pauses on iOS and Android when headphones are unplugged, until [method AudioSession.resume_output].
+		</member>
+		<member name="audio/general/mobile/silence_bus_on_other_audio" type="String" setter="" getter="" default="&quot;Music&quot;">
+			The audio bus muted on iOS and Android while the player's own music plays (see [signal AudioSession.secondary_audio_hint_changed]), following Apple's guidance to silence a game's music but not its effects. Empty, or a name no bus has, turns it off.
 		</member>
 		<member name="audio/general/text_to_speech" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], text-to-speech support is enabled on startup, otherwise it is enabled the first time any TTS method is used. See also [method DisplayServer.tts_get_voices] and [method DisplayServer.tts_speak].
@@ -1703,6 +1715,21 @@
 			If [code]false[/code], no input will be lost.
 			[b]Note:[/b] You should in nearly all cases prefer the [code]false[/code] setting. The legacy behavior is to enable supporting old projects that rely on the old logic, without changes to script.
 		</member>
+		<member name="input_devices/haptics/debug_log" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], every [Haptics] call is printed, so a pattern can be checked without a phone.
+		</member>
+		<member name="input_devices/haptics/enabled" type="bool" setter="" getter="" default="true">
+			If [code]false[/code], [Haptics] and [method Input.vibrate_handheld] do nothing. See [member Haptics.enabled].
+		</member>
+		<member name="input_devices/haptics/intensity" type="float" setter="" getter="" default="1.0">
+			Master strength of every haptic, from 0 to 1. See [member Haptics.intensity].
+		</member>
+		<member name="input_devices/haptics/low_power_scale" type="float" setter="" getter="" default="0.5">
+			Strength multiplier while iOS Low Power Mode or Android battery saver is on. [code]1.0[/code] ignores the power mode; [code]0.0[/code] turns haptics off in it.
+		</member>
+		<member name="input_devices/haptics/min_interval_ms" type="int" setter="" getter="" default="0">
+			Shortest time between two haptics in milliseconds; calls closer than this are dropped, so a burst of game events cannot become a constant rumble. [code]0[/code] turns the limit off.
+		</member>
 		<member name="input_devices/joypads/ignore_joypad_on_unfocused_application" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], joypad input (including motion sensors) and LED light changes will be ignored and joypad vibration will be stopped when the application is not focused.
 		</member>
@@ -2862,6 +2889,36 @@
 			Number of solver velocity iterations. The greater the number of iterations, the more accurate the simulation will be, at the cost of CPU performance.
 			[b]Note:[/b] This needs to be at least [code]2[/code] in order for friction to work, as friction is applied using the non-penetration impulse from the previous iteration.
 		</member>
+		<member name="physics/physx_3d/water/breakers_crest_spacing" type="float" setter="" getter="" default="0.2">
+			Metres between the cross-sections of a [PhysXWaterSurface3D]'s plunging lips along a breaking crest. Finer spacing gives smoother lips and more rings to build each frame. Takes effect on the next frame.
+		</member>
+		<member name="physics/physx_3d/water/breakers_gpu" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], a [PhysXWaterSurface3D]'s plunging lips are shaped on the GPU: the CPU finds the breaking crests and writes one small record per ring of the lip, and the water's vertex shader (and the path tracer's dynamic vertex stage) bends a fixed mesh of ring slots into the curl. If [code]false[/code], the CPU builds the lip mesh each frame. The same lips either way. Off until it is timed on a GPU. Takes effect on the next frame.
+		</member>
+		<member name="physics/physx_3d/water/breakers_gpu_root" type="bool" setter="" getter="" default="false">
+			With [member physics/physx_3d/water/breakers_gpu], if [code]true[/code], each lip ring is moved so its root sits on the water surface as drawn this frame, instead of on crest heights read back from the GPU a frame or more behind. Takes effect on the next frame.
+		</member>
+		<member name="physics/physx_3d/water/breakers_gpu_samples" type="int" setter="" getter="" default="8">
+			With [member physics/physx_3d/water/breakers_gpu], the number of points along each lip ring's curl, from [code]2[/code] to [code]32[/code]. More points give a rounder curl at the cost of more vertices. Takes effect on the next frame.
+		</member>
+		<member name="physics/physx_3d/water/breakers_gpu_splash" type="bool" setter="" getter="" default="false">
+			With [member physics/physx_3d/water/breakers_gpu], if [code]true[/code], each lip also draws the splash-up: a second, shorter tube thrown up ahead of the crest where the plunging jet lands, rising to about the crest's height and fading over a fraction of the wave period. Takes effect on the next frame.
+		</member>
+		<member name="physics/physx_3d/water/breakers_thread" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], a [PhysXWaterSurface3D] builds its plunging lips on a thread of their own while the frame goes on, and applies them on the next frame. If [code]false[/code], they are built on the main thread. The same lips either way. Takes effect on the next frame.
+		</member>
+		<member name="physics/physx_3d/water/live_water_gpu" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], [PhysXLiveWater3D] solves its water on the GPU as a compute shader and reads the water back a few ticks behind for queries and the surface. If [code]false[/code], it solves on the CPU. The same water either way. Streaming areas, the editor and runs with no rendering device stay on the CPU. Off until it is timed on a GPU.
+		</member>
+		<member name="physics/physx_3d/water/multigrid_flow" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the water flow bakes (sea and lake currents, rivers round rocks) solve with multigrid-preconditioned conjugate gradients. If [code]false[/code], they use the older SOR sweeps. The same flow either way.
+		</member>
+		<member name="physics/physx_3d/water/shader_feature_variants" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], a [PhysXWaterSurface3D]'s shader compiles in only the features that node uses, which makes a lighter compile with the same picture. If [code]false[/code], every node compiles every feature.
+		</member>
+		<member name="physics/physx_3d/water/shared_memory_fft" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], the ocean FFT runs each line's whole transform in shared memory, two dispatches a step. If [code]false[/code], it runs one dispatch per butterfly stage. The same wave field either way. Off until it is timed on a GPU.
+		</member>
 		<member name="rendering/2d/batching/item_buffer_size" type="int" setter="" getter="" default="16384">
 			Maximum number of canvas item commands that can be batched into a single draw call.
 		</member>
@@ -3203,6 +3260,9 @@
 		<member name="rendering/gpu_driven/cluster_culling" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], mesh surfaces with clusters (see [member rendering/gpu_driven/cluster_culling_min_triangles]) are drawn in Forward+ raster views by clusters of up to 128 triangles: a compute pass tests each cluster of each instance against the view, against its normal cone (whole clusters facing away from the camera) and, in the camera's motion vector pass, against the depth pyramid, and each cluster that passes for any instance is drawn once, instanced over those instances, through indirect draws whose count the GPU writes. Hidden clusters would be clipped, back-face culled or fail the depth test anyway, so the picture does not change. Needs [code]drawIndirectCount[/code] (Vulkan 1.2). Read every frame.
 		</member>
+		<member name="rendering/gpu_driven/cluster_foliage_coverage_error" type="float" setter="" getter="" default="16.0">
+			For foliage hierarchies (see [method RenderingServer.mesh_set_cluster_foliage]): the area, in square pixels, a group of clusters may lose against the original triangles it stands for where the cut draws it at a 1 px error. Leaves are mostly open border, so a shift of every edge by less than a pixel still loses much of a plant's coverage at a distance; groups that lose more stay finer until the plant is small enough on screen. Lower keeps coverage closer to full detail with more triangles; [code]0[/code] uses the geometric error alone. Changing it rebuilds foliage page files. Only applies to foliage hierarchies built after the project starts.
+		</member>
 		<member name="rendering/gpu_driven/cluster_lod" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] when a mesh surface with clusters is created (see [member rendering/gpu_driven/cluster_culling_min_triangles]), its clusters form a cluster LOD hierarchy (meshoptimizer's clusterlod: groups of clusters simplified together with their shared borders locked, level after level) instead of one set per LOD, and Forward+ raster views draw each part of the mesh at the coarsest level whose error stays under [member Viewport.mesh_lod_threshold] from the camera, cluster by cluster, so a large mesh is fine near the camera and coarse far away within one draw. Path tracing keeps the full mesh. Turning it off at runtime draws such meshes by their discrete LODs, whole.
 		</member>
@@ -3232,6 +3292,9 @@
 		</member>
 		<member name="rendering/gpu_driven/multimesh_culling" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], each [MultiMesh] of 64 or more instances drawn by the camera or a shadow pass (Forward+ only) has its instances tested against that view in compute, and only those inside it are drawn, through an indirect draw. The path tracer always keeps every instance. When [code]false[/code], a [MultiMesh] draws all its instances in every view it touches. Read every frame.
+		</member>
+		<member name="rendering/gpu_driven/multimesh_culling_mobile" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the Mobile renderer culls each [MultiMesh] of 64 or more instances per instance in compute, for the camera and each shadow view, picks each instance's level of detail by its own distance ([member rendering/gpu_driven/multimesh_lod]) and applies visibility ranges per instance with a dithered crossfade ([member rendering/gpu_driven/multimesh_visibility_range]), as Forward+ does with [member rendering/gpu_driven/multimesh_culling]. Levels of detail per instance need indirect draws that start past the first instance, which Adreno 5xx GPUs lack: there every instance takes its [MultiMesh]'s level. Reflection probes and multiview draw every instance. Read every frame; the visibility ranges follow it from the next frame.
 		</member>
 		<member name="rendering/gpu_driven/prepass_motion_vectors" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], when motion vectors are drawn (upscaling or TAA) the depth prepass writes the motion vectors of moving surfaces in a second phase after the still ones, and those surfaces shade in the opaque colour pass instead of a separate motion pass (Forward+ only; one view, no MSAA, not with VoxelGI or MetalFX). Read every frame.
@@ -3695,7 +3758,7 @@
 			If [code]true[/code], MultiMeshes that set [method RenderingServer.multimesh_set_rt_offscreen_cull] leave out of path tracing their instances outside the camera's view that look smaller than their set angle, as film renderers do with sub-pixel detail. Turn off to compare, or to keep every instance in reflections.
 		</member>
 		<member name="rendering/pathtracing/path_core" type="int" setter="" getter="" default="0">
-			How the path tracer runs each frame's paths. [code]0[/code] (Megakernel) traces each pixel's whole path in one dispatch. [code]1[/code] (One Dispatch Per Bounce) traces the camera segments, then one dispatch per bounce, then a last dispatch that finishes the paths, with each path's state kept in a buffer between dispatches. The bounce dispatches run a ray generation shader without the camera segment's code, so they need fewer registers and can keep more rays in flight. The image is the same. It uses about 130 to 230 bytes per pixel of the internal resolution. Applies only at one sample per pixel, and not with indirect light reuse, the per-frame radiance cache, or the ray-traced GI tier; otherwise the megakernel runs. Read every frame.
+			How the path tracer runs each frame's paths. [code]0[/code] (Megakernel) traces each pixel's whole path in one dispatch. [code]1[/code] (One Dispatch Per Bounce) traces the camera segments, then one dispatch per bounce, then a last dispatch that finishes the paths, with each path's state kept in a buffer between dispatches. It runs a pool of whole rows of up to 262144 paths through every dispatch, then the next pool, so the buffer holds one pool's paths. The bounce dispatches run a ray generation shader without the camera segment's code, so they need fewer registers and can keep more rays in flight. The image is the same. It uses 156 bytes per path of the pool, 228 with [member rendering/pathtracing/radiance_cache_every_bounce] (60 MB at most). [code]2[/code] (Wavefront) runs the camera and finishing dispatches the same way, and each bounce as a wavefront: a dispatch traces the bounce rays and stores each hit, a sort groups the hits by material, one compute dispatch per material shades its hits, and a last dispatch traces the shadow and sky rays the shading asked for and continues the paths. Each material's shading then runs with its own register count and in coherent groups. The image is the same. It uses 548 bytes per path of the pool (143 MB at most), and builds one compute shader per material. Bounces run as with [code]1[/code] with inline shadow rays, a debug view, the timing heatmap, simulated gas in view, or with [member rendering/pathtracing/shadow_single_site] or [member rendering/pathtracing/shadow_resolve_at_end] off. Applies only at one sample per pixel, and not with indirect light reuse, the per-frame radiance cache, or the ray-traced GI tier; otherwise the megakernel runs. Read every frame.
 		</member>
 		<member name="rendering/pathtracing/persistent_instances" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], each traced mesh instance keeps its acceleration-structure instances and geometry data from frame to frame, and only instances that changed (moved, changed material, mesh, layers or visibility) are written again. In scenes with many static objects this removes most of the path tracer's per-object CPU work each frame. A changed material rewrites only the instances that use it; changing a mesh, the shadow-caster masks of the lights or the camera's cull mask, or moving the relative origin, rewrites them all once. A MultiMesh above [member rendering/pathtracing/multimesh_merged_blas_max_triangles] keeps its per-record instances the same way, and writes them all again in a frame where any record changes. Skinned, blend-shape, vertex-captured, billboard and mesh-LOD surfaces, merged MultiMeshes and particles are written every frame as before. When disabled, every instance is written every frame, as Godot does; traced frames are the same either way apart from rounding.
@@ -3993,6 +4056,27 @@
 		<member name="rendering/quality/remember_choice" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], [RenderingQuality] keeps the player's choice, or an automatic pick, in [code]user://rendering_quality.cfg[/code] and applies it on the next run over [member rendering/quality/level].
 		</member>
+		<member name="rendering/quality/thermal/enabled" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], [RenderingQuality] follows [method OS.get_thermal_state] and [method OS.get_thermal_headroom] in steps, in the order a 2025 mobile case study found best: first the largest dynamic resolution scale comes down, then the frame rate. Going hotter applies at once; cooling down goes back one step per [member rendering/quality/thermal/recover_seconds]. Takes effect only on platforms that report a thermal state (Android, iOS, macOS).
+		</member>
+		<member name="rendering/quality/thermal/fair_max_scale" type="float" setter="" getter="" default="0.85">
+			With [member rendering/quality/thermal/enabled], the largest dynamic resolution scale while the device is warm (thermal step [code]1[/code]).
+		</member>
+		<member name="rendering/quality/thermal/forecast_seconds" type="int" setter="" getter="" default="10">
+			With [member rendering/quality/thermal/enabled], how far ahead the thermal headroom is forecast, in seconds (Android 11 and up).
+		</member>
+		<member name="rendering/quality/thermal/min_fps" type="float" setter="" getter="" default="30.0">
+			With [member rendering/quality/thermal/enabled], the lowest frame rate cap the hot steps set ([member Engine.max_fps] is restored when the device cools down).
+		</member>
+		<member name="rendering/quality/thermal/quality_drop" type="bool" setter="" getter="" default="false">
+			With [member rendering/quality/thermal/enabled], if [code]true[/code], the hot steps ([code]3[/code] and up) also drop every quality group one level.
+		</member>
+		<member name="rendering/quality/thermal/recover_seconds" type="float" setter="" getter="" default="30.0">
+			With [member rendering/quality/thermal/enabled], the seconds the device must stay cooler before the thermal step goes back one step.
+		</member>
+		<member name="rendering/quality/thermal/serious_max_scale" type="float" setter="" getter="" default="0.7">
+			With [member rendering/quality/thermal/enabled], the largest dynamic resolution scale while the device is hot (thermal step [code]2[/code] and up).
+		</member>
 		<member name="rendering/raytraced_gi/converged_ray_rate" type="float" setter="" getter="" default="0.5">
 			Share of the diffuse gather's blocks that trace a ray in a frame once their history is full ([member rendering/raytraced_gi/temporal_max_frames]); the rest keep their history for that frame. [code]1[/code] traces every block every frame.
 		</member>
@@ -4231,7 +4315,7 @@
 			[b]Note:[/b] Changing this property requires a restart to take effect.
 		</member>
 		<member name="rendering/scaling_3d/dynamic_resolution" type="bool" setter="" getter="" default="false">
-			If [code]true[/code], a path-traced view upscaled by DLSS lowers and raises the size it renders at, frame to frame, to hold [member rendering/scaling_3d/dynamic_resolution_target_fps]. The render buffers keep the size [member rendering/scaling_3d/scale] gives them; each frame renders into part of them, so no history is lost when the size moves. Frames that use a feature that needs the whole size (transparent shaders reading the screen or depth texture, compositor effects, MSAA, depth of field) render at the whole size.
+			If [code]true[/code], a path-traced view upscaled by DLSS, or a Mobile renderer view upscaled by FSR 1 or [constant Viewport.SCALING_3D_MODE_GSR], lowers and raises the size it renders at, frame to frame, to hold [member rendering/scaling_3d/dynamic_resolution_target_fps]. The render buffers keep the size [member rendering/scaling_3d/scale] gives them; each frame renders into part of them, so no history is lost when the size moves. Frames that use a feature that needs the whole size (transparent shaders reading the screen or depth texture, compositor effects, MSAA, depth of field) render at the whole size.
 		</member>
 		<member name="rendering/scaling_3d/dynamic_resolution_headroom" type="float" setter="" getter="" default="0.05">
 			The share of the frame time budget kept free by [member rendering/scaling_3d/dynamic_resolution].
@@ -4245,9 +4329,18 @@
 		<member name="rendering/scaling_3d/fsr_sharpness" type="float" setter="" getter="" default="0.2">
 			Determines how sharp the upscaled image will be when using the FSR upscaling mode. Sharpness halves with every whole number. Values go from 0.0 (sharpest) to 2.0. Values above 2.0 won't make a visible difference.
 		</member>
+		<member name="rendering/scaling_3d/gsr_edge_direction" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], [constant Viewport.SCALING_3D_MODE_GSR] weighs its filter along edge direction (Snapdragon GSR 1's edge-direction variant): finer edges, a little more cost.
+		</member>
+		<member name="rendering/scaling_3d/gsr_edge_sharpness" type="float" setter="" getter="" default="2.0">
+			The sharpening [constant Viewport.SCALING_3D_MODE_GSR] applies on edges. Higher values sharpen more.
+		</member>
+		<member name="rendering/scaling_3d/gsr_edge_threshold" type="float" setter="" getter="" default="8.0">
+			The luma difference, out of [code]255[/code], above which [constant Viewport.SCALING_3D_MODE_GSR] treats a pixel as an edge and runs its full filter; other pixels take a bilinear tap. Lower values sharpen more pixels at more cost.
+		</member>
 		<member name="rendering/scaling_3d/mode" type="int" setter="" getter="" default="0">
 			Sets the scaling 3D mode. Bilinear scaling renders at different resolution to either undersample or supersample the viewport. FidelityFX Super Resolution 1.0, abbreviated to FSR, is an upscaling technology that produces high quality images at fast framerates by using a spatially-aware upscaling algorithm. FSR is slightly more expensive than bilinear, but it produces significantly higher image quality. On particularly low-end GPUs, the added cost of FSR may not be worth it (compared to using bilinear scaling with a slightly higher resolution scale to match performance).
-			[b]Note:[/b] FSR is only effective when using the Forward+ rendering method, not Mobile or Compatibility. If using an incompatible rendering method, FSR will fall back to bilinear scaling.
+			[b]Note:[/b] FSR is only effective when using the Forward+ or Mobile rendering method, not Compatibility. If using an incompatible rendering method, FSR will fall back to bilinear scaling.
 		</member>
 		<member name="rendering/scaling_3d/mode.ios" type="int" setter="" getter="">
 			iOS override for [member rendering/scaling_3d/mode]. This allows selecting the MetalFX spatial and MetalFX temporal scaling modes, which are exclusive to platforms where the Metal rendering driver is used.

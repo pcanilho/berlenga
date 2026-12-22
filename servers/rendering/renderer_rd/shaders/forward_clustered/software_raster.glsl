@@ -27,7 +27,7 @@ layout(set = 0, binding = 0, std430) restrict buffer VisBuffer64 {
 vis_buffer;
 
 layout(push_constant, std430) uniform Params {
-	ivec2 size; // the internal resolution
+	ivec2 size; // what the frame draws: the internal size, or the render size's part with dynamic resolution (rows of this width)
 	uint pad0;
 	uint pad1;
 }
