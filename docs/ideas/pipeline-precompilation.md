@@ -390,3 +390,17 @@ the framebuffer format that precompilation used (`precompile`) next to the draw'
 material code's head and length for generated shaders (the path is empty for those). Pair them with PR 526's
 `SLOW PIPELINE` lines (compile time per pipeline and material) to tell a miss from a pipeline that is simply too slow
 to build.
+
+## Bounce hit groups shared across variants (22 Dec, 4090 runs: 18 rebuilds in one launch)
+
+A path core switch (rendering/pathtracing/path_core) rebuilt every hit group's library: the camera's records were
+specialized on the hit stages' bits only (RT_HIT_STAGE_FLAGS_MASK), but the bounce records (bounce_hit_groups) kept
+the variant's whole flags, sample mode and path core included, which only ray generation reads. They now take the same
+masked constant. Lavapipe, four custom materials, path core on: the path core variants built 0 hit-group libraries
+(before: all of them again).
+
+`BERLENGA_RT_LIBRARY_LOG=1` prints one RT_LIBRARY line per library the driver builds: time, SPIR-V hash of its stages,
+shaders and specialization constants. Two launches' lines tell a changed shader (new hash) from a pipeline cache miss
+(same hash, slow again). Open: on the 4090 the valley's second launch loaded a 236 MB cache holding the first launch's
+libraries and still built 35 of 37 (112 s); in a lavapipe scene the hit groups' SPIR-V and constants are identical
+across launches, so the PC log decides.

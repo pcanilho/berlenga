@@ -384,6 +384,9 @@ layout(set = 0, binding = 26, std140) uniform CloudSkyDataBlock {
 	vec4 info; // x: 1 when on
 }
 cloud_sky_data;
+// The particle smoke's transmittance map along the sun (LightStorage::SmokeShadow; smoke_shadow_inc.glsl).
+layout(set = 0, binding = 27) uniform texture2D smoke_shadow_a;
+layout(set = 0, binding = 28) uniform texture2D smoke_shadow_b;
 /* Set 1: Render Pass (changes per render pass) */
 
 layout(set = 1, binding = 0, std140) uniform SceneDataBlock {

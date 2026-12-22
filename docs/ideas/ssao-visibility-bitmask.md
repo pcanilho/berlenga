@@ -1,6 +1,6 @@
 # SSAO with visibility bitmasks (thin geometry)
 
-Status (16 Dec 2026): built, off by default (`rendering/environment/ssao/visibility_bitmask`, thickness
+Status (22 Dec 2026): on by default since the 4090 line passed (see "RTX 4090" at the end); built 16 Dec, was off by default (`rendering/environment/ssao/visibility_bitmask`, thickness
 `rendering/environment/ssao/visibility_bitmask_thickness`, 0.2 m; env `BERLENGA_SSAO_BITMASK=1/0` and
 `BERLENGA_SSAO_THICKNESS=metres` override both). 4090 cost line: pc-jobs/next-batch-ssao-vb.md.
 
@@ -55,3 +55,14 @@ carry (grass.md). Thickness behaves as the paper says: 0.05 m is ASSAO-like, 1 m
 - 4090 cost (job above). Pass: gather within 0.3 ms of ASSAO's at 1440p.
 - If it is to be the default for the raster tier: the strength (default vs plain) is a look decision against the path
   tracer, sunlit and sky-lit both; thickness growing with distance (the paper's option) if far slopes darken.
+
+## RTX 4090 (22 Dec, build 891cb8a6): on by default
+
+Grass bench meadow raster, 2560x1440 (DLSS, 853x480 internal), `--fixed-fps 30`, one launch a side (A ASSAO, B bitmask),
+last 10 `--gpu-profile` blocks:
+
+- Process SSAO 0.021 ms (A) vs 0.043 ms (B): +0.02 ms, inside the 0.3 ms gate and the paper's figure. GPU frame
+  102.72 vs 102.80 ms; frame median 105.00 vs 105.33 ms (noise). Video memory identical (process 2653.1 MB both).
+- Image: band means within 0.13/255; the near dense grass bands slightly darker with it on, as intended. No halos or
+  banding at 100% crop. Flipped under the standing rule that passed features default on.
+

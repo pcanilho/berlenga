@@ -745,7 +745,7 @@ private:
 	void _update_cloud_cell_mask();
 	void _free_cloud_cell_mask();
 	// The cell table (weather_cloud_cell_mask.cpp): each cell's draw in the mask's window, 7 texels a cell.
-	bool cloud_cell_table = false;
+	bool cloud_cell_table = true;
 	class SubViewport *cell_table_viewport = nullptr;
 	Ref<ShaderMaterial> cell_table_material;
 	LocalVector<StringName> cell_table_params;
@@ -755,7 +755,7 @@ private:
 	static constexpr int kSkyVisResolution = 192; // texels across
 	static constexpr int kSkyVisLevels = 32; // texels up
 	static constexpr float kSkyVisTexel = 64.0f; // m
-	bool cloud_sky_vis = false;
+	bool cloud_sky_vis = true;
 	class SubViewport *sky_vis_viewports[2] = {};
 	Ref<ShaderMaterial> sky_vis_materials[2];
 	Vector4 sky_vis_box[2];

@@ -309,7 +309,8 @@ struct alignas(16) RT_MaterialData {
 		uint32_t wetness_moving : 1; // BaseMaterial3D wetness_moving: slipstream and wiper from instance uniform slots 13, 14.
 		uint32_t camera_cutout : 1; // The shader cuts itself round the player (material_uses_camera_cutout()).
 		uint32_t ground_clod : 1; // BaseMaterial3D ground_mud_clod: the ground's tint at the instance and the mud scan.
-		uint32_t unused : 2;
+		uint32_t wetness_body : 1; // BaseMaterial3D wetness_body: the body's water from instance uniform slot 15.
+		uint32_t unused : 1;
 	} subsurface_texture;
 	// BaseMaterial3D Hair (RT_MAT_FLAG_HAIR), see rt_material_set_hair() and GLSL rt_material_hair().
 	struct {
@@ -690,6 +691,10 @@ enum {
 	RT_CAUSTICS_LAMPS = 4,
 	RT_CAUSTICS_LAMP_RES = 256,
 	RT_CAUSTICS_UINTS = RT_CAUSTICS_RES * RT_CAUSTICS_RES * 3 * 3 + (RT_CAUSTICS_CASCADES - 1) * RT_CAUSTICS_RES_OUTER * RT_CAUSTICS_RES_OUTER * 3 * 3 + 12 + 3 * RT_CAUSTICS_LAMPS * RT_CAUSTICS_LAMP_RES * RT_CAUSTICS_LAMP_RES * 3 + 3 * RT_CAUSTICS_LAMPS * 4,
+	// Then the column map for light shafts in the water (rendering/pathtracing/caustics_volume): three slots of
+	// VOLUME_RES x VOLUME_RES texels, 4 uints a texel (3 MiB, allocated with the rest so the setting can turn at run time).
+	RT_CAUSTICS_VOLUME_RES = 256,
+	RT_CAUSTICS_VOLUME_UINTS = RT_CAUSTICS_UINTS + 3 * RT_CAUSTICS_VOLUME_RES * RT_CAUSTICS_VOLUME_RES * 4,
 	// Emissive surfaces sampled as lights (appended to the light grid buffer, header [9]): at
 	// most this many per frame, the strongest at the camera; the rest are found by bounce rays only.
 	RT_EMISSIVE_MAX = 1024,

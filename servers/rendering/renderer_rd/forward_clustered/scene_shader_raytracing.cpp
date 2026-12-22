@@ -1403,9 +1403,12 @@ bool SceneShaderRaytracing::is_compiling() {
 			return true; // rendering/pathtracing/path_core 2's shade kernels
 		}
 	}
+	// A variant nobody traces any more stays dirty until it is freed: it is not being built, so it is not waited for.
+	// Traced lately counts traced frames (bundle_tick) and frames: in a raster-only run nothing traces, the tick stands
+	// still, and a start-up variant left dirty by later materials would otherwise hold the view not ready for good.
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
 	for (const KeyValue<uint32_t, PipelineBundle> &kv : pipeline_bundles) {
-		// A variant nobody traces any more stays dirty until it is freed: it is not being built, so it is not waited for.
-		if (kv.value.dirty && kv.value.initial_pipeline_built && kv.value.last_used_tick + 1 >= bundle_tick) {
+		if (kv.value.dirty && kv.value.initial_pipeline_built && kv.value.last_used_tick + 1 >= bundle_tick && kv.value.last_used_frame + 2 >= frame) {
 			return true;
 		}
 	}
@@ -1672,7 +1675,7 @@ uint32_t SceneShaderRaytracing::compute_scene_elision_flags() {
 	if (!used.wetness_canopy) {
 		flags |= RT_FLAG_SCENE_NO_CANOPY_WET;
 	}
-	if (!used.wetness_moving) {
+	if (!used.wetness_moving && !used.wetness_body) {
 		flags |= RT_FLAG_SCENE_NO_MOVING_WET;
 	}
 	if (!used.hair) {
@@ -2513,6 +2516,7 @@ const SceneShaderRaytracing::PipelineBundle &SceneShaderRaytracing::ensure_pipel
 void SceneShaderRaytracing::_mark_bundle_used(PipelineBundle &r_bundle) {
 	r_bundle.last_used_tick = bundle_tick;
 	r_bundle.last_used_usec = OS::get_singleton()->get_ticks_usec();
+	r_bundle.last_used_frame = RSG::rasterizer->get_frame_number();
 }
 
 void SceneShaderRaytracing::_evict_unused_bundles() {
@@ -3251,7 +3255,10 @@ void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
 		bounce_hg[i] = UINT32_MAX;
 	}
 	if (p_task->bounce_hit_groups) {
-		Vector<RD::PipelineSpecializationConstant> bounce_spec = p_task->spec_constants;
+		// The hit stages' bits only, as the camera's records: the path core's variants and the sample counts (ray
+		// generation only) share these libraries too. With the whole flags each path core switch built every bounce
+		// hit group again (minutes of driver compiles a variant on a busy scene).
+		Vector<RD::PipelineSpecializationConstant> bounce_spec = _hit_stage_spec_constants(p_task->rt_flags);
 		RD::PipelineSpecializationConstant sc;
 		sc.constant_id = RT_BOUNCE_HIT_GROUP_CONSTANT_ID;
 		sc.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_BOOL;
@@ -3804,6 +3811,8 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		actions.renames["FOG"] = "fog";
 		actions.renames["RADIANCE"] = "custom_radiance";
 		actions.renames["IRRADIANCE"] = "custom_irradiance";
+		actions.renames["SIX_WAY_RTB"] = "six_way_rtb";
+		actions.renames["SIX_WAY_LBF"] = "six_way_lbf";
 		actions.renames["BONE_INDICES"] = "bone_attrib";
 		actions.renames["BONE_WEIGHTS"] = "weight_attrib";
 		actions.renames["CUSTOM0"] = "custom0_attrib";

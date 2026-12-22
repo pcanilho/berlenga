@@ -1920,8 +1920,22 @@ void RenderRaytracing::_schedule_dynamic_items(const RenderDataRD *p_render_data
 	}
 	dynamic_scheduler.schedule(cpu_visibility_estimator, frame_context, dynamic_items, dynamic_actions);
 	const RTSchedulerStats &stats = dynamic_scheduler.get_stats();
-	if (stats.held > stats_before.held) {
+	// Not ready while geometry that needs a build is held: it traces old geometry or none. Items held only because they
+	// are out of view, or because the budgets are spread over more moving geometry than one frame updates, are the
+	// steady state the budgets are for (staleness bounded by dynamic_max_stale_frames), not a wait: flagging them kept
+	// views with more motion than the budgets "not ready" for good. Unreal likewise updates dynamic ray tracing
+	// geometry by recency of use and has no readiness wait on it (r.RayTracing.DynamicGeometryLastRenderTimeUpdateDistance).
+	if (stats.unbuilt > stats_before.unbuilt) {
 		_flag_not_ready(RSE::RENDERING_NOT_READY_RT_STALE_GEOMETRY);
+	}
+	if (stats.overdue > stats_before.overdue) {
+		// The bound itself is missed: say so, at most every ten seconds.
+		static uint64_t last_overdue_warning_usec = 0;
+		const uint64_t now_usec = OS::get_singleton()->get_ticks_usec();
+		if (last_overdue_warning_usec == 0 || now_usec - last_overdue_warning_usec > 10000000) {
+			last_overdue_warning_usec = now_usec;
+			WARN_PRINT(vformat("Path tracing: %d moving objects were held past rendering/pathtracing/dynamic_max_stale_frames (%d frames) this frame: the dynamic BLAS budgets (dynamic_blas_build_triangle_budget, dynamic_blas_update_triangle_budget, dynamic_blas_max_operations) cannot keep every moving object that fresh.", stats.overdue - stats_before.overdue, int(GLOBAL_GET_CACHED(uint32_t, "rendering/pathtracing/dynamic_max_stale_frames"))));
+		}
 	}
 	if (p_render_data->render_info) {
 		int *info = p_render_data->render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_VISIBLE];
@@ -6129,7 +6143,9 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 		_bind_capture(candidate.surf, candidate.binding);
 		r_requests.push_back(request);
 		capture_measure_tags.push_back(dynamic_scheduler.get_measure_tag(dynamic_items[i], dynamic_actions[i]));
-		capture_params.push_back(RTVertexCapture::make_draw_params(candidate.layout, request.arena_offset, candidate.transform, scene_data->cam_transform, candidate.dead_position));
+		// A particle system rebuilt every frame: its culled particles become inactive primitives (NaN), left out of the tree.
+		const bool dead_inactive = dynamic_actions[i] == RT_SCHEDULER_REBUILD && rt_particles_rebuild_every_frame(dynamic_items[i].particles, dynamic_items[i].blas_update);
+		capture_params.push_back(RTVertexCapture::make_draw_params(candidate.layout, request.arena_offset, candidate.transform, scene_data->cam_transform, dead_inactive ? Vector3(NAN, NAN, NAN) : candidate.dead_position));
 		const RenderForwardClustered::GeometryInstanceSurfaceDataCache *candidate_surf = static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(candidate.surf);
 		if (candidate_surf->owner->rt_rest_variant_source) {
 			capture_params[capture_params.size() - 1].flags |= RTVertexCapture::DRAW_FLAG_IN_REST;
@@ -7669,6 +7685,7 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 		mat.subsurface.wetness_from_weather = rt_state.wetness_from_weather;
 		mat.subsurface_texture.wetness_canopy = rt_state.wetness_canopy;
 		mat.subsurface_texture.wetness_moving = rt_state.wetness_moving;
+		mat.subsurface_texture.wetness_body = rt_state.wetness_body;
 		mat.hair.standing_water = rt_state.wetness_standing_water;
 		mat.hair.standing_relief = uint32_t(CLAMP(int(Math::round(get_float("wetness_standing_relief", 8.0f) / 4.0f)) - 1, 0, 7));
 	}
@@ -10786,7 +10803,16 @@ bool RTTlasBuilder::_add_merged_mm_surface(const PendingMMSurface &p_pending, co
 	}
 	const DirtyMark mark = _dirty_mark();
 	RTSurfaceData merged_sd;
-	if (!rt._build_merged_mm_blas(p_pending.source, p_pending.mesh_surface, p_pending.surface_counter, *p_job.entry, p_job.cache_key,
+	// A particle system rebuilt every frame leaves its dead particles out of the tree: NaN makes their triangles inactive
+	// primitives (rt_particles_rebuild_every_frame()). Otherwise they collapse to the emitter, kept active for refits.
+	const RTInstanceSource *merge_source = &p_pending.source;
+	RTInstanceSource rebuilt_particles;
+	if (p_job.action == RT_SCHEDULER_REBUILD && !p_pending.bake.captured && rt_particles_rebuild_every_frame(p_pending.source.particles, p_pending.blas_update)) {
+		rebuilt_particles = p_pending.source;
+		rebuilt_particles.dead_position = Vector3(NAN, NAN, NAN);
+		merge_source = &rebuilt_particles;
+	}
+	if (!rt._build_merged_mm_blas(*merge_source, p_pending.mesh_surface, p_pending.surface_counter, *p_job.entry, p_job.cache_key,
 				state, p_pending.bake, p_job.action, p_compute_list, dirty_blas_list, dirty_blas_update_list, &merged_sd)) {
 		return false;
 	}
@@ -12872,7 +12898,8 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/ser_coherence_hints") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_SER_HINTS : 0u) |
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/bounce_hit_groups") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_BOUNCE_HIT_GROUPS : 0u) |
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/bounce_light_selection") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_BOUNCE_LIGHT_SELECTION : 0u) |
-				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/ser_termination_hint") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_SER_TERMINATION_HINT : 0u));
+				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/ser_termination_hint") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_SER_TERMINATION_HINT : 0u) |
+				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/specular_filtering") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_SPECULAR_FILTERING : 0u));
 		// Light reuse (ReSTIR DI, raytracing_lights_inc.glsl): two frames of per-pixel reservoirs,
 		// the slot written turning every frame, and a table renumbering last frame's lights.
 		if (light_reuse) {
@@ -13415,7 +13442,7 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		if (p_state && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/caustics") && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/refraction") && _materials_bound_media()) {
 			if (!p_state->caustics_buffer.is_valid()) {
 				Vector<uint8_t> zeros;
-				zeros.resize(RT_CAUSTICS_UINTS * sizeof(uint32_t));
+				zeros.resize(RT_CAUSTICS_VOLUME_UINTS * sizeof(uint32_t));
 				zeros.fill(0);
 				p_state->caustics_buffer = RD::get_singleton()->storage_buffer_create(zeros.size(), zeros);
 				RD::get_singleton()->set_resource_name(p_state->caustics_buffer, "RT Caustics");
@@ -13423,7 +13450,8 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 			}
 			p_state->caustics_slot = (p_state->caustics_slot + 1) % 3;
 			const uint32_t cascades = (uint32_t)CLAMP((int)GLOBAL_GET_CACHED(int, "rendering/pathtracing/caustics_cascades"), 1, (int)RT_CAUSTICS_CASCADES);
-			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_CAUSTICS_STATE] = float(1u + p_state->caustics_slot + (p_state->caustics_history ? 4u : 0u) + 8u * (cascades - 1u));
+			const bool caustics_volume = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/caustics_volume");
+			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_CAUSTICS_STATE] = float(1u + p_state->caustics_slot + (p_state->caustics_history ? 4u : 0u) + 8u * (cascades - 1u) + (caustics_volume ? 32u : 0u));
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_CAUSTICS_SIZE] = MAX(1.0f, (float)GLOBAL_GET_CACHED(double, "rendering/pathtracing/caustics_area"));
 			p_state->caustics_history = true;
 		} else if (p_state) {

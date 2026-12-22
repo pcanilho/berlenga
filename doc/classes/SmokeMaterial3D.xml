@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="SmokeMaterial3D" inherits="Material" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+	<brief_description>
+		A six-way lit smoke and fire flipbook material for particles.
+	</brief_description>
+	<description>
+		A flipbook material lit the six-way way: [member lightmap_a] holds the light the smoke receives from the right, the top and the back (and its opacity in alpha), [member lightmap_b] the light from the left, the bottom and the front (and its emission in alpha). This is the layout fluid tools such as EmberGen and Houdini export for six-way lighting. Every light and the sky light the smoke from their own direction, so a plume shows a lit and a shaded side that follow the sun and takes on the colour of a nearby lamp. The output is premultiplied, so fire (which adds) and smoke (which covers) draw in one sorted pass.
+		Lit this way on the Forward+ and Mobile renderers; the Compatibility renderer and the path tracer light it as a plain diffuse card. Pair it with [member GeometryInstance3D.transmittance_shadow_density] for its shadow.
+		[b]Note:[/b] Import the lightmaps as non-colour (linear) data. Particle animation uses [code]INSTANCE_CUSTOM.z[/code] as the flipbook phase, as [member BaseMaterial3D.particles_anim_h_frames] does.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="albedo" type="Color" setter="set_albedo" getter="get_albedo" default="Color(1, 1, 1, 1)">
+			Multiplies the smoke's colour and opacity, with the particles' own colour.
+		</member>
+		<member name="billboard" type="bool" setter="set_billboard" getter="get_billboard" default="true">
+			If [code]true[/code], each particle faces the camera, keeps its scale and turns by its rotation, as [constant BaseMaterial3D.BILLBOARD_PARTICLES].
+		</member>
+		<member name="emission_energy" type="float" setter="set_emission_energy" getter="get_emission_energy" default="1.0">
+			Multiplies the emission.
+		</member>
+		<member name="emission_ramp" type="Texture2D" setter="set_emission_ramp" getter="get_emission_ramp">
+			Maps the emission in [member lightmap_b]'s alpha to a colour (a [GradientTexture1D] from black through deep red to yellow for fire). No ramp means no emission.
+		</member>
+		<member name="flipbook_h_frames" type="int" setter="set_flipbook_h_frames" getter="get_flipbook_h_frames" default="1">
+			The number of columns in the flipbook.
+		</member>
+		<member name="flipbook_loop" type="bool" setter="set_flipbook_loop" getter="get_flipbook_loop" default="false">
+			If [code]true[/code], the flipbook starts over after its last frame.
+		</member>
+		<member name="flipbook_v_frames" type="int" setter="set_flipbook_v_frames" getter="get_flipbook_v_frames" default="1">
+			The number of rows in the flipbook.
+		</member>
+		<member name="frame_blending" type="bool" setter="set_frame_blending" getter="get_frame_blending" default="true">
+			If [code]true[/code], blends each frame into the next, so slow particles animate smoothly. This doubles the texture reads.
+		</member>
+		<member name="lightmap_a" type="Texture2D" setter="set_lightmap_a" getter="get_lightmap_a">
+			The light received from the right (red), the top (green) and the back (blue), and the opacity (alpha).
+		</member>
+		<member name="lightmap_b" type="Texture2D" setter="set_lightmap_b" getter="get_lightmap_b">
+			The light received from the left (red), the bottom (green) and the front (blue), and the emission (alpha).
+		</member>
+		<member name="soft_particles_distance" type="float" setter="set_soft_particles_distance" getter="get_soft_particles_distance" default="0.0">
+			Fades the smoke out over this distance in front of the surfaces behind it, so it does not show hard lines where it meets them. [code]0.0[/code] turns this off (and its depth texture read).
+		</member>
+	</members>
+</class>

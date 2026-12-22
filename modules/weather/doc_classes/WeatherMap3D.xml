@@ -1444,10 +1444,10 @@
 		<member name="cloud_cell_mask" type="bool" setter="set_cloud_cell_mask" getter="is_cloud_cell_mask" default="true">
 			Marks each frame, on the cumulus cell lattice round the camera (8 texels a cell, 64 cells across), which neighbouring cells can hold a cloud reaching each texel, so the sky's cloud march tests only those. The clouds are unchanged; samples in clear air between the clouds leave at once.
 		</member>
-		<member name="cloud_sky_vis" type="bool" setter="set_cloud_sky_vis" getter="is_cloud_sky_vis" default="false">
+		<member name="cloud_sky_vis" type="bool" setter="set_cloud_sky_vis" getter="is_cloud_sky_vis" default="true">
 			Bakes, round the camera once per [member cloud_shadow_interval] (64 m voxels, 12.3 km across), the optical depths the sky's cloud march reads for its sky light (straight up, and 35 degrees up toward three azimuths, at the sky occlusion's reach; and 100 m straight up), so each cloud sample reads them from a texture instead of computing the cloud at five points. [code]cloud_sky_vis_grid[/code] 0 on the sky material reads them computed again.
 		</member>
-		<member name="cloud_cell_table" type="bool" setter="set_cloud_cell_table" getter="is_cloud_cell_table" default="false">
+		<member name="cloud_cell_table" type="bool" setter="set_cloud_cell_table" getter="is_cloud_cell_table" default="true">
 			Bakes each frame, for the cells of [member cloud_cell_mask]'s window, the draw the sky's cloud march makes per cell (each cloud's middle, size, age and bumps, and the cover at the cell's middle), so each cloud sample reads it from a small table instead of drawing it again. The clouds are the same to the table's precision. Needs [member cloud_cell_mask]; [code]cloud_cell_table_on[/code] 0 on the sky material draws them per sample again.
 		</member>
 		<member name="cloud_regime_from_weather" type="bool" setter="set_cloud_regime_from_weather" getter="is_cloud_regime_from_weather" default="true">

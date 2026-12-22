@@ -133,6 +133,9 @@ float rt_depth = 0.0;
 float premul_alpha = 1.0;
 vec4 custom_radiance = vec4(0.0);
 vec4 custom_irradiance = vec4(0.0);
+// Six-way smoke maps (SIX_WAY_RTB/LBF): the path tracer shades the billboard from its ALBEDO and lights alone.
+vec3 six_way_rtb = vec3(0.0);
+vec3 six_way_lbf = vec3(0.0);
 vec4 transmittance_color = vec4(0.0);
 float transmittance_depth = 0.0;
 float transmittance_boost = 0.0;

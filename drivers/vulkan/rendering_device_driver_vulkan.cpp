@@ -615,6 +615,7 @@ Error RenderingDeviceDriverVulkan::_initialize_device_extensions() {
 	_register_requested_device_extension(VK_KHR_RAY_QUERY_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_EXT_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME, false);
 	pipeline_stats_enabled = OS::get_singleton()->has_environment("BERLENGA_PIPELINE_STATS");
+	rt_library_log_enabled = OS::get_singleton()->has_environment("BERLENGA_RT_LIBRARY_LOG");
 	if (pipeline_stats_enabled) {
 		_register_requested_device_extension(VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME, false);
 	}
@@ -807,6 +808,20 @@ void RenderingDeviceDriverVulkan::_check_driver_workarounds(const VkPhysicalDevi
 		linear_descriptor_pools_enabled =
 				p_device_properties.vendorID == RenderingContextDriver::Vendor::VENDOR_QUALCOMM &&
 				(p_device_properties.driverVersion < reset_descriptor_pool_broken_driver_begin || p_device_properties.driverVersion > reset_descriptor_pool_fixed_driver_begin);
+	}
+
+	// MoltenVK is the only Vulkan driver on macOS and iOS, so without driver properties the platform names it.
+#if defined(MACOS_ENABLED) || defined(APPLE_EMBEDDED_ENABLED)
+	bool moltenvk = true;
+#else
+	bool moltenvk = false;
+#endif
+	if (p_driver_properties != nullptr) {
+		moltenvk = p_driver_properties->driverID == VK_DRIVER_ID_MOLTENVK;
+	}
+	moltenvk_msl32_fences_unsupported = moltenvk && p_device_properties.vendorID != RenderingContextDriver::Vendor::VENDOR_APPLE && !OS::get_singleton()->has_environment("BERLENGA_MVK_KEEP_MSL32_FENCES");
+	if (moltenvk_msl32_fences_unsupported) {
+		print_verbose("Vulkan: MoltenVK on a GPU other than Apple silicon; memory barriers and coherent variables lowered to pre-MSL 3.2 forms.");
 	}
 
 	if (p_driver_properties != nullptr) {
@@ -4889,6 +4904,115 @@ void RenderingDeviceDriverVulkan::_spirv_rename_compute_derivatives_extension(Ve
 	}
 }
 
+// See moltenvk_msl32_fences_unsupported. SPIRV-Cross before MSL 3.2 wrote OpMemoryBarrier in a compute shader as
+// threadgroup_barrier() (simdgroup_barrier() below workgroup scope) with the barrier's memory flags, and a Coherent
+// variable as volatile: what MoltenVK produced up to 1.3, and what Metal takes on Intel and AMD GPUs. Here:
+// - OpMemoryBarrier S M right before OpControlBarrier E S2 M2, where M holds every storage class of M2 (the GLSL pairs
+//   groupMemoryBarrier(); barrier(); and memoryBarrierShared(); barrier();): the memory barrier is dropped and the
+//   control barrier takes M and the wider of S and S2, one threadgroup_barrier() with all the flags. Other pairs keep
+//   two barriers, as below.
+// - any other OpMemoryBarrier S M becomes OpControlBarrier S S M. SPIRV-Cross uses the wider of the execution and
+//   memory scopes and writes no fence once an execution scope is given, so this is the pre-3.2 barrier exactly. Vulkan
+//   would refuse a Device execution scope, but this SPIR-V only goes to SPIRV-Cross.
+// - Coherent decorations become Volatile, the pre-3.2 reading of Coherent.
+// Other stages keep their memory barriers: SPIRV-Cross writes nothing for them outside compute and tessellation.
+void RenderingDeviceDriverVulkan::_spirv_lower_msl32_memory_ops(Vector<uint8_t> &r_spirv, bool p_compute) {
+	const uint32_t word_count = r_spirv.size() / 4;
+	if (word_count < 5) {
+		return;
+	}
+	const uint32_t *words = reinterpret_cast<const uint32_t *>(r_spirv.ptr());
+
+	constexpr uint32_t OP_CONSTANT = 43;
+	constexpr uint32_t OP_DECORATE = 71;
+	constexpr uint32_t OP_MEMBER_DECORATE = 72;
+	constexpr uint32_t OP_CONTROL_BARRIER = 224;
+	constexpr uint32_t OP_MEMORY_BARRIER = 225;
+	constexpr uint32_t DECORATION_VOLATILE = 21;
+	constexpr uint32_t DECORATION_COHERENT = 23;
+	// Storage class bits of a memory semantics mask (Uniform, Subgroup, Workgroup, CrossWorkgroup, AtomicCounter, Image,
+	// Output); the low bits are the ordering.
+	constexpr uint32_t STORAGE_CLASS_SEMANTICS = 0x40 | 0x80 | 0x100 | 0x200 | 0x400 | 0x800 | 0x1000;
+
+	// First pass: anything to do, and the 32-bit constants that scopes and semantics name.
+	HashMap<uint32_t, uint32_t> constants;
+	bool found = false;
+	for (uint32_t w = 5; w < word_count;) {
+		const uint32_t opcode = words[w] & 0xffff;
+		const uint32_t length = words[w] >> 16;
+		if (length == 0 || w + length > word_count) {
+			return; // Malformed: left to the driver to report.
+		}
+		if (opcode == OP_CONSTANT && length == 4) {
+			constants[words[w + 2]] = words[w + 3];
+		} else if ((opcode == OP_DECORATE && length >= 3 && words[w + 2] == DECORATION_COHERENT) ||
+				(opcode == OP_MEMBER_DECORATE && length >= 4 && words[w + 3] == DECORATION_COHERENT) ||
+				(p_compute && opcode == OP_MEMORY_BARRIER && length == 3)) {
+			found = true;
+		}
+		w += length;
+	}
+	if (!found) {
+		return;
+	}
+
+	LocalVector<uint32_t> out;
+	out.reserve(word_count + 16);
+	for (uint32_t w = 0; w < 5; w++) {
+		out.push_back(words[w]);
+	}
+	for (uint32_t w = 5; w < word_count;) {
+		const uint32_t opcode = words[w] & 0xffff;
+		const uint32_t length = words[w] >> 16;
+		if (opcode == OP_DECORATE && length >= 3 && words[w + 2] == DECORATION_COHERENT) {
+			out.push_back(words[w]);
+			out.push_back(words[w + 1]);
+			out.push_back(DECORATION_VOLATILE);
+			for (uint32_t k = 3; k < length; k++) {
+				out.push_back(words[w + k]);
+			}
+		} else if (opcode == OP_MEMBER_DECORATE && length >= 4 && words[w + 3] == DECORATION_COHERENT) {
+			out.push_back(words[w]);
+			out.push_back(words[w + 1]);
+			out.push_back(words[w + 2]);
+			out.push_back(DECORATION_VOLATILE);
+			for (uint32_t k = 4; k < length; k++) {
+				out.push_back(words[w + k]);
+			}
+		} else if (p_compute && opcode == OP_MEMORY_BARRIER && length == 3) {
+			const uint32_t scope_id = words[w + 1];
+			const uint32_t semantics_id = words[w + 2];
+			const uint32_t next = w + length;
+			if (next + 4 <= word_count && words[next] == ((4u << 16) | OP_CONTROL_BARRIER)) {
+				const uint32_t *scope = constants.getptr(scope_id);
+				const uint32_t *semantics = constants.getptr(semantics_id);
+				const uint32_t *next_scope = constants.getptr(words[next + 2]);
+				const uint32_t *next_semantics = constants.getptr(words[next + 3]);
+				if (scope && semantics && next_scope && next_semantics && (*next_semantics & STORAGE_CLASS_SEMANTICS & ~*semantics) == 0) {
+					out.push_back(words[next]);
+					out.push_back(words[next + 1]);
+					out.push_back(*scope < *next_scope ? scope_id : words[next + 2]); // Smaller value: wider scope.
+					out.push_back(semantics_id);
+					w = next + 4;
+					continue;
+				}
+			}
+			out.push_back((4u << 16) | OP_CONTROL_BARRIER);
+			out.push_back(scope_id);
+			out.push_back(scope_id);
+			out.push_back(semantics_id);
+		} else {
+			for (uint32_t k = 0; k < length; k++) {
+				out.push_back(words[w + k]);
+			}
+		}
+		w += length;
+	}
+
+	r_spirv.resize(out.size() * 4);
+	memcpy(r_spirv.ptrw(), out.ptr(), out.size() * 4);
+}
+
 RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Ref<RenderingShaderContainer> &p_shader_container, const Vector<ImmutableSampler> &p_immutable_samplers) {
 	ShaderReflection shader_refl = p_shader_container->get_shader_reflection();
 	ShaderInfo shader_info;
@@ -5060,6 +5184,13 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 		}
 
 		shader_info.original_stage_size.push_back(decoded_spirv.size());
+		if (rt_library_log_enabled) {
+			shader_info.spirv_hash = hash_murmur3_buffer(decoded_spirv.ptr(), decoded_spirv.size(), shader_info.spirv_hash ? uint32_t(shader_info.spirv_hash) : HASH_MURMUR3_SEED);
+		}
+
+		if (moltenvk_msl32_fences_unsupported) {
+			_spirv_lower_msl32_memory_ops(decoded_spirv, shader_refl.stages_vector[i] == SHADER_STAGE_COMPUTE);
+		}
 
 		if (use_respv) {
 			const bool inline_data = store_respv || (RESPV_ONLY_INLINE_SHADERS_WITH_SPEC_CONSTANTS == 0);
@@ -8232,9 +8363,19 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_get_or_build_hit_grou
 
 	// Unlocked: the (possibly slow) driver call shouldn't stall other threads' cache lookups. If
 	// another thread built the same key concurrently, this build loses the race below and is destroyed.
+	const uint64_t lib_start_usec = rt_library_log_enabled ? OS::get_singleton()->get_ticks_usec() : 0;
 	RaytracingPipelineID lib = lib_callable != UINT32_MAX
 			? _rt_pipeline_library_create(lib_shaders, VectorView<HitGroup>(), VectorView<uint32_t>(lib_callable), p_max_trace_recursion_depth, p_layout_defining_shader)
 			: _rt_pipeline_library_create(lib_shaders, VectorView<HitGroup>(lib_hit_group), VectorView<uint32_t>(), p_max_trace_recursion_depth, p_layout_defining_shader);
+	if (rt_library_log_enabled) {
+		// BERLENGA_RT_LIBRARY_LOG: one line per library the driver built, with the SPIR-V of its stages, so two
+		// launches' lines tell a changed shader (new spirv) from a pipeline cache that missed (same spirv, slow again).
+		String spirv;
+		for (const PipelineShader &shader : lib_shaders) {
+			spirv += vformat("%s%016x", spirv.is_empty() ? "" : ",", ((const ShaderInfo *)shader.shader.id)->spirv_hash);
+		}
+		print_line(vformat("RT_LIBRARY %.1f ms spirv=%s%s", (OS::get_singleton()->get_ticks_usec() - lib_start_usec) / 1000.0, spirv, _pipeline_stats_shaders_label(lib_shaders)));
+	}
 	if (lib) {
 		MutexLock lock(rt_hit_group_library_cache_mutex);
 		RaytracingPipelineID *existing = rt_hit_group_library_cache.getptr(key);
@@ -9996,6 +10137,8 @@ bool RenderingDeviceDriverVulkan::has_feature(Features p_feature) {
 			return buffer_int64_atomics_support;
 		case SUPPORTS_DRAW_INDIRECT_FIRST_INSTANCE:
 			return physical_device_features.drawIndirectFirstInstance;
+		case SUPPORTS_STORAGE_IMAGE_WITHOUT_FORMAT:
+			return physical_device_features.shaderStorageImageReadWithoutFormat && physical_device_features.shaderStorageImageWriteWithoutFormat;
 		case SUPPORTS_IMAGE_ATOMIC_32_BIT:
 #if (defined(MACOS_ENABLED) || defined(APPLE_EMBEDDED_ENABLED))
 			// MoltenVK has previously had issues with 32-bit atomics on images.
