@@ -1,4 +1,4 @@
-[gd_scene load_steps=11 format=3]
+[gd_scene load_steps=13 format=3]
 
 [sub_resource type="GDScript" id="s"]
 script/source = "extends Node3D
@@ -50,6 +50,15 @@ material = SubResource("red")
 radial_segments = 32
 rings = 16
 
+[sub_resource type="BoxMesh" id="box_sub"]
+material = SubResource("red")
+subdivide_width = 16
+subdivide_height = 16
+subdivide_depth = 16
+
+[sub_resource type="CylinderMesh" id="cyl"]
+material = SubResource("red")
+
 [node name="Main" type="Node3D"]
 script = SubResource("s")
 
@@ -87,6 +96,14 @@ transform = Transform3D(0.5, 0, 0, 0, 0.5, 0, 0, 0, 0.5, 0, -0.6, 1.5)
 [node name="SphereLow" type="MeshInstance3D" parent="."]
 mesh = SubResource("sphere_low")
 transform = Transform3D(0.4, 0, 0, 0, 0.4, 0, 0, 0, 0.4, -1.2, -0.7, 2)
+
+[node name="BoxSub" type="MeshInstance3D" parent="."]
+mesh = SubResource("box_sub")
+transform = Transform3D(0.4, 0, 0, 0, 0.4, 0, 0, 0, 0.4, 1.4, -0.7, 2.2)
+
+[node name="Cylinder" type="MeshInstance3D" parent="."]
+mesh = SubResource("cyl")
+transform = Transform3D(0.3, 0, 0, 0, 0.3, 0, 0, 0, 0.3, -0.2, -0.6, 2.6)
 
 [node name="Camera" type="Camera3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 0.94, 0.34, 0, -0.34, 0.94, 0, 1.5, 4)

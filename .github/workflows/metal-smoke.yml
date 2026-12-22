@@ -76,20 +76,18 @@ jobs:
           run moltenvk_forward_plus --rendering-driver vulkan --rendering-method forward_plus
           run moltenvk_mobile --rendering-driver vulkan --rendering-method mobile
           run compatibility --rendering-method gl_compatibility
-          # #627: the crash on quit is intermittent, so run native Metal Forward+ three more times (debug symbols on).
-          for i in 2 3 4; do run "metal_forward_plus_$i" --rendering-driver metal --rendering-method forward_plus; done
-          # #626: SphereMesh (64x32 = 4096 triangles, the cluster_culling_min_triangles default) is missing on
-          # MoltenVK, BoxMesh and a 1024-triangle sphere are the controls. Shader cache off in every run, because
-          # cached shaders from an earlier run confounded the previous bisect.
+          # #627: the crash on quit was intermittent (4 of 6 runs), so run native Metal Forward+ five more times.
+          for i in 2 3 4 5 6; do run "metal_forward_plus_$i" --rendering-driver metal --rendering-method forward_plus; done
+          # #626: on MoltenVK every SphereMesh was missing (1024 and 4096 triangles), boxes drew; and every Forward+
+          # run after the first drew nothing at all (the first run logged "Error writing pipeline cache data").
+          # Controls: a subdivided box (3072 triangles) and a cylinder. Pipeline cache off to test the second symptom.
           cfg() { { echo "[rendering]"; echo "shader_compiler/shader_cache/enabled=false"; for kv in "$@"; do echo "$kv"; done; } > "$P/override.cfg"; }
-          cfg; run mvk_base --rendering-driver vulkan --rendering-method forward_plus
-          cfg "gpu_driven/cluster_culling=false"; run mvk_no_cluster_culling --rendering-driver vulkan --rendering-method forward_plus
-          cfg "gpu_driven/cluster_culling_min_triangles=1048576"; run mvk_cluster_min_max --rendering-driver vulkan --rendering-method forward_plus
-          cfg "gpu_driven/cluster_lod=false"; run mvk_no_cluster_lod --rendering-driver vulkan --rendering-method forward_plus
-          cfg "gpu_driven/occlusion_culling=false" "gpu_driven/color_pass_occlusion=false" "gpu_driven/prepass_occlusion=false"; run mvk_no_occlusion --rendering-driver vulkan --rendering-method forward_plus
-          cfg; run mvk_mobile_base --rendering-driver vulkan --rendering-method mobile
-          cfg "gpu_driven/cluster_culling=false"; run mvk_mobile_no_cluster_culling --rendering-driver vulkan --rendering-method mobile
-          cfg; run metal_base_nocache --rendering-driver metal --rendering-method forward_plus
+          cfg "rendering_device/pipeline_cache/enable=false"; run mvk_nopc --rendering-driver vulkan --rendering-method forward_plus
+          cfg "rendering_device/pipeline_cache/enable=false"; run mvk_mobile_nopc --rendering-driver vulkan --rendering-method mobile
+          cfg "rendering_device/pipeline_cache/enable=false" "gpu_driven/cluster_culling=false"; run mvk_nopc_no_clusters --rendering-driver vulkan --rendering-method forward_plus
+          cfg; run mvk_pc --rendering-driver vulkan --rendering-method forward_plus
+          ls -la "$HOME/Library/Application Support/Godot/app_userdata/Metal Smoke" "$HOME/Library/Application Support/Godot/app_userdata/Metal Smoke/vulkan" 2>&1 | head -20
+          MVK_CONFIG_LOG_LEVEL=3 run mvk_mobile_mvklog --rendering-driver vulkan --rendering-method mobile
           rm -f "$P/override.cfg"
           ls -la out
 
