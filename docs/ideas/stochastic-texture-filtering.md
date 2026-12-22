@@ -84,15 +84,16 @@ The cloud crop check on the PR (a ridged mesh, `TerrainMaterial3D.new()` with hi
 converging 8/255 darker than off on a slope at 16 and 64 spp. Found on lavapipe with a smaller copy of that scene
 (480x270, 4 spp a frame, 32 frames, linear averages):
 
-- The cause was a min(): the mud subsoil step capped the whole ground albedo at 0.9, also where there is no mud. A
-  clamp after the pick caps one chosen texel at a time, not their blend, and converges elsewhere (the estimator is
-  unbiased only through linear steps, Pharr et al. 2024). With noise of ratio up to 2 the cap bound on most texels:
-  1.4% darker with direct light only. The cap now applies only where the subsoil lightens a rut.
+- The cause is a min(): the ground caps its final albedo at 0.9 (mud subsoil step), after a dozen deterministic factors,
+  some above 1. A clamp after the pick caps one chosen tile at a time, not their blend: filtering after shading
+  (Pharr et al. 2024), not an error in the estimator. With synthetic noise of ratio up to 2 the cap binds on most
+  texels: 1.4% darker with direct light only. Without the cap, on matches off to the noise floor (57.1 dB on the
+  worst 64 px tile, 4x4 filtered, against a 50.0 dB floor, mean difference 0.00/255), but the albedo then passes 1 (18%
+  of the bright test clipped instead of 5%), so the cap stays: it is the ground's energy bound.
+- On the real ground scans, cap kept: on vs off 54.7 dB on the worst tile against a 51.1 dB floor, 0.17% darker.
 - Two correlations fixed on the way, both needed for an unbiased estimate though neither moved this scene: the PT
   number equalled the hit's next rand() (now its own stream) and the rock's macro pick was the detail's number shifted
   by a constant (now a hash).
-- After the fix, direct light: on vs off 57.1 dB on the worst 64 px tile (4x4 filtered) against a 50.0 dB noise
-  floor, mean difference 0.00/255. Real ground scans (albedo, old cap): 54.7 dB against 51.1, 0.17% darker.
 - Rule for TerrainMaterial3D and any shader using STOCHASTIC_RANDOM: between the chosen reads and the output, only
   sums and products with deterministic factors; a clamp, a threshold or a product of two chosen reads needs its own
   independent number or must come before the choice.
