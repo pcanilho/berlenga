@@ -6212,12 +6212,9 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	float frag_coord_scale = 1.0;
 	if (rb.is_valid() && rb_data.is_valid() && !is_reflection_probe && rb->supports_dynamic_render_size()) {
 		const char *raster_reason = nullptr;
-		if (using_sdfgi) {
-			raster_reason = "SDFGI";
-		} else if (using_voxelgi) {
-			raster_reason = "VoxelGI";
-		} else if (using_rtgi) {
-			raster_reason = "the ray-traced GI tier";
+		if ((using_sdfgi || using_voxelgi) && gi.half_resolution) {
+			// The half-size GI buffers' part ends half a full-size texel from where the colour pass's clamp stops.
+			raster_reason = "half-resolution SDFGI or VoxelGI";
 		} else if (scale_type != SCALE_3D_NONE && scale_type != SCALE_3D_DLSS) {
 			raster_reason = "an upscaler other than DLSS";
 		} else if (using_taa && scale_type != SCALE_3D_DLSS) {

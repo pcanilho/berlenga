@@ -144,13 +144,27 @@ under DLSS), 34eb839d (two-layer refraction).
   to main 8980cc9c. Mesh LOD follows the output size, as without dynamic resolution (Unreal biases Nanite's LOD to the
   output the same way), so a forced frame and a native frame of the part's size pick different LODs: compare with
   `mesh_lod/lod_change/threshold_pixels=0` (then max 7/255, soft shadow noise rotated by the scaled fragment position).
+- **Ray-traced GI tier** (22 Dec): the gather launches over the part's blocks (the launch band's word 8 carries the
+  part's size, 0 without dynamic resolution), the denoise and resolve cover the part, and the block images keep the
+  buffers' size with the reflection half at the buffers' block rows, so a render size change keeps each block's
+  history in place: the temporal passes read last frame's history at last frame's part (prev_full_size,
+  prev_block_size). Lavapipe rt_gi tier shot, forced 0.8: identical to native; off identical to main.
+- **SDFGI and VoxelGI** (22 Dec): the screen-space GI pass covers the part (screen size, projection info and dispatch
+  from the render size); the colour pass reads the GI buffers at the part's UVs. Half-resolution GI still holds (the
+  half-size part ends half a full-size texel from the colour pass's clamp). Lavapipe rt_gi room with SDFGI, forced
+  0.8: max 1/255.
+- **Screen-space effects' edges** (22 Dec): past the part the SSAO/SSIL gather, blur, interleave and importance passes
+  read what their samplers read past the texture's edge (the gather and smart/wide blurs mirror, nearest; the rest
+  clamp), through `part_uv_max` in each pass's push constant (2 without dynamic resolution); before, the blurs read
+  texels left from a larger frame along the part's right and bottom edges (max 12/255 in the rt_gi room). Now max
+  4/255 at an even internal size, 6 at an odd one.
 - **Screen-space effects**: SSAO/SSIL gather, importance, blur and interleave over the part's deinterleaved texels,
   view reconstruction divided by the share, taps clamped to the part; SSIL reprojects into last frame's part; SSR
   downsample, Hi-Z (odd modes from the part's size), march, filter and resolve treat the part as the screen. SSS runs
   over the part with UVs and steps scaled. Bend screen-space shadows and per-pixel fog volumes march the part.
 - **Screen reads**: `multiview_uv()` maps every screen, depth and normal-roughness lookup's view UV to the buffers'
   UV (clamped half a texel inside); the screen copy and the peeled copy copy and mip the part only.
-- **Still held** (log line `DYNRES held at the internal size: <reason>`): SDFGI, VoxelGI, the RT GI tier, TAA or an
+- **Still held** (log line `DYNRES held at the internal size: <reason>`): half-resolution SDFGI/VoxelGI, TAA or an
   upscaler other than DLSS, a render target region, MSAA, several views, compositor effects, depth reconstruction,
   DOF without an upscaler. The mobile renderer always holds.
 - **Proof** (lavapipe, forced 0.8 at 400x225 against native 320x180, cold shader caches): async lighting bench (fog,
