@@ -43,6 +43,8 @@ struct RTPersistentInstances {
 		SLOT_STATIC = 1 << 0, // Owns ranges.
 		SLOT_ENABLED = 1 << 1, // Its TLAS entries are live.
 		SLOT_REWRITE = 1 << 2, // Written with motion: written again next frame, which may have none.
+		SLOT_RESTS = 1 << 3, // Holds rested stand-ins (Slot::rest_mask): kept while they stay rested.
+		SLOT_VALIDATE = 1 << 4, // BERLENGA_PERSISTENT_VALIDATE: would have been kept this frame; compared when written.
 	};
 
 	struct Range {
@@ -56,6 +58,11 @@ struct RTPersistentInstances {
 		Range transparent;
 		Range rows;
 		Range jobs; // GPU record jobs (stage C).
+		// The MultiMesh's surfaces (bit per position in its surface list) traced from their rest stand-in, which the
+		// slot holds only while each stays rested and uncaptured (RenderRaytracing::slot_rests_hold()).
+		uint32_t rest_mask = 0;
+		Range cage_jobs; // Tet cage jobs of its animated cages (stage C4).
+		uint32_t cage_mask = 0; // Of rest_mask, the surfaces whose cage corners are captured (animated cages).
 		uint32_t instances = 0; // Render info.
 		uint32_t primitives = 0;
 		bool emissive = false;
@@ -110,6 +117,28 @@ struct RTPersistentInstances {
 	LocalVector<uint8_t> job_live;
 	uint32_t jobs_end = 0;
 	uint64_t job_relocation_serial = 0;
+	// Tet cage jobs of the slots' animated cages (stage C4), queued again every frame by
+	// RenderRaytracing::_persistent_queue_jobs() with this frame's corner words, levels and record offsets. Their
+	// entry_base is a persistent row: a kept cage holds every level's tet rows, so a level switch only changes the job.
+	struct CageJobInfo {
+		const void *surf = nullptr; // Its surface cache: the cage capture and level key.
+		RenderRaytracing::RTCageSurface *cage = nullptr; // Valid while the cages stay (cage_version is in global_key).
+		uint64_t key = 0; // RenderRaytracing::cage_lod_levels key.
+		AABB box; // The copy's world box, for its off-view level scale.
+		uint32_t drawn = 0; // Drawn instance.
+		float scale = 1.0f; // Tolerance factor (tet_cage_lod_off_view_scale off view).
+		uint32_t owner = 0;
+		bool live = false;
+		bool fixed_level = false; // Own entries of the picked level only (a moving copy): no level switch.
+	};
+	LocalVector<RenderRaytracing::CageJob> cage_jobs;
+	LocalVector<CageJobInfo> cage_infos;
+	uint32_t cage_jobs_end = 0;
+	HashMap<uint64_t, uint32_t> cage_job_by_key; // Live kept cage jobs by level key.
+	uint64_t cage_view_hash = 0; // The rest view the kept cage jobs' off-view scales were worked out for.
+	uint64_t cage_lod_cursor = 0; // RenderRaytracing::cage_lod_changed entries taken (absolute).
+	int32_t cage_lod_mode = -2; // RenderRaytracing::cage_lod_mode and off-view scale the kept levels follow.
+	float cage_lod_off_view_scale = 1.0f;
 	bool upload_all = true;
 	uint32_t garbage = 0; // TLAS entries and rows in ranges given up.
 	uint32_t active_transparent = 0; // Persistent transparent entries with a BLAS.
@@ -265,11 +294,24 @@ struct RTPersistentInstances {
 		}
 	}
 
+	void disable_cage_jobs(const Range &p_range) {
+		for (uint32_t i = p_range.begin; i < p_range.begin + p_range.count; i++) {
+			if (cage_infos[i].live) {
+				cage_infos[i].live = false;
+				const uint32_t *index = cage_job_by_key.getptr(cage_infos[i].key);
+				if (index && *index == i) {
+					cage_job_by_key.erase(cage_infos[i].key);
+				}
+			}
+		}
+	}
+
 	void disable_slot(uint32_t p_rt_index) {
 		Slot &slot = slots[p_rt_index];
 		disable_entries(tlas, slot.tlas, false);
 		disable_entries(transparent, slot.transparent, true);
 		disable_jobs(slot.jobs);
+		disable_cage_jobs(slot.cage_jobs);
 		if (flags[p_rt_index] & SLOT_ENABLED) {
 			enabled--;
 			enabled_instances -= slot.instances;
@@ -285,7 +327,7 @@ struct RTPersistentInstances {
 		}
 		disable_slot(p_rt_index);
 		Slot &slot = slots[p_rt_index];
-		garbage += slot.tlas.capacity + slot.transparent.capacity + slot.rows.capacity + slot.jobs.capacity;
+		garbage += slot.tlas.capacity + slot.transparent.capacity + slot.rows.capacity + slot.jobs.capacity + slot.cage_jobs.capacity;
 		if (slot.emissive) {
 			emissive.erase(p_rt_index);
 		}
@@ -311,7 +353,10 @@ struct RTPersistentInstances {
 		job_blas.clear();
 		job_owner.clear();
 		job_live.clear();
-		tlas_end = transparent_end = rows_end = jobs_end = 0;
+		cage_jobs.clear();
+		cage_infos.clear();
+		cage_job_by_key.clear();
+		tlas_end = transparent_end = rows_end = jobs_end = cage_jobs_end = 0;
 		dirty_rows.clear();
 		upload_all = true;
 		changed_tlas.clear();

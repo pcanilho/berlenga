@@ -332,9 +332,14 @@ lowers the gate's budget.
 - **C1:** slot payload with GPU jobs and owned record ranges, the dependency table, and keep for GPU-record
   MultiMeshes (the grass bench's 2,364 surfaces). Setting `rendering/pathtracing/persistent_instances` covers it: no
   new switch.
-- **C2:** rest variants and merged MultiMeshes (merged entry and rest set epochs).
+- **C2:** rested stand-ins, then rest variants and merged MultiMeshes (merged entry and rest set epochs).
 - **C3:** captured surfaces, including assembly parts and record splits (capture epochs, split epochs).
 - **C4:** tet cage jobs (cage level epochs). The rows already follow the level picked since 6b411097.
+
+The grass bench's own split (wind, settled, `RT_TLAS_MM`, 22 Dec) reordered the work after C1. Its MultiMesh step is
+12.5 ms on lavapipe: CPU-expanded copies 6.1 ms (1,555 surfaces, 11,985 copies, nearly all animated tet cages), merges
+4.1 ms (captured and merged stand-ins), GPU record jobs 1.4 ms, rest variant tiles 0.2 ms (195 tiles). So C2 does the
+rested stand-ins first and leaves rest variant tiles for later, and C4 comes before C3.
 - **C5:** dirty-only row upload for all persistent rows, and the per-frame row array cut to declared dynamic kinds.
 - **4090:** the meadow line of next-batch-ptlas.md section 11, with RT_TLAS_* lines, frame time and stills against
   A13.
@@ -360,6 +365,53 @@ GPU day's split says which kind dominates (lesson 33).
   - Both are 0 px against `persistent_instances` off.
 - Grass bench (wind, settled): 0 of 2,370 kept. `RT_TLAS_MM_REFUSE`: 1,465 rest on rest variants (`waits capture`, the
   far-rest stand-ins), 905 captured. Those are C2 and C3, so the gate's grass budget is unchanged by C1.
+
+### C2 as built (22 Dec): rested stand-ins
+
+- A captured surface traced from its rest mesh because it rests (`is_rest_surface(surf, true)`: past the rest
+  distance, or out of view past the capture budget's distance) used to refuse its slot (`waits capture`). Now the
+  gather records it in `MMInstanceSurfaces::rest_mask` (bit per position in the surface list), and the slot keeps it
+  (`SLOT_RESTS`, `Slot::rest_mask`).
+- The dependency is checked where the keep test runs, before the capture plan (`_open_plan_arena`'s parallel pass):
+  `slot_rests_hold()` asks again, for each rested surface, whether it still rests and has no capture binding. If the
+  camera turns or the capture budget's distance moves, the slot is written again that same frame, as the gather would
+  write it. A kept instance gets no capture plan, so this check must be exact.
+- Surfaces in view that wait for their first capture (pending) and tiles on rest variants still refuse their slot
+  (`waits capture` and the new `rest variants` column).
+- `RT_TLAS_KEEP` gets a `rest woke` column.
+- Grass bench (wind, settled): 486 MultiMeshes kept (was 0), GPU record rows a frame 3,820 to 952.
+
+### C4 as built (22 Dec): animated tet cages
+
+- A cage copy's job (`CageJob`) goes into the slot with what's needed to queue it again
+  (`RTPersistentInstances::CageJobInfo`: surface, cage, level key, world box, drawn instance, off-view scale).
+- `_persistent_queue_cage_jobs()` queues each kept job every frame:
+  - the corner word from this frame's cage capture (the corners move in the arena every frame);
+  - the level from the read-backs, using only the keys they changed (`cage_lod_changed`, with a cursor for each
+    view; a view that missed changes looks every job up);
+  - the off-view scale, worked out again when the rest view moves;
+  - record offsets after this frame's other records.
+- A MultiMesh going into a slot pushes every level's shared tet rows once, so a level switch changes the job alone.
+  Cage pass index: `entry_base + level offset + tet`.
+- `slot_rests_hold()` also checks that each animated cage's corners are captured this frame and that no other rested
+  surface starts animating. It matches `_collect_cage_captures()`, which runs after it with the same rest view.
+- Moving copies keep their own rows at their picked level (`fixed_level`) and are written again each frame anyway.
+- Origin shifts free slots with cage jobs. `cage_version` is in the global key, so cages landing or going reset all
+  slots.
+- A kept cage is marked used each frame at queue time (`last_used_frame`). Without that, `_evict_cage_surfaces()`
+  freed kept cages after 120 frames, which bumped `cage_version`, reset every slot and left 1,000 surfaces pending.
+- Grass bench, wind, settled (lavapipe): 909 MultiMeshes kept (from 486 with C1 alone), rows a frame 8,629 to 3,668,
+  cage shared rows 2,359 to 223, MultiMesh step 12.5 to about 7 ms. Validation mode: 0 mismatches over 160 frames.
+  Still at frame 160: 0 px against `persistent_instances` off.
+
+### Checking a step: `BERLENGA_PERSISTENT_VALIDATE=1`
+
+In this dev mode no slot is kept. Each slot that would have been kept is written again by the gather, and
+`_persistent_validate()` compares the result with what the slot held: TLAS entries, rows (word by word), material
+slots, GPU jobs and cage jobs. The per-frame words patched at queue time are left out of the comparison. The first
+difference is printed as an `RT_PERSISTENT_MISMATCH` line. It catches dependencies the keep test misses in slot
+contents. Side effects that a kept slot skips, such as cache use marks, need the pixel A/B against
+`persistent_instances` off, run past the caches' 120-frame lifetimes.
 
 ## Sources (stage C)
 
