@@ -2399,6 +2399,8 @@ void RenderRaytracing::_free_dag_level(RTDagLevelEntry &r_entry) {
 	}
 	// After the BLAS: freeing a build input frees the BLASes built from it.
 	_free_rid_if_valid(r_entry.index_buffer);
+	_free_rid_if_valid(r_entry.omm_index_buffer);
+	r_entry.omm_serial = 0;
 }
 
 // Whether hit shading of a page-built level reads all it needs from the pages: the same layout check as
@@ -2527,7 +2529,12 @@ RTSurfaceData *RenderRaytracing::process_surface_dag_level(
 	if (p_fallback || p_level == 0) {
 		return nullptr; // A plain BLAS of the leaves is the mesh's own (process_surface_cached()).
 	}
-	if (entry->cache.ptr && entry->cache.ptr->blas.is_valid() && entry->cache.cached_rid_version == p_mesh_rid_version && entry->cache.cached_counter == p_surface_invalidation_counter) {
+	// A plain level carries the hierarchy's micromap once it is built (RTClusters' levels do the same for CLAS): a level
+	// built before it is rebuilt with it. RD frees a BLAS with its micromap, so a freed one is rebuilt too.
+	const RTOmmEntry *level_omm = (p_omm && p_omm->entry && p_omm->micromap.is_valid() && p_omm->index_buffer.is_valid()) ? p_omm->entry : nullptr;
+	const uint64_t level_omm_serial = level_omm ? p_omm->serial : 0;
+	if (entry->cache.ptr && entry->cache.ptr->blas.is_valid() && entry->cache.cached_rid_version == p_mesh_rid_version && entry->cache.cached_counter == p_surface_invalidation_counter &&
+			entry->omm_serial == level_omm_serial && RD::get_singleton()->acceleration_structure_is_valid(entry->cache.ptr->blas)) {
 		entry->cache.last_used_frame = current_frame;
 		return entry->cache.ptr;
 	}
@@ -2596,9 +2603,43 @@ RTSurfaceData *RenderRaytracing::process_surface_dag_level(
 		_free_dag_level(*entry);
 		return nullptr;
 	}
+	// The hierarchy's micromap over this level's triangles: their int32 references copied run by run (a run covers
+	// whole triangles), and the exact usage counts per subdivision level that the BLAS build requires.
+	if (level_omm && level_omm->primitive_levels.size() == dag_index_count / 3) {
+		entry->omm_index_buffer = rd->storage_buffer_create((index_count / 3) * sizeof(int32_t), {}, 0, RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT | RD::BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT);
+		if (entry->omm_index_buffer.is_valid()) {
+			rd->set_resource_name(entry->omm_index_buffer, "RT OMM level index [" + itos(p_cache_key) + " L" + itos(p_level) + "]");
+			uint32_t level_counts[13] = {};
+			uint32_t tri_at = 0;
+			for (uint32_t r = 0; r < run_first.size(); r++) {
+				const uint32_t first_tri = run_first[r] / 3;
+				const uint32_t tris = run_count[r] / 3;
+				rd->buffer_copy(p_omm->index_buffer, entry->omm_index_buffer, uint64_t(first_tri) * sizeof(int32_t), uint64_t(tri_at) * sizeof(int32_t), uint64_t(tris) * sizeof(int32_t));
+				for (uint32_t t = first_tri; t < first_tri + tris; t++) {
+					const uint8_t level = level_omm->primitive_levels[t];
+					if (level > 0 && level <= 12) {
+						level_counts[level]++;
+					}
+				}
+				tri_at += tris;
+			}
+			as_geom.geometry.triangles.micromap = p_omm->micromap;
+			as_geom.geometry.triangles.micromap_index_buffer = entry->omm_index_buffer;
+			as_geom.geometry.triangles.micromap_index_offset = 0;
+			for (uint32_t level = 1; level <= 12; level++) {
+				if (level_counts[level] > 0) {
+					RD::MicromapUsage usage;
+					usage.count = level_counts[level];
+					usage.subdivision_level = level;
+					as_geom.geometry.triangles.micromap_usages.push_back(usage);
+				}
+			}
+			entry->omm_serial = level_omm_serial;
+		}
+	}
 	static const bool print_lod_stats = OS::get_singleton()->has_environment("BERLENGA_CLUSTER_LOD_STATS");
 	if (print_lod_stats) {
-		print_line(vformat("CLUSTER_LOD_STATIC_BUILD key=%d level=%d triangles=%d runs=%d", p_cache_key, p_level, index_count / 3, run_first.size()));
+		print_line(vformat("CLUSTER_LOD_STATIC_BUILD key=%d level=%d triangles=%d runs=%d omm=%d", p_cache_key, p_level, index_count / 3, run_first.size(), entry->omm_serial != 0 ? 1 : 0));
 	}
 	const String name = "RT BLAS [" + itos(p_cache_key) + " cluster LOD " + itos(p_level) + "]";
 	_assign_compression_transforms(blas_transform_pool, &surf_data->geometry, &as_geom, &surf_data->blas_transform, 1);
@@ -10527,6 +10568,7 @@ RTSurfaceData *RTTlasBuilder::_process_plan_surface(const Instance &p_inst, cons
 				level_omm.serial = omm->serial;
 				level_omm.micromap = omm->micromap;
 				level_omm.index_buffer = omm->index_buffer;
+				level_omm.entry = omm;
 			}
 		}
 		RTSurfaceData *level = rt.process_surface_dag_level(surf, p_surface.cache_key, p_surface.mesh_rid_version, p_surface.surface_counter, p_lod & ~RenderRaytracing::DAG_LOD_FLAG, dirty_blas_list, false, level_omm.serial ? &level_omm : nullptr);
