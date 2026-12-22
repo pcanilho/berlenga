@@ -3534,6 +3534,14 @@ void MeshStorage::multimesh_set_instance_state(RID p_multimesh, uint32_t p_per, 
 		RD::get_singleton()->free_rid(multimesh->uniform_set_3d);
 	}
 	multimesh->uniform_set_3d = RID();
+	// The sets its parts draw with bind the state buffer too (their records' instance state is this MultiMesh's): one
+	// made before the buffer existed binds the dummy, which stays valid, so it would never see the states.
+	for (const KeyValue<RID, RID> &kv : multimesh->assembly_uniform_sets) {
+		if (RD::get_singleton()->uniform_set_is_valid(kv.value)) {
+			RD::get_singleton()->free_rid(kv.value);
+		}
+	}
+	multimesh->assembly_uniform_sets.clear();
 	multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MULTIMESH);
 }
 
