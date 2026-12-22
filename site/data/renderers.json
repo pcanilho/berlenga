@@ -12,13 +12,17 @@
 "lighting#flickering-lights": "YYYY",
 "lighting#cached-far-sun-shadows": "NYYN",
 "lighting#cached-shadows-on-mobile": "NNYN",
+"lighting#smoke-shadows": "NYYN",
 "lighting#bounced-light-on-mobile": "NYYN",
+"lighting#thin-geometry-ambient-occlusion": "NYYN",
 "lighting#ambient-occlusion-on-mobile": "NNYN",
 "materials#back-lighting": "YYYY",
 "materials#transmission": "YYYY",
 "materials#raster-refraction-through-solids": "NYYY",
 "materials#clearcoat": "YYYY",
 "materials#normal-maps-at-grazing-views": "YNNN",
+"materials#glints-on-tiny-curved-surfaces": "YNNN",
+"materials#six-way-lit-smoke": "NYYN",
 "materials#subsurface-scattering": "YNNN",
 "materials#wet-surfaces": "YYYY",
 "materials#stochastic-texture-filtering": "YYNN",
@@ -66,7 +70,9 @@
 "terrain#climate-maps": "YYYY",
 "terrain#terrain-data-maps": "YYYY",
 "terrain#ground-material": "YYYY",
+"terrain#ground-material-on-compatibility": "NNNY",
 "terrain#ground-page-cache": "YYYN",
+"terrain#ground-pages-by-view": "NYNN",
 "terrain#far-sun-shadows": "NYYY",
 "terrain#sky-occlusion": "NYYY",
 "terrain#rock-detail": "YYYY",
@@ -321,6 +327,7 @@
 "water#path-traced-ocean": "YNNN",
 "water#ocean-swell": "YYYN",
 "water#measured-wave-spreading": "YYYN",
+"water#one-pass-ocean-transform": "YYYN",
 "water#whitecaps-by-wind-speed": "YYYN",
 "water#storm-seas": "YYYN",
 "water#torn-spray-sheets": "YYYN",
@@ -600,8 +607,22 @@
 {
 "page": "lighting",
 "title": "Lighting",
+"name": "Smoke shadows",
+"id": "smoke-shadows",
+"r": "NYYN"
+},
+{
+"page": "lighting",
+"title": "Lighting",
 "name": "Bounced light on Mobile",
 "id": "bounced-light-on-mobile",
+"r": "NYYN"
+},
+{
+"page": "lighting",
+"title": "Lighting",
+"name": "Thin-geometry ambient occlusion",
+"id": "thin-geometry-ambient-occlusion",
 "r": "NYYN"
 },
 {
@@ -645,6 +666,20 @@
 "name": "Normal maps at grazing views",
 "id": "normal-maps-at-grazing-views",
 "r": "YNNN"
+},
+{
+"page": "materials",
+"title": "Materials",
+"name": "Glints on tiny curved surfaces",
+"id": "glints-on-tiny-curved-surfaces",
+"r": "YNNN"
+},
+{
+"page": "materials",
+"title": "Materials",
+"name": "Six-way lit smoke",
+"id": "six-way-lit-smoke",
+"r": "NYYN"
 },
 {
 "page": "materials",
@@ -978,9 +1013,23 @@
 {
 "page": "terrain",
 "title": "Terrain",
+"name": "Ground material on Compatibility",
+"id": "ground-material-on-compatibility",
+"r": "NNNY"
+},
+{
+"page": "terrain",
+"title": "Terrain",
 "name": "Ground page cache",
 "id": "ground-page-cache",
 "r": "YYYN"
+},
+{
+"page": "terrain",
+"title": "Terrain",
+"name": "Ground pages by view",
+"id": "ground-pages-by-view",
+"r": "NYNN"
 },
 {
 "page": "terrain",
@@ -2758,6 +2807,13 @@
 "title": "Water",
 "name": "Measured wave spreading",
 "id": "measured-wave-spreading",
+"r": "YYYN"
+},
+{
+"page": "water",
+"title": "Water",
+"name": "One-pass ocean transform",
+"id": "one-pass-ocean-transform",
 "r": "YYYN"
 },
 {

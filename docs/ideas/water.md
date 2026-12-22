@@ -1563,7 +1563,10 @@ ones further up.
 - `water_fft_rows.glsl`: rows then columns, all four transforms of a step along z: 2 dispatches a step
   per cascade. Same butterflies as `water_fft.glsl`, so the field is the same: the height map and the
   rendered frame are bit-identical to the per-stage passes. Up to N = 1024 (shared memory); larger grids,
-  and the project setting `physics/physx_3d/water/shared_memory_fft` off (the default until a GPU timing), take the per-stage passes.
+  and the project setting `physics/physx_3d/water/shared_memory_fft` off, take the per-stage passes. On by default since
+  the RTX 4090 A/B (22 Dec, build 656fb6e0, valley S1 path traced): dispatches 1054 -> 514 and command lists
+  446 -> 326 a frame, GPU 46.22 vs 46.76 ms and frame median 57.89 vs 57.64 ms (separate launches, noise), stills
+  52 dB apart (same field).
 
 ### Results (lavapipe, `docs/bench/water_surface --view=sea_top --height-out`, 3 cascades, 14 m/s)
 

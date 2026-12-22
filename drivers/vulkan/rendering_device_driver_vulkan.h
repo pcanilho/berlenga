@@ -574,9 +574,11 @@ private:
 		uint64_t respv_serial = 0; // tells the pipeline threads' parse caches apart from a freed shader's
 		TightLocalVector<Vector<uint8_t>> spirv_stage_bytes;
 		TightLocalVector<uint64_t> original_stage_size;
+		uint64_t spirv_hash = 0; // BERLENGA_RT_LIBRARY_LOG: all stages' SPIR-V, to tell a changed shader from a cache miss
 		VkPipelineLayout vk_pipeline_layout = VK_NULL_HANDLE;
 	};
 
+	bool rt_library_log_enabled = false; // BERLENGA_RT_LIBRARY_LOG
 	static std::shared_ptr<respv::Shader> _respv_parsed_stage(const ShaderInfo *p_shader_info, uint32_t p_stage);
 	static void _respv_parse_cache_release_idle();
 

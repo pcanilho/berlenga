@@ -144,6 +144,7 @@ private:
 
 	float lod_bias = 1.0;
 	float vertex_motion_bound = -1.0;
+	float transmittance_shadow_density = 0.0;
 
 	mutable HashMap<StringName, Variant> instance_shader_parameters;
 	mutable HashMap<StringName, StringName> instance_shader_parameter_property_remap;
@@ -206,6 +207,9 @@ public:
 
 	void set_vertex_motion_bound(float p_metres);
 	float get_vertex_motion_bound() const;
+
+	void set_transmittance_shadow_density(float p_density);
+	float get_transmittance_shadow_density() const;
 	void bump_motion_version();
 
 	void set_gi_mode(GIMode p_mode);

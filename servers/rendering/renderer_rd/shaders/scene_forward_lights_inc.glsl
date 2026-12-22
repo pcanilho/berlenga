@@ -255,6 +255,10 @@ void light_compute(hvec3 N, hvec3 L, hvec3 V, half A, hvec3 light_color, bool is
 			// lambert
 			diffuse_brdf_NL = cNdotL * half(1.0 / M_PI);
 #endif
+#ifdef SIX_WAY_USED
+			// Six-way smoke: the maps lit from the light's side replace N.L (six_way_inc.glsl).
+			diffuse_brdf_NL = half(six_way_weigh(vec3(L)) * (1.0 / M_PI));
+#endif
 
 			diffuse_light += light_color * diffuse_brdf_NL * attenuation * cc_attenuation;
 

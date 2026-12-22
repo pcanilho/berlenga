@@ -998,6 +998,9 @@ void RendererSceneCull::_instance_update_parts(Instance *p_instance) {
 			instance_set_visibility_parent(part, p_instance->visibility_parent->self);
 		}
 		instance_geometry_set_lod_bias(part, p_instance->lod_bias);
+		if (p_instance->transmittance_shadow_density > 0.0f) {
+			instance_geometry_set_transmittance_shadow_density(part, p_instance->transmittance_shadow_density);
+		}
 		instance_attach_object_instance_id(part, p_instance->object_id);
 		if (p_instance->vertex_motion_bound >= 0.0f) {
 			instance_geometry_set_motion_bound(part, p_instance->vertex_motion_bound);
@@ -2006,6 +2009,41 @@ void RendererSceneCull::instance_geometry_bump_motion_version(RID p_instance) {
 	Instance *instance = instance_owner.get_or_null(p_instance);
 	ERR_FAIL_NULL(instance);
 	instance->version++;
+}
+
+void RendererSceneCull::instance_geometry_set_transmittance_shadow_density(RID p_instance, float p_density) {
+	Instance *instance = instance_owner.get_or_null(p_instance);
+	ERR_FAIL_NULL(instance);
+	for (const RID &part : instance->part_instances) { // Mesh parts follow their instance (mesh_set_parts).
+		instance_geometry_set_transmittance_shadow_density(part, p_density);
+	}
+	instance->transmittance_shadow_density = MAX(p_density, 0.0f);
+	if (instance->transmittance_shadow_density > 0.0f) {
+		smoke_shadow_instances.insert(instance);
+	} else {
+		smoke_shadow_instances.erase(instance);
+	}
+}
+
+// The smoke casters of p_scenario this render (docs/ideas/smoke-shadows-six-way.md): visible particles, MultiMeshes
+// and meshes with a transmittance shadow density. The renderer keeps those its smoke shadow map reaches.
+void RendererSceneCull::_gather_smoke_casters(Scenario *p_scenario, uint32_t p_visible_layers) {
+	smoke_shadow_casters.clear();
+	for (Instance *instance : smoke_shadow_instances) {
+		if (instance->scenario != p_scenario || !instance->visible || !(instance->layer_mask & p_visible_layers) || !instance->base.is_valid()) {
+			continue;
+		}
+		if (instance->base_type != RSE::INSTANCE_PARTICLES && instance->base_type != RSE::INSTANCE_MULTIMESH && instance->base_type != RSE::INSTANCE_MESH) {
+			continue;
+		}
+		RendererSceneRender::SmokeShadowCaster caster;
+		caster.base = instance->base;
+		caster.type = instance->base_type;
+		caster.transform = instance->transform;
+		caster.aabb = instance->transformed_aabb;
+		caster.density = instance->transmittance_shadow_density;
+		smoke_shadow_casters.push_back(caster);
+	}
 }
 
 void RendererSceneCull::instance_geometry_set_lod_bias(RID p_instance, float p_lod_bias) {
@@ -5511,6 +5549,13 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 		rt_cull.rest_variant_sets = &rt_rest_variant_frame_sets;
 	}
 
+	if (!smoke_shadow_instances.is_empty() && p_reflection_probe.is_null()) {
+		_gather_smoke_casters(scenario, p_visible_layers);
+		scene_render->set_smoke_shadow_casters(smoke_shadow_casters.ptr(), smoke_shadow_casters.size());
+	} else {
+		scene_render->set_smoke_shadow_casters(nullptr, 0);
+	}
+
 	RENDER_TIMESTAMP("Render 3D Scene");
 	scene_render->render_scene(p_render_buffers, p_camera_data, prev_camera_data, scene_cull_result.geometry_instances, scene_cull_result.light_instances, scene_cull_result.reflections, scene_cull_result.voxel_gi_instances, scene_cull_result.decals, scene_cull_result.lightmaps, scene_cull_result.fog_volumes, p_environment, camera_attributes, p_compositor, p_shadow_atlas, occluders_tex, p_reflection_probe.is_valid() ? RID() : scenario->reflection_atlas, p_reflection_probe, p_reflection_probe_pass, p_screen_mesh_lod_threshold, render_shadow_data, max_shadows_used, render_sdfgi_data, cull.sdfgi.region_count, p_window_output_max_value, &sdfgi_update_data, r_render_info, &rt_cull, p_viewport);
 
@@ -6325,6 +6370,7 @@ bool RendererSceneCull::free(RID p_rid) {
 		instance_attach_skeleton(p_rid, RID());
 
 		instance->instance_uniforms.free(instance->self);
+		smoke_shadow_instances.erase(instance);
 		update_dirty_instances(); //in case something changed this
 
 		instance_owner.free(p_rid);

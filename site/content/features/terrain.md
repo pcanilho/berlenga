@@ -157,6 +157,8 @@ Prints, ruts, mud, frozen ground and sand: [Prints, mud and sand]({{< relref "gr
 
   ![A generated range with its ground material under the cloud layer: rock, scree, soil, forest and a sand beach, raster vs path traced](media/terrain-ground.jpg)
 
+- **Ground material on Compatibility**: fits the texture units OpenGL ES 3.0 guarantees; the layers, climate, geology and cliffs draw, and the other ground systems compile out on that renderer only.
+
   *Ground material: rock on crests and cliffs, grass and soil on the slopes, a sand beach at the coast, all from the generator's geology.*
 
   ![A sunlit rock face under a clear sky, lichen colonies and seep stripes down its gullies, raster](media/terrain-face-weathering.jpg)
@@ -172,6 +174,8 @@ Prints, ruts, mud, frozen ground and sand: [Prints, mud and sand]({{< relref "gr
   *A bare slope at 2 m, left without scans, right with scanned joints, fractures and grit.*
 
 - **Ground page cache** (`rendering/terrain/virtual_texture/enabled`): the ground material is baked into pages around the camera once and read back each frame, on Forward+ and Mobile, with the bake's pipelines compiled ahead so the first bake never holds up a frame.
+
+- **Ground pages by view** (`rendering/terrain/virtual_texture/feedback`): on Forward+, the pixels drawn each frame name the ground pages they read, and those pages load first.
 
 - **Far sun shadows** (`TerrainMaterial3D.far_shadow_start`, `TerrainGenerator3D.sun_shadow_window`): past the shadow maps' reach, ridges cast the low sun's shadow across distant terrain in raster, kept sharp in a window round the camera on large worlds.
 

@@ -59,6 +59,8 @@ share: "ocean-swell.jpg"
 
   *Wave spreading: cos² gave long parallel crests; the measured spreading breaks them up, and swell adds long crests back.*
 
+- **One-pass ocean transform** (`physics/physx_3d/water/shared_memory_fft`): each wave layer's transform runs whole in shared memory, two passes a step instead of one per stage; the same waves.
+
 - **Whitecaps by wind speed** (`whitecap_auto`; `whitecap_cover_scale`): whitecap cover follows the wind speed as measured at sea (Monahan 1980), whatever the wave settings.
 
   ![Sea from above at 6, 14 and 20 m/s, fixed whitecap threshold and whitecap_auto](media/whitecaps.jpg)

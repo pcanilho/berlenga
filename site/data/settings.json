@@ -453,6 +453,14 @@
    "about": "If `true` and `rendering/pathtracing/use_shader_execution_reordering` is on, the path tracer also tells the reordering which bounce hits will likely end their path in `rendering/pathtracing/radiance_cache` (by the same tests the hit makes, short of the cell's own state), so that the threads that only read a cell and return run together, apart from those that run the material and trace on."
   },
   {
+   "name": "rendering/pathtracing/specular_filtering",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, the path tracer widens a surface's specular lobe by the spread of normals that a sample's footprint (its ray cone) covers on curved geometry, as the rasterizer's `rendering/anti_aliasing/screen_space_roughness_limiter/enabled` does from screen derivatives (Tokuyoshi and Kaplanyan's geometric specular antialiasing).",
+   "page": "materials",
+   "title": "Materials"
+  },
+  {
    "name": "rendering/pathtracing/tet_cage_async_build",
    "type": "bool",
    "default": "true",
@@ -585,7 +593,7 @@
   {
    "name": "rendering/pathtracing/shadow_transmittance_roulette",
    "type": "float",
-   "default": "0.0",
+   "default": "0.25",
    "about": "Above `0`, a shadow ray filtered through back-lit, glass or blended casters (grass blades, leaves, curtains) goes on past one only while the light it still carries exceeds this share; below it, Russian roulette keeps the ray with probability light / threshold and divides its light by that probability, or stops it there.",
    "page": "lighting",
    "title": "Lighting"
@@ -699,7 +707,7 @@
   {
    "name": "rendering/pathtracing/multimesh_cache_cpu_transforms",
    "type": "bool",
-   "default": "false",
+   "default": "true",
    "about": "When enabled, setting `MultiMesh.buffer` keeps a CPU-side mirror of the instance transform data in sync with the GPU buffer."
   },
   {
@@ -1102,7 +1110,7 @@
     "far_cascades_every_other_frame"
    ],
    "note": "",
-   "what": "the sun's far shadows redraw still casters only when they change, and moving ones each frame; optionally the far cascades redraw every other frame while the sun and camera hold still.",
+   "what": "the sun's far shadows redraw still casters only when they change, and moving ones each frame; the far cascades redraw every other frame while the sun and camera hold still.",
    "page": "lighting",
    "title": "Lighting",
    "topic": ""
@@ -1120,12 +1128,38 @@
    "topic": ""
   },
   {
+   "name": "Smoke shadows",
+   "settings": [
+    "rendering/lights_and_shadows/smoke_shadows/mode",
+    "size",
+    "max_distance",
+    "GeometryInstance3D.transmittance_shadow_density"
+   ],
+   "note": "",
+   "what": "particle and billboard smoke casts soft sun shadows on the ground, walls and smoke behind it; Fourier keeps shading through a plume's depth.",
+   "page": "lighting",
+   "title": "Lighting",
+   "topic": ""
+  },
+  {
    "name": "Bounced light on Mobile",
    "settings": [
     "rendering/global_illumination/sdfgi/mobile/enabled"
    ],
    "note": "",
    "what": "the Mobile renderer lights every surface from SDFGI's probe grid, the way Forward+ lights moving objects, with a smaller cascade (`mobile/cascade_size` 64) sized for phones.",
+   "page": "lighting",
+   "title": "Lighting",
+   "topic": ""
+  },
+  {
+   "name": "Thin-geometry ambient occlusion",
+   "settings": [
+    "rendering/environment/ssao/visibility_bitmask",
+    "visibility_bitmask_thickness"
+   ],
+   "note": "",
+   "what": "screen-space ambient occlusion treats each depth sample as a thin slab, so grass and leaves darken only what lies just behind them.",
    "page": "lighting",
    "title": "Lighting",
    "topic": ""
@@ -1193,6 +1227,28 @@
    ],
    "note": "",
    "what": "normal-mapped grass, bark and rock keep their detail seen edge-on; the shading normal bends only where its reflection would dip below the surface.",
+   "page": "materials",
+   "title": "Materials",
+   "topic": ""
+  },
+  {
+   "name": "Glints on tiny curved surfaces",
+   "settings": [
+    "rendering/pathtracing/specular_filtering"
+   ],
+   "note": "",
+   "what": "bubbles, droplets and beads smaller than a pixel catch the sun at once instead of as rare bright speckles; larger surfaces stay sharp.",
+   "page": "materials",
+   "title": "Materials",
+   "topic": ""
+  },
+  {
+   "name": "Six-way lit smoke",
+   "settings": [
+    "SmokeMaterial3D"
+   ],
+   "note": "",
+   "what": "flipbook smoke baked from six light directions lights from the sun, lamps and sky as a volume does, with emission for fire.",
    "page": "materials",
    "title": "Materials",
    "topic": ""
@@ -1771,12 +1827,32 @@
    "topic": "Ground"
   },
   {
+   "name": "Ground material on Compatibility",
+   "settings": [],
+   "note": "",
+   "what": "fits the texture units OpenGL ES 3.0 guarantees; the layers, climate, geology and cliffs draw, and the other ground systems compile out on that renderer only.",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "Ground"
+  },
+  {
    "name": "Ground page cache",
    "settings": [
     "rendering/terrain/virtual_texture/enabled"
    ],
    "note": "",
    "what": "the ground material is baked into pages around the camera once and read back each frame, on Forward+ and Mobile, with the bake's pipelines compiled ahead so the first bake never holds up a frame.",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "Ground"
+  },
+  {
+   "name": "Ground pages by view",
+   "settings": [
+    "rendering/terrain/virtual_texture/feedback"
+   ],
+   "note": "",
+   "what": "on Forward+, the pixels drawn each frame name the ground pages they read, and those pages load first.",
    "page": "terrain",
    "title": "Terrain",
    "topic": "Ground"
@@ -4852,6 +4928,17 @@
    "topic": "Sea and lakes"
   },
   {
+   "name": "One-pass ocean transform",
+   "settings": [
+    "physics/physx_3d/water/shared_memory_fft"
+   ],
+   "note": "",
+   "what": "each wave layer's transform runs whole in shared memory, two passes a step instead of one per stage; the same waves.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Sea and lakes"
+  },
+  {
    "name": "Whitecaps by wind speed",
    "settings": [
     "whitecap_auto",
@@ -6593,7 +6680,7 @@
     "surface_glow"
    ],
    "note": "",
-   "what": "smoke takes sky and ambient light, the sun through scene shadows and light bounced up from sunlit ground in the ground's colour, and shadows the scene, lighting the ground and walls near it and hiding the sky from them; bright clouds show the scene behind them blurred, as under path tracing, and dense clouds lit from behind glow on their shaded side; `scattering_temporal` removes step banding at its edges.",
+   "what": "smoke takes sky and ambient light, the sun through scene shadows and light bounced up from sunlit ground in the ground's colour, and shadows the scene, lighting the ground and walls near it and hiding the sky from them; bright clouds show the scene behind them blurred, as under path tracing, and dense clouds lit from behind glow on their shaded side; `scattering_temporal` removes step banding at its edges; `cast_shadows` also draws on Mobile.",
    "page": "physics",
    "title": "Physics (PhysX 5)",
    "topic": ""
