@@ -380,7 +380,9 @@ layout(set = 0, binding = 6, std140) uniform RaytracingParams {
 	// to hand user shaders absolute matrices).
 	vec4 rt_origin;
 	// The cage record table's address (x low, y high) and the TLAS index of the cage block's first record (z): a cage
-	// tet entry shared by a MultiMesh's records (FLAG_CAGE_RECORD) finds the hit's record there.
+	// tet entry shared by a MultiMesh's records (FLAG_CAGE_RECORD) finds the hit's record there. From word w on (0:
+	// none), per record its MultiMesh's source slot, then from word 2w per slot its record buffer's address: what a
+	// tet entry shared across MultiMeshes (no record address of its own) reads its records from.
 	uvec4 rt_cage_records;
 	// The rest tile table's address (x low, y high): per slot 8 words, the tile's instance data address (2), its
 	// layout, its rest records' address (2), the cage record table index of its first row and its live list's first

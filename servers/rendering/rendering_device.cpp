@@ -10082,7 +10082,9 @@ void RenderingDevice::_log_memory_report() {
 			cat_multimesh += e.size;
 		} else if (name.begins_with("RT MM") || name.begins_with("RT vertex capture") || name.begins_with("RT cage") || name.begins_with("RT deformed") ||
 				name.begins_with("RT cluster") || name.begins_with("RT OMM") || name.begins_with("RT swept sphere") || name.begins_with("RT procedural") ||
-				name.begins_with("RT BLAS")) {
+				name.begins_with("RT BLAS") || name.begins_with("RT grass rest records")) {
+			// Grass rest records are the copies' rest transforms and variants, geometry the hits read in place of a
+			// capture (render_raytracing.cpp, RestTile), so they count with it rather than as path tracer state.
 			cat_rt_geometry += e.size;
 		} else if (name.begins_with("RT ")) {
 			cat_pt_state += e.size;
