@@ -8846,7 +8846,9 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		RD::Uniform u;
 		u.binding = 47; // 43 is PR 441's cull lists, 44-46 Mega Geometry
 		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
-		u.append_id(page_feedback.get_uniform_rid());
+		// Depth-only passes (no render data: shadows, material and UV2 bakes) never write it: their own buffer, as for
+		// binding 42, so the frame graph does not order them after the colour pass through it.
+		u.append_id(p_render_data == nullptr ? page_feedback.get_unused_uniform_rid() : page_feedback.get_uniform_rid());
 		uniforms.push_back(u);
 	}
 	for (int i = 0; i < 2; i++) {
@@ -9073,6 +9075,14 @@ RID RenderForwardClustered::_setup_sdfgi_render_pass_uniform_set(RID p_albedo_te
 		v.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
 		v.append_id(shadow_views_bind.is_valid() ? shadow_views_bind : _shadow_views_buffer(0));
 		uniforms.push_back(v);
+	}
+	{
+		// Page feedback: the SDF pass is depth-only and never writes it, but its shader declares the binding.
+		RD::Uniform u;
+		u.binding = 47;
+		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		u.append_id(page_feedback.get_unused_uniform_rid());
+		uniforms.push_back(u);
 	}
 
 	if (scene_shader.default_shader_sdfgi_rd.is_null()) {
