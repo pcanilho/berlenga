@@ -60,6 +60,7 @@
 #include "modules/weather/weather_map_3d.h"
 #include "modules/weather/weather_sky_material.h"
 #include "modules/world/world_contracts.h"
+#include "plant_survey.h"
 
 namespace {
 
@@ -2257,7 +2258,104 @@ bool VegetationField3D::_make_setup(PlaceSetup &r_setup) {
 	}
 	r_setup.rock_reach += 1.0f;
 	_read_forest_edge(r_setup);
+	_read_plant_survey(r_setup);
 	return true;
+}
+
+// Known plants (docs/ideas/survey-terrain.md, item 2). Each record's variant: of its species' living, unmarked variants
+// (no fire, strike or browse form: a survey says none), the one whose unit-scale height needs the least scaling to the
+// record's (log ratio) and, with a crown radius, whose crown-to-height ratio is nearest the record's (log ratio added).
+// Scaled uniformly to the height, so a tree keeps its own proportions. Unit-scale height and crown: the rest AABB's top
+// over the origin (the mesh's foot) and its half-width.
+void VegetationField3D::_read_plant_survey(PlaceSetup &r_setup) const {
+	r_setup.known.clear();
+	r_setup.known_tiles.clear();
+	r_setup.known_complete = false;
+	const Ref<PlantSurvey> survey = plant_survey;
+	if (survey.is_null() || survey->get_count() == 0) {
+		return;
+	}
+	const int count = r_setup.species.size();
+	LocalVector<LocalVector<Vector2>> forms; // per species, per variant: unit height, unit crown radius (0: not to be used)
+	forms.resize(count);
+	for (int s = 0; s < count; s++) {
+		const PlaceSpecies &ps = r_setup.species[s];
+		if (ps.sp.is_null() || ps.nebkha_slot >= 0 || ps.colonnade.x > 0.0f || ps.deadwood_reach > 0.0f) {
+			continue; // mounds, colonnades and logs are placed by their own sources
+		}
+		const int nv = MAX(1, ps.base_variants > 0 ? ps.base_variants : int(ps.meshes.size()));
+		forms[s].resize(nv);
+		for (int v = 0; v < nv; v++) {
+			forms[s][v] = Vector2();
+			if (v >= int(ps.meshes.size()) || ps.meshes[v].is_null()) {
+				continue;
+			}
+			const bool special = (v < int(ps.fire_years.size()) && ps.fire_years[v] >= 0.0f) || (v < int(ps.strike_years.size()) && ps.strike_years[v] >= 0.0f) || (v < int(ps.browsed.size()) && ps.browsed[v]) || (v < int(ps.flood_marks.size()) && ps.flood_marks[v].x > 0.0f);
+			if (special) {
+				continue;
+			}
+			const AABB ab = _rest_aabb(ps.meshes[v]);
+			const float top = float(ab.get_end().y);
+			if (top > 1e-3f) {
+				forms[s][v] = Vector2(top, 0.5f * float(MAX(ab.size.x, ab.size.z)));
+			}
+		}
+	}
+	const float ts = r_setup.tile_size;
+	int unmatched = 0;
+	for (int i = 0; i < survey->get_count(); i++) {
+		const int s = survey->get_species_of(i);
+		if (s < 0 || s >= count || forms[s].is_empty()) {
+			unmatched++;
+			continue;
+		}
+		const Vector3 pos = survey->get_position(i);
+		const float h = survey->get_height(i);
+		if (h < survey->get_min_height()) {
+			continue; // under the survey's own detection floor (lidR lmf hmin, 2 m): not a record to place
+		}
+		const float c = survey->get_crown_radius(i);
+		int best = -1;
+		float best_d = 1e30f;
+		for (int v = 0; v < int(forms[s].size()); v++) {
+			const Vector2 f = forms[s][v];
+			if (f.x <= 0.0f) {
+				continue;
+			}
+			const float dh = Math::log(h / f.x);
+			float d = dh * dh;
+			if (c > 0.0f && f.y > 0.0f) {
+				const float df = Math::log((c / h) / (f.y / f.x));
+				d += df * df;
+			}
+			if (d < best_d) {
+				best_d = d;
+				best = v;
+			}
+		}
+		if (best < 0) {
+			unmatched++;
+			continue;
+		}
+		PlaceSetup::Known k;
+		k.xz = Vector2(pos.x, pos.z);
+		k.scale = h / forms[s][best].x;
+		k.crown = c;
+		k.species = s;
+		k.variant = best;
+		r_setup.known.push_back(k);
+		r_setup.known_tiles[Vector2i(int(Math::floor(k.xz.x / ts)), int(Math::floor(k.xz.y / ts)))].push_back(r_setup.known.size() - 1);
+	}
+	if (unmatched > 0) {
+		WARN_PRINT(vformat("VegetationField3D: %d of %d known plants have no species of this field to place them as (PlantSurvey.kind_species).", unmatched, survey->get_count()));
+	}
+	r_setup.known_complete = survey->is_complete();
+	r_setup.known_area = survey->get_complete_area();
+}
+
+void VegetationField3D::set_plant_survey(const Ref<Resource> &p_survey) {
+	ERR_FAIL_COND_MSG(p_survey.is_valid() && !Object::cast_to<PlantSurvey>(p_survey.ptr()), "plant_survey takes a PlantSurvey.");
+	plant_survey = p_survey;
 }
 
 bool VegetationField3D::PlaceSetup::near_nebkha(const Vector2 &p_xz) const {
@@ -2648,6 +2746,28 @@ bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_ti
 	LocalVector<Deadwood> &local_deadwood = r_run.local_deadwood; // Logs placed so far (and the canopy field's, through _deadwood_at()).
 	HashMap<Vector2i, LocalVector<int>> &local_deadwood_grid = r_run.local_deadwood_grid;
 	const float crown_reach = p_setup.crown_max * 1.4f;
+	if (!r_run.known_seeded && !p_setup.known.is_empty()) {
+		r_run.known_seeded = true;
+		// Surveyed plants (docs/ideas/survey-terrain.md, item 2): every one within the placement's reach goes into the
+		// footprint grid before any species, so every generated plant, of their own species too, keeps off them.
+		float halo = 0.0f;
+		for (const PlaceSpecies &ps : p_setup.species) {
+			halo = MAX(halo, ps.halo);
+		}
+		const Rect2 reach = core.grow(halo + p_setup.max_footprint);
+		for (const PlaceSetup::Known &k : p_setup.known) {
+			if (!reach.has_point(k.xz) || p_setup.removed_at(k.xz, k.species)) {
+				continue;
+			}
+			Placed pk;
+			pk.xz = k.xz;
+			pk.footprint = p_setup.species[k.species].footprint;
+			pk.species = k.species;
+			pk.known = true;
+			placed.push_back(pk);
+			grid[Vector2i(int(Math::floor(k.xz.x / grid_cell)), int(Math::floor(k.xz.y / grid_cell)))].push_back(placed.size() - 1);
+		}
+	}
 	// Leaf drift (_litter_drift), cached on DRIFT_CELL cells as the litter species ask for it (they come after the trees
 	// and logs, so those are placed by then).
 	HashMap<Vector2i, float> &drift_cache = r_run.drift_cache;
@@ -2781,6 +2901,7 @@ bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_ti
 		LocalVector<Vector2> row_dir;
 		LocalVector<float> row_rank;
 		LocalVector<uint32_t> row_key;
+		LocalVector<int> known_ix;
 
 		// The halo's tiles in rows; a slice can stop before any of them (each tile starts its mounds and rows afresh,
 		// and all a tile leaves to the next is in r_run).
@@ -2875,22 +2996,46 @@ bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_ti
 					}
 				}
 				const uint32_t point_count = nebkha_sp ? mound_xz.size() : (row_sp ? row_xz.size() : pat.points.size());
-				for (uint32_t i = 0; i < point_count; i++) {
-					Vector2 xz = nebkha_sp ? mound_xz[i] : (row_sp ? row_xz[i] : Vector2(tx * ts, tz * ts) + pat.points[i]);
+				// This species' surveyed plants in the tile (docs/ideas/survey-terrain.md, item 2) come first, as points
+				// that skip the density, suitability and spacing gates (they are measured) but take removals, the ground,
+				// the crowns and the rest as placed plants do.
+				known_ix.clear();
+				if (!p_setup.known.is_empty() && !nebkha_sp && !row_sp && !is_log) {
+					if (const LocalVector<int> *kt = p_setup.known_tiles.getptr(Vector2i(tx, tz))) {
+						for (int ki : *kt) {
+							if (p_setup.known[ki].species == s) {
+								known_ix.push_back(ki);
+							}
+						}
+					}
+				}
+				const uint32_t known_n = known_ix.size();
+				for (uint32_t ii = 0; ii < known_n + point_count; ii++) {
+					const bool known_pt = ii < known_n;
+					const int ki = known_pt ? known_ix[ii] : -1;
+					const uint32_t i = known_pt ? 0 : ii - known_n;
+					Vector2 xz = known_pt ? p_setup.known[ki].xz : (nebkha_sp ? mound_xz[i] : (row_sp ? row_xz[i] : Vector2(tx * ts, tz * ts) + pat.points[i]));
 					if (!rect.has_point(xz) || (!in_core && !reach_rect.has_point(xz))) {
 						continue;
 					}
 					// Ordered dither: a point survives where its (per-tile shifted) rank is below
 					// the density there, so density changes smoothly and the pattern stays blue noise.
-					const float rank = nebkha_sp ? 0.0f : (row_sp ? row_rank[i] : Math::fmod(pat.ranks[i] + shift, 1.0f));
-					if (rank >= max_keep) {
+					const float rank = (known_pt || nebkha_sp) ? 0.0f : (row_sp ? row_rank[i] : Math::fmod(pat.ranks[i] + shift, 1.0f));
+					if (!known_pt && rank >= max_keep) {
 						continue;
 					}
-					if (ps.desert_shrub && p_setup.near_nebkha(xz)) {
+					if (!known_pt && ps.desert_shrub && p_setup.near_nebkha(xz)) {
 						continue; // A mound's own shrub crowns it; the others keep off its flanks.
 					}
+					if (!known_pt && p_setup.known_complete && canopy_r > 0.0f && p_setup.known_area.has_point(xz)) {
+						continue; // A complete survey lists every tree in its area: none is generated there.
+					}
 					Vector3 p3(xz.x, 0.0f, xz.y);
-					float suit = sp->get_suitability(map, p3, false);
+					float suit = known_pt ? 1.0f : sp->get_suitability(map, p3, false);
+					if (!known_pt && suit > 0.0f) {
+						// Sealed ground of a surveyed surface class map (docs/ideas/survey-terrain.md): no plant on asphalt.
+						suit *= WorldContracts::ground()->plant_share_at(p3);
+					}
 					Vector2 bank_dir; // RULE_BANK_EDGE: over the drop, and how far ahead the edge is.
 					float bank_face = 0.0f; // RULE_BANK_EDGE: the face's angle below the edge (radians).
 					float bank_ahead = 0.0f;
@@ -3047,7 +3192,7 @@ bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_ti
 						suit *= sp->rule_weight(PlantSpecies::RULE_HIGH_WATER, known ? ground - hw.x : 1000.0f);
 						suit *= sp->rule_weight(PlantSpecies::RULE_FLOOD_AGE, known ? hw.y / 365.25f : 10000.0f);
 					}
-					if (bank_edge_rule && suit > 0.0f) {
+					if (!known_pt && bank_edge_rule && suit > 0.0f) {
 						// The top edge of a cut bank or scarp in the drawn ground: stood on it, facing the drop.
 						const float drop = _bank_edge(map, xz, bank_dir, bank_ahead, ps.face_slopes.is_empty() ? nullptr : &bank_face);
 						suit *= sp->rule_weight(PlantSpecies::RULE_BANK_EDGE, drop);
@@ -3056,7 +3201,7 @@ bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_ti
 							p3 = Vector3(xz.x, 0.0f, xz.y);
 						}
 					}
-					if (ps.bare_cover && climate_bare && suit > 0.0f) {
+					if (!known_pt && ps.bare_cover && climate_bare && suit > 0.0f) {
 						// Drylands: the climate's bare soil patches (WorldContracts::bare_patch), as the ground and sward.
 						const Vector2i bc(int(Math::floor(xz.x / 32.0f)), int(Math::floor(xz.y / 32.0f)));
 						const float *bp = bare_cells.getptr(bc);
@@ -3067,7 +3212,7 @@ bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_ti
 							continue;
 						}
 					}
-					if (ps.bare_cover && climate_bare && suit > 0.0f && frost_ground) {
+					if (!known_pt && ps.bare_cover && climate_bare && suit > 0.0f && frost_ground) {
 						// Frost-sorted ground (WorldGround.frost_sorted_at: x the gate, y the stones' share): the churned fine
 						// centres stay almost bare, the plants keep to the margins against the stone borders (WorldContracts::
 						// sorted_keep, as GrassField3D's blades; docs/ideas/vegetation.md, "Cold summers and frost-sorted ground").
@@ -3080,7 +3225,7 @@ bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_ti
 						}
 					}
 					bool hay_stalk = false;
-					if (ps.hay_cut && suit > 0.0f && GrassField3D::has_hay_meadows()) {
+					if (!known_pt && ps.hay_cut && suit > 0.0f && GrassField3D::has_hay_meadows()) {
 						// Mown with the hay meadow: its cut stalks until it grows back (or gone, with no cut meshes).
 						const float md = GrassField3D::mown_days_at(Vector3(xz.x, 0.0f, xz.y));
 						if (md >= 0.0f && md < HAY_REGROW) {
@@ -3090,7 +3235,7 @@ bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_ti
 							hay_stalk = true;
 						}
 					}
-					if (ps.graze_crop && !hay_stalk && suit > 0.0f && !p_setup.browse.is_empty()) {
+					if (!known_pt && ps.graze_crop && !hay_stalk && suit > 0.0f && !p_setup.browse.is_empty()) {
 						// Grazed (WorldStand browse, as GrassField3D's lawn: smoothstep(0.3, 0.8) of the pressure): most
 						// herbs and flowering grasses bitten to the stubble, a few missed.
 						const float g = Math::smoothstep(0.3f, 0.8f, p_setup.browse_at(xz));
@@ -3117,14 +3262,14 @@ bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_ti
 						suit *= biome_share_at(p_setup.biome_img.ptr(), p_setup.biome_rect, xz, p_setup.biome_channel);
 					}
 					// An uprooted tree's root pit stays bare soil: no plant but the log itself.
-					if (suit > 0.0f && !is_log && (deadwood_pit(local_deadwood_grid, local_deadwood, xz, DEADWOOD_CELL) || (p_setup.other && p_setup.other->_pit_at(xz)))) {
+					if (!known_pt && suit > 0.0f && !is_log && (deadwood_pit(local_deadwood_grid, local_deadwood, xz, DEADWOOD_CELL) || (p_setup.other && p_setup.other->_pit_at(xz)))) {
 						continue;
 					}
 					// Fallen wood (docs/ideas/forest-floor.md, 6.6): off its footprint, on its upper
 					// surface or along its side, by the species' rule.
 					bool on_log = false;
 					DeadwoodHit hit;
-					if (dw_rule != PlantSpecies::DEADWOOD_IGNORE && suit > 0.0f) {
+					if (!known_pt && dw_rule != PlantSpecies::DEADWOOD_IGNORE && suit > 0.0f) {
 						const float dw_reach = dw_rule == PlantSpecies::DEADWOOD_BESIDE ? dw_band : 0.0f;
 						// Beside: the nearest wood thick enough, past any sticks nearer.
 						const float dw_min = dw_rule == PlantSpecies::DEADWOOD_BESIDE ? sp->get_deadwood_min_radius() : 0.0f;
@@ -3165,7 +3310,7 @@ bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_ti
 								suit *= Math::lerp(1.0f, CLAMP(uphill * 2.0f, 0.0f, 1.0f), CLAMP(slope / Math::deg_to_rad(4.0f), 0.0f, 1.0f));
 							}
 						}
-					} else if (dw_near) {
+					} else if (dw_near && !known_pt) {
 						suit = 0.0f;
 					}
 					// Wood feeders (PlantSpecies.deadwood_from_wood, honey fungus) come up from the wood
@@ -3175,7 +3320,7 @@ bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_ti
 					// log's widest girth on a thinner one), so the clump visibly roots in the wood.
 					Vector2 wood_out;
 					float wood_y = -1e9f;
-					if (dw_rule == PlantSpecies::DEADWOOD_BESIDE && suit > 0.0f && sp->is_deadwood_from_wood() && hit.across != Vector2()) {
+					if (!known_pt && dw_rule == PlantSpecies::DEADWOOD_BESIDE && suit > 0.0f && sp->is_deadwood_from_wood() && hit.across != Vector2()) {
 						const float ground = map->get_height_at(p3);
 						const float lift = CLAMP(hit.axis_y - ground, 0.0f, WOOD_FEEDER_HEIGHT);
 						const float dy = hit.axis_y - (ground + lift);
@@ -3224,7 +3369,7 @@ bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_ti
 					bool on_top = false;
 					Vector4 top_cap;
 					Vector3 top_normal;
-					if (suit > 0.0f && sp->is_stone_top()) {
+					if (!known_pt && suit > 0.0f && sp->is_stone_top()) {
 						int ti = -1;
 						const float c = p_setup.stone_tops.clearance(xz, 0.0f, nullptr, &ti);
 						if (ti >= 0 && c < 0.0f) {
@@ -3277,29 +3422,29 @@ bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_ti
 					// (PlantSpecies.trample_resistance), the ones left shorter. Trees, logs and the
 					// plants on stones and logs stand clear of the feet.
 					float trodden = 1.0f;
-					if (suit > 0.0f && !p_setup.paths.is_empty() && canopy_r <= 0.0f && !is_log && !on_top && !on_log && sp->get_trample_resistance() > 0.0f) {
+					if (!known_pt && suit > 0.0f && !p_setup.paths.is_empty() && canopy_r <= 0.0f && !is_log && !on_top && !on_log && sp->get_trample_resistance() > 0.0f) {
 						const float passes = p_setup.paths.passes_at(xz);
 						suit *= sp->trample_cover(passes);
 						trodden = sp->trample_scale(passes);
 					}
 					// Field margins (PlantSpecies field_edge_range): arable weeds in the headland and the
 					// uncropped strip, verge plants by the hedge; no fields, no margin plants.
-					if (field_rule && suit > 0.0f) {
+					if (!known_pt && field_rule && suit > 0.0f) {
 						const float reach = MAX(Math::abs(sp->get_rule_range(PlantSpecies::RULE_FIELD_EDGE).x), Math::abs(sp->get_rule_range(PlantSpecies::RULE_FIELD_EDGE).y)) + sp->get_rule_fade(PlantSpecies::RULE_FIELD_EDGE) + 1.0f;
 						suit *= p_setup.crop_fields.is_empty() ? 0.0f : sp->rule_weight(PlantSpecies::RULE_FIELD_EDGE, p_setup.crop_fields.edge_distance(xz, MIN(reach, 1000.0f)));
 					}
 					// Crop fields: nothing else grows in them (the margins are outside), but for the
 					// margin plants that keep to the field's edge.
-					if (suit > 0.0f && !field_rule && !p_setup.crop_fields.is_empty() && !on_top && p_setup.crop_fields.contains(xz)) {
+					if (!known_pt && suit > 0.0f && !field_rule && !p_setup.crop_fields.is_empty() && !on_top && p_setup.crop_fields.contains(xz)) {
 						suit = 0.0f;
 					}
 					const float keep = sp->get_density() * p_setup.preview_density * suit;
-					if (rank >= keep) {
+					if (!known_pt && rank >= keep) {
 						continue;
 					}
 					// Rocks: no stem inside one. A tree's trunk foot clears it, a log its whole
 					// length, a ground plant its stem; leaves may lean over the rock.
-					if (!rocks.is_empty() && !on_top) {
+					if (!known_pt && !rocks.is_empty() && !on_top) {
 						const float om = is_log ? ps.deadwood_reach : (canopy_r > 0.0f ? ps.stem_foot * MAX(scale_range.x, scale_range.y) : 0.0f) + OBSTACLE_MARGIN;
 						if (rocks.blocks(xz, om)) {
 							continue;
@@ -3307,12 +3452,12 @@ bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_ti
 					}
 					// Openings in the ground (cave mouths): the terrain is cut away there, so no stem
 					// stands in one or at its edge, and no log lies over it.
-					if (!p_setup.holes.is_empty() && p_setup.holes.at(Vector3(xz.x, map->get_height_at(Vector3(xz.x, 0.0f, xz.y)), xz.y), is_log ? ps.deadwood_reach : OBSTACLE_MARGIN)) {
+					if (!known_pt && !p_setup.holes.is_empty() && p_setup.holes.at(Vector3(xz.x, map->get_height_at(Vector3(xz.x, 0.0f, xz.y)), xz.y), is_log ? ps.deadwood_reach : OBSTACLE_MARGIN)) {
 						continue;
 					}
 					// Stems: ground plants keep out of the trunks' feet (flare and root ridges), this
 					// field's and the canopy field's; other woody species keep their footprints.
-					if (canopy_r <= 0.0f && !is_log && (stem_in(local_crown_grid, local_crowns, xz, STEM_MARGIN, CROWN_CELL) || (p_setup.other && p_setup.other->_in_stem(xz, STEM_MARGIN)))) {
+					if (!known_pt && canopy_r <= 0.0f && !is_log && (stem_in(local_crown_grid, local_crowns, xz, STEM_MARGIN, CROWN_CELL) || (p_setup.other && p_setup.other->_in_stem(xz, STEM_MARGIN)))) {
 						continue;
 					}
 					if (!p_setup.removals.is_empty() && p_setup.removed_at(xz, s)) {
@@ -3321,7 +3466,7 @@ bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_ti
 					// Footprints of earlier species.
 					bool blocked = false;
 					const Vector2i gc(int(Math::floor(xz.x / grid_cell)), int(Math::floor(xz.y / grid_cell)));
-					for (int dz = -reach; dz <= reach && !blocked; dz++) {
+					for (int dz = -reach; dz <= reach && !blocked && !known_pt; dz++) {
 						for (int dx = -reach; dx <= reach && !blocked; dx++) {
 							const LocalVector<int> *bucket = grid.getptr(gc + Vector2i(dx, dz));
 							if (!bucket) {
@@ -3329,7 +3474,7 @@ bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_ti
 							}
 							for (int idx : *bucket) {
 								const Placed &o = placed[idx];
-								if (o.species == s || (o.deadwood && dw_near) || o.top != on_top) {
+								if ((o.species == s && !o.known) || (o.deadwood && dw_near) || o.top != on_top) {
 									continue;
 								}
 								const float min_d = fp + o.footprint;
@@ -3344,9 +3489,9 @@ bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_ti
 						continue;
 					}
 					// The plant's transform: on the ground, tilted towards its normal, random yaw and size.
-					const float r = (nebkha_sp || row_sp) ? float(hash_murmur3_one_float(xz.x, hash_murmur3_one_float(xz.y)) & 0xFFFFFF) / float(0x1000000) : pat.randoms[i];
-					float scale = Math::lerp(float(scale_range.x), float(scale_range.y), Math::fmod(r * 104729.0f, 1.0f)) * trodden;
-					if (nebkha_sp && nebkha_unit > 0.0f) {
+					const float r = (known_pt || nebkha_sp || row_sp) ? float(hash_murmur3_one_float(xz.x, hash_murmur3_one_float(xz.y)) & 0xFFFFFF) / float(0x1000000) : pat.randoms[i];
+					float scale = known_pt ? p_setup.known[ki].scale : Math::lerp(float(scale_range.x), float(scale_range.y), Math::fmod(r * 104729.0f, 1.0f)) * trodden;
+					if (!known_pt && nebkha_sp && nebkha_unit > 0.0f) {
 						// The shrub that built the mound: its crown about NEBKHA_CROWN of the mound's radius.
 						scale = NEBKHA_CROWN * NEBKHA_RADIUS * mound_h[i] / nebkha_unit * Math::lerp(0.9f, 1.1f, r);
 					}
@@ -3354,7 +3499,7 @@ bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_ti
 					// grows smaller and leans away, as plants pressed against a boulder do.
 					float rock_fit = 1.0f;
 					Vector2 rock_away;
-					if (canopy_r <= 0.0f && !is_log && !on_log && !on_top && ps.spread > 0.0f && !rocks.is_empty()) {
+					if (!known_pt && canopy_r <= 0.0f && !is_log && !on_log && !on_top && ps.spread > 0.0f && !rocks.is_empty()) {
 						const float reach = ps.spread * scale;
 						const float c = rocks.clearance(xz, reach, &rock_away);
 						// Crevice plants arch their leaves out over the stones they root between.
@@ -3382,17 +3527,19 @@ bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_ti
 							}
 						}
 					}
-					placed.push_back({ xz, fp, s, is_log, on_top });
-					grid[gc].push_back(placed.size() - 1);
+					if (!known_pt) { // (a surveyed plant is in the grid from the start)
+						placed.push_back({ xz, fp, s, is_log, on_top });
+						grid[gc].push_back(placed.size() - 1);
+					}
 					scale *= rock_fit;
 					// A stand's margin: smaller plants leaning out to the open (PlantSpecies.margin_*).
 					float margin = 0.0f;
 					Vector2 margin_out;
-					if (sp->get_margin_width() > 0.0f) {
+					if (!known_pt && sp->get_margin_width() > 0.0f) {
 						margin = sp->margin_at(sp->get_patch_depth(p3, &margin_out));
 						scale *= Math::lerp(1.0f, sp->get_margin_scale(), margin);
 					}
-					if (burn_recovery && canopy_r <= 0.0f) {
+					if (!known_pt && burn_recovery && canopy_r <= 0.0f) {
 						// Regrowth on burnt ground is young and short (docs/ideas/vegetation.md, "Burnt ground and
 						// regrowth"): resprouts a few centimetres high in the first months, a tenth of the plant's size,
 						// growing to full over its recovery years as the stand closes in.
@@ -3401,7 +3548,7 @@ bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_ti
 							scale *= Math::lerp(0.1f, 1.0f, Math::smoothstep(0.0f, burn_years, age));
 						}
 					}
-					if (ps.bare_cover && climate_bare) {
+					if (!known_pt && ps.bare_cover && climate_bare) {
 						// A cold summer keeps the cover low (the same rule as its cold bare share, WorldContracts::
 						// bare_share_for_july): tundra's plants grow a few centimetres high where July stays under 5 C,
 						// prostrate and cushion forms, rising to a full meadow's height by about 11 C (the Arctic
@@ -3416,6 +3563,9 @@ bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_ti
 					}
 					if (canopy_r > 0.0f) {
 						Crown crown = { xz, canopy_r * scale, sp->get_canopy_opacity(), ps.canopy_top * scale, sp->is_canopy_conifer() ? 1.0f : 0.0f, ps.stem_foot * scale, ps.canopy_base * scale };
+						if (known_pt && p_setup.known[ki].crown > 0.0f) {
+							crown.radius = p_setup.known[ki].crown; // measured
+						}
 						crown.species = s;
 						crown.scale = scale;
 						crown.y = map->get_height_at(p3) + _relief_y(p3);
@@ -3741,7 +3891,7 @@ bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_ti
 						}
 						clone_variant = int(hash_murmur3_one_32(best_h, 0x766172u) % uint32_t(variants));
 					}
-					int variant = fire_variant >= 0 ? fire_variant : (bank_variant >= 0 ? bank_variant : (clone_variant >= 0 ? clone_variant : MIN(int(r * variants), variants - 1)));
+					int variant = known_pt ? p_setup.known[ki].variant : fire_variant >= 0 ? fire_variant : (bank_variant >= 0 ? bank_variant : (clone_variant >= 0 ? clone_variant : MIN(int(r * variants), variants - 1)));
 					if (hay_stalk) {
 						variant += ps.base_variants;
 					}
@@ -10406,6 +10556,8 @@ void VegetationField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_data_map", "path"), &VegetationField3D::set_data_map);
 	ClassDB::bind_method(D_METHOD("get_data_map"), &VegetationField3D::get_data_map);
 	ClassDB::bind_method(D_METHOD("set_density_mask", "mask"), &VegetationField3D::set_density_mask);
+	ClassDB::bind_method(D_METHOD("set_plant_survey", "survey"), &VegetationField3D::set_plant_survey);
+	ClassDB::bind_method(D_METHOD("get_plant_survey"), &VegetationField3D::get_plant_survey);
 	ClassDB::bind_method(D_METHOD("notify_density_mask_changed", "area"), &VegetationField3D::notify_density_mask_changed, DEFVAL(Rect2()));
 	ClassDB::bind_method(D_METHOD("get_density_mask"), &VegetationField3D::get_density_mask);
 	ClassDB::bind_method(D_METHOD("set_density_mask_rect", "rect"), &VegetationField3D::set_density_mask_rect);
@@ -10581,6 +10733,7 @@ void VegetationField3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "canopy_field", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "VegetationField3D"), "set_canopy_field", "get_canopy_field");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "forest_floor_enabled"), "set_forest_floor_enabled", "is_forest_floor_enabled");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "density_mask", PROPERTY_HINT_RESOURCE_TYPE, "Texture2D"), "set_density_mask", "get_density_mask");
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "plant_survey", PROPERTY_HINT_RESOURCE_TYPE, "PlantSurvey"), "set_plant_survey", "get_plant_survey");
 	ADD_PROPERTY(PropertyInfo(Variant::RECT2, "density_mask_rect", PROPERTY_HINT_NONE, "suffix:m"), "set_density_mask_rect", "get_density_mask_rect");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "biome_map", PROPERTY_HINT_RESOURCE_TYPE, "Texture2D"), "set_biome_map", "get_biome_map");
 	ADD_PROPERTY(PropertyInfo(Variant::RECT2, "biome_map_rect", PROPERTY_HINT_NONE, "suffix:m"), "set_biome_map_rect", "get_biome_map_rect");

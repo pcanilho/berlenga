@@ -88,6 +88,20 @@
 				A stub's [method needle_ice_at].
 			</description>
 		</method>
+		<method name="_plant_share_at" qualifiers="virtual const">
+			<return type="float" />
+			<param index="0" name="position" type="Vector3" />
+			<description>
+				Override in a stub to replace [method plant_share_at].
+			</description>
+		</method>
+		<method name="plant_share_at" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="position" type="Vector3" />
+			<description>
+				The share of generated plants that grow at [param position] (0 on sealed ground, 1 where nothing says otherwise): from the first ground colour provider that has one, such as a [TerrainMaterial3D] with a surface class map.
+			</description>
+		</method>
 		<method name="_relief_at" qualifiers="virtual const">
 			<return type="Vector2" />
 			<param index="0" name="position" type="Vector3" />
@@ -165,6 +179,20 @@
 			<param index="0" name="rect" type="Rect2" />
 			<description>
 				Override in a stub to replace [method stones_near].
+			</description>
+		</method>
+		<method name="_surface_class_at" qualifiers="virtual const">
+			<return type="int" />
+			<param index="0" name="position" type="Vector3" />
+			<description>
+				Override in a stub to replace [method surface_class_at].
+			</description>
+		</method>
+		<method name="surface_class_at" qualifiers="const">
+			<return type="int" />
+			<param index="0" name="position" type="Vector3" />
+			<description>
+				The surveyed class code at [param position] from the first provider that has one (a [TerrainMaterial3D]'s [member TerrainMaterial3D.surface_class_map]), or -1.
 			</description>
 		</method>
 		<method name="_track_mud" qualifiers="virtual">

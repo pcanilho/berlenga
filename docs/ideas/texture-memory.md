@@ -106,6 +106,27 @@ RTX Neural Texture Compression, traced texture streaming"). Latest sources first
    1024 scans, 64 MB on the full 2048 set. Heights drive the height blend between layers, where an error moves the
    edge, and Unreal keeps its height and displacement maps uncompressed (TC_Grayscale, TC_Displacementmap) for that
    reason. Revisit if heights grow past a few hundred MB.
+6. **Phones: ASTC 4x4 for the rest, EAC RG11 for the normals (built 22 Dec, issue #604).** Phone GPUs sample no BC:
+   Android's Vulkan baseline asks for ETC2/EAC or ASTC, and Apple GPUs take both. Every engine's mobile pipeline uses
+   them (Unreal's Android ASTC and ETC2 cooks, Unity's per-platform overrides, Godot's own ETC2/ASTC imports), and ARM's
+   ASTC guide puts colour at 4x4 to 6x6 and normals at 4x4 to 5x5 (two-channel, luminance-alpha mode). Measured on five
+   CC0 ground sets at 2048 (Poly Haven: forest ground, mud and leaves, grass and rock, coast sand, rocky terrain), one
+   x86 core, against the JPEG scan:
+
+   | map | ASTC 4x4 medium | ASTC 5x5 | ASTC 6x6 | EAC RG11 (etcpak) |
+   |---|---|---|---|---|
+   | colour | 39.5-48.2 dB | 36.0-44.7 | 33.8-42.0 | - |
+   | roughness | 54.4-57.1 dB | - | 44.9-49.4 | - |
+   | normal x/y, mean / 99th pct angle | 34.5-43.2 dB (LA mode), 0.94-2.88 / 3.4-9.0 deg | 29.7-38.0 | 27.2-35.5 | 35.7-43.9 dB, 0.87-2.59 / 3.1-7.7 deg |
+
+   ASTC 4x4 keeps what BC7 keeps (39.1-49.1 dB on the colour) at the same byte a texel; each step to a larger block
+   loses 3 dB, so the scans take 4x4. On normals EAC RG11 beats ASTC 4x4 in its two-channel mode by 0.7 to 1.2 dB, needs
+   no swizzle (x and y land in red and green, as BC5's do, so every reader's .xy holds), and encodes in ~0.15 s a map
+   against ~15 s for astcenc. The fast ASTC preset saves only 2x on colour for up to 0.9 dB, so it stays at medium.
+   Encoders: astcenc and etcpak, built into the Android and iOS templates (`astcenc_export_templates`,
+   `etcpak_export_templates`); results go to the world cache, so only the first launch after a scan changes pays.
+   `BERLENGA_SCANS_MOBILE_FORMATS=1` takes the phone formats on any device (decompressed at upload where the device
+   cannot sample them), for checks in the cloud. Phone load times need a real device.
 
 ## Checks
 
