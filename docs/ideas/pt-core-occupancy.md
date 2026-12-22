@@ -297,7 +297,10 @@ background. No newer source describes a different shape, so the plan below stand
 - **Path queue.** Form A's planes (57 words a path whatever the cache records, so the wavefront region has a fixed
   place), then a header (count, offset and cursor for 8192 keys), then the sorted locals and 79 fields a path for a band
   of up to 524,288 paths (bands of whole rows). At 1920x1080: 473 MB of planes plus 168 MB. A separate 96 KB buffer
-  holds the kernels' indirect dispatches. No new set-0 binding, no rt_param, no RT_FLAG bit: the sample mode field
+  holds the kernels' indirect dispatches. Against the meadow budget (docs/ideas/vram-budget.md: about 4.1 GB process,
+  pt_state 0.2 GB) the 641 MB is 3.2 times the whole pt_state line (Form A's 473 MB is 2.4 times), so no path core
+  can go on by default before the queue shrinks: packed fields and a bounded path pool in place of a plane per
+  pixel, which is what the wavefront papers use. The band already bounds the wavefront's own part. No new set-0 binding, no rt_param, no RT_FLAG bit: the sample mode field
   value 2 and launch band word 7 (the band's plane size) carry it.
 - **Kernels.** Built on a worker for every hit group the wavefront variant's pipeline holds, again whenever that
   pipeline changes. Until they are built, or if one fails to compile (logged with `PT_PIPELINE wavefront kernels`),
