@@ -6211,8 +6211,13 @@ RID RenderingDevice::render_pipeline_create(RID p_shader, FramebufferFormatID p_
 				output_mask |= 1 << i;
 			}
 		}
-		ERR_FAIL_COND_V_MSG(shader->fragment_output_mask != output_mask, RID(),
-				"Mismatch fragment shader output mask (" + itos(shader->fragment_output_mask) + ") and framebuffer color output mask (" + itos(output_mask) + ") when binding both in render pipeline.");
+		// A shader may leave some of the pass's colour attachments unwritten (an alpha pass that keeps the motion vector
+		// target for the few surfaces that write it, while the rest draw with shaders that have no such output): the
+		// pipeline then masks those attachments' writes (below), as WebGPU allows and Dawn implements ("Set writemask to
+		// 0 when no fs output matches color state"), since Vulkan leaves an unwritten output's value undefined. Writing a
+		// location the pass has no attachment for stays an error.
+		ERR_FAIL_COND_V_MSG((shader->fragment_output_mask & ~output_mask) != 0, RID(),
+				"Mismatch fragment shader output mask (" + itos(shader->fragment_output_mask) + ") and framebuffer color output mask (" + itos(output_mask) + ") when binding both in render pipeline: the shader writes attachments the pass does not have.");
 	}
 
 	RDD::VertexFormatID driver_vertex_format;
@@ -6297,6 +6302,25 @@ RID RenderingDevice::render_pipeline_create(RID p_shader, FramebufferFormatID p_
 		}
 	}
 
+	// Attachments the fragment shader does not write keep what they hold (see the output mask check above).
+	const PipelineColorBlendState *blend_state = &p_blend_state;
+	PipelineColorBlendState masked_blend_state;
+	for (int i = 0; i < pass.color_attachments.size(); i++) {
+		if (pass.color_attachments[i] == ATTACHMENT_UNUSED || (shader->fragment_output_mask & (1u << i))) {
+			continue;
+		}
+		if (blend_state == &p_blend_state) {
+			masked_blend_state = p_blend_state;
+			blend_state = &masked_blend_state;
+		}
+		PipelineColorBlendState::Attachment &attachment = masked_blend_state.attachments.write[i];
+		attachment.enable_blend = false;
+		attachment.write_r = false;
+		attachment.write_g = false;
+		attachment.write_b = false;
+		attachment.write_a = false;
+	}
+
 	RenderPipeline pipeline;
 	if (_cpu_device_serializes_pipelines()) {
 		cpu_device_pipeline_compile_lock.read_lock();
@@ -6308,7 +6332,7 @@ RID RenderingDevice::render_pipeline_create(RID p_shader, FramebufferFormatID p_
 			p_rasterization_state,
 			p_multisample_state,
 			p_depth_stencil_state,
-			p_blend_state,
+			*blend_state,
 			pass.color_attachments,
 			p_dynamic_state_flags,
 			fb_format.render_pass,
