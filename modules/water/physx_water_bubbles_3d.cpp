@@ -67,9 +67,12 @@ void process() {
 // An air pocket seen from the water: Fresnel from the water side (relative index 1.333), so the rim past the critical
 // angle (48.6 degrees) is a whole mirror, and the middle mostly lets the view through. The see-through share is
 // hashed away (discard), as everywhere in the engine, and the reflection is a smooth mirror.
+// rt_blas_rebuild: the bubbles' ray-traced structure is rebuilt, never only refitted. Dead particles sit as collapsed
+// triangles, and a bubble born after a build stayed invisible to the path tracer through every refit that followed
+// (with dynamic compaction on, refits run until the bounds grow 1.5x): it drew a quarter of the column raster drew.
 const char *BUBBLE_SHADER = R"(
 shader_type spatial;
-render_mode cull_back, shadows_disabled;
+render_mode cull_back, shadows_disabled, rt_blas_rebuild;
 
 void fragment() {
 	float c = clamp(dot(NORMAL, VIEW), 0.0, 1.0);
