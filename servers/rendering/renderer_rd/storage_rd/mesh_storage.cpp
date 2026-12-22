@@ -1405,6 +1405,9 @@ PackedStringArray MeshStorage::mesh_bake_geometry_pages(RID p_mesh, const String
 }
 
 void MeshStorage::_surface_start_cluster_build(Mesh *p_mesh, Mesh::Surface *p_surface_data, RID p_mesh_rid, uint32_t p_surface, const RenderingServerTypes::SurfaceData &p_data, bool p_pages_only) {
+	if (!cluster_builds_enabled) {
+		return; // No cluster path in this renderer: nothing would collect the build.
+	}
 	static const int cluster_min = GLOBAL_GET("rendering/gpu_driven/cluster_culling_min_triangles");
 	static const bool cluster_lod = GLOBAL_GET("rendering/gpu_driven/cluster_lod");
 	Mesh::Surface *s = p_surface_data; // Not in p_mesh->surfaces yet while mesh_add_surface() fills it.
