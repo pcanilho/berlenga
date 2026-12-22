@@ -469,6 +469,10 @@ public:
 
 	void set_water_material(const Ref<ShaderMaterial> &p_material);
 	Ref<ShaderMaterial> get_water_material() const { return water_material; }
+	// A measured water type (water_types.h) written into the material's medium; 0 = Custom, the material's own.
+	void set_water_type(int p_type);
+	int get_water_type() const { return water_type; }
+	float get_water_sighting_range() const;
 
 	// Light-space caustics: a direct RenderingDevice draw pass that projects
 	// refracted surface-grid samples into a texture, without a SubViewport.
@@ -1041,6 +1045,7 @@ private:
 	bool _shore_ground_at(float p_world_x, float p_world_z, float &r_ground) const;
 	mutable SafeFlag swash_queried; // sample_swash() was called: keep the swash readback on // remeasure_seabed(): rays on the next tick, then in place
 	Ref<ShaderMaterial> water_material;
+	int water_type = 0; // WaterTypes::Type
 	// The features compiled into the water shader (water_variant_defines() in the .cpp): one bit per WF_ group.
 	enum ShaderFeature : uint32_t {
 		SHADER_FEATURE_SHORE_WAVES = 1,

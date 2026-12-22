@@ -167,6 +167,7 @@ private:
 	float bank_margin = 1.0f; // m of ribbon past each bank, for the waterline fade
 	float foam_persistence = 4.0f; // s
 	Ref<ShaderMaterial> water_material;
+	int water_type = 0; // WaterTypes::Type
 	bool carve = false;
 	float carve_depth = 1.0f; // m below the uncarved ground at the centre
 	float carve_bank_slope = 0.5f; // m of rise per m outside the banks
@@ -484,6 +485,10 @@ public:
 	Array get_waterfalls() const;
 	void set_water_material(const Ref<ShaderMaterial> &p_material);
 	Ref<ShaderMaterial> get_water_material() const { return water_material; }
+	// A measured water type (water_types.h) written into the material's medium; 0 = Custom, the material's own.
+	void set_water_type(int p_type);
+	int get_water_type() const { return water_type; }
+	float get_water_sighting_range() const;
 
 	// Rebuild now (ground rays need the ground in the physics space).
 	void rebuild();

@@ -35,6 +35,7 @@
 #include "water_foam_shared.h"
 #include "water_raster_reflections.h"
 #include "water_sediment.h"
+#include "water_types.h"
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
@@ -3101,6 +3102,9 @@ void PhysXWaterSurface3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_render_extent", "extent"), &PhysXWaterSurface3D::set_render_extent);
 	ClassDB::bind_method(D_METHOD("get_render_extent"), &PhysXWaterSurface3D::get_render_extent);
 	ClassDB::bind_method(D_METHOD("set_water_material", "material"), &PhysXWaterSurface3D::set_water_material);
+	ClassDB::bind_method(D_METHOD("set_water_type", "type"), &PhysXWaterSurface3D::set_water_type);
+	ClassDB::bind_method(D_METHOD("get_water_type"), &PhysXWaterSurface3D::get_water_type);
+	ClassDB::bind_method(D_METHOD("get_water_sighting_range"), &PhysXWaterSurface3D::get_water_sighting_range);
 	ClassDB::bind_method(D_METHOD("get_water_material"), &PhysXWaterSurface3D::get_water_material);
 
 	ClassDB::bind_method(D_METHOD("set_raster_reflections", "enabled"), &PhysXWaterSurface3D::set_raster_reflections);
@@ -3290,6 +3294,7 @@ void PhysXWaterSurface3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cull_margin", PROPERTY_HINT_RANGE, "0,500,0.1,or_greater,suffix:m"), "set_cull_margin", "get_cull_margin");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "normal_mode", PROPERTY_HINT_ENUM, "Per Pixel,Per Vertex"), "set_normal_mode", "get_normal_mode");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "water_material", PROPERTY_HINT_RESOURCE_TYPE, "ShaderMaterial"), "set_water_material", "get_water_material");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "water_type", PROPERTY_HINT_ENUM, WaterTypes::hint()), "set_water_type", "get_water_type");
 
 	ADD_GROUP("Underwater", "underwater_");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "raster_reflections"), "set_raster_reflections", "get_raster_reflections");
@@ -8240,8 +8245,19 @@ void PhysXWaterSurface3D::set_surface_mesh(const Ref<Mesh> &p_mesh) {
 	_rebuild();
 }
 
+void PhysXWaterSurface3D::set_water_type(int p_type) {
+	water_type = CLAMP(p_type, 0, WaterTypes::TYPE_MAX - 1);
+	WaterTypes::apply(water_material, water_type);
+}
+
+float PhysXWaterSurface3D::get_water_sighting_range() const {
+	// The black-disc sighting range of the type (m), 0 for Custom: how far a diver or a fish can see.
+	return WaterTypes::get(water_type).sighting_m;
+}
+
 void PhysXWaterSurface3D::set_water_material(const Ref<ShaderMaterial> &p_material) {
 	water_material = p_material;
+	WaterTypes::apply(water_material, water_type);
 	shore_wave_activity_sent = -1.0f;
 	if (mesh_instance != nullptr && water_material.is_valid()) {
 		mesh_instance->set_material_override(water_material);
@@ -8756,6 +8772,7 @@ void PhysXWaterSurface3D::_rebuild() {
 		m.instantiate();
 		m->set_shader(shader);
 		water_material = m;
+		WaterTypes::apply(water_material, water_type);
 		shore_wave_activity_sent = -1.0f;
 	}
 	// While its features settle the surface is undrawn and carries no material, so the renderer compiles no pipelines

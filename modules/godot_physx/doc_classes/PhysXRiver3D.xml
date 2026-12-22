@@ -113,6 +113,12 @@
 				What has settled out of the load onto the bed at [param position] (kg/m², x mineral, y ash): where the bed shear is under the stress for deposition (slack water by the banks, pools), silt settles at about 0.15 mm/s and ash five times slower. Also answered through [method WorldWater.sediment_deposit_at].
 			</description>
 		</method>
+		<method name="get_water_sighting_range" qualifiers="const">
+			<return type="float" />
+			<description>
+				The black-disc sighting range of [member water_type] in meters (how far a dark object stays visible through the water, the field measure the types are checked against), or [code]0.0[/code] for Custom.
+			</description>
+		</method>
 		<method name="get_waterfalls" qualifiers="const">
 			<return type="Array" />
 			<description>
@@ -335,6 +341,9 @@
 		</member>
 		<member name="water_material" type="ShaderMaterial" setter="set_water_material" getter="get_water_material">
 			The surface's material; created with the river shader if empty. Its parameters set the look in raster and under path tracing.
+		</member>
+		<member name="water_type" type="int" setter="set_water_type" getter="get_water_type" default="0">
+			A measured water type, written into [member water_material]'s medium (and the waterfalls') ([code]pathtraced_absorption[/code], [code]pathtraced_scattering[/code], [code]pathtraced_scattering_anisotropy[/code]), which both the path tracer and raster's clear water read. [code]0[/code] (Custom) keeps the material's own values. The sea types are Jerlov's optical water types as measured by Williamson and Hollins (2022): Open ocean (IB, about 26 m sighting range), Ocean (II), Productive ocean (III), Clear coastal (1C), Coastal (3C), Turbid coastal (5C, about 3.6 m). The inland types are pure water plus humic matter and a little silt: Clear spring (Blue Lake, 75 m), Tannin river (the Rio Negro, 1.7 m, tea brown) and Blackwater swamp (1 m, near black over depth). Suspended load from the WorldWater sediment still adds on top. See docs/ideas/water-types.md.
 		</member>
 		<member name="widths" type="PackedFloat32Array" setter="set_widths" getter="get_widths" default="PackedFloat32Array()">
 			River width (m) at each curve point, in order. Empty, or 0 at a point: [member default_width].
