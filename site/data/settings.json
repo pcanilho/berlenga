@@ -1790,6 +1790,15 @@
    "topic": "Ground"
   },
   {
+   "name": "Ground material on Compatibility",
+   "settings": [],
+   "note": "",
+   "what": "fits the texture units OpenGL ES 3.0 guarantees; the layers, climate, geology and cliffs draw, and the other ground systems compile out on that renderer only.",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "Ground"
+  },
+  {
    "name": "Ground page cache",
    "settings": [
     "rendering/terrain/virtual_texture/enabled"

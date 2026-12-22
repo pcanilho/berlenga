@@ -67,6 +67,7 @@
 "terrain#climate-maps": "YYYY",
 "terrain#terrain-data-maps": "YYYY",
 "terrain#ground-material": "YYYY",
+"terrain#ground-material-on-compatibility": "NNNY",
 "terrain#ground-page-cache": "YYYN",
 "terrain#far-sun-shadows": "NYYY",
 "terrain#sky-occlusion": "NYYY",
@@ -982,6 +983,13 @@
 "name": "Ground material",
 "id": "ground-material",
 "r": "YYYY"
+},
+{
+"page": "terrain",
+"title": "Terrain",
+"name": "Ground material on Compatibility",
+"id": "ground-material-on-compatibility",
+"r": "NNNY"
 },
 {
 "page": "terrain",
