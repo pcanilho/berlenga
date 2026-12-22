@@ -1,4 +1,4 @@
-[gd_scene load_steps=9 format=3]
+[gd_scene load_steps=10 format=3]
 
 [sub_resource type="GDScript" id="s"]
 script/source = "extends Node3D
@@ -6,6 +6,7 @@ var frames := 0
 func _process(_d):
 	frames += 1
 	$Box.rotate_y(0.02)
+	$SphereSpin.rotate_y(0.02)
 	if frames == 240:
 		print(\"METAL_SMOKE driver=%s method=%s adapter=%s api=%s fps=%s\" % [RenderingServer.get_current_rendering_driver_name(), RenderingServer.get_current_rendering_method(), RenderingServer.get_video_adapter_name(), RenderingServer.get_video_adapter_api_version(), Engine.get_frames_per_second()])
 		var out := OS.get_environment(\"SMOKE_OUT\")
@@ -41,6 +42,9 @@ material = SubResource("red")
 [sub_resource type="SphereMesh" id="sphere"]
 material = SubResource("metal")
 
+[sub_resource type="SphereMesh" id="sphere_plain"]
+material = SubResource("red")
+
 [node name="Main" type="Node3D"]
 script = SubResource("s")
 
@@ -62,6 +66,18 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1, 0, 0)
 [node name="Sphere" type="MeshInstance3D" parent="."]
 mesh = SubResource("sphere")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.2, 0, 0)
+
+[node name="BoxStatic" type="MeshInstance3D" parent="."]
+mesh = SubResource("box")
+transform = Transform3D(0.5, 0, 0, 0, 0.5, 0, 0, 0, 0.5, -2.6, -0.6, 1)
+
+[node name="SphereSpin" type="MeshInstance3D" parent="."]
+mesh = SubResource("sphere")
+transform = Transform3D(0.5, 0, 0, 0, 0.5, 0, 0, 0, 0.5, 2.6, -0.6, 1)
+
+[node name="SpherePlain" type="MeshInstance3D" parent="."]
+mesh = SubResource("sphere_plain")
+transform = Transform3D(0.5, 0, 0, 0, 0.5, 0, 0, 0, 0.5, 0, -0.6, 1.5)
 
 [node name="Camera" type="Camera3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 0.94, 0.34, 0, -0.34, 0.94, 0, 1.5, 4)

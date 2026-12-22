@@ -74,6 +74,7 @@ jobs:
           run metal_forward_plus --rendering-driver metal --rendering-method forward_plus
           run metal_mobile --rendering-driver metal --rendering-method mobile
           run moltenvk_forward_plus --rendering-driver vulkan --rendering-method forward_plus
+          run moltenvk_mobile --rendering-driver vulkan --rendering-method mobile
           run compatibility --rendering-method gl_compatibility
           ls -la out
 
