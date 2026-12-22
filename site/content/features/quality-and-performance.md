@@ -6,7 +6,7 @@ summary: "Quality levels, background shader compiles, long stills and engine fix
 aliases: ["/features/other/"]
 ---
 
-- Cached shadows, time-sliced reflection probes; `is_pathtracing_ready()`, video memory queries; leak, crash and device-fault fixes.
+- Cached shadows, time-sliced reflection probes; `is_pathtracing_ready()`, `get_rendering_not_ready_reasons()` (mesh cluster builds included, so captures can wait for them), video memory queries; leak, crash and device-fault fixes.
 - **Quality levels** (`rendering/quality/level`, `RenderingQuality`): one Low, Medium, High and Ultra ladder, with per-group overrides for textures, geometry, shadows, path tracing and reflections.
 - **First-run quality pick** (`rendering/quality/auto_detect`, `QualityBenchmark`): a timed fly-through picks the highest level that holds the frame rate, on a first run and after a graphics card change, never over the player's own choice.
 - **Shaders compile in the background** (`rendering/pathtracing/async_shader_compilation`): path tracing draws a surface with the default material while its own shader compiles, instead of leaving it out.

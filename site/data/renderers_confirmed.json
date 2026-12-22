@@ -119,6 +119,7 @@
 "open-worlds#compacted-ray-tracing-structures": "YNNN",
 "open-worlds#erosion-on-demand": "YYYY",
 "open-worlds#far-forms": "YYYY",
+"open-worlds#far-planes-for-placed-trees": "YNNN",
 "open-worlds#far-stand-ins": "YYYY",
 "open-worlds#geometry-streaming": "YYNN",
 "open-worlds#ground-as-occluder": "NYYY",
