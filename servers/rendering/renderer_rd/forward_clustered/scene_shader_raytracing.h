@@ -759,6 +759,9 @@ public:
 		// hit-group pipelines, which a CPU driver keeps in system memory.
 		uint64_t last_used_tick = 0;
 		uint64_t last_used_usec = 0;
+		// The rasterizer frame it was last asked for: bundle_tick only moves on traced frames, so on raster frames a
+		// variant last traced long ago would still look "traced lately" by its tick.
+		uint64_t last_used_frame = 0;
 	};
 
 	HashMap<uint32_t, PipelineBundle> pipeline_bundles;

@@ -1403,9 +1403,12 @@ bool SceneShaderRaytracing::is_compiling() {
 			return true; // rendering/pathtracing/path_core 2's shade kernels
 		}
 	}
+	// A variant nobody traces any more stays dirty until it is freed: it is not being built, so it is not waited for.
+	// Traced lately counts traced frames (bundle_tick) and frames: in a raster-only run nothing traces, the tick stands
+	// still, and a start-up variant left dirty by later materials would otherwise hold the view not ready for good.
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
 	for (const KeyValue<uint32_t, PipelineBundle> &kv : pipeline_bundles) {
-		// A variant nobody traces any more stays dirty until it is freed: it is not being built, so it is not waited for.
-		if (kv.value.dirty && kv.value.initial_pipeline_built && kv.value.last_used_tick + 1 >= bundle_tick) {
+		if (kv.value.dirty && kv.value.initial_pipeline_built && kv.value.last_used_tick + 1 >= bundle_tick && kv.value.last_used_frame + 2 >= frame) {
 			return true;
 		}
 	}
@@ -2513,6 +2516,7 @@ const SceneShaderRaytracing::PipelineBundle &SceneShaderRaytracing::ensure_pipel
 void SceneShaderRaytracing::_mark_bundle_used(PipelineBundle &r_bundle) {
 	r_bundle.last_used_tick = bundle_tick;
 	r_bundle.last_used_usec = OS::get_singleton()->get_ticks_usec();
+	r_bundle.last_used_frame = RSG::rasterizer->get_frame_number();
 }
 
 void SceneShaderRaytracing::_evict_unused_bundles() {
