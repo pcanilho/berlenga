@@ -167,6 +167,7 @@
 "quality-and-performance#quality-levels": "YYYY",
 "quality-and-performance#shaders-compile-in-the-background": "YNNN",
 "quality-and-performance#texture-mip-and-mirror-guide-views": "YNNN",
+"quality-and-performance#wavefront-path-tracing": "YNNN",
 "rivers#bodies-push-water": "YYYN",
 "rivers#buoyancy-from-shapes": "YYYY",
 "rivers#contact-waterfalls": "YYYY",

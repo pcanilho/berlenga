@@ -440,6 +440,7 @@
 "quality-and-performance#boot-splash": "YYYY",
 "quality-and-performance#texture-mip-and-mirror-guide-views": "YNNN",
 "quality-and-performance#dynamic-resolution": "YYNN",
+"quality-and-performance#wavefront-path-tracing": "YNNN",
 "physics#path-traced-smoke-and-fire": "YNNN",
 "physics#lit-smoke-in-raster": "NYYN",
 "physics#smoke-on-the-ground": "YYYN",
@@ -3567,6 +3568,13 @@
 "name": "Dynamic resolution",
 "id": "dynamic-resolution",
 "r": "YYNN"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
+"name": "Wavefront path tracing",
+"id": "wavefront-path-tracing",
+"r": "YNNN"
 },
 {
 "page": "physics",
