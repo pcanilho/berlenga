@@ -1222,6 +1222,19 @@
    "topic": ""
   },
   {
+   "name": "Stochastic texture filtering",
+   "settings": [
+    "rendering/textures/stochastic_filtering",
+    "STOCHASTIC_FILTERING",
+    "STOCHASTIC_RANDOM"
+   ],
+   "note": "",
+   "what": "where the frame is averaged afterwards (TAA, temporal upscalers, the path tracer), the ground material reads one projection and one tile per layer instead of their blend.",
+   "page": "materials",
+   "title": "Materials",
+   "topic": ""
+  },
+  {
    "name": "Histogram metering",
    "settings": [
     "rendering/camera/auto_exposure/metering"
@@ -4741,6 +4754,18 @@
    "topic": "Light in water"
   },
   {
+   "name": "River colour",
+   "settings": [
+    "PhysXRiver3D.dissolved_organic_absorption",
+    "clarity"
+   ],
+   "note": "",
+   "what": "rivers carry dissolved organic matter and fine silt from measured stream data, and light leaving water follows the n-squared radiance law in raster and path tracing, so rivers read darker and browner, as real ones do.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Light in water"
+  },
+  {
    "name": "Caustics",
    "settings": [
     "rendering/pathtracing/caustics",
@@ -5892,6 +5917,18 @@
    "topic": "Rendering"
   },
   {
+   "name": "Paged leaves",
+   "settings": [
+    "rendering/gpu_driven/cluster_foliage_coverage_error",
+    "rendering/streaming/raster_pages"
+   ],
+   "note": "",
+   "what": "plant fields draw their leaves from streamed geometry pages, leaf cards included, and distant leaves keep their coverage.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Rendering"
+  },
+  {
    "name": "Software rasterizer",
    "settings": [
     "rendering/gpu_driven/software_raster",
@@ -6424,6 +6461,17 @@
    ],
    "note": "",
    "what": "bounces can run as a wavefront, hits sorted by material and each material shaded by its own compute kernel, for the same image. The path core runs the frame in pools of rows, so its path state stays small.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Fewer GPU switches",
+   "settings": [
+    "rendering/rendering_device/engine_order"
+   ],
+   "note": "",
+   "what": "the render graph orders each frame's independent work so it switches between copy, draw and compute as few times as it can; frames are unchanged.",
    "page": "quality-and-performance",
    "title": "Quality and performance",
    "topic": ""
