@@ -324,6 +324,7 @@
 "water#path-traced-ocean": "YNNN",
 "water#ocean-swell": "YYYN",
 "water#measured-wave-spreading": "YYYN",
+"water#one-pass-ocean-transform": "YYYN",
 "water#whitecaps-by-wind-speed": "YYYN",
 "water#storm-seas": "YYYN",
 "water#torn-spray-sheets": "YYYN",
@@ -2782,6 +2783,13 @@
 "title": "Water",
 "name": "Measured wave spreading",
 "id": "measured-wave-spreading",
+"r": "YYYN"
+},
+{
+"page": "water",
+"title": "Water",
+"name": "One-pass ocean transform",
+"id": "one-pass-ocean-transform",
 "r": "YYYN"
 },
 {

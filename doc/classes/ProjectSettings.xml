@@ -2916,8 +2916,8 @@
 		<member name="physics/physx_3d/water/shader_feature_variants" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], a [PhysXWaterSurface3D]'s shader compiles in only the features that node uses, which makes a lighter compile with the same picture. If [code]false[/code], every node compiles every feature.
 		</member>
-		<member name="physics/physx_3d/water/shared_memory_fft" type="bool" setter="" getter="" default="false">
-			If [code]true[/code], the ocean FFT runs each line's whole transform in shared memory, two dispatches a step. If [code]false[/code], it runs one dispatch per butterfly stage. The same wave field either way. Off until it is timed on a GPU.
+		<member name="physics/physx_3d/water/shared_memory_fft" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the ocean FFT runs each line's whole transform in shared memory, two dispatches a step. If [code]false[/code], it runs one dispatch per butterfly stage. The same wave field either way.
 		</member>
 		<member name="rendering/2d/batching/item_buffer_size" type="int" setter="" getter="" default="16384">
 			Maximum number of canvas item commands that can be batched into a single draw call.
