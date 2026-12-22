@@ -16,7 +16,6 @@
 /* MIT license in LICENSE.txt.                                            */
 /**************************************************************************/
 
-
 #pragma once
 
 #include "core/os/mutex.h"

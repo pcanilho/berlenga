@@ -16,7 +16,6 @@
 /* MIT license in LICENSE.txt.                                            */
 /**************************************************************************/
 
-
 #include "smoke_material_3d.h"
 
 #include "core/object/class_db.h"

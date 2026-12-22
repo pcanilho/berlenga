@@ -16,7 +16,6 @@
 /* MIT license in LICENSE.txt.                                            */
 /**************************************************************************/
 
-
 #include "smoke_shadow.h"
 
 #include "core/config/project_settings.h"

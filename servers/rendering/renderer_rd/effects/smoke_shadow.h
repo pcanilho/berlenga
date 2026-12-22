@@ -16,7 +16,6 @@
 /* MIT license in LICENSE.txt.                                            */
 /**************************************************************************/
 
-
 #pragma once
 
 #include "servers/rendering/renderer_rd/pipeline_cache_rd.h"
