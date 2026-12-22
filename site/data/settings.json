@@ -4911,6 +4911,32 @@
    "topic": "Shore"
   },
   {
+   "name": "Breakers off the main thread",
+   "settings": [
+    "physics/physx_3d/water/breakers_thread"
+   ],
+   "note": "",
+   "what": "plunging lips are built on the surface's own thread.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Shore"
+  },
+  {
+   "name": "Breakers on the GPU",
+   "settings": [
+    "physics/physx_3d/water/breakers_gpu",
+    "breakers_gpu_samples",
+    "breakers_gpu_root",
+    "breakers_gpu_splash",
+    "breakers_crest_spacing"
+   ],
+   "note": "",
+   "what": "plunging lips shaped on the GPU, with roots on the drawn surface and splash-up ahead of each landing jet.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Shore"
+  },
+  {
    "name": "Shore wetness",
    "settings": [
     "contact_wetness"
