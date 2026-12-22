@@ -32,6 +32,7 @@
 
 #include "audio_driver_opensl.h"
 
+#include "core/input/haptics.h"
 #include "core/os/main_loop.h"
 #include "core/os/mutex.h"
 #include "drivers/unix/os_unix.h"
@@ -63,6 +64,16 @@ private:
 	mutable String remote_fs_dir;
 
 	AudioDriverOpenSL audio_driver_android;
+	// Output pause reasons: app focus (PiP keeps playing), audio focus loss, headphones pulled (AudioSession).
+	bool audio_paused_by_app = false;
+	bool audio_paused_by_focus_loss = false;
+	bool audio_paused_by_route = false;
+	void _update_audio_pause();
+
+	// Haptics device info, read once from Java (core/input/haptics.h).
+	mutable bool haptics_info_loaded = false;
+	mutable Haptics::AndroidDeviceInfo haptics_info;
+	const Haptics::AndroidDeviceInfo &_get_haptics_info() const;
 
 	MainLoop *main_loop = nullptr;
 
@@ -187,6 +198,21 @@ public:
 	virtual Error move_to_trash(const String &p_path) override;
 
 	void vibrate_handheld(int p_duration_ms, float p_amplitude = -1.0) override;
+
+	virtual uint32_t get_haptics_capabilities() const override;
+	virtual bool haptics_is_primitive_supported(int p_primitive) const override;
+	virtual bool haptics_is_low_power_mode() const override;
+	virtual bool haptics_play_preset(int p_preset, float p_scale) override;
+	virtual bool haptics_play_pattern(int p_id, const HapticPattern &p_pattern, float p_scale) override;
+	virtual void haptics_stop(int p_id) override;
+	virtual void haptics_stop_all() override;
+
+	virtual bool audio_session_is_supported() const override { return true; }
+	virtual void audio_session_set_category(int p_category, uint32_t p_options) override;
+	virtual bool audio_session_is_other_audio_playing() const override;
+	virtual int audio_session_get_output_route() const override;
+	virtual void audio_session_set_output_paused(bool p_paused) override;
+	void on_audio_session_interruption(bool p_began, bool p_should_resume);
 
 	virtual String get_config_path() const override;
 

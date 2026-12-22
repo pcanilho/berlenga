@@ -1,0 +1,175 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="AudioSession" inherits="Object" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+	<brief_description>
+		How a mobile game shares the device's audio: category, interruptions, output routes and other apps' audio.
+	</brief_description>
+	<description>
+		The [AudioSession] singleton follows Apple's audio session guidance on iOS and Android's audio focus rules, with one API. Change the category at runtime with [method set_category], react to calls and other apps with [signal interruption_began] and [signal interruption_ended], to headphones and Bluetooth with [signal route_changed], and to the player's own music with [signal secondary_audio_hint_changed]. While another app holds the audio, the engine's output stops and starts again when it is back, on both platforms.
+		The startup category comes from [member ProjectSettings.audio/general/ios/session_category] and [member ProjectSettings.audio/general/android/session_category]. On Android, Ambient takes no audio focus, so the player's music keeps playing. On desktop and the web every call does nothing and [method is_supported] returns [code]false[/code].
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="get_category" qualifiers="const">
+			<return type="int" enum="AudioSession.Category" />
+			<description>
+				Returns the current category.
+			</description>
+		</method>
+		<method name="get_category_options" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the current [enum CategoryOptions] flags.
+			</description>
+		</method>
+		<method name="get_output_route" qualifiers="const">
+			<return type="int" enum="AudioSession.Route" />
+			<description>
+				Returns where audio plays now. Before Android 13 this is the most likely device, since Android has no routing query there.
+			</description>
+		</method>
+		<method name="get_secondary_audio_hint" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] while another app's audio plays and the game should silence its own music (iOS [code]secondaryAudioShouldBeSilencedHint[/code]; on Android while the system ducks the game).
+			</description>
+		</method>
+		<method name="is_interrupted" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] between [signal interruption_began] and [signal interruption_ended].
+			</description>
+		</method>
+		<method name="is_other_audio_playing" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] if another app plays audio. On Android without audio focus this asks whether any music is active, which can include the game's own output.
+			</description>
+		</method>
+		<method name="is_output_paused" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] while output is paused because headphones were unplugged (see [member ProjectSettings.audio/general/mobile/pause_on_headphones_unplugged]).
+			</description>
+		</method>
+		<method name="is_supported" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] on iOS and Android.
+			</description>
+		</method>
+		<method name="resume_output">
+			<return type="void" />
+			<description>
+				Starts output again after a pause for unplugged headphones.
+			</description>
+		</method>
+		<method name="set_category">
+			<return type="void" />
+			<param index="0" name="category" type="int" enum="AudioSession.Category" />
+			<param index="1" name="options" type="int" default="0" />
+			<description>
+				Sets the category at runtime. On iOS this sets the [code]AVAudioSession[/code] category; on Android it picks the audio focus request: none for Ambient, a duckable transient request with [constant OPTION_DUCK_OTHERS], an exclusive one for Record, full focus otherwise.
+			</description>
+		</method>
+	</methods>
+	<signals>
+		<signal name="interruption_began">
+			<description>
+				Emitted when a call, alarm or another app takes the audio. The engine's output stops.
+			</description>
+		</signal>
+		<signal name="interruption_ended">
+			<param index="0" name="should_resume" type="bool" />
+			<description>
+				Emitted when the interruption is over and output plays again. [param should_resume] is the platform's advice on resuming playback the player had going (iOS 27 resumption recommendation, the legacy should-resume flag, or Android focus coming back).
+			</description>
+		</signal>
+		<signal name="route_changed">
+			<param index="0" name="reason" type="int" />
+			<description>
+				Emitted when the output device changes. [constant ROUTE_CHANGE_OLD_DEVICE_UNAVAILABLE] means headphones were pulled out.
+			</description>
+		</signal>
+		<signal name="secondary_audio_hint_changed">
+			<param index="0" name="silence" type="bool" />
+			<description>
+				Emitted when the player's own music starts or stops. By default the bus named in [member ProjectSettings.audio/general/mobile/silence_bus_on_other_audio] is muted while [param silence] is [code]true[/code].
+			</description>
+		</signal>
+	</signals>
+	<constants>
+		<constant name="CATEGORY_AMBIENT" value="0" enum="Category">
+			Mixes with other audio and follows the silent switch on iOS; takes no audio focus on Android.
+		</constant>
+		<constant name="CATEGORY_MULTI_ROUTE" value="1" enum="Category">
+			iOS multi-route output. Full audio focus on Android.
+		</constant>
+		<constant name="CATEGORY_PLAY_AND_RECORD" value="2" enum="Category">
+			Plays and records (voice chat). Full audio focus on Android.
+		</constant>
+		<constant name="CATEGORY_PLAYBACK" value="3" enum="Category">
+			Plays with the silent switch on and other audio stopped. Full audio focus on Android.
+		</constant>
+		<constant name="CATEGORY_RECORD" value="4" enum="Category">
+			Records only. Exclusive transient audio focus on Android.
+		</constant>
+		<constant name="CATEGORY_SOLO_AMBIENT" value="5" enum="Category">
+			Follows the silent switch and stops other audio. Full audio focus on Android.
+		</constant>
+		<constant name="CATEGORY_MAX" value="6" enum="Category">
+			Number of categories.
+		</constant>
+		<constant name="OPTION_MIX_WITH_OTHERS" value="1" enum="CategoryOptions">
+			iOS: mix with other apps' audio.
+		</constant>
+		<constant name="OPTION_DUCK_OTHERS" value="2" enum="CategoryOptions">
+			Lower other apps' audio while the game plays (iOS duck-others; Android duckable transient focus).
+		</constant>
+		<constant name="ROUTE_UNKNOWN" value="0" enum="Route">
+			No output, or unknown.
+		</constant>
+		<constant name="ROUTE_SPEAKER" value="1" enum="Route">
+			The built-in speaker.
+		</constant>
+		<constant name="ROUTE_WIRED_HEADPHONES" value="2" enum="Route">
+			Wired headphones or headset.
+		</constant>
+		<constant name="ROUTE_BLUETOOTH" value="3" enum="Route">
+			A Bluetooth device.
+		</constant>
+		<constant name="ROUTE_AIRPLAY_CAST" value="4" enum="Route">
+			AirPlay, or a cast or remote output.
+		</constant>
+		<constant name="ROUTE_USB" value="5" enum="Route">
+			A USB audio device.
+		</constant>
+		<constant name="ROUTE_HDMI" value="6" enum="Route">
+			HDMI.
+		</constant>
+		<constant name="ROUTE_RECEIVER" value="7" enum="Route">
+			The phone's earpiece.
+		</constant>
+		<constant name="ROUTE_OTHER" value="8" enum="Route">
+			Another device, such as car audio.
+		</constant>
+		<constant name="ROUTE_CHANGE_UNKNOWN" value="0" enum="RouteChangeReason">
+			The platform gave no reason.
+		</constant>
+		<constant name="ROUTE_CHANGE_NEW_DEVICE" value="1" enum="RouteChangeReason">
+			A new output device became available.
+		</constant>
+		<constant name="ROUTE_CHANGE_OLD_DEVICE_UNAVAILABLE" value="2" enum="RouteChangeReason">
+			The previous output device went away, such as headphones pulled out.
+		</constant>
+		<constant name="ROUTE_CHANGE_CATEGORY_CHANGE" value="3" enum="RouteChangeReason">
+			The category changed.
+		</constant>
+		<constant name="ROUTE_CHANGE_OVERRIDE" value="4" enum="RouteChangeReason">
+			The output was overridden (iOS).
+		</constant>
+		<constant name="ROUTE_CHANGE_OTHER" value="5" enum="RouteChangeReason">
+			Another reason.
+		</constant>
+	</constants>
+</class>

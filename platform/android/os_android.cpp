@@ -42,7 +42,9 @@
 #endif
 
 #include "core/config/engine.h"
+#include "core/config/project_settings.h"
 #include "core/extension/gdextension_manager.h"
+#include "core/input/haptic_pattern.h"
 #include "core/input/input.h"
 #include "core/io/xml_parser.h"
 #include "core/os/main_loop.h"
@@ -52,6 +54,7 @@
 #include "drivers/unix/file_access_unix.h"
 #include "main/main.h"
 #include "scene/main/scene_tree.h"
+#include "servers/audio/audio_session.h"
 #include "servers/rendering/rendering_server.h"
 
 #ifdef TOOLS_ENABLED
@@ -363,6 +366,14 @@ void OS_Android::main_loop_begin() {
 		main_loop->initialize();
 	}
 
+	// Audio focus at startup (AudioSession). Ambient, the default, asks for none, as before.
+	const int category = CLAMP(int(GLOBAL_GET("audio/general/android/session_category")), 0, int(AudioSession::CATEGORY_MAX) - 1);
+	const int options = bool(GLOBAL_GET("audio/general/android/duck_others")) ? AudioSession::OPTION_DUCK_OTHERS : 0;
+	if (AudioSession::get_singleton()) {
+		AudioSession::get_singleton()->notify_category_applied(AudioSession::Category(category), options);
+	}
+	godot_java->audio_session_start(category, options);
+
 #ifdef TOOLS_ENABLED
 	if (Engine::get_singleton()->is_editor_hint()) {
 		GameViewPlugin *game_view_plugin = _get_game_view_plugin();
@@ -442,7 +453,11 @@ void OS_Android::main_loop_focusout() {
 	}
 
 	// Only pause when we are not in PiP mode.
-	audio_driver_android.set_pause(!DisplayServerAndroid::get_singleton()->is_in_pip_mode());
+	audio_paused_by_app = !DisplayServerAndroid::get_singleton()->is_in_pip_mode();
+	_update_audio_pause();
+
+	// Haptics stop with the app.
+	haptics_stop_all();
 }
 
 void OS_Android::main_loop_focusin() {
@@ -450,7 +465,137 @@ void OS_Android::main_loop_focusin() {
 	if (OS::get_singleton()->get_main_loop()) {
 		OS::get_singleton()->get_main_loop()->notification(MainLoop::NOTIFICATION_APPLICATION_FOCUS_IN);
 	}
-	audio_driver_android.set_pause(false);
+	audio_paused_by_app = false;
+	_update_audio_pause();
+
+	// Apps targeting API 35+ can only take audio focus while on top: ask again now.
+	godot_java->audio_session_on_resume();
+}
+
+void OS_Android::_update_audio_pause() {
+	audio_driver_android.set_pause(audio_paused_by_app || audio_paused_by_focus_loss || audio_paused_by_route);
+}
+
+// Audio session (servers/audio/audio_session.h).
+
+void OS_Android::audio_session_set_category(int p_category, uint32_t p_options) {
+	godot_java->audio_session_set_category(p_category, int(p_options));
+}
+
+bool OS_Android::audio_session_is_other_audio_playing() const {
+	return godot_java->audio_session_is_other_audio_playing();
+}
+
+int OS_Android::audio_session_get_output_route() const {
+	return godot_java->audio_session_get_output_route();
+}
+
+void OS_Android::audio_session_set_output_paused(bool p_paused) {
+	audio_paused_by_route = p_paused;
+	_update_audio_pause();
+}
+
+void OS_Android::on_audio_session_interruption(bool p_began, bool p_should_resume) {
+	// Same as iOS: output stops while another app holds audio focus, and starts again when it comes back.
+	audio_paused_by_focus_loss = p_began;
+	_update_audio_pause();
+	AudioSession *session = AudioSession::get_singleton();
+	if (session) {
+		if (p_began) {
+			session->notify_interruption_began();
+		} else {
+			session->notify_interruption_ended(p_should_resume);
+		}
+	}
+}
+
+// Haptics (core/input/haptics.h).
+
+const Haptics::AndroidDeviceInfo &OS_Android::_get_haptics_info() const {
+	if (!haptics_info_loaded) {
+		haptics_info_loaded = true;
+		const Vector<int> raw = godot_java->haptics_device_info();
+		// Layout: GodotHaptics.INFO_*.
+		if (raw.size() >= 18) {
+			haptics_info.has_vibrator = raw[0] != 0;
+			haptics_info.amplitude_control = raw[1] != 0;
+			haptics_info.sdk = raw[2];
+			haptics_info.primitive_mask = uint32_t(raw[3]);
+			for (int i = 0; i < Haptics::PRIMITIVE_MAX; i++) {
+				haptics_info.primitive_duration_ms[i] = raw[4 + i];
+			}
+			haptics_info.envelopes = raw[13] != 0;
+			haptics_info.envelope_max_points = raw[14];
+			haptics_info.envelope_min_point_ms = raw[15];
+			haptics_info.envelope_max_point_ms = raw[16];
+			haptics_info.envelope_max_duration_ms = raw[17];
+		}
+	}
+	return haptics_info;
+}
+
+uint32_t OS_Android::get_haptics_capabilities() const {
+	const Haptics::AndroidDeviceInfo &info = _get_haptics_info();
+	if (!info.has_vibrator) {
+		return 0;
+	}
+	uint32_t caps = Haptics::CAPABILITY_VIBRATE | Haptics::CAPABILITY_PRESETS | Haptics::CAPABILITY_PATTERNS;
+	if (info.amplitude_control && info.sdk >= 26) {
+		caps |= Haptics::CAPABILITY_AMPLITUDE | Haptics::CAPABILITY_ENVELOPES;
+	}
+	if (info.sdk >= 31 && info.primitive_mask != 0) {
+		caps |= Haptics::CAPABILITY_TRANSIENTS;
+	}
+	if (info.sdk >= 36 && info.envelopes) {
+		caps |= Haptics::CAPABILITY_SHARPNESS | Haptics::CAPABILITY_ENVELOPES;
+	}
+	return caps;
+}
+
+bool OS_Android::haptics_is_primitive_supported(int p_primitive) const {
+	const Haptics::AndroidDeviceInfo &info = _get_haptics_info();
+	return info.sdk >= 31 && p_primitive > 0 && p_primitive < Haptics::PRIMITIVE_MAX && (info.primitive_mask & (1u << p_primitive));
+}
+
+bool OS_Android::haptics_is_low_power_mode() const {
+	return godot_java->haptics_is_power_save_mode();
+}
+
+bool OS_Android::haptics_play_preset(int p_preset, float p_scale) {
+	const Haptics::AndroidDeviceInfo &info = _get_haptics_info();
+	if (!info.has_vibrator) {
+		return false;
+	}
+	// Below API 33 vibrations have no touch usage, so the user's touch-feedback switch would not apply: use View
+	// haptic feedback there (it follows that switch).
+	if (info.sdk < 33) {
+		return godot_java->haptics_perform_feedback(p_preset);
+	}
+	Ref<HapticPattern> pattern = Haptics::get_singleton()->get_preset_pattern(Haptics::Preset(p_preset));
+	return pattern.is_valid() && haptics_play_pattern(0, **pattern, p_scale);
+}
+
+bool OS_Android::haptics_play_pattern(int p_id, const HapticPattern &p_pattern, float p_scale) {
+	const Haptics::AndroidPlan plan = Haptics::translate_for_android(p_pattern, p_scale, _get_haptics_info());
+	const int usage = p_pattern.get_usage();
+	switch (plan.kind) {
+		case Haptics::AndroidPlan::KIND_COMPOSITION:
+			return godot_java->haptics_play_composition(p_id, plan.primitives, plan.scales, plan.delays_ms, usage);
+		case Haptics::AndroidPlan::KIND_ENVELOPE:
+			return godot_java->haptics_play_envelope(p_id, plan.initial_sharpness, plan.intensities, plan.sharpnesses, plan.durations_ms, usage);
+		case Haptics::AndroidPlan::KIND_WAVEFORM:
+			return godot_java->haptics_play_waveform(p_id, plan.timings_ms, plan.amplitudes, usage);
+		default:
+			return false;
+	}
+}
+
+void OS_Android::haptics_stop(int p_id) {
+	godot_java->haptics_stop(p_id);
+}
+
+void OS_Android::haptics_stop_all() {
+	godot_java->haptics_stop_all();
 }
 
 Error OS_Android::shell_open(const String &p_uri) {
