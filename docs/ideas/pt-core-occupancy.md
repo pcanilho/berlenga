@@ -258,6 +258,60 @@ A/B measures it instead of the model below.
   register count. The 4090 run's `BERLENGA_PIPELINE_STATS=1` (PR 488) prints both pipelines' raygen registers, labelled
   by spec flags (bit 25 set on the bounce variant).
 
+## Form B as built (22 Dec)
+
+Paulo asked for all work that is not blocked to start, without overnight pauses (22 Dec). So Form B is built ahead of
+sizing on top of Form A, off by default, and the 4090 A/B measures it.
+
+Sources checked first (22 Dec): the SIGGRAPH 2026 Advances list (ORCA and MW4's variable rate ray tracing, no wavefront
+talk), the `VK_EXT_ray_tracing_invocation_reorder` proposal (hit objects only from ray queries, no hit object from raw
+data, and it calls compute "not ideal for reordering"), arXiv 2605.27323 (wavefront +16% with Vulkan ray queries), RE
+Engine at GDC 2026 (compute plus ray queries, one dispatch per bounce). Laine, Karras and Aila (HPG 2013) is the
+background. No newer source describes a different shape, so the plan below stands, with the changes listed.
+
+- **Setting.** `rendering/pathtracing/path_core` 2. Read every frame, so one launch takes all three sides of an A/B.
+- **Passes.** Form A's camera and finish passes. Each bounce, per band of whole rows:
+  1. **Extend** (raytracing list). The wavefront raygen variant (sample mode field 2) runs Form A's bounce segment up
+     to its trace with payload `hit_t` set to `RT_WF_RECORD_T`. A closest hit seeing that value writes its built-ins
+     (instance, geometry, primitive, cluster, hit kind, t, attributes, both transforms, the world ray, the swept-sphere
+     values) and the payload into the path queue, and returns. The raygen marks the path as waiting (status bit 11)
+     and returns without parking. A miss goes on and parks as in Form A.
+  2. **Sort** (three compute lists, `raytracing_path_sort.glsl`). A counting sort of the band's waiting paths by key,
+     hit group slot times two plus the bounce hit group bit: count, an exclusive scan that also writes each key's
+     indirect dispatch, and a scatter.
+  3. **Shade** (one compute list). One kernel a key: the hit group's own closest hit source compiled as a compute
+     shader (`RT_STAGE_SHADE`), its built-ins macro-mapped to globals loaded from the record, with the specialization
+     constants the raytracing pipeline gives that hit group's camera or bounce record. Its register count is that
+     material's own, the occupancy lever. A compute shader cannot trace, so the hit's two kinds of rays wait: the
+     sky's visibility ray (the hit keeps its light both with the ray blocked and with it through) and the queued
+     shadow rays (`shadow_resolve_at_end`'s queue, stored with the radiance, the light scale and the random state).
+  4. **Resume** (raytracing list). The same variant redoes the segment up to its trace from the parked state (the same
+     numbers), takes the shaded payload in place of the trace, traces the sky ray (picks the blocked or the through
+     radiance) and the shadow queue exactly as `rt_shadow_resolve()` would, and runs the rest of the segment and parks.
+- **Changes from the plan.**
+  - Extend uses the raytracing pipeline with a record branch in every closest hit, not ray queries: any-hits (alpha,
+    grass back light) and SER keep working, and no new pipeline is needed. The branch is one compare before the hit's
+    work.
+  - The radiance cache's early end is not sorted out first: the hit's own closest hit code makes that call, as today.
+  - Connect is part of resume, in the raygen, because the closest hit's own rays come from a hit shader's state.
+- **Path queue.** Form A's planes (57 words a path whatever the cache records, so the wavefront region has a fixed
+  place), then a header (count, offset and cursor for 8192 keys), then the sorted locals and 79 fields a path for a band
+  of up to 524,288 paths (bands of whole rows). At 1920x1080: 473 MB of planes plus 168 MB. A separate 96 KB buffer
+  holds the kernels' indirect dispatches. No new set-0 binding, no rt_param, no RT_FLAG bit: the sample mode field
+  value 2 and launch band word 7 (the band's plane size) carry it.
+- **Kernels.** Built on a worker for every hit group the wavefront variant's pipeline holds, again whenever that
+  pipeline changes. Until they are built, or if one fails to compile (logged with `PT_PIPELINE wavefront kernels`),
+  the bounce passes run as Form A's.
+- **Runs as Form A instead** with inline shadow rays, a debug view, the timing heatmap, `shadow_single_site` or
+  `shadow_resolve_at_end` off, or simulated gas in the frame (the kernels' sky ray assumes no gas).
+- **Proof on lavapipe** (materials bench, 320x180, 1 spp, 24 frames, SER off):
+  - Form B is byte-identical to the megakernel on clearcoat (and to Form A), backlight, transmission, water
+    (medium), mirrors and subsurface. The bench's defaults have the radiance cache, light
+    visibility memory and bounce hit groups on.
+- **4090 job.** `pc-jobs/next-batch-path-wavefront.md`: in-launch A/B of path_core 0, 1 and 2 on the storm meadow,
+  with per-pass timestamps (`PT Path Extend/Shade/Resume N`), `BERLENGA_PIPELINE_STATS=1` (the shade kernels' own
+  registers) and `RD_MEMORY_REPORT=1`.
+
 ## Sizing it from the 13 Dec 4090 run
 
 The run (`pc-jobs/plan-lean-13dec.md`) already holds what is needed. Nothing new has to be queued for sizing.

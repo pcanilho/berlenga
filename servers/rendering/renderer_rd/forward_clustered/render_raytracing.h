@@ -54,6 +54,7 @@
 #include "servers/rendering/renderer_rd/shaders/raytracing/tet_cage_transforms.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/multimesh_tlas_records.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/rest_records_compact.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/raytracing/raytracing_path_sort.glsl.gen.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/rendering_server_types.h"
 #include "servers/rendering/rendering_device.h"
@@ -1642,6 +1643,13 @@ struct RTViewportState {
 	RID path_queue_buffer;
 	uint32_t path_queue_paths = 0;
 	uint64_t path_queue_bytes = 0;
+	// rendering/pathtracing/path_core 2 (the wavefront): the paths a band of its passes takes (the queue holds its region
+	// after the planes, RenderRaytracing::RT_PATH_WAVEFRONT_*; 0 while unused), its shade kernels' indirect dispatches,
+	// this frame's set-0 uniforms (its kernels' sets are made from them), and whether simulated gas is in this frame.
+	uint32_t path_wf_capacity = 0;
+	RID path_wf_args_buffer;
+	Vector<RD::Uniform> scene_uniforms;
+	bool volume_active = false;
 	// The buffer also holds ORCA's per-frame map after the cells (RenderRaytracing::orca_wanted()).
 	bool radiance_cache_has_orca = false;
 	// Water caustics map (binding 46): made when first enabled, kept.
@@ -2215,6 +2223,15 @@ private:
 	uint64_t rest_live_next_ticket = 0;
 	RID rest_live_count_buffer;
 	uint32_t rest_live_count_capacity = 0;
+	// rendering/pathtracing/path_core 2's sort (raytracing_path_sort.glsl), and the bindless set of each shade kernel's
+	// shader (BindlessBlock::create_uniform_set(): the block releases them when it swaps).
+	struct PathSortShader {
+		RaytracingPathSortShaderRD shader;
+		RID version;
+		RID version_shader;
+		RID pipeline;
+	} path_sort_shader;
+	HashMap<RID, RID> path_wf_bindless_sets;
 	struct RestCompactShader {
 		RestRecordsCompactShaderRD shader;
 		RID version;
@@ -2878,6 +2895,24 @@ public:
 	// The path queue's words a path: the raygen's RT_PQ_BASE_WORDS and RT_PQ_RECORD_WORDS a radiance cache record.
 	static constexpr uint32_t RT_PATH_QUEUE_BASE_WORDS = 33;
 	static constexpr uint32_t RT_PATH_QUEUE_RECORD_WORDS = 6;
+	// rendering/pathtracing/path_core 2 (docs/ideas/pt-core-occupancy.md, Form B): the bounce passes as a wavefront, each
+	// bounce of a band of rows in four steps: extend (trace, the closest hit records its hit), sort by hit group, one
+	// compute shade kernel a hit group, resume (the rays the kernels cannot trace, then the segment's end). Path core 1's
+	// conditions, and none of what the kernels leave out: inline shadow rays, a debug view or the timing heatmap; the
+	// closest hit's shadow rays traced at its end (shadow_single_site, shadow_resolve_at_end). Simulated gas is checked a
+	// frame at a time (render_forward_clustered_pt.cpp).
+	static bool path_wavefront_wanted(uint32_t p_rt_flags);
+	// Its region of the path queue (raytracing_common_inc.glsl RT_WF_*): after the planes of RT_PATH_WAVEFRONT_PLANE_WORDS
+	// a path, a header of RT_PATH_WAVEFRONT_HEADER_WORDS, then 1 + RT_PATH_WAVEFRONT_FIELDS planes of a band's paths.
+	static constexpr uint32_t RT_PATH_WAVEFRONT_PLANE_WORDS = RT_PATH_QUEUE_BASE_WORDS + 4 * RT_PATH_QUEUE_RECORD_WORDS; // RT_PQ_FULL_WORDS
+	static constexpr uint32_t RT_PATH_WAVEFRONT_KEYS = 8192; // RT_WF_KEYS: two a hit group slot
+	static constexpr uint32_t RT_PATH_WAVEFRONT_HEADER_WORDS = 3 * RT_PATH_WAVEFRONT_KEYS; // RT_WF_HDR_WORDS
+	static constexpr uint32_t RT_PATH_WAVEFRONT_FIELDS = 79; // RT_WF_FIELDS
+	// A band's paths at most: 512 Ki, 162 MiB of fields (half a 1080p frame, the whole of a 0.67-scale one).
+	static constexpr uint32_t RT_PATH_WAVEFRONT_BAND_PATHS = 1u << 19;
+	// The sort of one band's recorded hits (raytracing_path_sort.glsl), then its shade kernels (p_band: the launch
+	// band the kernels read, as the band's extend pass had it). After the extend pass's raytracing list, before resume.
+	void path_wavefront_sort_and_shade(RTViewportState *p_state, uint32_t p_wf_flags, const uint32_t *p_band, uint32_t p_band_size, uint32_t p_paths);
 	// The radiance map's time-sliced band (async-sky.md) runs beside the trace instead of ahead of it.
 	static bool sky_band_beside_trace_wanted();
 	RID rt_get_sky_mask_source(RenderSceneBuffersRD *p_render_buffers) const; // Weight view, alpha swizzled into red.
