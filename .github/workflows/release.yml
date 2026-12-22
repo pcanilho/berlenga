@@ -288,6 +288,16 @@ jobs:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
       SHORT: ${{ needs.check.outputs.short }}
     steps:
+      # A self-hosted Mac (a laptop) must not sleep mid-build: a sleep stalled a build for 15 min and the job was
+      # cancelled (22 Dec). caffeinate holds display, idle, disk and system sleep off for 6 h from each job's start,
+      # covering the job and the gap to the next one; an empty RUNNER_TRACKING_ID keeps the runner's orphan cleanup
+      # from killing it when the job ends, so queued Mac jobs still find the runner awake.
+      - name: Keep the Mac awake
+        if: inputs.mac_runner == 'self-hosted'
+        run: |
+          RUNNER_TRACKING_ID= nohup caffeinate -dimsu -t 21600 > /dev/null 2>&1 &
+          pmset -g assertions | grep -i caffeinate | head -3 || true
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -789,6 +799,16 @@ jobs:
     env:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
     steps:
+      # A self-hosted Mac (a laptop) must not sleep mid-build: a sleep stalled a build for 15 min and the job was
+      # cancelled (22 Dec). caffeinate holds display, idle, disk and system sleep off for 6 h from each job's start,
+      # covering the job and the gap to the next one; an empty RUNNER_TRACKING_ID keeps the runner's orphan cleanup
+      # from killing it when the job ends, so queued Mac jobs still find the runner awake.
+      - name: Keep the Mac awake
+        if: inputs.mac_runner == 'self-hosted'
+        run: |
+          RUNNER_TRACKING_ID= nohup caffeinate -dimsu -t 21600 > /dev/null 2>&1 &
+          pmset -g assertions | grep -i caffeinate | head -3 || true
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
