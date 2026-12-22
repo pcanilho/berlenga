@@ -1,6 +1,6 @@
 {
 "lines": {
-"lighting#4096-lights": "????",
+"lighting#4096-lights": "YNNN",
 "lighting#emissive-surfaces-as-lights": "YNNN",
 "lighting#light-visibility-memory": "YNNN",
 "lighting#radiance-cache": "YNNN",
@@ -9,21 +9,21 @@
 "lighting#indirect-light-reuse": "YNNN",
 "lighting#inline-shadow-rays": "YNNN",
 "lighting#shadow-roulette": "YNNN",
-"lighting#flickering-lights": "????",
-"lighting#cached-far-sun-shadows": "????",
-"lighting#bounced-light-on-mobile": "?YYN",
-"materials#back-lighting": "YNNN",
-"materials#transmission": "YNNN",
-"materials#raster-refraction-through-solids": "N???",
-"materials#clearcoat": "YNNN",
+"lighting#flickering-lights": "YYYY",
+"lighting#cached-far-sun-shadows": "NYNN",
+"lighting#bounced-light-on-mobile": "NYYN",
+"materials#back-lighting": "YYYY",
+"materials#transmission": "YYYY",
+"materials#raster-refraction-through-solids": "NYYY",
+"materials#clearcoat": "YYYY",
 "materials#subsurface-scattering": "YNNN",
-"materials#wet-surfaces": "????",
-"exposure#histogram-metering": "?YYN",
-"exposure#dark-scene-key": "????",
-"exposure#local-exposure": "????",
-"exposure#natural-vignetting": "????",
+"materials#wet-surfaces": "YYYY",
+"exposure#histogram-metering": "YYYN",
+"exposure#dark-scene-key": "YYYN",
+"exposure#local-exposure": "YYYN",
+"exposure#natural-vignetting": "YYYN",
 "exposure#hdr-output": "YYYN",
-"dlss-ray-reconstruction#pixel-antialiasing": "????",
+"dlss-ray-reconstruction#pixel-antialiasing": "YNNN",
 "dlss-ray-reconstruction#curved-mirror-motion": "YNNN",
 "terrain#mountain-generation": "????",
 "terrain#world-cache": "YYYY",
@@ -254,50 +254,50 @@
 "trees#leaf-flutter": "????",
 "trees#far-wind": "????",
 "trees#colliders-and-touch": "????",
-"weather#weather-map": "????",
-"weather#wind": "????",
-"weather#wind-over-terrain": "????",
-"weather#wind-near-the-ground": "????",
-"weather#season-state": "????",
-"weather#late-frost": "????",
-"weather#storms": "????",
-"weather#falling-rain": "????",
-"weather#rain-or-snow-by-height": "????",
-"weather#lake-effect-snow": "????",
-"weather#lightning-and-thunder": "????",
-"weather#height-fog": "????",
-"weather#precipitation-haze": "????",
-"weather#haze-and-cloud-shadow-in-fog": "????",
-"weather#volumetric-fog-on-mobile": "?YYN",
-"weather#shafts-across-the-sky": "????",
+"weather#weather-map": "YYYY",
+"weather#wind": "YYYY",
+"weather#wind-over-terrain": "YYYY",
+"weather#wind-near-the-ground": "YYYY",
+"weather#season-state": "YYYY",
+"weather#late-frost": "YYYY",
+"weather#storms": "YYYY",
+"weather#falling-rain": "YYYY",
+"weather#rain-or-snow-by-height": "YYYY",
+"weather#lake-effect-snow": "YYYY",
+"weather#lightning-and-thunder": "YYYY",
+"weather#height-fog": "YYYN",
+"weather#precipitation-haze": "YYYY",
+"weather#haze-and-cloud-shadow-in-fog": "YYYN",
+"weather#volumetric-fog-on-mobile": "YYYN",
+"weather#shafts-across-the-sky": "YYYY",
 "weather#path-traced-haze": "YNNN",
-"weather#dust-storms": "????",
-"weather#smoke-haze": "????",
-"weather#wet-surfaces-and-puddles": "????",
-"weather#raindrop-rings": "????",
-"weather#runoff": "????",
-"weather#dew-and-frost": "????",
-"weather#ground-mist": "????",
-"weather#fog-drip": "????",
-"weather#sea-spray": "????",
-"weather#wet-tracks": "????",
-"weather#contact-wetness": "????",
-"weather#rain-on-rock": "????",
-"weather#air-temperature": "????",
-"weather#followers": "????",
-"sky-and-clouds#sun-and-moon-clock": "????",
-"sky-and-clouds#sky-atmosphere": "????",
-"sky-and-clouds#night-sky": "????",
-"sky-and-clouds#city-skyglow": "????",
-"sky-and-clouds#eye-adaptation": "????",
-"sky-and-clouds#night-vision": "????",
-"sky-and-clouds#cloud-layer": "????",
-"sky-and-clouds#clouds-that-never-repeat": "????",
-"sky-and-clouds#evolving-clouds": "????",
-"sky-and-clouds#cloud-reprojection": "????",
-"sky-and-clouds#cloud-shadows": "????",
-"sky-and-clouds#sky-light-under-clouds": "????",
-"sky-and-clouds#sun-projector": "????",
+"weather#dust-storms": "YYYY",
+"weather#smoke-haze": "YYYY",
+"weather#wet-surfaces-and-puddles": "YYYY",
+"weather#raindrop-rings": "YYYN",
+"weather#runoff": "YYYY",
+"weather#dew-and-frost": "YYYY",
+"weather#ground-mist": "YYYN",
+"weather#fog-drip": "YYYY",
+"weather#sea-spray": "YYYY",
+"weather#wet-tracks": "YYYY",
+"weather#contact-wetness": "YYYY",
+"weather#rain-on-rock": "YYYY",
+"weather#air-temperature": "YYYY",
+"weather#followers": "YYYN",
+"sky-and-clouds#sun-and-moon-clock": "YYYY",
+"sky-and-clouds#sky-atmosphere": "YYYY",
+"sky-and-clouds#night-sky": "YYYY",
+"sky-and-clouds#city-skyglow": "YYYY",
+"sky-and-clouds#eye-adaptation": "YYYY",
+"sky-and-clouds#night-vision": "YYYN",
+"sky-and-clouds#cloud-layer": "YYYY",
+"sky-and-clouds#clouds-that-never-repeat": "YYYY",
+"sky-and-clouds#evolving-clouds": "YYYY",
+"sky-and-clouds#cloud-reprojection": "YYYN",
+"sky-and-clouds#cloud-shadows": "YYYN",
+"sky-and-clouds#sky-light-under-clouds": "YYYY",
+"sky-and-clouds#sun-projector": "YYYN",
 "water#shadows-on-water": "????",
 "water#refraction": "YNNN",
 "water#two-layer-refraction": "?Y?N",
@@ -489,6 +489,13 @@
 {
 "page": "lighting",
 "title": "Lighting",
+"name": "4096 lights",
+"id": "4096-lights",
+"r": "YNNN"
+},
+{
+"page": "lighting",
+"title": "Lighting",
 "name": "Emissive surfaces as lights",
 "id": "emissive-surfaces-as-lights",
 "r": "YNNN"
@@ -545,37 +552,51 @@
 {
 "page": "lighting",
 "title": "Lighting",
+"name": "Flickering lights",
+"id": "flickering-lights",
+"r": "YYYY"
+},
+{
+"page": "lighting",
+"title": "Lighting",
+"name": "Cached far sun shadows",
+"id": "cached-far-sun-shadows",
+"r": "NYNN"
+},
+{
+"page": "lighting",
+"title": "Lighting",
 "name": "Bounced light on Mobile",
 "id": "bounced-light-on-mobile",
-"r": "?YYN"
+"r": "NYYN"
 },
 {
 "page": "materials",
 "title": "Materials",
 "name": "Back lighting",
 "id": "back-lighting",
-"r": "YNNN"
+"r": "YYYY"
 },
 {
 "page": "materials",
 "title": "Materials",
 "name": "Transmission",
 "id": "transmission",
-"r": "YNNN"
+"r": "YYYY"
 },
 {
 "page": "materials",
 "title": "Materials",
 "name": "Raster refraction through solids",
 "id": "raster-refraction-through-solids",
-"r": "N???"
+"r": "NYYY"
 },
 {
 "page": "materials",
 "title": "Materials",
 "name": "Clearcoat",
 "id": "clearcoat",
-"r": "YNNN"
+"r": "YYYY"
 },
 {
 "page": "materials",
@@ -585,11 +606,39 @@
 "r": "YNNN"
 },
 {
+"page": "materials",
+"title": "Materials",
+"name": "Wet surfaces",
+"id": "wet-surfaces",
+"r": "YYYY"
+},
+{
 "page": "exposure",
 "title": "Exposure",
 "name": "Histogram metering",
 "id": "histogram-metering",
-"r": "?YYN"
+"r": "YYYN"
+},
+{
+"page": "exposure",
+"title": "Exposure",
+"name": "Dark-scene key",
+"id": "dark-scene-key",
+"r": "YYYN"
+},
+{
+"page": "exposure",
+"title": "Exposure",
+"name": "Local exposure",
+"id": "local-exposure",
+"r": "YYYN"
+},
+{
+"page": "exposure",
+"title": "Exposure",
+"name": "Natural vignetting",
+"id": "natural-vignetting",
+"r": "YYYN"
 },
 {
 "page": "exposure",
@@ -597,6 +646,13 @@
 "name": "HDR output",
 "id": "hdr-output",
 "r": "YYYN"
+},
+{
+"page": "dlss-ray-reconstruction",
+"title": "DLSS Ray Reconstruction",
+"name": "Pixel antialiasing",
+"id": "pixel-antialiasing",
+"r": "YNNN"
 },
 {
 "page": "dlss-ray-reconstruction",
@@ -615,9 +671,114 @@
 {
 "page": "weather",
 "title": "Weather",
+"name": "Weather map",
+"id": "weather-map",
+"r": "YYYY"
+},
+{
+"page": "weather",
+"title": "Weather",
+"name": "Wind",
+"id": "wind",
+"r": "YYYY"
+},
+{
+"page": "weather",
+"title": "Weather",
+"name": "Wind over terrain",
+"id": "wind-over-terrain",
+"r": "YYYY"
+},
+{
+"page": "weather",
+"title": "Weather",
+"name": "Wind near the ground",
+"id": "wind-near-the-ground",
+"r": "YYYY"
+},
+{
+"page": "weather",
+"title": "Weather",
+"name": "Season state",
+"id": "season-state",
+"r": "YYYY"
+},
+{
+"page": "weather",
+"title": "Weather",
+"name": "Late frost",
+"id": "late-frost",
+"r": "YYYY"
+},
+{
+"page": "weather",
+"title": "Weather",
+"name": "Storms",
+"id": "storms",
+"r": "YYYY"
+},
+{
+"page": "weather",
+"title": "Weather",
+"name": "Falling rain",
+"id": "falling-rain",
+"r": "YYYY"
+},
+{
+"page": "weather",
+"title": "Weather",
+"name": "Rain or snow by height",
+"id": "rain-or-snow-by-height",
+"r": "YYYY"
+},
+{
+"page": "weather",
+"title": "Weather",
+"name": "Lake-effect snow",
+"id": "lake-effect-snow",
+"r": "YYYY"
+},
+{
+"page": "weather",
+"title": "Weather",
+"name": "Lightning and thunder",
+"id": "lightning-and-thunder",
+"r": "YYYY"
+},
+{
+"page": "weather",
+"title": "Weather",
+"name": "Height fog",
+"id": "height-fog",
+"r": "YYYN"
+},
+{
+"page": "weather",
+"title": "Weather",
+"name": "Precipitation haze",
+"id": "precipitation-haze",
+"r": "YYYY"
+},
+{
+"page": "weather",
+"title": "Weather",
+"name": "Haze and cloud shadow in fog",
+"id": "haze-and-cloud-shadow-in-fog",
+"r": "YYYN"
+},
+{
+"page": "weather",
+"title": "Weather",
 "name": "Volumetric fog on Mobile",
 "id": "volumetric-fog-on-mobile",
-"r": "?YYN"
+"r": "YYYN"
+},
+{
+"page": "weather",
+"title": "Weather",
+"name": "Shafts across the sky",
+"id": "shafts-across-the-sky",
+"r": "YYYY"
 },
 {
 "page": "weather",
@@ -625,6 +786,195 @@
 "name": "Path traced haze",
 "id": "path-traced-haze",
 "r": "YNNN"
+},
+{
+"page": "weather",
+"title": "Weather",
+"name": "Dust storms",
+"id": "dust-storms",
+"r": "YYYY"
+},
+{
+"page": "weather",
+"title": "Weather",
+"name": "Smoke haze",
+"id": "smoke-haze",
+"r": "YYYY"
+},
+{
+"page": "weather",
+"title": "Weather",
+"name": "Wet surfaces and puddles",
+"id": "wet-surfaces-and-puddles",
+"r": "YYYY"
+},
+{
+"page": "weather",
+"title": "Weather",
+"name": "Raindrop rings",
+"id": "raindrop-rings",
+"r": "YYYN"
+},
+{
+"page": "weather",
+"title": "Weather",
+"name": "Runoff",
+"id": "runoff",
+"r": "YYYY"
+},
+{
+"page": "weather",
+"title": "Weather",
+"name": "Dew and frost",
+"id": "dew-and-frost",
+"r": "YYYY"
+},
+{
+"page": "weather",
+"title": "Weather",
+"name": "Ground mist",
+"id": "ground-mist",
+"r": "YYYN"
+},
+{
+"page": "weather",
+"title": "Weather",
+"name": "Fog drip",
+"id": "fog-drip",
+"r": "YYYY"
+},
+{
+"page": "weather",
+"title": "Weather",
+"name": "Sea spray",
+"id": "sea-spray",
+"r": "YYYY"
+},
+{
+"page": "weather",
+"title": "Weather",
+"name": "Wet tracks",
+"id": "wet-tracks",
+"r": "YYYY"
+},
+{
+"page": "weather",
+"title": "Weather",
+"name": "Contact wetness",
+"id": "contact-wetness",
+"r": "YYYY"
+},
+{
+"page": "weather",
+"title": "Weather",
+"name": "Rain on rock",
+"id": "rain-on-rock",
+"r": "YYYY"
+},
+{
+"page": "weather",
+"title": "Weather",
+"name": "Air temperature",
+"id": "air-temperature",
+"r": "YYYY"
+},
+{
+"page": "weather",
+"title": "Weather",
+"name": "Followers",
+"id": "followers",
+"r": "YYYN"
+},
+{
+"page": "sky-and-clouds",
+"title": "Sky and clouds",
+"name": "Sun and moon clock",
+"id": "sun-and-moon-clock",
+"r": "YYYY"
+},
+{
+"page": "sky-and-clouds",
+"title": "Sky and clouds",
+"name": "Sky atmosphere",
+"id": "sky-atmosphere",
+"r": "YYYY"
+},
+{
+"page": "sky-and-clouds",
+"title": "Sky and clouds",
+"name": "Night sky",
+"id": "night-sky",
+"r": "YYYY"
+},
+{
+"page": "sky-and-clouds",
+"title": "Sky and clouds",
+"name": "City skyglow",
+"id": "city-skyglow",
+"r": "YYYY"
+},
+{
+"page": "sky-and-clouds",
+"title": "Sky and clouds",
+"name": "Eye adaptation",
+"id": "eye-adaptation",
+"r": "YYYY"
+},
+{
+"page": "sky-and-clouds",
+"title": "Sky and clouds",
+"name": "Night vision",
+"id": "night-vision",
+"r": "YYYN"
+},
+{
+"page": "sky-and-clouds",
+"title": "Sky and clouds",
+"name": "Cloud layer",
+"id": "cloud-layer",
+"r": "YYYY"
+},
+{
+"page": "sky-and-clouds",
+"title": "Sky and clouds",
+"name": "Clouds that never repeat",
+"id": "clouds-that-never-repeat",
+"r": "YYYY"
+},
+{
+"page": "sky-and-clouds",
+"title": "Sky and clouds",
+"name": "Evolving clouds",
+"id": "evolving-clouds",
+"r": "YYYY"
+},
+{
+"page": "sky-and-clouds",
+"title": "Sky and clouds",
+"name": "Cloud reprojection",
+"id": "cloud-reprojection",
+"r": "YYYN"
+},
+{
+"page": "sky-and-clouds",
+"title": "Sky and clouds",
+"name": "Cloud shadows",
+"id": "cloud-shadows",
+"r": "YYYN"
+},
+{
+"page": "sky-and-clouds",
+"title": "Sky and clouds",
+"name": "Sky light under clouds",
+"id": "sky-light-under-clouds",
+"r": "YYYY"
+},
+{
+"page": "sky-and-clouds",
+"title": "Sky and clouds",
+"name": "Sun projector",
+"id": "sun-projector",
+"r": "YYYN"
 },
 {
 "page": "water",
