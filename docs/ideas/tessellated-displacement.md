@@ -275,3 +275,20 @@ As built (20 Dec, lavapipe, rocks bench `--world --world-size=512 --view=scree -
   rate until its need arrives. On after the fix peaked at 10.9 GB, the rate controller then settling as before
   (frame 10 usage 1.17 -> x1.3).
 - Cost on the 4090: pc-jobs next-batch-ptlas.md section 3.
+
+## Valley memory growth on the 4090 (22 Dec, A9 run, V_r1_e1)
+
+The valley raster launch was killed for VRAM growth (6.5 to 12.2 GB). When the shots started, the dicer made a dice
+mesh for every terrain chunk with relief displacement in view, 375 of them, far chunks included. Each dice mesh copies
+its source's base triangles uncompressed, so they took 3.8 GB at once (mesh category 4.0 to 7.9 GB, Mesh vertex /
+attribute / index +375 buffers). Two fixes:
+- A mesh instance is diced only while its mean triangle edge spans more than the dice rate at its bounds' nearest
+  point, the test MultiMesh records already passed (`_dice_select_records()`, now `_dice_edge_pixels()`); a diced
+  one keeps its dice mesh down to half the rate. Past the rate dicing adds no points, so nothing is lost.
+- The base copy counts against `displacement_triangle_budget`: a new dice mesh past the budget waits (the surface
+  draws undiced, as on its first frame), so the dice meshes' memory stays bounded whatever the scene.
+Lavapipe dice bench `--row=40` (40 separate 4 m planes going away, raster): dice meshes 40 to 2 (Mesh vertex 99.5 to
+6.0 MB, dice records 64.5 to 4 MB), GPU 352 to 102 ms. Stills: the far planes match (their edges are under 2 px);
+1.2% of pixels differ, on the near shadow edges where the third plane is now drawn from its source.
+The unnamed storage + index buffers that kept growing after that (about +400 and +200 MB a minute) are not dice
+buffers (those are named "RT dice ..."); their sizes match cluster builds (index, table and local buffers, unnamed).

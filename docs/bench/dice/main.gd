@@ -11,6 +11,8 @@
 #   --sub=N           N subdivisions a side instead of 63 (2 (N + 1)^2 triangles)
 #   --compressed      the plane's arrays with ARRAY_FLAG_COMPRESS_ATTRIBUTES
 #   --mm[=N]          an N x N MultiMesh field of the plane (default 4), relief in world space
+#   --row=N           N separate planes (mesh instances) in a row going away from the camera, 4 m apart: only the
+#                     near ones need dicing (count the "RT dice records" buffers with RD_MEMORY_REPORT=N)
 #   --spacing         adds a 2 cm ripple gated on DISPLACEMENT_SPACING
 #   --frames=N        frames before the still (default 200); the last half are timed
 #   --out=PATH        still path (default user://dice.png)
@@ -44,7 +46,7 @@ func _ready() -> void:
 	var mm := _args.has("mm")
 	var sh := Shader.new()
 	sh.code = "shader_type spatial;\nvoid vertex() {\n\tvec3 p = %s;\n\tDISPLACEMENT = %s%s;\n}\nvoid fragment() { ALBEDO = vec3(0.7); }\n" % [
-		"(MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz" if mm else "VERTEX", "INSTANCE_CUSTOM.r * " if mm else "", relief]
+		"(MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz" if mm or _args.has("row") else "VERTEX", "INSTANCE_CUSTOM.r * " if mm else "", relief]
 	var sm := ShaderMaterial.new()
 	sm.shader = sh
 	if mm:
@@ -67,10 +69,12 @@ func _ready() -> void:
 		mmi.material_override = sm
 		add_child(mmi)
 	else:
-		var mi := MeshInstance3D.new()
-		mi.mesh = mesh
-		mi.material_override = sm
-		add_child(mi)
+		for k in maxi(int(_arg("row", "1")), 1):
+			var mi := MeshInstance3D.new()
+			mi.mesh = mesh
+			mi.material_override = sm
+			mi.position = Vector3(0, 0, -4.0 * k)
+			add_child(mi)
 	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-35, 60, 0)
 	sun.shadow_enabled = true

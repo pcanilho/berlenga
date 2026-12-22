@@ -284,11 +284,21 @@ void *RTDisplacementDicer::_dice_prepare(const void *p_surf, const Transform3D &
 	if (base == 0) {
 		return nullptr;
 	}
+	const DiceKey dice_key{ p_surf, p_record };
+	DiceJob *existing = dice_jobs.getptr(dice_key);
+	// A mesh instance is diced only while its triangles' edges span more than the dice rate at its nearest point, the
+	// rule the MultiMesh records already follow (_dice_select_records(), which chose p_record): elsewhere dicing adds no
+	// points, and the dice mesh would only copy the base (a valley's terrain chunks took 3.8 GB this way). A diced
+	// surface keeps its dice mesh down to half the rate, so one at the edge does not swap every frame.
+	if (p_record == UINT32_MAX) {
+		const float pixels = _dice_edge_pixels(p_transform.xform(mesh_storage->mesh_surface_get_aabb(source)), base);
+		if (!(pixels > _dice_rate() * (existing && existing->surface ? 0.5f : 1.0f))) {
+			return nullptr;
+		}
+	}
 	// Capacity follows what the surface needed at the dice rate (read back a few frames late), with a quarter of
 	// headroom, in power-of-two steps; the view's budget is shared out in proportion when the needs exceed it. Until
 	// a need is known, a first guess; the dicing coarsens its rate meanwhile rather than drop triangles.
-	const DiceKey dice_key{ p_surf, p_record };
-	DiceJob *existing = dice_jobs.getptr(dice_key);
 	const uint64_t budget = uint64_t(MAX(int(GLOBAL_GET("rendering/pathtracing/displacement_triangle_budget")), 0));
 	const uint64_t most = MIN(budget, uint64_t(base) * DICE_MAX_EXTRA_PER_TRIANGLE);
 	uint64_t desired = existing && existing->needed != UINT32_MAX ? uint64_t(existing->needed) * 5 / 4 + 1024 : MIN(uint64_t(base) * 16, budget / 8);
@@ -302,6 +312,11 @@ void *RTDisplacementDicer::_dice_prepare(const void *p_surf, const Transform3D &
 	// surface's first guess would otherwise be allocated at once (a terrain's many chunks took several times the
 	// budget on the first frames). A surface left short coarsens its rate until its need arrives.
 	const uint64_t room = budget > dice_capacity_current ? budget - dice_capacity_current : 0;
+	// The dice mesh copies its base triangles too, so they count against the budget: a new dice mesh past it waits
+	// (the surface draws undiced meanwhile, as before its first frame), so the dice meshes' memory stays bounded.
+	if (!(existing && existing->surface) && uint64_t(base) + DICE_MIN_EXTRA > room) {
+		return nullptr;
+	}
 	uint32_t extra = uint32_t(MIN(bucket, MAX(room, uint64_t(DICE_MIN_EXTRA))));
 	if (existing && existing->surface) {
 		const uint64_t current = existing->extra_vertices;
@@ -317,7 +332,7 @@ void *RTDisplacementDicer::_dice_prepare(const void *p_surf, const Transform3D &
 			extra = uint32_t(current);
 		}
 	}
-	dice_capacity_current += extra;
+	dice_capacity_current += uint64_t(base) + extra;
 	// An even triangle count keeps 16-bit index buffers a whole number of words, which buffer_clear needs.
 	const uint32_t extra_triangles = extra + ((base + extra) & 1u);
 	const uint64_t vertex_capacity = uint64_t(base) * 3 + extra;
@@ -659,13 +674,7 @@ void RTDisplacementDicer::_dice_select_records(const void *p_surf, const RTInsta
 		if (Math::is_zero_approx(t.basis.determinant())) {
 			continue;
 		}
-		const AABB box = t.xform(aabb);
-		const Vector3 size = box.size;
-		const float area = 2.0f * float(size.x * size.y + size.y * size.z + size.z * size.x);
-		const float edge = Math::sqrt(4.0f * area / (Math::sqrt(3.0f) * float(triangles)));
-		const Vector3 nearest = dice_view_camera.clamp(box.position, box.position + box.size);
-		const float distance = dice_view_orthogonal ? 1.0f : MAX(float(nearest.distance_to(dice_view_camera)), 0.01f);
-		const float pixels = edge * dice_view_px / distance;
+		const float pixels = _dice_edge_pixels(t.xform(aabb), triangles);
 		if (pixels > rate && Math::is_finite(pixels)) {
 			needs.push_back({ pixels, r });
 		}
@@ -675,6 +684,20 @@ void RTDisplacementDicer::_dice_select_records(const void *p_surf, const RTInsta
 		r_records.push_back(needs[i].record);
 	}
 	r_records.sort(); // A stable order, so the set's hash only changes with the set.
+}
+
+// Pixels a surface's mean triangle edge spans at its bounds' nearest point in the view (set_view()): its area (the
+// world bounds' box area, a closed mesh's at most) over its triangle count, as equilateral triangles.
+float RTDisplacementDicer::_dice_edge_pixels(const AABB &p_world_box, uint32_t p_triangles) const {
+	if (p_triangles == 0 || dice_view_px <= 0.0f) {
+		return 0.0f;
+	}
+	const Vector3 size = p_world_box.size;
+	const float area = 2.0f * float(size.x * size.y + size.y * size.z + size.z * size.x);
+	const float edge = Math::sqrt(4.0f * area / (Math::sqrt(3.0f) * float(p_triangles)));
+	const Vector3 nearest = dice_view_camera.clamp(p_world_box.position, p_world_box.position + p_world_box.size);
+	const float distance = dice_view_orthogonal ? 1.0f : MAX(float(nearest.distance_to(dice_view_camera)), 0.01f);
+	return edge * dice_view_px / distance;
 }
 
 bool RTDisplacementDicer::get_dice_indexed_args(const void *p_surf, uint32_t p_record, RID &r_buffer, uint32_t &r_offset) const {

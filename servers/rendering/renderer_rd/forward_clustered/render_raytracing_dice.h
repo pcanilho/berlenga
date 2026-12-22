@@ -99,7 +99,7 @@ public:
 	uint64_t dice_stats_frame = 0;
 	uint64_t dice_desired_current = 0; // Capacities wanted by this frame's jobs so far.
 	uint64_t dice_desired_previous = 0; // The last frame's total.
-	uint64_t dice_capacity_current = 0; // Extra triangles this frame's jobs hold so far (bounded by the budget).
+	uint64_t dice_capacity_current = 0; // Triangles (base and extra) this frame's dice meshes hold so far (bounded by the budget).
 	// Rate controller (NVIDIA vk_forest_ray_tracing, TerrainVk::applyTessellationRateAdaptation): the dice rate is
 	// displacement_dice_rate times dice_rate_scale, which holds while the triangles the dicing needs stay within 60-90%
 	// of displacement_triangle_budget and settles back to 70-80% at most 1% a frame once they leave it (x1.3 past 95%).
@@ -144,6 +144,7 @@ public:
 	void _dice_free_job(DiceJob &r_job);
 	// The dice mesh surface p_surf's capture draws this frame, made or resized as needed; null when it isn't diced.
 	void *_dice_prepare(const void *p_surf, const Transform3D &p_transform, uint32_t p_record = UINT32_MAX);
+	float _dice_edge_pixels(const AABB &p_world_box, uint32_t p_triangles) const;
 	// Frees the jobs of surfaces not diced for a while.
 	void _dice_prune();
 	static float _dice_pixels_per_unit(const RenderDataRD *p_render_data, bool &r_orthogonal);
