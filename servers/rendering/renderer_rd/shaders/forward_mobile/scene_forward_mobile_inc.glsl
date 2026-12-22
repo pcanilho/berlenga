@@ -357,6 +357,12 @@ layout(set = 0, binding = 16) uniform sampler2D ltc_lut2;
 
 layout(set = 0, binding = 17) uniform texture2D area_light_atlas;
 
+// The gas's volume shadow along the sun (LightStorage::VolumeShadow) and the particle smoke's transmittance map
+// (LightStorage::SmokeShadow); see smoke_shadow_inc.glsl.
+layout(set = 0, binding = 19) uniform texture3D volume_shadow_texture; // 18: the SDFGI block
+layout(set = 0, binding = 20) uniform texture2D smoke_shadow_a;
+layout(set = 0, binding = 21) uniform texture2D smoke_shadow_b;
+
 /* Set 1: Render Pass (changes per render pass) */
 
 layout(set = 1, binding = 0, std140) uniform SceneDataBlock {

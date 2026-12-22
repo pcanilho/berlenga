@@ -3770,6 +3770,8 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		actions.renames["FOG"] = "fog";
 		actions.renames["RADIANCE"] = "custom_radiance";
 		actions.renames["IRRADIANCE"] = "custom_irradiance";
+		actions.renames["SIX_WAY_RTB"] = "six_way_rtb";
+		actions.renames["SIX_WAY_LBF"] = "six_way_lbf";
 		actions.renames["BONE_INDICES"] = "bone_attrib";
 		actions.renames["BONE_WEIGHTS"] = "weight_attrib";
 		actions.renames["CUSTOM0"] = "custom0_attrib";

@@ -477,6 +477,28 @@ RID LightStorage::directional_volume_shadow_get_texture() {
 	return volume_shadow_empty;
 }
 
+void LightStorage::directional_smoke_shadow_set(RID p_light, RID p_texture_a, RID p_texture_b, const Transform3D &p_world_to_map, uint32_t p_mode, float p_depth_range) {
+	smoke_shadow.light = p_light;
+	smoke_shadow.texture_a = p_texture_a;
+	smoke_shadow.texture_b = p_texture_b;
+	smoke_shadow.world_to_map = p_world_to_map;
+	smoke_shadow.mode = p_texture_a.is_valid() && p_light.is_valid() ? p_mode : 0;
+	smoke_shadow.depth_range = p_depth_range;
+	smoke_shadow.frame = RSG::rasterizer->get_frame_number();
+}
+
+RID LightStorage::directional_smoke_shadow_get_texture(int p_index) {
+	const RID tex = p_index == 0 ? smoke_shadow.texture_a : smoke_shadow.texture_b;
+	// The textures stay bound while they live, so a frame without casters does not rebuild the scene's uniform sets.
+	if (tex.is_valid() && RD::get_singleton()->texture_is_valid(tex)) {
+		return tex;
+	}
+	if (!smoke_shadow_empty.is_valid()) {
+		smoke_shadow_empty = RendererRD::TextureStorage::get_singleton()->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK);
+	}
+	return smoke_shadow_empty;
+}
+
 void LightStorage::light_directional_set_projector_rect(RID p_light, const Rect2 &p_rect) {
 	Light *light = light_owner.get_or_null(p_light);
 	ERR_FAIL_NULL(light);
@@ -1077,6 +1099,27 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 					}
 					memcpy(&light_data.pad[0], &volume_shadow.albedo, sizeof(float));
 					memcpy(&light_data.pad[1], &volume_shadow.anisotropy, sizeof(float));
+				}
+
+				// Smoke shadow: view space -> (u, v, depth) of the particle smoke's transmittance map, this frame only
+				// (the map is splatted every frame it is on).
+				for (int k = 0; k < 4; k++) {
+					light_data.smoke_shadow_u[k] = 0.0;
+					light_data.smoke_shadow_v[k] = 0.0;
+					light_data.smoke_shadow_w[k] = 0.0;
+					light_data.smoke_shadow_params[k] = 0.0;
+				}
+				if (smoke_shadow.mode != 0 && smoke_shadow.light == light_instance->light && smoke_shadow.frame == RSG::rasterizer->get_frame_number()) {
+					const Transform3D view_to_map = smoke_shadow.world_to_map * p_camera_transform;
+					float *rows[3] = { light_data.smoke_shadow_u, light_data.smoke_shadow_v, light_data.smoke_shadow_w };
+					for (int r = 0; r < 3; r++) {
+						rows[r][0] = view_to_map.basis.rows[r].x;
+						rows[r][1] = view_to_map.basis.rows[r].y;
+						rows[r][2] = view_to_map.basis.rows[r].z;
+						rows[r][3] = view_to_map.origin[r];
+					}
+					light_data.smoke_shadow_params[0] = float(smoke_shadow.mode);
+					light_data.smoke_shadow_params[1] = smoke_shadow.depth_range;
 				}
 
 				if (light_data.shadow_opacity > 0.001) {

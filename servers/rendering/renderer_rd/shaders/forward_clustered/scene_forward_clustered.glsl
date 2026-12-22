@@ -102,6 +102,7 @@ void main() {
 /* Include half precision types. */
 #include "../half_inc.glsl"
 #include "scene_forward_clustered_inc.glsl"
+#include "../six_way_inc.glsl"
 
 #ifdef MODE_VISIBILITY_RESOLVE
 // The visibility resolve (docs/ideas/visibility-buffer.md, phase 2): the vertex stage's declarations, its outputs as
@@ -758,37 +759,7 @@ vec3 encode24(vec3 v) {
 }
 #endif // MODE_RENDER_NORMAL_ROUGHNESS
 
-// Directional light p_index through the participating media in its volume shadow (a volumetric shadow
-// map of optical depth from the light's side), at view-space p_vertex.
-float directional_volume_shadow(uint p_index, vec3 p_vertex) {
-	vec4 u = directional_lights.data[p_index].volume_shadow_u;
-	if (u == vec4(0.0)) {
-		return 1.0;
-	}
-	vec4 v4 = vec4(p_vertex, 1.0);
-	vec3 uvw = vec3(dot(v4, u), dot(v4, directional_lights.data[p_index].volume_shadow_v), dot(v4, directional_lights.data[p_index].volume_shadow_w));
-	if (any(lessThan(uvw.xy, vec2(0.0))) || any(greaterThan(uvw.xy, vec2(1.0))) || uvw.z < 0.0) {
-		return 1.0;
-	}
-	// Past the box, all of the medium: its last slice.
-	float optical_depth = textureLod(sampler3D(volume_shadow_texture, SAMPLER_LINEAR_CLAMP), vec3(uvw.xy, min(uvw.z, 1.0)), 0.0).r;
-	// A forward-scattering medium passes on more than its direct beam: the light it scatters within the
-	// forward peak goes on toward the ground as if unscattered. The delta-Eddington scaling (Joseph, Wiscombe
-	// and Weinman 1976): the peak's share f = g^2 of each scatter, w f of the extinction, is taken out of the
-	// optical depth. A dark or isotropic medium keeps Beer's law.
-	float w = uintBitsToFloat(directional_lights.data[p_index].pad.x);
-	float g = uintBitsToFloat(directional_lights.data[p_index].pad.y);
-	float direct = exp(-optical_depth * (1.0 - w * g * g));
-	// A bright medium (snow powder, steam, white smoke) also lets through the light it scatters many times: the
-	// two-stream total transmittance of a slab (direct and diffuse; Meador and Weaver 1980, with the similarity
-	// relations), exp(-kappa tau_a') / (1 + 3/4 tau_s'), kappa^2 = 3 (1 + tau_s' / tau_a'), tau_s' = (1 - g) w tau
-	// and tau_a' = (1 - w) tau. Beer's law alone left the ground under a white cloud as dark as under black smoke,
-	// where the path tracer's is lit through it.
-	float tau_s = (1.0 - g) * w * optical_depth;
-	float tau_a = (1.0 - w) * optical_depth;
-	float total = exp(-sqrt(3.0 * tau_a * (tau_a + tau_s))) / (1.0 + 0.75 * tau_s);
-	return max(direct, total);
-}
+#include "../smoke_shadow_inc.glsl"
 
 // The light gas scatters onto a surface at view-space p_vertex with normal p_normal, and how much of the light from
 // around (the sky) still reaches it through the gas: voxel cone tracing (Crassin et al. 2011, "Interactive indirect
@@ -1656,6 +1627,16 @@ void fragment_shader(in SceneData scene_data) {
 #if defined(CUSTOM_IRRADIANCE_USED)
 	ambient_light = mix(ambient_light, custom_irradiance.rgb, custom_irradiance.a);
 #endif
+#ifdef SIX_WAY_USED
+	six_way_t = normalize(tangent);
+	six_way_b = normalize(binormal);
+	six_way_n = normalize(normal);
+#ifndef USE_LIGHTMAP
+	if (bool(scene_data.flags & SCENE_DATA_FLAGS_USE_AMBIENT_LIGHT)) {
+		ambient_light = six_way_ambient(scene_data.ambient_light_color_energy.rgb, bool(scene_data.flags & SCENE_DATA_FLAGS_USE_AMBIENT_CUBEMAP), REFLECTION_MULTIPLIER * scene_data.IBL_exposure_normalization * sky_light_clouds * scene_data.ambient_light_color_energy.a, scene_data.ambient_color_sky_mix);
+	}
+#endif // !USE_LIGHTMAP
+#endif // SIX_WAY_USED
 
 #ifdef LIGHT_CLEARCOAT_USED
 	vec3 cc_specular_light = vec3(0.0);
@@ -2579,9 +2560,9 @@ void fragment_shader(in SceneData scene_data) {
 
 			light_compute(normal, directional_lights.data[i].direction, normalize(view), size_A,
 #ifndef DEBUG_DRAW_PSSM_SPLITS
-					directional_lights.data[i].color * directional_lights.data[i].energy * directional_cloud_projector(i, vertex) * directional_volume_shadow(i, vertex),
+					directional_lights.data[i].color * directional_lights.data[i].energy * directional_cloud_projector(i, vertex) * directional_volume_shadow(i, vertex) * directional_smoke_shadow(i, vertex),
 #else
-					directional_lights.data[i].color * directional_lights.data[i].energy * tint * directional_cloud_projector(i, vertex) * directional_volume_shadow(i, vertex),
+					directional_lights.data[i].color * directional_lights.data[i].energy * tint * directional_cloud_projector(i, vertex) * directional_volume_shadow(i, vertex) * directional_smoke_shadow(i, vertex),
 #endif
 					true, shadow, f0, roughness, metallic, directional_lights.data[i].specular, albedo, alpha, screen_uv, energy_compensation,
 #ifdef LIGHT_BACKLIGHT_USED

@@ -216,6 +216,8 @@ private:
 	void _setup_lightmaps(const RenderDataRD *p_render_data, const PagedArray<RID> &p_lightmaps, const Transform3D &p_cam_transform);
 
 	RID render_base_uniform_set;
+	RID volume_shadow_texture_bound; // the textures render_base_uniform_set holds (smoke_shadow_inc.glsl)
+	RID smoke_shadow_bound[2];
 
 	/* Light map */
 

@@ -444,6 +444,8 @@ public:
 		bool teleported = false;
 
 		float lod_bias;
+		// Transmittance (smoke) shadow: the peak optical depth of one fully opaque particle (0: casts none).
+		float transmittance_shadow_density = 0.0f;
 
 		bool ignore_occlusion_culling;
 		bool ignore_all_culling;
@@ -1328,6 +1330,11 @@ public:
 
 	virtual void instance_geometry_set_lightmap(RID p_instance, RID p_lightmap, const Rect2 &p_lightmap_uv_scale, int p_slice_index);
 	virtual void instance_geometry_set_lod_bias(RID p_instance, float p_lod_bias);
+	virtual void instance_geometry_set_transmittance_shadow_density(RID p_instance, float p_density);
+	// The instances with a transmittance shadow density (smoke casters), gathered per render (_gather_smoke_casters()).
+	HashSet<Instance *> smoke_shadow_instances;
+	LocalVector<RendererSceneRender::SmokeShadowCaster> smoke_shadow_casters;
+	void _gather_smoke_casters(Scenario *p_scenario, uint32_t p_visible_layers);
 	virtual void instance_geometry_set_motion_bound(RID p_instance, float p_metres);
 	virtual void instance_geometry_bump_motion_version(RID p_instance);
 
