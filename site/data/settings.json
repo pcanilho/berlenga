@@ -5969,7 +5969,7 @@
     "rendering/pathtracing/opacity_micromaps"
    ],
    "note": "",
-   "what": "cut-out foliage traced without any-hit shaders.",
+   "what": "cut-out foliage traced without any-hit shaders, at full detail and at cached cluster LOD levels.",
    "page": "open-worlds",
    "title": "Open worlds",
    "topic": "Path tracing"
