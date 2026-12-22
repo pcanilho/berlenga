@@ -2305,12 +2305,14 @@ void ArrayMesh::set_parts(const TypedArray<MultiMesh> &p_parts) {
 			parts_aabb = parts_aabb == AABB() ? box : parts_aabb.merge(box);
 		}
 	}
+	_create_if_empty(); // Parts can come before (or without) any surface: the RID is made on first use.
 	RS::get_singleton()->mesh_set_parts_thinning(mesh, parts_thinning);
 	RS::get_singleton()->mesh_set_parts(mesh, rids);
 }
 
 void ArrayMesh::set_parts_thinning(float p_keep_per_level) {
 	parts_thinning = CLAMP(p_keep_per_level, 0.375f, 1.0f);
+	_create_if_empty();
 	RS::get_singleton()->mesh_set_parts_thinning(mesh, parts_thinning);
 }
 
