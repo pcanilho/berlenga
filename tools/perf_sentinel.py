@@ -15,11 +15,14 @@ come back as SENT_<name>.log anywhere under RUN_DIR (meadow_raster, meadow_pt, v
 check: each sentinel log against DIR/<name>.log with tools/perf_gate.py's parser (settled profile blocks, per-pass
 medians). A pass fails when it is slower by more than --tol-pct percent AND --tol-ms ms (wider than perf_gate's A/B
 defaults: these are separate launches, days apart); the GPU total and the timing line's median fail past --total-pct.
+Geometry counts (GRASS_SHADOW_PRIMS visible/shadow/draws) more than --count-pct over the baseline fail too.
 A pass that is new (absent from the baseline) and above --tol-ms is reported as NEW, and fails: a new pass is a cost
 someone must have meant. Exit 1 on any failure, 2 when a sentinel log or its baseline is missing, 0 otherwise.
 
-Budgets: DIR/budgets.json, {"meadow_raster": {"Render Depth Pre-Pass": 12.0, "GPU total": 40.0}, ...}, holds ceilings in
-ms per sentinel and pass (or "GPU total", or a timing key such as GRASS_REALTIME.median_ms). check fails any value over
+Budgets: DIR/budgets.json, {"meadow_raster": {"Render Depth Pre-Pass": 12.0, "GRASS_SHADOW_PRIMS.visible": 8e6}, ...},
+holds ceilings per sentinel: ms for a pass, "GPU total" or a timing key (GRASS_REALTIME.median_ms), or a count the bench
+prints (GRASS_SHADOW_PRIMS visible / shadow / draws: the triangles and draws of the measured frame, which catch a
+level-of-detail failure whatever the GPU's clocks). check fails any value over
 its ceiling whatever the baseline says, so accepting a regressed run as the baseline does not hide a known budget.
 
 accept: copies the run's sentinel logs over the baselines (after a check passed, or after a change that was meant
@@ -29,6 +32,7 @@ to cost time was judged). DIR/<name>.log keeps the build line, so the baseline s
 import argparse
 import json
 import os
+import re
 import shutil
 import sys
 
@@ -54,11 +58,29 @@ def build_of(path):
     return "?"
 
 
+# Count lines the benches print once per shot: geometry the frame drew (a level-of-detail failure shows here before
+# it shows in timings, and does not depend on the GPU's clocks). Keys read as "GRASS_SHADOW_PRIMS.visible".
+COUNT_LINE = re.compile(r"^(?:\[[a-z0-9_]+\] )?(GRASS_SHADOW_PRIMS|LANDSCAPE_PRIMS) (.*)$")
+
+
+def counts(path):
+    """The last value of each count key in the log (the measured frame's)."""
+    out = {}
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            m = COUNT_LINE.match(line.rstrip("\r\n"))
+            if m:
+                for k, v in perf_gate.KV.findall(m.group(2)):
+                    out[m.group(1) + "." + k] = float(v)
+    return out
+
+
 def check_budget(name, cur, budget):
     """Ceilings from budgets.json for one sentinel: (lines, fails)."""
     tc, pc, rc, nc = perf_gate.parse(cur)
     vals = dict(pc)
     vals.update(rc)
+    vals.update(counts(cur))
     if tc is not None:
         vals["GPU total"] = tc
     lines, fails = [], []
@@ -69,7 +91,7 @@ def check_budget(name, cur, budget):
         over = vals[k] > cap
         lines.append("  budget %-27s %9.2f ceiling %.2f%s" % (k, vals[k], cap, "  OVER" if over else ""))
         if over:
-            fails.append("%s %s %.2f ms over its %.2f ms budget" % (name, k, vals[k], cap))
+            fails.append("%s %s %.6g over its %.6g budget" % (name, k, vals[k], cap))
     return lines, fails
 
 
@@ -93,6 +115,12 @@ def check_one(name, base, cur, a):
     for k in ("GRASS_REALTIME.median_ms", "REALTIME.median_ms"):
         if k in rb and k in rc:
             total_row(k, rb[k], rc[k])
+    # Geometry counts: more than --count-pct over the baseline fails (the same view draws the same scene).
+    cb, cc = counts(base), counts(cur)
+    for k in sorted(set(cb) & set(cc)):
+        if cb[k] > 0 and (cc[k] - cb[k]) / cb[k] * 100.0 > a.count_pct:
+            lines.append("  %-34s %9.0f %9.0f %+7.1f%%  MORE" % (k, cb[k], cc[k], (cc[k] - cb[k]) / cb[k] * 100.0))
+            fails.append("%s %s %.0f -> %.0f" % (name, k, cb[k], cc[k]))
     for k in sorted(set(pb) | set(pc), key=lambda k: -max(pb.get(k, 0.0), pc.get(k, 0.0))):
         b, c = pb.get(k), pc.get(k, 0.0)
         if b is None:
@@ -114,6 +142,7 @@ def main():
     ap.add_argument("--tol-pct", type=float, default=8.0)
     ap.add_argument("--tol-ms", type=float, default=1.0)
     ap.add_argument("--total-pct", type=float, default=5.0)
+    ap.add_argument("--count-pct", type=float, default=15.0, help="geometry count growth over the baseline that fails")
     ap.add_argument("--only", nargs="*", default=None, help="sentinel names (default: all)")
     a = ap.parse_args()
     names = a.only or list(SENTINELS)
