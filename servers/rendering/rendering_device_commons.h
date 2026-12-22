@@ -1236,6 +1236,10 @@ public:
 		// 64-bit integer atomics on storage buffers (Vulkan 1.2 shaderBufferInt64Atomics): the software rasterizer's
 		// depth and ID test (docs/ideas/software-raster.md).
 		SUPPORTS_BUFFER_INT64_ATOMICS,
+		// Storage images read and written without a format in the shader (Vulkan shaderStorageImageReadWithoutFormat +
+		// shaderStorageImageWriteWithoutFormat, Metal read-write texture tier 2): shaders written for desktop GPUs, such as
+		// PhysX Flow's, need it on phones.
+		SUPPORTS_STORAGE_IMAGE_WITHOUT_FORMAT,
 	};
 
 	enum SubgroupOperations {

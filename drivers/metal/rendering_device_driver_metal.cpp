@@ -2694,6 +2694,8 @@ bool RenderingDeviceDriverMetal::has_feature(Features p_feature) {
 			return true;
 		case SUPPORTS_POINT_SIZE:
 			return true;
+		case SUPPORTS_STORAGE_IMAGE_WITHOUT_FORMAT:
+			return device_properties->features.read_write_texture_tier2;
 		default:
 			return false;
 	}

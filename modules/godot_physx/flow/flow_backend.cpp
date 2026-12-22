@@ -33,7 +33,9 @@
 #include "NvFlowLoader.h"
 #include "flow_context_rd.h"
 
+#include "core/error/error_macros.h"
 #include "core/object/callable_mp.h"
+#include "core/string/ustring.h"
 #include "servers/rendering/rendering_server.h"
 
 #define PNANOVDB_C
@@ -266,6 +268,16 @@ void release_library() {
 Grid *grid_create_rd(RenderingDevice *p_rd, uint32_t p_max_blocks) {
 	std::lock_guard<std::mutex> lock(device_mutex);
 	if (library == nullptr || p_rd == nullptr) {
+		return nullptr;
+	}
+	const char *missing = nullptr;
+	if (!FlowContextRD::device_supported(p_rd, &missing)) {
+		// Phones mostly: the Flow nodes stay in the scene and simulate nothing.
+		static bool warned = false;
+		if (!warned) {
+			warned = true;
+			WARN_PRINT(vformat("PhysX Flow is off: this GPU lacks %s.", missing));
+		}
 		return nullptr;
 	}
 	Grid *g = new Grid();
