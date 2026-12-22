@@ -4003,6 +4003,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/gpu_driven/shadow_thinning", true);
 	GLOBAL_DEF("rendering/gpu_driven/motion_previous_vertex", true);
 	GLOBAL_DEF("rendering/gpu_driven/multimesh_culling", true);
+	GLOBAL_DEF("rendering/gpu_driven/multimesh_culling_mobile", true);
 	GLOBAL_DEF("rendering/gpu_driven/prepass_motion_vectors", true);
 	GLOBAL_DEF("rendering/gpu_driven/occlusion_culling", true);
 	GLOBAL_DEF("rendering/gpu_driven/prepass_occlusion", true);
