@@ -167,9 +167,10 @@ void main() {
 	if (bool(draw_call.mesh_flags & MESH_FLAG_RECHECK)) {
 		entry = mesh_recheck_list.data[draw_call.mesh_recheck_offset + pair].y;
 	}
-	mesh_instance_offset = 0;
 	MeshWords record = MeshWords(draw_call.meshlet_address);
 	const uint e = MESH_PAGE_RECORD_WORDS + entry * 4u;
+	// A MultiMesh copy's list slot (the vertex code reads its record through the cull list, as culled draws do).
+	mesh_instance_offset = sc_multimesh() ? record.w[e + 3] : 0u;
 	const uvec2 page = uvec2(record.w[e + 0], record.w[e + 1]);
 	MeshWords p = MeshWords(page);
 	const uint c = (p.w[7] >> 2) + record.w[e + 2] * 8u; // PageHeader.clusters_offset; PageCluster is 8 words.
