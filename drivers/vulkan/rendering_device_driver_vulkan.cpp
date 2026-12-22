@@ -615,6 +615,7 @@ Error RenderingDeviceDriverVulkan::_initialize_device_extensions() {
 	_register_requested_device_extension(VK_KHR_RAY_QUERY_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_EXT_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME, false);
 	pipeline_stats_enabled = OS::get_singleton()->has_environment("BERLENGA_PIPELINE_STATS");
+	rt_library_log_enabled = OS::get_singleton()->has_environment("BERLENGA_RT_LIBRARY_LOG");
 	if (pipeline_stats_enabled) {
 		_register_requested_device_extension(VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME, false);
 	}
@@ -5060,6 +5061,9 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 		}
 
 		shader_info.original_stage_size.push_back(decoded_spirv.size());
+		if (rt_library_log_enabled) {
+			shader_info.spirv_hash = hash_murmur3_buffer(decoded_spirv.ptr(), decoded_spirv.size(), shader_info.spirv_hash ? uint32_t(shader_info.spirv_hash) : HASH_MURMUR3_SEED);
+		}
 
 		if (use_respv) {
 			const bool inline_data = store_respv || (RESPV_ONLY_INLINE_SHADERS_WITH_SPEC_CONSTANTS == 0);
@@ -8232,9 +8236,19 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_get_or_build_hit_grou
 
 	// Unlocked: the (possibly slow) driver call shouldn't stall other threads' cache lookups. If
 	// another thread built the same key concurrently, this build loses the race below and is destroyed.
+	const uint64_t lib_start_usec = rt_library_log_enabled ? OS::get_singleton()->get_ticks_usec() : 0;
 	RaytracingPipelineID lib = lib_callable != UINT32_MAX
 			? _rt_pipeline_library_create(lib_shaders, VectorView<HitGroup>(), VectorView<uint32_t>(lib_callable), p_max_trace_recursion_depth, p_layout_defining_shader)
 			: _rt_pipeline_library_create(lib_shaders, VectorView<HitGroup>(lib_hit_group), VectorView<uint32_t>(), p_max_trace_recursion_depth, p_layout_defining_shader);
+	if (rt_library_log_enabled) {
+		// BERLENGA_RT_LIBRARY_LOG: one line per library the driver built, with the SPIR-V of its stages, so two
+		// launches' lines tell a changed shader (new spirv) from a pipeline cache that missed (same spirv, slow again).
+		String spirv;
+		for (const PipelineShader &shader : lib_shaders) {
+			spirv += vformat("%s%016x", spirv.is_empty() ? "" : ",", ((const ShaderInfo *)shader.shader.id)->spirv_hash);
+		}
+		print_line(vformat("RT_LIBRARY %.1f ms spirv=%s%s", (OS::get_singleton()->get_ticks_usec() - lib_start_usec) / 1000.0, spirv, _pipeline_stats_shaders_label(lib_shaders)));
+	}
 	if (lib) {
 		MutexLock lock(rt_hit_group_library_cache_mutex);
 		RaytracingPipelineID *existing = rt_hit_group_library_cache.getptr(key);
