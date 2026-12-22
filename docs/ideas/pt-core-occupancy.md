@@ -312,7 +312,7 @@ background. No newer source describes a different shape, so the plan below stand
     water (medium), mirrors, subsurface, hair, caustics, and two with custom shader materials, each with shade kernels
     of its own: textures (3 hit groups) and water with a ShaderMaterial (2). The bench's defaults have the radiance
     cache, light visibility memory and bounce hit groups on.
-  - With `path_core` 0, the build is byte-identical to main (8980cc9c) on the 8 plain scenes: the record branch in
+  - With `path_core` 0, the build is byte-identical to main (8980cc9c) on all 10 scenes: the record branch in
     every closest hit and the folded raygen branches change no image.
   - A shade kernel compiles in about 3 to 10 s on lavapipe, like a hit group; the bench's variant changed twice while
     the scene loaded, so the kernels were built four times before the frames settled.
