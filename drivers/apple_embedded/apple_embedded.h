@@ -33,6 +33,9 @@
 #include "core/object/object.h"
 
 #import <CoreHaptics/CoreHaptics.h>
+#import <UIKit/UIKit.h>
+
+class HapticPattern;
 
 class AppleEmbedded : public Object {
 	GDCLASS(AppleEmbedded, Object);
@@ -40,9 +43,19 @@ class AppleEmbedded : public Object {
 	static void _bind_methods();
 
 private:
-	CHHapticEngine *haptic_engine API_AVAILABLE(ios(13)) = nullptr;
+	CHHapticEngine *haptic_engine = nil;
+	bool haptic_engine_running = false;
+	// Advanced players by Haptics id; removed when they finish, stop, or the engine stops or resets.
+	NSMutableDictionary<NSNumber *, id<CHHapticAdvancedPatternPlayer>> *haptic_players = nil;
+#ifdef IOS_ENABLED
+	UIImpactFeedbackGenerator *impact_generators[5] = {};
+	UISelectionFeedbackGenerator *selection_generator = nil;
+	UINotificationFeedbackGenerator *notification_generator = nil;
+	void _make_feedback_generators();
+#endif
 
-	CHHapticEngine *get_haptic_engine_instance() API_AVAILABLE(ios(13));
+	CHHapticEngine *get_haptic_engine_instance();
+	bool _ensure_haptic_engine_running();
 	void start_haptic_engine();
 	void stop_haptic_engine();
 
@@ -51,6 +64,16 @@ public:
 
 	bool supports_haptic_engine();
 	void vibrate_haptic_engine(float p_duration_seconds, float p_amplitude);
+
+	// Haptics singleton backend (core/input/haptics.h).
+	uint32_t haptics_get_capabilities();
+	void haptics_prepare();
+	bool haptics_play_preset(int p_preset, float p_scale);
+	bool haptics_play_pattern(int p_id, const HapticPattern &p_pattern, float p_scale);
+	void haptics_set_parameters(int p_id, float p_intensity_scale, float p_sharpness_offset);
+	void haptics_stop(int p_id);
+	void haptics_stop_all();
+	bool is_low_power_mode() const;
 
 	String get_model() const;
 	String get_rate_url(int p_app_id) const;

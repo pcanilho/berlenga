@@ -35,6 +35,7 @@
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/io/config_file.h"
+#include "core/os/os.h"
 #include "servers/rendering/rendering_server.h"
 
 RenderingQuality *RenderingQuality::singleton = nullptr;
@@ -114,6 +115,44 @@ void RenderingQuality::_register_engine_rows() {
 	// Vegetation has no engine rows: the systems that scatter it register theirs or follow group_changed.
 }
 
+// Phone rows (docs/ideas/mobile-thermal-scaling.md): under the Mobile renderer these replace the rows above for the
+// same setting, or add to them. High keeps the project's values, as everywhere.
+void RenderingQuality::_register_phone_rows() {
+	const Variant keep;
+	auto row = [this](Group p_group, const char *p_setting, const Variant &p_low, const Variant &p_medium, const Variant &p_high, const Variant &p_ultra) {
+		for (uint32_t i = 0; i < rows.size(); i++) {
+			if (rows[i].setting == p_setting) {
+				rows.remove_at(i);
+				break;
+			}
+		}
+		Row r;
+		r.group = p_group;
+		r.setting = p_setting;
+		r.values[LEVEL_LOW] = p_low;
+		r.values[LEVEL_MEDIUM] = p_medium;
+		r.values[LEVEL_HIGH] = p_high;
+		r.values[LEVEL_ULTRA] = p_ultra;
+		rows.push_back(r);
+	};
+
+	// Textures: a phone shares its 4-8 GB (2022-24 mid range; 4 GB from the Apple A14) with the system and the CPU.
+	// The desktop budgets (1.5 and 3 GB) would leave little; these keep about an eighth of 4 GB and a sixth of 6 GB.
+	row(GROUP_TEXTURES, "rendering/textures/streaming/memory_budget_mb", 512, 1024, keep, keep);
+
+	// Shadows: Unreal's lowest shadow scalability caps a cascade at 512 texels (BaseScalability ShadowQuality@0,
+	// r.Shadow.MaxCSMResolution); the directional atlas holds the cascades two by two, so 1024.
+	row(GROUP_SHADOWS, "rendering/lights_and_shadows/directional_shadow/size", 1024, keep, keep, keep);
+
+	// Volumetrics: the Mobile froxel grid (rendering/environment/volumetric_fog/mobile/*, 48x32 by default) as the
+	// desktop ladder's Low, and the desktop default at Ultra.
+	row(GROUP_VOLUMETRICS, "rendering/environment/volumetric_fog/mobile/volume_size", 32, keep, keep, 64);
+	row(GROUP_VOLUMETRICS, "rendering/environment/volumetric_fog/mobile/volume_depth", 32, keep, keep, 64);
+
+	// Reflections: the Mobile SDFGI cascades at the Forward+ size at Ultra.
+	row(GROUP_REFLECTIONS, "rendering/global_illumination/sdfgi/mobile/cascade_size", keep, keep, keep, 128);
+}
+
 // Settings the renderer reads only at startup; the ladder hands them over through the server's own setters.
 void RenderingQuality::_push_startup_settings(Group p_group) {
 	RenderingServer *rs = RenderingServer::get_singleton();
@@ -131,6 +170,9 @@ void RenderingQuality::_push_startup_settings(Group p_group) {
 			break;
 		case GROUP_POST_PROCESS:
 			rs->environment_glow_set_use_bicubic_upscale(int(GLOBAL_GET("rendering/environment/glow/upscale_mode")) > 0);
+			break;
+		case GROUP_SHADOWS:
+			rs->directional_shadow_atlas_set_size(GLOBAL_GET("rendering/lights_and_shadows/directional_shadow/size"), GLOBAL_GET("rendering/lights_and_shadows/directional_shadow/16_bits"));
 			break;
 		default:
 			break;
@@ -340,7 +382,126 @@ int RenderingQuality::get_group_level(Group p_group) const {
 
 RenderingQuality::Level RenderingQuality::get_effective_group_level(Group p_group) const {
 	ERR_FAIL_INDEX_V(p_group, GROUP_MAX, level);
-	return group_levels[p_group] < 0 ? level : Level(group_levels[p_group]);
+	const int chosen = group_levels[p_group] < 0 ? int(level) : group_levels[p_group];
+	return Level(MAX(chosen - thermal_quality_offset, int(LEVEL_LOW))); // Hot: thermal/quality_drop.
+}
+
+// Thermal steps (docs/ideas/mobile-thermal-scaling.md). The step is the larger of the state's (fair 1, serious 2,
+// critical 4) and the headroom forecast's (Android's guidance: 0.85 may be LIGHT, 0.95 MODERATE, 1.0 SEVERE).
+// Resolution goes first, then the frame rate (Netmarble's order, ADPF case study 2025); quality only if asked.
+int RenderingQuality::_thermal_wanted_step(int &r_state, float &r_headroom) const {
+	const OS *os = OS::get_singleton();
+	r_state = int(os->get_thermal_state());
+	r_headroom = os->get_thermal_headroom(MAX(int(GLOBAL_GET_CACHED(int, "rendering/quality/thermal/forecast_seconds")), 0));
+	int step = 0;
+	switch (r_state) {
+		case OS::THERMAL_STATE_FAIR:
+			step = 1;
+			break;
+		case OS::THERMAL_STATE_SERIOUS:
+			step = 2;
+			break;
+		case OS::THERMAL_STATE_CRITICAL:
+			step = 4;
+			break;
+		default:
+			break;
+	}
+	if (r_headroom >= 1.0f) {
+		step = MAX(step, 3);
+	} else if (r_headroom >= 0.95f) {
+		step = MAX(step, 2);
+	} else if (r_headroom >= 0.85f) {
+		step = MAX(step, 1);
+	}
+	return step;
+}
+
+void RenderingQuality::_set_thermal_step(int p_step, int p_state, float p_headroom) {
+	static const char *state_names[] = { "unknown", "nominal", "fair", "serious", "critical" };
+	print_line(vformat("THERMAL step %d -> %d (state %s, headroom %.2f)", thermal_step, p_step, state_names[CLAMP(p_state + 1, 0, 4)], p_headroom));
+	thermal_step = p_step;
+
+	// Steps 1 and 2: dynamic resolution's largest scale.
+	float max_scale = 1.0f;
+	if (p_step >= 2) {
+		max_scale = CLAMP(float(GLOBAL_GET_CACHED(float, "rendering/quality/thermal/serious_max_scale")), 0.1f, 1.0f);
+	} else if (p_step >= 1) {
+		max_scale = CLAMP(float(GLOBAL_GET_CACHED(float, "rendering/quality/thermal/fair_max_scale")), 0.1f, 1.0f);
+	}
+	thermal_max_scale.store(max_scale, std::memory_order_relaxed);
+
+	// Steps 3 and 4: the frame rate cap at 0.75 and 0.5 of the target, never under thermal/min_fps.
+	Engine *engine = Engine::get_singleton();
+	if (p_step >= 3) {
+		if (thermal_saved_max_fps < 0) {
+			thermal_saved_max_fps = engine->get_max_fps();
+		}
+		float target = MAX(float(GLOBAL_GET_CACHED(float, "rendering/scaling_3d/dynamic_resolution_target_fps")), 1.0f);
+		if (thermal_saved_max_fps > 0) {
+			target = MIN(target, float(thermal_saved_max_fps));
+		}
+		const float min_fps = MAX(float(GLOBAL_GET_CACHED(float, "rendering/quality/thermal/min_fps")), 1.0f);
+		const float cap = MIN(target, MAX(target * (p_step >= 4 ? 0.5f : 0.75f), min_fps));
+		thermal_fps_cap.store(cap, std::memory_order_relaxed);
+		engine->set_max_fps(int(Math::round(cap)));
+	} else {
+		thermal_fps_cap.store(0.0f, std::memory_order_relaxed);
+		if (thermal_saved_max_fps >= 0) {
+			engine->set_max_fps(thermal_saved_max_fps);
+			thermal_saved_max_fps = -1;
+		}
+	}
+
+	// Optional: the levels one lower from step 3, applied but never saved as the player's choice.
+	const int offset = (p_step >= 3 && bool(GLOBAL_GET_CACHED(bool, "rendering/quality/thermal/quality_drop"))) ? 1 : 0;
+	if (offset != thermal_quality_offset) {
+		thermal_quality_offset = offset;
+		if (!transient) {
+			for (int g = 0; g < GROUP_MAX; g++) {
+				_apply_group(Group(g));
+			}
+		}
+	}
+	emit_signal(SNAME("thermal_step_changed"), thermal_step);
+}
+
+void RenderingQuality::update_thermal() {
+	if (Engine::get_singleton()->is_editor_hint()) {
+		return;
+	}
+	if (!GLOBAL_GET_CACHED(bool, "rendering/quality/thermal/enabled")) {
+		if (thermal_step != 0) {
+			_set_thermal_step(0, OS::THERMAL_STATE_UNKNOWN, -1.0f);
+		}
+		return;
+	}
+	// Twice a second: Android's headroom answers about once a second (NDK thermal reference).
+	const uint64_t now = OS::get_singleton()->get_ticks_msec();
+	if (thermal_last_eval_msec != 0 && now - thermal_last_eval_msec < 500) {
+		return;
+	}
+	thermal_last_eval_msec = now;
+	int state = 0;
+	float headroom = -1.0f;
+	const int wanted = _thermal_wanted_step(state, headroom);
+	if (wanted > thermal_step) {
+		// Hotter: at once (ADPF: reduce the workload immediately).
+		thermal_lower_since_msec = 0;
+		_set_thermal_step(wanted, state, headroom);
+	} else if (wanted < thermal_step) {
+		// Cooler: one step at a time, each after the lower step held for thermal/recover_seconds.
+		const uint64_t recover_msec = uint64_t(MAX(float(GLOBAL_GET_CACHED(float, "rendering/quality/thermal/recover_seconds")), 0.0f) * 1000.0f);
+		if (thermal_lower_since_msec == 0) {
+			thermal_lower_since_msec = now;
+		}
+		if (now - thermal_lower_since_msec >= recover_msec) {
+			thermal_lower_since_msec = now;
+			_set_thermal_step(thermal_step - 1, state, headroom);
+		}
+	} else {
+		thermal_lower_since_msec = 0;
+	}
 }
 
 void RenderingQuality::register_setting(Group p_group, const String &p_setting, const Array &p_values) {
@@ -414,6 +575,9 @@ void RenderingQuality::apply_project_settings() {
 // Once every server and module has defined its settings: the project's levels, unless a script already chose
 // some (then those again, now that every row's setting exists).
 void RenderingQuality::_startup() {
+	if (OS::get_singleton()->get_current_rendering_method() == "mobile") {
+		_register_phone_rows();
+	}
 	if (!set_by_call) {
 		apply_project_settings();
 		_load_choice(true); // The player's (or an automatic) choice from an earlier run, over the project's.
@@ -453,9 +617,11 @@ void RenderingQuality::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("apply_auto_level", "level", "results"), &RenderingQuality::apply_auto_level);
 	ClassDB::bind_method(D_METHOD("get_auto_results"), &RenderingQuality::get_auto_results);
 	ClassDB::bind_method(D_METHOD("forget_choice"), &RenderingQuality::forget_choice);
+	ClassDB::bind_method(D_METHOD("get_thermal_step"), &RenderingQuality::get_thermal_step);
 
 	ADD_SIGNAL(MethodInfo("level_changed", PropertyInfo(Variant::INT, "level", PROPERTY_HINT_ENUM, "Low,Medium,High,Ultra")));
 	ADD_SIGNAL(MethodInfo("group_changed", PropertyInfo(Variant::INT, "group"), PropertyInfo(Variant::INT, "level")));
+	ADD_SIGNAL(MethodInfo("thermal_step_changed", PropertyInfo(Variant::INT, "step")));
 
 	BIND_ENUM_CONSTANT(LEVEL_LOW);
 	BIND_ENUM_CONSTANT(LEVEL_MEDIUM);
@@ -492,6 +658,14 @@ RenderingQuality::RenderingQuality() {
 	// The first-run pick (QualityBenchmark) and keeping the player's choice between runs.
 	GLOBAL_DEF("rendering/quality/auto_detect", true);
 	GLOBAL_DEF("rendering/quality/remember_choice", true);
+	// Following the device's heat (docs/ideas/mobile-thermal-scaling.md): off by default.
+	GLOBAL_DEF("rendering/quality/thermal/enabled", false);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/quality/thermal/fair_max_scale", PROPERTY_HINT_RANGE, "0.1,1,0.01"), 0.85);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/quality/thermal/serious_max_scale", PROPERTY_HINT_RANGE, "0.1,1,0.01"), 0.7);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/quality/thermal/min_fps", PROPERTY_HINT_RANGE, "1,240,1"), 30.0);
+	GLOBAL_DEF("rendering/quality/thermal/quality_drop", false);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/quality/thermal/recover_seconds", PROPERTY_HINT_RANGE, "0,600,1,suffix:s"), 30.0);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/quality/thermal/forecast_seconds", PROPERTY_HINT_RANGE, "0,60,1,suffix:s"), 10);
 	_register_engine_rows();
 	// Who chose, known before the first scene runs (needs_auto_detect); the levels apply at _startup().
 	_load_choice(false);

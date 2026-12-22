@@ -36,6 +36,7 @@
 #include "core/os/os.h"
 #include "servers/audio/audio_effect.h"
 #include "servers/audio/audio_server.h"
+#include "servers/audio/audio_session.h"
 #include "servers/audio/audio_stream.h"
 #include "servers/audio/effects/audio_effect_amplify.h"
 #include "servers/audio/effects/audio_effect_capture.h"
@@ -106,6 +107,7 @@
 
 // XR
 #ifndef XR_DISABLED
+#include "servers/rendering/rendering_quality.h"
 #include "servers/xr/xr_body_tracker.h"
 #include "servers/xr/xr_controller_tracker.h"
 #include "servers/xr/xr_face_tracker.h"
@@ -115,10 +117,10 @@
 #include "servers/xr/xr_positional_tracker.h"
 #include "servers/xr/xr_server.h"
 #include "servers/xr/xr_vrs.h"
-#include "servers/rendering/rendering_quality.h"
 #endif // XR_DISABLED
 
 ShaderTypes *shader_types = nullptr;
+static AudioSession *audio_session = nullptr;
 
 #ifndef PHYSICS_2D_DISABLED
 static PhysicsServer2D *_create_dummy_physics_server_2d() {
@@ -167,6 +169,8 @@ void register_server_types() {
 	GDREGISTER_ABSTRACT_CLASS(RenderingServer);
 	GDREGISTER_ABSTRACT_CLASS(RenderingQuality);
 	GDREGISTER_CLASS(AudioServer);
+	GDREGISTER_ABSTRACT_CLASS(AudioSession);
+	audio_session = memnew(AudioSession);
 
 	GDREGISTER_CLASS(NativeMenu);
 
@@ -386,6 +390,7 @@ void unregister_server_types() {
 
 	ServersDebugger::deinitialize();
 	memdelete(shader_types);
+	memdelete(audio_session);
 	if (rendering_quality) {
 		memdelete(rendering_quality);
 		rendering_quality = nullptr;
@@ -402,6 +407,7 @@ void register_server_singletons() {
 
 	Engine::get_singleton()->add_singleton(Engine::Singleton("AccessibilityServer", AccessibilityServer::get_singleton(), "AccessibilityServer"));
 	Engine::get_singleton()->add_singleton(Engine::Singleton("AudioServer", AudioServer::get_singleton(), "AudioServer"));
+	Engine::get_singleton()->add_singleton(Engine::Singleton("AudioSession", AudioSession::get_singleton(), "AudioSession"));
 	Engine::get_singleton()->add_singleton(Engine::Singleton("CameraServer", CameraServer::get_singleton(), "CameraServer"));
 	Engine::get_singleton()->add_singleton(Engine::Singleton("DisplayServer", DisplayServer::get_singleton(), "DisplayServer"));
 	Engine::get_singleton()->add_singleton(Engine::Singleton("NativeMenu", NativeMenu::get_singleton(), "NativeMenu"));
