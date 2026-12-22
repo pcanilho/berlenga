@@ -386,7 +386,10 @@ def build_mobile(args, src, physx, preset):
         blast_flags = "-arch arm64 -isysroot %s -miphoneos-version-min=14.0" % sysroot
 
     run(cmake, cwd=build_dir)
-    run(["cmake", "--build", build_dir, "--target", "install", "--parallel", str(args.jobs)], cwd=build_dir)
+    build = ["cmake", "--build", build_dir, "--target", "install", "--parallel", str(args.jobs)]
+    if args.platform == "ios" and shutil.which("ninja"):
+        build += ["--", "-k", "0"]  # report every compile error in one (slow, hosted Mac) run
+    run(build, cwd=build_dir)
     lib_dir = os.path.join(sdk, "bin", "linux.aarch64", args.config)
     if not os.path.isfile(os.path.join(lib_dir, "libPhysX_static_64.a")):
         sys.exit("build finished but no static libraries in " + lib_dir)
