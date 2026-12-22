@@ -485,9 +485,11 @@ protected:
 			uint32_t mesh_recheck_offset; // Two-phase prepass: the draw's first list entry and its record.
 			uint32_t mesh_recheck_slot;
 			uint32_t mesh_instance_count; // Task lanes walk meshlet_count x mesh_instance_count, meshlet fastest.
+			float mesh_cull_margin; // Model-space reach of the vertex code past the rest pose: grows every meshlet sphere.
+			uint32_t mesh_pad[3];
 		};
-		// scene_forward_clustered_inc.glsl DrawCall with USE_MESH_SHADING (no UBERSHADER): 7 uints, the uvec2 at 32, 6 uints.
-		static_assert(sizeof(MeshPushConstant) == 64, "MeshPushConstant must match the mesh shading DrawCall push constant");
+		// scene_forward_clustered_inc.glsl DrawCall with USE_MESH_SHADING (no UBERSHADER): 7 uints, the uvec2 at 32, 10 words.
+		static_assert(sizeof(MeshPushConstant) == 80, "MeshPushConstant must match the mesh shading DrawCall push constant");
 
 		struct PushConstantUbershader {
 			SceneShaderForwardClustered::ShaderSpecialization specialization;
@@ -1523,8 +1525,14 @@ protected:
 	// Streamed geometry drawn from its resident pages (docs/ideas/geometry-streaming-pool.md, step 4): this render's
 	// traversal (null: rendering/streaming/raster_pages off, or no mesh shading), its view and jobs.
 	RendererRD::GeometryPageRaster *page_raster = nullptr;
-	void _pages_set_view(const Projection &p_projection, const Transform3D &p_transform, float p_view_height, float p_z_near);
-	uint32_t _pages_element(GeometryInstanceSurfaceDataCache *p_surface);
+	void _pages_set_view(const Projection &p_projection, const Transform3D &p_transform, float p_view_height, float p_z_near, const Vector3 &p_main_eye);
+	// Whether the surface will draw from its pages in this view (MultiMesh copies too), before its MultiMesh cull job.
+	// The reach a mesh declares its vertex code moves vertices past the rest box (custom AABB beyond the rest AABB, in
+	// the mesh's units); -1 when it declares no box.
+	static float _mesh_declared_reach(RID p_mesh);
+	bool _pages_wanted(GeometryInstanceSurfaceDataCache *p_surface);
+	// p_cull_job: the MultiMesh cull job whose visible records a MultiMesh's page job walks (0xFFFFFFFF: none).
+	uint32_t _pages_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_cull_command = 0, uint32_t p_cull_bands = 1);
 	void _pages_dispatch();
 	void _mm_cull_set_view(const Projection &p_projection, const Transform3D &p_transform, bool p_shadow, const RenderSceneDataRD *p_scene_data);
 	void _mm_cull_clear_view() { mm_cull.view_valid = false; }
@@ -1573,7 +1581,9 @@ protected:
 		uint32_t job = 0;
 	};
 	bool _mm_cull_visible_list(const RenderElementInfo &p_info, MultiMeshVisibleList &r_list) const;
-	uint32_t _mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_job, uint32_t &r_band_skip);
+	// p_paged: the surface draws from its geometry pages (_pages_wanted()): one band, and no occlusion of whole records
+	// (the list must be final when the page traversal reads it; the task stage tests each cluster against the pyramid).
+	uint32_t _mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_job, uint32_t &r_band_skip, bool p_paged = false);
 	// Step 5: the element's cluster job (1 + index, 0: none), for a mesh with clusters drawn at full detail.
 	uint32_t _mm_cluster_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t p_instance_job, uint32_t p_bands, uint32_t p_band_skip, uint32_t &r_cluster_bands);
 	void _mm_cluster_dispatch(RD::ComputeListID p_list, uint32_t p_from, bool p_occlusion, RID p_occlusion_set, uint32_t p_run);
