@@ -77,6 +77,8 @@ in the scene.
 - **Far stand-ins** (`HLOD3D`, `impostors`): static meshes merge per cell; far trees draw as octahedral impostors.
 - **Streaming sources** (`StreamingSource3D`): load terrain, plants, rocks and collision ahead of a moving player or vehicle.
 - **World cache** (`world/cache/enabled`): generated terrain, clouds and plants are stored and reloaded on the next launch.
+- **Geometry streaming** (`rendering/streaming/geometry_streaming`, opt-in): mesh detail loads in fixed pages into one memory pool, drawn by raster and path tracing.
+- **Software rasterizer** (`rendering/gpu_driven/software_raster`, opt-in): clusters of tiny triangles rasterized in compute.
 - **Far from the origin** (`rendering/pathtracing/relative_origin_grid`): camera-relative tracing; double precision editor and templates.
 
 ## Rendering
@@ -90,6 +92,9 @@ in the scene.
 - **Animated plants traced** (`tet_cages`): swaying plants traced through tetrahedral cages, one structure shared by every instance.
 - **Opacity micromaps** (`opacity_micromaps`): cut-out leaves traced without any-hit shaders.
 - **Persistent instances** (`persistent_instances`): unchanged objects cost no per-frame work.
+- **Cluster geometry** (`cluster_acceleration_structures`, opt-in): RTX Mega Geometry cluster structures with a cluster LOD cut per copy.
+- **Inline shadow rays** (`inline_shadow_rays_auto`): shadow rays run inline when no material needs its own shadow test.
+- **Shadow roulette** (`shadow_transmittance_roulette`, opt-in): shadow rays through dense grass end early by Russian roulette.
 - **Media** (`medium_max_scatter_events`): fog, smoke, water and snow haze traced as participating media.
 - **Materials**: subsurface scattering, clearcoat, thin transmission, strand hair and wet surfaces, matching raster.
 
@@ -127,7 +132,6 @@ in the scene.
 ## In progress
 On branches, waiting on a GPU check before they merge.
 - **Terrain virtual texturing**: the ground's material baked into a streamed virtual texture.
-- **Cluster geometry** (RTX Mega Geometry): cluster acceleration structures for dense meshes and relief.
 - **Enhanced ReSTIR**: full path reuse for direct and indirect light.
 - **Sampling budgets**: sky samples, cloud lighting and bounce light selection sized to the frame.
 - **DLSS preset** as a player setting.

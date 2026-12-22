@@ -2862,6 +2862,36 @@
 			Number of solver velocity iterations. The greater the number of iterations, the more accurate the simulation will be, at the cost of CPU performance.
 			[b]Note:[/b] This needs to be at least [code]2[/code] in order for friction to work, as friction is applied using the non-penetration impulse from the previous iteration.
 		</member>
+		<member name="physics/physx_3d/water/breakers_crest_spacing" type="float" setter="" getter="" default="0.2">
+			Metres between the cross-sections of a [PhysXWaterSurface3D]'s plunging lips along a breaking crest. Finer spacing gives smoother lips and more rings to build each frame. Takes effect on the next frame.
+		</member>
+		<member name="physics/physx_3d/water/breakers_gpu" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], a [PhysXWaterSurface3D]'s plunging lips are shaped on the GPU: the CPU finds the breaking crests and writes one small record per ring of the lip, and the water's vertex shader (and the path tracer's dynamic vertex stage) bends a fixed mesh of ring slots into the curl. If [code]false[/code], the CPU builds the lip mesh each frame. The same lips either way. Off until it is timed on a GPU. Takes effect on the next frame.
+		</member>
+		<member name="physics/physx_3d/water/breakers_gpu_root" type="bool" setter="" getter="" default="false">
+			With [member physics/physx_3d/water/breakers_gpu], if [code]true[/code], each lip ring is moved so its root sits on the water surface as drawn this frame, instead of on crest heights read back from the GPU a frame or more behind. Takes effect on the next frame.
+		</member>
+		<member name="physics/physx_3d/water/breakers_gpu_samples" type="int" setter="" getter="" default="8">
+			With [member physics/physx_3d/water/breakers_gpu], the number of points along each lip ring's curl, from [code]2[/code] to [code]32[/code]. More points give a rounder curl at the cost of more vertices. Takes effect on the next frame.
+		</member>
+		<member name="physics/physx_3d/water/breakers_gpu_splash" type="bool" setter="" getter="" default="false">
+			With [member physics/physx_3d/water/breakers_gpu], if [code]true[/code], each lip also draws the splash-up: a second, shorter tube thrown up ahead of the crest where the plunging jet lands, rising to about the crest's height and fading over a fraction of the wave period. Takes effect on the next frame.
+		</member>
+		<member name="physics/physx_3d/water/breakers_thread" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], a [PhysXWaterSurface3D] builds its plunging lips on a thread of their own while the frame goes on, and applies them on the next frame. If [code]false[/code], they are built on the main thread. The same lips either way. Takes effect on the next frame.
+		</member>
+		<member name="physics/physx_3d/water/live_water_gpu" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], [PhysXLiveWater3D] solves its water on the GPU as a compute shader and reads the water back a few ticks behind for queries and the surface. If [code]false[/code], it solves on the CPU. The same water either way. Streaming areas, the editor and runs with no rendering device stay on the CPU. Off until it is timed on a GPU.
+		</member>
+		<member name="physics/physx_3d/water/multigrid_flow" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the water flow bakes (sea and lake currents, rivers round rocks) solve with multigrid-preconditioned conjugate gradients. If [code]false[/code], they use the older SOR sweeps. The same flow either way.
+		</member>
+		<member name="physics/physx_3d/water/shader_feature_variants" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], a [PhysXWaterSurface3D]'s shader compiles in only the features that node uses, which makes a lighter compile with the same picture. If [code]false[/code], every node compiles every feature.
+		</member>
+		<member name="physics/physx_3d/water/shared_memory_fft" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], the ocean FFT runs each line's whole transform in shared memory, two dispatches a step. If [code]false[/code], it runs one dispatch per butterfly stage. The same wave field either way. Off until it is timed on a GPU.
+		</member>
 		<member name="rendering/2d/batching/item_buffer_size" type="int" setter="" getter="" default="16384">
 			Maximum number of canvas item commands that can be batched into a single draw call.
 		</member>
@@ -3203,6 +3233,9 @@
 		<member name="rendering/gpu_driven/cluster_culling" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], mesh surfaces with clusters (see [member rendering/gpu_driven/cluster_culling_min_triangles]) are drawn in Forward+ raster views by clusters of up to 128 triangles: a compute pass tests each cluster of each instance against the view, against its normal cone (whole clusters facing away from the camera) and, in the camera's motion vector pass, against the depth pyramid, and each cluster that passes for any instance is drawn once, instanced over those instances, through indirect draws whose count the GPU writes. Hidden clusters would be clipped, back-face culled or fail the depth test anyway, so the picture does not change. Needs [code]drawIndirectCount[/code] (Vulkan 1.2). Read every frame.
 		</member>
+		<member name="rendering/gpu_driven/cluster_foliage_coverage_error" type="float" setter="" getter="" default="16.0">
+			For foliage hierarchies (see [method RenderingServer.mesh_set_cluster_foliage]): the area, in square pixels, a group of clusters may lose against the original triangles it stands for where the cut draws it at a 1 px error. Leaves are mostly open border, so a shift of every edge by less than a pixel still loses much of a plant's coverage at a distance; groups that lose more stay finer until the plant is small enough on screen. Lower keeps coverage closer to full detail with more triangles; [code]0[/code] uses the geometric error alone. Changing it rebuilds foliage page files. Only applies to foliage hierarchies built after the project starts.
+		</member>
 		<member name="rendering/gpu_driven/cluster_lod" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] when a mesh surface with clusters is created (see [member rendering/gpu_driven/cluster_culling_min_triangles]), its clusters form a cluster LOD hierarchy (meshoptimizer's clusterlod: groups of clusters simplified together with their shared borders locked, level after level) instead of one set per LOD, and Forward+ raster views draw each part of the mesh at the coarsest level whose error stays under [member Viewport.mesh_lod_threshold] from the camera, cluster by cluster, so a large mesh is fine near the camera and coarse far away within one draw. Path tracing keeps the full mesh. Turning it off at runtime draws such meshes by their discrete LODs, whole.
 		</member>
@@ -3253,6 +3286,18 @@
 		</member>
 		<member name="rendering/gpu_driven/shadow_thinning" type="bool" setter="" getter="" default="true">
 			Coverage-preserving thinning of blade MultiMeshes in directional shadow maps (see [method RenderingServer.multimesh_set_shadow_thinning]). Read every frame.
+		</member>
+		<member name="rendering/gpu_driven/software_raster" type="bool" setter="" getter="" default="false">
+			If [code]true[/code] (with [member rendering/forward_clustered/visibility_resolve] and [member rendering/gpu_driven/cluster_culling] on), the camera's depth pre-pass rasterizes the clusters of static opaque meshes whose triangles are small on screen (see [member rendering/gpu_driven/software_raster_max_edge_px]) in a compute pass into a 64-bit visibility buffer instead of drawing them, as Nanite does, and the visibility resolve shades them. Small triangles waste most of a hardware rasterizer's work on 2x2 quads and per-triangle setup. Needs 64-bit buffer atomics. Not used with MSAA, several views or in reflection probes. Read every frame.
+		</member>
+		<member name="rendering/gpu_driven/software_raster_edge_bound" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], [member rendering/gpu_driven/software_raster] decides per cluster from the cluster's longest triangle edge, measured when the mesh's clusters are built and projected at the cluster's nearest depth, as Nanite does, instead of estimating the mean edge from the cluster's size and triangle count. A cluster with one long thin triangle then stays in hardware. Clusters built without the measure keep the estimate. Override with the [code]BERLENGA_SW_RASTER_EDGE_BOUND[/code] environment variable ([code]0[/code] or [code]1[/code]). Read every frame.
+		</member>
+		<member name="rendering/gpu_driven/software_raster_max_edge_px" type="float" setter="" getter="" default="2.0">
+			The longest mean triangle edge, in pixels, of a cluster that [member rendering/gpu_driven/software_raster] rasterizes in compute; larger clusters are drawn by the hardware rasterizer. Read every frame.
+		</member>
+		<member name="rendering/gpu_driven/software_raster_vertex_reuse" type="bool" setter="" getter="" default="false">
+			If [code]true[/code] (with [member rendering/gpu_driven/software_raster] on when meshes load), each mesh cluster also gets a list of its distinct vertices, and the software rasterizer transforms each of them once into shared memory instead of once per triangle corner, as Nanite does. The lists take about 1.3 times the memory of the clusters' indices. The image is the same. Override with the [code]BERLENGA_SW_RASTER_VERTEX_REUSE[/code] environment variable ([code]0[/code] or [code]1[/code]). Changing this setting requires a restart.
 		</member>
 		<member name="rendering/gpu_driven/visible_record_filter" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] (with [member rendering/gpu_driven/multimesh_culling] on), the camera's depth pre-pass also writes triangle IDs, and the opaque and motion vector color passes draw only the GPU-culled [MultiMesh] instances that kept at least one pixel of the pre-pass. The others would fail the depth test in every pixel, so the picture does not change. Used only when the pre-pass already writes normals and roughness (SSAO, SSIL, SSR, SDFGI or a shader reading the normal buffer), and not with MSAA, VoxelGI, in reflection probes or with several views. Read every frame.

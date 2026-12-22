@@ -27,6 +27,14 @@
 #define TANGENT_USED
 #endif
 
+// IN_CLUSTER_PAGES: this draw takes streamed page clusters (geometry streaming step 4, the paged mesh variants), whose
+// simplification already keeps a foliage surface's covered area (docs/ideas/cluster-blas-main.md, "Leaves").
+#ifdef MESH_PAGES
+#define in_cluster_pages true
+#else
+#define in_cluster_pages false
+#endif
+
 layout(push_constant, std430) uniform DrawCall {
 	uint instance_index;
 	uint uv_offset;
@@ -55,6 +63,10 @@ layout(push_constant, std430) uniform DrawCall {
 	uint mesh_recheck_offset; // Prepass phase 2: the draw's first entry in mesh_recheck_list, its mesh_recheck_args record.
 	uint mesh_recheck_slot;
 	uint mesh_instance_count; // Copies drawn: task lanes walk meshlet_count x mesh_instance_count (meshlet fastest).
+	float mesh_cull_margin; // Model-space reach of the vertex code past the rest pose (a declared bound): grows every sphere.
+	uint mesh_pad_0;
+	uint mesh_pad_1;
+	uint mesh_pad_2;
 #endif
 }
 draw_call;
@@ -255,6 +267,10 @@ layout(set = 0, binding = 2) uniform sampler shadow_sampler;
 #define INSTANCE_FLAGS_SHADOW_VIEW_SHIFT 0
 #define INSTANCE_FLAGS_SHADOW_VIEW_MASK 3
 #define INSTANCE_FLAGS_SHADOW_VIEW_FROM_CULL (1 << 16)
+// A lone mesh drawn by its clusters for the visibility resolve (docs/ideas/software-raster.md): each cluster's draw
+// carries its first triangle as its first instance (multimesh_cull.glsl, MODE_CLUSTER_FILL), not an instance offset.
+// Bit 17, as particle trails only use bits 16-23 for MultiMeshes and particles.
+#define INSTANCE_FLAGS_CLUSTER_TRIANGLE_BASE (1 << 17)
 #define INSTANCE_FLAGS_PARTICLE_TRAIL_SHIFT 16
 #define INSTANCE_FLAGS_FADE_SHIFT 24
 //3 bits of stride

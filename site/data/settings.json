@@ -12,7 +12,9 @@
    "name": "rendering/pathtracing/curved_mirror_motion",
    "type": "bool",
    "default": "true",
-   "about": "If `true`, the specular motion vectors DLSS Ray Reconstruction receives follow each reflector's curvature: a mirror of curvature k shows a point at distance d at virtual depth d / (1 + 2kd), magnified by the same ratio (thin mirror equation), so reflections in car bodies, chrome and curved panels move at the right speed instead of smearing."
+   "about": "If `true`, the specular motion vectors DLSS Ray Reconstruction receives follow each reflector's curvature: a mirror of curvature k shows a point at distance d at virtual depth d / (1 + 2kd), magnified by the same ratio (thin mirror equation), so reflections in car bodies, chrome and curved panels move at the right speed instead of smearing.",
+   "page": "dlss-ray-reconstruction",
+   "title": "DLSS Ray Reconstruction"
   },
   {
    "name": "rendering/pathtracing/debug_heatmap_max_ticks",
@@ -165,6 +167,14 @@
    "about": "The average cost of a pixel that takes the diffuse bounce, in samples, that `rendering/pathtracing/indirect_reuse_variable_rate` keeps, in steps of 1/16."
   },
   {
+   "name": "rendering/pathtracing/inline_shadow_call_batch",
+   "type": "int",
+   "default": "2",
+   "about": "When above `0`, an inline shadow ray (see `rendering/pathtracing/inline_shadow_callables`) gathers up to this many surfaces of custom shaders it passes while it walks the acceleration structure, and runs each shader's shadow test once after the walk, for all of its surfaces, instead of once per surface during it.",
+   "page": "lighting",
+   "title": "Lighting"
+  },
+  {
    "name": "rendering/pathtracing/inline_shadow_callables",
    "type": "bool",
    "default": "true",
@@ -175,6 +185,22 @@
    "type": "bool",
    "default": "false",
    "about": "If `true`, the path tracer's shadow rays are inline ray queries: the shader that shades a point walks the acceleration structure itself, with no any-hit shader launched per candidate and no payload."
+  },
+  {
+   "name": "rendering/pathtracing/inline_shadow_rays_auto",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, shadow rays are inline ray queries (as with `rendering/pathtracing/inline_shadow_rays`) in the frames where they can decide every candidate themselves: no material traced in the last frame needs its own any-hit code for shadows (a custom shader's cut-out that is not its albedo's alpha, transparency, `TRANSMISSION` or `BACKLIGHT`), and the scene has no procedural primitives or linear swept spheres.",
+   "page": "lighting",
+   "title": "Lighting"
+  },
+  {
+   "name": "rendering/pathtracing/inline_shadow_rays_auto_batched",
+   "type": "bool",
+   "default": "false",
+   "about": "If `true`, `rendering/pathtracing/inline_shadow_rays_auto` also makes shadow rays inline in frames where custom shaders need their own any-hit code for shadows (such as grass with `BACKLIGHT`), as long as `rendering/pathtracing/inline_shadow_callables` is on and `rendering/pathtracing/inline_shadow_call_batch` is above `0`: the ray gathers those surfaces as it walks the acceleration structure and runs each shader's shadow test once after the walk.",
+   "page": "lighting",
+   "title": "Lighting"
   },
   {
    "name": "rendering/pathtracing/light_reuse",
@@ -241,6 +267,50 @@
    "about": "If `true`, the path tracer traces the clear coat of materials (`BaseMaterial3D.clearcoat_enabled`, or `CLEARCOAT` in a shader) as the rasterizer shades it: a thin glossy dielectric layer over the surface, reflecting about 4% of light head-on and more at grazing angles, on the mesh's normal without the normal map.",
    "page": "materials",
    "title": "Materials"
+  },
+  {
+   "name": "rendering/pathtracing/cluster_acceleration_structures",
+   "type": "bool",
+   "default": "false",
+   "about": "If `true`, animated surfaces the path tracer captures (wind-animated plants and other `vertex()` motion, per instance or as a merged MultiMesh) are traced from cluster acceleration structures (RTX Mega Geometry, Vulkan `VK_NV_cluster_acceleration_structure`) and rebuilt on the GPU every frame, instead of refitting a triangle BLAS under `rendering/pathtracing/dynamic_blas_update_triangle_budget`.",
+   "page": "open-worlds",
+   "title": "Open worlds"
+  },
+  {
+   "name": "rendering/pathtracing/cluster_lod",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, a captured surface whose mesh has a cluster LOD hierarchy (built with the GPU-driven cluster data) is traced, on cluster acceleration structures, from the clusters fine enough for the camera's view: each frame and per instance, every part of the mesh takes the coarsest level whose simplification error stays under `rendering/pathtracing/cluster_lod_pixel_error` on screen, as Nanite and RTX Mega Geometry pick them.",
+   "page": "open-worlds",
+   "title": "Open worlds"
+  },
+  {
+   "name": "rendering/pathtracing/cluster_lod_budget_mb",
+   "type": "float",
+   "default": "2048.0",
+   "about": "Memory, in MiB, that the cluster acceleration structures of animated surfaces should stay under.",
+   "page": "open-worlds",
+   "title": "Open worlds"
+  },
+  {
+   "name": "rendering/pathtracing/cluster_lod_pixel_error",
+   "type": "float",
+   "default": "1.0",
+   "about": "The largest simplification error, in pixels of the output height, that `rendering/pathtracing/cluster_lod` lets a cluster show.",
+   "page": "open-worlds",
+   "title": "Open worlds"
+  },
+  {
+   "name": "rendering/pathtracing/cluster_lod_static",
+   "type": "bool",
+   "default": "false",
+   "about": "If `true`, with `rendering/pathtracing/cluster_lod`, static surfaces whose mesh has a cluster LOD hierarchy are traced at cached cuts of it: up to 8 levels per mesh, each a uniform simplification error built once into its own BLAS, and each instance takes the coarsest level whose error, seen from the camera at the nearest point of its bounds, stays within `rendering/pathtracing/cluster_lod_pixel_error`."
+  },
+  {
+   "name": "rendering/pathtracing/cluster_merged_multimesh",
+   "type": "bool",
+   "default": "false",
+   "about": "If `true`, with `rendering/pathtracing/cluster_acceleration_structures`, captured MultiMesh merges (animated copies traced as one BLAS) also trace cluster BLASes, which means capturing, merging and instantiating every copy every frame."
   },
   {
    "name": "rendering/pathtracing/cull_max_distance",
@@ -347,6 +417,14 @@
    "type": "bool",
    "default": "true",
    "about": "If `true`, the path tracing pipeline variants a project traces (its sample count, bounces, denoiser and the material features in use) are recorded in the shader cache, and on the next launch on the same device path tracing is set up on the first rendered frame and those variants are built in the background, as Unreal's bundled PSO cache does."
+  },
+  {
+   "name": "rendering/pathtracing/pt_only_culling",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, path-traced frames with traced transparency (`rendering/pathtracing/max_transparency_layers` above `0`) leave out the culling work only the raster draw reads: per-instance pairing (voxel GI, lightmap probes, projectors), the occlusion buffer and the render list walk over instances without a screen overlay.",
+   "page": "open-worlds",
+   "title": "Open worlds"
   },
   {
    "name": "rendering/pathtracing/raygen_inline_shadows",
@@ -501,6 +579,14 @@
    "about": "If `true` and `rendering/pathtracing/shadow_single_site` is on, the closest hit shader traces its queued shadow rays at its very end, after it has picked the next ray, rather than straight after the light samples."
   },
   {
+   "name": "rendering/pathtracing/shadow_transmittance_roulette",
+   "type": "float",
+   "default": "0.0",
+   "about": "Above `0`, a shadow ray filtered through back-lit, glass or blended casters (grass blades, leaves, curtains) goes on past one only while the light it still carries exceeds this share; below it, Russian roulette keeps the ray with probability light / threshold and divides its light by that probability, or stops it there.",
+   "page": "lighting",
+   "title": "Lighting"
+  },
+  {
    "name": "rendering/pathtracing/sky_light_sampling",
    "type": "bool",
    "default": "true",
@@ -558,7 +644,9 @@
    "name": "rendering/pathtracing/medium_max_scatter_events",
    "type": "int",
    "default": "-1",
-   "about": "The most times a path may scatter inside a scattering medium (water whose material sets `SCATTERING`)."
+   "about": "The most times a path may scatter inside a scattering medium (water whose material sets `SCATTERING`) with the medium's own phase function.",
+   "page": "water",
+   "title": "Water"
   },
   {
    "name": "rendering/pathtracing/medium_probe_light_path",
@@ -968,6 +1056,30 @@
    "topic": ""
   },
   {
+   "name": "Inline shadow rays",
+   "settings": [
+    "rendering/pathtracing/inline_shadow_rays_auto",
+    "inline_shadow_call_batch",
+    "inline_shadow_rays_auto_batched"
+   ],
+   "note": "",
+   "what": "shadow rays run inline when no material needs its own shadow test; custom shaders run theirs once after the walk.",
+   "page": "lighting",
+   "title": "Lighting",
+   "topic": ""
+  },
+  {
+   "name": "Shadow roulette",
+   "settings": [
+    "rendering/pathtracing/shadow_transmittance_roulette"
+   ],
+   "note": "",
+   "what": "shadow rays through dense grass and other back-lit casters end early by Russian roulette.",
+   "page": "lighting",
+   "title": "Lighting",
+   "topic": ""
+  },
+  {
    "name": "Flickering lights",
    "settings": [
     "Light3D.flicker_mode"
@@ -1132,6 +1244,17 @@
    "settings": [],
    "note": "",
    "what": "when Ray Reconstruction is off: samples after the first spread over the pixel (R2 sequence), so sub-pixel detail antialiases instead of sparkling.",
+   "page": "dlss-ray-reconstruction",
+   "title": "DLSS Ray Reconstruction",
+   "topic": ""
+  },
+  {
+   "name": "Curved mirror motion",
+   "settings": [
+    "rendering/pathtracing/curved_mirror_motion"
+   ],
+   "note": "",
+   "what": "reflections in curved chrome, car bodies and panels move at the right speed instead of smearing.",
    "page": "dlss-ray-reconstruction",
    "title": "DLSS Ray Reconstruction",
    "topic": ""
@@ -4483,6 +4606,17 @@
    "topic": "Light in water"
   },
   {
+   "name": "Scattering cap",
+   "settings": [
+    "rendering/pathtracing/medium_max_scatter_events"
+   ],
+   "note": "",
+   "what": "past the cap, paths in water go on scattering in the similar medium, keeping its multiple scattering.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Light in water"
+  },
+  {
    "name": "Caustics",
    "settings": [
     "rendering/pathtracing/caustics",
@@ -4785,6 +4919,32 @@
    ],
    "note": "",
    "what": "the crest throws a sheet of water that lands ahead and sinks into the bore, with spray where it is thin and where it lands.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Shore"
+  },
+  {
+   "name": "Breakers off the main thread",
+   "settings": [
+    "physics/physx_3d/water/breakers_thread"
+   ],
+   "note": "",
+   "what": "plunging lips are built on the surface's own thread.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Shore"
+  },
+  {
+   "name": "Breakers on the GPU",
+   "settings": [
+    "physics/physx_3d/water/breakers_gpu",
+    "breakers_gpu_samples",
+    "breakers_gpu_root",
+    "breakers_gpu_splash",
+    "breakers_crest_spacing"
+   ],
+   "note": "",
+   "what": "plunging lips shaped on the GPU, with roots on the drawn surface and splash-up ahead of each landing jet.",
    "page": "water",
    "title": "Water",
    "topic": "Shore"
@@ -5582,6 +5742,34 @@
    "topic": "Rendering"
   },
   {
+   "name": "Geometry streaming",
+   "settings": [
+    "rendering/streaming/geometry_streaming",
+    "raster_pages",
+    "path_traced_pages",
+    "hit_streaming",
+    "geometry_page_cache"
+   ],
+   "note": "",
+   "what": "mesh detail loads in fixed pages into one memory pool as the view needs it, and the raster and path tracer draw from those pages.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Rendering"
+  },
+  {
+   "name": "Software rasterizer",
+   "settings": [
+    "rendering/gpu_driven/software_raster",
+    "software_raster_edge_bound",
+    "software_raster_vertex_reuse"
+   ],
+   "note": "",
+   "what": "clusters of tiny triangles are rasterized in compute.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Rendering"
+  },
+  {
    "name": "Camera-relative tracing",
    "settings": [
     "rendering/pathtracing/relative_origin_grid"
@@ -5644,6 +5832,31 @@
    ],
    "note": "",
    "what": "static structures shrink in video memory.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Path tracing"
+  },
+  {
+   "name": "Cluster ray tracing",
+   "settings": [
+    "rendering/pathtracing/cluster_acceleration_structures",
+    "cluster_lod",
+    "cluster_lod_pixel_error",
+    "cluster_lod_budget_mb"
+   ],
+   "note": "",
+   "what": "RTX Mega Geometry cluster structures; each copy traces a cut of its mesh's cluster hierarchy at its screen error.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Path tracing"
+  },
+  {
+   "name": "Path traced culling",
+   "settings": [
+    "rendering/pathtracing/pt_only_culling"
+   ],
+   "note": "",
+   "what": "path traced frames skip the raster-only culling work.",
    "page": "open-worlds",
    "title": "Open worlds",
    "topic": "Path tracing"
@@ -5992,6 +6205,43 @@
    ],
    "note": "",
    "what": "high-sample path traced stills trace in short bands, so the GPU never times out.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Boot splash",
+   "settings": [
+    "application/boot_splash/show_progress"
+   ],
+   "note": "",
+   "what": "the splash keeps drawing while the main scene loads on a thread, with a progress line and phase label through warm-up, and hands over to the game's own loading screen.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Texture mip and mirror guide views",
+   "settings": [
+    "Environment.RT_DEBUG_TEXTURE_MIP",
+    "RT_DEBUG_MIRROR_GUIDES"
+   ],
+   "note": "",
+   "what": "path tracing debug views of the mip level each surface samples, and of the guides Ray Reconstruction gets on mirrors.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Dynamic resolution",
+   "settings": [
+    "rendering/scaling_3d/dynamic_resolution",
+    "dynamic_resolution_target_fps",
+    "dynamic_resolution_min_scale",
+    "dynamic_resolution_headroom"
+   ],
+   "note": "",
+   "what": "under DLSS, the render size follows a frame-rate target, for path tracing and raster alike, including the ray-traced GI tier, SDFGI, VoxelGI and the software rasterizer.",
    "page": "quality-and-performance",
    "title": "Quality and performance",
    "topic": ""
