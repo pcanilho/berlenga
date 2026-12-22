@@ -649,6 +649,9 @@ RID RenderingDevice::tlas_create(uint32_t p_max_instance_count, BitField<Acceler
 
 	AccelerationStructure acceleration_structure;
 	acceleration_structure.type = RDD::ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
+	// Before the partitioned state: it sizes its partitions from it (left at 0, every TLAS got one partition holding
+	// one instance, and every instance went to the global partition).
+	acceleration_structure.max_instance_count = p_max_instance_count;
 	if (_ptlas_enabled()) {
 		// Partitioned mode: every TLAS is one, so acceleration structure uniforms all take the same descriptor type.
 		_ptlas_state_create(&acceleration_structure);
