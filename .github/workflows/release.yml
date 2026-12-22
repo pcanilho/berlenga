@@ -685,8 +685,9 @@ jobs:
       - name: Build
         run: |
           # The libraries land in platform/android/java/lib/libs/<debug|release>/<abi>/.
+          # The ASTC and EAC encoders: scanned textures loaded at run time are compressed on the phone (scan_texture_bc7.h).
           for arch in arm32 arm64 x86_64; do
-            scons platform=android arch=$arch target=${{ matrix.target }} precision=${{ matrix.precision }} optimize=speed lto=none debug_symbols=no generate_android_binaries=no cache_path="$SCONS_CACHE" cache_limit=7
+            scons platform=android arch=$arch target=${{ matrix.target }} precision=${{ matrix.precision }} optimize=speed lto=none debug_symbols=no generate_android_binaries=no astcenc_export_templates=yes etcpak_export_templates=yes cache_path="$SCONS_CACHE" cache_limit=7
           done
           find platform/android/java/lib/libs -name '*.so' | xargs ls -la
 
@@ -823,9 +824,11 @@ jobs:
       - name: Build
         run: |
           common="optimize=speed lto=none debug_symbols=no cache_path=$SCONS_CACHE cache_limit=7"
+          # iOS: the ASTC and EAC encoders, for scanned textures compressed on the device (scan_texture_bc7.h).
+          mobile_enc="astcenc_export_templates=yes etcpak_export_templates=yes"
           if [ "${{ inputs.apple_check }}" = true ]; then
             # Compile check only: one device build, nothing packaged.
-            scons platform=ios arch=arm64 target=template_debug $common
+            scons platform=ios arch=arm64 target=template_debug $common $mobile_enc
             exit 0
           fi
           if [ "${{ matrix.platform }}" = macos ]; then
@@ -840,11 +843,11 @@ jobs:
             # Device arm64 plus the arm64 and x86_64 simulators; the last build makes the
             # Xcode project zip with the xcframeworks and MoltenVK.
             for t in template_release template_debug; do
-              scons platform=ios arch=arm64 target=$t $common
-              scons platform=ios arch=arm64 ios_simulator=yes target=$t $common
-              scons platform=ios arch=x86_64 ios_simulator=yes target=$t $common
+              scons platform=ios arch=arm64 target=$t $common $mobile_enc
+              scons platform=ios arch=arm64 ios_simulator=yes target=$t $common $mobile_enc
+              scons platform=ios arch=x86_64 ios_simulator=yes target=$t $common $mobile_enc
             done
-            scons platform=ios arch=arm64 target=template_debug generate_bundle=yes $common
+            scons platform=ios arch=arm64 target=template_debug generate_bundle=yes $common $mobile_enc
             cp bin/godot_ios.zip ios.zip
           fi
           mkdir -p tpl/templates && mv ${{ matrix.platform }}.zip tpl/templates/

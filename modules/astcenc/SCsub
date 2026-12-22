@@ -42,11 +42,13 @@ env_astcenc.Prepend(CPPPATH=[thirdparty_dir])
 env_thirdparty = env_astcenc.Clone()
 env_thirdparty.disable_warnings()
 
-# Build the encoder only for editor builds
-astc_encoder = env.editor_build
+# Build the encoder only for editor builds, or for export templates that compress at run time (astcenc_export_templates).
+astc_encoder = env.editor_build or env["astcenc_export_templates"]
 
 if not astc_encoder:
     env_thirdparty.Append(CPPDEFINES=[("ASTCENC_DECOMPRESS_ONLY")])
+elif not env.editor_build:
+    env_astcenc.Append(CPPDEFINES=["ASTCENC_EXPORT_TEMPLATES"])
 
 env_thirdparty.add_source_files(thirdparty_obj, thirdparty_sources)
 env.modules_sources += thirdparty_obj
