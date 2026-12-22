@@ -1128,6 +1128,20 @@
    "topic": ""
   },
   {
+   "name": "Smoke shadows",
+   "settings": [
+    "rendering/lights_and_shadows/smoke_shadows/mode",
+    "size",
+    "max_distance",
+    "GeometryInstance3D.transmittance_shadow_density"
+   ],
+   "note": "",
+   "what": "particle and billboard smoke casts soft sun shadows on the ground, walls and smoke behind it; Fourier keeps shading through a plume's depth.",
+   "page": "lighting",
+   "title": "Lighting",
+   "topic": ""
+  },
+  {
    "name": "Bounced light on Mobile",
    "settings": [
     "rendering/global_illumination/sdfgi/mobile/enabled"
@@ -1224,6 +1238,17 @@
    ],
    "note": "",
    "what": "bubbles, droplets and beads smaller than a pixel catch the sun at once instead of as rare bright speckles; larger surfaces stay sharp.",
+   "page": "materials",
+   "title": "Materials",
+   "topic": ""
+  },
+  {
+   "name": "Six-way lit smoke",
+   "settings": [
+    "SmokeMaterial3D"
+   ],
+   "note": "",
+   "what": "flipbook smoke baked from six light directions lights from the sun, lamps and sky as a volume does, with emission for fire.",
    "page": "materials",
    "title": "Materials",
    "topic": ""
@@ -6655,7 +6680,7 @@
     "surface_glow"
    ],
    "note": "",
-   "what": "smoke takes sky and ambient light, the sun through scene shadows and light bounced up from sunlit ground in the ground's colour, and shadows the scene, lighting the ground and walls near it and hiding the sky from them; bright clouds show the scene behind them blurred, as under path tracing, and dense clouds lit from behind glow on their shaded side; `scattering_temporal` removes step banding at its edges.",
+   "what": "smoke takes sky and ambient light, the sun through scene shadows and light bounced up from sunlit ground in the ground's colour, and shadows the scene, lighting the ground and walls near it and hiding the sky from them; bright clouds show the scene behind them blurred, as under path tracing, and dense clouds lit from behind glow on their shaded side; `scattering_temporal` removes step banding at its edges; `cast_shadows` also draws on Mobile.",
    "page": "physics",
    "title": "Physics (PhysX 5)",
    "topic": ""

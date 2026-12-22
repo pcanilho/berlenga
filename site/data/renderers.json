@@ -12,6 +12,7 @@
 "lighting#flickering-lights": "YYYY",
 "lighting#cached-far-sun-shadows": "NYYN",
 "lighting#cached-shadows-on-mobile": "NNYN",
+"lighting#smoke-shadows": "NYYN",
 "lighting#bounced-light-on-mobile": "NYYN",
 "lighting#thin-geometry-ambient-occlusion": "NYYN",
 "lighting#ambient-occlusion-on-mobile": "NNYN",
@@ -21,6 +22,7 @@
 "materials#clearcoat": "YYYY",
 "materials#normal-maps-at-grazing-views": "YNNN",
 "materials#glints-on-tiny-curved-surfaces": "YNNN",
+"materials#six-way-lit-smoke": "NYYN",
 "materials#subsurface-scattering": "YNNN",
 "materials#wet-surfaces": "YYYY",
 "materials#stochastic-texture-filtering": "YYNN",
@@ -605,6 +607,13 @@
 {
 "page": "lighting",
 "title": "Lighting",
+"name": "Smoke shadows",
+"id": "smoke-shadows",
+"r": "NYYN"
+},
+{
+"page": "lighting",
+"title": "Lighting",
 "name": "Bounced light on Mobile",
 "id": "bounced-light-on-mobile",
 "r": "NYYN"
@@ -664,6 +673,13 @@
 "name": "Glints on tiny curved surfaces",
 "id": "glints-on-tiny-curved-surfaces",
 "r": "YNNN"
+},
+{
+"page": "materials",
+"title": "Materials",
+"name": "Six-way lit smoke",
+"id": "six-way-lit-smoke",
+"r": "NYYN"
 },
 {
 "page": "materials",
