@@ -201,6 +201,12 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 	// after a count draw in the same command buffer draws min(that stale count, drawCount) times: none when it is 0.
 	// Plain indirect draws there go through the count path with a count that never limits (lavapipe_count_ones).
 	bool lavapipe_stale_indirect_count = false;
+	// Mesa lavapipe 25.2 (LLVM 20) miscompiles the Mobile scene shader's half-precision variant: a StandardMaterial3D
+	// lit by the Burley diffuse and Schlick-GGX lobes loses its direct light (dark and flat) once the shader also holds a
+	// discard and a third texture fetch, while the same shader built with 32-bit floats, or without either of those, is
+	// lit correctly. Half floats are reported missing there, so Mobile builds its FP32 variants (what Forward+ uses).
+	// BERLENGA_LAVAPIPE_FP16=1 keeps them on, to recheck a newer Mesa.
+	bool lavapipe_fp16_miscompile = false;
 	BufferID lavapipe_count_ones;
 	bool vulkan_memory_model_support = false;
 	bool vulkan_memory_model_device_scope_support = false;
