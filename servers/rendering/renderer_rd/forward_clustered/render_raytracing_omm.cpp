@@ -723,9 +723,12 @@ void RenderRaytracing::_omm_bake(RTOmmEntry *p_entry, const PackedByteArray &p_s
 		array_counts[level]++;
 		finest = MAX(finest, level);
 	}
+	p_entry->primitive_levels.resize(primitive_count);
 	for (uint32_t p = 0; p < primitive_count; p++) {
+		p_entry->primitive_levels[p] = 0;
 		if (indices[p] >= 0) {
 			index_counts[descriptor_level[indices[p]]]++;
+			p_entry->primitive_levels[p] = uint8_t(descriptor_level[indices[p]]);
 		}
 	}
 	LocalVector<RD::MicromapUsage> array_usages;

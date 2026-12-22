@@ -26,6 +26,9 @@ extends Node3D
 #                       --species=a,b,c TreeGenerator presets (0,1,4: oak, beech, spruce; --tree-variants=V each, 2) as
 #                       single meshes, and --rocks=M boulders (400) of 4 generated kinds as MultiMesh tiles of 128 m;
 #                       --tree-mesh=far (default: each species' far meshes, LOD 1 leaves) or full (generate(): LOD 0)
+#     --pt-wait-max=S   with --pt, the longest wait (600 s) for the path tracer to be ready before each shot
+#     --weather-wind=U  a WeatherMap3D with wind U m/s (8): the forest's motion bounds follow it (path traced far
+#                       trees rest at their far levels and planes with rendering/pathtracing/mesh_lod)
 #     --impostors=0     HLOD3D.impostors off (the forest merged per cell, as before impostors)
 #     --fade=0          HLOD3D.impostor_fade off (originals pop to impostors at the switch; margin only hysteresis)
 #     --dither=0        rendering/visibility_range/dithered_fade off (the fade goes through the transparent pass)
@@ -248,6 +251,13 @@ func _build_forest() -> void:
 		ProjectSettings.set_setting("rendering/visibility_range/dithered_fade", false)
 	add_child(hlod)
 	hlod.add_child(town)
+	if args.has("weather-wind"):
+		# A weather map's wind: plants placed under HLOD3D get motion bounds from it (without one, the plant
+		# shader's hard caps, too large for a far tree to rest in the path tracer).
+		var wm := WeatherMap3D.new()
+		wm.wind_speed = float(args.get("weather-wind", "8"))
+		add_child(wm)
+		wm.snap_to_settings()
 	for i in n:
 		var m := MeshInstance3D.new()
 		m.mesh = kinds[rng.randi() % kinds.size()]
@@ -379,6 +389,16 @@ func _shot(tag: String, dist: float) -> void:
 			await ts.flush_completed
 			for i in 10:
 				await RenderingServer.frame_post_draw
+	if args.has("pt"):
+		# The path tracer: two traced frames (nothing is pending before the first has looked at the scene), then until
+		# no pipeline, hit group or surface (a BLAS, a capture, a far level) is still on its way.
+		var mask := RenderingServer.RENDERING_NOT_READY_PIPELINE_COMPILATION | RenderingServer.RENDERING_NOT_READY_RT_SHADER_COMPILATION | RenderingServer.RENDERING_NOT_READY_RT_PENDING_SURFACES
+		var start := Time.get_ticks_msec()
+		var waited := 0
+		while waited < 2 or ((int(RenderingServer.get_rendering_not_ready_reasons()) & mask) != 0 and Time.get_ticks_msec() - start < float(args.get("pt-wait-max", "600")) * 1000.0):
+			await RenderingServer.frame_post_draw
+			waited += 1
+		_log("path tracer %s after %d frames, %.1f s" % ["ready" if (int(RenderingServer.get_rendering_not_ready_reasons()) & mask) == 0 else "NOT ready", waited, (Time.get_ticks_msec() - start) / 1000.0])
 	var cpu := 0.0
 	var counted := 0
 	var ft: Array[float] = []
@@ -408,7 +428,9 @@ func _shot(tag: String, dist: float) -> void:
 	_log("video memory %.1f MB%s" % [RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_VIDEO_MEM_USED) / 1.0e6,
 		(", streamed textures resident %.1f MB" % (float(ts.call("get_memory_budget_bytes_used")) / 1.0e6)) if ts else ""])
 	if not ft.is_empty():
-		print("RESULT frame_median_ms=%.3f frame_p95_ms=%.3f render_cpu_ms=%.3f" % [ft[ft.size() / 2], ft[mini(int(ft.size() * 0.95), ft.size() - 1)], cpu / maxi(counted, 1)])
+		# Primitives drawn (raster) or traced (path tracer: per-record levels, planes and aggregates counted as traced).
+		var prims := RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_VISIBLE, RenderingServer.VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME)
+		print("RESULT frame_median_ms=%.3f frame_p95_ms=%.3f render_cpu_ms=%.3f primitives=%d" % [ft[ft.size() / 2], ft[mini(int(ft.size() * 0.95), ft.size() - 1)], cpu / maxi(counted, 1), prims])
 
 
 func _run() -> void:

@@ -13,13 +13,14 @@
 "lighting#cached-far-sun-shadows": "NYYN",
 "lighting#cached-shadows-on-mobile": "NNYN",
 "lighting#bounced-light-on-mobile": "NYYN",
-"lighting#ambient-occlusion-on-mobile": "????",
+"lighting#ambient-occlusion-on-mobile": "NNYN",
 "materials#back-lighting": "YYYY",
 "materials#transmission": "YYYY",
 "materials#raster-refraction-through-solids": "NYYY",
 "materials#clearcoat": "YYYY",
 "materials#subsurface-scattering": "YNNN",
 "materials#wet-surfaces": "YYYY",
+"materials#stochastic-texture-filtering": "YYNN",
 "exposure#histogram-metering": "YYYN",
 "exposure#dark-scene-key": "YYYN",
 "exposure#local-exposure": "YYYN",
@@ -72,6 +73,9 @@
 "terrain#landscape3d-collision": "YYYY",
 "terrain#collision-on-drawn-relief": "YYYY",
 "terrain#terrain-deformation": "YYYY",
+"terrain#surface-class-maps": "YYYN",
+"terrain#breaklines": "YYYY",
+"terrain#road-markings": "YYYN",
 "ground#footprints-in-ground": "YYYY",
 "ground#soft-ground": "YYYY",
 "ground#deep-mud": "YYYY",
@@ -202,6 +206,7 @@
 "vegetation#far-thinning": "YYYY",
 "vegetation#far-plants-as-volume": "YYYY",
 "vegetation#plant-impostors": "NYYY",
+"vegetation#plant-surveys": "YYYY",
 "vegetation#gpu-placed-instances": "YYYN",
 "vegetation#instance-bones": "YYYN",
 "trees#tree-generator": "YYYY",
@@ -301,12 +306,13 @@
 "sky-and-clouds#cloud-shadows": "YYYN",
 "sky-and-clouds#sky-light-under-clouds": "YYYY",
 "sky-and-clouds#sun-projector": "YYYN",
-"water#water-on-phones": "????",
+"water#water-on-phones": "NNYN",
 "water#shadows-on-water": "YYYN",
 "water#refraction": "YNNN",
 "water#two-layer-refraction": "NYNN",
 "water#murky-water": "YNNN",
 "water#scattering-cap": "YNNN",
+"water#river-colour": "YYYN",
 "water#caustics": "YYYN",
 "water#caustic-cascades": "YNNN",
 "water#clear-water": "YYYN",
@@ -402,12 +408,14 @@
 "open-worlds#texture-streaming": "YYYN",
 "open-worlds#physics-streaming": "YYYY",
 "open-worlds#geometry-streaming": "YYNN",
+"open-worlds#paged-leaves": "NYNN",
 "open-worlds#software-rasterizer": "NYNN",
 "open-worlds#camera-relative-tracing": "YNNN",
 "open-worlds#persistent-instances": "YNNN",
 "open-worlds#off-screen-culling": "YNNN",
 "open-worlds#opacity-micromaps": "YNNN",
 "open-worlds#mesh-lod-in-the-path-tracer": "YNNN",
+"open-worlds#far-planes-for-placed-trees": "YNNN",
 "open-worlds#compacted-ray-tracing-structures": "YNNN",
 "open-worlds#cluster-ray-tracing": "YNNN",
 "open-worlds#path-traced-culling": "YNNN",
@@ -443,11 +451,12 @@
 "quality-and-performance#long-stills-in-bands": "YNNN",
 "quality-and-performance#boot-splash": "YYYY",
 "quality-and-performance#texture-mip-and-mirror-guide-views": "YNNN",
-"quality-and-performance#phone-haptics": "????",
-"quality-and-performance#phone-audio-sessions": "????",
+"quality-and-performance#phone-haptics": "YYYY",
+"quality-and-performance#phone-audio-sessions": "YYYY",
 "quality-and-performance#dynamic-resolution": "YYNN",
 "quality-and-performance#compressed-scans": "YYYY",
 "quality-and-performance#wavefront-path-tracing": "YNNN",
+"quality-and-performance#fewer-gpu-switches": "YYYN",
 "quality-and-performance#thermal-state": "YYYY",
 "quality-and-performance#thermal-quality-steps": "NNYN",
 "quality-and-performance#dynamic-resolution-on-mobile": "NNYN",
@@ -594,6 +603,13 @@
 "r": "NYYN"
 },
 {
+"page": "lighting",
+"title": "Lighting",
+"name": "Ambient occlusion on Mobile",
+"id": "ambient-occlusion-on-mobile",
+"r": "NNYN"
+},
+{
 "page": "materials",
 "title": "Materials",
 "name": "Back lighting",
@@ -634,6 +650,13 @@
 "name": "Wet surfaces",
 "id": "wet-surfaces",
 "r": "YYYY"
+},
+{
+"page": "materials",
+"title": "Materials",
+"name": "Stochastic texture filtering",
+"id": "stochastic-texture-filtering",
+"r": "YYNN"
 },
 {
 "page": "exposure",
@@ -998,6 +1021,27 @@
 "name": "Terrain deformation",
 "id": "terrain-deformation",
 "r": "YYYY"
+},
+{
+"page": "terrain",
+"title": "Terrain",
+"name": "Surface class maps",
+"id": "surface-class-maps",
+"r": "YYYN"
+},
+{
+"page": "terrain",
+"title": "Terrain",
+"name": "Breaklines",
+"id": "breaklines",
+"r": "YYYY"
+},
+{
+"page": "terrain",
+"title": "Terrain",
+"name": "Road markings",
+"id": "road-markings",
+"r": "YYYN"
 },
 {
 "page": "ground",
@@ -1912,6 +1956,13 @@
 {
 "page": "vegetation",
 "title": "Vegetation",
+"name": "Plant surveys",
+"id": "plant-surveys",
+"r": "YYYY"
+},
+{
+"page": "vegetation",
+"title": "Vegetation",
 "name": "GPU-placed instances",
 "id": "gpu-placed-instances",
 "r": "YYYN"
@@ -2605,6 +2656,13 @@
 {
 "page": "water",
 "title": "Water",
+"name": "Water on phones",
+"id": "water-on-phones",
+"r": "NNYN"
+},
+{
+"page": "water",
+"title": "Water",
 "name": "Shadows on water",
 "id": "shadows-on-water",
 "r": "YYYN"
@@ -2636,6 +2694,13 @@
 "name": "Scattering cap",
 "id": "scattering-cap",
 "r": "YNNN"
+},
+{
+"page": "water",
+"title": "Water",
+"name": "River colour",
+"id": "river-colour",
+"r": "YYYN"
 },
 {
 "page": "water",
@@ -3305,6 +3370,13 @@
 {
 "page": "open-worlds",
 "title": "Open worlds",
+"name": "Paged leaves",
+"id": "paged-leaves",
+"r": "NYNN"
+},
+{
+"page": "open-worlds",
+"title": "Open worlds",
 "name": "Software rasterizer",
 "id": "software-rasterizer",
 "r": "NYNN"
@@ -3342,6 +3414,13 @@
 "title": "Open worlds",
 "name": "Mesh LOD in the path tracer",
 "id": "mesh-lod-in-the-path-tracer",
+"r": "YNNN"
+},
+{
+"page": "open-worlds",
+"title": "Open worlds",
+"name": "Far planes for placed trees",
+"id": "far-planes-for-placed-trees",
 "r": "YNNN"
 },
 {
@@ -3592,6 +3671,20 @@
 {
 "page": "quality-and-performance",
 "title": "Quality and performance",
+"name": "Phone haptics",
+"id": "phone-haptics",
+"r": "YYYY"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
+"name": "Phone audio sessions",
+"id": "phone-audio-sessions",
+"r": "YYYY"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
 "name": "Dynamic resolution",
 "id": "dynamic-resolution",
 "r": "YYNN"
@@ -3609,6 +3702,13 @@
 "name": "Wavefront path tracing",
 "id": "wavefront-path-tracing",
 "r": "YNNN"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
+"name": "Fewer GPU switches",
+"id": "fewer-gpu-switches",
+"r": "YYYN"
 },
 {
 "page": "quality-and-performance",

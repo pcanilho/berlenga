@@ -2385,13 +2385,24 @@ const RenderRaytracing::RTDagLevels *RenderRaytracing::get_dag_levels(void *p_me
 }
 
 void RenderRaytracing::_free_dag_level(RTDagLevelEntry &r_entry) {
+	_free_dag_level_cluster(r_entry);
+	r_entry.cluster_unsupported = false;
+	_free_dag_level_plain(r_entry);
+}
+
+// The level as a cluster BLAS (RTClusters' own: only the view goes).
+void RenderRaytracing::_free_dag_level_cluster(RTDagLevelEntry &r_entry) {
 	if (r_entry.cluster_ptr) {
-		r_entry.cluster_ptr->blas = RID(); // RTClusters' own.
+		r_entry.cluster_ptr->blas = RID();
 		memdelete(r_entry.cluster_ptr);
 		r_entry.cluster_ptr = nullptr;
 	}
 	r_entry.cluster_dag_index_buffer = RID();
-	r_entry.cluster_unsupported = false;
+}
+
+// The level as a plain BLAS over its cut's indices. Whether the level can be a cluster BLAS is kept: a surface that
+// can't falls back to this one for good, not again on each rebuild.
+void RenderRaytracing::_free_dag_level_plain(RTDagLevelEntry &r_entry) {
 	if (r_entry.cache.ptr) {
 		_free_blas_resources(blas_transform_pool, r_entry.cache.ptr->blas, &r_entry.cache.ptr->blas_transform, 1);
 		memdelete(r_entry.cache.ptr);
@@ -2399,6 +2410,8 @@ void RenderRaytracing::_free_dag_level(RTDagLevelEntry &r_entry) {
 	}
 	// After the BLAS: freeing a build input frees the BLASes built from it.
 	_free_rid_if_valid(r_entry.index_buffer);
+	_free_rid_if_valid(r_entry.omm_index_buffer);
+	r_entry.omm_serial = 0;
 }
 
 // Whether hit shading of a page-built level reads all it needs from the pages: the same layout check as
@@ -2441,8 +2454,11 @@ RTSurfaceData *RenderRaytracing::process_surface_dag_level(
 	const uint32_t current_frame = RSG::rasterizer->get_frame_number();
 	// With cluster acceleration structures, the level is a cluster BLAS over CLAS in RTClusters' pool, shared with
 	// the other levels; the plain BLAS below only where the mesh can't (or the pool failed).
-	if (clusters.is_enabled() && !entry->cluster_unsupported) {
-		if (entry->cluster_ptr && (entry->cache.cached_rid_version != p_mesh_rid_version || entry->cache.cached_counter != p_surface_invalidation_counter)) {
+	// Only while the setting has them on (is_enabled() says the device could): with it off, use_static_level() builds
+	// nothing, and taking that for a surface that can't would drop the plain level each call.
+	if (clusters.is_active() && !entry->cluster_unsupported) {
+		// A changed mesh: the cluster view and any plain level built while the setting was off are both stale.
+		if ((entry->cluster_ptr || entry->cache.ptr) && (entry->cache.cached_rid_version != p_mesh_rid_version || entry->cache.cached_counter != p_surface_invalidation_counter)) {
 			_free_dag_level(*entry);
 		}
 		entry->cache.cached_counter = p_surface_invalidation_counter;
@@ -2459,7 +2475,7 @@ RTSurfaceData *RenderRaytracing::process_surface_dag_level(
 			if (!dag_ib.is_valid() || !_fill_surface_blas_geometry(mesh_surface, RID(), dag_ib, false, entry->cluster_ptr, as_geom, 0, dag_index_count / 3) ||
 					(entry->cluster_ptr->geometry.flags & RT_GEOM_FLAG_COMPRESSED) || as_geom.geometry.triangles.vertex_format != RD::DATA_FORMAT_R32G32B32_SFLOAT ||
 					entry->cluster_ptr->geometry.index_format != (dag_16 ? RT_INDEX_FORMAT_UINT16 : RT_INDEX_FORMAT_UINT32)) {
-				_free_dag_level(*entry);
+				_free_dag_level_cluster(*entry);
 				entry->cluster_unsupported = true;
 			} else {
 				entry->cluster_dag_index_buffer = dag_ib;
@@ -2520,18 +2536,25 @@ RTSurfaceData *RenderRaytracing::process_surface_dag_level(
 				}
 				return nullptr; // Full detail for the few frames until the pool has it.
 			}
-			_free_dag_level(*entry);
+			_free_dag_level_cluster(*entry);
 			entry->cluster_unsupported = true;
 		}
 	}
 	if (p_fallback || p_level == 0) {
 		return nullptr; // A plain BLAS of the leaves is the mesh's own (process_surface_cached()).
 	}
-	if (entry->cache.ptr && entry->cache.ptr->blas.is_valid() && entry->cache.cached_rid_version == p_mesh_rid_version && entry->cache.cached_counter == p_surface_invalidation_counter) {
+	// A plain level carries the hierarchy's micromap once it is built (RTClusters' levels do the same for CLAS): a level
+	// built before it is rebuilt with it. RD frees a BLAS with its micromap, so a freed one is rebuilt too.
+	const RTOmmEntry *level_omm = (p_omm && p_omm->entry && p_omm->micromap.is_valid() && p_omm->index_buffer.is_valid()) ? p_omm->entry : nullptr;
+	const uint64_t level_omm_serial = level_omm ? p_omm->serial : 0;
+	if (entry->cache.ptr && entry->cache.ptr->blas.is_valid() && entry->cache.cached_rid_version == p_mesh_rid_version && entry->cache.cached_counter == p_surface_invalidation_counter &&
+			entry->omm_serial == level_omm_serial && RD::get_singleton()->acceleration_structure_is_valid(entry->cache.ptr->blas)) {
 		entry->cache.last_used_frame = current_frame;
 		return entry->cache.ptr;
 	}
-	_free_dag_level(*entry);
+	// Keeps the verdict that this level can't be a cluster BLAS (_free_dag_level() clears it): without it the next
+	// instance at this level would try the cluster path again, fail, and free the plain BLAS this one just queued.
+	_free_dag_level_plain(*entry);
 	entry->cache.cached_counter = p_surface_invalidation_counter;
 	entry->cache.cached_rid_version = p_mesh_rid_version;
 	entry->cache.last_used_frame = current_frame;
@@ -2587,18 +2610,52 @@ RTSurfaceData *RenderRaytracing::process_surface_dag_level(
 	// The BLAS and hit shading read the cut in the mesh's own index format, which the hierarchy keeps.
 	if (!_fill_surface_blas_geometry(mesh_surface, RID(), entry->index_buffer, false, surf_data, as_geom, 0, index_count / 3) ||
 			surf_data->geometry.index_format != (dag_16 ? RT_INDEX_FORMAT_UINT16 : RT_INDEX_FORMAT_UINT32)) {
-		_free_dag_level(*entry);
+		_free_dag_level_plain(*entry);
 		return nullptr;
+	}
+	// The hierarchy's micromap over this level's triangles: their int32 references copied run by run (a run covers
+	// whole triangles), and the exact usage counts per subdivision level that the BLAS build requires.
+	if (level_omm && level_omm->primitive_levels.size() == dag_index_count / 3) {
+		entry->omm_index_buffer = rd->storage_buffer_create((index_count / 3) * sizeof(int32_t), {}, 0, RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT | RD::BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT);
+		if (entry->omm_index_buffer.is_valid()) {
+			rd->set_resource_name(entry->omm_index_buffer, "RT OMM level index [" + itos(p_cache_key) + " L" + itos(p_level) + "]");
+			uint32_t level_counts[13] = {};
+			uint32_t tri_at = 0;
+			for (uint32_t r = 0; r < run_first.size(); r++) {
+				const uint32_t first_tri = run_first[r] / 3;
+				const uint32_t tris = run_count[r] / 3;
+				rd->buffer_copy(p_omm->index_buffer, entry->omm_index_buffer, uint64_t(first_tri) * sizeof(int32_t), uint64_t(tri_at) * sizeof(int32_t), uint64_t(tris) * sizeof(int32_t));
+				for (uint32_t t = first_tri; t < first_tri + tris; t++) {
+					const uint8_t level = level_omm->primitive_levels[t];
+					if (level > 0 && level <= 12) {
+						level_counts[level]++;
+					}
+				}
+				tri_at += tris;
+			}
+			as_geom.geometry.triangles.micromap = p_omm->micromap;
+			as_geom.geometry.triangles.micromap_index_buffer = entry->omm_index_buffer;
+			as_geom.geometry.triangles.micromap_index_offset = 0;
+			for (uint32_t level = 1; level <= 12; level++) {
+				if (level_counts[level] > 0) {
+					RD::MicromapUsage usage;
+					usage.count = level_counts[level];
+					usage.subdivision_level = level;
+					as_geom.geometry.triangles.micromap_usages.push_back(usage);
+				}
+			}
+			entry->omm_serial = level_omm_serial;
+		}
 	}
 	static const bool print_lod_stats = OS::get_singleton()->has_environment("BERLENGA_CLUSTER_LOD_STATS");
 	if (print_lod_stats) {
-		print_line(vformat("CLUSTER_LOD_STATIC_BUILD key=%d level=%d triangles=%d runs=%d", p_cache_key, p_level, index_count / 3, run_first.size()));
+		print_line(vformat("CLUSTER_LOD_STATIC_BUILD key=%d level=%d triangles=%d runs=%d omm=%d", p_cache_key, p_level, index_count / 3, run_first.size(), entry->omm_serial != 0 ? 1 : 0));
 	}
 	const String name = "RT BLAS [" + itos(p_cache_key) + " cluster LOD " + itos(p_level) + "]";
 	_assign_compression_transforms(blas_transform_pool, &surf_data->geometry, &as_geom, &surf_data->blas_transform, 1);
 	surf_data->blas = _create_blas({ &as_geom, 1 }, false, false, name, r_dirty_blas_list);
 	if (!surf_data->blas.is_valid()) {
-		_free_dag_level(*entry);
+		_free_dag_level_plain(*entry);
 		return nullptr;
 	}
 	return surf_data;
@@ -5987,6 +6044,7 @@ void RenderRaytracing::_apply_capture_instance(const RTPlanContext &p_ctx, RTVie
 		item.in_frustum = capture.flags & RT_PLAN_CAPTURE_IN_FRUSTUM;
 		item.blas_update = rt_resolve_blas_update(inst->rt_blas_update,
 				static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(capture.surf)->shader->rt_blas_update);
+		item.particles = source.particles;
 		item.aabb = r_arena.capture_aabbs[index];
 		item.triangle_count = capture.triangle_count;
 		// A cluster BLAS is rebuilt every frame: capture every frame too, so nothing sways stale. Not captured merges unless
@@ -9170,6 +9228,7 @@ private:
 	// False when a surface's entries depend on more than the instance's own state (particles, captures, billboards,
 	// trails, hit groups still compiling): the instance can't keep a persistent slot.
 	bool _gather_mm_surfaces(const Instance &p_inst, const InstanceMasks &p_masks);
+	bool _single_owner_traces(const Instance &p_inst, bool &r_varies) const;
 
 	// Planning: reads p_ctx and the caches, writes only the record p_index of r_arena and r_scratch, so it runs on workers.
 	// p_ctx is ctx, with allow_mutation off on workers (see RenderRaytracing::_plan_surface_material).
@@ -9764,6 +9823,10 @@ void RTTlasBuilder::_add_procedural_instance(const Instance &p_inst, const Insta
 // Resolves materials and warms data caches; compute dispatches and TLAS assembly happen in add_multimesh_surfaces.
 bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMasks &p_masks) {
 	const bool is_particles = p_inst.data->base_type == RSE::INSTANCE_PARTICLES;
+	bool single_owner_planes = false;
+	if (p_inst.assembly_single_owner && p_inst.assembly_owner_mesh.is_valid() && !_single_owner_traces(p_inst, single_owner_planes)) {
+		return !single_owner_planes; // The planes or the other parts trace this assembly.
+	}
 	RTInstanceSource source;
 	if (!_rt_instance_source(p_inst.data->base_type, p_inst.data->base, source)) {
 		return false;
@@ -9778,7 +9841,7 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 	if (under_records && !_rt_multimesh_source(p_inst.assembly_part, source)) {
 		return false;
 	}
-	bool persistable = !is_particles;
+	bool persistable = !is_particles && !single_owner_planes; // Planes or parts: chosen per frame.
 	// The CPU mirror of the records is only read for expanded surfaces (one TLAS entry per record, or a merge that
 	// falls back to them); captured ones (vertex() captured: grass, plants in wind) read the GPU buffer only. It is
 	// filled below, here in the gather (a first access reads the GPU buffer back, safe now), only when some surface
@@ -9974,6 +10037,33 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 		mesh_storage->multimesh_get_local_data_ptr(p_inst.data->base); // The owner records, read per entry.
 	}
 	return persistable;
+}
+
+// A part of a single instance's mesh (a tree placed as a MeshInstance3D): whether the path tracer traces it this frame.
+// The mesh's far planes (mesh_set_parts_ray_planes(), plant-assemblies.md step 7d) stand in for all its other parts
+// once they pass their screen-space test, as for an owner record under a MultiMesh (_push_part_levels()), and once
+// its vertex motion is under the same tolerance (MeshStorage::motion_rests(): the instance's vertex_motion_bound;
+// unknown never rests, a captured part would sway while its planes stood still). The planes part and the other parts
+// test the same instance values, so exactly one of them traces. r_varies: the answer follows the camera.
+bool RTTlasBuilder::_single_owner_traces(const Instance &p_inst, bool &r_varies) const {
+	r_varies = false;
+	float planes_error = 0.0f;
+	const RID planes = mesh_storage->mesh_get_parts_ray_planes(p_inst.assembly_owner_mesh, planes_error);
+	if (!planes.is_valid()) {
+		return true;
+	}
+	const bool is_planes = p_inst.data->base == planes;
+	const bool planes_on = lod_threshold > 0.0f && !lod_orthogonal && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/mesh_lod_ray_planes");
+	if (!planes_on) {
+		return !is_planes; // The planes stand in for far parts only, which this view never has.
+	}
+	r_varies = true;
+	const AABB plant = p_inst.transform.xform(mesh_storage->mesh_get_aabb(p_inst.assembly_owner_mesh));
+	const float plant_gap = Vector3().max(plant.position - lod_camera).max(lod_camera - (plant.position + plant.size)).length();
+	const float model_scale = p_inst.lod_model_scale * p_inst.lod_bias;
+	const bool takes_planes = RendererRD::MeshStorage::ray_planes_take(planes_error, model_scale, plant_gap * lod_distance_multiplier, lod_threshold) &&
+			RendererRD::MeshStorage::motion_rests(p_inst.motion_bound, p_inst.lod_bias, plant_gap * lod_distance_multiplier, lod_threshold);
+	return takes_planes == is_planes;
 }
 
 // Levels a rested mesh part under MultiMesh records keys its merged BLASes by (surface index x this + level).
@@ -10489,6 +10579,7 @@ RTSurfaceData *RTTlasBuilder::_process_plan_surface(const Instance &p_inst, cons
 				level_omm.serial = omm->serial;
 				level_omm.micromap = omm->micromap;
 				level_omm.index_buffer = omm->index_buffer;
+				level_omm.entry = omm;
 			}
 		}
 		RTSurfaceData *level = rt.process_surface_dag_level(surf, p_surface.cache_key, p_surface.mesh_rid_version, p_surface.surface_counter, p_lod & ~RenderRaytracing::DAG_LOD_FLAG, dirty_blas_list, false, level_omm.serial ? &level_omm : nullptr);
@@ -10661,6 +10752,7 @@ void RTTlasBuilder::_resolve_merged_jobs(LocalVector<MergedJob> &r_jobs) {
 		item.aabb = pending.aabb;
 		item.in_frustum = frustum.intersects(item.aabb);
 		item.blas_update = pending.blas_update;
+		item.particles = pending.source.particles;
 		item.triangle_count = uint32_t(MIN(triangles, uint64_t(UINT32_MAX)));
 		rt.dynamic_items.push_back(item);
 		dynamic_job_indices.push_back(i);
@@ -11684,6 +11776,7 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 	// deformed surfaces' copies and swept spheres, the multimesh merges, the cage transforms.
 	RENDER_TIMESTAMP("RT Gather Instances");
 	builder.gather_instances(_open_plan_arena(state, p_render_data, ctx));
+	cpu_t[2] = cpu_stats_interval > 0 ? OS::get_singleton()->get_ticks_usec() : 0;
 	RENDER_TIMESTAMP("RT Multimesh Merge");
 	builder.add_multimesh_surfaces();
 	cpu_t[3] = cpu_stats_interval > 0 ? OS::get_singleton()->get_ticks_usec() : 0;
