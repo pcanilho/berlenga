@@ -139,6 +139,27 @@ layout(location = 9) out float dp_clip;
 
 #endif
 
+// MultiMesh culling per view (docs/ideas/mobile-multimesh-culling.md, multimesh_cull.glsl): a culled draw's
+// instances are the survivors of its view, listed by record with the record's range fade in the top byte. The list
+// offset + 1 rides in the instance data's compressed_aabb_position_pad.w (0: not culled).
+layout(set = 1, binding = 36, std430) restrict readonly buffer CullLists {
+	uint data[];
+}
+cull_lists;
+
+int vertex_instance_index;
+// The record's visibility range fade (multimesh_cull.glsl, step 4) for the fragment's dither: bit 7 fades in, bits
+// 0-6 the share faded, 0 none.
+layout(location = 10) flat out uint record_fade_interp;
+
+// The record a culled draw's instance draws, and its fade (Forward+'s scene_forward_clustered_vertex_inc.glsl).
+void cull_list_resolve() {
+	uint cull_list = sc_multimesh() ? floatBitsToUint(instances.data[draw_call.instance_index].compressed_aabb_position_pad.w) : 0u;
+	uint entry = cull_list != 0u ? cull_lists.data[cull_list - 1u + uint(RAW_INSTANCE_INDEX)] : 0u;
+	vertex_instance_index = cull_list != 0u ? int(entry & 0xFFFFFFu) : RAW_INSTANCE_INDEX;
+	record_fade_interp = entry >> 24u;
+}
+
 #if defined(MODE_RENDER_MOTION_VECTORS)
 layout(location = 12) out highp vec4 screen_position;
 layout(location = 13) out highp vec4 prev_screen_position;
@@ -713,6 +734,7 @@ void vertex_shader(in vec3 vertex,
 }
 
 void main() {
+	cull_list_resolve();
 #if defined(MODE_RENDER_MOTION_VECTORS)
 	vec3 prev_vertex;
 #ifdef NORMAL_USED
@@ -1022,6 +1044,10 @@ ivec2 multiview_uv(ivec2 uv) {
 layout(location = 14) in vec2 point_coord_interp;
 #endif
 
+// A GPU-culled MultiMesh record's visibility range fade (multimesh_cull.glsl, step 4): bit 7 fades in, bits 0-6 the
+// share faded, 0 none.
+layout(location = 10) flat in uint record_fade_interp;
+
 //defines to keep compatibility with vertex
 
 #ifdef USE_MULTIVIEW
@@ -1276,6 +1302,21 @@ hvec4 fog_process(vec3 vertex) {
 #endif //!MODE_RENDER DEPTH
 
 void main() {
+	{
+		// A MultiMesh record crossfading between two forms by its own distance: one form keeps the pixels under the
+		// share, the other the rest, by the same per-pixel threshold, so each pixel shows exactly one form, opaque (UE
+		// and Unity's dithered LOD crossfade; Jimenez 2014, interleaved gradient noise). As on Forward+.
+		// Behind the MultiMesh specialization: a discard any other pipeline keeps would cost tile GPUs their early
+		// depth test (Arm Mali's Forward Pixel Kill, Adreno's LRZ).
+		uint record_fade = sc_multimesh() ? record_fade_interp : 0u;
+		if (record_fade != 0u) {
+			float share = float(record_fade & 0x7Fu) / 127.0;
+			float threshold = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));
+			if (((record_fade & 0x80u) != 0u) ? (threshold >= share) : (threshold < share)) {
+				discard;
+			}
+		}
+	}
 #ifdef UBERSHADER
 	bool front_facing = gl_FrontFacing;
 	if (uc_cull_mode() == POLYGON_CULL_BACK && !front_facing) {

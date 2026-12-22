@@ -394,6 +394,7 @@
 "open-worlds#world-partition": "YYYY",
 "open-worlds#cached-far-sun-shadows": "NYNN",
 "open-worlds#shadow-caster-culling": "NYYY",
+"open-worlds#plant-culling-on-mobile": "NYYN",
 "open-worlds#texture-streaming": "YYYN",
 "open-worlds#physics-streaming": "YYYY",
 "open-worlds#geometry-streaming": "YYNN",
@@ -438,6 +439,7 @@
 "quality-and-performance#long-stills-in-bands": "YNNN",
 "quality-and-performance#boot-splash": "YYYY",
 "quality-and-performance#texture-mip-and-mirror-guide-views": "YNNN",
+"quality-and-performance#dynamic-resolution": "YYNN",
 "physics#path-traced-smoke-and-fire": "YNNN",
 "physics#lit-smoke-in-raster": "NYYN",
 "physics#smoke-on-the-ground": "YYYN",
@@ -3247,6 +3249,13 @@
 {
 "page": "open-worlds",
 "title": "Open worlds",
+"name": "Plant culling on Mobile",
+"id": "plant-culling-on-mobile",
+"r": "NYYN"
+},
+{
+"page": "open-worlds",
+"title": "Open worlds",
 "name": "Texture streaming",
 "id": "texture-streaming",
 "r": "YYYN"
@@ -3551,6 +3560,13 @@
 "name": "Texture mip and mirror guide views",
 "id": "texture-mip-and-mirror-guide-views",
 "r": "YNNN"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
+"name": "Dynamic resolution",
+"id": "dynamic-resolution",
+"r": "YYNN"
 },
 {
 "page": "physics",

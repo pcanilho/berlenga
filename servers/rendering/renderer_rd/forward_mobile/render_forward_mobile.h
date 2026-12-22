@@ -33,7 +33,9 @@
 #include "core/templates/paged_allocator.h"
 #include "servers/rendering/multi_uma_buffer.h"
 #include "servers/rendering/renderer_rd/forward_mobile/scene_shader_forward_mobile.h"
+#include "servers/rendering/renderer_rd/multimesh_cull_job_rd.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
+#include "servers/rendering/renderer_rd/shaders/forward_clustered/multimesh_cull.glsl.gen.h"
 
 #define RB_SCOPE_MOBILE SNAME("mobile")
 
@@ -438,7 +440,10 @@ private:
 			struct {
 				uint32_t lod_index : 8;
 				uint32_t uses_lightmap : 1;
-				uint32_t reserved : 23;
+				// A GPU-culled MultiMesh (docs/ideas/mobile-multimesh-culling.md): its first indirect command + 1 (0: drawn
+				// directly) and its LOD bands, a command each.
+				uint32_t cull_bands : 4;
+				uint32_t cull_command : 19;
 			};
 			uint32_t value;
 		};
@@ -629,6 +634,8 @@ protected:
 	virtual void _render_scene(RenderDataRD *p_render_data, const Color &p_default_bg_color) override;
 
 	virtual void _render_material(const Transform3D &p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, const PagedArray<RenderGeometryInstance *> &p_instances, RID p_framebuffer, const Rect2i &p_region, float p_exposure_normalization) override;
+	// Per-record visibility ranges (RendererSceneCull) follow the MultiMesh cull (docs/ideas/mobile-multimesh-culling.md).
+	virtual bool supports_multimesh_record_ranges() const override { return _mm_cull_enabled(); }
 	virtual void _render_uv2(const PagedArray<RenderGeometryInstance *> &p_instances, RID p_framebuffer, const Rect2i &p_region) override;
 	virtual void _render_sdfgi(Ref<RenderSceneBuffersRD> p_render_buffers, const Vector3i &p_from, const Vector3i &p_size, const AABB &p_bounds, const PagedArray<RenderGeometryInstance *> &p_instances, const RID &p_albedo_texture, const RID &p_emission_texture, const RID &p_emission_aniso_texture, const RID &p_geom_facing_texture, float p_exposure_normalization) override;
 	virtual void _render_particle_collider_heightfield(RID p_fb, const Transform3D &p_cam_transform, const Projection &p_cam_projection, const PagedArray<RenderGeometryInstance *> &p_instances) override;
@@ -725,6 +732,78 @@ public:
 			};
 		};
 	};
+
+	/* MultiMesh culling per record (docs/ideas/mobile-multimesh-culling.md) */
+
+	// Forward+'s cull, LOD bands and range fades per record, in the same shader (multimesh_cull.glsl, MODE_CULL then
+	// MODE_FILL): a job per large MultiMesh and view, an indirect draw per surface and band, the vertex stage reading
+	// its record through the job's list (set 1, binding 36). No occlusion, clusters, parts or multi-view jobs.
+	static constexpr uint32_t MM_CULL_MIN_INSTANCES = 64;
+	static constexpr uint32_t MM_CULL_MAX_BANDS = 8; // multimesh_cull.glsl's lod_edge holds 7 band edges
+	static constexpr uint32_t MM_CULL_MAX_COMMANDS = (1u << 19) - 1; // RenderElementInfo::cull_command
+
+	struct MultiMeshCull {
+		MultimeshCullShaderRD shader;
+		RID shader_version;
+		RID pipeline_cull;
+		RID pipeline_fill;
+		RID pipeline_order; // blended MultiMeshes' lists in record order (Job flag 16)
+		bool first_instance = false; // SUPPORTS_DRAW_INDIRECT_FIRST_INSTANCE: LOD bands past the first
+
+		RID job_buffer;
+		RID list_buffer;
+		RID counter_buffer;
+		RID command_buffer;
+		RID command_counter_buffer;
+		RID dummy_buffers[11]; // set 0 bindings 5 to 15 (Forward+'s clusters, occlusion, marks, views, batches)
+		RID dummy_set; // set 1 for a view's job without records (never dispatched)
+		RID occlusion_buffer; // set 2's UBO, enabled 0
+		RID occlusion_set;
+		RID frame_set;
+
+		uint32_t job_capacity = 0;
+		uint32_t list_capacity = 0; // uints
+		uint32_t command_capacity = 0; // 5 uints each
+		uint32_t job_needed = 0;
+		uint32_t list_needed = 0;
+		uint32_t command_needed = 0;
+
+		LocalVector<MultiMeshCullJobRD> jobs;
+		LocalVector<RID> job_multimesh;
+		LocalVector<uint32_t> commands;
+		LocalVector<uint32_t> command_counters;
+		HashMap<uint64_t, uint32_t> job_of;
+		uint32_t list_used = 0;
+		uint32_t jobs_dispatched = 0;
+		uint32_t commands_dispatched = 0;
+
+		// The view jobs are made for (_mm_cull_set_view()), invalid between views.
+		bool view_valid = false;
+		bool view_shadow = false;
+		bool view_shadow_lod = false; // the view's LOD picks take shadow-only levels (RenderSceneDataRD::shadow_pass)
+		uint32_t view_id = 0;
+		Plane view_planes[6];
+		uint32_t view_plane_count = 0;
+		Vector3 view_eye; // the main camera: LOD and ranges go by it, in shadow views too
+		float view_lod_multiplier = 1.0f;
+		float view_lod_threshold = 0.0f;
+		float view_lod_floor = 0.0f; // a shadow view's LOD floor
+		float frame_time = 0.0f;
+		bool record_ranges = false;
+	} mm_cull;
+
+	bool _mm_cull_enabled() const;
+	void _mm_cull_init();
+	void _mm_cull_free();
+	void _mm_cull_begin();
+	void _mm_cull_set_view(const Projection &p_projection, const Transform3D &p_transform, bool p_shadow, const RenderSceneDataRD *p_scene_data);
+	void _mm_cull_clear_view() { mm_cull.view_valid = false; }
+	bool _mm_cull_record_ranges(const GeometryInstanceForwardMobile *p_instance) const;
+	// The element's first command + 1 (0: drawn directly), its list offset and its bands.
+	uint32_t _mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_band_skip);
+	static uint32_t _mm_band_lod(uint32_t p_lod_index, uint32_t p_skip, uint32_t p_band);
+	void _mm_cull_dispatch(bool p_shadows);
+	RID _mm_cull_list_buffer() const;
 
 	GlobalPipelineData global_pipeline_data_compiled = {};
 	GlobalPipelineData global_pipeline_data_required = {};

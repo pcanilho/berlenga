@@ -289,18 +289,24 @@ private:
 		float half_screen_pixel_size[2];
 		float intensity;
 		float pad;
+		float part_uv_max[2]; // dynamic resolution: the source's rendered part's last texel centre (2: no part)
+		float pad2[2];
 	};
 
 	struct SSILBlurPushConstant {
 		float edge_sharpness;
 		float pad;
 		float half_screen_pixel_size[2];
+		float part_uv_max[2]; // dynamic resolution: the source's rendered part's last texel centre (2: no part)
+		float pad2[2];
 	};
 
 	struct SSILInterleavePushConstant {
 		float inv_sharpness;
 		uint32_t size_modifier;
 		float pixel_size[2];
+		float part_uv_max[2]; // dynamic resolution: the source's rendered part's last texel centre (2: no part)
+		float pad2[2];
 	};
 
 	struct SSILProjectionUniforms {
@@ -392,18 +398,24 @@ private:
 		float half_screen_pixel_size[2];
 		float intensity;
 		float power;
+		float part_uv_max[2]; // dynamic resolution: the source's rendered part's last texel centre (2: no part)
+		float pad2[2];
 	};
 
 	struct SSAOBlurPushConstant {
 		float edge_sharpness;
 		float pad;
 		float half_screen_pixel_size[2];
+		float part_uv_max[2]; // dynamic resolution: the source's rendered part's last texel centre (2: no part)
+		float pad2[2];
 	};
 
 	struct SSAOInterleavePushConstant {
 		float inv_sharpness;
 		uint32_t size_modifier;
 		float pixel_size[2];
+		float part_uv_max[2]; // dynamic resolution: the source's rendered part's last texel centre (2: no part)
+		float pad2[2];
 	};
 
 	struct SSAO {

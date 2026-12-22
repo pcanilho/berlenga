@@ -1,0 +1,68 @@
+/**************************************************************************/
+/*  multimesh_cull_job_rd.h                                               */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                                BERLENGA                                */
+/*                          https://berlenga.dev                          */
+/**************************************************************************/
+/* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
+/*                                                                        */
+/* This Source Code Form is subject to the terms of the Mozilla Public    */
+/* License, v. 2.0. If a copy of the MPL was not distributed with this    */
+/* file, You can obtain one at https://mozilla.org/MPL/2.0/.              */
+/*                                                                        */
+/* Portions Copyright (c) 2014-present Godot Engine contributors (see     */
+/* AUTHORS.md) and (c) 2007-2014 Juan Linietsky, Ariel Manzur, under the  */
+/* MIT license in LICENSE.txt.                                            */
+/**************************************************************************/
+
+#pragma once
+
+#include "core/typedefs.h"
+
+// One MultiMesh's cull in one view, as multimesh_cull.glsl reads it (std430): shared by the Forward+ and Mobile
+// renderers, which run the same shader (docs/ideas/gpu-driven-plants.md, docs/ideas/mobile-multimesh-culling.md).
+struct MultiMeshCullJobRD {
+	float node[12];
+	float aabb_position[4];
+	float aabb_size[4];
+	float planes[6][4];
+	uint32_t count;
+	uint32_t stride;
+	uint32_t base;
+	uint32_t format_2d;
+	uint32_t plane_count;
+	uint32_t list_offset;
+	uint32_t counter;
+	uint32_t flags; // 1: also against the depth pyramid; 16: keeps record order (blended pass, MODE_ORDER)
+	uint32_t cull_flags; // the state's CULL flags (instance_state()), 0xFFFFFFFF: none
+	float state_time;
+	uint32_t lod_bands; // LOD levels the records are sorted into (step 3b), 1: all at the element's own
+	uint32_t lod_first; // the LOD of band 0 (stats only)
+	float lod_eye[4]; // xyz: the main camera (as the CPU's LOD test), w: the view's LOD distance multiplier
+	float lod_edge[8]; // 0-6: the effective distance where band 1 to 7 starts, 7: the shadow LOD floor
+	// Step 4: the instance's visibility range fade, per record (flags 2: fades in over near_begin to near_end,
+	// 4: fades out over far_begin to far_end), by the record's own distance from lod_eye.
+	float range[4]; // near_begin, near_end, far_begin, far_end
+	// Two-phase prepass occlusion (flag 8): the list of records phase 1 hid (a count, then the records).
+	uint32_t reject_offset;
+	uint32_t receiver_mask; // step 5f: the masked directional cascade it culls against, 0xFFFFFFFF: none
+	// Step 5j: list offset of the camera's prepass job whose marks filter this job after the prepass,
+	// 0xFFFFFFFF: none.
+	uint32_t visible_base;
+	// Several views in one job (single-pass shadow cascades, docs/ideas/shadow-caching.md): 0, the job's own
+	// view; else bits 0-23 the first JobView (job_views, _mm_cull_job_views_add()), bits 24-27 how many (2-4).
+	// Its lists then hold lod_bands x count x views entries, band b at list_offset + b * count * views, each
+	// entry's view beside it in list_views at the same index; each band's counter is the total over views.
+	uint32_t views;
+	// Coverage-preserving shadow thinning (Cook et al. 2007, stochastic simplification; grass blades): x the
+	// MultiMesh's blade width (multimesh_set_shadow_thinning(), 0: none), y its least keep fraction, z the shadow
+	// view's texel in world metres (MultiMeshCull::view_shadow_texel, 0: not a shadow view), w 0. A record is kept
+	// when its hash < p = clamp(x / z, y, 1); its material widens what is kept by 1 / p (SHADOW_TEXEL).
+	float shadow_thin[4];
+	// A mesh part's job (RenderingServer.mesh_set_parts): [0] the assembly word (part records, thinning step in
+	// bits 30-31; 0: none), [1] band 0's level of detail, [2] the levels band 1 skips (_mm_band_lod()), [3] the
+	// surface's shadow-only levels: band b's records each draw assembly_thin_parts([0], its level, [3]) part records.
+	uint32_t assembly[4];
+};
+static_assert(sizeof(MultiMeshCullJobRD) == 336); // multimesh_cull.glsl Job, std430
