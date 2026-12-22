@@ -305,9 +305,14 @@ background. No newer source describes a different shape, so the plan below stand
 - **Runs as Form A instead** with inline shadow rays, a debug view, the timing heatmap, `shadow_single_site` or
   `shadow_resolve_at_end` off, or simulated gas in the frame (the kernels' sky ray assumes no gas).
 - **Proof on lavapipe** (materials bench, 320x180, 1 spp, 24 frames, SER off):
-  - Form B is byte-identical to the megakernel on clearcoat (and to Form A), backlight, transmission, water
-    (medium), mirrors and subsurface. The bench's defaults have the radiance cache, light
-    visibility memory and bounce hit groups on.
+  - Form B is byte-identical to the megakernel on 10 scenes: clearcoat (and to Form A), backlight, transmission,
+    water (medium), mirrors, subsurface, hair, caustics, and two with custom shader materials, each with shade kernels
+    of its own: textures (3 hit groups) and water with a ShaderMaterial (2). The bench's defaults have the radiance
+    cache, light visibility memory and bounce hit groups on.
+  - With `path_core` 0, the build is byte-identical to main (8980cc9c) on the 8 plain scenes: the record branch in
+    every closest hit and the folded raygen branches change no image.
+  - A shade kernel compiles in about 3 to 10 s on lavapipe, like a hit group; the bench's variant changed twice while
+    the scene loaded, so the kernels were built four times before the frames settled.
 - **4090 job.** `pc-jobs/next-batch-path-wavefront.md`: in-launch A/B of path_core 0, 1 and 2 on the storm meadow,
   with per-pass timestamps (`PT Path Extend/Shade/Resume N`), `BERLENGA_PIPELINE_STATS=1` (the shade kernels' own
   registers) and `RD_MEMORY_REPORT=1`.
