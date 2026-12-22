@@ -18,6 +18,7 @@
 "materials#transmission": "YYYY",
 "materials#raster-refraction-through-solids": "NYYY",
 "materials#clearcoat": "YYYY",
+"materials#glints-on-tiny-curved-surfaces": "YNNN",
 "materials#subsurface-scattering": "YNNN",
 "materials#wet-surfaces": "YYYY",
 "materials#stochastic-texture-filtering": "YYNN",
@@ -637,6 +638,13 @@
 "name": "Clearcoat",
 "id": "clearcoat",
 "r": "YYYY"
+},
+{
+"page": "materials",
+"title": "Materials",
+"name": "Glints on tiny curved surfaces",
+"id": "glints-on-tiny-curved-surfaces",
+"r": "YNNN"
 },
 {
 "page": "materials",

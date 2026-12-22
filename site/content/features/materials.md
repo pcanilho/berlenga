@@ -29,6 +29,8 @@ summary: "Clearcoat, back lighting, thin-glass transmission, subsurface scatteri
 
   *Clearcoat: sharp coat highlights, as in raster.*
 
+- **Glints on tiny curved surfaces** (`rendering/pathtracing/specular_filtering`): bubbles, droplets and beads smaller than a pixel catch the sun at once instead of as rare bright speckles; larger surfaces stay sharp.
+
 - **Subsurface scattering** (`rendering/pathtracing/subsurface_scattering`, radius `subsurface_scattering_scale`): random walk inside closed meshes; skin, wax and marble soften and thin parts glow when backlit.
 
   ![Backlit skin slabs 2 to 20 cm thick, subsurface scattering off and on](media/subsurface.jpg)

@@ -453,6 +453,14 @@
    "about": "If `true` and `rendering/pathtracing/use_shader_execution_reordering` is on, the path tracer also tells the reordering which bounce hits will likely end their path in `rendering/pathtracing/radiance_cache` (by the same tests the hit makes, short of the cell's own state), so that the threads that only read a cell and return run together, apart from those that run the material and trace on."
   },
   {
+   "name": "rendering/pathtracing/specular_filtering",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, the path tracer widens a surface's specular lobe by the spread of normals that a sample's footprint (its ray cone) covers on curved geometry, as the rasterizer's `rendering/anti_aliasing/screen_space_roughness_limiter/enabled` does from screen derivatives (Tokuyoshi and Kaplanyan's geometric specular antialiasing).",
+   "page": "materials",
+   "title": "Materials"
+  },
+  {
    "name": "rendering/pathtracing/tet_cage_async_build",
    "type": "bool",
    "default": "true",
@@ -1180,6 +1188,17 @@
    ],
    "note": "",
    "what": "matches raster, with traced coat reflections; coat texture.",
+   "page": "materials",
+   "title": "Materials",
+   "topic": ""
+  },
+  {
+   "name": "Glints on tiny curved surfaces",
+   "settings": [
+    "rendering/pathtracing/specular_filtering"
+   ],
+   "note": "",
+   "what": "bubbles, droplets and beads smaller than a pixel catch the sun at once instead of as rare bright speckles; larger surfaces stay sharp.",
    "page": "materials",
    "title": "Materials",
    "topic": ""
