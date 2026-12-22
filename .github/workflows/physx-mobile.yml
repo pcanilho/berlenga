@@ -136,7 +136,9 @@ jobs:
     name: iOS arm64 (PhysX + Blast + Flow + template, build only)
     needs: phone-sdk
     # Hosted Apple Silicon Macs were not being acquired (Dec 2026); an Intel Mac cross-builds iOS arm64 the same way.
-    runs-on: ${{ inputs.mac_runner || 'macos-15-intel' }}
+    # The owner's self-hosted Mac when dispatched with mac_runner=self-hosted, or pushed with
+    # "[mac-runner=self-hosted]" in the commit message (dispatch needs the workflow on main).
+    runs-on: ${{ (inputs.mac_runner == 'self-hosted' || contains(github.event.head_commit.message, '[mac-runner=self-hosted]')) && fromJSON('["self-hosted", "macOS"]') || inputs.mac_runner || 'macos-15-intel' }}
     timeout-minutes: 300
     env:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
@@ -156,7 +158,17 @@ jobs:
             release-ios-templates|
 
       - name: Setup Python and SCons
+        if: runner.environment == 'github-hosted'
         uses: ./.github/actions/godot-deps
+
+      - name: Setup Python and SCons (self-hosted Mac)
+        # setup-python's macOS installer only writes to /Users/runner/hostedtoolcache (hosted Macs only).
+        if: runner.environment == 'self-hosted'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet scons==4.10.1
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          echo ::add-matcher::misc/utility/problem-matchers.json
 
       - name: Flow's shader headers (from the phone-sdk job)
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
