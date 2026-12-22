@@ -2015,7 +2015,7 @@ Vector3 PhysXRiver3D::dissolved_absorption_rgb(float p_a440) {
 
 // Black disc visibility is 4.8 over the beam attenuation at 550 nm (Davies-Colley 1988; Zaneveld and Pegau 2003). What
 // the pure water and the dissolved matter leave of it is the particles', taken as the mineral wash load at its own
-// absorption and scattering per kg/m3 (water_sediment.h: 12 + 200 at 550 nm).
+// absorption and scattering per kg/m3 (water_sediment.h: 12 + 450 at 550 nm).
 float PhysXRiver3D::wash_load_for_clarity(float p_clarity, float p_a440) {
 	if (p_clarity <= 0.0f) {
 		return 0.0f;
