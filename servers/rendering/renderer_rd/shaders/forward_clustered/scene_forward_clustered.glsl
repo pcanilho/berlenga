@@ -17,7 +17,10 @@
 // The mesh stage writes gl_MeshVerticesEXT[v].gl_Position from a global (ShaderRD::_mesh_stage_from_vertex()).
 #define VS_INVARIANT_POSITION
 #else
-#define VS_INVARIANT_POSITION invariant gl_Position;
+// precise (SPIR-V NoContraction) as well as invariant: invariance holds only between shaders of one stage, and the
+// mesh stage draws the same positions (mesh_gl_position is precise too), so neither may fuse the transform into FMAs
+// its own way. Without it the 4090 drew 76 shadow pixels apart (MESH_SHADOW_TEST, A13); lavapipe never fuses.
+#define VS_INVARIANT_POSITION invariant gl_Position; precise gl_Position;
 #endif
 #define VS_POSITION gl_Position
 #define VS_VERTEX_INDEX gl_VertexIndex
