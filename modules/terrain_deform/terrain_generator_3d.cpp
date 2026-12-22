@@ -3805,10 +3805,30 @@ float TerrainGenerator3D::_ground_own(real_t p_x, real_t p_z) const {
 			bury = float(Math::smoothstep(0.1, 0.6, double(td)));
 		}
 		const float residual = bury > 0.0f ? g - _tile_sample(TILE_INPUT, p_x, p_z) : 0.0f;
-		// Not on a river's working belt (_channel_corridor): the river reworks its floor, so neither the tiles' gullies
-		// beside its course nor their load along it stand there.
-		const float belt = chan_buckets.is_empty() ? 0.0f : 1.0f - _channel_corridor(p_x, p_z);
-		g += (td - residual * bury - _gully_cut(p_x, p_z)) * _water_fade(p_x, p_z) * keep * belt;
+		float tiles = td - residual * bury - _gully_cut(p_x, p_z);
+		// On a river's working belt (_channel_corridor) the river reworks its floor, so neither the tiles' gullies beside
+		// its course nor their load along it stand there: only their mean over the belt does (how far they lowered or
+		// raised the valley floor as a whole), averaged over a disc of half the belt's inner width. With the whole
+		// change taken out the belt stood metres proud of the eroded valley round it, a step at its edge and the river
+		// in a trench below the floor.
+		if (!chan_buckets.is_empty()) {
+			real_t radius = 0.0;
+			const float w = _channel_corridor(p_x, p_z, &radius);
+			if (w > 0.0f && radius > 0.0f) {
+				// A Gaussian over a Vogel (golden angle) disc of 24 taps: rings of a few taps alias the gullies' rows into
+				// stripes across the belt.
+				float sum = 0.0f, wsum = 0.0f;
+				for (int i = 0; i < 24; i++) {
+					const real_t t = Math::sqrt((real_t(i) + 0.5f) / 24.0f);
+					const real_t ang = real_t(i) * real_t(2.39996323);
+					const float wt = float(Math::exp(-2.0f * t * t));
+					sum += wt * _tile_sample(TILE_DELTA, p_x + radius * t * Math::cos(ang), p_z + radius * t * Math::sin(ang));
+					wsum += wt;
+				}
+				tiles = Math::lerp(tiles, sum / wsum, w);
+			}
+		}
+		g += tiles * _water_fade(p_x, p_z) * keep;
 		if (has_sea) {
 			g = MAX(g, MIN(_ground_base(p_x, p_z), result_min + 0.15f));
 		}
@@ -3897,14 +3917,14 @@ void TerrainGenerator3D::_bucket_channels() {
 }
 
 // The share of a river's working corridor at a point: 1 within two bankfull widths of a channel's bank (CHANNEL_CORRIDOR_IN
-// half widths from its centre), none past CHANNEL_CORRIDOR_OUT. The droplet tiles run after the rivers are cut and know
-// nothing of them: along the routed course they wore gullies beside the low line the cut follows and laid their load
-// down between, and those stood as a ridge of mounds a metre or two high beside the channel, parallel to it. A river
+// half widths from its centre), none past CHANNEL_CORRIDOR_OUT. The droplet tiles ran before the rivers were cut and
+// know nothing of the channels: along the routed course they wore gullies beside the low line the cut follows and laid
+// their load down between, and those stood as a ridge of mounds a metre or two high beside the channel, parallel to it. A river
 // reworks the floor of its own belt (a meander belt is some 1.5 to 2 bankfull widths to each side: Leopold and Wolman
 // 1960; Williams 1986), so the tiles' relief does not stand there. A meandered reach (_river_planform) left the low line
 // the tiles wore: its belt is the band the bends sweep, the meander's amplitude each side of that line (Channel.meander,
 // Channel.belt_amp) and the same margin past it, so the load along the old line goes too.
-float TerrainGenerator3D::_channel_corridor(real_t p_x, real_t p_z) const {
+float TerrainGenerator3D::_channel_corridor(real_t p_x, real_t p_z, real_t *r_radius) const {
 	const int bx = int(Math::floor((p_x - result_rect.position.x) / CHANNEL_BUCKET));
 	const int bz = int(Math::floor((p_z - result_rect.position.y) / CHANNEL_BUCKET));
 	if (chan_buckets.is_empty() || bx < 0 || bz < 0 || bx >= chan_bx || bz >= chan_bz) {
@@ -3934,7 +3954,13 @@ float TerrainGenerator3D::_channel_corridor(real_t p_x, real_t p_z) const {
 		}
 		best = MIN(best, best_axis);
 		if (best < out) {
-			w = MAX(w, 1.0f - float(Math::smoothstep(double(in), double(out), double(best))));
+			const float wc = 1.0f - float(Math::smoothstep(double(in), double(out), double(best)));
+			if (wc > w) {
+				w = wc;
+				if (r_radius) {
+					*r_radius = 0.5f * in;
+				}
+			}
 		}
 	}
 	return w;

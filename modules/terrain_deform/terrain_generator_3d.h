@@ -364,7 +364,7 @@ private:
 	// centre (its bank plus two bankfull widths), none past CHANNEL_CORRIDOR_OUT.
 	static constexpr real_t CHANNEL_CORRIDOR_IN = 5.0;
 	static constexpr real_t CHANNEL_CORRIDOR_OUT = 6.0;
-	float _channel_corridor(real_t p_x, real_t p_z) const;
+	float _channel_corridor(real_t p_x, real_t p_z, real_t *r_radius = nullptr) const;
 	void _river_planform(const LocalVector<Vector2> &p_pts, const LocalVector<Vector2> &p_perp, const LocalVector<int> &p_pick, int p_r, const LocalVector<real_t> &p_width, const LocalVector<real_t> &p_s, LocalVector<real_t> &r_off, int p_sub, LocalVector<real_t> &r_sub) const;
 	void _bucket_channels();
 	void _cut_tails();
