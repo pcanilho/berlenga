@@ -50,6 +50,9 @@ layout(location = 0) out uvec2 visibility_id_output;
 
 void main() {
 	ivec2 p = ivec2(gl_FragCoord.xy);
+	if (any(greaterThanEqual(p, params.size))) {
+		discard; // past the drawn part (dynamic resolution; the draw list's region already stops it)
+	}
 	uint64_t v = vis_buffer.data[p.y * params.size.x + p.x];
 	uint low = uint(v & 0xFFFFFFFFul);
 	if (low == 0u) {
