@@ -62,6 +62,8 @@
 #include "modules/texture_streaming/texture_streaming.h"
 #endif
 
+#include <atomic>
+
 #if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
 #include <xmmintrin.h>
 #endif
@@ -4612,6 +4614,12 @@ void RenderRaytracing::_finish_cage_surface(CageBuild &p_build, RTCageSurface &r
 				r_cage.tet_corners.push_back(*at);
 			}
 			r_cage.tet_center.push_back((p[0] + p[1] + p[2] + p[3]) * 0.25f);
+			if (r_cage.tet_center.size() == 1) {
+				r_cage.rest_aabb = AABB(p[0], Vector3());
+			}
+			for (int k = 0; k < 4; k++) {
+				r_cage.rest_aabb.expand_to(p[k]);
+			}
 			// M = [v1 - v0, v2 - v0, v3 - v0 | v0]: the tet's unit frame to mesh space.
 			const Transform3D inverse = Transform3D(Basis(p[1] - p[0], p[2] - p[0], p[3] - p[0]), p[0]).affine_inverse();
 			for (int row = 0; row < 3; row++) {
@@ -5149,20 +5157,40 @@ void RenderRaytracing::_collect_cage_captures(const RenderDataRD *p_render_data,
 	}
 }
 
-uint32_t RenderRaytracing::add_cage_job(const void *p_surf, const RTCageSurface &p_cage, const CageCapture &p_capture, uint32_t p_drawn_instance, const Transform3D &p_capture_to_world, uint32_t p_entry_base,
-		uint8_t p_mask, uint32_t p_sbt_offset, uint32_t p_flags, uint32_t p_mm_record) {
-	// The copy's level (docs/ideas/cage-lod.md): forced, or the one its read-back errors picked (L0 until they come).
+RenderRaytracing::CageLevelPick RenderRaytracing::pick_cage_level(const void *p_surf, const RTCageSurface &p_cage, uint32_t p_drawn_instance, const AABB &p_world_box) {
+	// A copy neither in view nor shadowing it is seen only by bounce rays, whose footprints are far wider than a
+	// pixel: it picks its level as if this much farther (NVIDIA's forest demo, outOfFrustumDistanceMultiplier).
+	CageLevelPick pick;
+	pick.off_view = cage_lod_mode == -2 && cage_lod_off_view_scale > 1.0f && !_rest_view_sees(p_world_box);
+	// The copy's level (docs/ideas/cage-lod.md): forced, or the one its read-back errors picked. Until they come, a copy
+	// in view starts at L0 (it can only get coarser, so it never pops finer), one off view at the rigid level (only
+	// bounces see it while its errors are a few frames away).
 	uint32_t level = 0;
-	const uint64_t key = hash_murmur3_one_64(uint64_t(p_surf), p_drawn_instance);
 	if (cage_lod_mode >= 0) {
 		level = uint32_t(cage_lod_mode);
 	} else if (cage_lod_mode == -2) {
-		CageLod &lod = cage_lod_levels[key];
-		lod.frame = RSG::rasterizer->get_frame_number();
-		level = lod.level;
+		const uint64_t key = hash_murmur3_one_64(uint64_t(p_surf), p_drawn_instance);
+		CageLod *lod = cage_lod_levels.getptr(key);
+		if (!lod) {
+			lod = &cage_lod_levels.insert(key, CageLod())->value;
+			lod->level = pick.off_view ? uint8_t(MIN(p_cage.level_count() - 1, 3u)) : 0;
+		}
+		lod->frame = RSG::rasterizer->get_frame_number();
+		level = lod->level;
 	}
-	level = MIN(level, p_cage.level_count() - 1);
+	pick.level = MIN(level, p_cage.level_count() - 1);
+	return pick;
+}
+
+uint32_t RenderRaytracing::add_cage_job(const void *p_surf, const RTCageSurface &p_cage, const CageCapture &p_capture, uint32_t p_drawn_instance, const Transform3D &p_capture_to_world, const CageLevelPick &p_pick, uint32_t p_entry_base,
+		uint8_t p_mask, uint32_t p_sbt_offset, uint32_t p_flags, uint32_t p_mm_record) {
+	const uint32_t level = p_pick.level;
+	const uint64_t key = hash_murmur3_one_64(uint64_t(p_surf), p_drawn_instance);
+	cage_job_scales.push_back(p_pick.off_view ? cage_lod_off_view_scale : 1.0f);
 	const uint32_t count = p_cage.level_tet_count(level);
+	cage_jobs_by_level[MIN(level, 3u)]++;
+	cage_records_by_level[MIN(level, 3u)] += count;
+	cage_off_view_jobs_by_level[MIN(level, 3u)] += p_pick.off_view ? 1 : 0;
 	CageJob job;
 	job.level = level;
 	Transform3D o = p_capture_to_world;
@@ -5428,6 +5456,7 @@ bool RenderRaytracing::_write_cage_transforms(RTViewportState *p_state, uint32_t
 		const bool lost = cage_record_count > 0;
 		cage_jobs.clear();
 		cage_job_keys.clear();
+		cage_job_scales.clear();
 		mm_record_jobs.clear();
 		mm_record_job_buffers.clear();
 		cage_record_count = 0;
@@ -5455,6 +5484,7 @@ bool RenderRaytracing::_write_cage_transforms(RTViewportState *p_state, uint32_t
 	if (!mm_record_jobs.is_empty() && !_write_mm_records(p_key_base, row_offset)) {
 		cage_jobs.clear();
 		cage_job_keys.clear();
+		cage_job_scales.clear();
 		cage_record_count = 0;
 		return false;
 	}
@@ -5510,11 +5540,14 @@ bool RenderRaytracing::_write_cage_transforms(RTViewportState *p_state, uint32_t
 			_rt_cage_owner = this;
 			CageLodPending &pending = cage_lod_pending[ticket];
 			pending.keys = cage_job_keys;
+			pending.scales = cage_job_scales;
 			pending.tolerance = cage_lod_tolerance;
 		}
 	}
 	cage_jobs.clear();
 	cage_job_keys.clear();
+	cage_job_scales.clear();
+	cage_job_scales.clear();
 	p_state->cage_record_table_address = cage_record_table_address;
 	return true;
 }
@@ -5607,7 +5640,7 @@ void RenderRaytracing::_apply_cage_lod_readbacks() {
 				continue;
 			}
 			const float *e = errors + j * 4;
-			const float tolerance = pending->tolerance * e[3];
+			const float tolerance = pending->tolerance * e[3] * (j < pending->scales.size() ? pending->scales[j] : 1.0f);
 			uint8_t level = 0;
 			for (uint8_t k = 0; k < 3; k++) {
 				// A negative error: the cage has no such level.
@@ -5640,7 +5673,15 @@ void RenderRaytracing::_apply_cage_lod_readbacks() {
 				count[MIN(kv.value.level, uint8_t(3))]++;
 			}
 		}
-		print_line(vformat("RT_CAGE_LOD frame %d copies per level: %d %d %d %d", frame, count[0], count[1], count[2], count[3]));
+		// The tet records the cage pass wrote last: TLAS instances the cages add.
+		print_line(vformat("RT_CAGE_LOD frame %d copies per level: %d %d %d %d, tet records %d; jobs since last line by level %d %d %d %d, their records %d %d %d %d, off view %d %d %d %d", frame, count[0], count[1], count[2], count[3], cage_record_count_last,
+				cage_jobs_by_level[0], cage_jobs_by_level[1], cage_jobs_by_level[2], cage_jobs_by_level[3], cage_records_by_level[0], cage_records_by_level[1], cage_records_by_level[2], cage_records_by_level[3],
+				cage_off_view_jobs_by_level[0], cage_off_view_jobs_by_level[1], cage_off_view_jobs_by_level[2], cage_off_view_jobs_by_level[3]));
+		for (int l = 0; l < 4; l++) {
+			cage_jobs_by_level[l] = 0;
+			cage_records_by_level[l] = 0;
+			cage_off_view_jobs_by_level[l] = 0;
+		}
 	}
 	if (frame % 64 == 0) {
 		stale.clear();
@@ -8654,6 +8695,7 @@ Error RenderRaytracing::build_acceleration_structures(RTViewportState *p_state, 
 		}
 		tlas_builds[0].appended_records = cage_records_buffer;
 		tlas_builds[0].appended_count = cage_record_count;
+		cage_record_count_last = cage_record_count;
 		tlas_builds[0].appended_first = first;
 		p_state->cage_record_first = first;
 	}
@@ -9498,6 +9540,16 @@ namespace RendererSceneRenderImplementation {
 // Mesh instances are planned into the view's arena first, then every instance is applied in order: mesh and procedural
 // instances are added, MultiMesh and particle surfaces collected and added afterwards, so their merge dispatches share
 // one compute list.
+// BERLENGA_TLAS_CPU_STATS: geometry rows (TLAS entries) pushed per caller since the last RT_TLAS_CPU line, to see which
+// instances fill the per-frame geometry upload.
+static constexpr uint32_t RT_ROW_SITES = 16;
+static std::atomic<uint64_t> rt_rows_by_site[RT_ROW_SITES] = {};
+static bool rt_row_stats() {
+	static const bool on = OS::get_singleton()->get_environment("BERLENGA_TLAS_CPU_STATS").to_int() > 0;
+	return on;
+}
+#define RT_ROW_SITE(m_site) (row_site = (m_site))
+
 class RTTlasBuilder {
 public:
 	RTTlasBuilder(RenderRaytracing &p_rt, const RenderDataRD *p_render_data, const RTPlanContext &p_ctx, LocalVector<RTCaptureRequest> &r_captures, RTViewportState *p_state);
@@ -9769,6 +9821,7 @@ private:
 			uint32_t p_material_slot, uint64_t p_instance_data_address, const MMInstanceData *p_instance_data, const void *p_surf, uint32_t p_drawn_instance,
 			const Transform3D &p_capture_to_world);
 	LocalVector<RenderRaytracing::RTCageSurface *> cage_scratch;
+	uint32_t row_site = 0; // RT_ROW_SITE(): which caller pushes the next entry (BERLENGA_TLAS_CPU_STATS rows_by_site).
 	void _push_tlas_entry(const RT_GeometryData &p_geometry, const RTGeometrySources &p_sources, uint32_t p_facing_flags, const RTMaterialData *p_mat_data,
 			uint32_t p_material_flags, uint32_t p_layers, uint32_t p_uniforms_ofs, float p_instance_alpha, int32_t p_motion_index, uint32_t p_material_slot = UINT32_MAX);
 
@@ -11138,6 +11191,7 @@ void RTTlasBuilder::_apply_surface_group(const Instance &p_inst, const RTPlanGro
 		const uint32_t facing_flags = _push_tlas_instance(tlas_transform, group->blas, instance_key, p_group.transparent, p_inst.mirror);
 		for (uint32_t m = 0; m < p_members.size(); m++) {
 			const RTPlanSurface &member = p_members[m];
+			RT_ROW_SITE(1);
 			_push_tlas_entry(group->geometries[m], group->sources[m], facing_flags, rt.touch_material(member.material_slot), member.material_flags, p_inst.layer_mask, uniforms_ofs, instance_alpha, motion_index, member.material_slot);
 		}
 	} else {
@@ -11159,6 +11213,7 @@ void RTTlasBuilder::_apply_surface_group(const Instance &p_inst, const RTPlanGro
 			}
 			const bool transparent = member.flags & RT_PLAN_SURFACE_TRANSPARENT;
 			const uint32_t facing_flags = _push_tlas_instance(tlas_transform, surf_data->blas, _rt_member_key(p_group, member), transparent, p_inst.mirror);
+			RT_ROW_SITE(2);
 			_push_tlas_entry(surf_data->geometry, surf_data->sources, facing_flags, mat_data, member.material_flags, p_inst.layer_mask, uniforms_ofs, instance_alpha, motion_index, member.material_slot);
 		}
 	}
@@ -11519,6 +11574,7 @@ bool RTTlasBuilder::_add_merged_mm_surface(const PendingMMSurface &p_pending, co
 			const Transform3D world = p_pending.instance_transform * _rt_mm_record_transform(owner_data + (owner.current_offset + r) * owner.stride);
 			const Transform3D prev_world = p_pending.prev_instance_transform * _rt_mm_record_transform(owner_data + (owner.prev_offset + r) * owner.stride);
 			const uint32_t facing_flags = _push_tlas_instance(world, merged_sd.blas, p_pending.key, p_pending.transparent, p_pending.raster_mirror);
+			RT_ROW_SITE(3);
 			_push_tlas_entry(geom, sources, facing_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha,
 					prev_world != world ? _push_motion_transform(prev_world) : -1);
 			if (counted) {
@@ -11540,6 +11596,7 @@ bool RTTlasBuilder::_add_merged_mm_surface(const PendingMMSurface &p_pending, co
 		}
 	}
 	const uint32_t facing_flags = _push_tlas_instance(p_pending.instance_transform, merged_sd.blas, p_pending.key, p_pending.transparent, p_pending.raster_mirror);
+	RT_ROW_SITE(4);
 	_push_tlas_entry(geom, sources, facing_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha,
 			p_pending.transform_moved ? _push_motion_transform(p_pending.prev_instance_transform) : -1);
 	if (p_pending.record_split && !p_pending.rested_records && p_pending.bake.captured && p_pending.record_split->owner != 0 && !p_pending.record_split->captured.is_empty()) {
@@ -11572,6 +11629,7 @@ void RTTlasBuilder::_add_dice_records(const PendingMMSurface &p_pending, const M
 			geom_sources.instance_data = p_instance_data.source;
 		}
 		const uint32_t facing_flags = _push_tlas_instance(p_pending.instance_transform, surf_data->blas, p_pending.key, p_pending.transparent, p_pending.raster_mirror);
+		RT_ROW_SITE(5);
 		_push_tlas_entry(geom, geom_sources, facing_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha,
 				p_pending.transform_moved ? _push_motion_transform(p_pending.prev_instance_transform) : -1);
 	}
@@ -11800,6 +11858,7 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 							geom.instance_data_layout = p_instance_data.layout;
 							sources.instance_data = p_instance_data.source;
 						}
+						RT_ROW_SITE(6);
 						_push_tlas_entry(geom, sources, facing_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha, part_motion);
 						if (counted) {
 							rt.coverage_register(rt.geometry_data.size() - 1, resting->owner, &mi, 1, UINT32_MAX);
@@ -11868,6 +11927,7 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 			sources.instance_data = p_instance_data.source;
 		}
 		const uint32_t facing_flags = _push_tlas_instance(world, record_surf->blas, p_pending.key, p_pending.transparent, p_pending.raster_mirror);
+		RT_ROW_SITE(7);
 		_push_tlas_entry(geom, sources, facing_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha, motion_index);
 		if (counted) {
 			rt.coverage_register(rt.geometry_data.size() - 1, resting->owner, &mi, 1, UINT32_MAX);
@@ -11992,6 +12052,7 @@ bool RTTlasBuilder::_add_gpu_mm_records(const PendingMMSurface &p_pending, const
 				sources.instance_data = p_instance_data.source;
 			}
 			job.entries[m * RenderRaytracing::MM_RECORD_LEVELS + l] = rt.geometry_data.size();
+			RT_ROW_SITE(8);
 			_push_tlas_entry(geom, sources, geometry_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha, -1);
 		}
 	}
@@ -12093,6 +12154,7 @@ bool RTTlasBuilder::_add_rest_variant_records(const PendingMMSurface &p_pending,
 				RT_GeometryData geom = variant.geometry;
 				geom.flags = (geom.flags & ~uint32_t(RT_GEOM_FLAG_INSTANCE_XFORM | RT_GEOM_FLAG_CAGE_RECORD)) | RT_GEOM_FLAG_REST_VARIANT;
 				rt.rest_variant_table[table_first + v * 4 + m] = rt.geometry_data.size();
+				RT_ROW_SITE(9);
 				_push_tlas_entry(geom, variant.sources, facing.geometry_flags | _self_shadowing_flag(p_pending.key.tlas_mask), p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask,
 						p_pending.instance_uniforms_ofs, p_pending.instance_alpha, -1);
 			}
@@ -12175,10 +12237,16 @@ void RTTlasBuilder::_push_cage_instances(const RenderRaytracing::RTCageSurface &
 		const RTTriangleFacing facing = rt_triangle_facing(p_key.cull_mode, p_raster_mirror, mirrored, preserve_front_facing);
 		const uint32_t geometry_flags = facing.geometry_flags | _self_shadowing_flag(p_key.tlas_mask);
 		const bool shared = p_instance_data != nullptr && p_motion_index < 0;
-		uint32_t entry_base = rt.geometry_data.size();
+		const RenderRaytracing::CageLevelPick pick = rt.pick_cage_level(p_surf, p_cage, p_drawn_instance, p_transform.xform(p_cage.rest_aabb));
+		// Only the picked level's entries: a copy at the rigid level adds one row, not every level's tets. The copies of
+		// a MultiMesh share each level's, pushed when the first of them uses it. The cage pass adds the level's offset in
+		// the cage to entry_base, so entry_base sits that much below the level's first row (modulo 2^32).
+		const uint32_t first_tet = p_cage.level_first[pick.level];
+		const uint32_t end_tet = p_cage.level_first[pick.level + 1];
+		uint32_t entry_base = rt.geometry_data.size() - first_tet;
 		bool push_entries = true;
 		if (shared) {
-			const RenderRaytracing::CageEntryKey key = { p_surf, mirrored };
+			const RenderRaytracing::CageEntryKey key = { p_surf, mirrored, pick.level };
 			if (const uint32_t *base = rt.cage_shared_entries.getptr(key)) {
 				entry_base = *base;
 				push_entries = false;
@@ -12187,13 +12255,8 @@ void RTTlasBuilder::_push_cage_instances(const RenderRaytracing::RTCageSurface &
 			}
 		}
 		if (push_entries) {
-			// Every level's entries: the cage pass picks the level per copy.
-			uint32_t level = 0;
-			for (uint32_t t = 0; t < p_cage.tet_blas.size(); t++) {
-				while (t >= p_cage.level_first[level + 1]) {
-					level++;
-				}
-				RTGeometrySources sources = p_cage.level_sources[level];
+			for (uint32_t t = first_tet; t < end_tet; t++) {
+				RTGeometrySources sources = p_cage.level_sources[pick.level];
 				if (p_instance_data != nullptr && p_instance_data->address != 0) {
 					sources.instance_data = p_instance_data->source;
 				}
@@ -12206,10 +12269,11 @@ void RTTlasBuilder::_push_cage_instances(const RenderRaytracing::RTCageSurface &
 					geom.instance_data_address = p_instance_data_address;
 					geom.instance_data_layout = p_instance_data->layout;
 				}
+				RT_ROW_SITE(shared ? 10 : 12); // 12: a copy's own entries.
 				_push_tlas_entry(geom, sources, geometry_flags, p_mat_data, p_material_flags, p_layers, p_uniforms_ofs, p_instance_alpha, p_motion_index, p_material_slot);
 			}
 		}
-		rt.add_cage_job(p_surf, p_cage, *capture, p_drawn_instance, p_capture_to_world, entry_base, p_key.tlas_mask, p_key.sbt_offset, _rt_tlas_flags(p_key, facing), shared ? p_drawn_instance : 0);
+		rt.add_cage_job(p_surf, p_cage, *capture, p_drawn_instance, p_capture_to_world, pick, entry_base, p_key.tlas_mask, p_key.sbt_offset, _rt_tlas_flags(p_key, facing), shared ? p_drawn_instance : 0);
 		return;
 	}
 
@@ -12225,6 +12289,7 @@ void RTTlasBuilder::_push_cage_instances(const RenderRaytracing::RTCageSurface &
 		geom.instance_data_layout = p_instance_data->layout;
 	}
 	const uint32_t facing_flags = _push_tlas_instance(p_transform, p_cage.rigid_blas, p_key, p_transparent, p_raster_mirror);
+	RT_ROW_SITE(11);
 	_push_tlas_entry(geom, sources, facing_flags, p_mat_data, p_material_flags, p_layers, p_uniforms_ofs, p_instance_alpha, p_motion_index, p_material_slot);
 }
 
@@ -12249,6 +12314,9 @@ void RTTlasBuilder::_push_tlas_entry(const RT_GeometryData &p_geometry, const RT
 		uint32_t p_material_flags, uint32_t p_layers, uint32_t p_uniforms_ofs, float p_instance_alpha, int32_t p_motion_index, uint32_t p_material_slot) {
 	RT_VALIDATE(rt.geometry_sources.push_back(p_sources));
 	rt.geometry_data.push_back(p_geometry);
+	if (rt_row_stats()) {
+		rt_rows_by_site[MIN(row_site, RT_ROW_SITES - 1)].fetch_add(1, std::memory_order_relaxed);
+	}
 	if (persistent) {
 		rt.geometry_material_slots.push_back(p_material_slot);
 	}
@@ -12541,6 +12609,7 @@ void RenderRaytracing::_update_cage_lod(const RenderDataRD *p_render_data) {
 		const float pixel_per_metre = float(2.0 * Math::tan(Math::deg_to_rad(fovy * 0.5)) / real_t(height));
 		cage_lod_tolerance = MAX(GLOBAL_GET_CACHED(float, "rendering/pathtracing/tet_cage_lod_pixel_error"), 0.0f) * pixel_per_metre;
 	}
+	cage_lod_off_view_scale = MAX(GLOBAL_GET_CACHED(float, "rendering/pathtracing/tet_cage_lod_off_view_scale"), 1.0f);
 	cage_lod_camera = p_render_data->scene_data->cam_transform.origin - trace_origin;
 }
 
@@ -12584,6 +12653,7 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 	_update_cage_table();
 	cage_jobs.clear();
 	cage_job_keys.clear();
+	cage_job_scales.clear();
 	cage_record_count = 0;
 	cage_shared_entries.clear();
 	mm_record_jobs.clear();
@@ -12656,6 +12726,11 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 			const auto ms = [&](int i) { return double(sums[i]) / 1000.0 / n; };
 			print_line(vformat("RT_TLAS_CPU frames=%d total_ms=%.3f cages_ms=%.3f gather_ms=%.3f multimesh_ms=%.3f finish_ms=%.3f as_build_ms=%.3f finalize_ms=%.3f instances=%d per_frame_instances=%d slot_kept=%d slot_written=%d frame_rows=%d",
 					frames, ms(0) + ms(1) + ms(2) + ms(3) + ms(4) + ms(5), ms(0), ms(1), ms(2), ms(3), ms(4), ms(5), int(instances_sum / frames), int(frame_sum / frames), int(kept_sum / frames), int(written_sum / frames), int(rows_sum / frames)));
+			String sites;
+			for (uint32_t s = 0; s < RT_ROW_SITES; s++) {
+				sites += (s ? "," : "") + itos(int64_t(rt_rows_by_site[s].exchange(0, std::memory_order_relaxed) / frames));
+			}
+			print_line("RT_TLAS_ROWS rows per frame by caller (site 0 = unlabelled): " + sites);
 			for (int i = 0; i < 6; i++) {
 				sums[i] = 0;
 			}
