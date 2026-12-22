@@ -371,7 +371,11 @@ def build_mobile(args, src, physx, preset):
         # Godot's iOS minimum (platform/ios/detect.py -miphoneos-version-min).
         cmake += [
             "-DCMAKE_SYSTEM_NAME=iOS",
+            "-DCMAKE_OSX_SYSROOT=iphoneos",
             "-DCMAKE_OSX_ARCHITECTURES=arm64",
+            # CMake leaves the processor empty when cross-compiling to iOS; the SDK's Linux
+            # scripts pick the arm64 paths (bin/linux.aarch64, NEON flags) from it.
+            "-DCMAKE_SYSTEM_PROCESSOR=aarch64",
             "-DCMAKE_OSX_DEPLOYMENT_TARGET=14.0",
             "-DCMAKE_C_COMPILER=clang",
             "-DCMAKE_CXX_COMPILER=clang++",
