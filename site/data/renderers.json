@@ -415,6 +415,7 @@
 "open-worlds#off-screen-culling": "YNNN",
 "open-worlds#opacity-micromaps": "YNNN",
 "open-worlds#mesh-lod-in-the-path-tracer": "YNNN",
+"open-worlds#far-planes-for-placed-trees": "YNNN",
 "open-worlds#compacted-ray-tracing-structures": "YNNN",
 "open-worlds#cluster-ray-tracing": "YNNN",
 "open-worlds#path-traced-culling": "YNNN",
@@ -3413,6 +3414,13 @@
 "title": "Open worlds",
 "name": "Mesh LOD in the path tracer",
 "id": "mesh-lod-in-the-path-tracer",
+"r": "YNNN"
+},
+{
+"page": "open-worlds",
+"title": "Open worlds",
+"name": "Far planes for placed trees",
+"id": "far-planes-for-placed-trees",
 "r": "YNNN"
 },
 {

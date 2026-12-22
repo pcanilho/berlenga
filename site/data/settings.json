@@ -5986,6 +5986,17 @@
    "topic": "Path tracing"
   },
   {
+   "name": "Far planes for placed trees",
+   "settings": [
+    "rendering/pathtracing/mesh_lod"
+   ],
+   "note": "",
+   "what": "trees placed one by one trace three crossed micromap planes once their detail and their sway in the wind are under a few pixels; `HLOD3D` and `WorldPartition3D` give placed plants their sway bound from the weather.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Path tracing"
+  },
+  {
    "name": "Compacted ray tracing structures",
    "settings": [
     "rendering/rendering_device/acceleration_structure/compaction"

@@ -1,2 +1,2 @@
-### Fixed
-- Path tracing: cached cluster LOD levels (`rendering/pathtracing/cluster_lod_static`) with cluster acceleration structures off build each level once on GPUs that support them, instead of rebuilding it for every instance every frame and skipping the trace.
+### Changed
+- Path tracing: cached cluster LOD levels take the cluster acceleration structure path only while `rendering/pathtracing/cluster_acceleration_structures` is on, and dropping a plain level keeps its cluster state.

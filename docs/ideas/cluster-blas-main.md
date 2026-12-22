@@ -139,6 +139,15 @@ Reference: vertex path with mesh LOD threshold 0. Main with PR 554.
      GeometryPageRaster has read back no request for it for WARM_FRAMES (4) frames; until then its jobs run for their
      requests and the vertex path draws it. Latched: later stand-ins are the usual streaming behind a moving view.
   With both, frame 20 matches the vertex path byte for byte and frames 30-50 stay within 0.2% coverage.
+- A copy's block is sized by one walk over its rows and filled by a second (MODE_TRAVERSE_MM), so the block is only
+  right while both walks agree. They now do by construction: the cut tests are `precise` (no multiply-add fusion at
+  one call site and not the other). Writes stop at the block's end, an unfilled tail is written as empty entries
+  (page address 0) that the task stage skips, and any disagreement is reported (PAGE_RASTER_STATS cut_mismatches,
+  always 0). Before, a longer second walk wrote into the next copy's block or past the record into the next one's
+  header (task arguments), and a shorter one left an earlier frame's entries in the tail, which under a moving view
+  (records laid out anew each frame) point at other surfaces' pages. Prime suspect for the 22 Dec 4090 field-walk
+  device loss (34 warps hung in one shader after ~420 frames; static lines passed); the next 4090 walk line checks. The page mesh stage also clamps a
+  cluster's counts to its output limits.
 - Found on the way: a paged MultiMesh handed back to the vertex path (record spilled, multi-view shadow job) drew
   nothing from its paged cull job (one band, no occlusion). It now gets a cull job of its own for the vertex path.
 - Repeated paged runs are byte-identical.

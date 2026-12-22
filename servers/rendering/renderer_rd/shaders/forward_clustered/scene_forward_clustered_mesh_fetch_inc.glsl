@@ -177,8 +177,10 @@ void main() {
 	const uint index_offset = p.w[c + 1];
 	const uint packed = p.w[c + 2];
 	const uint first_vertex = packed & 0xFFFFu;
-	const uint vertex_count = ((packed >> 16) & 0xFFu) + 1u;
-	const uint triangle_count = (packed >> 24) + 1u;
+	// A page cluster holds at most MESH_MAX_VERTICES vertices and MESH_MAX_TRIANGLES triangles (the builder's limits);
+	// the counts are clamped so no read of a page can make the stage write past its outputs.
+	const uint vertex_count = min(((packed >> 16) & 0xFFu) + 1u, uint(MESH_MAX_VERTICES));
+	const uint triangle_count = min((packed >> 24) + 1u, uint(MESH_MAX_TRIANGLES));
 	SetMeshOutputsEXT(vertex_count, triangle_count);
 
 	// The surface's fetch layout, with its streams where this page holds them (PageHeader.stream_offsets, word 8).
@@ -213,7 +215,7 @@ void main() {
 	}
 	for (uint t = gl_LocalInvocationIndex; t < triangle_count; t += MESH_TASK_GROUP) {
 		const uint o = index_offset + t * 3u;
-		gl_PrimitiveTriangleIndicesEXT[t] = uvec3(mesh_page_byte(page, o), mesh_page_byte(page, o + 1u), mesh_page_byte(page, o + 2u));
+		gl_PrimitiveTriangleIndicesEXT[t] = min(uvec3(mesh_page_byte(page, o), mesh_page_byte(page, o + 1u), mesh_page_byte(page, o + 2u)), uvec3(vertex_count - 1u));
 	}
 }
 

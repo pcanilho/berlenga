@@ -157,8 +157,12 @@ void main() {
 	// One lane per entry of the job's record: a single instance, or for a MultiMesh the copy's list slot in the entry.
 	MeshWords record = MeshWords(draw_call.meshlet_address);
 	uint meshlet = pair; // The entry.
-	bool visible = pair < record.w[3];
-	uint instance_offset = (visible && sc_multimesh()) ? record.w[MESH_PAGE_RECORD_WORDS + pair * 4u + 3u] : 0u;
+	const uint entries = record.w[3];
+	// Lanes past the record's entries read its last (lavapipe hoists loads above their guards), and an entry with no
+	// page draws nothing (a MultiMesh copy's block entry the traversal left empty, geometry_page_traversal.glsl).
+	const uint at = MESH_PAGE_RECORD_WORDS + min(pair, max(entries, 1u) - 1u) * 4u;
+	bool visible = pair < entries && (record.w[at + 0] | record.w[at + 1]) != 0u;
+	uint instance_offset = (visible && sc_multimesh()) ? record.w[at + 3u] : 0u;
 #else
 	uint instance_offset = pair / max(draw_call.meshlet_count, 1u);
 	uint meshlet = pair - instance_offset * draw_call.meshlet_count;
