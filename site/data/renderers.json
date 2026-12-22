@@ -445,6 +445,7 @@
 "quality-and-performance#phone-haptics": "????",
 "quality-and-performance#phone-audio-sessions": "????",
 "quality-and-performance#dynamic-resolution": "YYNN",
+"quality-and-performance#compressed-scans": "YYYY",
 "quality-and-performance#wavefront-path-tracing": "YNNN",
 "quality-and-performance#thermal-state": "YYYY",
 "quality-and-performance#thermal-quality-steps": "NNYN",
@@ -3586,6 +3587,13 @@
 "name": "Dynamic resolution",
 "id": "dynamic-resolution",
 "r": "YYNN"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
+"name": "Compressed scans",
+"id": "compressed-scans",
+"r": "YYYY"
 },
 {
 "page": "quality-and-performance",

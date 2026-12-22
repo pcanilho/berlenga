@@ -32,7 +32,7 @@
 
 #include "core/io/image.h"
 
-#ifdef TOOLS_ENABLED
+#if defined(TOOLS_ENABLED) || defined(ASTCENC_EXPORT_TEMPLATES)
 void _compress_astc(Image *r_img, Image::UsedChannels p_channels, Image::CompressProfile p_profile);
 #endif
 

@@ -102,10 +102,16 @@ uniform vec4 shallow_color : source_color = vec4(0.32, 0.42, 0.34, 0.35);
 // Foam albedo: fresh dense whitecaps measure about 0.5, flat across the visible (Dierssen 2019, Front. Earth Sci.
 // 7:14, stage A); sRGB 0.735 is linear 0.5 (docs/ideas/water-parameters.md).
 uniform vec4 foam_color : source_color = vec4(0.735, 0.735, 0.735, 0.95);
-// Path tracing only: river water is murkier than the sea (more red and
-// green taken out per metre, more fine silt scattering).
-uniform vec3 pathtraced_absorption = vec3(0.6, 0.14, 0.1);
-uniform vec3 pathtraced_scattering = vec3(0.09, 0.1, 0.09);
+// The water itself, raster and path tracer alike (per metre at 650, 550, 450 nm): pure water's absorption (Pope and
+// Fry 1997) and molecular scattering (Morel 1974, 0.0022 at 500 nm as lambda^-4.32). What a river carries on top of it
+// at every flow is PhysXRiver3D's dissolved_organic_absorption (dissolved_absorption) and clarity (wash_load), and a
+// flood's load the sediment texture below (docs/ideas/water.md "River water is not pure water").
+uniform vec3 pathtraced_absorption = vec3(0.36, 0.065, 0.02);
+uniform vec3 pathtraced_scattering = vec3(0.0007, 0.0015, 0.0035);
+// Dissolved organic matter's absorption (CDOM, per metre), set from PhysXRiver3D.dissolved_organic_absorption.
+uniform vec3 dissolved_absorption = vec3(0.0);
+// The fine mineral wash load every flow carries (kg/m3), set from PhysXRiver3D.clarity; a flood's load adds to it.
+uniform float wash_load = 0.0;
 // The suspended load along the river (WorldWater sediment, kg/m3: r mineral, g ash) by arc length: x = (s - s0) / span.
 uniform bool sediment_on = false;
 uniform sampler2D sediment_tex : hint_default_black, filter_linear, repeat_disable;
@@ -470,16 +476,15 @@ void fragment() {
 		float ah_relief = 0.5 * r_noise(ah_rq) + 0.3 * r_noise(ah_rq * 3.1 + 17.0) + 0.2 * r_noise(ah_rq * 8.3 - 5.0);
 		ah_depth += edge_relief * (ah_relief - 0.5) * 2.0;
 		float ah_bank = smoothstep(0.0, 0.7, v_info.b * 1.6 - 0.45 + (ah_relief - 0.5) * 0.9);
-		vec3 ah_sed_abs = vec3(0.0);
-		vec3 ah_sed_sca = vec3(0.0);
+		vec2 ah_sc = vec2(wash_load, 0.0);
 		if (sediment_on) {
 			float sx = (v_s - sediment_range.x) / max(sediment_range.y, 1e-3);
 			float half_extent = max(texture(sediment_tex, vec2(sx, 0.5)).b, 1e-3);
 			float lane = clamp((v_n + half_extent) / (2.0 * half_extent), 0.0, 1.0) * float(sediment_lanes - 1);
-			vec2 sc = texture(sediment_tex, vec2(sx, (lane + 0.5) / float(max(sediment_lanes, 1)))).rg;
-			ah_sed_abs = sediment_absorption_of(sc);
-			ah_sed_sca = sediment_scattering_of(sc);
+			ah_sc += texture(sediment_tex, vec2(sx, (lane + 0.5) / float(max(sediment_lanes, 1)))).rg;
 		}
+		vec3 ah_sed_abs = dissolved_absorption + sediment_absorption_of(ah_sc);
+		vec3 ah_sed_sca = sediment_scattering_of(ah_sc);
 		float ah_foam = clamp(max(v_info.g, live_foam), 0.0, 0.85);
 		ALBEDO = mix(vec3(1.0), foam_color.rgb * sediment_foam_tint(ah_sed_abs), ah_foam);
 		SPECULAR = 0.5;
@@ -662,18 +667,18 @@ void fragment() {
 	// The ribbon's own sides (where water spread over flat ground reaches them) and its fade into the water at the
 	// mouth, broken by the bank's relief, so neither shows as a ruler-straight edge.
 	float bank_fade = smoothstep(0.0, 0.7, v_info.b * 1.6 - 0.45 + (relief - 0.5) * 0.9);
-	// The load the water carries here (silt browns it, ash greys it), in the medium for raster and path tracer alike.
-	vec3 sed_abs = vec3(0.0);
-	vec3 sed_sca = vec3(0.0);
+	// What the water carries here, in the medium for raster and path tracer alike: its dissolved organic matter (tea
+	// coloured), the wash load every flow keeps in suspension, and a flood's load on top (silt browns it, ash greys it).
+	vec2 sc = vec2(wash_load, 0.0);
 	if (sediment_on) {
 		// Across by lane (right bank to left): the texel's b is the section's half extent.
 		float sx = (v_s - sediment_range.x) / max(sediment_range.y, 1e-3);
 		float half_extent = max(texture(sediment_tex, vec2(sx, 0.5)).b, 1e-3);
 		float lane = clamp((v_n + half_extent) / (2.0 * half_extent), 0.0, 1.0) * float(sediment_lanes - 1);
-		vec2 sc = texture(sediment_tex, vec2(sx, (lane + 0.5) / float(max(sediment_lanes, 1)))).rg;
-		sed_abs = sediment_absorption_of(sc);
-		sed_sca = sediment_scattering_of(sc);
+		sc += texture(sediment_tex, vec2(sx, (lane + 0.5) / float(max(sediment_lanes, 1)))).rg;
 	}
+	vec3 sed_abs = dissolved_absorption + sediment_absorption_of(sc);
+	vec3 sed_sca = sediment_scattering_of(sc);
 	// The medium with its load (similarity, water_sediment.h), and white water taking the loaded water's colour.
 	vec3 med_sca = water_medium_scattering(pathtraced_scattering, sed_sca, pathtraced_scattering_anisotropy);
 	float med_g = water_medium_g(pathtraced_scattering, sed_sca, pathtraced_scattering_anisotropy);
@@ -1020,6 +1025,10 @@ void PhysXRiver3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_bank_margin"), &PhysXRiver3D::get_bank_margin);
 	ClassDB::bind_method(D_METHOD("set_foam_persistence", "seconds"), &PhysXRiver3D::set_foam_persistence);
 	ClassDB::bind_method(D_METHOD("get_foam_persistence"), &PhysXRiver3D::get_foam_persistence);
+	ClassDB::bind_method(D_METHOD("set_dissolved_organic_absorption", "per_metre"), &PhysXRiver3D::set_dissolved_organic_absorption);
+	ClassDB::bind_method(D_METHOD("get_dissolved_organic_absorption"), &PhysXRiver3D::get_dissolved_organic_absorption);
+	ClassDB::bind_method(D_METHOD("set_clarity", "metres"), &PhysXRiver3D::set_clarity);
+	ClassDB::bind_method(D_METHOD("get_clarity"), &PhysXRiver3D::get_clarity);
 	ClassDB::bind_method(D_METHOD("set_source_lake", "path"), &PhysXRiver3D::set_source_lake);
 	ClassDB::bind_method(D_METHOD("get_source_lake"), &PhysXRiver3D::get_source_lake);
 	ClassDB::bind_method(D_METHOD("set_outlet_coefficient", "coefficient"), &PhysXRiver3D::set_outlet_coefficient);
@@ -1131,6 +1140,9 @@ void PhysXRiver3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "bend_superelevation"), "set_bend_superelevation", "get_bend_superelevation");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "standing_waves"), "set_standing_waves", "get_standing_waves");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "foam_persistence", PROPERTY_HINT_RANGE, "0.1,30,0.1,or_greater,suffix:s"), "set_foam_persistence", "get_foam_persistence");
+	ADD_GROUP("Water", "");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "dissolved_organic_absorption", PROPERTY_HINT_RANGE, "0,30,0.01,or_greater,suffix:1/m"), "set_dissolved_organic_absorption", "get_dissolved_organic_absorption");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "clarity", PROPERTY_HINT_RANGE, "0,20,0.05,or_greater,suffix:m"), "set_clarity", "get_clarity");
 	ADD_GROUP("Outlet", "outlet_");
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "source_lake", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "PhysXWaterSurface3D"), "set_source_lake", "get_source_lake");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "outlet_coefficient", PROPERTY_HINT_RANGE, "0.3,1.2,0.01"), "set_outlet_coefficient", "get_outlet_coefficient");
@@ -1989,6 +2001,49 @@ void PhysXRiver3D::set_water_material(const Ref<ShaderMaterial> &p_material) {
 		mesh_instance->set_material_override(water_material);
 	}
 	_live_material();
+	_optics_material();
+}
+
+// Dissolved organic matter (CDOM) absorbs most in the blue and falls off toward the red, not as one exponential but
+// steeper in the violet: Brezonik et al. 2015 (Remote Sensing of Environment 157) measured S over 400-460 nm and
+// 460-650 nm separately in Minnesota and Wisconsin lakes and rivers; for waters under 5 per metre at 440 nm, 0.0088 and
+// 0.009 per nm. Read at the bands' 450, 550 and 650 nm.
+Vector3 PhysXRiver3D::dissolved_absorption_rgb(float p_a440) {
+	const float a = MAX(p_a440, 0.0f);
+	const float a460 = a * Math::exp(-0.0088f * 20.0f);
+	return Vector3(a460 * Math::exp(-0.009f * 190.0f), a460 * Math::exp(-0.009f * 90.0f), a * Math::exp(-0.0088f * 10.0f));
+}
+
+// Black disc visibility is 4.8 over the beam attenuation at 550 nm (Davies-Colley 1988; Zaneveld and Pegau 2003). What
+// the pure water and the dissolved matter leave of it is the particles', taken as the mineral wash load at its own
+// absorption and scattering per kg/m3 (water_sediment.h: 12 + 200 at 550 nm).
+float PhysXRiver3D::wash_load_for_clarity(float p_clarity, float p_a440) {
+	if (p_clarity <= 0.0f) {
+		return 0.0f;
+	}
+	const float c550 = 4.8f / p_clarity;
+	const float water = 0.065f + 0.0015f; // pure water's absorption and scattering (the shader's defaults)
+	const float particles = c550 - water - dissolved_absorption_rgb(p_a440).y;
+	const float per_load = WaterSediment::mineral_absorption().y + WaterSediment::mineral_scattering().y;
+	return MAX(particles, 0.0f) / per_load;
+}
+
+void PhysXRiver3D::_optics_material() {
+	if (water_material.is_null()) {
+		return;
+	}
+	water_material->set_shader_parameter(SNAME("dissolved_absorption"), dissolved_absorption_rgb(dissolved_organic_absorption));
+	water_material->set_shader_parameter(SNAME("wash_load"), wash_load_for_clarity(clarity, dissolved_organic_absorption));
+}
+
+void PhysXRiver3D::set_dissolved_organic_absorption(float p_per_metre) {
+	dissolved_organic_absorption = MAX(p_per_metre, 0.0f);
+	_optics_material();
+}
+
+void PhysXRiver3D::set_clarity(float p_metres) {
+	clarity = MAX(p_metres, 0.0f);
+	_optics_material();
 }
 
 void PhysXRiver3D::_notification(int p_what) {
@@ -4033,6 +4088,7 @@ void PhysXRiver3D::_build_mesh() {
 		water_material.instantiate();
 		water_material->set_shader(shader);
 		_live_material();
+		_optics_material();
 	}
 	mesh_instance->set_material_override(water_material);
 	const int count = (int)sections.size();

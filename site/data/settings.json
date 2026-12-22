@@ -6316,6 +6316,17 @@
    "topic": ""
   },
   {
+   "name": "Compressed scans",
+   "settings": [
+    "rendering/textures/scans/compress"
+   ],
+   "note": "",
+   "what": "scanned ground, stone and bark textures loaded at run time take a quarter of their uncompressed memory, BC7 and BC5 on desktop GPUs and ASTC and EAC on phones, compressed once and kept in the world cache.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
    "name": "Wavefront path tracing",
    "settings": [
     "rendering/pathtracing/path_core"

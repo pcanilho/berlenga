@@ -11,16 +11,16 @@ Android and iOS run the Mobile renderer with Jolt Physics. Pick Mobile in the re
 
 - **Volumetric fog on Mobile** (`rendering/environment/volumetric_fog/mobile/enabled`): the Mobile renderer draws the same froxel volumetric fog as Forward+. More on [Weather](../features/weather/#volumetric-fog-on-mobile).
 - **Bounced light on Mobile** (`rendering/global_illumination/sdfgi/mobile/enabled`, off by default): the Mobile renderer lights rooms and shade by bounced light. More on [Lighting](../features/lighting/#bounced-light-on-mobile).
-- **Ambient occlusion on Mobile**: screen-space ambient occlusion on the Mobile renderer. <span class="tag-soon">Coming</span>
+- **Ambient occlusion on Mobile** (`Environment.ssao_enabled`): the Mobile renderer draws Forward+'s screen-space ambient occlusion. More on [Lighting](../features/lighting/#ambient-occlusion-on-mobile).
 - **Upscaling and dynamic resolution** (`Viewport.SCALING_3D_MODE_GSR`, `SCALING_3D_MODE_FSR`; `rendering/scaling_3d/dynamic_resolution`): GSR 1 and FSR 1 upscale the Mobile renderer, and its render size follows a frame-rate target. More on [Quality and performance](../features/quality-and-performance/#dynamic-resolution-on-mobile).
-- **Water on Mobile**: sea and rivers with raster reflections on phones. <span class="tag-soon">Coming</span>
+- **Water on phones**: water surfaces, rivers, waterfalls and wakes build without PhysX and render with their reflections on the Mobile renderer. More on [Water](../features/water/#water-on-phones).
 
 ## Display and device
 
 - **HDR output** (`display/window/hdr/output_encoding`): HDR on Android and iOS displays. More on [Exposure](../features/exposure/#hdr-output).
 - **Thermal quality steps** (`rendering/quality/thermal/enabled`, off by default): a hot phone lowers the render size first, then caps the frame rate. More on [Quality and performance](../features/quality-and-performance/#thermal-quality-steps).
-- **Haptics**: vibration patterns for touch and impacts. <span class="tag-soon">Coming</span>
-- **Audio session**: plays along with calls, other apps and the silent switch. <span class="tag-soon">Coming</span>
+- **Phone haptics** (`Haptics`, `HapticPattern`): taps, presets, patterns and Apple `.ahap` files on iOS and Android. More on [Quality and performance](../features/quality-and-performance/#phone-haptics).
+- **Phone audio sessions** (`AudioSession`): calls and other apps interrupt cleanly, and the music bus goes quiet while the player's own music plays. More on [Quality and performance](../features/quality-and-performance/#phone-audio-sessions).
 
 ## Builds
 

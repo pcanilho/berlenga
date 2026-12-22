@@ -31,15 +31,20 @@
 // Not for tangent-space normal maps: on the ground scans BC7 keeps only 30-42 dB of them (noisy grass and soil normals),
 // against 40-74 dB for colour, roughness and height. They take scan_texture_create_normal.
 //
+// Devices that cannot sample BC (phones) take ASTC 4x4 instead, also 1 byte a texel (ARM's astcenc, the encoder of
+// Godot's own ASTC import); see scan_texture_bc7.cpp, _scan_codec().
+//
 // p_image: the scan, mipmapped, uncompressed. Kept uncompressed when rendering/textures/scans/compress is off, when
-// the device cannot sample BC7, or when the build has no BC7 compressor and the world cache has no copy.
+// the device samples neither BC7 nor ASTC, or when the build has no encoder for its format and the world cache has no
+// copy.
 Ref<ImageTexture> scan_texture_create(const Ref<Image> &p_image);
 
 // A tangent-space normal map as BC5 (x and y, 1 byte a texel; Unreal's TC_Normalmap, Godot's own normal-map import):
 // 33-49 dB of x and y on the ground scans, 2-5 dB over BC7. The blue channel reads 0, so every reader of these maps uses
 // only .xy (all do: the terrain layers' hex tiling, the mud, sand, beach and snow globals, the cliff, stone and cave
-// walls, and the path tracer's ground scans). Uncompressed under the same conditions as above, and when the build has
-// no betsy (GPU) encoder.
+// walls, and the path tracer's ground scans). Devices without BC take EAC RG11, BC5's counterpart (two 11-bit
+// channels, 1 byte a texel, blue 0 as well). Uncompressed under the same conditions as above, and when the build has
+// no betsy (GPU) encoder for BC5 or no etcpak encoder for EAC.
 Ref<ImageTexture> scan_texture_create_normal(const Ref<Image> &p_image);
 
 // Counters for the log: scans compressed now, scans read from the cache, scans left uncompressed, seconds compressing.
