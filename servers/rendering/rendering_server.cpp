@@ -3820,6 +3820,10 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/lights_and_shadows/positional_shadow/moving_caster_min_screen_radius", PROPERTY_HINT_RANGE, "0.0,0.1,0.001"), 0.0);
 	// A light and casters that all moved together keep their cached shadow (docs/ideas/rigid-shadow-reuse.md).
 	GLOBAL_DEF("rendering/lights_and_shadows/positional_shadow/rigid_motion_reuse", true);
+	// The Mobile renderer's cached sun and lamp shadows (docs/ideas/mobile-shadow-caching.md), off until timed on phones;
+	// restore 0 writes a cached layer's depth inside the moving casters' render pass, 1 copies it in first as Forward+ does.
+	GLOBAL_DEF("rendering/lights_and_shadows/mobile/cached_shadows", false);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/mobile/cached_shadow_restore", PROPERTY_HINT_ENUM, "Draw In Pass,Copy"), 0);
 
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/2d/shadow_atlas/size", PROPERTY_HINT_RANGE, "128,16384"), 2048);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/2d/batching/item_buffer_size", PROPERTY_HINT_RANGE, "128,1048576,1"), 16384);

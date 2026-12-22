@@ -169,9 +169,19 @@ private:
 
 	/* Render shadows */
 
-	void _render_shadow_pass(RID p_light, RID p_shadow_atlas, int p_pass, const PagedArray<RenderGeometryInstance *> &p_instances, float p_lod_distance_multiplier = 0, float p_screen_mesh_lod_threshold = 0.0, bool p_open_pass = true, bool p_close_pass = true, bool p_clear_region = true, RenderingServerTypes::RenderInfo *p_render_info = nullptr, const Transform3D &p_main_cam_transform = Transform3D());
+	// p_shadow_data: the culling's record of this pass, when it may be kept in two parts (RenderShadowData::cached, with
+	// rendering/lights_and_shadows/mobile/cached_shadows; docs/ideas/mobile-shadow-caching.md). p_viewport_size: the
+	// camera's, for a cascade's texel LOD floor.
+	void _render_shadow_pass(RID p_light, RID p_shadow_atlas, int p_pass, const PagedArray<RenderGeometryInstance *> &p_instances, float p_lod_distance_multiplier = 0, float p_screen_mesh_lod_threshold = 0.0, bool p_open_pass = true, bool p_close_pass = true, bool p_clear_region = true, RenderingServerTypes::RenderInfo *p_render_info = nullptr, const Transform3D &p_main_cam_transform = Transform3D(), const RendererSceneRender::RenderShadowData *p_shadow_data = nullptr, const Size2i &p_viewport_size = Size2i());
 	void _render_shadow_begin();
-	void _render_shadow_append(RID p_framebuffer, const PagedArray<RenderGeometryInstance *> &p_instances, const Projection &p_projection, const Transform3D &p_transform, float p_zfar, float p_bias, float p_normal_bias, bool p_use_dp, bool p_use_dp_flip, bool p_use_pancake, float p_lod_distance_multiplier = 0.0, float p_screen_mesh_lod_threshold = 0.0, const Rect2i &p_rect = Rect2i(), bool p_flip_y = false, bool p_clear_region = true, bool p_begin = true, bool p_end = true, RenderingServerTypes::RenderInfo *p_render_info = nullptr, const Transform3D &p_main_cam_transform = Transform3D());
+	void _render_shadow_append(RID p_framebuffer, const PagedArray<RenderGeometryInstance *> &p_instances, const Projection &p_projection, const Transform3D &p_transform, float p_zfar, float p_bias, float p_normal_bias, bool p_use_dp, bool p_use_dp_flip, bool p_use_pancake, float p_lod_distance_multiplier = 0.0, float p_screen_mesh_lod_threshold = 0.0, const Rect2i &p_rect = Rect2i(), bool p_flip_y = false, bool p_clear_region = true, bool p_begin = true, bool p_end = true, RenderingServerTypes::RenderInfo *p_render_info = nullptr, const Transform3D &p_main_cam_transform = Transform3D(), const Size2i &p_viewport_size = Size2i());
+	// Cached shadows (docs/ideas/mobile-shadow-caching.md): the last pass appended first takes `p_from` (a whole
+	// cached texture, or one layer of a cube) into its framebuffer's texture `p_to` at `p_to_pos`; an extra copy of its
+	// own (a cached cascade scrolled within its layer) goes in as a pass with nothing to draw.
+	void _render_shadow_set_copy(RID p_from, RID p_to, const Vector3 &p_to_pos, const Vector3 &p_size, uint32_t p_layer, int p_from_layer = -1);
+	void _render_shadow_add_copy(RID p_from, uint32_t p_from_layer, const Vector3 &p_from_pos, RID p_to, uint32_t p_to_layer, const Vector3 &p_to_pos, const Vector3 &p_size);
+	static bool _cached_shadows_enabled();
+	static bool _cached_shadow_restore_in_pass();
 	void _render_shadow_process();
 	void _render_shadow_end();
 
@@ -350,7 +360,24 @@ private:
 			RID framebuffer;
 			Rect2i rect;
 			bool clear_depth;
+
+			// Its index among the scene data uploads of this shadow batch (one per drawn pass, none for a copy): what
+			// _setup_render_pass_uniform_set's offset counts back from.
+			uint32_t uniform_index = 0;
+			// Cached shadows: a copy before it is drawn (copy_from valid), into copy_to at copy_to_pos, copy_size texels,
+			// from copy_from_layer at copy_from_pos into copy_layer. copy_only: nothing drawn. restore_in_pass: the copy
+			// is a 2D cache written by a quad into this pass's own render pass instead (copy_to is its framebuffer's).
+			RID copy_from;
+			RID copy_to;
+			Vector3 copy_from_pos;
+			Vector3 copy_to_pos;
+			Vector3 copy_size;
+			uint32_t copy_layer = 0;
+			uint32_t copy_from_layer = 0;
+			bool copy_only = false;
+			bool restore_in_pass = false;
 		};
+		uint32_t shadow_uniform_count = 0;
 
 		LocalVector<ShadowPass> shadow_passes;
 
@@ -772,6 +799,8 @@ public:
 	virtual bool is_dynamic_gi_supported() const override;
 	virtual bool is_sdfgi_supported() const override;
 	virtual bool is_volumetric_supported() const override;
+	// Cached sun and lamp shadows, with rendering/lights_and_shadows/mobile/cached_shadows (docs/ideas/mobile-shadow-caching.md).
+	virtual bool supports_cached_shadows() const override { return _cached_shadows_enabled(); }
 	virtual void setup_added_light(const RSE::LightType p_type, const Transform3D &p_transform, float p_radius, float p_spot_aperture, const Vector2 &p_area_size) override;
 	virtual uint32_t get_max_elements() const override;
 
