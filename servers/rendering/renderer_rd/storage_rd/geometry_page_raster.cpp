@@ -187,6 +187,15 @@ void GeometryPageRaster::begin_frame(GeometryStreaming *p_streaming) {
 				stats.overflows++;
 				continue;
 			}
+			if (e[3] == 3) {
+				// A MultiMesh copy whose second walk wrote e[1] entries into a block sized e[2] (a float) by its first:
+				// the two walks disagreed, which the precise cut tests rule out. Its tail was drawn empty.
+				float reserved;
+				memcpy(&reserved, &e[2], sizeof(reserved));
+				WARN_PRINT_ONCE(vformat("Geometry page raster: a MultiMesh copy's cut filled %d entries of the %d it reserved.", e[1], uint32_t(reserved)));
+				stats.cut_mismatches++;
+				continue;
+			}
 			// The surface may have gone (and its id been reused) since: the group must still be one of its own.
 			if (!p_streaming->has_surface(e[0]) || e[1] >= p_streaming->get_group_count(e[0])) {
 				continue;

@@ -191,17 +191,22 @@ bool all_resident(Job p_job, uint p_first, uint p_count) {
 }
 
 // p_t: rows of the world-from-model matrix, p_scale its largest axis scale.
+// The cut tests are precise (SPIR-V NoContraction): MODE_TRAVERSE_MM evaluates a row twice, once to size the copy's
+// block and once to fill it, and both evaluations must agree to the bit, which a compiler fusing one call site's
+// multiply-adds and not the other's would break (GLSL 4.60, 4.7.1 "precise").
 float seen_error(Job p_job, vec4 p_t[3], float p_scale, vec4 p_sphere, float p_error) {
 	if (!(p_error < 1e30)) {
 		return 3.0e38; // A terminal group: never coarser.
 	}
 	if ((p_job.flags & 1u) != 0u) {
-		return p_error * p_scale;
+		precise float seen = p_error * p_scale;
+		return seen;
 	}
 	const vec4 c = vec4(p_sphere.xyz, 1.0);
-	const vec3 center = vec3(dot(p_t[0], c), dot(p_t[1], c), dot(p_t[2], c));
-	const float distance = max(length(center - p_job.camera_threshold.xyz) - p_sphere.w * p_scale, p_job.z_near);
-	return p_error * p_scale / distance;
+	precise vec3 center = vec3(dot(p_t[0], c), dot(p_t[1], c), dot(p_t[2], c));
+	precise float distance = max(length(center - p_job.camera_threshold.xyz) - p_sphere.w * p_scale, p_job.z_near);
+	precise float seen = p_error * p_scale / distance;
+	return seen;
 }
 
 // A MultiMesh copy's world-from-model rows (the node's times the record's) and largest axis scale; false when its
@@ -262,9 +267,9 @@ uvec3 locate(uvec2 p_word, uint p_local_cluster) {
 // to its pivot past floor(len) x 0.001 x 935 / 4 x 1.1 / rank, scaled with the copy). r_ratio: how far inside.
 bool card_wanted(Job p_job, vec4 p_t[3], float p_scale, vec4 p_sphere, float p_error, out float r_ratio) {
 	const vec4 c = vec4(p_sphere.xyz, 1.0);
-	const vec3 center = vec3(dot(p_t[0], c), dot(p_t[1], c), dot(p_t[2], c));
-	const float distance = max(length(center - vec3(p_job.main_eye_x, p_job.main_eye_y, p_job.main_eye_z)) - p_sphere.w * p_scale, 0.0);
-	const float gone = -p_error * max(p_scale, 0.0);
+	precise vec3 center = vec3(dot(p_t[0], c), dot(p_t[1], c), dot(p_t[2], c)); // Precise: see seen_error().
+	precise float distance = max(length(center - vec3(p_job.main_eye_x, p_job.main_eye_y, p_job.main_eye_z)) - p_sphere.w * p_scale, 0.0);
+	precise float gone = -p_error * max(p_scale, 0.0);
 	r_ratio = gone / max(distance, p_job.z_near);
 	return distance < gone;
 }
@@ -311,7 +316,7 @@ bool row_draws(Job job, vec4 p_t[3], float p_scale, uint k, bool p_effects) {
 		return false; // A coarser stand-in draws.
 	}
 	if (refined_count > 0u) {
-		const float want = full_detail ? 1e6 : seen_error(job, p_t, p_scale, refined_sphere, refined_error) / threshold;
+		precise float want = full_detail ? 1e6 : seen_error(job, p_t, p_scale, refined_sphere, refined_error) / threshold;
 		if (want > 1.0) {
 			if (all_resident(job, refined_first, refined_count)) {
 				return false; // The finer group draws instead.
@@ -377,6 +382,15 @@ void write_entry(Job job, uint k, uint p_slot, uint p_entry) {
 	draws.data[e + 0] = located.x;
 	draws.data[e + 1] = located.y;
 	draws.data[e + 2] = located.z;
+	draws.data[e + 3] = p_slot;
+}
+
+// An entry that draws nothing (page address 0): the draw's task stage skips it.
+void write_empty_entry(Job job, uint p_slot, uint p_entry) {
+	const uint e = job.record + RECORD_ENTRIES + p_entry * 4u;
+	draws.data[e + 0] = 0u;
+	draws.data[e + 1] = 0u;
+	draws.data[e + 2] = 0u;
 	draws.data[e + 3] = p_slot;
 }
 
@@ -588,10 +602,28 @@ void main() {
 		barrier();
 		const bool fits = mm_fits != 0u;
 		const uint base = mm_base;
+		const uint cut = mm_cut;
 		for (uint i = gl_LocalInvocationIndex; i < walk; i += 64u) {
 			const uint k = i < rows ? i : card_first + (i - rows);
 			if (row_draws(job, t, scale, k, true) && fits) {
-				write_entry(job, k, slot, base + atomicAdd(mm_written, 1u));
+				// The block holds cut entries: never one past it (that is the next copy's block, or past the last,
+				// the next record's header and its task arguments).
+				const uint written = atomicAdd(mm_written, 1u);
+				if (written < cut) {
+					write_entry(job, k, slot, base + written);
+				}
+			}
+		}
+		if (fits) {
+			// The two walks agree (precise tests); should they not, the block's unwritten tail is marked empty, so
+			// the draw never reads the entries an earlier frame left there, and the copy is reported (kind 3).
+			barrier();
+			const uint written = mm_written;
+			for (uint w = written + gl_LocalInvocationIndex; w < cut; w += 64u) {
+				write_empty_entry(job, slot, base + w);
+			}
+			if (gl_LocalInvocationIndex == 0u && written != cut) {
+				append(job.surface, written, float(cut), 3u);
 			}
 		}
 		if (!fits && base != 0xFFFFFFFFu) {
