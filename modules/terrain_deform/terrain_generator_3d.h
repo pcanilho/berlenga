@@ -334,6 +334,11 @@ private:
 		// after): a bend's deepest water runs under its outer bank, a cut bank, while a point bar slopes in gently from
 		// the inner one.
 		LocalVector<real_t> bend;
+		// A meandered reach (_river_planform, empty: none): each point's move off the low line it was routed on, and the
+		// meander's local amplitude there, so _channel_corridor keeps the whole belt the bends sweep.
+		LocalVector<Vector2> meander;
+		LocalVector<real_t> belt_amp;
+		real_t belt_max = 0.0;
 		real_t bank_max = 0.0;
 		real_t half_width = 5.0, depth = 1.0;
 		bool reach = false; // the river's course (else an oxbow)
@@ -360,7 +365,7 @@ private:
 	static constexpr real_t CHANNEL_CORRIDOR_IN = 5.0;
 	static constexpr real_t CHANNEL_CORRIDOR_OUT = 6.0;
 	float _channel_corridor(real_t p_x, real_t p_z) const;
-	void _river_planform(const LocalVector<Vector2> &p_pts, const LocalVector<Vector2> &p_perp, const LocalVector<int> &p_pick, int p_r, const LocalVector<real_t> &p_width, const LocalVector<real_t> &p_s, LocalVector<real_t> &r_off) const;
+	void _river_planform(const LocalVector<Vector2> &p_pts, const LocalVector<Vector2> &p_perp, const LocalVector<int> &p_pick, int p_r, const LocalVector<real_t> &p_width, const LocalVector<real_t> &p_s, LocalVector<real_t> &r_off, int p_sub, LocalVector<real_t> &r_sub) const;
 	void _bucket_channels();
 	void _cut_tails();
 	// The mean-flow water surface over each river cell cut by _cut_river_channels (NaN elsewhere): the rivers' points
@@ -368,6 +373,9 @@ private:
 	LocalVector<float> river_stage;
 	LocalVector<float> river_cut_half; // the channel's half width over those cells
 	LocalVector<Vector2> river_snap; // how far the channel moved its course point over those cells, onto the eroded low line
+	// A meandered reach's finer points from each cell to the next along it (river_course_to), for the water's course.
+	LocalVector<LocalVector<Vector2>> river_course;
+	LocalVector<int32_t> river_course_to;
 	void _cut_river_channels();
 	int lip_bx = 0, lip_bz = 0;
 	void _wait_ground_readers();
