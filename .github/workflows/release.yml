@@ -555,8 +555,9 @@ jobs:
           name: template-${{ matrix.b.platform }}-${{ matrix.b.arch }}-${{ matrix.b.target }}${{ matrix.precision == 'double' && '-double' || '' }}
           path: tpl/
 
-  # Web, Android, macOS and iOS export templates. PhysX, Blast and Flow have no SDK for these
-  # platforms, so the godot_physx module is left out of them (Jolt/Godot Physics remain).
+  # Web, Android, macOS and iOS export templates. Android arm64 and iOS devices get the
+  # godot_physx module with the CPU PhysX SDK and Blast (no GPU physics, no Flow yet); Web,
+  # macOS and the other Android/iOS slices leave it out (Jolt/Godot Physics remain).
   # Build-only runs skip them unless platform_templates is set.
   web-templates:
     permissions:
@@ -681,12 +682,19 @@ jobs:
           echo "NDK $ndk"
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ndk" > /dev/null
           ls "$ANDROID_HOME/ndk"
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$ndk" >> "$GITHUB_ENV"
+
+      - name: PhysX and Blast SDKs (Android arm64, CPU only)
+        uses: ./.github/actions/physx-sdk
+        with:
+          platform: android
 
       - name: Build
         run: |
           # The libraries land in platform/android/java/lib/libs/<debug|release>/<abi>/.
+          # The PhysX module builds into arm64 only (modules/godot_physx/config.py skips the others).
           for arch in arm32 arm64 x86_64; do
-            scons platform=android arch=$arch target=${{ matrix.target }} precision=${{ matrix.precision }} optimize=speed lto=none debug_symbols=no generate_android_binaries=no cache_path="$SCONS_CACHE" cache_limit=7
+            scons platform=android arch=$arch target=${{ matrix.target }} precision=${{ matrix.precision }} optimize=speed lto=none debug_symbols=no generate_android_binaries=no cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
           done
           find platform/android/java/lib/libs -name '*.so' | xargs ls -la
 
@@ -820,9 +828,17 @@ jobs:
       - name: Setup Vulkan SDK
         run: sh misc/scripts/install_vulkan_sdk_macos.sh
 
+      - name: PhysX and Blast SDKs (iOS arm64, CPU only)
+        if: matrix.platform == 'ios'
+        uses: ./.github/actions/physx-sdk
+        with:
+          platform: ios
+
       - name: Build
         run: |
-          common="optimize=speed lto=none debug_symbols=no cache_path=$SCONS_CACHE cache_limit=7"
+          # PHYSX_SCONS_ARGS is set for iOS only; the module builds into the arm64 device
+          # library, not the simulators (modules/godot_physx/config.py).
+          common="optimize=speed lto=none debug_symbols=no cache_path=$SCONS_CACHE cache_limit=7 ${PHYSX_SCONS_ARGS:-}"
           if [ "${{ inputs.apple_check }}" = true ]; then
             # Compile check only: one device build, nothing packaged.
             scons platform=ios arch=arm64 target=template_debug $common
