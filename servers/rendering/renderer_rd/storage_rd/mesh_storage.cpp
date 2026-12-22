@@ -239,6 +239,15 @@ MeshStorage::MeshStorage() {
 	}
 
 	{
+		Vector<String> modes;
+		modes.push_back("");
+		multimesh_animation_shader.shader.initialize(modes);
+		multimesh_animation_shader.version = multimesh_animation_shader.shader.version_create();
+		multimesh_animation_shader.version_shader = multimesh_animation_shader.shader.version_get_shader(multimesh_animation_shader.version, 0);
+		multimesh_animation_shader.pipeline = RD::get_singleton()->compute_pipeline_create(multimesh_animation_shader.version_shader);
+	}
+
+	{
 		Vector<String> skeleton_modes;
 		skeleton_modes.push_back("\n#define MODE_2D\n");
 		skeleton_modes.push_back("");
@@ -304,6 +313,7 @@ MeshStorage::~MeshStorage() {
 	}
 
 	skeleton_shader.shader.version_free(skeleton_shader.version);
+	multimesh_animation_shader.shader.version_free(multimesh_animation_shader.version);
 
 	RD::get_singleton()->free_rid(default_rd_storage_buffer);
 	RD::get_singleton()->free_rid(instance_state_dummy_buffer);
@@ -3409,6 +3419,8 @@ void MeshStorage::_multimesh_free(RID p_rid) {
 	_update_dirty_multimeshes();
 	multimesh_allocate_data(p_rid, 0, RSE::MULTIMESH_TRANSFORM_2D);
 	MultiMesh *multimesh = multimesh_owner.get_or_null(p_rid);
+	_multimesh_free_animation(multimesh);
+	animated_multimeshes.erase(p_rid);
 	multimesh->dependency.deleted_notify(p_rid);
 	multimesh_owner.free(p_rid);
 }
@@ -3592,6 +3604,10 @@ bool MeshStorage::multimesh_get_cull_layout(RID p_multimesh, MultiMeshCullLayout
 	r_layout.cull_flags = multimesh->state_buffer.is_valid() ? 1 + 2 * uint32_t(multimesh->instances) * multimesh->state_per : 0xFFFFFFFF;
 	r_layout.shadow_thin_width = multimesh->shadow_thin_width;
 	r_layout.shadow_thin_keep_min = multimesh->shadow_thin_keep_min;
+	r_layout.motion_margin = 0.0f;
+	if (multimesh->animation && bones > 1) {
+		r_layout.motion_margin = MAX(multimesh->animation->cull_margin, 0.0f); // _update_animated_multimeshes()
+	}
 	return true;
 }
 
@@ -3600,6 +3616,258 @@ void MeshStorage::multimesh_set_shadow_thinning(RID p_multimesh, float p_blade_w
 	ERR_FAIL_NULL(multimesh);
 	multimesh->shadow_thin_width = MAX(p_blade_width, 0.0f);
 	multimesh->shadow_thin_keep_min = CLAMP(p_keep_min, 0.0f, 1.0f);
+}
+
+// Baked bone animation (docs/ideas/mobile-animated-crowds.md). The bones of every instance are MultiMesh instance bones
+// (multimesh_set_bones_per_instance()); a compute pass writes them each frame from the baked skin matrices, so the
+// renderers draw, cull, shade and trace them as any instance bones, and the CPU only touches what an instance changes.
+
+void MeshStorage::_multimesh_free_animation(MultiMesh *multimesh) {
+	if (multimesh->animation == nullptr) {
+		return;
+	}
+	MultiMesh::BakedAnimation *a = multimesh->animation;
+	if (a->frames.is_valid()) {
+		RD::get_singleton()->free_rid(a->frames); // Frees uniform_set with it.
+	}
+	if (a->clips.is_valid()) {
+		RD::get_singleton()->free_rid(a->clips);
+	}
+	if (a->instances.is_valid()) {
+		RD::get_singleton()->free_rid(a->instances);
+	}
+	memdelete(a);
+	multimesh->animation = nullptr;
+}
+
+void MeshStorage::multimesh_set_baked_animation(RID p_multimesh, int p_bone_count, const Vector<float> &p_frames, const Vector<float> &p_clips, const AABB &p_bounds) {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	ERR_FAIL_NULL(multimesh);
+	if (p_bone_count <= 0 || p_frames.is_empty() || p_clips.is_empty()) {
+		// Cleared: the records keep the last pose until they are set again.
+		_multimesh_free_animation(multimesh);
+		animated_multimeshes.erase(p_multimesh);
+		return;
+	}
+	ERR_FAIL_COND_MSG(p_bone_count > 255, "A MultiMesh instance takes 1 to 255 bones.");
+	ERR_FAIL_COND_MSG(p_frames.size() % (p_bone_count * 12) != 0, "Baked frames hold 12 floats (three rows of a 3x4 skin matrix) per bone per frame.");
+	ERR_FAIL_COND_MSG(p_clips.size() % 4 != 0, "Clips hold 4 floats each: first frame, frame count, frames per second, loop.");
+	const int frame_count = p_frames.size() / (p_bone_count * 12);
+	const int clip_count = p_clips.size() / 4;
+	ERR_FAIL_COND_MSG(clip_count > 4096, "At most 4096 clips (two clip indices share a float in the playback data).");
+	for (int i = 0; i < clip_count; i++) {
+		const int first = int(p_clips[i * 4 + 0]);
+		const int count = int(p_clips[i * 4 + 1]);
+		ERR_FAIL_COND_MSG(first < 0 || count < 1 || first + count > frame_count, vformat("Clip %d reaches past the %d baked frames.", i, frame_count));
+		ERR_FAIL_COND_MSG(!(p_clips[i * 4 + 2] > 0.0f), vformat("Clip %d needs a frame rate above 0.", i));
+	}
+
+	if (multimesh->animation == nullptr) {
+		multimesh->animation = memnew(MultiMesh::BakedAnimation);
+	}
+	MultiMesh::BakedAnimation *a = multimesh->animation;
+	if (a->frames.is_valid()) {
+		RD::get_singleton()->free_rid(a->frames);
+	}
+	if (a->clips.is_valid()) {
+		RD::get_singleton()->free_rid(a->clips);
+	}
+	a->frames = RD::get_singleton()->storage_buffer_create(p_frames.size() * sizeof(float), Span<uint8_t>((const uint8_t *)p_frames.ptr(), p_frames.size() * sizeof(float)));
+	RD::get_singleton()->set_resource_name(a->frames, "MultiMesh baked animation frames");
+	a->clips = RD::get_singleton()->storage_buffer_create(p_clips.size() * sizeof(float), Span<uint8_t>((const uint8_t *)p_clips.ptr(), p_clips.size() * sizeof(float)));
+	RD::get_singleton()->set_resource_name(a->clips, "MultiMesh baked animation clips");
+	a->bone_count = p_bone_count;
+	a->clip_count = clip_count;
+	a->bounds = p_bounds;
+	a->root_frames.resize(frame_count);
+	for (int f = 0; f < frame_count; f++) {
+		const float *r = p_frames.ptr() + f * p_bone_count * 12;
+		Transform3D &t = a->root_frames[f];
+		t.basis.rows[0] = Vector3(r[0], r[1], r[2]);
+		t.basis.rows[1] = Vector3(r[4], r[5], r[6]);
+		t.basis.rows[2] = Vector3(r[8], r[9], r[10]);
+		t.origin = Vector3(r[3], r[7], r[11]);
+	}
+	a->cull_margin = -1.0f;
+	a->uniform_set = RID();
+	a->written = false;
+	animated_multimeshes.insert(p_multimesh);
+}
+
+void MeshStorage::multimesh_set_animated_instances(RID p_multimesh, const Vector<float> &p_instances) {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	ERR_FAIL_NULL(multimesh);
+	ERR_FAIL_NULL_MSG(multimesh->animation, "Set the MultiMesh's baked animation (multimesh_set_baked_animation()) first.");
+	ERR_FAIL_COND_MSG(p_instances.size() % 24 != 0, "Animated instances hold 24 floats each: placement (12), colour (4), custom data (4), playback (4).");
+	MultiMesh::BakedAnimation *a = multimesh->animation;
+	const uint32_t count = p_instances.size() / 24;
+	const uint32_t bytes = p_instances.size() * sizeof(float);
+	if (count != a->instance_count || a->instances.is_null()) {
+		if (a->instances.is_valid()) {
+			RD::get_singleton()->free_rid(a->instances);
+			a->instances = RID();
+		}
+		a->instance_count = count;
+		if (count > 0) {
+			a->instances = RD::get_singleton()->storage_buffer_create(bytes, Span<uint8_t>((const uint8_t *)p_instances.ptr(), bytes));
+			RD::get_singleton()->set_resource_name(a->instances, "MultiMesh animated instances");
+		}
+		a->uniform_set = RID();
+	} else if (count > 0) {
+		RD::get_singleton()->buffer_update(a->instances, 0, bytes, p_instances.ptr());
+	}
+
+	// Culling bounds: every instance's placement of every baked pose.
+	AABB aabb;
+	const float *d = p_instances.ptr();
+	for (uint32_t i = 0; i < count; i++) {
+		const float *r = d + i * 24;
+		Transform3D t;
+		t.basis.rows[0] = Vector3(r[0], r[1], r[2]);
+		t.basis.rows[1] = Vector3(r[4], r[5], r[6]);
+		t.basis.rows[2] = Vector3(r[8], r[9], r[10]);
+		t.origin = Vector3(r[3], r[7], r[11]);
+		const AABB box = t.xform(a->bounds);
+		if (i == 0) {
+			aabb = box;
+		} else {
+			aabb.merge_with(box);
+		}
+	}
+	a->aabb = aabb;
+	if (multimesh->custom_aabb == AABB()) {
+		multimesh->aabb = aabb;
+		multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
+	}
+	a->written = false;
+}
+
+void MeshStorage::multimesh_set_animation_time(RID p_multimesh, double p_time) {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	ERR_FAIL_NULL(multimesh);
+	ERR_FAIL_NULL(multimesh->animation);
+	multimesh->animation->time = p_time;
+	multimesh->animation->written = false;
+}
+
+double MeshStorage::multimesh_get_animation_time(RID p_multimesh) const {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	ERR_FAIL_NULL_V(multimesh, 0.0);
+	return multimesh->animation ? multimesh->animation->time : 0.0;
+}
+
+void MeshStorage::multimesh_set_animation_speed(RID p_multimesh, float p_speed) {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	ERR_FAIL_NULL(multimesh);
+	ERR_FAIL_NULL(multimesh->animation);
+	multimesh->animation->speed = p_speed;
+}
+
+void MeshStorage::_update_animated_multimeshes() {
+	if (animated_multimeshes.is_empty()) {
+		return;
+	}
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
+	if (animated_multimeshes_frame == frame) {
+		return; // update_dirty_resources() runs for the scene and the canvas.
+	}
+	animated_multimeshes_frame = frame;
+	const double delta = RSG::rasterizer->get_frame_delta_time();
+	const bool uses_motion_vectors = (RSG::viewport->get_num_viewports_with_motion_vectors() > 0) || (RendererCompositorStorage::get_singleton()->get_num_compositor_effects_with_motion_vectors() > 0);
+
+	RD *rd = RD::get_singleton();
+	RD::ComputeListID compute_list = 0;
+	bool list_open = false;
+	for (const RID &rid : animated_multimeshes) {
+		MultiMesh *multimesh = multimesh_owner.get_or_null(rid);
+		if (multimesh == nullptr || multimesh->animation == nullptr) {
+			continue;
+		}
+		MultiMesh::BakedAnimation *a = multimesh->animation;
+		if (a->frame != UINT64_MAX && a->speed != 0.0f) {
+			a->time += delta * double(a->speed);
+			a->written = false;
+		}
+		if (multimesh->mesh.is_valid()) {
+			// The cull places the mesh's box with each instance's first bone record, which the animation moves with that
+			// bone: grow it by the most any baked pose (the bake's bounds) reaches past that box, in that bone's space.
+			// Measured here, on the render thread before culling, since the cull reads it from worker threads.
+			const AABB mesh_aabb = mesh_get_aabb(multimesh->mesh, RID());
+			if (a->cull_margin < 0.0f || a->margin_mesh_aabb != mesh_aabb) {
+				float margin = 0.0f;
+				for (const Transform3D &root : a->root_frames) {
+					const AABB b = root.affine_inverse().xform(a->bounds);
+					for (int axis = 0; axis < 3; axis++) {
+						margin = MAX(margin, float(mesh_aabb.position[axis] - b.position[axis]));
+						margin = MAX(margin, float((b.position[axis] + b.size[axis]) - (mesh_aabb.position[axis] + mesh_aabb.size[axis])));
+					}
+				}
+				a->cull_margin = margin;
+				a->margin_mesh_aabb = mesh_aabb;
+			}
+		}
+		if ((a->written && a->uniform_set_records == multimesh->buffer) || a->instance_count == 0 || a->clip_count == 0 || multimesh->buffer.is_null()) {
+			continue;
+		}
+		if (multimesh->xform_format != RSE::MULTIMESH_TRANSFORM_3D || !multimesh->uses_colors || !multimesh->uses_custom_data || multimesh->bones_per_instance != a->bone_count || uint64_t(multimesh->instances) < uint64_t(a->instance_count) * a->bone_count) {
+			ERR_PRINT_ONCE(vformat("Animated MultiMesh: needs TRANSFORM_3D with colors and custom data, bones_per_instance = %d and %d records.", a->bone_count, a->instance_count * a->bone_count));
+			continue;
+		}
+		const uint32_t threads = a->instance_count * a->bone_count;
+		ERR_CONTINUE_MSG(Math::division_round_up(threads, 64u) > 65535u, "Animated MultiMesh: too many bone records for one dispatch.");
+
+		if (uses_motion_vectors) {
+			_multimesh_enable_motion_vectors(multimesh);
+		}
+		if (multimesh->motion_vectors_enabled && multimesh->motion_vectors_last_change != frame) {
+			// The half written last becomes the previous frame, whenever that was (a paused crowd kept its pose there).
+			multimesh->motion_vectors_previous_offset = multimesh->motion_vectors_current_offset;
+			multimesh->motion_vectors_current_offset = multimesh->instances - multimesh->motion_vectors_current_offset;
+			multimesh->motion_vectors_last_change = frame;
+		}
+
+		if (a->uniform_set.is_null() || a->uniform_set_records != multimesh->buffer || !rd->uniform_set_is_valid(a->uniform_set)) {
+			Vector<RD::Uniform> uniforms;
+			const RID ids[4] = { multimesh->buffer, a->frames, a->clips, a->instances };
+			for (uint32_t i = 0; i < 4; i++) {
+				RD::Uniform u;
+				u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+				u.binding = i;
+				u.append_id(ids[i]);
+				uniforms.push_back(u);
+			}
+			a->uniform_set = rd->uniform_set_create(uniforms, multimesh_animation_shader.version_shader, 0);
+			a->uniform_set_records = multimesh->buffer;
+		}
+
+		if (!list_open) {
+			compute_list = rd->compute_list_begin();
+			rd->compute_list_bind_compute_pipeline(compute_list, multimesh_animation_shader.pipeline);
+			list_open = true;
+		}
+		MultiMeshAnimationShader::PushConstant push_constant = {};
+		push_constant.instance_count = a->instance_count;
+		push_constant.bone_count = a->bone_count;
+		push_constant.clip_count = a->clip_count;
+		push_constant.record_base = multimesh->motion_vectors_current_offset;
+		push_constant.time = float(a->time);
+		rd->compute_list_bind_uniform_set(compute_list, a->uniform_set, 0);
+		rd->compute_list_set_push_constant(compute_list, &push_constant, sizeof(push_constant));
+		rd->compute_list_dispatch_threads(compute_list, threads, 1, 1);
+
+		a->written = true;
+		a->frame = frame;
+		multimesh->buffer_set = true;
+		if (multimesh->custom_aabb == AABB() && multimesh->aabb != a->aabb) {
+			multimesh->aabb = a->aabb; // multimesh_allocate_data() after the instances were set.
+			multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
+		}
+		multimesh->records_version++;
+		multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MULTIMESH_DATA);
+	}
+	if (list_open) {
+		rd->compute_list_end();
+	}
 }
 
 RID MeshStorage::multimesh_get_cull_compute_set(RID p_multimesh, RID p_shader, uint32_t p_set) {
@@ -5274,4 +5542,3 @@ void MeshStorage::update_buffer_residency(uint64_t p_frame) {
 		buffer_stats.restore_usec = 0;
 	}
 }
-

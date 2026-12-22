@@ -1,0 +1,380 @@
+extends Node3D
+# Animated crowds on a MultiMesh (docs/ideas/mobile-animated-crowds.md) against one Skeleton3D + AnimationPlayer per
+# character. A nine-bone figure walks, runs or idles; the crowd mode bakes its clips once (BakedBoneAnimation) and draws
+# every figure from one MultiMesh whose bone records a GPU pass writes each frame.
+#
+# godot --path docs/bench/crowds --rendering-driver vulkan -- [options]   (Mobile renderer by default)
+#   --mode=crowd       one animated MultiMesh (default)
+#   --mode=skeleton    one Skeleton3D, MeshInstance3D and AnimationPlayer per figure (reference)
+#   --mode=static      unanimated MultiMesh of the same figures in rest pose (cost floor)
+#   --grid=N           N x N figures (default 3)
+#   --time=T           freeze every clock at T seconds (match runs; default: play)
+#   --blend=W          figures blend walk to run by W on the shared phase (crowd and skeleton)
+#   --taa              TAA on (two motion-vector halves)
+#   --frames=N         frames before the capture (default 40)
+#   --out=path.png     save the last frame
+#   --check-ref=path   PSNR of the last frame against a still: CROWD_MATCH psnr=... PASS/FAIL (40 dB)
+#   --lod-bias=B       mesh LOD bias on the figures (LOD runs)
+# Prints CROWD_COST with the mean render CPU and GPU time, the main thread's process time (AnimationPlayer and skeleton
+# updates), the bench script's time and the draw calls, over the last half of the frames.
+
+const BONES := ["hips", "spine", "head", "l_thigh", "l_shin", "r_thigh", "r_shin", "l_arm", "r_arm"]
+const PARENT := [-1, 0, 1, 0, 3, 0, 5, 1, 1]
+# Rest offsets from the parent (metres): a 1.75 m figure.
+const REST := [Vector3(0, 0.95, 0), Vector3(0, 0.12, 0), Vector3(0, 0.5, 0), Vector3(-0.1, -0.02, 0), Vector3(0, -0.45, 0),
+		Vector3(0.1, -0.02, 0), Vector3(0, -0.45, 0), Vector3(-0.22, 0.42, 0), Vector3(0.22, 0.42, 0)]
+const CLIPS := ["walk", "run", "idle"]
+const SPACING := 1.4
+
+var mode := "crowd"
+var grid := 3
+var freeze := -1.0
+var blend := 0.0
+var taa := false
+var frames := 40
+var out := ""
+var check_ref := ""
+var lod_bias := 1.0
+var n := 0
+var cpu_ms := 0.0
+var gpu_ms := 0.0
+var script_ms := 0.0
+var draws := 0.0
+var process_ms := 0.0
+var samples := 0
+var mm: MultiMesh
+var players: Array[AnimationPlayer] = []
+var player_clip: Array[int] = []
+var player_offset: Array[float] = []
+var library: AnimationLibrary
+
+func _ready() -> void:
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--mode="): mode = a.substr(7)
+		elif a.begins_with("--grid="): grid = int(a.substr(7))
+		elif a.begins_with("--time="): freeze = float(a.substr(7))
+		elif a.begins_with("--blend="): blend = float(a.substr(8))
+		elif a == "--taa": taa = true
+		elif a.begins_with("--frames="): frames = int(a.substr(9))
+		elif a.begins_with("--out="): out = a.substr(6)
+		elif a.begins_with("--check-ref="): check_ref = a.substr(12)
+		elif a.begins_with("--lod-bias="): lod_bias = float(a.substr(11))
+	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
+	get_viewport().use_taa = taa
+	var env := Environment.new()
+	env.background_mode = Environment.BG_COLOR
+	env.background_color = Color(0.55, 0.68, 0.85)
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color(0.45, 0.5, 0.6)
+	env.tonemap_mode = Environment.TONE_MAPPER_AGX
+	var we := WorldEnvironment.new()
+	we.environment = env
+	add_child(we)
+	var sun := DirectionalLight3D.new()
+	sun.rotation_degrees = Vector3(-50, 30, 0)
+	sun.shadow_enabled = true
+	add_child(sun)
+	var ground := MeshInstance3D.new()
+	var pm := PlaneMesh.new()
+	pm.size = Vector2(400, 400)
+	var gm := StandardMaterial3D.new()
+	gm.albedo_color = Color(0.35, 0.33, 0.3)
+	pm.material = gm
+	ground.mesh = pm
+	add_child(ground)
+	var cam := Camera3D.new()
+	var depth := grid * SPACING
+	cam.position = Vector3(0, 1.6 + depth * 0.25, 3.2 + depth * 0.15)
+	cam.rotation_degrees = Vector3(-14 - minf(depth, 30.0) * 0.4, 0, 0)
+	cam.far = 500.0
+	add_child(cam)
+
+	library = _clips()
+	var mesh := _figure_mesh()
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.75, 0.55, 0.4)
+	mat.roughness = 0.6
+	if mode == "skeleton":
+		mesh.surface_set_material(0, mat)
+		for i in grid * grid:
+			_add_skeleton_figure(mesh, i)
+	elif mode == "static":
+		mesh.surface_set_material(0, mat)
+		var smm := MultiMesh.new()
+		smm.transform_format = MultiMesh.TRANSFORM_3D
+		smm.mesh = mesh
+		smm.instance_count = grid * grid
+		for i in grid * grid:
+			smm.set_instance_transform(i, _placement(i))
+		var smi := MultiMeshInstance3D.new()
+		smi.multimesh = smm
+		smi.lod_bias = lod_bias
+		add_child(smi)
+	else:
+		mat.use_particle_trails = true # Instance bones skin through the trail variant.
+		mesh.surface_set_material(0, mat)
+		var baked := _bake(mesh)
+		mm = MultiMesh.new()
+		mm.mesh = mesh
+		mm.baked_animation = baked
+		mm.set_animated_instance_count(grid * grid)
+		var walk := baked.find_clip("walk")
+		var run := baked.find_clip("run")
+		for i in grid * grid:
+			var c := _clip_of(i)
+			var bc := run if (blend > 0.0 and c == walk) else -1
+			mm.set_animated_instance(i, _placement(i), c, _offset_of(i), 1.0, bc, blend if bc >= 0 else 0.0)
+		if freeze >= 0.0:
+			mm.animation_speed = 0.0
+			mm.animation_time = freeze
+		var mi := MultiMeshInstance3D.new()
+		mi.multimesh = mm
+		mi.lod_bias = lod_bias
+		add_child(mi)
+
+# Each figure's clip and start offset (seconds), the same in every mode.
+func _clip_of(i: int) -> int:
+	return i % 3 if blend <= 0.0 else 0
+func _offset_of(i: int) -> float:
+	return fmod(0.37 * i, 2.0)
+
+func _placement(i: int) -> Transform3D:
+	var x := (float(i % grid) - (grid - 1) * 0.5) * SPACING
+	var z := -float(i / grid) * SPACING
+	return Transform3D(Basis(Vector3.UP, 0.3 * sin(i * 1.7)), Vector3(x, 0, z))
+
+func _skeleton() -> Skeleton3D:
+	var sk := Skeleton3D.new()
+	for b in BONES.size():
+		sk.add_bone(BONES[b])
+		if PARENT[b] >= 0:
+			sk.set_bone_parent(b, PARENT[b])
+		sk.set_bone_rest(b, Transform3D(Basis(), REST[b]))
+		sk.set_bone_pose_position(b, REST[b])
+	return sk
+
+func _bone_origin(b: int) -> Vector3:
+	var p := Vector3()
+	var k := b
+	while k >= 0:
+		p += REST[k]
+		k = PARENT[k]
+	return p
+
+# Boxes per bone, rigid except the knees and the waist, which blend two bones. Indexed and with LODs, as the GPU
+# MultiMesh cull and LOD bands expect.
+func _figure_mesh() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.set_skin_weight_count(SurfaceTool.SKIN_4_WEIGHTS)
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	# bone, centre offset from its origin, half size, blend bone below (or -1)
+	var parts := [
+		[0, Vector3(0, 0.02, 0), Vector3(0.17, 0.1, 0.1), -1],
+		[1, Vector3(0, 0.22, 0), Vector3(0.2, 0.24, 0.11), 0],
+		[2, Vector3(0, 0.12, 0), Vector3(0.1, 0.12, 0.11), -1],
+		[3, Vector3(0, -0.22, 0), Vector3(0.07, 0.23, 0.07), -1],
+		[4, Vector3(0, -0.24, 0.01), Vector3(0.06, 0.24, 0.06), 3],
+		[5, Vector3(0, -0.22, 0), Vector3(0.07, 0.23, 0.07), -1],
+		[6, Vector3(0, -0.24, 0.01), Vector3(0.06, 0.24, 0.06), 5],
+		[7, Vector3(0, -0.28, 0), Vector3(0.05, 0.28, 0.05), -1],
+		[8, Vector3(0, -0.28, 0), Vector3(0.05, 0.28, 0.05), -1],
+	]
+	for p in parts:
+		_box(st, p[0], _bone_origin(p[0]) + p[1], p[2], p[3])
+	st.index()
+	st.generate_normals()
+	var base := st.commit()
+	# Rebuild with automatic LODs (ImporterMesh), so --lod-bias runs exercise the LOD bands.
+	var im := ImporterMesh.new()
+	var arrays := base.surface_get_arrays(0)
+	im.add_surface(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	im.generate_lods(25.0, 60.0, [])
+	return im.get_mesh()
+
+# A box subdivided 3 x 6 x 3, so a blended part bends smoothly and LODs have something to reduce.
+func _box(st: SurfaceTool, bone: int, c: Vector3, h: Vector3, blend_bone: int) -> void:
+	var div := Vector3i(3, 6, 3)
+	for axis in 3:
+		for sgn in [-1.0, 1.0]:
+			var u_axis := (axis + 1) % 3
+			var v_axis := (axis + 2) % 3
+			var nu: int = div[u_axis]
+			var nv: int = div[v_axis]
+			for iu in nu:
+				for iv in nv:
+					var q := []
+					for d in [Vector2i(0, 0), Vector2i(1, 0), Vector2i(1, 1), Vector2i(0, 1)]:
+						var p := Vector3()
+						p[axis] = sgn
+						p[u_axis] = -1.0 + 2.0 * float(iu + d.x) / nu
+						p[v_axis] = -1.0 + 2.0 * float(iv + d.y) / nv
+						q.append(c + p * h)
+					var order := [0, 1, 2, 0, 2, 3] if sgn > 0.0 else [0, 2, 1, 0, 3, 2]
+					for k in order:
+						var v: Vector3 = q[k]
+						var w := 1.0
+						if blend_bone >= 0:
+							# Top quarter of the part blends into the bone above (knee, waist).
+							var t := clampf(((v.y - c.y) / h.y - 0.5) / 0.5, 0.0, 1.0)
+							w = 1.0 - 0.5 * t
+						st.set_bones(PackedInt32Array([bone, maxi(blend_bone, 0), 0, 0]))
+						st.set_weights(PackedFloat32Array([w, 1.0 - w, 0.0, 0.0]))
+						st.add_vertex(v)
+
+# walk 1.0 s, run 0.64 s, idle 2.4 s, all looping: rotation keys every 1/12 of the cycle, cubic.
+func _clips() -> AnimationLibrary:
+	var lib := AnimationLibrary.new()
+	var specs := {"walk": [1.0, 0.45, 0.35, 0.03], "run": [0.64, 0.8, 0.7, 0.06], "idle": [2.4, 0.04, 0.06, 0.01]}
+	for name in CLIPS:
+		var s: Array = specs[name]
+		var length: float = s[0]
+		var a := Animation.new()
+		a.length = length
+		a.loop_mode = Animation.LOOP_LINEAR
+		var tracks := {}
+		for b in BONES:
+			var t := a.add_track(Animation.TYPE_ROTATION_3D)
+			a.track_set_path(t, NodePath("Skeleton3D:" + b))
+			a.track_set_interpolation_type(t, Animation.INTERPOLATION_CUBIC)
+			tracks[b] = t
+		var hip_t := a.add_track(Animation.TYPE_POSITION_3D)
+		a.track_set_path(hip_t, NodePath("Skeleton3D:hips"))
+		for k in 13:
+			var ph := float(k) / 12.0
+			var time := ph * length
+			var sw := sin(TAU * ph)
+			var leg: float = s[1]
+			var arm: float = s[2]
+			var rot := {
+				"hips": Quaternion(Vector3.UP, 0.1 * sw * leg),
+				"spine": Quaternion(Vector3.RIGHT, 0.05 + 0.04 * leg),
+				"head": Quaternion(Vector3.RIGHT, -0.05),
+				"l_thigh": Quaternion(Vector3.RIGHT, leg * sw),
+				"r_thigh": Quaternion(Vector3.RIGHT, -leg * sw),
+				"l_shin": Quaternion(Vector3.RIGHT, -leg * maxf(0.0, -cos(TAU * ph)) * 1.2),
+				"r_shin": Quaternion(Vector3.RIGHT, -leg * maxf(0.0, cos(TAU * ph)) * 1.2),
+				"l_arm": Quaternion(Vector3.RIGHT, -arm * sw) * Quaternion(Vector3.BACK, -0.08),
+				"r_arm": Quaternion(Vector3.RIGHT, arm * sw) * Quaternion(Vector3.BACK, 0.08),
+			}
+			for b in BONES:
+				a.rotation_track_insert_key(tracks[b], time, rot[b])
+			a.position_track_insert_key(hip_t, time, REST[0] + Vector3(0, s[3] * cos(2.0 * TAU * ph), 0))
+		lib.add_animation(name, a)
+	return lib
+
+func _rig(mesh: Mesh) -> Node3D:
+	var root := Node3D.new()
+	var sk := _skeleton()
+	sk.name = "Skeleton3D"
+	root.add_child(sk)
+	var mi := MeshInstance3D.new()
+	mi.name = "Mesh"
+	mi.mesh = mesh
+	mi.lod_bias = lod_bias
+	sk.add_child(mi)
+	mi.skeleton = NodePath("..")
+	var ap := AnimationPlayer.new()
+	ap.name = "AnimationPlayer"
+	root.add_child(ap)
+	ap.add_animation_library("", library)
+	return root
+
+func _bake(mesh: Mesh) -> BakedBoneAnimation:
+	var rig := _rig(mesh)
+	add_child(rig)
+	var baked := BakedBoneAnimation.new()
+	var t0 := Time.get_ticks_usec()
+	var err := baked.bake(rig.get_node("Skeleton3D/Mesh"), rig.get_node("AnimationPlayer"), PackedStringArray(CLIPS), 30.0)
+	print("CROWD_BAKE err=%d bones=%d frames=%d clips=%d floats=%d ms=%.1f bounds=%s" % [err, baked.bone_count, baked.get_frame_count(), baked.get_clip_count(), baked.frames.size(), (Time.get_ticks_usec() - t0) / 1000.0, baked.bounds])
+	rig.queue_free()
+	return baked
+
+func _add_skeleton_figure(mesh: Mesh, i: int) -> void:
+	var rig := _rig(mesh)
+	rig.transform = _placement(i)
+	add_child(rig)
+	var ap: AnimationPlayer = rig.get_node("AnimationPlayer")
+	var c := _clip_of(i)
+	players.append(ap)
+	player_clip.append(c)
+	player_offset.append(_offset_of(i))
+	if blend > 0.0:
+		# The crowd's blend: both clips on walk's normalised phase, weighted. An AnimationTree would do the same with a
+		# sync blend; set the pose by hand so the reference is exact.
+		ap.active = false
+	else:
+		ap.play(CLIPS[c])
+		ap.seek(_offset_of(i), true)
+		if freeze >= 0.0:
+			ap.pause()
+			ap.seek(fposmod(freeze + _offset_of(i), library.get_animation(CLIPS[c]).length), true)
+
+# Blended reference pose: walk and run sampled at walk's phase, local poses lerped (rotations slerped).
+func _blend_pose(ap: AnimationPlayer, t: float) -> void:
+	var walk := library.get_animation("walk")
+	var run := library.get_animation("run")
+	var ph := fposmod(t / walk.length, 1.0)
+	var sk: Skeleton3D = ap.get_parent().get_node("Skeleton3D")
+	for b in BONES.size():
+		var path := NodePath("Skeleton3D:" + BONES[b])
+		var tw := walk.find_track(path, Animation.TYPE_ROTATION_3D)
+		var tr := run.find_track(path, Animation.TYPE_ROTATION_3D)
+		var qa := walk.rotation_track_interpolate(tw, ph * walk.length)
+		var qb := run.rotation_track_interpolate(tr, ph * run.length)
+		sk.set_bone_pose_rotation(b, qa.slerp(qb, blend))
+	var pw := walk.find_track(NodePath("Skeleton3D:hips"), Animation.TYPE_POSITION_3D)
+	var pr := run.find_track(NodePath("Skeleton3D:hips"), Animation.TYPE_POSITION_3D)
+	sk.set_bone_pose_position(0, walk.position_track_interpolate(pw, ph * walk.length).lerp(run.position_track_interpolate(pr, ph * run.length), blend))
+
+func _process(delta: float) -> void:
+	n += 1
+	var t0 := Time.get_ticks_usec()
+	if blend > 0.0 and not players.is_empty():
+		var t := freeze if freeze >= 0.0 else n * delta
+		for i in players.size():
+			_blend_pose(players[i], t + player_offset[i])
+	if n > frames / 2:
+		script_ms += (Time.get_ticks_usec() - t0) / 1000.0
+		var vp := get_viewport().get_viewport_rid()
+		cpu_ms += RenderingServer.viewport_get_measured_render_time_cpu(vp) + RenderingServer.get_frame_setup_time_cpu()
+		gpu_ms += RenderingServer.viewport_get_measured_render_time_gpu(vp)
+		process_ms += Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0
+		draws += RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_VISIBLE, RenderingServer.VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME)
+		samples += 1
+	if n < frames:
+		return
+	set_process(false)
+	if samples > 0:
+		print("CROWD_COST mode=%s figures=%d cpu_ms=%.3f gpu_ms=%.3f process_ms=%.3f script_ms=%.3f draws=%.0f" % [mode, grid * grid, cpu_ms / samples, gpu_ms / samples, process_ms / samples, script_ms / samples, draws / samples])
+	if mm:
+		print("CROWD_TIME animation_time=%.4f clip_time0=%.4f" % [mm.animation_time, mm.get_animated_instance_clip_time(0)])
+	elif not players.is_empty() and blend <= 0.0:
+		print("CROWD_TIME player_position0=%.4f" % players[0].current_animation_position)
+	await RenderingServer.frame_post_draw
+	if not out.is_empty():
+		get_viewport().get_texture().get_image().save_png(out)
+		print("saved ", out)
+	if not check_ref.is_empty():
+		_check_ref()
+	get_tree().quit()
+
+func _check_ref() -> void:
+	var a := get_viewport().get_texture().get_image()
+	var b := Image.load_from_file(check_ref)
+	if b == null or b.get_size() != a.get_size():
+		print("CROWD_MATCH FAIL no reference ", check_ref)
+		return
+	a.convert(Image.FORMAT_RGB8)
+	b.convert(Image.FORMAT_RGB8)
+	var da := a.get_data()
+	var db := b.get_data()
+	var se := 0.0
+	var diff_px := 0
+	for i in da.size():
+		var d := float(da[i]) - float(db[i])
+		se += d * d
+		if absf(d) > 8.0:
+			diff_px += 1
+	var mse := se / float(da.size()) / (255.0 * 255.0)
+	var p := 99.0 if mse <= 0.0 else 10.0 * log(1.0 / mse) / log(10.0)
+	print("CROWD_MATCH psnr=%.2f channels_off_by_8=%d %s" % [p, diff_px, "PASS" if p >= 40.0 else "FAIL"])
