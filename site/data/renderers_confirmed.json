@@ -115,7 +115,7 @@
 "materials#stochastic-texture-filtering": "YYNN",
 "materials#subsurface-scattering": "YNNN",
 "materials#transmission": "YYYY",
-"materials#wet-skin": "YYYN",
+"materials#wet-skin": "YYYY",
 "materials#wet-surfaces": "YYYY",
 "open-worlds#batched-ground": "YYYY",
 "open-worlds#cached-far-sun-shadows": "NYYN",

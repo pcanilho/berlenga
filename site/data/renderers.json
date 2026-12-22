@@ -25,7 +25,7 @@
 "materials#six-way-lit-smoke": "NYYN",
 "materials#subsurface-scattering": "YNNN",
 "materials#wet-surfaces": "YYYY",
-"materials#wet-skin": "YYYN",
+"materials#wet-skin": "YYYY",
 "materials#stochastic-texture-filtering": "YYNN",
 "exposure#histogram-metering": "YYYN",
 "exposure#dark-scene-key": "YYYN",
@@ -705,7 +705,7 @@
 "title": "Materials",
 "name": "Wet skin",
 "id": "wet-skin",
-"r": "YYYN"
+"r": "YYYY"
 },
 {
 "page": "materials",
