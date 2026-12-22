@@ -593,7 +593,7 @@
   {
    "name": "rendering/pathtracing/shadow_transmittance_roulette",
    "type": "float",
-   "default": "0.0",
+   "default": "0.25",
    "about": "Above `0`, a shadow ray filtered through back-lit, glass or blended casters (grass blades, leaves, curtains) goes on past one only while the light it still carries exceeds this share; below it, Russian roulette keeps the ray with probability light / threshold and divides its light by that probability, or stops it there.",
    "page": "lighting",
    "title": "Lighting"
