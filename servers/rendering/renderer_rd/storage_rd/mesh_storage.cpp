@@ -5044,7 +5044,7 @@ void MeshStorage::_geometry_streaming_update() {
 		uploaded += frame.uploaded_bytes;
 		if (stats_every > 0 && geometry_streaming_frame % uint64_t(stats_every) == 0) {
 			const GeometryPageResidency::Stats &st = geometry_streaming->get_pool().get_residency().get_stats();
-			print_line(vformat("GEOMETRY_STREAMING frame=%d slots=%d resident=%d working_set=%d waiting=%d reads=%d loads=%d evictions=%d uploaded_mb=%.1f scale=%.3f pool_mb=%d",
+			print_line(vformat("GEOMETRY_STREAMING frame=%d slots=%d resident=%d working_set=%d waiting=%d reads=%d loads=%d evictions=%d uploaded_mb=%.1f scale=%.8f pool_mb=%d",
 					int64_t(geometry_streaming_frame), geometry_streaming->get_pool().get_residency().get_settings().slot_count, st.resident, st.working_set, frame.plan.waiting,
 					geometry_streaming->get_pending_reads(), int64_t(loads), int64_t(evictions), double(uploaded) / (1024.0 * 1024.0), geometry_streaming->quality_scale(),
 					int64_t(geometry_streaming->get_pool().get_size() / (1024 * 1024))));

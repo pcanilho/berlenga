@@ -4170,8 +4170,8 @@ void RenderForwardClustered::_pages_set_view(const Projection &p_projection, con
 	// detail wherever resident). Orthogonal views (directional shadows) compare world-space errors to a texel's size.
 	const float pixel_error = GLOBAL_GET_CACHED(float, "rendering/streaming/raster_pixel_error");
 	const float y_scale = Math::abs(p_projection.columns[1][1]);
-	const float threshold = (pixel_error > 0.0f && p_view_height > 0.0f && y_scale > 0.0f) ? 2.0f * pixel_error / (p_view_height * y_scale) : 0.0f;
-	page_raster->set_view(p_transform.origin, p_projection.is_orthogonal(), threshold, p_z_near, p_main_eye);
+	const float per_pixel = (pixel_error > 0.0f && p_view_height > 0.0f && y_scale > 0.0f) ? 2.0f / (p_view_height * y_scale) : 0.0f;
+	page_raster->set_view(p_transform.origin, p_projection.is_orthogonal(), pixel_error, per_pixel, p_z_near, p_main_eye);
 }
 
 bool RenderForwardClustered::_pages_wanted(GeometryInstanceSurfaceDataCache *p_surface) {
