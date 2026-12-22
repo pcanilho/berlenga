@@ -21,6 +21,8 @@ thirdparty_sources = [
 thirdparty_sources = [thirdparty_dir + file for file in thirdparty_sources]
 
 env_etcpak.Prepend(CPPPATH=[thirdparty_dir])
+if not env.editor_build and env["etcpak_export_templates"]:
+    env_etcpak.Append(CPPDEFINES=["ETCPAK_EXPORT_TEMPLATES"])
 
 env_thirdparty = env_etcpak.Clone()
 env_thirdparty.disable_warnings()

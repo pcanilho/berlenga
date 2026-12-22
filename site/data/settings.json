@@ -1096,10 +1096,23 @@
    "name": "Cached far sun shadows",
    "settings": [
     "rendering/lights_and_shadows/directional_shadow/far_cascades_cached",
+    "rendering/lights_and_shadows/mobile/cached_shadows",
     "far_cascades_every_other_frame"
    ],
    "note": "",
    "what": "the sun's far shadows redraw still casters only when they change, and moving ones each frame; optionally the far cascades redraw every other frame while the sun and camera hold still.",
+   "page": "lighting",
+   "title": "Lighting",
+   "topic": ""
+  },
+  {
+   "name": "Cached shadows on Mobile",
+   "settings": [
+    "rendering/lights_and_shadows/mobile/cached_shadows",
+    "mobile/cached_shadow_restore"
+   ],
+   "note": "",
+   "what": "the Mobile renderer keeps still casters of sun and lamp shadows in a cache, redrawn only where they change, and draws moving ones over it each frame; on tile-based GPUs the cache is restored inside the moving casters' shadow pass.",
    "page": "lighting",
    "title": "Lighting",
    "topic": ""
@@ -6311,6 +6324,17 @@
    ],
    "note": "",
    "what": "under DLSS, the render size follows a frame-rate target, for path tracing and raster alike, including the ray-traced GI tier, SDFGI, VoxelGI and the software rasterizer.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Compressed scans",
+   "settings": [
+    "rendering/textures/scans/compress"
+   ],
+   "note": "",
+   "what": "scanned ground, stone and bark textures loaded at run time take a quarter of their uncompressed memory, BC7 and BC5 on desktop GPUs and ASTC and EAC on phones, compressed once and kept in the world cache.",
    "page": "quality-and-performance",
    "title": "Quality and performance",
    "topic": ""
