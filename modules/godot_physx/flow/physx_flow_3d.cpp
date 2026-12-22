@@ -540,7 +540,7 @@ void PhysXFlow3D::render_rd(PhysXFlowRenderEffect *p_effect, RenderingDevice *p_
 			RendererRD::LightStorage::get_singleton()->gas_glow_set(glow.texture, glow.world_to_glow, scattering_albedo * smoke_color.srgb_to_linear().get_luminance(), scattering_anisotropy);
 		}
 		if (shadow_casts && shadow.texture.is_valid()) {
-			// The opaque pass reads it from the next frame on (Forward+ only).
+			// The opaque pass reads it from the next frame on (Forward+ and Mobile, smoke_shadow_inc.glsl).
 			// The gas's single-scattering albedo for the ground's light through it: its scattering albedo times its
 			// colour's luminance (the path tracer tints each scatter by the colour).
 			const float shadow_albedo = scattering_albedo * smoke_color.srgb_to_linear().get_luminance();

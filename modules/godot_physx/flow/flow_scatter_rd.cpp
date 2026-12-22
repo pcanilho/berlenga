@@ -154,6 +154,10 @@ struct DirectionalLightData {
 	vec4 volume_shadow_u;
 	vec4 volume_shadow_v;
 	vec4 volume_shadow_w;
+	vec4 smoke_shadow_u;
+	vec4 smoke_shadow_v;
+	vec4 smoke_shadow_w;
+	vec4 smoke_shadow_params;
 };
 layout(set = 0, binding = 8, std140) uniform DirectionalLights {
 	DirectionalLightData data[MAX_DIRECTIONAL_LIGHTS];
@@ -1133,7 +1137,7 @@ void main() {
 )";
 
 // sizeof(LightStorage::DirectionalLightData) (private there): the std140 struct in the shader above.
-constexpr uint32_t DIRECTIONAL_LIGHT_DATA_SIZE = 608;
+constexpr uint32_t DIRECTIONAL_LIGHT_DATA_SIZE = 672;
 
 constexpr uint32_t PARAMS_WORDS = 16 + 4 + 40 + 4 * 8 + 4 * 5 + 16 * 2 + 4 + 16 + 16 + 16 + 4;
 

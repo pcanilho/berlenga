@@ -96,6 +96,12 @@ struct DirectionalLightData {
 	vec4 volume_shadow_u; // all zero without one
 	vec4 volume_shadow_v;
 	vec4 volume_shadow_w;
+	// The particle smoke shadow (see LightStorage::SmokeShadow): view space -> its u, v, depth; params x mode
+	// (1 one layer, 2 Fourier), y depth range in metres.
+	vec4 smoke_shadow_u; // all zero without one
+	vec4 smoke_shadow_v;
+	vec4 smoke_shadow_w;
+	vec4 smoke_shadow_params;
 };
 
 // The gas's light onto the surfaces around it (a mipmapped voxel grid of the light it scatters and its opacity, see

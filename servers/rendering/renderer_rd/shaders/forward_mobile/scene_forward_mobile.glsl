@@ -897,6 +897,7 @@ uvec2 page_feedback_unused; // PAGE_FEEDBACK: Forward+ only
 
 /* Include our forward mobile UBOs definitions etc. */
 #include "scene_forward_mobile_inc.glsl"
+#include "../six_way_inc.glsl"
 
 /* Varyings */
 
@@ -1197,6 +1198,7 @@ layout(location = 0) out vec4 frag_color;
 #endif
 
 #include "../scene_forward_lights_inc.glsl"
+#include "../smoke_shadow_inc.glsl"
 
 #endif //!defined(MODE_RENDER_DEPTH) && !defined(MODE_UNSHADED) && !defined(USE_VERTEX_LIGHTING)
 
@@ -1973,6 +1975,16 @@ void main() {
 #if defined(CUSTOM_IRRADIANCE_USED)
 	ambient_light = mix(ambient_light, custom_irradiance.rgb, custom_irradiance.a);
 #endif // CUSTOM_IRRADIANCE_USED
+#ifdef SIX_WAY_USED
+	six_way_t = normalize(vec3(tangent));
+	six_way_b = normalize(vec3(binormal));
+	six_way_n = normalize(vec3(normal));
+#ifndef USE_LIGHTMAP
+	if (bool(scene_data.flags & SCENE_DATA_FLAGS_USE_AMBIENT_LIGHT)) {
+		ambient_light = hvec3(six_way_ambient(scene_data.ambient_light_color_energy.rgb, sc_scene_use_ambient_cubemap(), REFLECTION_MULTIPLIER * scene_data.IBL_exposure_normalization * scene_data.ambient_light_color_energy.a, scene_data.ambient_color_sky_mix));
+	}
+#endif // !USE_LIGHTMAP
+#endif // SIX_WAY_USED
 #ifdef LIGHT_CLEARCOAT_USED
 	hvec3 cc_specular_light = hvec3(0.0);
 	hvec3 cc_ref_vec = hvec3(0.0);
@@ -2526,7 +2538,7 @@ void main() {
 			float size_A = sc_use_light_soft_shadows() ? directional_lights.data[i].size : 0.0;
 
 			light_compute(normal, hvec3(directional_lights.data[i].direction), view, saturateHalf(size_A),
-					hvec3(directional_lights.data[i].color * directional_lights.data[i].energy * tint * directional_projector_color(i, vec3(vertex))),
+					hvec3(directional_lights.data[i].color * directional_lights.data[i].energy * tint * directional_projector_color(i, vec3(vertex)) * (directional_volume_shadow(i, vec3(vertex)) * directional_smoke_shadow(i, vec3(vertex)))),
 					true, shadow, f0, roughness, metallic, half(directional_lights.data[i].specular), albedo, alpha,
 					screen_uv, hvec3(1.0),
 #ifdef LIGHT_BACKLIGHT_USED
