@@ -66,7 +66,7 @@ class PhysXFlow3D : public Node3D {
 	GDCLASS(PhysXFlow3D, Node3D);
 
 public:
-	static constexpr const char *GROUP = "physx_flows";
+	static constexpr const char *GROUP = "physx_flows"; // also named in modules/water/physx_river_3d.cpp
 
 private:
 	RenderingDevice *rd = nullptr;

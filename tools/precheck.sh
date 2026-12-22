@@ -22,7 +22,10 @@
 #                       launch of docs/bench/geometry_streaming with the streaming self-tests (residency, CLAS pool,
 #                       GPU page CLAS records), failing on any error they report; then one
 #                       launch of docs/bench/xr_smoke: a stereo multiview frame (Native mobile XR interface), failing
-#                       on any uniform set or texture type error
+#                       on any uniform set or texture type error; then docs/bench/mobile_smoke with the Mobile renderer,
+#                       Forward+ and Compatibility (sky, sun/omni/spot shadows, decal, MultiMesh ranges, a PREV_TIME
+#                       shader, fog, MSAA, SSAO, SDFGI), failing on any shader, uniform or render graph error, and on a
+#                       Mobile still that is mostly black or far from the Forward+ one (tools/mobile_smoke_compare.py)
 #   memory   (~12 min)  one lavapipe launch of docs/bench/grass path traced (wind, 160x90, 120 frames) with
 #                       RD_MEMORY_REPORT; tools/vram_gate.py fails when any memory category grows in 3 samples in a row
 #                       (a cache with no bound) and warns on the per-category meadow budget (docs/ideas/vram-budget.md).
@@ -331,6 +334,37 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 		echo "$hits"; result FAIL "smoke XR multiview (rc=$rc; see $OUT/smoke_xr.log)"
 	else
 		result PASS "smoke XR multiview ($(ls "$OUT"/smoke_xr_*.png 2>/dev/null | wc -l) stills, no uniform/texture errors)"
+	fi
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/mobile_smoke/project.godot ]; then
+	echo "== smoke: Mobile renderer stills against Forward+, Compatibility errors (lavapipe, #613)"
+	# Nothing else drew with the Mobile renderer, so its breaks showed up only on a phone (PREV_TIME left unnamed, the
+	# sky's radiance slice in one draw list, #597). Forward+ on the same build is the reference: no stored images.
+	BAD_M='SCRIPT ERROR|Error compiling|undeclared identifier|failed to compile|Uniform set|is not compatible|was not provided|never supplied|Validation Error|Program crashed|Segmentation fault|Aborted|have itself as a dependency|ERROR: .*(pipeline|shader|uniform|binding|framebuffer)'
+	bench_snapshot docs/bench/mobile_smoke
+	m_fail=""
+	# SDFGI in its own launch: llvmpipe's optimiser darkens the Mobile SDFGI sun shadow, GALLIVM_PERF=nopt draws it right.
+	for run in "mobile|lit,fog,msaa,ssao|" "mobile|sdfgi|nopt" "forward_plus|lit,fog,msaa,ssao|" "forward_plus|sdfgi|nopt" "gl_compatibility|lit|"; do
+		IFS='|' read -r method shots perf <<<"$run"
+		name=smoke_mobile_${method}_${shots%%,*}
+		driver=vulkan; [ "$method" = gl_compatibility ] && driver=opengl3
+		launch_watched 900 300 "$OUT/$name.log" "$BAD_M" "" env VK_ICD_FILENAMES=$ICD ${perf:+GALLIVM_PERF=$perf} xvfb-run -a "$GODOT" --path docs/bench/mobile_smoke \
+			--rendering-driver $driver --rendering-method $method --resolution 320x180 --fixed-fps 30 -- --shots=$shots --out="$OUT/smoke_mobile_$method"
+		rc=$?
+		hits=$(grep -E "$BAD_M" "$OUT/$name.log" | sort | uniq -c | sort -rn | head -12)
+		if [ $rc -ne 0 ] || [ -n "$hits" ] || ! grep -q '^MOBILE_SMOKE done' "$OUT/$name.log"; then
+			echo "$hits"; m_fail="$m_fail $method:$shots(rc=$rc)"
+		fi
+	done
+	bench_restore docs/bench/mobile_smoke
+	cmp_out=$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_forward_plus" lit fog msaa ssao sdfgi --min-psnr 26)
+	echo "$cmp_out"
+	echo "$cmp_out" | grep -q ' FAIL' && m_fail="$m_fail stills"
+	if [ -n "$m_fail" ]; then
+		result FAIL "smoke Mobile renderer:$m_fail (see $OUT/smoke_mobile_*.log)"
+	else
+		result PASS "smoke Mobile renderer (5 stills against Forward+, Compatibility drew, no shader or graph errors)"
 	fi
 fi
 

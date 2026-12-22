@@ -104,6 +104,21 @@ String OS_MacOS::get_model_name() const {
 	return OS_Unix::get_model_name();
 }
 
+// The device's heat (docs/ideas/mobile-thermal-scaling.md): Apple's four states, which OS::ThermalState follows.
+OS::ThermalState OS_MacOS::_get_thermal_state() const {
+	switch ([[NSProcessInfo processInfo] thermalState]) {
+		case NSProcessInfoThermalStateNominal:
+			return THERMAL_STATE_NOMINAL;
+		case NSProcessInfoThermalStateFair:
+			return THERMAL_STATE_FAIR;
+		case NSProcessInfoThermalStateSerious:
+			return THERMAL_STATE_SERIOUS;
+		case NSProcessInfoThermalStateCritical:
+			return THERMAL_STATE_CRITICAL;
+	}
+	return THERMAL_STATE_UNKNOWN;
+}
+
 String OS_MacOS::get_processor_name() const {
 	char buffer[256];
 	size_t buffer_len = 256;

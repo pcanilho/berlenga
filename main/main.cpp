@@ -32,6 +32,7 @@
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
+#include "core/core_bind.h"
 #include "core/core_globals.h"
 #include "core/crypto/crypto.h"
 #include "core/debugger/engine_debugger.h"
@@ -84,6 +85,7 @@
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_default.h"
+#include "servers/rendering/rendering_quality.h"
 #include "servers/rendering/renderer_rd/shader_rd.h"
 #include "core/object/callable_mp.h"
 #include "servers/text/text_server.h"
@@ -5221,6 +5223,15 @@ bool Main::iteration() {
 
 	main_work_usec += OS::get_singleton()->get_ticks_usec() - process_begin;
 	Engine::get_singleton()->_main_thread_work_usec = main_work_usec;
+
+	// The device's heat (docs/ideas/mobile-thermal-scaling.md): OS.thermal_state_changed, and the quality ladder's
+	// thermal steps (rendering/quality/thermal/enabled), before this frame is drawn.
+	if (CoreBind::OS::get_singleton()) {
+		CoreBind::OS::get_singleton()->poll_thermal_state();
+	}
+	if (RenderingQuality::get_singleton()) {
+		RenderingQuality::get_singleton()->update_thermal();
+	}
 
 	GodotProfileZoneGrouped(_profile_zone, "RenderingServer::sync");
 	RenderingServer::get_singleton()->sync(); //sync if still drawing from previous frames.

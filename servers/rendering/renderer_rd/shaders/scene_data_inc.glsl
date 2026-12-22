@@ -106,6 +106,8 @@ struct SceneData {
 	// (render size / internal size); screen UV (the view's 0..1) times it reads them. 1 without dynamic resolution.
 	float buffer_uv_scale_x;
 	float buffer_uv_scale_y;
-	float buffer_uv_scale_pad0;
-	float buffer_uv_scale_pad1;
+	// The Mobile renderer's screen-space ambient occlusion (docs/ideas/mobile-ssao-water.md); 0 in Forward+, which keeps
+	// its own.
+	float ssao_light_affect;
+	float ssao_ao_affect;
 };

@@ -574,6 +574,20 @@
 				Returns the [i]global[/i] temporary data directory according to the operating system's standards.
 			</description>
 		</method>
+		<method name="get_thermal_headroom" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="forecast_seconds" type="int" default="0" />
+			<description>
+				Returns the device's thermal headroom forecast [param forecast_seconds] ahead: [code]1.0[/code] is the point where the system starts throttling hard (the Android [code]SEVERE[/code] status), and values grow with heat. Returns [code]-1.0[/code] where the platform has no forecast (any platform but Android 11 and up). The value is read from the system at most once a second.
+			</description>
+		</method>
+		<method name="get_thermal_state" qualifiers="const">
+			<return type="int" enum="OS.ThermalState" />
+			<description>
+				Returns how hot the device runs, as a [enum ThermalState]: Android's thermal status (Android 10 and up) or Apple's [code]thermalState[/code] (iOS and macOS). Returns [constant THERMAL_STATE_UNKNOWN] on other platforms.
+				For tests, the environment variable [code]BERLENGA_THERMAL_FORCE[/code] gives a schedule of states, such as [code]"fair@5,serious:0.97@20,nominal@40"[/code] (state, optional headroom, seconds since start).
+			</description>
+		</method>
 		<method name="get_thread_caller_id" qualifiers="const">
 			<return type="int" />
 			<description>
@@ -920,6 +934,14 @@
 			[b]Note:[/b] On start-up, this is the same as [member ProjectSettings.application/run/low_processor_mode_sleep_usec].
 		</member>
 	</members>
+	<signals>
+		<signal name="thermal_state_changed">
+			<param index="0" name="state" type="int" enum="OS.ThermalState" />
+			<description>
+				Emitted when [method get_thermal_state] changes. The state is polled once per frame at most every 250 milliseconds.
+			</description>
+		</signal>
+	</signals>
 	<constants>
 		<constant name="RENDERING_DRIVER_VULKAN" value="0" enum="RenderingDriver">
 			The Vulkan rendering driver. It requires Vulkan 1.0 support and automatically uses features from Vulkan 1.1, 1.2, and 1.3 if available.
@@ -971,6 +993,21 @@
 		</constant>
 		<constant name="STD_HANDLE_UNKNOWN" value="4" enum="StdHandleType">
 			Standard I/O device type is unknown.
+		</constant>
+		<constant name="THERMAL_STATE_UNKNOWN" value="-1" enum="ThermalState">
+			The platform does not report a thermal state.
+		</constant>
+		<constant name="THERMAL_STATE_NOMINAL" value="0" enum="ThermalState">
+			The device runs cool.
+		</constant>
+		<constant name="THERMAL_STATE_FAIR" value="1" enum="ThermalState">
+			The device is warm (Android [code]LIGHT[/code] and [code]MODERATE[/code], Apple [code]fair[/code]).
+		</constant>
+		<constant name="THERMAL_STATE_SERIOUS" value="2" enum="ThermalState">
+			The device is hot and the system has started to throttle (Android [code]SEVERE[/code], Apple [code]serious[/code]).
+		</constant>
+		<constant name="THERMAL_STATE_CRITICAL" value="3" enum="ThermalState">
+			The device is about to shut work down (Android [code]CRITICAL[/code] and above, Apple [code]critical[/code]).
 		</constant>
 	</constants>
 </class>

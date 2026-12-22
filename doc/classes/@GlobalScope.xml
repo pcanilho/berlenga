@@ -1553,6 +1553,9 @@
 		<member name="AudioServer" type="AudioServer" setter="" getter="">
 			The [AudioServer] singleton.
 		</member>
+		<member name="AudioSession" type="AudioSession" setter="" getter="">
+			The [AudioSession] singleton.
+		</member>
 		<member name="CameraServer" type="CameraServer" setter="" getter="">
 			The [CameraServer] singleton.
 		</member>
@@ -1584,6 +1587,9 @@
 		</member>
 		<member name="Geometry3D" type="Geometry3D" setter="" getter="">
 			The [Geometry3D] singleton.
+		</member>
+		<member name="Haptics" type="Haptics" setter="" getter="">
+			The [Haptics] singleton.
 		</member>
 		<member name="IP" type="IP" setter="" getter="">
 			The [IP] singleton.
