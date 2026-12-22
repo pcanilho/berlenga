@@ -60,6 +60,16 @@ states;
 
 #endif
 
+// Job.flags 16: a MultiMesh drawn in the blended pass, whose records composite in their own order (with culling off a
+// MultiMesh draws its records in record order). The cull writes each record's entry at its own slot (holes elsewhere)
+// instead of appending it by an atomic, whose order follows thread scheduling, and MODE_ORDER compacts the slots.
+#define MM_JOB_ORDERED 16u
+#define MM_LIST_HOLE 0xFFFFFFFFu // never an entry: an index under 2^24 with a fade byte, or under count
+
+#ifdef MODE_ORDER
+shared uint order_live[64];
+#endif
+
 /* SET 0: THIS FRAME'S JOBS */
 
 struct Job {
@@ -74,7 +84,7 @@ struct Job {
 	uint plane_count;
 	uint list_offset; // first uint of this job's index list
 	uint counter;
-	uint flags; // 1: also tested against the depth pyramid (the camera's color passes, after the depth prepass)
+	uint flags; // 1: also tested against the depth pyramid (the camera's color passes, after the depth prepass); 16: MM_JOB_ORDERED
 	uint cull_flags; // vec4 where the state's CULL flags start, 0xFFFFFFFF: none
 	float state_time; // this frame's time, as the state's header holds it once written this frame
 	uint lod_bands; // LOD bands (step 3b): band b's list starts at list_offset + b * count, its counter at counter + b
@@ -502,6 +512,8 @@ void main() {
 			thin_texel = jv.texel.x;
 		}
 		bool visible = true;
+		uint ordered_band = 0xFFFFFFFFu; // an ordered job's band for this record in this view, none when culled
+		uint ordered_entry = 0u;
 		// The material's instance_state() said it draws nothing this frame (CULL).
 		if (j.cull_flags != 0xFFFFFFFFu && STATES_PRESENT && states.data[0].w == j.state_time && states.data[STATE_INDEX(j.cull_flags + index / 4u)][index % 4u] > 0.5) {
 			visible = false;
@@ -582,7 +594,10 @@ void main() {
 				uint key = j.visible_base + index;
 				kept = (visible_marks.data[key >> 5u] & (1u << (key & 31u))) != 0u;
 			}
-			if (kept) {
+			if (kept && (j.flags & MM_JOB_ORDERED) != 0u) {
+				ordered_band = band;
+				ordered_entry = index | (fade << 24u);
+			} else if (kept) {
 				uint slot = atomicAdd(counters.data[j.counter + band], 1u);
 				uint at = j.list_offset + band * j.count * view_count + slot;
 				lists.data[at] = index | (fade << 24u);
@@ -590,6 +605,51 @@ void main() {
 					cull_list_views.data[at] = view;
 				}
 			}
+		}
+		if ((j.flags & MM_JOB_ORDERED) != 0u) {
+			// Every band's slot of this record in this view, in record order: its entry in its band, a hole in the others.
+			// MODE_ORDER closes the holes without moving the order.
+			for (uint b = 0u; b < j.lod_bands; b++) {
+				lists.data[j.list_offset + b * j.count * view_count + view * j.count + index] = b == ordered_band ? ordered_entry : MM_LIST_HOLE;
+			}
+		}
+	}
+#elif defined(MODE_ORDER)
+	// One workgroup per ordered job (job: its index): each band's slots, view after view and record after record, are
+	// compacted in place in that order, a chunk of 64 at a time (stable stream compaction: Billeter, Olsson and Assarsson
+	// 2009). Each entry's rank in its chunk is the number of live slots before it; a slot moves only down, into a chunk
+	// already read, so the pass needs no second buffer. The band's counter becomes the count kept.
+	Job j = jobs.data[params.job];
+	const uint view_count = j.views == 0u ? 1u : ((j.views >> 24u) & 0xFu);
+	const uint slots = j.count * view_count;
+	const uint lane = gl_LocalInvocationID.x;
+	for (uint b = 0u; b < j.lod_bands; b++) {
+		const uint base = j.list_offset + b * slots;
+		uint kept = 0u; // the same in every lane: the live slots before this chunk
+		for (uint c0 = 0u; c0 < slots; c0 += 64u) {
+			const uint i = c0 + lane;
+			const uint e = i < slots ? lists.data[base + i] : MM_LIST_HOLE;
+			order_live[lane] = e != MM_LIST_HOLE ? 1u : 0u;
+			memoryBarrierBuffer();
+			barrier(); // every lane's load of this chunk lands before any store into it
+			uint rank = 0u;
+			uint live = 0u;
+			for (uint k = 0u; k < 64u; k++) {
+				rank += k < lane ? order_live[k] : 0u;
+				live += order_live[k];
+			}
+			if (e != MM_LIST_HOLE) {
+				lists.data[base + kept + rank] = e;
+				if (j.views != 0u) {
+					cull_list_views.data[base + kept + rank] = i / j.count;
+				}
+			}
+			kept += live;
+			memoryBarrierBuffer();
+			barrier(); // order_live is rewritten by the next chunk
+		}
+		if (lane == 0u) {
+			counters.data[j.counter + b] = kept;
 		}
 	}
 #elif defined(MODE_CLUSTER)

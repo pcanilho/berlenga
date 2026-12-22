@@ -1347,6 +1347,9 @@ vec3 lights_emissive_sample(vec3 p_origin, vec3 N, vec3 V, MaterialProperties ma
 // own mask and back-face culling, stopped by everything they would hit (SKY_SHADOW_FLAG), through cut-out holes,
 // and through the simulated gas by its transmittance (ratio tracking), whose scattering the bounce ray would draw.
 vec3 rt_sky_visibility(vec3 p_origin, vec3 p_dir, inout uint rng_state) {
+#ifdef RT_STAGE_SHADE
+	return vec3(0.0); // never called in a shade kernel: its ray waits for the resume pass (shade_local_surface())
+#else
 	PathPayload saved_payload = payload;
 	PathState shadow_ps;
 	shadow_ps.bsdf_pdf = 0.0;
@@ -1374,6 +1377,7 @@ vec3 rt_sky_visibility(vec3 p_origin, vec3 p_dir, inout uint rng_state) {
 		return vec3(0.0);
 	}
 	return vec3(rt_volume_transmittance(p_origin, p_dir, 10000.0, rng_state));
+#endif
 }
 
 // One next event estimation sample of the sky at a shaded point (raytracing_sky_nee_inc.glsl): a direction drawn
@@ -1489,6 +1493,23 @@ vec3 rt_terminator_shadow_point(HitData h) {
 
 // p_is_indirect: the path made a diffuse bounce, scaling lights by indirect_energy and emission by emission_indirect.
 // p_bsdf_pdf: PathState::bsdf_pdf of the ray that hit (0: the emission counts in full).
+#ifdef RT_STAGE_SHADE
+// rendering/pathtracing/path_core 2: what a shade kernel leaves for the resume pass (raygen), which traces the rays a
+// compute shader cannot (the shade kernel's main() stores these). The sky's visibility ray waits too: the hit's light is
+// kept with it blocked (the payload, rt_sh_radiance) and through (rt_sh_radiance_open), each formed as the hit forms it.
+bool rt_sh_tail = false; // the hit reached its end: the shadow queue (rt_shadow_req) waits
+bool rt_sh_peel = false;
+vec3 rt_sh_radiance = vec3(0.0);
+vec3 rt_sh_light_scale = vec3(0.0);
+uint rt_sh_rng = 0u;
+bool rt_sh_sky_pending = false;
+vec3 rt_sh_sky_origin = vec3(0.0);
+vec3 rt_sh_sky_dir = vec3(0.0, 0.0, 1.0);
+uint rt_sh_sky_rng = 0u;
+vec3 rt_sh_lit_open = vec3(0.0);
+vec3 rt_sh_radiance_open = vec3(0.0);
+#endif
+
 vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_indirect, float p_bsdf_pdf, inout uint rng_state) {
 	float emission_weight = p_is_indirect ? m.emission_indirect : 1.0;
 	if (surface_is_unshaded(h.geometry_idx)) {
@@ -1543,7 +1564,18 @@ vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_
 			}
 #endif
 			if (any(greaterThan(sky_light, vec3(0.0)))) {
+#ifdef RT_STAGE_SHADE
+				// rendering/pathtracing/path_core 2: the ray goes in the resume pass. rt_sky_visibility() is 0 blocked and
+				// 1 through (no simulated gas where the wavefront runs), so both sums are this one's.
+				rt_sh_sky_pending = true;
+				rt_sh_sky_origin = sky_origin;
+				rt_sh_sky_dir = sky_dir;
+				rt_sh_sky_rng = rng_state;
+				rt_sh_lit_open = lit + sky_light * vec3(1.0);
+				lit += sky_light * vec3(0.0);
+#else
 				lit += sky_light * rt_sky_visibility(sky_origin, sky_dir, rng_state);
+#endif
 			}
 		}
 	}
@@ -2414,6 +2446,12 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 		if (shade) {
 			float source_alpha = (bclass == RT_BLEND_CLASS_PREMULT) ? 1.0 : material_alpha;
 			vec3 contribution = ps.throughput * source_alpha * lit;
+#ifdef RT_STAGE_SHADE
+			if (rt_sh_sky_pending) {
+				vec3 contribution_open = ps.throughput * source_alpha * rt_sh_lit_open;
+				rt_sh_radiance_open = bclass == RT_BLEND_CLASS_SUB ? ps.radiance - contribution_open : ps.radiance + contribution_open;
+			}
+#endif
 			if (bclass == RT_BLEND_CLASS_SUB) {
 				ps.radiance -= contribution;
 			} else {
@@ -2429,6 +2467,9 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 			continuation_alpha = (bclass == RT_BLEND_CLASS_PREMULT) ? 1.0 : material_alpha;
 			if (bclass != RT_BLEND_CLASS_ADD && bclass != RT_BLEND_CLASS_SUB) {
 				ps.radiance += branch_fog * material_alpha;
+#ifdef RT_STAGE_SHADE
+				rt_sh_radiance_open += branch_fog * material_alpha;
+#endif
 			}
 
 			// Dominant surface: the first peel layer on the primary segment
@@ -2459,6 +2500,11 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 		// it, so faint layers rarely spawn a full indirect path.
 		sample_continuation = rand(ps.rng_state) < continuation_alpha;
 	} else {
+#ifdef RT_STAGE_SHADE
+		if (rt_sh_sky_pending) {
+			rt_sh_radiance_open = ps.radiance + ps.throughput * rt_sh_lit_open;
+		}
+#endif
 		ps.radiance += ps.throughput * lit;
 #ifdef RT_SHADOW_RESOLVE_AT_END
 		shadow_light_scale = ps.throughput;
@@ -2564,6 +2610,15 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 	if (peel) {
 		payload_set_peel_alpha(payload, peel_alpha); // the peel ray's payload keeps its alpha where the random state was
 	}
+#ifdef RT_STAGE_SHADE
+	// rendering/pathtracing/path_core 2: the rest (the sky's ray, then the queue) is the resume pass's (raygen,
+	// rt_wf_resume_hit_end()), from these.
+	rt_sh_tail = true;
+	rt_sh_peel = peel;
+	rt_sh_radiance = ps.radiance;
+	rt_sh_rng = ps.rng_state;
+	rt_sh_light_scale = shadow_light_scale;
+#else
 	vec3 resolved_radiance = ps.radiance;
 	uint resolve_rng = ps.rng_state;
 	resolved_radiance += shadow_light_scale * rt_shadow_resolve(resolve_rng);
@@ -2572,6 +2627,7 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 	if (!peel) {
 		payload.rng_state = resolve_rng;
 	}
+#endif
 #else
 	path_pack(payload, ps);
 #endif
