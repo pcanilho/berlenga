@@ -5987,6 +5987,7 @@ void RenderRaytracing::_apply_capture_instance(const RTPlanContext &p_ctx, RTVie
 		item.in_frustum = capture.flags & RT_PLAN_CAPTURE_IN_FRUSTUM;
 		item.blas_update = rt_resolve_blas_update(inst->rt_blas_update,
 				static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(capture.surf)->shader->rt_blas_update);
+		item.particles = source.particles;
 		item.aabb = r_arena.capture_aabbs[index];
 		item.triangle_count = capture.triangle_count;
 		// A cluster BLAS is rebuilt every frame: capture every frame too, so nothing sways stale. Not captured merges unless
@@ -10660,6 +10661,7 @@ void RTTlasBuilder::_resolve_merged_jobs(LocalVector<MergedJob> &r_jobs) {
 		item.aabb = pending.aabb;
 		item.in_frustum = frustum.intersects(item.aabb);
 		item.blas_update = pending.blas_update;
+		item.particles = pending.source.particles;
 		item.triangle_count = uint32_t(MIN(triangles, uint64_t(UINT32_MAX)));
 		rt.dynamic_items.push_back(item);
 		dynamic_job_indices.push_back(i);
