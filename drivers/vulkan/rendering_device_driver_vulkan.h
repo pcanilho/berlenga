@@ -866,7 +866,7 @@ public:
 	virtual AccelerationStructureID blas_create_from_cluster(uint64_t p_address) override final;
 
 private:
-	void _acceleration_structure_create(VkAccelerationStructureTypeKHR p_type, VkAccelerationStructureBuildSizesInfoKHR p_size_info, AccelerationStructureInfo *r_accel_info);
+	bool _acceleration_structure_create(VkAccelerationStructureTypeKHR p_type, VkAccelerationStructureBuildSizesInfoKHR p_size_info, AccelerationStructureInfo *r_accel_info);
 	bool _acceleration_structure_create_storage(VkAccelerationStructureTypeKHR p_type, VkDeviceSize p_size, AccelerationStructureInfo *r_accel_info, bool p_to_compact = false);
 	AccelerationStructureID _blas_move_storage(AccelerationStructureInfo *p_accel_info, VkDeviceSize p_size);
 
