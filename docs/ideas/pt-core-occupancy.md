@@ -295,13 +295,10 @@ background. No newer source describes a different shape, so the plan below stand
   - The radiance cache's early end is not sorted out first: the hit's own closest hit code makes that call, as today.
   - Connect is part of resume, in the raygen, because the closest hit's own rays come from a hit shader's state.
 - **Path queue.** Form A's planes (57 words a path whatever the cache records, so the wavefront region has a fixed
-  place), then a header (count, offset and cursor for 8192 keys), then the sorted locals and 79 fields a path for a band
-  of up to 524,288 paths (bands of whole rows). At 1920x1080: 473 MB of planes plus 168 MB. A separate 96 KB buffer
-  holds the kernels' indirect dispatches. Against the meadow budget (docs/ideas/vram-budget.md: about 4.1 GB process,
-  pt_state 0.2 GB) the 641 MB is 3.2 times the whole pt_state line (Form A's 473 MB is 2.4 times), so no path core
-  can go on by default before the queue shrinks: packed fields and a bounded path pool in place of a plane per
-  pixel, which is what the wavefront papers use. The band already bounds the wavefront's own part. No new set-0 binding, no rt_param, no RT_FLAG bit: the sample mode field
-  value 2 and launch band word 7 (the band's plane size) carry it.
+  place), then a header (count, offset and cursor for 8192 keys), then the sorted locals and 79 fields a path, all for
+  one pool of whole rows (see "Bounded path pool" below). A separate 96 KB buffer holds the kernels' indirect
+  dispatches. No new set-0 binding, no rt_param, no RT_FLAG bit: the sample mode field value 2 and launch band word 7
+  (the pool's plane size) carry it.
 - **Kernels.** Built on a worker for every hit group the wavefront variant's pipeline holds, again whenever that
   pipeline changes. Until they are built, or if one fails to compile (logged with `PT_PIPELINE wavefront kernels`),
   the bounce passes run as Form A's.
@@ -319,6 +316,42 @@ background. No newer source describes a different shape, so the plan below stand
 - **4090 job.** `pc-jobs/next-batch-path-wavefront.md`: in-launch A/B of path_core 0, 1 and 2 on the storm meadow,
   with per-pass timestamps (`PT Path Extend/Shade/Resume N`), `BERLENGA_PIPELINE_STATS=1` (the shade kernels' own
   registers) and `RD_MEMORY_REPORT=1`.
+
+## Bounded path pool (22 Dec)
+
+The first cut held every pixel's path: at the meadow's 1920x1080 internal size the queue was 641 MB with Form B and
+473 MB with Form A (radiance_cache_every_bounce is on by default, so 4 records a path), against a meadow budget of about
+4.1 GB a process with 0.2 GB for all PT state (docs/ideas/vram-budget.md). Neither path core could have gone on by
+default.
+
+What the wavefront tracers do (latest first):
+- Capcom's RE Engine (GDC 2026) runs one compute dispatch a bounce over the screen; the talk gives no path state size.
+- arXiv 2605.27323 (2026) keeps "persistent per-pixel global buffers" for its hit records, with path states in queues
+  and an active count per bounce; it gives no pool size.
+- pbrt-v4's wavefront integrator (Pharr, Jakob and Humphreys, 4th ed.) "generates camera rays for a number of pixel
+  samples (typically, a million or so)" at a time, so it renders the image in batches of rows.
+- Laine, Karras and Aila (HPG 2013) keep 1 Mi paths alive at 212 B a path (212 MB) and regenerate paths as they end;
+  8 Mi paths were only about 5% faster, "as a high memory consumption is usually undesirable".
+
+Built: pbrt-v4's batches. The path core runs a pool of whole rows through every pass (camera, every bounce, finish), then
+the next pool, so the queue holds one pool's paths. Laine's regeneration would refill a slot with another pixel's path
+mid-frame, which changes the order the radiance cache and light visibility memory see; batches keep each path's
+passes in the same order as before, so the image stays the same.
+- `RenderRaytracing::RT_PATH_POOL_PATHS` = 2^18 paths (1080p in 8 pools of 136 rows), or `BERLENGA_PT_PATH_POOL`
+  (paths) for tests and memory A/Bs. That is several times what a 4090 keeps resident at the raygen's 130 registers
+  (about 15 warps an SM, so about 61k threads), and a quarter of Laine's pool.
+- The queue: Form A 2^18 x 57 words = 60 MB, Form B 60 MB + 96 KB + 2^18 x 80 words = 144 MB. Both fit the 0.2 GB
+  pt_state line alone; what else in pt_state is measured on the 4090 (the job's memory lines).
+- Shaders: every path pass carries the pool's plane size in word 7 (`rt_pq_capacity()`); a pixel's path is
+  `(y % rows) * width + x` (`rt_pq_local()`), rows = capacity / width, pools start at multiples of rows. The wavefront
+  runs its extend, sort, shade and resume on a whole pool.
+- Profiler: the first pool's passes keep their timestamps; the other pools share one, `PT Path Other Pools` (the
+  profiler holds 256 timestamps a frame).
+- Packing the fields was looked at too. Every field is fp32 bits because the passes must hand on exact values; only
+  the small counts (record count, scatter counts) could share a word, about 3 of 57 words. Not worth the risk to
+  exactness next to the pool's 8 times.
+- Cost: more dispatches (8 pools x 5 passes at 1080p for Form A) and a drain between them. The 4090 job times it
+  against one pool the size of the frame.
 
 ## Sizing it from the 13 Dec 4090 run
 

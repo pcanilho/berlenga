@@ -1217,6 +1217,14 @@ bool RenderRaytracing::path_core_wanted(uint32_t p_rt_flags) {
 	return (p_rt_flags & excluded) == 0 && !orca_wanted(p_rt_flags) && (path_core == 1 || path_core == 2);
 }
 
+uint32_t RenderRaytracing::path_pool_paths() {
+	static const uint32_t paths = [] {
+		const int64_t value = OS::get_singleton()->get_environment("BERLENGA_PT_PATH_POOL").strip_edges().to_int();
+		return value > 0 ? uint32_t(MIN(value, int64_t(1) << 26)) : RT_PATH_POOL_PATHS;
+	}();
+	return paths;
+}
+
 bool RenderRaytracing::path_wavefront_wanted(uint32_t p_rt_flags) {
 	const uint32_t excluded = SceneShaderRaytracing::RT_FLAG_RAY_QUERY_SHADOWS_ENABLED | SceneShaderRaytracing::RT_FLAG_DEBUG_VIS_ENABLED | SceneShaderRaytracing::RT_FLAG_TIMING_ENABLED;
 	return path_core_wanted(p_rt_flags) && (p_rt_flags & excluded) == 0 && GLOBAL_GET_CACHED(int, "rendering/pathtracing/path_core") == 2 &&
@@ -1230,8 +1238,8 @@ void RenderRaytracing::path_wavefront_sort_and_shade(RTViewportState *p_state, u
 	const uint32_t slots = shader->get_wavefront_kernel_slots(p_wf_flags);
 	const uint32_t keys = MIN(slots * 2, RT_PATH_WAVEFRONT_KEYS);
 	const uint32_t width = p_band[6] & 0xffffu;
-	// rt_wf_base(): after the planes of this frame's paths (the render size: p_band's columns and rows).
-	const uint32_t hdr = width * p_band[1] * RT_PATH_WAVEFRONT_PLANE_WORDS;
+	// rt_wf_base(): after the planes of the pool's paths (p_band's word 7).
+	const uint32_t hdr = p_band[7] * RT_PATH_WAVEFRONT_PLANE_WORDS;
 	// The counts start at zero; the scan writes the rest of the header.
 	rd->buffer_clear(p_state->path_queue_buffer, hdr * sizeof(uint32_t), keys * sizeof(uint32_t));
 
@@ -13497,10 +13505,11 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		uniforms.push_back(u);
 	}
 
-	// Binding 60: the path queue (rendering/pathtracing/path_core 1, scene_raytracing_raygen.glsl RT_PQ_*): every pixel's
-	// path between the trace's dispatches, field-major. Its fields are written before they are read each frame, so it is
-	// made without data, sized for the internal size and the radiance cache records a path may keep (four with
-	// radiance_cache_every_bounce, else one; the raygen keeps no more). A 16-byte stand-in otherwise.
+	// Binding 60: the path queue (rendering/pathtracing/path_core 1 and 2, scene_raytracing_raygen.glsl RT_PQ_*): the path
+	// of every pixel of a pool of whole rows between the trace's dispatches, field-major (the path core runs a pool
+	// through every pass, then the next: path_pool_paths()). Its fields are written before they are read each frame,
+	// so it is made without data, sized for the internal size's rows and the radiance cache records a path may keep
+	// (four with radiance_cache_every_bounce, else one; the raygen keeps no more). A 16-byte stand-in otherwise.
 	{
 		uint32_t paths = 0;
 		uint64_t bytes = 16;
@@ -13508,17 +13517,18 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		if (path_core_wanted(p_rt_flags)) {
 			const Size2i size = rb->get_internal_size();
 			const uint32_t records = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/radiance_cache_every_bounce") ? 4u : 1u;
-			paths = uint32_t(MAX(size.width, 1) * MAX(size.height, 1));
+			const uint32_t width = uint32_t(MAX(size.width, 1));
+			// Whole rows of the internal width; a render size below it (dynamic resolution) fits more of its rows.
+			paths = MAX(MIN(uint32_t(MAX(size.height, 1)) * width, path_pool_paths()) / width, 1u) * width;
 			bytes = uint64_t(paths) * (RT_PATH_QUEUE_BASE_WORDS + records * RT_PATH_QUEUE_RECORD_WORDS) * sizeof(uint32_t);
 			// rendering/pathtracing/path_core 2: the wavefront's region after every plane a path may use
-			// (raytracing_common_inc.glsl rt_wf_base()), bands of whole rows of up to RT_PATH_WAVEFRONT_BAND_PATHS paths.
+			// (raytracing_common_inc.glsl rt_wf_base()), for the same pool.
 			if (path_wavefront_wanted(p_rt_flags)) {
-				const uint32_t width = uint32_t(MAX(size.width, 1));
-				wf_capacity = MAX(MIN(paths, RT_PATH_WAVEFRONT_BAND_PATHS) / width, 1u) * width;
+				wf_capacity = paths;
 				bytes = (uint64_t(paths) * RT_PATH_WAVEFRONT_PLANE_WORDS + RT_PATH_WAVEFRONT_HEADER_WORDS + uint64_t(wf_capacity) * (1 + RT_PATH_WAVEFRONT_FIELDS)) * sizeof(uint32_t);
 			}
 			if (bytes > uint64_t(UINT32_MAX)) {
-				WARN_PRINT_ONCE("Path tracing: the path queue (rendering/pathtracing/path_core) would pass 4 GiB at this internal size; tracing in one dispatch.");
+				WARN_PRINT_ONCE("Path tracing: the path queue (rendering/pathtracing/path_core) would pass 4 GiB; tracing in one dispatch. Lower BERLENGA_PT_PATH_POOL.");
 				paths = 0;
 				bytes = 16;
 				wf_capacity = 0;

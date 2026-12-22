@@ -115,8 +115,10 @@ bool rt_prev_inside(ivec2 p_pixel) {
 
 #if defined(RT_STAGE_RAYGEN) || defined(RT_STAGE_CLOSEST_HIT)
 // rendering/pathtracing/path_core 1 and 2 (RT_PASS_PATH_*): each pixel's path between its dispatches, one 32-bit word a
-// field, field-major so a warp's loads and stores coalesce (rt_pq()). A 16-byte stand-in while the queue is unused. The
-// closest hits read and write it only in the wavefront passes (rt_wf_record(), the shade kernels).
+// field, field-major so a warp's loads and stores coalesce (rt_pq()). It holds a pool of whole rows (the path core runs
+// a pool through every pass, then the next; RenderRaytracing::path_pool_paths()), its planes' size in every path pass's
+// word 7 (rt_pq_capacity()). A 16-byte stand-in while the queue is unused. The closest hits read and write it only in
+// the wavefront passes (rt_wf_record(), the shade kernels).
 layout(set = 0, binding = 60, std430) restrict buffer PathQueueBuffer {
 	uint data[];
 }
@@ -148,8 +150,19 @@ rt_path_queue;
 #define RT_PQ_RC_COUNT 32u
 #define RT_PQ_RC 33u // per record: key, radiance (3), throughput (2, fp16 pairs)
 
+// The planes' size (paths): the pool's, whole rows of the internal width.
+uint rt_pq_capacity() {
+	return rt_launch_band.hgi_full_len;
+}
+
+// The path of a pixel in its pool: pools are whole runs of capacity / width rows from row 0, so a pool's first path is
+// its first row's first pixel (render_forward_clustered_pt.cpp).
+uint rt_pq_local(uvec2 p_pixel) {
+	return (p_pixel.y % max(rt_pq_capacity() / RT_LAUNCH_SIZE.x, 1u)) * RT_LAUNCH_SIZE.x + p_pixel.x;
+}
+
 uint rt_pq(uint p_field, uint p_path) {
-	return p_field * (RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y) + p_path;
+	return p_field * rt_pq_capacity() + p_path;
 }
 
 void rt_pq_store(uint p_field, uint p_path, uint p_value) {
@@ -173,8 +186,8 @@ vec3 rt_pq_load3(uint p_field, uint p_path) {
 // rendering/pathtracing/path_core 2 (wavefront, RT_PASS_PATH_EXTEND/RESUME): after the planes above, sized for
 // RT_PQ_FULL_WORDS whatever the records in use, the wavefront's region (RenderRaytracing sizes it the same way,
 // RT_PATH_WAVEFRONT_*). A header (per sort key: count, offset, cursor), the band's
-// sorted local paths, then RT_WF_FIELDS planes of a path each, for one band of whole rows at a time: the band's first row
-// is the launch's offset_y, its plane size (paths) the launch's hgi_full_len word (read by the GI tier's raygen only).
+// sorted local paths, then RT_WF_FIELDS planes of a path each, for the pool (its first row the launch's offset_y in the
+// wavefront's passes, its plane size rt_pq_capacity()).
 // A sort key is hit group slot * 2 + bounce hit group (RT_BOUNCE_HIT_GROUP): one shade kernel each.
 #define RT_PQ_FULL_WORDS 57u // RT_PQ_RC + RT_PQ_RECORD_WORDS * RT_RC_MAX_RECORDS
 #define RT_WF_KEYS 8192u // two a hit group slot (SceneShaderRaytracing HIT_SBT_CAPACITY 4096)
@@ -216,21 +229,21 @@ vec3 rt_pq_load3(uint p_field, uint p_path) {
 #define RT_WF_RECORDED_T -1.25 // the closest hit's answer: recorded, shade it later
 
 uint rt_wf_base() {
-	return RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y * RT_PQ_FULL_WORDS;
+	return rt_pq_capacity() * RT_PQ_FULL_WORDS;
 }
 
-// The band's plane size (paths), and where field p_field of its local path p_local is.
+// The pool's plane size (paths), and where field p_field of its local path p_local is.
 uint rt_wf_capacity() {
-	return rt_launch_band.hgi_full_len;
+	return rt_pq_capacity();
 }
 
 uint rt_wf(uint p_field, uint p_local) {
 	return rt_wf_base() + RT_WF_HDR_WORDS + rt_wf_capacity() * (1u + p_field) + p_local;
 }
 
-// The local path of a pixel: its index from the band's first row.
+// The local path of a pixel: its path in the pool (the queue's planes and the wavefront's share it).
 uint rt_wf_local(uvec2 p_pixel) {
-	return (p_pixel.y - rt_launch_band.offset_y) * RT_LAUNCH_SIZE.x + p_pixel.x;
+	return rt_pq_local(p_pixel);
 }
 
 void rt_wf_store(uint p_field, uint p_local, uint p_value) {

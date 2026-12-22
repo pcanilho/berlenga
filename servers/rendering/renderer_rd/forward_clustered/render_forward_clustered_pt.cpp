@@ -838,7 +838,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		const uint32_t path_camera_flags = SceneShaderRaytracing::path_camera_flags(rt_flags);
 		const uint32_t path_bounce_flags = SceneShaderRaytracing::path_bounce_flags(rt_flags);
 		const bool path_core = RenderRaytracing::path_core_wanted(rt_flags) && !orca && spp == 1 && run_samples >= spp &&
-				rt_state->path_queue_paths >= uint32_t(width * height) && // sized for the internal size; planes of the render size's paths (rt_pq())
+				rt_state->path_queue_paths >= uint32_t(width) && // a pool of whole rows of the internal width at least (rt_pq_capacity())
 				raytracing->get_shader()->is_pipeline_bundle_ready(path_camera_flags) && raytracing->get_shader()->is_pipeline_bundle_ready(path_bounce_flags) &&
 				raytracing->get_shader()->get_raytracing_pipeline(path_camera_flags).is_valid() && raytracing->get_shader()->get_raytracing_pipeline(path_bounce_flags).is_valid();
 		// rendering/pathtracing/path_core 2 (docs/ideas/pt-core-occupancy.md, Form B): the bounce passes as a wavefront. Per
@@ -850,7 +850,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// Same image. Not with simulated gas in the frame (the kernels' sky ray assumes none); until its kernels are built,
 		// the bounce passes run as path core 1's.
 		const uint32_t path_wf_flags = SceneShaderRaytracing::path_wavefront_flags(rt_flags);
-		const bool path_wavefront = path_core && RenderRaytracing::path_wavefront_wanted(rt_flags) && !rt_state->volume_active && rt_state->path_wf_capacity > 0 &&
+		const bool path_wavefront = path_core && RenderRaytracing::path_wavefront_wanted(rt_flags) && !rt_state->volume_active && rt_state->path_wf_capacity == rt_state->path_queue_paths && rt_state->path_wf_capacity > 0 &&
 				!rt_state->scene_uniforms.is_empty() && raytracing->get_shader()->is_pipeline_bundle_ready(path_wf_flags) &&
 				raytracing->get_shader()->get_raytracing_pipeline(path_wf_flags).is_valid() && raytracing->get_shader()->request_wavefront_kernels(path_wf_flags);
 		RD::get_singleton()->capture_timestamp(trace_begin_name);
@@ -865,23 +865,33 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			static constexpr uint32_t RT_PASS_PATH_FINISH = 7u;
 			static constexpr uint32_t RT_PASS_PATH_EXTEND = 8u;
 			static constexpr uint32_t RT_PASS_PATH_RESUME = 9u;
-			// The wavefront's bands: as many whole rows as its region holds (RenderRaytracing::RT_PATH_WAVEFRONT_BAND_PATHS).
-			const uint32_t wf_rows = path_wavefront ? CLAMP(rt_state->path_wf_capacity / (uint32_t)width, 1u, (uint32_t)height) : 0u;
+			// The pool (RenderRaytracing::path_pool_paths()): as many whole rows as the queue's planes hold. Each pool runs
+			// through every pass, then the next, so the queue holds a pool's paths (raytracing_common_inc.glsl rt_pq_local()).
+			// Every pass carries the planes' size in word 7 (rt_pq_capacity()); the wavefront runs its passes on a whole pool.
+			const uint32_t pool_paths = rt_state->path_queue_paths;
+			const uint32_t pool_rows = CLAMP(pool_paths / (uint32_t)width, 1u, (uint32_t)height);
 			if (dispatch_log) {
-				print_line(vformat("PT_DISPATCH trace %d: path core, camera + %d bounce + finish passes, camera flags 0x%x, bounce flags 0x%x%s", (int64_t)traces, (int64_t)bounce_passes, (int64_t)path_camera_flags, (int64_t)path_bounce_flags,
-						path_wavefront ? vformat(", wavefront flags 0x%x, %d hit groups, bands of %d rows", (int64_t)path_wf_flags, (int64_t)raytracing->get_shader()->get_wavefront_kernel_slots(path_wf_flags), (int64_t)wf_rows) : String()));
+				print_line(vformat("PT_DISPATCH trace %d: path core, camera + %d bounce + finish passes, camera flags 0x%x, bounce flags 0x%x, pools of %d rows (%d paths)%s", (int64_t)traces, (int64_t)bounce_passes, (int64_t)path_camera_flags, (int64_t)path_bounce_flags,
+						(int64_t)pool_rows, (int64_t)pool_paths,
+						path_wavefront ? vformat(", wavefront flags 0x%x, %d hit groups", (int64_t)path_wf_flags, (int64_t)raytracing->get_shader()->get_wavefront_kernel_slots(path_wf_flags)) : String()));
 			}
-			for (uint32_t i = 0; i <= bounce_passes + 1; i++) {
-				const bool bounce = i > 0 && i <= bounce_passes;
-				if (bounce && path_wavefront) {
-					const RID wf_pipeline = raytracing->get_shader()->get_raytracing_pipeline(path_wf_flags);
-					const RID wf_hit_sbt = raytracing->get_shader()->get_hit_sbt(path_wf_flags);
-					for (uint32_t y = 0; y < height; y += wf_rows) {
-						const uint32_t rows = MIN(wf_rows, (uint32_t)height - y);
+			for (uint32_t pool_y = 0; pool_y < (uint32_t)height; pool_y += pool_rows) {
+				const uint32_t pool_end = MIN(pool_y + pool_rows, (uint32_t)height);
+				// The profiler's timestamps name the first pool's passes, then one for the other pools (its 256 queries a
+				// frame would not hold every pool's).
+				if (pool_y == pool_rows) {
+					RENDER_TIMESTAMP("PT Path Other Pools");
+				}
+				for (uint32_t i = 0; i <= bounce_passes + 1; i++) {
+					const bool bounce = i > 0 && i <= bounce_passes;
+					if (bounce && path_wavefront) {
+						const RID wf_pipeline = raytracing->get_shader()->get_raytracing_pipeline(path_wf_flags);
+						const RID wf_hit_sbt = raytracing->get_shader()->get_hit_sbt(path_wf_flags);
 						for (uint32_t step = 0; step < 2; step++) {
-							RENDER_TIMESTAMP(vformat(step == 0 ? "PT Path Extend %d" : "PT Path Resume %d", i));
-							// Word 7 carries the band's plane size (rt_wf_capacity()).
-							const uint32_t band[10] = { y, (uint32_t)height, 0u, 0u, step == 0 ? RT_PASS_PATH_EXTEND : RT_PASS_PATH_RESUME, 0u, (uint32_t)width & 0xffffu, rt_state->path_wf_capacity, reuse_grid, prev_size };
+							if (pool_y == 0) {
+								RENDER_TIMESTAMP(vformat(step == 0 ? "PT Path Extend %d" : "PT Path Resume %d", i));
+							}
+							const uint32_t band[10] = { pool_y, (uint32_t)height, 0u, 0u, step == 0 ? RT_PASS_PATH_EXTEND : RT_PASS_PATH_RESUME, 0u, (uint32_t)width & 0xffffu, pool_paths, reuse_grid, prev_size };
 							RD::RaytracingListID wf_list = RD::get_singleton()->raytracing_list_begin();
 							RD::get_singleton()->raytracing_list_bind_raytracing_pipeline(wf_list, wf_pipeline);
 							RD::get_singleton()->raytracing_list_bind_uniform_set(wf_list, rt_uniform_set, 0);
@@ -889,30 +899,34 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 								RD::get_singleton()->raytracing_list_bind_uniform_set(wf_list, bindless_set, 1);
 							}
 							RD::get_singleton()->raytracing_list_set_push_constant(wf_list, band, sizeof(band));
-							RD::get_singleton()->raytracing_list_trace_rays(wf_list, 0, wf_hit_sbt, (uint32_t)width, rows, 1);
+							RD::get_singleton()->raytracing_list_trace_rays(wf_list, 0, wf_hit_sbt, (uint32_t)width, pool_end - pool_y, 1);
 							RD::get_singleton()->raytracing_list_end();
 							if (step == 0) {
-								RENDER_TIMESTAMP(vformat("PT Path Shade %d", i));
-								raytracing->path_wavefront_sort_and_shade(rt_state, path_wf_flags, band, sizeof(band), rows * (uint32_t)width);
+								if (pool_y == 0) {
+									RENDER_TIMESTAMP(vformat("PT Path Shade %d", i));
+								}
+								raytracing->path_wavefront_sort_and_shade(rt_state, path_wf_flags, band, sizeof(band), (pool_end - pool_y) * (uint32_t)width);
 							}
 						}
+						continue;
 					}
-					continue;
+					const uint32_t pass = i == 0 ? RT_PASS_PATH_CAMERA : (bounce ? RT_PASS_PATH_BOUNCE : RT_PASS_PATH_FINISH);
+					if (pool_y == 0) {
+						RENDER_TIMESTAMP(i == 0 ? String("PT Path Camera") : (bounce ? vformat("PT Path Bounce %d", i) : String("PT Path Finish")));
+					}
+					RD::RaytracingListID path_list = RD::get_singleton()->raytracing_list_begin();
+					RD::get_singleton()->raytracing_list_bind_raytracing_pipeline(path_list, bounce ? bounce_pipeline : camera_pipeline);
+					RD::get_singleton()->raytracing_list_bind_uniform_set(path_list, rt_uniform_set, 0);
+					if (bindless_set.is_valid()) {
+						RD::get_singleton()->raytracing_list_bind_uniform_set(path_list, bindless_set, 1);
+					}
+					for (uint32_t y = pool_y; y < pool_end; y += band_rows) {
+						const uint32_t band[10] = { y, (uint32_t)height, 0u, 0u, pass, 0u, (uint32_t)width & 0xffffu, pool_paths, reuse_grid, prev_size };
+						RD::get_singleton()->raytracing_list_set_push_constant(path_list, band, sizeof(band));
+						RD::get_singleton()->raytracing_list_trace_rays(path_list, 0, bounce ? bounce_hit_sbt : camera_hit_sbt, (uint32_t)width, MIN(band_rows, pool_end - y), 1);
+					}
+					RD::get_singleton()->raytracing_list_end();
 				}
-				const uint32_t pass = i == 0 ? RT_PASS_PATH_CAMERA : (bounce ? RT_PASS_PATH_BOUNCE : RT_PASS_PATH_FINISH);
-				RENDER_TIMESTAMP(i == 0 ? String("PT Path Camera") : (bounce ? vformat("PT Path Bounce %d", i) : String("PT Path Finish")));
-				RD::RaytracingListID path_list = RD::get_singleton()->raytracing_list_begin();
-				RD::get_singleton()->raytracing_list_bind_raytracing_pipeline(path_list, bounce ? bounce_pipeline : camera_pipeline);
-				RD::get_singleton()->raytracing_list_bind_uniform_set(path_list, rt_uniform_set, 0);
-				if (bindless_set.is_valid()) {
-					RD::get_singleton()->raytracing_list_bind_uniform_set(path_list, bindless_set, 1);
-				}
-				for (uint32_t y = 0; y < height; y += band_rows) {
-					const uint32_t band[10] = { y, (uint32_t)height, 0u, 0u, pass, 0u, (uint32_t)width & 0xffffu, i, reuse_grid, prev_size };
-					RD::get_singleton()->raytracing_list_set_push_constant(path_list, band, sizeof(band));
-					RD::get_singleton()->raytracing_list_trace_rays(path_list, 0, bounce ? bounce_hit_sbt : camera_hit_sbt, (uint32_t)width, MIN(band_rows, (uint32_t)height - y), 1);
-				}
-				RD::get_singleton()->raytracing_list_end();
 			}
 		}
 		for (uint32_t phase = orca ? 1u : 0u; !path_core && phase <= (orca ? 2u : 0u); phase++) {

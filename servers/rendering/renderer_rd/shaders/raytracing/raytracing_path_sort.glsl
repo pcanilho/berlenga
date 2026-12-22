@@ -4,8 +4,8 @@
 
 #VERSION_DEFINES
 
-// rendering/pathtracing/path_core 2 (docs/ideas/pt-core-occupancy.md, Form B): the sort between a band's extend pass and
-// its shade kernels. A counting sort of the band's recorded hits by key (hit group slot * 2 + bounce hit group), as the
+// rendering/pathtracing/path_core 2 (docs/ideas/pt-core-occupancy.md, Form B): the sort between a pool's extend pass and
+// its shade kernels. A counting sort of the pool's recorded hits by key (hit group slot * 2 + bounce hit group), as the
 // wavefront path tracers sort their queues by material before shading (Laine, Karras and Aila, "Megakernels Considered
 // Harmful", HPG 2013): count, an exclusive scan of the counts (each key's place, and its shade kernel's indirect
 // dispatch), then each hit's local path written into its key's run. The order within a run is the GPU's; each path's
@@ -37,10 +37,10 @@ layout(set = 0, binding = 1, std430) restrict writeonly buffer ShadeArgs {
 
 layout(push_constant, std430) uniform Params {
 	uint hdr; // the wavefront's region (rt_wf_base())
-	uint capacity; // the band's plane size (rt_wf_capacity())
+	uint capacity; // the pool's plane size (rt_wf_capacity())
 	uint width; // the frame's columns
-	uint offset_y; // the band's first row
-	uint paths; // the band's paths (its rows times width)
+	uint offset_y; // the pool's first row
+	uint paths; // the pool's paths (its rows times width)
 	uint pad;
 	uint keys; // the keys in use: two a hit group slot
 	uint mode; // SORT_*
@@ -49,11 +49,10 @@ params;
 
 shared uint sums[256];
 
-// The sort key of a band's local path, or 0xFFFFFFFF when it recorded no hit in this extend pass (raygen marks the
+// The sort key of a pool's local path, or 0xFFFFFFFF when it recorded no hit in this extend pass (raygen marks the
 // paths that wait for a shade kernel in their status, bit 11).
 uint path_key(uint p_local) {
-	const uint path = (p_local / params.width + params.offset_y) * params.width + p_local % params.width;
-	if ((rt_path_queue.data[path] & (1u << 11u)) == 0u) { // RT_PQ_STATUS is field 0
+	if ((rt_path_queue.data[p_local] & (1u << 11u)) == 0u) { // RT_PQ_STATUS is field 0; the pool's local path is its plane index
 		return 0xFFFFFFFFu;
 	}
 	const uint key = rt_path_queue.data[params.hdr + RT_WF_HDR_WORDS + params.capacity * (1u + RT_WF_KEY) + p_local];

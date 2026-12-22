@@ -1973,7 +1973,7 @@ void main() {
 		// dispatch, the state it carries between segments parked in the queue (every field below, exact).
 		uint bounce_begin = 0u;
 		uint bounce_last = 0xffffffffu;
-		const uint pq_path = pixel.y * RT_LAUNCH_SIZE.x + pixel.x;
+		const uint pq_path = rt_pq_local(pixel);
 		if (rt_path_resume) {
 			const uint status = rt_pq_load(RT_PQ_STATUS, pq_path);
 			if (rt_wf_pass == RT_PASS_PATH_RESUME && (status & (1u << 11u)) == 0u) {

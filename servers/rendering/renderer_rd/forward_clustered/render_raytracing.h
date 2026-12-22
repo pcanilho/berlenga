@@ -1638,12 +1638,12 @@ struct RTViewportState {
 	// shadow-ray hits and tries, which light selection reads. Kept across frames.
 	RID light_visibility_buffer;
 	RID radiance_cache_buffer;
-	// The path queue (binding 60, rendering/pathtracing/path_core 1): sized for path_queue_paths paths, a 16-byte stand-in
-	// (path_queue_paths 0) while unused.
+	// The path queue (binding 60, rendering/pathtracing/path_core 1 and 2): planes of path_queue_paths paths, the pool of
+	// whole rows the path core runs at a time (RenderRaytracing::path_pool_paths()), a 16-byte stand-in (0) while unused.
 	RID path_queue_buffer;
 	uint32_t path_queue_paths = 0;
 	uint64_t path_queue_bytes = 0;
-	// rendering/pathtracing/path_core 2 (the wavefront): the paths a band of its passes takes (the queue holds its region
+	// rendering/pathtracing/path_core 2 (the wavefront): the paths its passes take, the pool's (the queue holds its region
 	// after the planes, RenderRaytracing::RT_PATH_WAVEFRONT_*; 0 while unused), its shade kernels' indirect dispatches,
 	// this frame's set-0 uniforms (its kernels' sets are made from them), and whether simulated gas is in this frame.
 	uint32_t path_wf_capacity = 0;
@@ -2903,13 +2903,19 @@ public:
 	// frame at a time (render_forward_clustered_pt.cpp).
 	static bool path_wavefront_wanted(uint32_t p_rt_flags);
 	// Its region of the path queue (raytracing_common_inc.glsl RT_WF_*): after the planes of RT_PATH_WAVEFRONT_PLANE_WORDS
-	// a path, a header of RT_PATH_WAVEFRONT_HEADER_WORDS, then 1 + RT_PATH_WAVEFRONT_FIELDS planes of a band's paths.
+	// a path, a header of RT_PATH_WAVEFRONT_HEADER_WORDS, then 1 + RT_PATH_WAVEFRONT_FIELDS planes of the pool's paths.
 	static constexpr uint32_t RT_PATH_WAVEFRONT_PLANE_WORDS = RT_PATH_QUEUE_BASE_WORDS + 4 * RT_PATH_QUEUE_RECORD_WORDS; // RT_PQ_FULL_WORDS
 	static constexpr uint32_t RT_PATH_WAVEFRONT_KEYS = 8192; // RT_WF_KEYS: two a hit group slot
 	static constexpr uint32_t RT_PATH_WAVEFRONT_HEADER_WORDS = 3 * RT_PATH_WAVEFRONT_KEYS; // RT_WF_HDR_WORDS
 	static constexpr uint32_t RT_PATH_WAVEFRONT_FIELDS = 79; // RT_WF_FIELDS
-	// A band's paths at most: 512 Ki, 162 MiB of fields (half a 1080p frame, the whole of a 0.67-scale one).
-	static constexpr uint32_t RT_PATH_WAVEFRONT_BAND_PATHS = 1u << 19;
+	// The path core's pool (docs/ideas/pt-core-occupancy.md, "Bounded path pool"): it runs a pool of whole rows at a
+	// time through every pass (camera, bounces, finish), so the queue holds a pool's paths, not a frame's. pbrt-v4's
+	// wavefront integrator renders in batches of scanlines the same way; Laine et al. (HPG 2013) keep 1 Mi paths in
+	// flight. 256 Ki paths (1080p in 8 pools) is several times what a 4090 keeps resident at the raygen's registers, and
+	// keeps the queue inside the frame's pt_state budget: 60 MB with Form A, 144 MB with Form B.
+	static constexpr uint32_t RT_PATH_POOL_PATHS = 1u << 18;
+	// RT_PATH_POOL_PATHS, or the environment's BERLENGA_PT_PATH_POOL (paths, at least a row; for tests and memory A/Bs).
+	static uint32_t path_pool_paths();
 	// The sort of one band's recorded hits (raytracing_path_sort.glsl), then its shade kernels (p_band: the launch
 	// band the kernels read, as the band's extend pass had it). After the extend pass's raytracing list, before resume.
 	void path_wavefront_sort_and_shade(RTViewportState *p_state, uint32_t p_wf_flags, const uint32_t *p_band, uint32_t p_band_size, uint32_t p_paths);
