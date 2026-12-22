@@ -1822,6 +1822,17 @@
    "topic": "Ground"
   },
   {
+   "name": "Ground pages by view",
+   "settings": [
+    "rendering/terrain/virtual_texture/feedback"
+   ],
+   "note": "",
+   "what": "on Forward+, the pixels drawn each frame name the ground pages they read, and those pages load first.",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "Ground"
+  },
+  {
    "name": "Far sun shadows",
    "settings": [
     "TerrainMaterial3D.far_shadow_start",

@@ -70,6 +70,7 @@
 "terrain#ground-material": "YYYY",
 "terrain#ground-material-on-compatibility": "NNNY",
 "terrain#ground-page-cache": "YYYN",
+"terrain#ground-pages-by-view": "NYNN",
 "terrain#far-sun-shadows": "NYYY",
 "terrain#sky-occlusion": "NYYY",
 "terrain#rock-detail": "YYYY",
@@ -1006,6 +1007,13 @@
 "name": "Ground page cache",
 "id": "ground-page-cache",
 "r": "YYYN"
+},
+{
+"page": "terrain",
+"title": "Terrain",
+"name": "Ground pages by view",
+"id": "ground-pages-by-view",
+"r": "NYNN"
 },
 {
 "page": "terrain",
