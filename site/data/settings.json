@@ -1131,6 +1131,18 @@
    "topic": ""
   },
   {
+   "name": "Thin-geometry ambient occlusion",
+   "settings": [
+    "rendering/environment/ssao/visibility_bitmask",
+    "visibility_bitmask_thickness"
+   ],
+   "note": "",
+   "what": "screen-space ambient occlusion treats each depth sample as a thin slab, so grass and leaves darken only what lies just behind them.",
+   "page": "lighting",
+   "title": "Lighting",
+   "topic": ""
+  },
+  {
    "name": "Ambient occlusion on Mobile",
    "settings": [
     "Environment.ssao_enabled"
