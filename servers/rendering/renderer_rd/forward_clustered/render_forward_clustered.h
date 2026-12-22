@@ -127,6 +127,7 @@ protected:
 
 public:
 	virtual bool supports_cached_shadows() const override { return true; }
+	virtual bool supports_multimesh_record_ranges() const override { return true; }
 
 	/* Framebuffer */
 
