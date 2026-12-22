@@ -6233,6 +6233,20 @@
    "topic": ""
   },
   {
+   "name": "Dynamic resolution",
+   "settings": [
+    "rendering/scaling_3d/dynamic_resolution",
+    "dynamic_resolution_target_fps",
+    "dynamic_resolution_min_scale",
+    "dynamic_resolution_headroom"
+   ],
+   "note": "",
+   "what": "under DLSS, the render size follows a frame-rate target, for path tracing and raster alike, including the ray-traced GI tier, SDFGI, VoxelGI and the software rasterizer.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
    "name": "Path-traced smoke and fire",
    "settings": [
     "rendering/pathtracing/simulated_gas"

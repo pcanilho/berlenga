@@ -44,8 +44,25 @@ layout(push_constant, std430) uniform Params {
 	vec2 half_screen_pixel_size;
 	float intensity;
 	float pad;
+	vec2 part_uv_max; // the source's part rendered this frame ends here (its last texel's centre); 2 without it
+	vec2 pad2;
 }
 params;
+
+// Dynamic resolution (docs/ideas/dynamic-resolution.md): the source's part rendered this frame ends at part_uv_max,
+// its last texel's centre (2 without dynamic resolution, when the texture's edge bounds every tap). Taps past it read
+// its edge, as the linear clamp sampler reads past the texture's edge.
+vec2 part_clamp_uv(vec2 p_uv) {
+	return params.part_uv_max.x < 1.5 ? min(p_uv, params.part_uv_max) : p_uv;
+}
+
+// A texel of the deinterleaved source, clamped to the part (dynamic resolution).
+ivec3 part_texel(ivec3 p_texel) {
+	if (params.part_uv_max.x < 1.5) {
+		p_texel.xy = min(p_texel.xy, ivec2(params.part_uv_max / params.half_screen_pixel_size));
+	}
+	return p_texel;
+}
 
 void main() {
 	// Pixel being shaded
@@ -59,10 +76,10 @@ void main() {
 	float minV = 1.0;
 	float maxV = 0.0;
 	for (int i = 0; i < 4; i++) {
-		vec3 value_a = texelFetch(source_texture, ivec3(base_position, i), 0).rgb * params.intensity;
-		vec3 value_b = texelFetch(source_texture, ivec3(base_position, i) + ivec3(0, 1, 0), 0).rgb * params.intensity;
-		vec3 value_c = texelFetch(source_texture, ivec3(base_position, i) + ivec3(1, 0, 0), 0).rgb * params.intensity;
-		vec3 value_d = texelFetch(source_texture, ivec3(base_position, i) + ivec3(1, 1, 0), 0).rgb * params.intensity;
+		vec3 value_a = texelFetch(source_texture, part_texel(ivec3(base_position, i)), 0).rgb * params.intensity;
+		vec3 value_b = texelFetch(source_texture, part_texel(ivec3(base_position, i) + ivec3(0, 1, 0)), 0).rgb * params.intensity;
+		vec3 value_c = texelFetch(source_texture, part_texel(ivec3(base_position, i) + ivec3(1, 0, 0)), 0).rgb * params.intensity;
+		vec3 value_d = texelFetch(source_texture, part_texel(ivec3(base_position, i) + ivec3(1, 1, 0)), 0).rgb * params.intensity;
 
 		// Calculate luminance (black and white value)
 		float a = dot(value_a, vec3(0.2125, 0.7154, 0.0721));
@@ -87,10 +104,10 @@ void main() {
 	vec2 half_pixel = params.half_screen_pixel_size;
 
 	vec4 vals;
-	vals.x = textureLod(source_importance, uv + vec2(-half_pixel.x * 3, -half_pixel.y), 0.0).x;
-	vals.y = textureLod(source_importance, uv + vec2(+half_pixel.x, -half_pixel.y * 3), 0.0).x;
-	vals.z = textureLod(source_importance, uv + vec2(+half_pixel.x * 3, +half_pixel.y), 0.0).x;
-	vals.w = textureLod(source_importance, uv + vec2(-half_pixel.x, +half_pixel.y * 3), 0.0).x;
+	vals.x = textureLod(source_importance, part_clamp_uv(uv + vec2(-half_pixel.x * 3, -half_pixel.y)), 0.0).x;
+	vals.y = textureLod(source_importance, part_clamp_uv(uv + vec2(+half_pixel.x, -half_pixel.y * 3)), 0.0).x;
+	vals.z = textureLod(source_importance, part_clamp_uv(uv + vec2(+half_pixel.x * 3, +half_pixel.y)), 0.0).x;
+	vals.w = textureLod(source_importance, part_clamp_uv(uv + vec2(-half_pixel.x, +half_pixel.y * 3)), 0.0).x;
 
 	float avg = dot(vals, vec4(0.25, 0.25, 0.25, 0.25));
 
@@ -105,10 +122,10 @@ void main() {
 	vec2 half_pixel = params.half_screen_pixel_size;
 
 	vec4 vals;
-	vals.x = textureLod(source_importance, uv + vec2(-half_pixel.x, -half_pixel.y * 3), 0.0).x;
-	vals.y = textureLod(source_importance, uv + vec2(+half_pixel.x * 3, -half_pixel.y), 0.0).x;
-	vals.z = textureLod(source_importance, uv + vec2(+half_pixel.x, +half_pixel.y * 3), 0.0).x;
-	vals.w = textureLod(source_importance, uv + vec2(-half_pixel.x * 3, +half_pixel.y), 0.0).x;
+	vals.x = textureLod(source_importance, part_clamp_uv(uv + vec2(-half_pixel.x, -half_pixel.y * 3)), 0.0).x;
+	vals.y = textureLod(source_importance, part_clamp_uv(uv + vec2(+half_pixel.x * 3, -half_pixel.y)), 0.0).x;
+	vals.z = textureLod(source_importance, part_clamp_uv(uv + vec2(+half_pixel.x, +half_pixel.y * 3)), 0.0).x;
+	vals.w = textureLod(source_importance, part_clamp_uv(uv + vec2(-half_pixel.x * 3, +half_pixel.y)), 0.0).x;
 
 	float avg = dot(vals, vec4(0.25, 0.25, 0.25, 0.25));
 

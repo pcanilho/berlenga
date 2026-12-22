@@ -14,3 +14,4 @@ aliases: ["/features/other/"]
 - **Long stills in bands** (`rendering/pathtracing/max_samples_per_dispatch`): high-sample path traced stills trace in short bands, so the GPU never times out.
 - **Boot splash** (`application/boot_splash/show_progress`): the splash keeps drawing while the main scene loads on a thread, with a progress line and phase label through warm-up, and hands over to the game's own loading screen.
 - **Texture mip and mirror guide views** (`Environment.RT_DEBUG_TEXTURE_MIP`, `RT_DEBUG_MIRROR_GUIDES`): path tracing debug views of the mip level each surface samples, and of the guides Ray Reconstruction gets on mirrors.
+- **Dynamic resolution** (`rendering/scaling_3d/dynamic_resolution`; `dynamic_resolution_target_fps`, `dynamic_resolution_min_scale`, `dynamic_resolution_headroom`): under DLSS, the render size follows a frame-rate target, for path tracing and raster alike, including the ray-traced GI tier, SDFGI, VoxelGI and the software rasterizer.
