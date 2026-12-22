@@ -1040,9 +1040,14 @@ Error RenderingDevice::_tlas_instance_staging(AccelerationStructure *p_tlas, uin
 	uint32_t instance_size = driver->api_trait_get(RDD::API_TRAIT_ACCELERATION_STRUCTURE_INSTANCE_SIZE);
 	uint32_t instance_buffer_size = instance_size * p_tlas->max_instance_count;
 	if (p_tlas->ptlas) {
-		// Update records and the header after the write records, each block aligned.
+		// After the write records (at most one per instance; an instance updated instead takes a smaller update record
+		// in its place): one translation record per partition when the build origin moves, the header, each block
+		// aligned. Without the translations a build that moved the origin of many partitions overran the buffer.
 		const RDD::PartitionedTLASCapabilities &caps = driver->get_partitioned_tlas_capabilities();
-		instance_buffer_size += caps.header_size + 4 * caps.record_alignment;
+		const uint64_t translations = uint64_t(p_tlas->ptlas->partition_count) * caps.translation_record_size;
+		const uint64_t size = uint64_t(instance_buffer_size) + translations + caps.header_size + 4 * MAX(caps.record_alignment, 1u);
+		ERR_FAIL_COND_V(size > UINT32_MAX, ERR_OUT_OF_MEMORY);
+		instance_buffer_size = uint32_t(size);
 	}
 	ERR_FAIL_COND_V(p_size > instance_buffer_size, ERR_INVALID_PARAMETER);
 

@@ -91,3 +91,23 @@ caps the coarse levels.
 
 - A switch moves the surface by at most the tolerance, so at 1 px it is under a pixel. A coarser switch needs a
   quarter of margin. If a 4090 clip shows flicker at the thresholds, add a hold time.
+
+## Render-thread cost (A9, 22 Dec)
+
+On A9 (891cb8a6) the bamboo meadow PT went from 96 to 144 ms with `tet_cages` on. The main-queue GPU profile stayed
+at 58 ms. `BERLENGA_TLAS_CPU_STATS` showed the cost on the render thread instead: geometry rows (one per TLAS entry,
+rebuilt and uploaded whole every frame) went from 963 k to 2.2 M, and their step (finalize) from 20.6 to 43.6 ms a
+frame. The TLAS doubled (481 to 982 MB). With cages off the meadow still builds 160 cages, because the capture budget
+is over (estimate 14.8 GB against 1 GB), so part of the 963 k is cage rows too.
+
+`RT_TLAS_ROWS` (printed with `BERLENGA_TLAS_CPU_STATS`) counts rows per caller. On the lavapipe grass bench nearly
+all rows were shared cage entries: every MultiMesh tile pushed the tets of every cage level once, although the cage
+pass writes one level's records per copy and most copies sat at the rigid level. Three fixes:
+
+- Rows only for levels in use. A tile pushes a level's rows when its first copy uses that level; a copy with its own
+  entries (it moves) pushes only its level's. `entry_base` sits the level's offset below its first row, since the
+  cage pass adds that offset.
+- Off-view copies (neither in view nor shadowing it, `_rest_view_sees()`) pick their level as if
+  `tet_cage_lod_off_view_scale` (8) times farther. This is the forest demo's `outOfFrustumDistanceMultiplier`
+  (default 8, forest_3_register_plants.comp.glsl): only bounce rays see such copies.
+- A new off-view copy starts at the rigid level; one in view starts at L0 as before, so it only ever gets coarser.

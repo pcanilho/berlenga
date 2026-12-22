@@ -3841,6 +3841,9 @@
 		<member name="rendering/pathtracing/tet_cage_lod" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], each moving copy traced through a tetrahedral cage ([member rendering/pathtracing/tet_cages]) uses the coarsest level of its cage whose motion stays within [member rendering/pathtracing/tet_cage_lod_pixel_error] of the finest one at its distance. A cage has its finest grid, grids with cells two and four times larger, and a rigid level: the whole mesh as one instance, moved with the cell nearest its bottom. Each level is measured every frame at the finest grid's corners and read back a few frames later, so a copy starts at the finest level. Fewer levels mean fewer TLAS instances, which makes the TLAS build and tracing cheaper. When disabled, every copy uses the finest level.
 		</member>
+		<member name="rendering/pathtracing/tet_cage_lod_off_view_scale" type="float" setter="" getter="" default="8.0">
+			With [member rendering/pathtracing/tet_cage_lod], copies that are outside the view and cast no shadow into it pick their cage level as if this many times farther away, since only bounce rays see them. [code]1.0[/code] treats them like copies in view.
+		</member>
 		<member name="rendering/pathtracing/tet_cage_lod_pixel_error" type="float" setter="" getter="" default="1.0">
 			The error, in pixels at the copy's distance, that [member rendering/pathtracing/tet_cage_lod] allows a coarser cage level against the finest one.
 		</member>

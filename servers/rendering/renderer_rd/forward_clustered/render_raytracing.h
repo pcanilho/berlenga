@@ -2091,6 +2091,7 @@ private:
 		LocalVector<RID> tet_blas;
 		LocalVector<RT_GeometryData> tet_geometry; // surface.geometry narrowed to each tet's triangles.
 		LocalVector<Vector3> tet_center; // Rest centroid of each tet, in mesh space.
+		AABB rest_aabb; // The cage's corners at rest, in mesh space: the box the LOD pick tests against the view.
 		// Animation: the cage's corners as a point mesh carrying their nearest mesh vertex's vertex() inputs, padded to
 		// whole triangles for the capture draw; four corners and the rest inverse (3x4, mesh space to the tet's unit
 		// frame) per tet.
@@ -2193,13 +2194,19 @@ private:
 	static_assert(sizeof(CageJob) == 96, "Must match Job in tet_cage_transforms.glsl.");
 	LocalVector<CageJob> cage_jobs;
 	uint32_t cage_record_count = 0; // Records in this view's cage block.
+	uint32_t cage_record_count_last = 0; // The last TLAS build's cage tet records (RT_CAGE_LOD_STATS).
+	uint64_t cage_jobs_by_level[4] = {}; // RT_CAGE_LOD_STATS: cage jobs and their tet records per level since the last line.
+	uint64_t cage_records_by_level[4] = {};
+	uint64_t cage_off_view_jobs_by_level[4] = {}; // Of those, the copies neither in view nor shadowing it.
 	uint32_t cage_records_size = 0; // Bytes of one record in cage_records_buffer (the driver's instance record size).
 	// Tet entries shared by every record of a MultiMesh surface, by (surface, mirrored): their first entry.
+	// Shared entries per surface, mirroring and level: a level's rows are pushed when its first copy uses it.
 	struct CageEntryKey {
 		const void *surf = nullptr;
 		bool mirrored = false;
-		bool operator==(const CageEntryKey &p_other) const { return surf == p_other.surf && mirrored == p_other.mirrored; }
-		static uint32_t hash(const CageEntryKey &p_key) { return hash_murmur3_one_64(uint64_t(p_key.surf), uint32_t(p_key.mirrored)); }
+		uint32_t level = 0;
+		bool operator==(const CageEntryKey &p_other) const { return surf == p_other.surf && mirrored == p_other.mirrored && level == p_other.level; }
+		static uint32_t hash(const CageEntryKey &p_key) { return hash_murmur3_one_64(uint64_t(p_key.surf), uint32_t(p_key.mirrored) | (p_key.level << 1)); }
 	};
 	HashMap<CageEntryKey, uint32_t, CageEntryKey> cage_shared_entries;
 	LocalVector<uint32_t> cage_table_corners; // Scratch for the shared tet table.
@@ -2224,12 +2231,15 @@ private:
 	};
 	HashMap<uint64_t, CageLod> cage_lod_levels;
 	LocalVector<uint64_t> cage_job_keys; // Per job this view.
+	LocalVector<float> cage_job_scales; // Per job this view: its tolerance factor.
+	float cage_lod_off_view_scale = 1.0f; // rendering/pathtracing/tet_cage_lod_off_view_scale.
 	struct CageLodReadback {
 		uint64_t ticket = 0;
 		PackedByteArray data;
 	};
 	struct CageLodPending {
 		LocalVector<uint64_t> keys;
+		LocalVector<float> scales; // Per job: its tolerance factor (tet_cage_lod_off_view_scale when off view, else 1).
 		float tolerance = 0.0f;
 	};
 	HashMap<uint64_t, CageLodPending> cage_lod_pending;
@@ -3015,8 +3025,15 @@ public:
 	const CageCapture *get_cage_capture(const void *p_surf, const LocalVector<RTCaptureRequest> &p_requests) const;
 	// Adds the tets of p_cage as records of the cage block, animated from its corners captured for drawn instance
 	// p_drawn_instance; p_capture_to_world takes capture space to world space. Their custom indices start at
-	// p_entry_base; p_mask, p_sbt_offset and p_flags as the CPU's records take them. Returns the job's first record.
-	uint32_t add_cage_job(const void *p_surf, const RTCageSurface &p_cage, const CageCapture &p_capture, uint32_t p_drawn_instance, const Transform3D &p_capture_to_world, uint32_t p_entry_base,
+	// p_entry_base (that of L0's first tet, as the cage pass adds each level's offset in the cage); p_mask, p_sbt_offset
+	// and p_flags as the CPU's records take them; p_pick from pick_cage_level(). Returns the job's first record.
+	struct CageLevelPick {
+		uint32_t level = 0;
+		bool off_view = false; // Neither in view nor shadowing it.
+	};
+	// The level copy p_drawn_instance of p_surf traces at this view; p_world_box bounds it at rest, for the view test.
+	CageLevelPick pick_cage_level(const void *p_surf, const RTCageSurface &p_cage, uint32_t p_drawn_instance, const AABB &p_world_box);
+	uint32_t add_cage_job(const void *p_surf, const RTCageSurface &p_cage, const CageCapture &p_capture, uint32_t p_drawn_instance, const Transform3D &p_capture_to_world, const CageLevelPick &p_pick, uint32_t p_entry_base,
 			uint8_t p_mask, uint32_t p_sbt_offset, uint32_t p_flags, uint32_t p_mm_record);
 	bool has_cage_gpu_records() const { return cage_gpu_records; }
 	bool has_mm_gpu_records() const { return mm_gpu_records; }
