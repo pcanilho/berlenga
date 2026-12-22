@@ -55,12 +55,18 @@ struct RTSchedulerItem {
 	// Nonzero: items of one group are updated or held together, under their summed triangles (the surfaces of one
 	// assembly, whose parts must not lag the owner records they follow). The id only has to be unique per frame.
 	uint32_t group = 0;
-	// A particle system: under RT_BLAS_UPDATE_AUTO it is rebuilt whenever the budget allows and refitted only when it
-	// doesn't. Dead particles are collapsed triangles (rt_capture_inc.glsl), so a refit tree is built around the
-	// particles alive at its last build, and one emitted since may trace badly or, on some drivers, not at all (NVIDIA's
-	// RTX best practices: rebuild particle BLASes rather than refit degenerate dead ones; issue #642).
+	// A particle system: unless its BLAS update mode is REFIT it is rebuilt every frame, outside the budgets, as cluster
+	// BLASes are (rt_particles_rebuild_every_frame()). Its particles are born, die and travel anywhere each frame, so a
+	// refit tree, which keeps the topology and dead slots of its last build, traces them badly or not at all (NVIDIA's
+	// RTX best practices: rebuild particle BLASes rather than refit, with dead particles left out; issue #642).
 	bool particles = false;
 };
+
+// Whether a particle item is rebuilt every frame: then its dead particles can be inactive primitives (NaN), which a
+// build leaves out of the tree, as the Vulkan spec keeps them inactive only through updates, never needed here.
+constexpr bool rt_particles_rebuild_every_frame(bool p_particles, RSE::RTBlasUpdate p_blas_update) {
+	return p_particles && p_blas_update != RSE::RT_BLAS_UPDATE_REFIT;
+}
 
 constexpr RSE::RTBlasUpdate rt_resolve_blas_update(RSE::RTBlasUpdate p_instance, RSE::RTBlasUpdate p_shader) {
 	return p_instance != RSE::RT_BLAS_UPDATE_AUTO ? p_instance : p_shader;
