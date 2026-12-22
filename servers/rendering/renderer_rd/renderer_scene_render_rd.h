@@ -36,6 +36,7 @@
 #include "servers/rendering/renderer_rd/effects/debug_effects.h"
 #include "servers/rendering/renderer_rd/effects/depth_reconstruct.h"
 #include "servers/rendering/renderer_rd/effects/fsr.h"
+#include "servers/rendering/renderer_rd/effects/gsr.h"
 #include "servers/rendering/renderer_rd/effects/luminance.h"
 #include "servers/rendering/renderer_rd/effects/resolve.h"
 #include "servers/rendering/renderer_rd/effects/smaa.h"
@@ -70,6 +71,7 @@ protected:
 	RendererRD::SMAA *smaa = nullptr;
 	RendererRD::ToneMapper *tone_mapper = nullptr;
 	RendererRD::FSR *fsr = nullptr;
+	RendererRD::GSR *gsr = nullptr;
 	RendererRD::VRS *vrs = nullptr;
 	RendererRD::SmokeShadow *smoke_shadow = nullptr; // docs/ideas/smoke-shadows-six-way.md
 	const SmokeShadowCaster *smoke_shadow_casters = nullptr; // set_smoke_shadow_casters(), for the next render_scene()

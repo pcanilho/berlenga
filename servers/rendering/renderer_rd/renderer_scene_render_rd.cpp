@@ -534,10 +534,24 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 	if (can_use_effects) {
 		if (scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR) {
 			spatial_upscaler = fsr;
+		} else if (scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_GSR) {
+			spatial_upscaler = gsr;
 		} else if (scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_SPATIAL) {
 #if METAL_ENABLED
 			spatial_upscaler = mfx_spatial;
 #endif
+		}
+	}
+	// Dynamic resolution under a spatial upscaler (Mobile, docs/ideas/mobile-thermal-scaling.md): the frame is the
+	// render size's part of the internal buffers. The tonemap draws that part and the upscaler reads it; while the
+	// part is the output size, nothing is upscaled.
+	Rect2i spatial_part;
+	if (spatial_upscaler && rb->get_view_count() == 1) {
+		const Size2i render_size = rb->get_render_size();
+		if (render_size == target_size && rb->get_internal_size() == target_size) {
+			spatial_upscaler = nullptr;
+		} else if (render_size.x > 0 && render_size.y > 0 && render_size != rb->get_internal_size()) {
+			spatial_part = Rect2i(Point2i(), render_size);
 		}
 	}
 
@@ -920,6 +934,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 			RID dest_texture = rb->create_texture(SNAME("Tonemapper"), SNAME("destination"), dest_fb_format, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT, RD::TEXTURE_SAMPLES_1, Size2i(), 0, 1, true, true);
 			dest_fb = FramebufferCacheRD::get_singleton()->get_cache(dest_texture);
 			tonemap.dest_texture_size = rb->get_internal_size();
+			tonemap.dest_region = spatial_part;
 		} else {
 			// If we do a nearest or bilinear upscale, we just render into our render target and our shader will upscale automatically.
 			// Target size in this case is lying as we never get our real target size communicated.
@@ -2198,9 +2213,10 @@ void RendererSceneRenderRD::init() {
 	if (can_use_vrs) {
 		vrs = memnew(RendererRD::VRS);
 	}
-	if (can_use_storage) {
-		fsr = memnew(RendererRD::FSR);
-	}
+	// FSR 1 reads the tonemapped frame through a sampler and writes its own image and the render target, both made
+	// with storage use, so it runs on the Mobile renderer too (docs/ideas/mobile-thermal-scaling.md).
+	fsr = memnew(RendererRD::FSR);
+	gsr = memnew(RendererRD::GSR);
 #ifdef METAL_ENABLED
 	mfx_spatial = memnew(RendererRD::MFXSpatialEffect);
 #endif
@@ -2241,6 +2257,10 @@ RendererSceneRenderRD::~RendererSceneRenderRD() {
 	}
 	if (fsr) {
 		memdelete(fsr);
+	}
+	if (gsr) {
+		memdelete(gsr);
+		gsr = nullptr;
 	}
 #ifdef METAL_ENABLED
 	if (mfx_spatial) {

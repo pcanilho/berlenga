@@ -1036,6 +1036,60 @@ void RenderForwardMobile::_volumetric_fog_update(RenderDataRD *p_render_data) {
 	RD::get_singleton()->draw_command_end_label();
 }
 
+// Why this frame keeps the whole internal size (docs/ideas/mobile-thermal-scaling.md), or nullptr when the passes may
+// draw the render size's part. Each reason reads or writes a buffer at the whole size, or is a pass not given the part.
+const char *RenderForwardMobile::_dynamic_render_size_hold_reason(const RenderDataRD *p_render_data, bool p_depth_override) {
+	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
+	const RID env = p_render_data->environment;
+	if (rb->get_view_count() != 1 || p_render_data->scene_data->view_count != 1) {
+		return "several views";
+	}
+	if (rb->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED) {
+		return "MSAA";
+	}
+	if (scene_state.used_screen_texture || global_surface_data.screen_texture_used) {
+		return "a shader reads the screen texture";
+	}
+	if (scene_state.used_depth_texture || global_surface_data.depth_texture_used) {
+		return "a shader reads the depth texture";
+	}
+	if (p_render_data->scene_data->calculate_motion_vectors || p_depth_override) {
+		return "motion vectors or a depth override";
+	}
+	if (rb->has_texture(RB_SCOPE_VRS, RB_TEXTURE)) {
+		return "variable rate shading";
+	}
+	if (rb->get_screen_space_aa() != RSE::VIEWPORT_SCREEN_SPACE_AA_DISABLED) {
+		return "screen-space anti-aliasing";
+	}
+	if (rb->has_custom_data(RB_SCOPE_SDFGI)) {
+		return "SDFGI";
+	}
+	if (get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_DISABLED) {
+		return "a debug draw";
+	}
+	if (p_render_data->render_region != Rect2i()) {
+		return "a render region";
+	}
+	if (is_environment(env)) {
+		if (environment_get_glow_enabled(env)) {
+			return "glow";
+		}
+		if (environment_get_background(env) == RSE::ENV_BG_CANVAS) {
+			return "a canvas background";
+		}
+	}
+	if (RSG::camera_attributes->camera_attributes_uses_dof(p_render_data->camera_attributes)) {
+		return "depth of field";
+	}
+	for (int t = 0; t < RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_MAX; t++) {
+		if (_has_compositor_effect(RSE::CompositorEffectCallbackType(t), p_render_data)) {
+			return "a compositor effect";
+		}
+	}
+	return nullptr;
+}
+
 void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color &p_default_bg_color) {
 	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
 	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
@@ -1044,8 +1098,6 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 
 	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
 	ERR_FAIL_COND(rb.is_null());
-	// Dynamic resolution (docs/ideas/dynamic-resolution.md) is Forward+ only: this renderer draws the whole size.
-	rb->set_dynamic_render_size_blocked(true);
 
 	Ref<RenderBufferDataForwardMobile> rb_data;
 	if (rb->has_custom_data(RB_SCOPE_MOBILE)) {
@@ -1263,6 +1315,30 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 		ERR_FAIL(); //bug?
 	}
 
+	// Dynamic resolution (docs/ideas/mobile-thermal-scaling.md): under a spatial upscaler that reads a part of its
+	// input, the passes draw the render size's part of the internal-size buffers, with the scene data's screen size set
+	// to the render size, so the part is the frame a buffer of that size would give. Features that read or write the
+	// whole buffers hold the internal size.
+	Size2i render_size = screen_size;
+	if (rb_data.is_valid() && !is_reflection_probe) {
+		const char *reason = _dynamic_render_size_hold_reason(p_render_data, has_depth_texture_override);
+		rb->set_dynamic_render_size_blocked(reason != nullptr);
+		static const char *last_reason = nullptr;
+		if (reason && reason != last_reason && rb->get_render_size() != rb->get_internal_size()) {
+			print_verbose(vformat("DYNRES held at the internal size: %s (docs/ideas/mobile-thermal-scaling.md).", reason));
+		}
+		last_reason = reason;
+		if (!reason) {
+			render_size = rb->get_render_size();
+			if (render_size.x <= 0 || render_size.y <= 0) {
+				render_size = screen_size;
+			}
+			if (render_size != screen_size) {
+				p_render_data->render_region = Rect2i(Point2i(), render_size);
+			}
+		}
+	}
+
 	if (render_target.is_valid()) {
 		// Set subsampled images as not allowed on this render target, if we are using incompatible rendering features.
 		texture_storage->render_target_set_subsampled_allowed(render_target, using_subpass_post_process);
@@ -1290,7 +1366,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 
 	RD::get_singleton()->draw_command_begin_label("Render Setup");
 
-	_setup_environment(p_render_data, is_reflection_probe, screen_size, screen_size, p_default_bg_color, false);
+	_setup_environment(p_render_data, is_reflection_probe, render_size, render_size, p_default_bg_color, false);
 
 	// May have changed due to the above (light buffer enlarged, as an example).
 	_update_render_base_uniform_set();
@@ -1472,7 +1548,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 		// Shadow pass can change the base uniform set samplers.
 		_update_render_base_uniform_set();
 
-		_setup_environment(p_render_data, is_reflection_probe, screen_size, screen_size, p_default_bg_color, p_render_data->render_buffers.is_valid());
+		_setup_environment(p_render_data, is_reflection_probe, render_size, render_size, p_default_bg_color, p_render_data->render_buffers.is_valid());
 
 		if (merge_transparent_pass && using_subpass_post_process) {
 			RENDER_TIMESTAMP("Render Opaque + Transparent + Tonemap");
@@ -4096,6 +4172,12 @@ RenderForwardMobile::RenderForwardMobile() {
 	scene_shader.init(defines);
 
 	volumetric_fog_supported = GLOBAL_GET("rendering/environment/volumetric_fog/mobile/enabled");
+	if (volumetric_fog_supported && !RD::get_singleton()->texture_is_format_supported_for_usage(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT)) {
+		// The froxel volumes are RGBA16F storage images, sampled by the scene and sky shaders (RendererRD::Fog); the
+		// density atomics fall back to storage buffers on their own (docs/ideas/mobile-volumetric-fog.md).
+		WARN_PRINT("Volumetric fog on the Mobile renderer needs RGBA16F storage images, which this device lacks: the fog stays off (rendering/environment/volumetric_fog/mobile/enabled).");
+		volumetric_fog_supported = false;
+	}
 	if (volumetric_fog_supported) {
 		fog_cluster_shared = memnew(ClusterBuilderSharedDataRD);
 	}
