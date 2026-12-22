@@ -707,7 +707,7 @@
   {
    "name": "rendering/pathtracing/multimesh_cache_cpu_transforms",
    "type": "bool",
-   "default": "false",
+   "default": "true",
    "about": "When enabled, setting `MultiMesh.buffer` keeps a CPU-side mirror of the instance transform data in sync with the GPU buffer."
   },
   {
