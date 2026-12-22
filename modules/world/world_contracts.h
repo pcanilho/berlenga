@@ -719,6 +719,11 @@ public:
 	// a few metres (no texture detail); a: its porosity (0..1, how much water darkens it), or < 0 where it does not
 	// reach.
 	virtual Color contract_ground_albedo_at(const Vector3 &p_position) const = 0;
+	// The share of a plant density the ground's surface lets grow at the point (0 sealed paving .. 1 open ground), from
+	// a surface class map (docs/ideas/survey-terrain.md); < 0 where the producer has none.
+	virtual float contract_ground_plant_share_at(const Vector3 &p_position) const { return -1.0f; }
+	// The surveyed surface class code at the point (0..255); -1 where the producer has none.
+	virtual int contract_ground_surface_class_at(const Vector3 &p_position) const { return -1; }
 	virtual ~WorldGroundColorProvider() {}
 };
 
@@ -835,6 +840,8 @@ protected:
 	GDVIRTUAL1RC(Vector3, _coarse_cover_at, Vector3)
 	GDVIRTUAL1RC(PackedFloat32Array, _stones_near, Rect2)
 	GDVIRTUAL1RC(Color, _albedo_at, Vector3)
+	GDVIRTUAL1RC(float, _plant_share_at, Vector3)
+	GDVIRTUAL1RC(int, _surface_class_at, Vector3)
 	GDVIRTUAL1RC(Vector2, _relief_at, Vector3)
 	GDVIRTUAL1RC(Vector2, _recess_at, Vector3)
 	GDVIRTUAL1RC(Vector2, _frost_sorted_at, Vector3)
@@ -883,6 +890,13 @@ public:
 	// (1 where a ground colour answers; the snow's cover alone over ground no colour knows; 0 nothing). Readers blend
 	// their own setting toward rgb by a. For the light the ground sends up: gas and haze over it.
 	Color albedo_at(const Vector3 &p_position) const;
+	// The share of a plant density the ground's surface lets grow at the point, by a surveyed surface class map
+	// (TerrainMaterial3D surface classes, docs/ideas/survey-terrain.md): 0 on sealed paving, 1 on open ground and
+	// where no producer knows. The first ground colour producer that knows the point answers. Thread-safe for the
+	// built-in producers.
+	float plant_share_at(const Vector3 &p_position) const;
+	// The surveyed surface class code at the point (0..255), -1 where none is known.
+	int surface_class_at(const Vector3 &p_position) const;
 	// The drawn ground's relief over the heightfield at the point's xz: x the height to add to the heightfield's (m),
 	// y its share (0..1). (0, 0) with no relief producer. GPU placers read terrain_relief_map (R height m, G share)
 	// over terrain_relief_rect instead.

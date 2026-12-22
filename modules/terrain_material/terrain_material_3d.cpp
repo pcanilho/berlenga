@@ -182,6 +182,84 @@ static const char *OVERLAY_MASK[TerrainMaterial3D::OVERLAY_MAX] = { "om.y", "om.
 static const Color LAYER_DEFAULT_COLORS[TerrainMaterial3D::LAYER_MAX] = {
 	Color(0.36, 0.35, 0.33), Color(0.41, 0.40, 0.37), Color(0.2, 0.22, 0.1), Color(0.28, 0.27, 0.16), Color(0.7, 0.62, 0.46)
 };
+static const char *SURFACE_NAMES[TerrainMaterial3D::SURFACE_MAX] = { "asphalt", "paving", "gravel", "concrete" };
+// The surface slots' defaults (docs/ideas/survey-terrain.md, item 1), sRGB of a measured mean solar reflectance: aged
+// asphalt 0.12 (new 0.05, 0.15-0.20 after some years: US EPA "Cool Pavements", Table 2), concrete pavers 0.23 in situ
+// (Karam et al. 2024, Table 3), gravel 0.20 (chip seal's, an exposed aggregate, EPA Table 2: no gravel measurement
+// found), aged portland cement concrete 0.30 (0.40 new, 0.25 after five years, EPA Table 2).
+static const Color SURFACE_DEFAULT_COLORS[TerrainMaterial3D::SURFACE_MAX] = {
+	Color(0.381, 0.381, 0.381), Color(0.53, 0.513, 0.497), Color(0.505, 0.483, 0.445), Color(0.59, 0.584, 0.567)
+};
+// Porosity (how much water darkens it, the wetness model's input): dense asphalt is mixed to 4% air voids (AASHTO R 35),
+// concrete a little more open at its face, pavers wet through their sand joints, loose crushed gravel 35-45% voids
+// (ASTM C29).
+static const float SURFACE_DEFAULT_POROSITY[TerrainMaterial3D::SURFACE_MAX] = { 0.05f, 0.15f, 0.4f, 0.1f };
+
+// The surface slots the class table uses (bit per slot), so the shader holds only those layers' code.
+int TerrainMaterial3D::_used_surfaces() const {
+	if (class_targets.is_null()) {
+		return 0;
+	}
+	int used = 0;
+	for (int i = 0; i < surface_classes.size(); i++) {
+		const int t = surface_classes[i];
+		if (t >= TARGET_ASPHALT && t < TARGET_MAX) {
+			used |= 1 << (t - TARGET_ASPHALT);
+		}
+	}
+	return used;
+}
+
+// The surface class map's code in the fragment (docs/ideas/survey-terrain.md, item 1), at the tokens the fragment
+// leaves for it; none of it without a map, so a material without one compiles as before.
+void TerrainMaterial3D::_surface_class_code(String &r_code, int p_used) const {
+	const bool on = class_targets.is_valid();
+	const bool tint = surface_tint_texture.is_valid();
+	String decl, vt, apply, riser, eval, mean, blend, tintc, sground;
+	if (on || tint) {
+		decl = "\tfloat tm_sf_b = 0.0; // the surface slots' share of the blend\n";
+	}
+	if (on) {
+		// Pages hold the blend but not the slots' share: the class map again, for the effects that keep off sealed ground.
+		vt = "\t\t\t\t{\n\t\t\t\t\tvec4 sc_n, sc_f;\n\t\t\t\t\tfloat sc_s, sc_r;\n\t\t\t\t\ttm_surface_class(wp, tm_fp0, sc_n, sc_s, sc_f, sc_r);\n"
+			 "\t\t\t\t\ttm_sf_b = clamp(dot(sc_f, vec4(1.0)), 0.0, 1.0);\n\t\t\t\t\tw[2] *= 1.0 - tm_sf_b;\n\t\t\t\t}\n";
+		// A mapped class takes its share from the rules (their weights times what the map leaves them), plus its own.
+		apply = "\tvec4 tm_sfw = vec4(0.0);\n\t{\n\t\tvec4 sc_n;\n\t\tfloat sc_s, sc_r;\n\t\ttm_surface_class(wp, tm_fp0, sc_n, sc_s, tm_sfw, sc_r);\n"
+				"\t\tw[0] = w[0] * sc_r + sc_n.x;\n\t\tw[1] = w[1] * sc_r + sc_n.y;\n\t\tw[2] = w[2] * sc_r + sc_n.z;\n\t\tw[3] = w[3] * sc_r + sc_n.w;\n\t\tw[4] = w[4] * sc_r + sc_s;\n\t}\n";
+		// Risers are rock whatever lies on the tread, paving too.
+		riser = "\t\t\tw[0] += dot(tm_sfw, vec4(tm_riser));\n\t\t\ttm_sfw *= 1.0 - tm_riser;\n";
+		sground = "(1.0 - tm_sf_b) * ";
+		for (int i = 0; i < SURFACE_MAX; i++) {
+			if (!(p_used & (1 << i))) {
+				continue;
+			}
+			const String n = String("sf_") + SURFACE_NAMES[i];
+			const char *ch = "xyzw";
+			const String k = itos(i);
+			eval += vformat("\tvec3 tm_sfa%s = vec3(0.0);\n\tfloat tm_sfr%s = 1.0;\n\tvec3 tm_sfd%s = vec3(0.0);\n\tfloat tm_sfh%s = -1e9;\n", k, k, k, k);
+			eval += vformat("\tif (tm_sfw.%c > 1e-3) {\n\t\tfloat h;\n\t\ttm_%s(wp, tm_pn, cliff, tm_dpx, tm_dpy, tm_lc, tm_lc_dn, tm_sfa%s, tm_sfr%s, tm_sfd%s, h);\n\t\ttm_sfh%s = tm_sfw.%c + h * tm_blend_depth * 2.0;\n\t\ttop = max(top, tm_sfh%s);\n\t}\n", ch[i], n, k, k, k, k, ch[i], k);
+			blend += vformat("\t{\n\t\tfloat b = tm_sfw.%c > 1e-3 ? max(tm_sfh%s - top + tm_hb_depth, 0.0) : 0.0;\n\t\ttotal += b;\n\t\talbedo += tm_sfa%s * b;\n\t\trough += tm_sfr%s * b;\n\t\tdn += tm_sfd%s * b;\n\t\tporosity += tm_%s_porosity * b;\n\t\ttm_sf_b += b;\n", ch[i], k, k, k, k, n);
+			if (tint) {
+				blend += vformat("\t\ttm_tmean += tm_%s_tint_mean * b;\n", n);
+			}
+			blend += "\t}\n";
+		}
+		tintc += "\ttm_sf_b /= total;\n";
+	}
+	if (tint) {
+		// The tint map (OMPV's colour map; aerial imagery): the blend keeps its detail and its mean becomes the map's colour.
+		String means;
+		for (int i = 0; i < LAYER_MAX; i++) {
+			means += String(i ? ", " : "") + "tm_" + LAYER_NAMES[i] + "_tint_mean";
+		}
+		eval = "\tvec3 tm_tmean = vec3(0.0);\n\tvec3 tm_lmean[5] = vec3[5](" + means + ");\n" + eval;
+		mean = "\t\ttm_tmean += tm_lmean[i] * b;\n";
+		tintc += "\t{\n\t\tvec4 st = tm_surface_tint(wp, tm_fp0);\n\t\tif (st.a > 0.0) {\n\t\t\tvec3 m = tm_tmean / total;\n"
+				 "\t\t\talbedo *= mix(vec3(1.0), clamp(st.rgb / max(m, vec3(1e-3)), vec3(0.0), vec3(4.0)), clamp(st.a, 0.0, 1.0));\n\t\t}\n\t}\n";
+	}
+	r_code = r_code.replace("TM_SC_DECL", decl).replace("TM_SC_VT", vt).replace("TM_SC_APPLY", apply).replace("TM_SC_RISER", riser);
+	r_code = r_code.replace("TM_SC_EVAL", eval).replace("TM_SC_MEAN", mean).replace("TM_SC_BLEND", blend).replace("TM_SC_TINT", tintc).replace("TM_SC_SGROUND", sground);
+}
 
 String TerrainMaterial3D::_generate_shader_code() const {
 	String c;
@@ -541,6 +619,41 @@ float tm_gc_grain(vec2 p_world, float s, float cover, out float tone, out vec3 g
 		}
 		if (l.is_valid() && l->get_height_texture().is_valid()) {
 			c += vformat("uniform sampler2D tm_%s_height_tex : hint_default_black, filter_linear_mipmap, repeat_enable;\n", LAYER_NAMES[i]);
+		}
+	}
+	// The surface class map (docs/ideas/survey-terrain.md, item 1): the targets' index map, with mips by the most common
+	// target (_rebuild_class_targets), the surface slots its table uses, and the tint map.
+	const int sf_used = _used_surfaces();
+	if (class_targets.is_valid()) {
+		c += "uniform sampler2D tm_sc_map : filter_nearest_mipmap, repeat_disable;\nuniform vec4 tm_sc_rect = vec4(0.0, 0.0, 1.0, 1.0);\n";
+		for (int i = 0; i < SURFACE_MAX; i++) {
+			if (!(sf_used & (1 << i))) {
+				continue;
+			}
+			const Ref<TerrainMaterialLayer> &l = surfaces[i];
+			const String n = String("sf_") + SURFACE_NAMES[i];
+			c += vformat("uniform vec4 tm_%s_color : source_color = vec4(1.0);\nuniform float tm_%s_roughness = 0.9;\nuniform float tm_%s_normal = 1.0;\nuniform float tm_%s_scale = 0.25;\nuniform float tm_%s_porosity = 0.1;\n", n, n, n, n, n);
+			if (l.is_valid() && l->get_albedo_texture().is_valid()) {
+				c += vformat("uniform sampler2D tm_%s_albedo_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;\nuniform vec3 tm_%s_albedo_mean = vec3(1.0);\n", n, n);
+			}
+			if (l.is_valid() && l->get_normal_texture().is_valid()) {
+				c += vformat("uniform sampler2D tm_%s_normal_tex : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;\n", n);
+			}
+			if (l.is_valid() && l->get_roughness_texture().is_valid()) {
+				c += vformat("uniform sampler2D tm_%s_roughness_tex : hint_default_white, filter_linear_mipmap_anisotropic, repeat_enable;\nuniform float tm_%s_roughness_mean = 1.0;\n", n, n);
+			}
+			if (l.is_valid() && l->get_height_texture().is_valid()) {
+				c += vformat("uniform sampler2D tm_%s_height_tex : hint_default_black, filter_linear_mipmap, repeat_enable;\n", n);
+			}
+		}
+	}
+	if (surface_tint_texture.is_valid()) {
+		c += "uniform sampler2D tm_st_map : source_color, filter_linear_mipmap, repeat_disable;\nuniform vec4 tm_st_rect = vec4(0.0, 0.0, 1.0, 1.0);\n";
+		for (int i = 0; i < TARGET_MAX; i++) {
+			if (i >= TARGET_ASPHALT && !(sf_used & (1 << (i - TARGET_ASPHALT)))) {
+				continue;
+			}
+			c += vformat("uniform vec3 tm_%s_tint_mean = vec3(0.2);\n", i < LAYER_MAX ? String(LAYER_NAMES[i]) : String("sf_") + SURFACE_NAMES[i - TARGET_ASPHALT]);
 		}
 	}
 	for (int i = 0; i < OVERLAY_MAX; i++) {
@@ -1280,6 +1393,80 @@ vec2 tm_layer_common(vec3 p, vec3 n, vec3 dpx, vec3 dpy, out vec3 r_dn) {
 			c = c.replace("TM_CLIFF_SCAN", overlays[OVERLAY_CLIFF].is_valid() ? "clamp(om.x, 0.0, 1.0)" : "0.0"); // the cliff overlay's mask (OVERLAY_MASK)
 		}
 		c += "}\n";
+	}
+	// The surface class map's weights at a point (docs/ideas/survey-terrain.md, item 1): Activision's "one material per
+	// vertex" (Advances 2023). The four texels round the point, each weighed by its bilinear distance, repeated targets
+	// summed, the weights doubled and clamped to 1, so a class holds its whole texel but for a band at the edge where the
+	// height blend decides. The lookup is jittered by up to 0.35 texel (their distortion map; value noise here) so the
+	// edges do not follow the grid's steps, the jitter fading as a pixel spans texels; past that the mips (each the most
+	// common target of the four under it) are point sampled at the pixel's footprint, as theirs. cn: rock, scree, soil,
+	// alluvium; cs: sand; cf: the four surface slots; cr: what the rules keep (unmapped texels).
+	if (class_targets.is_valid()) {
+		c += R"(
+void tm_surface_class(vec3 wp, float fp, out vec4 cn, out float cs, out vec4 cf, out float cr) {
+	cn = vec4(0.0);
+	cs = 0.0;
+	cf = vec4(0.0);
+	cr = 1.0;
+	vec2 uv = (wp.xz - tm_sc_rect.xy) / tm_sc_rect.zw;
+	if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
+		return;
+	}
+	ivec2 sz0 = textureSize(tm_sc_map, 0);
+	float tx = tm_sc_rect.z / float(max(sz0.x, 1));
+	int lv = int(clamp(floor(log2(max(fp / tx, 1.0))), 0.0, float(textureQueryLevels(tm_sc_map) - 1)));
+	ivec2 sz = textureSize(tm_sc_map, lv);
+	float txl = tm_sc_rect.z / float(max(sz.x, 1));
+	vec2 f = uv * vec2(sz) - 0.5;
+	float jit = 0.35 * (1.0 - smoothstep(0.5 * txl, 2.0 * txl, fp));
+	if (jit > 0.0) {
+		f += (vec2(tm_vn(wp / txl + 3.0), tm_vn(wp / txl + 17.0)) - 0.5) * 2.0 * jit;
+	}
+	vec2 i0 = floor(f);
+	vec2 a = f - i0;
+	float wt[10] = float[10](0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+	for (int k = 0; k < 4; k++) {
+		ivec2 q = clamp(ivec2(i0) + ivec2(k & 1, k >> 1), ivec2(0), sz - 1);
+		int t = clamp(int(texelFetch(tm_sc_map, q, lv).r * 255.0 + 0.5), 0, 9);
+		wt[t] += ((k & 1) == 1 ? a.x : 1.0 - a.x) * ((k >> 1) == 1 ? a.y : 1.0 - a.y);
+	}
+	for (int i = 0; i < 10; i++) {
+		wt[i] = min(wt[i] * 2.0, 1.0);
+	}
+	cr = wt[0];
+	cn = vec4(wt[1], wt[2], wt[3], wt[4]);
+	cs = wt[5];
+	cf = vec4(wt[6], wt[7], wt[8], wt[9]);
+}
+)";
+		// The surface slots: layers like the natural ones, without overlays.
+		for (int i = 0; i < SURFACE_MAX; i++) {
+			if (!(sf_used & (1 << i))) {
+				continue;
+			}
+			const Ref<TerrainMaterialLayer> &l = surfaces[i];
+			const String n = String("sf_") + SURFACE_NAMES[i];
+			const bool has_a = l.is_valid() && l->get_albedo_texture().is_valid();
+			c += vformat("\nvoid tm_%s(vec3 p, vec3 n, bool cliff, vec3 dpx, vec3 dpy, vec2 lc, vec3 lc_dn, out vec3 albedo, out float rough, out vec3 dn, out float h) {\n", n);
+			c += "\tvec3 sd;\n\tfloat sr;\n\tvec3 sdn;\n\tfloat sh;\n";
+			c += scan_code(n, l, false);
+			c += vformat("\talbedo = tm_%s_color.rgb * sd;\n\trough = min(tm_%s_roughness * sr, 1.0);\n\tdn = sdn;\n\th = sh;\n", n, n);
+			c += has_a ? "\talbedo *= lc.x;\n" : "\talbedo *= lc.x * lc.y;\n\tdn += lc_dn;\n";
+			c += "}\n";
+		}
+	}
+	if (surface_tint_texture.is_valid()) {
+		// The tint map at the pixel's footprint (its mips), linear rgb and how much applies; none off the map.
+		c += R"(
+vec4 tm_surface_tint(vec3 wp, float fp) {
+	vec2 uv = (wp.xz - tm_st_rect.xy) / tm_st_rect.zw;
+	if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
+		return vec4(0.0);
+	}
+	float tx = tm_st_rect.z / float(max(textureSize(tm_st_map, 0).x, 1));
+	return textureLod(tm_st_map, uv, log2(max(fp / tx, 1.0)));
+}
+)";
 	}
 	// Sand with no normal texture of its own: the surface's grain-scale relief (sorted grains, impact pits, a few
 	// millimetres to some centimetres) as a bump from value noise with analytic derivatives (Quilez), three octaves,
@@ -2651,7 +2838,7 @@ void fragment() {
 	float tm_stone_b = 0.0; // rock and scree's share, for the salt bloom
 	float tm_rock_b = 0.0; // the rock layer's share, for the snow's facet rule
 	float tm_sand_dry = 1.0;
-	// The virtual texture (docs/ideas/terrain-virtual-texture.md): the blend read from its pages, baked by the bake
+TM_SC_DECL	// The virtual texture (docs/ideas/terrain-virtual-texture.md): the blend read from its pages, baked by the bake
 	// pass below. Faces steeper than max_slope keep the blend per pixel (side pages take the faces that look along x
 	// or z), and so does what the pages cannot hold: scree in parallax near the camera, moraine stones over the turf,
 	// ground opened by prints. The cliff and bank relief read pages (a depth check picks the right one of two
@@ -2704,7 +2891,7 @@ void fragment() {
 				w[4] = vt2.b;
 				w[2] = max(1.0 - vt2.r - vt2.g - vt2.b, 0.0);
 				w[3] = 0.0;
-			}
+TM_SC_VT			}
 		}
 	}
 	// Without a blend to fall back on (TM_VT_ANY) the blend is left out: in the bounce hit group (RAY_IS_PRIMARY false)
@@ -2841,7 +3028,7 @@ void fragment() {
 		w[i] *= 1.0 - sand;
 	}
 	w[4] = sand;
-	// Faces the surface itself stands steep on (cliff relief walls, joint and ledge risers, cut banks: the displaced
+TM_SC_APPLY	// Faces the surface itself stands steep on (cliff relief walls, joint and ledge risers, cut banks: the displaced
 	// faces' normal past some 55 degrees) are rock, whatever the heightfield under them says: no loose layer holds
 	// past its angle of repose (sand 34, scree 35 to 40, soil and alluvium less), and a riser drawn as the tread's
 	// alluvium or beach sand read as flat tan walls with no rock in them. The treads keep the heightfield's layer.
@@ -2854,7 +3041,7 @@ void fragment() {
 				w[i] *= 1.0 - tm_riser;
 			}
 			w[0] += moved;
-		}
+TM_SC_RISER		}
 	}
 	// Each layer present, then height blending (Mishkinis 2013): near a transition the layer standing higher in its
 	// height map wins, so stones poke through sand instead of a soft cross-fade.
@@ -2998,7 +3185,7 @@ void fragment() {
 		dns[4] = d;
 		hb[4] = w[4] + h * tm_blend_depth * 2.0;
 	}
-	for (int i = 0; i < 5; i++) {
+TM_SC_EVAL	for (int i = 0; i < 5; i++) {
 		top = max(top, hb[i]);
 	}
 	float total = 0.0;
@@ -3022,8 +3209,8 @@ void fragment() {
 		tm_sand_b = i == 4 ? b : tm_sand_b;
 		tm_stone_b += i < 2 ? b : 0.0;
 		tm_rock_b = i == 0 ? b : tm_rock_b;
-	}
-	total = max(total, 1e-5);
+TM_SC_MEAN	}
+TM_SC_BLEND	total = max(total, 1e-5);
 	tm_sand_b /= total;
 	tm_stone_b /= total;
 	tm_rock_b /= total;
@@ -3031,7 +3218,7 @@ void fragment() {
 	rough /= total;
 	dn /= total;
 	porosity /= total;
-	sn = normalize(wn + dn);
+TM_SC_TINT	sn = normalize(wn + dn);
 	tm_macro_n = wn;
 	if (tm_cl_p.w > 0.0 || tm_cl_n.w > 0.0 || tm_cl_kj > 0.0) {
 		// Cliff and bank relief: the face's normal per pixel (see tm_cl_normal), with the layers' own detail on top.
@@ -3447,7 +3634,7 @@ void fragment() {
 			vec2 st = textureLod(terrain_stand_map, suv, 0.0).rg;
 			vec2 sedge = min(suv, 1.0 - suv);
 			float sfade = smoothstep(0.0, 0.06, min(sedge.x, sedge.y));
-			float sground = (1.0 - w[0]) * (1.0 - w[4]) * smoothstep(0.55, 0.8, tm_macro_n.y) * sfade;
+			float sground = (1.0 - w[0]) * (1.0 - w[4]) * TM_SC_SGROUND smoothstep(0.55, 0.8, tm_macro_n.y) * sfade;
 			if (st.r > 0.0 && sground > 0.0) {
 				float tn = tm_vn(wp * vec3(2.2, 0.0, 2.2) + 31.0);
 				// A tread's edge is fairly sharp (the sward stands right up to it), ragged at two scales.
@@ -4054,6 +4241,7 @@ void fragment() {
 	c = c.replace("TM_VT_GATE", ground_deform_enabled ? "&& !ground_deform_patch && ground_deform_exposed(wp) <= 0.0" : "");
 	c = c.replace("TM_VT_SCREE_GATE", rock_detail_enabled ? "if (vt2.g > 1e-3 && !TM_VT_ANY) {\n\t\t\t\tfloat vt_blocks = tm_scree_blocks_distance > 0.0 ? smoothstep(0.8 * tm_scree_blocks_distance, tm_scree_blocks_distance, tm_cam_d) : 1.0;\n\t\t\t\ttm_vt = tm_vt && vt_blocks * (1.0 - smoothstep(0.03, 0.08, max(length(tm_dpx), length(tm_dpy)) / tm_rock_detail_scale)) <= 0.0;\n\t\t\t}" : "");
 	c = c.replace("TM_VT_ANY", vt_any);
+	_surface_class_code(c, sf_used);
 	// Setting rendering/terrain/material/compact_shader_loops (on): off, the loops written [[dont_unroll]] are left
 	// to the compiler, which may unroll them (the size before, for A/B).
 	if (!bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/material/compact_shader_loops", true))) {
@@ -4138,6 +4326,48 @@ void TerrainMaterial3D::_update_params() {
 			if (l->get_height_texture().is_valid()) {
 				set_shader_parameter("tm_" + n + "_height_tex", l->get_height_texture());
 			}
+		}
+	}
+	if (class_targets_texture.is_valid()) {
+		set_shader_parameter("tm_sc_map", class_targets_texture);
+		set_shader_parameter("tm_sc_rect", Vector4(surface_class_rect.position.x, surface_class_rect.position.y, MAX(surface_class_rect.size.x, real_t(1e-3)), MAX(surface_class_rect.size.y, real_t(1e-3))));
+		const int used = _used_surfaces();
+		for (int i = 0; i < SURFACE_MAX; i++) {
+			if (!(used & (1 << i))) {
+				continue;
+			}
+			const String n = String("tm_sf_") + SURFACE_NAMES[i];
+			const Ref<TerrainMaterialLayer> &l = surfaces[i];
+			set_shader_parameter(n + "_color", l.is_valid() ? l->get_color() : SURFACE_DEFAULT_COLORS[i]);
+			set_shader_parameter(n + "_roughness", l.is_valid() ? l->get_roughness() : 0.9f);
+			set_shader_parameter(n + "_normal", l.is_valid() ? l->get_normal_strength() : 1.0f);
+			set_shader_parameter(n + "_scale", 1.0f / (l.is_valid() ? l->get_tile_size() : 4.0f));
+			set_shader_parameter(n + "_porosity", l.is_valid() ? l->get_porosity() : SURFACE_DEFAULT_POROSITY[i]);
+			if (l.is_valid()) {
+				if (l->get_albedo_texture().is_valid()) {
+					set_shader_parameter(n + "_albedo_tex", l->get_albedo_texture());
+					const Color m = l->is_detail_only() ? l->get_albedo_mean() : Color(1, 1, 1);
+					set_shader_parameter(n + "_albedo_mean", Vector3(m.r, m.g, m.b));
+				}
+				if (l->get_normal_texture().is_valid()) {
+					set_shader_parameter(n + "_normal_tex", l->get_normal_texture());
+				}
+				if (l->get_roughness_texture().is_valid()) {
+					set_shader_parameter(n + "_roughness_tex", l->get_roughness_texture());
+					set_shader_parameter(n + "_roughness_mean", l->is_detail_only() ? l->get_roughness_mean() : 1.0f);
+				}
+				if (l->get_height_texture().is_valid()) {
+					set_shader_parameter(n + "_height_tex", l->get_height_texture());
+				}
+			}
+		}
+	}
+	if (surface_tint_texture.is_valid()) {
+		set_shader_parameter("tm_st_map", surface_tint_texture);
+		set_shader_parameter("tm_st_rect", Vector4(surface_tint_rect.position.x, surface_tint_rect.position.y, MAX(surface_tint_rect.size.x, real_t(1e-3)), MAX(surface_tint_rect.size.y, real_t(1e-3))));
+		for (int i = 0; i < TARGET_MAX; i++) {
+			const Color m = _layer_mean(i);
+			set_shader_parameter(vformat("tm_%s_tint_mean", i < LAYER_MAX ? String(LAYER_NAMES[i]) : String("sf_") + SURFACE_NAMES[i - TARGET_ASPHALT]), Vector3(m.r, m.g, m.b));
 		}
 	}
 	for (int i = 0; i < OVERLAY_MAX; i++) {
@@ -4290,6 +4520,310 @@ Ref<TerrainMaterialLayer> TerrainMaterial3D::get_overlay(Overlay p_overlay) cons
 	return overlays[p_overlay];
 }
 
+void TerrainMaterial3D::set_surface(Surface p_surface, const Ref<TerrainMaterialLayer> &p_value) {
+	ERR_FAIL_INDEX(p_surface, SURFACE_MAX);
+	const Callable cb = callable_mp(this, &TerrainMaterial3D::_layer_changed);
+	if (surfaces[p_surface].is_valid() && surfaces[p_surface]->is_connected(CoreStringName(changed), cb)) {
+		surfaces[p_surface]->disconnect(CoreStringName(changed), cb);
+	}
+	surfaces[p_surface] = p_value;
+	if (p_value.is_valid() && !p_value->is_connected(CoreStringName(changed), cb)) {
+		p_value->connect(CoreStringName(changed), cb);
+	}
+	_queue_update();
+}
+
+Ref<TerrainMaterialLayer> TerrainMaterial3D::get_surface(Surface p_surface) const {
+	ERR_FAIL_INDEX_V(p_surface, SURFACE_MAX, Ref<TerrainMaterialLayer>());
+	return surfaces[p_surface];
+}
+
+// The class codes turned into targets (target + 1, 0 none) once, with mips that keep, of each 2x2, the target most
+// texels hold (ties to the lower target): an index map cannot be averaged, so its coarser levels are point sampled
+// as Activision's are (docs/ideas/survey-terrain.md).
+void TerrainMaterial3D::_rebuild_class_targets() {
+	Ref<Image> codes, targets;
+	Ref<ImageTexture> tex;
+	if (surface_class_map.is_valid() && !surface_class_map->is_empty()) {
+		Ref<Image> src = surface_class_map->duplicate();
+		if (src->is_compressed()) {
+			src->decompress();
+		}
+		const int w = src->get_width();
+		const int h = src->get_height();
+		PackedByteArray cb;
+		cb.resize(w * h);
+		uint8_t *cw = cb.ptrw();
+		if (src->get_format() == Image::FORMAT_R8 || src->get_format() == Image::FORMAT_L8) {
+			const PackedByteArray d = src->get_data();
+			memcpy(cw, d.ptr(), w * h);
+		} else {
+			// The red channel holds the code, as an 8-bit value (a float image's red read as 0..255).
+			for (int y = 0; y < h; y++) {
+				for (int x = 0; x < w; x++) {
+					cw[y * w + x] = uint8_t(CLAMP(int(Math::round(src->get_pixel(x, y).r * 255.0f)), 0, 255));
+				}
+			}
+		}
+		codes = Image::create_from_data(w, h, false, Image::FORMAT_R8, cb);
+		uint8_t lut[256];
+		for (int i = 0; i < 256; i++) {
+			const int t = i < surface_classes.size() ? surface_classes[i] : TARGET_NONE;
+			lut[i] = uint8_t(t >= 0 && t < TARGET_MAX ? t + 1 : 0);
+		}
+		targets = Image::create_from_data(w, h, false, Image::FORMAT_R8, cb);
+		targets->generate_mipmaps();
+		{
+			PackedByteArray td = targets->get_data();
+			uint8_t *t = td.ptrw();
+			for (int i = 0; i < w * h; i++) {
+				t[i] = lut[cw[i]];
+			}
+			int64_t pofs = 0, psize = 0;
+			int pw = w, ph = h;
+			for (int m = 1; m < targets->get_mipmap_count() + 1; m++) {
+				int64_t ofs, size;
+				int mw, mh;
+				targets->get_mipmap_offset_size_and_dimensions(m, ofs, size, mw, mh);
+				for (int y = 0; y < mh; y++) {
+					for (int x = 0; x < mw; x++) {
+						int count[TARGET_MAX + 1] = {};
+						for (int k = 0; k < 4; k++) {
+							const int sx = MIN(2 * x + (k & 1), pw - 1);
+							const int sy = MIN(2 * y + (k >> 1), ph - 1);
+							count[t[pofs + sy * pw + sx]]++;
+						}
+						int best = 0;
+						for (int c = 1; c <= TARGET_MAX; c++) {
+							if (count[c] > count[best]) {
+								best = c;
+							}
+						}
+						t[ofs + y * mw + x] = uint8_t(best);
+					}
+				}
+				pofs = ofs;
+				psize = size;
+				pw = mw;
+				ph = mh;
+			}
+			(void)psize;
+			targets = Image::create_from_data(w, h, true, Image::FORMAT_R8, td);
+		}
+		tex = ImageTexture::create_from_image(targets);
+	}
+	{
+		RWLockWrite guard(class_lock);
+		class_codes = codes;
+		class_targets = targets;
+		class_targets_texture = tex;
+	}
+	if ((class_targets.is_valid() || surface_tint_texture.is_valid()) && !ground_color_registered) {
+		WorldContracts::register_ground_color(this);
+		ground_color_registered = true;
+	}
+	update_shader();
+	emit_changed(); // Landscape3D re-bakes its virtual texture's pages
+}
+
+void TerrainMaterial3D::set_surface_class_map(const Ref<Image> &p_map) {
+	surface_class_map = p_map;
+	_rebuild_class_targets();
+}
+
+void TerrainMaterial3D::set_surface_class_rect(const Rect2 &p_rect) {
+	surface_class_rect = p_rect;
+	_update_params();
+	emit_changed();
+}
+
+void TerrainMaterial3D::set_surface_classes(const PackedInt32Array &p_classes) {
+	surface_classes = p_classes;
+	if (surface_classes.size() > 256) {
+		surface_classes.resize(256);
+	}
+	_rebuild_class_targets();
+}
+
+void TerrainMaterial3D::set_surface_class(int p_code, SurfaceTarget p_target) {
+	ERR_FAIL_INDEX(p_code, 256);
+	ERR_FAIL_COND(p_target < TARGET_NONE || p_target >= TARGET_MAX);
+	const int old = surface_classes.size();
+	if (p_code >= old) {
+		surface_classes.resize(p_code + 1);
+		for (int i = old; i <= p_code; i++) {
+			surface_classes.set(i, TARGET_NONE);
+		}
+	}
+	surface_classes.set(p_code, p_target);
+	_rebuild_class_targets();
+}
+
+TerrainMaterial3D::SurfaceTarget TerrainMaterial3D::get_surface_class(int p_code) const {
+	return p_code >= 0 && p_code < surface_classes.size() ? SurfaceTarget(surface_classes[p_code]) : TARGET_NONE;
+}
+
+void TerrainMaterial3D::set_surface_tint_map(const Ref<Image> &p_map) {
+	surface_tint_map = p_map;
+	Ref<ImageTexture> tex;
+	if (p_map.is_valid() && !p_map->is_empty()) {
+		Ref<Image> img = p_map->duplicate();
+		if (img->is_compressed()) {
+			img->decompress();
+		}
+		img->convert(Image::FORMAT_RGBA8);
+		if (!img->has_mipmaps()) {
+			img->generate_mipmaps();
+		}
+		tex = ImageTexture::create_from_image(img);
+		RWLockWrite guard(class_lock);
+		tint_image = img;
+	} else {
+		RWLockWrite guard(class_lock);
+		tint_image.unref();
+	}
+	surface_tint_texture = tex;
+	if (tex.is_valid() && !ground_color_registered) {
+		WorldContracts::register_ground_color(this);
+		ground_color_registered = true;
+	}
+	update_shader();
+	emit_changed();
+}
+
+void TerrainMaterial3D::set_surface_tint_rect(const Rect2 &p_rect) {
+	surface_tint_rect = p_rect;
+	_update_params();
+	emit_changed();
+}
+
+void TerrainMaterial3D::set_surface_plant_share(Surface p_surface, float p_share) {
+	ERR_FAIL_INDEX(p_surface, SURFACE_MAX);
+	surface_plant_share[p_surface] = CLAMP(p_share, 0.0f, 1.0f);
+}
+
+float TerrainMaterial3D::get_surface_plant_share(Surface p_surface) const {
+	ERR_FAIL_INDEX_V(p_surface, SURFACE_MAX, 0.0f);
+	return surface_plant_share[p_surface];
+}
+
+// The shader's weights (tm_surface_class) at the base level, without its jitter. Caller holds class_lock.
+void TerrainMaterial3D::_class_weights_at(const Vector2 &p_xz, float r_weights[TARGET_MAX], float &r_rules) const {
+	for (int i = 0; i < TARGET_MAX; i++) {
+		r_weights[i] = 0.0f;
+	}
+	r_rules = 1.0f;
+	if (class_targets.is_null() || surface_class_rect.size.x <= 0.0f || surface_class_rect.size.y <= 0.0f) {
+		return;
+	}
+	const Vector2 uv = (p_xz - surface_class_rect.position) / surface_class_rect.size;
+	if (uv.x < 0.0f || uv.y < 0.0f || uv.x > 1.0f || uv.y > 1.0f) {
+		return;
+	}
+	const int w = class_targets->get_width();
+	const int h = class_targets->get_height();
+	const uint8_t *t = class_targets->ptr();
+	const float fx = uv.x * w - 0.5f;
+	const float fy = uv.y * h - 0.5f;
+	const int x0 = int(Math::floor(fx));
+	const int y0 = int(Math::floor(fy));
+	const float ax = fx - x0;
+	const float ay = fy - y0;
+	float wt[TARGET_MAX + 1] = {};
+	for (int k = 0; k < 4; k++) {
+		const int x = CLAMP(x0 + (k & 1), 0, w - 1);
+		const int y = CLAMP(y0 + (k >> 1), 0, h - 1);
+		wt[MIN(int(t[y * w + x]), int(TARGET_MAX))] += ((k & 1) ? ax : 1.0f - ax) * ((k >> 1) ? ay : 1.0f - ay);
+	}
+	r_rules = MIN(wt[0] * 2.0f, 1.0f);
+	for (int i = 0; i < TARGET_MAX; i++) {
+		r_weights[i] = MIN(wt[i + 1] * 2.0f, 1.0f);
+	}
+}
+
+// Caller holds class_lock. Linear rgb, a how much applies; a 0 off the map.
+Color TerrainMaterial3D::_tint_at(const Vector2 &p_xz) const {
+	if (tint_image.is_null() || surface_tint_rect.size.x <= 0.0f || surface_tint_rect.size.y <= 0.0f) {
+		return Color(0, 0, 0, 0);
+	}
+	const Vector2 uv = (p_xz - surface_tint_rect.position) / surface_tint_rect.size;
+	if (uv.x < 0.0f || uv.y < 0.0f || uv.x > 1.0f || uv.y > 1.0f) {
+		return Color(0, 0, 0, 0);
+	}
+	const int w = tint_image->get_width();
+	const int h = tint_image->get_height();
+	const float fx = CLAMP(uv.x * w - 0.5f, 0.0f, float(w - 1));
+	const float fy = CLAMP(uv.y * h - 0.5f, 0.0f, float(h - 1));
+	const int x0 = int(fx), y0 = int(fy);
+	const int x1 = MIN(x0 + 1, w - 1), y1 = MIN(y0 + 1, h - 1);
+	const float ax = fx - x0, ay = fy - y0;
+	const Color c = tint_image->get_pixel(x0, y0).lerp(tint_image->get_pixel(x1, y0), ax).lerp(tint_image->get_pixel(x0, y1).lerp(tint_image->get_pixel(x1, y1), ax), ay);
+	const Color l = c.srgb_to_linear();
+	return Color(l.r, l.g, l.b, c.a);
+}
+
+// A target's mean albedo (linear) as its layer function draws it from afar; a: its porosity.
+Color TerrainMaterial3D::_layer_mean(int p_target) const {
+	const bool natural = p_target < LAYER_MAX;
+	const Ref<TerrainMaterialLayer> &l = natural ? layers[p_target] : surfaces[p_target - TARGET_ASPHALT];
+	Color c = l.is_valid() ? l->get_color() : (natural ? LAYER_DEFAULT_COLORS[p_target] : SURFACE_DEFAULT_COLORS[p_target - TARGET_ASPHALT]);
+	c = c.srgb_to_linear();
+	if (l.is_valid() && l->get_albedo_texture().is_valid() && !l->is_detail_only()) {
+		// The scan is the colour (tinted by the layer's): its own mean.
+		const Color m = l->get_albedo_mean();
+		c = Color(c.r * m.r, c.g * m.g, c.b * m.b);
+	}
+	c.a = l.is_valid() ? l->get_porosity() : (natural ? 0.7f : SURFACE_DEFAULT_POROSITY[p_target - TARGET_ASPHALT]);
+	return c;
+}
+
+int TerrainMaterial3D::get_surface_class_at(const Vector3 &p_position) const {
+	RWLockRead guard(class_lock);
+	if (class_codes.is_null() || surface_class_rect.size.x <= 0.0f || surface_class_rect.size.y <= 0.0f) {
+		return -1;
+	}
+	const Vector2 uv = (Vector2(p_position.x, p_position.z) - surface_class_rect.position) / surface_class_rect.size;
+	if (uv.x < 0.0f || uv.y < 0.0f || uv.x > 1.0f || uv.y > 1.0f) {
+		return -1;
+	}
+	const int w = class_codes->get_width();
+	const int h = class_codes->get_height();
+	const int x = CLAMP(int(uv.x * w), 0, w - 1);
+	const int y = CLAMP(int(uv.y * h), 0, h - 1);
+	return class_codes->ptr()[y * w + x];
+}
+
+PackedFloat32Array TerrainMaterial3D::get_surface_weights_at(const Vector3 &p_position) const {
+	float wt[TARGET_MAX];
+	float rules;
+	{
+		RWLockRead guard(class_lock);
+		_class_weights_at(Vector2(p_position.x, p_position.z), wt, rules);
+	}
+	PackedFloat32Array out;
+	out.resize(TARGET_MAX + 1);
+	for (int i = 0; i < TARGET_MAX; i++) {
+		out.set(i, wt[i]);
+	}
+	out.set(TARGET_MAX, rules);
+	return out;
+}
+
+float TerrainMaterial3D::get_surface_plant_share_at(const Vector3 &p_position) const {
+	float wt[TARGET_MAX];
+	float rules;
+	{
+		RWLockRead guard(class_lock);
+		_class_weights_at(Vector2(p_position.x, p_position.z), wt, rules);
+	}
+	float total = rules, grow = rules;
+	for (int i = 0; i < TARGET_MAX; i++) {
+		total += wt[i];
+		grow += wt[i] * (i < LAYER_MAX ? 1.0f : surface_plant_share[i - TARGET_ASPHALT]);
+	}
+	return total > 1e-6f ? grow / total : 1.0f;
+}
+
 // A scan's map from a file (no import: the art folders are .gdignore'd), mipmapped; grey keeps only its luminance
 // (a green grass scan as the fibre detail of straw, whose colour the layer sets).
 static Ref<Texture2D> _tm_scan_texture(const String &p_path, bool p_normal, bool p_grey) {
@@ -4331,9 +4865,15 @@ int TerrainMaterial3D::load_scan_set(const String &p_dir, const PackedStringArra
 	for (const String &sec : sections) {
 		int layer = -1;
 		int overlay = -1;
+		int surface = -1;
 		for (int i = 0; i < LAYER_MAX; i++) {
 			if (sec == LAYER_NAMES[i]) {
 				layer = i;
+			}
+		}
+		for (int i = 0; i < SURFACE_MAX; i++) {
+			if (sec == SURFACE_NAMES[i]) {
+				surface = i;
 			}
 		}
 		for (int i = 0; i < OVERLAY_MAX; i++) {
@@ -4344,7 +4884,7 @@ int TerrainMaterial3D::load_scan_set(const String &p_dir, const PackedStringArra
 		if (cfg->has_section_key(sec, "system")) {
 			continue; // another system's scan (system="rocks": stones and caves), read by that system's own loader
 		}
-		if (layer < 0 && overlay < 0) {
+		if (layer < 0 && overlay < 0 && surface < 0) {
 			WARN_PRINT(vformat("TerrainMaterial3D: unknown slot [%s] in %s.", sec, cfg_path));
 			continue;
 		}
@@ -4358,10 +4898,15 @@ int TerrainMaterial3D::load_scan_set(const String &p_dir, const PackedStringArra
 		Ref<TerrainMaterialLayer> l;
 		if (layer >= 0 && layers[layer].is_valid()) {
 			l = layers[layer]->duplicate();
+		} else if (surface >= 0 && surfaces[surface].is_valid()) {
+			l = surfaces[surface]->duplicate();
 		} else {
 			l.instantiate();
 			if (layer >= 0) {
 				l->set_color(LAYER_DEFAULT_COLORS[layer]);
+			} else if (surface >= 0) {
+				l->set_color(SURFACE_DEFAULT_COLORS[surface]);
+				l->set_porosity(SURFACE_DEFAULT_POROSITY[surface]);
 			}
 		}
 		if (maps.contains("a")) {
@@ -4384,6 +4929,8 @@ int TerrainMaterial3D::load_scan_set(const String &p_dir, const PackedStringArra
 		l->set_normal_strength(cfg->get_value(sec, "normal", l->get_normal_strength()));
 		if (layer >= 0) {
 			set_layer(Layer(layer), l);
+		} else if (surface >= 0) {
+			set_surface(Surface(surface), l);
 		} else {
 			set_overlay(Overlay(overlay), l);
 		}
@@ -4502,9 +5049,35 @@ void TerrainMaterial3D::use_generator(Object *p_generator) {
 // slope bands, the generator's heightfield normal; each layer at its mean colour (a scan is divided by its own mean, and
 // the tone patches average to 1).
 Color TerrainMaterial3D::contract_ground_albedo_at(const Vector3 &p_position) const {
+	// The surface class map and tint (docs/ideas/survey-terrain.md, item 1), as the shader weighs them.
+	float cw[TARGET_MAX];
+	float rules = 1.0f;
+	Color tint(0, 0, 0, 0);
+	{
+		RWLockRead guard(class_lock);
+		_class_weights_at(Vector2(p_position.x, p_position.z), cw, rules);
+		tint = _tint_at(Vector2(p_position.x, p_position.z));
+	}
+	auto finish = [&](const Color &p_c) -> Color {
+		// The tint map's colour is the mean: the blend's own mean gives way to it by its alpha.
+		return tint.a > 0.0f ? Color(Math::lerp(p_c.r, tint.r, tint.a), Math::lerp(p_c.g, tint.g, tint.a), Math::lerp(p_c.b, tint.b, tint.a), p_c.a) : p_c;
+	};
 	const TerrainGenerator3D *gen = Object::cast_to<TerrainGenerator3D>(ObjectDB::get_instance(generator_id));
 	if (!gen || !gen->has_result()) {
-		return Color(0, 0, 0, -1);
+		// No generator: the classes alone, where they hold the point.
+		Color c(0, 0, 0, 0);
+		float total = 0.0f;
+		for (int i = 0; i < TARGET_MAX; i++) {
+			if (cw[i] > 0.0f) {
+				const Color m = _layer_mean(i);
+				c += m * cw[i];
+				total += cw[i];
+			}
+		}
+		if (total <= 1e-6f) {
+			return Color(0, 0, 0, -1); // a tint alone gives no porosity
+		}
+		return finish(c / total);
 	}
 	const float y = gen->get_height(p_position);
 	if (Math::is_nan(y)) {
@@ -4574,6 +5147,9 @@ Color TerrainMaterial3D::contract_ground_albedo_at(const Vector3 &p_position) co
 		w[i] *= 1.0f - sand;
 	}
 	w[LAYER_SAND] = sand;
+	for (int i = 0; i < LAYER_MAX; i++) {
+		w[i] = w[i] * rules + cw[i];
+	}
 	const float bare = climate_bare_soil ? MAX(WorldContracts::climate_bare_share_at(Vector3(p_position.x, y, p_position.z)), 0.0f) /* both shares follow the ground height */ : 0.0f;
 	const float cured = climate_bare_soil ? MAX(WorldContracts::climate_cured_share_at(Vector3(p_position.x, y, p_position.z)), 0.0f) : 0.0f;
 	const float tundra = climate_bare_soil ? WorldContracts::tundra_cover_for_july(WorldContracts::climate_july_at(Vector3(p_position.x, y, p_position.z))) : 0.0f;
@@ -4602,10 +5178,17 @@ Color TerrainMaterial3D::contract_ground_albedo_at(const Vector3 &p_position) co
 		c.a += por * w[i];
 		total += w[i];
 	}
+	for (int i = TARGET_ASPHALT; i < TARGET_MAX; i++) {
+		if (cw[i] > 0.0f) {
+			const Color m = _layer_mean(i);
+			c += m * cw[i];
+			total += cw[i];
+		}
+	}
 	if (total <= 1e-6f) {
 		return Color(0, 0, 0, -1);
 	}
-	return Color(c.r / total, c.g / total, c.b / total, c.a / total);
+	return finish(Color(c.r / total, c.g / total, c.b / total, c.a / total));
 }
 
 void TerrainMaterial3D::_bind_methods() {
@@ -4620,6 +5203,26 @@ void TerrainMaterial3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("use_generator", "generator"), &TerrainMaterial3D::use_generator);
 	ClassDB::bind_method(D_METHOD("get_generator"), &TerrainMaterial3D::get_generator);
 	ClassDB::bind_method(D_METHOD("get_ground_albedo_at", "position"), &TerrainMaterial3D::get_ground_albedo_at);
+	ClassDB::bind_method(D_METHOD("set_surface", "surface", "value"), &TerrainMaterial3D::set_surface);
+	ClassDB::bind_method(D_METHOD("get_surface", "surface"), &TerrainMaterial3D::get_surface);
+	ClassDB::bind_method(D_METHOD("set_surface_class_map", "map"), &TerrainMaterial3D::set_surface_class_map);
+	ClassDB::bind_method(D_METHOD("get_surface_class_map"), &TerrainMaterial3D::get_surface_class_map);
+	ClassDB::bind_method(D_METHOD("set_surface_class_rect", "rect"), &TerrainMaterial3D::set_surface_class_rect);
+	ClassDB::bind_method(D_METHOD("get_surface_class_rect"), &TerrainMaterial3D::get_surface_class_rect);
+	ClassDB::bind_method(D_METHOD("set_surface_classes", "classes"), &TerrainMaterial3D::set_surface_classes);
+	ClassDB::bind_method(D_METHOD("get_surface_classes"), &TerrainMaterial3D::get_surface_classes);
+	ClassDB::bind_method(D_METHOD("set_surface_class", "code", "target"), &TerrainMaterial3D::set_surface_class);
+	ClassDB::bind_method(D_METHOD("get_surface_class", "code"), &TerrainMaterial3D::get_surface_class);
+	ClassDB::bind_method(D_METHOD("set_surface_tint_map", "map"), &TerrainMaterial3D::set_surface_tint_map);
+	ClassDB::bind_method(D_METHOD("get_surface_tint_map"), &TerrainMaterial3D::get_surface_tint_map);
+	ClassDB::bind_method(D_METHOD("set_surface_tint_rect", "rect"), &TerrainMaterial3D::set_surface_tint_rect);
+	ClassDB::bind_method(D_METHOD("get_surface_tint_rect"), &TerrainMaterial3D::get_surface_tint_rect);
+	ClassDB::bind_method(D_METHOD("set_surface_plant_share", "surface", "share"), &TerrainMaterial3D::set_surface_plant_share);
+	ClassDB::bind_method(D_METHOD("get_surface_plant_share", "surface"), &TerrainMaterial3D::get_surface_plant_share);
+	ClassDB::bind_method(D_METHOD("has_surface_classes"), &TerrainMaterial3D::has_surface_classes);
+	ClassDB::bind_method(D_METHOD("get_surface_class_at", "position"), &TerrainMaterial3D::get_surface_class_at);
+	ClassDB::bind_method(D_METHOD("get_surface_plant_share_at", "position"), &TerrainMaterial3D::get_surface_plant_share_at);
+	ClassDB::bind_method(D_METHOD("get_surface_weights_at", "position"), &TerrainMaterial3D::get_surface_weights_at);
 #define BIND_PROP(m_type, m_name, m_get, m_hint, m_hint_str) \
 	ClassDB::bind_method(D_METHOD("set_" #m_name, "value"), &TerrainMaterial3D::set_##m_name); \
 	ClassDB::bind_method(D_METHOD(#m_get), &TerrainMaterial3D::m_get); \
@@ -4631,6 +5234,16 @@ void TerrainMaterial3D::_bind_methods() {
 	ADD_GROUP("Overlay scans", "");
 	for (int i = 0; i < OVERLAY_MAX; i++) {
 		ADD_PROPERTYI(PropertyInfo(Variant::OBJECT, String(OVERLAY_NAMES[i]) + "_scan", PROPERTY_HINT_RESOURCE_TYPE, "TerrainMaterialLayer"), "set_overlay", "get_overlay", i);
+	}
+	ADD_GROUP("Surface classes", "");
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "surface_class_map", PROPERTY_HINT_RESOURCE_TYPE, "Image"), "set_surface_class_map", "get_surface_class_map");
+	ADD_PROPERTY(PropertyInfo(Variant::RECT2, "surface_class_rect", PROPERTY_HINT_NONE, "suffix:m"), "set_surface_class_rect", "get_surface_class_rect");
+	ADD_PROPERTY(PropertyInfo(Variant::PACKED_INT32_ARRAY, "surface_classes"), "set_surface_classes", "get_surface_classes");
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "surface_tint_map", PROPERTY_HINT_RESOURCE_TYPE, "Image"), "set_surface_tint_map", "get_surface_tint_map");
+	ADD_PROPERTY(PropertyInfo(Variant::RECT2, "surface_tint_rect", PROPERTY_HINT_NONE, "suffix:m"), "set_surface_tint_rect", "get_surface_tint_rect");
+	for (int i = 0; i < SURFACE_MAX; i++) {
+		ADD_PROPERTYI(PropertyInfo(Variant::OBJECT, String(SURFACE_NAMES[i]) + "_surface", PROPERTY_HINT_RESOURCE_TYPE, "TerrainMaterialLayer"), "set_surface", "get_surface", i);
+		ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, String(SURFACE_NAMES[i]) + "_plant_share", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_surface_plant_share", "get_surface_plant_share", i);
 	}
 	ADD_GROUP("", "");
 	BIND_PROP(Variant::BOOL, geology_enabled, is_geology_enabled, PROPERTY_HINT_NONE, "")
@@ -4699,6 +5312,22 @@ void TerrainMaterial3D::_bind_methods() {
 	BIND_ENUM_CONSTANT(OVERLAY_BARE_COLD);
 	BIND_ENUM_CONSTANT(OVERLAY_SNOW);
 	BIND_ENUM_CONSTANT(OVERLAY_MAX);
+	BIND_ENUM_CONSTANT(SURFACE_ASPHALT);
+	BIND_ENUM_CONSTANT(SURFACE_PAVING);
+	BIND_ENUM_CONSTANT(SURFACE_GRAVEL);
+	BIND_ENUM_CONSTANT(SURFACE_CONCRETE);
+	BIND_ENUM_CONSTANT(SURFACE_MAX);
+	BIND_ENUM_CONSTANT(TARGET_NONE);
+	BIND_ENUM_CONSTANT(TARGET_ROCK);
+	BIND_ENUM_CONSTANT(TARGET_SCREE);
+	BIND_ENUM_CONSTANT(TARGET_SOIL);
+	BIND_ENUM_CONSTANT(TARGET_ALLUVIUM);
+	BIND_ENUM_CONSTANT(TARGET_SAND);
+	BIND_ENUM_CONSTANT(TARGET_ASPHALT);
+	BIND_ENUM_CONSTANT(TARGET_PAVING);
+	BIND_ENUM_CONSTANT(TARGET_GRAVEL);
+	BIND_ENUM_CONSTANT(TARGET_CONCRETE);
+	BIND_ENUM_CONSTANT(TARGET_MAX);
 
 	// Every instance builds its own shader, which is not a default: without this the default-value cache would
 	// hold the first instance's (and warn about an instantiated object as a default).
