@@ -1447,6 +1447,9 @@ public:
 		// The ray-traced instance lists are gathered: path tracing, or a raster frame's ray-traced GI tier
 		// (docs/ideas/raster-selective-rt-tier.md), which keeps raster shadows (rt_enabled false).
 		bool rt_gather = false;
+		// The raster draw reads the culled geometry list beyond screen overlays (pathtracing_uses_raster_list): when false,
+		// the per-instance pairing is left for later (its dirty flags stay set) and the occlusion buffer goes unused.
+		bool raster_list_used = true;
 		bool motion_bound_still = true; // cached_motion_bound: material-swayed casters under half a texel are still
 		AABB rt_aabb;
 		// Off-screen instances whose bounding sphere spans less than this ratio of radius to distance
@@ -1495,6 +1498,8 @@ public:
 	static void _scene_particles_set_view_axis(RID p_particles, const Vector3 &p_axis, const Vector3 &p_up_axis);
 	// Requests simulation and view sorting for a visible particle system. Returns false when it is inactive.
 	bool _scene_particles_request_process(CullData &p_cull_data, RID p_particles);
+	// The occlusion buffer only serves the raster draw; path-traced frames without it skip its update and test.
+	bool _occlusion_culling_is_used(RID p_environment, RID p_viewport) const { return !scene_render->pathtracing_is_used(p_environment, p_viewport) || scene_render->pathtracing_uses_raster_list(); }
 	_FORCE_INLINE_ bool _visibility_parent_check(const CullData &p_cull_data, const InstanceData &p_instance_data);
 
 	bool _render_reflection_probe_step(Instance *p_instance, int p_step, int p_face_from = 0, int p_face_count = 6);

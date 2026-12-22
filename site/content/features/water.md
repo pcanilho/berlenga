@@ -17,6 +17,7 @@ share: "ocean-swell.jpg"
   *Refraction off, then on: the posts shift at the surface and the floor darkens with depth.*
 
 - **Murky water** (same setting): scattering media; `IOR`, `ABSORPTION` and `SCATTERING` in shaders; glTF `KHR_materials_scatter` draft.
+- **Scattering cap** (`rendering/pathtracing/medium_max_scatter_events`): past the cap, paths in water go on scattering in the similar medium, keeping its multiple scattering.
 
   ![The pool with clear and with murky water](media/murky-water.jpg)
 
@@ -165,6 +166,9 @@ share: "ocean-swell.jpg"
   ![A plunging breaker throwing a sheet of water with spray, raster](media/shore-curl.jpg)
 
   *Plunging breakers: the sheet thrown off the crest, with spray along its thin edge.*
+
+- **Breakers off the main thread** (`physics/physx_3d/water/breakers_thread`): plunging lips are built on the surface's own thread.
+- **Breakers on the GPU** (`physics/physx_3d/water/breakers_gpu`, off by default; `breakers_gpu_samples`, `breakers_gpu_root`, `breakers_gpu_splash`, `breakers_crest_spacing`): plunging lips shaped on the GPU, with roots on the drawn surface and splash-up ahead of each landing jet.
 
 - **Shore wetness** (`contact_wetness` on PhysXWaterSurface3D and PhysXRiver3D): sand, rocks and plants stay wet up to where the waves ran or the river reached, and dry with the weather.
 - **Rock contact foam** (`contact_foam`): white water rings where the sea meets stacks, boulders and cliff feet, widening as each wave arrives, and washes over rock tops just under the surface.

@@ -451,6 +451,8 @@ public:
 
 	FUNC2(mesh_set_custom_aabb, RID, const AABB &)
 	FUNC2(mesh_set_cluster_lod, RID, bool)
+	FUNC2(mesh_set_cluster_foliage, RID, bool)
+	FUNC2R(PackedStringArray, mesh_bake_geometry_pages, RID, const String &)
 	FUNC1RC(AABB, mesh_get_custom_aabb, RID)
 
 	FUNC2(mesh_set_path, RID, const String &)

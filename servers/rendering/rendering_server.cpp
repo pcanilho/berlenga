@@ -2393,6 +2393,7 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("mesh_get_surface_count", "mesh"), &RenderingServer::mesh_get_surface_count);
 	ClassDB::bind_method(D_METHOD("mesh_set_custom_aabb", "mesh", "aabb"), &RenderingServer::mesh_set_custom_aabb);
 	ClassDB::bind_method(D_METHOD("mesh_set_cluster_lod", "mesh", "enable"), &RenderingServer::mesh_set_cluster_lod);
+	ClassDB::bind_method(D_METHOD("mesh_set_cluster_foliage", "mesh", "enable"), &RenderingServer::mesh_set_cluster_foliage);
 	ClassDB::bind_method(D_METHOD("mesh_get_custom_aabb", "mesh"), &RenderingServer::mesh_get_custom_aabb);
 	ClassDB::bind_method(D_METHOD("mesh_surface_remove", "mesh", "surface"), &RenderingServer::mesh_surface_remove);
 	ClassDB::bind_method(D_METHOD("mesh_clear", "mesh"), &RenderingServer::mesh_clear);
@@ -3990,6 +3991,10 @@ void RenderingServer::init() {
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/gpu_driven/cluster_culling_min_triangles", PROPERTY_HINT_RANGE, "256,1048576,1"), 4096);
 	GLOBAL_DEF("rendering/gpu_driven/color_pass_occlusion", true);
 	GLOBAL_DEF("rendering/gpu_driven/cluster_lod", true);
+	GLOBAL_DEF("rendering/gpu_driven/software_raster", false);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/gpu_driven/software_raster_max_edge_px", PROPERTY_HINT_RANGE, "0.25,16,0.05"), 2.0);
+	GLOBAL_DEF_RST("rendering/gpu_driven/software_raster_vertex_reuse", false);
+	GLOBAL_DEF("rendering/gpu_driven/software_raster_edge_bound", false);
 	GLOBAL_DEF("rendering/gpu_driven/color_pass_skip_cutout", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/gpu_driven/cluster_lod_threshold_scale", PROPERTY_HINT_RANGE, "0,4,0.01"), 0.25);
 	GLOBAL_DEF("rendering/gpu_driven/instance_state", true);
@@ -4014,6 +4019,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/light_visibility_memory", true);
 	GLOBAL_DEF("rendering/pathtracing/light_reuse", false);
 	GLOBAL_DEF("rendering/pathtracing/curved_mirror_motion", true);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/shadow_transmittance_roulette", PROPERTY_HINT_RANGE, "0,1,0.01"), 0.0);
 	GLOBAL_DEF("rendering/pathtracing/indirect_reuse", false);
 	GLOBAL_DEF("rendering/pathtracing/indirect_reuse_enhanced", false);
 	GLOBAL_DEF("rendering/pathtracing/indirect_reuse_guiding", false);
@@ -4068,6 +4074,8 @@ void RenderingServer::init() {
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/opacity_micromap_max_level", PROPERTY_HINT_RANGE, "1,12,1"), 10);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/opacity_micromap_budget_mb", PROPERTY_HINT_RANGE, "0,8192,1,or_greater"), 512);
 	GLOBAL_DEF_RST("rendering/pathtracing/opacity_micromap_2state_indirect", true);
+	GLOBAL_DEF("rendering/pathtracing/cluster_merged_multimesh", false);
+	GLOBAL_DEF("rendering/pathtracing/cluster_lod_static", false);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/cull_max_distance", PROPERTY_HINT_RANGE, "0,100000,1,or_greater,suffix:m"), 0.0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/cull_min_size", PROPERTY_HINT_RANGE, "0,5,0.01,suffix:°"), 0.0);
 	GLOBAL_DEF("rendering/pathtracing/offscreen_record_cull", true);
@@ -4095,6 +4103,8 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/debug_heatmap_opacity", PROPERTY_HINT_RANGE, "0,1,0.01"), 0.35);
 	// Transparency budgets are live UBO parameters.
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/max_transparency_layers", PROPERTY_HINT_RANGE, "0,64,1"), 4);
+	// Traced transparency leaves the cull's raster-only work out (RenderForwardClusteredPT::pathtracing_uses_raster_list).
+	GLOBAL_DEF("rendering/pathtracing/pt_only_culling", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/max_transparency_layers_reflection", PROPERTY_HINT_RANGE, "0,64,1"), 4);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/max_transparency_layers_indirect", PROPERTY_HINT_RANGE, "0,64,1"), 1);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/transparency_max_bounce", PROPERTY_HINT_RANGE, "0,8,1"), 2);
@@ -4142,10 +4152,27 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/parallel_planning", true);
 	// Geometry streaming into a fixed memory pool (docs/ideas/geometry-streaming-pool.md): 0 = auto (video memory / 48,
 	// 256 MB to 2 GB). Read when the pool is created.
+	GLOBAL_DEF_RST("rendering/streaming/geometry_streaming", false);
+	GLOBAL_DEF_RST(PropertyInfo(Variant::STRING, "rendering/streaming/geometry_page_cache", PROPERTY_HINT_DIR), "user://geometry_pages");
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/streaming/geometry_pool_mb", PROPERTY_HINT_RANGE, "0,2048,1,suffix:MB"), 0);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/streaming/max_page_uploads", PROPERTY_HINT_RANGE, "1,1024,1"), 64);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/streaming/min_page_age_frames", PROPERTY_HINT_RANGE, "1,240,1"), 16);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/streaming/clas_pool_mb", PROPERTY_HINT_RANGE, "0,2048,1,suffix:MB"), 0);
+	// The raster draws streamed surfaces from their resident pages (step 4, mesh shading path); read every frame. Off
+	// until a 4090 A/B. Pixel error: a group's simplification may span that many pixels of the view's height.
+	GLOBAL_DEF("rendering/streaming/raster_pages", false);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/streaming/raster_pixel_error", PROPERTY_HINT_RANGE, "0,8,0.05"), 1.0);
+	GLOBAL_DEF_RST("rendering/streaming/hit_streaming", false);
+	// Path traced cached LOD levels build their CLAS from resident pages (step 5b). Off until a 4090 A/B.
+	GLOBAL_DEF_RST("rendering/streaming/path_traced_pages", false);
+	// Those levels' page triangle records are written on the GPU from the pages (step 5d). Off until a 4090 A/B.
+	GLOBAL_DEF_RST("rendering/streaming/gpu_page_clas_records", false);
+	// Streamed pages store positions bit-packed on a grid of at most 2^-15 (docs/ideas/geometry-page-quantization.md). Off until a 4090 A/B.
+	GLOBAL_DEF_RST("rendering/streaming/quantized_positions", false);
+	// Cached cluster LOD level BLASes live in one fixed pool of this size (0: each level its own buffer, as before).
+	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/streaming/level_blas_pool_mb", PROPERTY_HINT_RANGE, "0,4096,1"), 0);
+	// Streamed static surfaces drop their GPU mesh buffers while everything draws and traces them from pages (step 5c).
+	GLOBAL_DEF_RST("rendering/streaming/release_mesh_buffers", false);
 
 	// OpenGL limits
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/limits/opengl/max_renderable_elements", PROPERTY_HINT_RANGE, "1024,65536,1"), 65536);

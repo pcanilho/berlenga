@@ -25,6 +25,15 @@ on:
         description: Leave the macOS build out (for when hosted macOS runners are unavailable)
         type: boolean
         default: false
+      mac_runner:
+        description: "Machine for the macOS and iOS jobs: hosted (GitHub's macOS runners) or self-hosted (a registered runner labelled self-hosted + macOS, to unblock when hosted Macs are unavailable)"
+        type: choice
+        options: [hosted, self-hosted]
+        default: hosted
+      apple_check:
+        description: "Build-only compile check on Apple: macOS editor x86_64 only and the iOS device template_debug only, no macOS template, nothing packaged (fast on a single self-hosted Mac)"
+        type: boolean
+        default: false
       platform_templates:
         description: Build-only runs also build the Web, Android, macOS and iOS export templates (releases always do)
         type: boolean
@@ -273,7 +282,7 @@ jobs:
       contents: read
     needs: check
     if: needs.check.outputs.publish == 'true' && !inputs.skip_macos
-    runs-on: macos-26
+    runs-on: ${{ inputs.mac_runner == 'self-hosted' && fromJSON('["self-hosted", "macOS"]') || 'macos-26' }}
     timeout-minutes: 340
     env:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
@@ -293,7 +302,19 @@ jobs:
           restore-keys: release-macos-editor|
 
       - name: Setup Python and SCons
+        if: inputs.mac_runner != 'self-hosted'
         uses: ./.github/actions/godot-deps
+
+      - name: Setup Python and SCons (self-hosted Mac)
+        # setup-python's macOS installer only writes to /Users/runner/hostedtoolcache, which exists on hosted Macs
+        # alone, so a self-hosted Mac uses its own python3 in a virtual environment.
+        if: inputs.mac_runner == 'self-hosted'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet scons==4.10.1
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/venv/bin/python" -c "import sys; print(sys.version)"
+          echo ::add-matcher::misc/utility/problem-matchers.json
 
       - name: Setup Vulkan SDK
         run: sh misc/scripts/install_vulkan_sdk_macos.sh
@@ -302,6 +323,7 @@ jobs:
         run: scons platform=macos arch=x86_64 target=editor optimize=speed lto=none debug_symbols=no accesskit=no cache_path="$SCONS_CACHE" cache_limit=7
 
       - name: Build (arm64)
+        if: ${{ !inputs.apple_check }}
         run: scons platform=macos arch=arm64 target=editor optimize=speed lto=none debug_symbols=no accesskit=no cache_path="$SCONS_CACHE" cache_limit=7
 
       - name: Save build cache
@@ -313,6 +335,7 @@ jobs:
         continue-on-error: true
 
       - name: Package
+        if: ${{ !inputs.apple_check }}
         run: |
           short=$SHORT
           lipo -create bin/godot.macos.editor.x86_64 bin/godot.macos.editor.arm64 -output bin/godot.macos.editor.universal
@@ -328,6 +351,7 @@ jobs:
           echo "- Berlenga.app/Contents/MacOS/Godot (universal): $(shasum -a 256 bin/godot.macos.editor.universal | cut -d' ' -f1)" > hashes-macos.md
 
       - name: Upload
+        if: ${{ !inputs.apple_check }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos
@@ -753,14 +777,14 @@ jobs:
     permissions:
       contents: read
     needs: check
-    if: needs.check.outputs.publish == 'true' && !inputs.skip_macos && (!inputs.build_only || inputs.platform_templates)
+    if: needs.check.outputs.publish == 'true' && !inputs.skip_macos && (!inputs.build_only || inputs.platform_templates || inputs.apple_check)
     name: template (${{ matrix.platform }})
     strategy:
       fail-fast: false
       matrix:
-        platform: [macos, ios]
+        platform: ${{ fromJSON(inputs.apple_check && '["ios"]' || '["macos", "ios"]') }}
     # Single precision only: hosted macOS runners are scarce for this repository.
-    runs-on: macos-26
+    runs-on: ${{ inputs.mac_runner == 'self-hosted' && fromJSON('["self-hosted", "macOS"]') || 'macos-26' }}
     timeout-minutes: 340
     env:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
@@ -779,7 +803,19 @@ jobs:
           restore-keys: release-${{ matrix.platform }}-templates|
 
       - name: Setup Python and SCons
+        if: inputs.mac_runner != 'self-hosted'
         uses: ./.github/actions/godot-deps
+
+      - name: Setup Python and SCons (self-hosted Mac)
+        # setup-python's macOS installer only writes to /Users/runner/hostedtoolcache, which exists on hosted Macs
+        # alone, so a self-hosted Mac uses its own python3 in a virtual environment.
+        if: inputs.mac_runner == 'self-hosted'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet scons==4.10.1
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/venv/bin/python" -c "import sys; print(sys.version)"
+          echo ::add-matcher::misc/utility/problem-matchers.json
 
       - name: Setup Vulkan SDK
         run: sh misc/scripts/install_vulkan_sdk_macos.sh
@@ -787,6 +823,11 @@ jobs:
       - name: Build
         run: |
           common="optimize=speed lto=none debug_symbols=no cache_path=$SCONS_CACHE cache_limit=7"
+          if [ "${{ inputs.apple_check }}" = true ]; then
+            # Compile check only: one device build, nothing packaged.
+            scons platform=ios arch=arm64 target=template_debug $common
+            exit 0
+          fi
           if [ "${{ matrix.platform }}" = macos ]; then
             # Both arches of both targets; the last build lipos them into macos_template.app.
             for t in template_release template_debug; do

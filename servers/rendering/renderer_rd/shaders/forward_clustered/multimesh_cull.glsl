@@ -242,7 +242,11 @@ struct ClusterJob {
 	uint record_count; // records dispatched for (the instance job's count; 1 for a lone mesh)
 	uint command_offset; // first uint of this job's commands in ClusterCommands
 	uint count_slot; // the uint in ClusterCounts holding how many commands survived
-	uint flags; // 1: backface cones, 2: against the depth pyramid, 4: re-culled against it for the colour pass
+	// 1: backface cones, 2: against the depth pyramid, 4: re-culled against it for the colour pass, 8: a lone mesh's
+	// draws carry their cluster's first triangle as their first instance (the visibility resolve's triangle IDs), 16:
+	// clusters small on screen go to the software rasterizer in the camera's prepass (docs/ideas/software-raster.md), 32:
+	// that split tests each cluster's longest edge from the build (Cluster range.z) instead of the mean-edge estimate
+	uint flags;
 	uint band; // the instance job's LOD band whose list this job reads (its records drawn at this level)
 	uint counters; // first uint in ClusterCounts of the per cluster counts of records it survived in
 	uint cluster_list; // first entry in the list buffer of the per cluster lists (record_count each), MultiMesh only
@@ -253,8 +257,8 @@ struct ClusterJob {
 	// when phase 1 drew the pair; 0xFFFFFFFF: none.
 	uint drawn_bits;
 	float displacement; // how far the shader can move a vertex past the rest pose (the mesh's custom AABB), mesh units
-	uint pad_c1;
-	uint pad_c2;
+	float sw_pixel_scale; // flag 16: pixels a world unit covers at view depth 1 (half the viewport height x projection)
+	float sw_max_edge; // flag 16: the longest estimated triangle edge, in pixels, the software rasterizer takes
 };
 
 layout(set = 0, binding = 5, std430) restrict readonly buffer ClusterJobs {
@@ -276,6 +280,18 @@ layout(set = 0, binding = 14, std430) restrict buffer ClusterCounts {
 }
 cluster_counts;
 
+// The software rasterizer's clusters (docs/ideas/software-raster.md), appended by the camera prepass's cluster culls:
+// header the indirect dispatch (x: clusters appended, y, z: 1) and the capacity; per cluster its job, first index and
+// index count. Past the capacity a cluster stays with the hardware draw.
+layout(set = 0, binding = 15, std430) restrict buffer SoftwareRasterList {
+	uint header[4];
+	uvec4 entries[];
+}
+sw_list;
+
+// Clusters at most this radius on screen go to the software rasterizer: a thread's triangle box stays within 64 x 64.
+#define SW_RASTER_MAX_CLUSTER_RADIUS_PX 32.0
+
 #if defined(MODE_CLUSTER) || defined(MODE_CLUSTER_FILL)
 
 /* SET 3: THE MESH'S CLUSTERS (MeshStorage, _mesh_build_clusters()) */
@@ -284,7 +300,7 @@ struct Cluster {
 	vec4 sphere; // centre, radius
 	vec4 cone; // axis, cutoff (cos of the half angle)
 	vec4 apex;
-	uvec4 range; // first index, index count
+	uvec4 range; // first index, index count, longest triangle edge (float bits, mesh units; 0: not stored)
 	// Step 5c, cluster LOD: the bounds of the cluster's own group and of the finer group it was simplified from, and
 	// their errors (x: own, FLT_MAX when nothing coarser exists; y: finer, -1 for original geometry).
 	vec4 self_sphere;
@@ -658,6 +674,28 @@ void main() {
 			visible = false;
 		}
 	}
+	// Software rasterizer (docs/ideas/software-raster.md; Karis et al., "Nanite", SIGGRAPH 2021 and UE 5.7's
+	// per-cluster split): in the camera's prepass a cluster whose triangles are small on screen is rasterized in compute
+	// into the 64-bit visibility buffer instead of drawn. Its triangles' mean edge is estimated from the cluster's
+	// projected radius (a disc of T triangles: edge ~ r sqrt(2 pi / T)). It must lie wholly in front of the near plane
+	// (no clipping in compute) and its box within SW_RASTER_MAX_CLUSTER_RADIUS_PX.
+	if (visible && (cj.flags & 16u) != 0u && params.run != RUN_RECULL) {
+		float depth = dot(centre - cj.eye.xyz, -cj.planes[0].xyz);
+		bool in_front = dot(cj.planes[0].xyz, centre) - cj.planes[0].w < -radius;
+		float radius_px = radius * cj.sw_pixel_scale / max(depth, 1e-6);
+		float edge_px = radius_px * sqrt(6.2831853 / float(max(c.range.y / 3u, 1u)));
+		if ((cj.flags & 32u) != 0u && c.range.z != 0u) {
+			// Nanite's test: the cluster's longest edge, projected at the cluster's nearest depth (conservative).
+			edge_px = uintBitsToFloat(c.range.z) * scale * cj.sw_pixel_scale / max(depth - radius, 1e-6);
+		}
+		if (in_front && radius_px <= SW_RASTER_MAX_CLUSTER_RADIUS_PX && edge_px <= cj.sw_max_edge) {
+			uint at = atomicAdd(sw_list.header[0], 1u);
+			if (at < sw_list.header[3]) {
+				sw_list.entries[at] = uvec4(params.job, c.range.x, c.range.y, 0u);
+				return;
+			}
+		}
+	}
 	if (visible) {
 		// Counted per cluster, and for a MultiMesh the record's list entry (fade bits too) appended to the cluster's
 		// list: MODE_CLUSTER_FILL turns each cluster into one instanced draw over the records it survived in.
@@ -685,7 +723,9 @@ void main() {
 	cluster_commands.data[at + 3u] = 0u;
 	// The vertex stage reads its record at the instance job's list offset + gl_InstanceIndex, so the first instance
 	// is how far the cluster's own list sits past it.
-	cluster_commands.data[at + 4u] = cj.instance_job != 0xFFFFFFFFu ? cj.cluster_list + ci * cj.record_count - jobs.data[cj.instance_job].list_offset : 0u;
+	// A lone mesh for the visibility resolve (flag 8): the cluster's first triangle (the vertex stage's
+	// INSTANCE_FLAGS_CLUSTER_TRIANGLE_BASE).
+	cluster_commands.data[at + 4u] = cj.instance_job != 0xFFFFFFFFu ? cj.cluster_list + ci * cj.record_count - jobs.data[cj.instance_job].list_offset : ((cj.flags & 8u) != 0u ? c.range.x / 3u : 0u);
 #elif defined(MODE_MARK)
 	// Step 5j: one thread per pixel of the prepass's triangle IDs (job, command_count: the size). A GPU-culled record's
 	// key rides in y with bit 31 set (scene_forward_clustered.glsl).
