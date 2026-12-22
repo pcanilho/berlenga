@@ -71,6 +71,12 @@ struct RTSchedulerStats {
 	uint32_t held = 0;
 	uint32_t budget_limited = 0; // Subset of held.
 	uint32_t invisible = 0; // Subset of held.
+	// Subsets of budget_limited. unbuilt: items that need a build (new, or their geometry's layout changed) and were
+	// held, so they trace their old geometry or none: the view is not ready (RENDERING_NOT_READY_RT_STALE_GEOMETRY).
+	// overdue: items past dynamic_max_stale_frames, or moved past their own bounds, held anyway: the budgets cannot
+	// keep every moving item within the staleness bound, which a budget warning reports.
+	uint32_t unbuilt = 0;
+	uint32_t overdue = 0;
 	uint32_t measured_rebuilds = 0; // Subset of builds: rebuilt as their measured bounds grew (their AABB didn't).
 	uint32_t every_frame = 0; // Updated outside the budgets (RTSchedulerItem::every_frame); not in builds or refits.
 
