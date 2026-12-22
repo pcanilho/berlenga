@@ -1,0 +1,140 @@
+PhysX on iOS and Apple Silicon Macs (arm64): build fixes for Apple targets
+built through the SDK's Linux CMake files.
+
+- linux/CMakeLists.txt: Apple's clang reports CMAKE_CXX_COMPILER_ID
+  "AppleClang", so the Clang flags (-std=c++14, -fno-rtti, -fno-exceptions,
+  visibility, warnings) were never applied. Match "Clang" instead.
+- PxSIMDHelpers.h: the scalar (no SIMD) Vec3V store was chosen for Linux ARM
+  only; every ARM target but Switch builds the scalar math (PxVecMath.h).
+- PxBitUtils.h: Apple's size_t (unsigned long) is neither uint32_t nor
+  uint64_t (unsigned long long), so size_t arguments were ambiguous.
+- FdUnixFPU.cpp: the macOS branch drove the SSE control register (MXCSR)
+  through <xmmintrin.h>; Apple arm64 has no SSE, so it takes the fenv path
+  that Linux uses.
+- SnSerialUtils.cpp: Apple arm64 uses the Linux arm64 binary platform tag
+  (same LP64 layout) instead of failing with "Unknown binary platform".
+
+diff --git a/physx/include/foundation/PxBitUtils.h b/physx/include/foundation/PxBitUtils.h
+--- a/physx/include/foundation/PxBitUtils.h
++++ b/physx/include/foundation/PxBitUtils.h
+@@ -121,6 +121,26 @@
+ 	return PxHighestSetBitUnsafe(x);
+ }
+ 
++#if PX_APPLE_FAMILY && PX_P64_FAMILY
++// Apple's size_t is unsigned long but its uint64_t is unsigned long long, so a size_t
++// argument is ambiguous between the uint32_t and uint64_t overloads above. On Linux
++// and Windows size_t is one of the two.
++PX_INLINE unsigned long PxNextPowerOfTwo(unsigned long x)
++{
++	return static_cast<unsigned long>(PxNextPowerOfTwo(uint64_t(x)));
++}
++
++PX_INLINE uint32_t PxLowestSetBit(unsigned long x)
++{
++	return PxLowestSetBit(uint64_t(x));
++}
++
++PX_INLINE uint32_t PxHighestSetBit(unsigned long x)
++{
++	return PxHighestSetBit(uint64_t(x));
++}
++#endif
++
+ // Helper function to approximate log2 of an integer value
+ // assumes that the input is actually power of two.
+ PX_INLINE uint32_t PxILog2(uint32_t num)
+diff --git a/physx/include/foundation/PxSIMDHelpers.h b/physx/include/foundation/PxSIMDHelpers.h
+--- a/physx/include/foundation/PxSIMDHelpers.h
++++ b/physx/include/foundation/PxSIMDHelpers.h
+@@ -48,7 +48,7 @@
+ 			const QuatV qV = V4LoadU(&q.x);
+ 			Vec3V column0V, column1V, column2V;
+ 			QuatGetMat33V(qV, column0V, column1V, column2V);
+-#if defined(PX_SIMD_DISABLED) || (PX_LINUX && (PX_ARM || PX_A64))
++#if !COMPILE_VECTOR_INTRINSICS // scalar Vec3V: every ARM target but Switch (PxVecMath.h), not only Linux
+ 			V3StoreU(column0V, column0);
+ 			V3StoreU(column1V, column1);
+ 			V3StoreU(column2V, column2);
+diff --git a/physx/source/compiler/cmake/linux/CMakeLists.txt b/physx/source/compiler/cmake/linux/CMakeLists.txt
+--- a/physx/source/compiler/cmake/linux/CMakeLists.txt
++++ b/physx/source/compiler/cmake/linux/CMakeLists.txt
+@@ -109,7 +109,7 @@
+ 	# tree-vrp and delete-null-pointer-checks cause known bugs on some versions of gcc
+ 	IF ("${CMAKE_CXX_COMPILER_ID}" STREQUAL "GNU")
+ 		SET(AARCH64_FLAGS "-ffp-contract=off -fno-delete-null-pointer-checks -faligned-new")
+-	ELSEIF ("${CMAKE_CXX_COMPILER_ID}" STREQUAL "Clang")
++	ELSEIF ("${CMAKE_CXX_COMPILER_ID}" MATCHES "Clang")
+ 		SET(AARCH64_FLAGS "-ffp-contract=off -Wno-unsupported-floating-point-opt")
+ 	ENDIF()
+ ELSE()
+@@ -118,7 +118,7 @@
+ 
+ SET(COMMON_CXX_FLAGS "-std=c++14 -D_GLIBCXX_USE_CXX11_ABI=1 -fno-rtti -fno-exceptions -ffunction-sections -fdata-sections -fvisibility=hidden ${AARCH64_FLAGS}")
+ 
+-IF ("${CMAKE_CXX_COMPILER_ID}" STREQUAL "Clang")
++IF ("${CMAKE_CXX_COMPILER_ID}" MATCHES "Clang")
+ 	IF ("${CMAKE_CXX_COMPILER_VERSION}" VERSION_LESS "10.0.0")
+ 		SET(PHYSX_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${COMMON_CXX_FLAGS} -fstrict-aliasing -Wstrict-aliasing=2 -Wno-shadow ${CLANG_WARNINGS}" CACHE INTERNAL "PhysX CXX")
+ 	ELSE()
+diff --git a/physx/source/physxextensions/src/serialization/SnSerialUtils.cpp b/physx/source/physxextensions/src/serialization/SnSerialUtils.cpp
+--- a/physx/source/physxextensions/src/serialization/SnSerialUtils.cpp
++++ b/physx/source/physxextensions/src/serialization/SnSerialUtils.cpp
+@@ -87,7 +87,8 @@
+ 	return sBinaryPlatformTags[6];
+ #elif PX_SWITCH && PX_A64
+ 	return sBinaryPlatformTags[7];
+-#elif PX_LINUX && PX_A64
++#elif (PX_LINUX || PX_APPLE_FAMILY) && PX_A64
++	// Apple arm64 (iOS, Apple Silicon Macs) has the same LP64 layout as Linux arm64.
+ 	return sBinaryPlatformTags[8];
+ #else
+ 	#error Unknown binary platform
+diff --git a/physx/source/foundation/unix/FdUnixFPU.cpp b/physx/source/foundation/unix/FdUnixFPU.cpp
+--- a/physx/source/foundation/unix/FdUnixFPU.cpp
++++ b/physx/source/foundation/unix/FdUnixFPU.cpp
+@@ -32,7 +32,7 @@
+ PX_COMPILE_TIME_ASSERT(8 * sizeof(uint32_t) >= sizeof(fenv_t));
+ #endif
+ 
+-#if PX_OSX
++#if PX_OSX && PX_INTEL_FAMILY
+ // osx defines SIMD as standard for floating point operations.
+ #include <xmmintrin.h>
+ #endif
+@@ -41,7 +41,7 @@
+ {
+ #if defined(__CYGWIN__)
+ #pragma message "FPUGuard::FPUGuard() is not implemented"
+-#elif PX_OSX
++#elif PX_OSX && PX_INTEL_FAMILY
+ 	mControlWords[0] = _mm_getcsr();
+ 	// set default (disable exceptions: _MM_MASK_MASK) and FTZ (_MM_FLUSH_ZERO_ON), DAZ (_MM_DENORMALS_ZERO_ON: (1<<6))
+ 	_mm_setcsr(_MM_MASK_MASK | _MM_FLUSH_ZERO_ON | (1 << 6));
+@@ -66,7 +66,7 @@
+ {
+ #if defined(__CYGWIN__)
+ #pragma message "PxFPUGuard::~PxFPUGuard() is not implemented"
+-#elif PX_OSX
++#elif PX_OSX && PX_INTEL_FAMILY
+ 	// restore control word and clear exception flags
+ 	// (setting exception state flags cause exceptions on the first following fp operation)
+ 	_mm_setcsr(mControlWords[0] & ~_MM_EXCEPT_MASK);
+@@ -82,7 +82,7 @@
+ #if PX_LINUX && !defined(__EMSCRIPTEN__)
+ 	feclearexcept(FE_ALL_EXCEPT);
+ 	feenableexcept(FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW);
+-#elif PX_OSX
++#elif PX_OSX && PX_INTEL_FAMILY
+ 	// clear any pending exceptions
+ 	// (setting exception state flags cause exceptions on the first following fp operation)
+ 	uint32_t control = _mm_getcsr() & ~_MM_EXCEPT_MASK;
+@@ -98,7 +98,7 @@
+ {
+ #if PX_LINUX && !defined(__EMSCRIPTEN__)
+ 	fedisableexcept(FE_ALL_EXCEPT);
+-#elif PX_OSX
++#elif PX_OSX && PX_INTEL_FAMILY
+ 	// clear any pending exceptions
+ 	// (setting exception state flags cause exceptions on the first following fp operation)
+ 	uint32_t control = _mm_getcsr() & ~_MM_EXCEPT_MASK;

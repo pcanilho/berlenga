@@ -42,7 +42,7 @@ to the normal-mapped normal). The remaining gap came from the path tracer's own 
 - `brdf_inc.glsl` `clampShadingNormal()`: with `RT_SHADING_NORMAL_ADAPT` defined, the Iray rule
   replaces the threshold lerp (lift 0.01 above the tangent plane). Back-facing geometry
   (`V.Ng <= 0`) keeps the shading normal untouched, as before.
-- Setting `rendering/pathtracing/shading_normal_adaptation` (default false, needs restart).
+- Setting `rendering/pathtracing/shading_normal_adaptation` (default true since 22 Dec, needs restart).
   Env `BERLENGA_PT_SHADING_NORMAL_ADAPT=0/1` overrides it for A/B launches.
 - Raster is unchanged; it already clamps `N.V` per pixel.
 
@@ -80,3 +80,20 @@ tracer keeps at every distance. That is a material decision, not this guard.
 
 Cost: a reflect, a dot and a normalize per hit in place of a lerp; 4090 job
 `pc-jobs/next-batch-shading-normal-adapt.md` measures it and crops the meadow before any default change.
+
+## RTX 4090 (22 Dec, build 891cb8a6): on by default
+
+Grass bench meadow PT, 2560x1440 at 0.75 scale, `--fixed-fps 30`, two interleaved pairs (off, on, off, on):
+
+| launch | frame median (ms) | PT trace (ms, settled blocks) |
+|---|---|---|
+| off 1 / on 1 | 95.48 / 95.33 | 38.90 / 37.84 |
+| off 2 / on 2 | 100.61 / 100.61 | 40.09 / 37.87 |
+
+- Speed: no cost (trace equal or 1-2 ms lower with it on). Memory: process video memory within run-to-run spread
+  (7.17-7.78 GB on both sides).
+- Image: same-state launches match at 36.5-36.7 dB (PT noise); on vs off 30.3-30.4 dB in both pairs, so the change
+  is real and repeatable. It sits on leaf cards and grass-blade edges at grazing views; the far-grass bands read
+  1-1.5% darker. At 100% crop no black fringes, no sparkle, normal detail kept. Defaults flip on passing 4090 lines
+  (standing rule, 22 Dec).
+
