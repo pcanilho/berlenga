@@ -79,15 +79,28 @@ PhysX SDK 5.10 at our pin (`ovphysx-0.5.11`), NDK r29 (the version `platform/and
 | Flow smoke, fire, dust | not yet | `nvflow` libraries exist for desktop only (see below) |
 | GPU rigid bodies (`physx_gpu=yes`) | no | CUDA; phones have no CUDA |
 
+## Phone worker threads (22 Dec)
+
+A PhysX step ends when its last task does, so workers on slow cores stretch it. Unity's Android player classifies a
+core as big when its capacity is at least twice the slowest core's
+([Unity 7000 manual, Android thread configuration](https://docs.unity.com/en-us/engine/7000.0/manual/platform-specific/android/developing/optimization/thread-configuration)),
+and Google's guidance for games is not to pin threads to cores
+([Android GPU Inspector, thread scheduling](https://developer.android.com/agi/sys-trace/threads-scheduling)).
+`godot_physx_cpu_cores.cpp` counts fast cores the same way (Android: `cpu_capacity`, else `cpuinfo_max_freq`; iOS:
+`hw.perflevel0.logicalcpu`), sets no affinity, and the server then uses fast cores less one, 2 to 4 workers
+(`simulation/cpu_worker_threads` still overrides). A 1 + 3 + 4 core Android phone gets 3, a 2 + 6 one (all within 2x)
+4, a 2 + 4 iPhone 2. Desktop is unchanged. To confirm with device timings.
+
 ## What it would cost
 
 Done in this branch: SDK and Blast cross-builds, patches, the module's platform branch, the Android compile fix, CI.
 
-1. iOS link (about 1 day). iOS templates are static archives linked by Xcode at export, so `LIBS=` in `SCsub` never
-   reaches the app. Merge the PhysX and Blast archives into the template's library (`libtool -static`) in the iOS
-   build, as other prebuilt third-party code is.
-2. Release builds (about 1 day). Build the mobile SDKs once per pin in `release.yml` (cached, or as LFS packages on
-   Gitea, never GitHub), then build the Android and iOS templates with the module on.
+1. iOS link (done 22 Dec). iOS templates are static archives linked by Xcode at export, so `-l` names never reach the
+   app. The module hands the PhysX and Blast archives to `platform/ios/SCsub` by path, and its `libtool -static` step
+   merges them into `libgodot.ios.*.a`. Device slice only: the simulator slices leave the module out (no SDK built).
+2. Release builds (done 22 Dec, waits for a build-only run). `.github/actions/physx-sdk` takes `platform: android|ios`
+   (cached per pin like the desktop SDKs); `release.yml` passes it to the Android arm64 and iOS device templates.
+   Android arm32 and x86_64 leave the module out (`config.py`).
 3. Phone defaults (2 to 3 days). Quality ladder entries for Low/Medium: fewer solver iterations and substeps, cloth and
    MPM grid sizes, the worker thread count from the phone's big cores, and the CPU budget per frame.
 4. Device timing (needs a real Android phone and an iPhone). Emulation proves correctness only; budgets need devices.
