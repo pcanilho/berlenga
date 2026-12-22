@@ -5750,11 +5750,11 @@ void RenderForwardClustered::_dynamic_render_size_hold(Ref<RenderSceneBuffersRD>
 		reason = p_reason;
 	}
 	static const char *last_reason = nullptr;
-	if (reason && reason != last_reason && p_render_buffers->get_render_size() != p_render_buffers->get_internal_size()) {
-		print_verbose(vformat("DYNRES held at the internal size: %s (docs/ideas/dynamic-resolution.md).", reason));
-		if (OS::get_singleton()->get_environment("BERLENGA_DYNRES_LOG") == "1" || !OS::get_singleton()->get_environment("BERLENGA_DYNRES_FORCE").is_empty()) {
-			print_line(vformat("DYNRES held at the internal size: %s.", reason));
-		}
+	// Said once per reason whenever dynamic resolution is on, not only after a scale change: a feature that holds the
+	// frame from its first frame otherwise left no line at all (22 Dec valley A/B: no DYNRES line, scale never moved).
+	const bool dynres_on = GLOBAL_GET_CACHED(bool, "rendering/scaling_3d/dynamic_resolution") || p_render_buffers->get_render_size() != p_render_buffers->get_internal_size();
+	if (reason && reason != last_reason && dynres_on) {
+		print_line(vformat("DYNRES held at the internal size: %s (docs/ideas/dynamic-resolution.md).", reason));
 	}
 	last_reason = reason;
 	p_render_buffers->set_dynamic_render_size_blocked(reason != nullptr);
