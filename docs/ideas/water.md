@@ -4452,3 +4452,30 @@ factor with the surface's mean reflectance. Neither renderer had it:
 
 Left to the path tracer only: the light the surface reflects back down onto the bed (1 / (1 - 0.48 R), a few percent
 over a dark bed).
+
+### 3. Checked against measured rivers: silt scattered too little (22 Dec, Paulo: "compare with photos")
+
+Photos mix in exposure, white balance and sky, so the check uses measured water colour instead: GLORIA (Lehmann et
+al. 2023, Scientific Data 10, 100; PANGAEA 10.1594/PANGAEA.948492, CC BY 4.0), the global set of in situ remote
+sensing reflectance with its own water quality. Its rivers (249 spectra, mostly US coastal plain rivers and the Red
+River in Viet Nam; 155 unflagged with a_CDOM(440), Secchi depth and Rrs, 142 also with TSS) were run through the
+medium with each one's own measured dissolved matter and load (Lee et al. 2002 for Rrs from b_b / (a + b_b), Lee
+et al. 2005 for K_d, Lee et al. 2015 for the Secchi depth). Ratios, model over measured, medians (IQR):
+
+| particles | Rrs(550) | red / green (measured 0.99) | Secchi depth |
+| --- | --- | --- | --- |
+| b* 0.2 m2/g, g 0.95 (before) | 0.21 (0.08-0.41) | 1.27 | 1.09 |
+| b* 0.45 m2/g, g 0.924 (now) | 0.74 (0.27-1.42) | 1.28 | 0.66 |
+
+- Hue was already right after section 1: olive to brown, as measured; the old pure-water default was navy, its blue
+  over green about ten times the rivers'.
+- Brightness was not: about five times too dark. The mass-specific scattering of 0.2 m2/g was under half the
+  measured: Babin et al. 2003 (L&O 48, 843) measured b*(555) of 0.42-0.54 m2/g in mineral-dominated coastal water;
+  Neukermans et al. 2012 (L&O 57, 124) a median c*(650) of 0.45 and b_b*(650) of 0.010 m2/g (b_b / b about 0.022).
+  And the particles' g of 0.95 was not the backscattering ratio of 0.02 that its comment cited: that is Petzold's
+  average particle phase function, g 0.924 (b_b / b 0.0183; Mobley, Sundman and Boss 2002). HG at 0.95 backscatters
+  about 0.011. Both are measured values now (water_sediment.h); the rivers' own spread of a factor of five in Rrs
+  for the same load and dissolved matter covers what is left.
+- A river set by `clarity` (black disc, so beam attenuation) keeps its clarity: the wash load behind it falls by about
+  half, and its backscattering per unit attenuation rises about 1.3 times. A flood's load in kg/m3 is now about twice
+  as opaque, as measured (a few centimetres of visibility at a few hundred mg/L).
