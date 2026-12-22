@@ -1110,7 +1110,7 @@
     "far_cascades_every_other_frame"
    ],
    "note": "",
-   "what": "the sun's far shadows redraw still casters only when they change, and moving ones each frame; optionally the far cascades redraw every other frame while the sun and camera hold still.",
+   "what": "the sun's far shadows redraw still casters only when they change, and moving ones each frame; the far cascades redraw every other frame while the sun and camera hold still.",
    "page": "lighting",
    "title": "Lighting",
    "topic": ""

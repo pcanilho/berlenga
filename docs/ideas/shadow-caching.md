@@ -286,3 +286,12 @@ set per map:
   163.8 to 131.8 / 139.1 MB, and 257.6 to 97.6 MB with 2 cascades.
 - What is left: the layers made ahead. Fewer at once (one build at a time) would cap a 4-cascade sun at 6, but
   holds an old layer longer; not done without a tile test.
+
+## Far cascades every other frame: on by default (22 Dec, RTX 4090)
+
+`rendering/lights_and_shadows/directional_shadow/far_cascades_every_other_frame` (cascades from `far_cascades_from`
+redrawn on alternate frames while the sun and camera hold still) is on by default after the 4090 line
+(build f755e83f, grass bench meadow raster, 2560x1440, `--fixed-fps 30`, on/off/on/off in one launch):
+"Render Shadows" 4.53 / 4.53 ms on vs 4.91 / 4.91 ms off (-0.38 ms), MultiMesh shadow cull 0.146 vs 0.168 ms; frame
+medians 111.31 / 111.40 vs 111.71 / 111.62 ms. Stills: on vs off as close as on vs on (25.9 dB, wind moves the plants
+between shots); no doubled or lagging far shadow edges at 100% crop.
