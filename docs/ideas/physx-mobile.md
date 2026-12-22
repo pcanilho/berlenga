@@ -39,7 +39,7 @@ Every shipped engine runs game physics on phones on the CPU. Nobody ships GPU ri
 ## What we tried (22 Dec, cloud)
 
 PhysX SDK 5.10 at our pin (`ovphysx-0.5.11`), NDK r29 (the version `platform/android/detect.py` asks for), API 24,
-`c++_static`, CPU only, static libraries, same switches as our desktop presets.
+`c++_shared` (as the engine), CPU only, static libraries, same switches as our desktop presets.
 
 - NVIDIA's generator has no Android target, so `build_physx.py --platform android` drives the SDK's Linux CMake files
   with the NDK toolchain. Output folder: `bin/linux.aarch64/release`.
@@ -56,6 +56,8 @@ PhysX SDK 5.10 at our pin (`ovphysx-0.5.11`), NDK r29 (the version `platform/and
 - The module (`SCsub`): new `android`/`ios` branch, arm64 only, refuses `physx_gpu=yes` and `flow_sdk=`. One Android
   compile error in our own code: bionic's `<limits.h>` defines `PASS_MAX`, which clashed with our effects' enum
   values; renamed to `PASS_COUNT`.
+- Android template (`template_debug`, arm64) with the module and Blast: compiles and links (`libgodot_android.so`,
+  110 MB unstripped debug template; 33 `PhysX*3D` classes and Blast's C API inside). Not yet run on a device.
 - iOS: needs Xcode, so it runs in CI only (`.github/workflows/physx-mobile.yml`, hosted `macos-26`): SDK + Blast for
   iOS arm64, a device link of the smoke test, and an iOS template build with the module.
 

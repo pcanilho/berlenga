@@ -343,12 +343,13 @@ def build_mobile(args, src, physx, preset):
     blast_env = os.environ.copy()
     if args.platform == "android":
         ndk = _android_ndk()
-        # API 24 = Godot's minimum Android SDK (platform/android/detect.py), libc++ static as Godot links it.
+        # API 24 = Godot's minimum Android SDK (platform/android/detect.py). The STL matches the engine's
+        # (platform/android/SCsub ships libc++_shared.so); static PhysX archives only take its headers.
         cmake += [
             "-DCMAKE_TOOLCHAIN_FILE=" + os.path.join(ndk, "build", "cmake", "android.toolchain.cmake"),
             "-DANDROID_ABI=arm64-v8a",
             "-DANDROID_PLATFORM=android-24",
-            "-DANDROID_STL=c++_static",
+            "-DANDROID_STL=c++_shared",
         ]
         tc = os.path.join(ndk, "toolchains", "llvm", "prebuilt", "linux-x86_64" if os.name != "nt" else "windows-x86_64", "bin")
         if sys.platform == "darwin":
