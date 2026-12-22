@@ -155,6 +155,19 @@ public:
 	// the sample mode field 0 for the camera and finish passes' raygen, 1 for the bounce passes'.
 	static uint32_t path_camera_flags(uint32_t p_rt_flags);
 	static uint32_t path_bounce_flags(uint32_t p_rt_flags);
+	// rendering/pathtracing/path_core 2 (Form B, the wavefront): its raygen variant, sample mode field 2, for the bounce
+	// passes' extend and resume dispatches (RT_PASS_PATH_EXTEND/RESUME); the camera and finish passes are path_core 1's.
+	static uint32_t path_wavefront_flags(uint32_t p_rt_flags);
+	// The wavefront's shade kernels (scene_raytracing_raygen.glsl #[closest_hit] under RT_STAGE_SHADE): each hit group's
+	// closest hit compiled as a compute shader, with the specialization constants of its camera and its bounce hit
+	// group in p_wf_flags' pipeline. Built on a worker for the hit groups that pipeline holds, again when it changes.
+	// True once every one of them has both kernels; until then the bounce passes run as path_core 1's.
+	bool request_wavefront_kernels(uint32_t p_wf_flags);
+	// Kernel of sort key p_key (hit group slot * 2 + bounce hit group), and the shader its uniform sets are made for;
+	// RID() for a slot the pipeline has no hit group in. Valid after request_wavefront_kernels() returned true.
+	RID get_wavefront_kernel(uint32_t p_wf_flags, uint32_t p_key) const;
+	RID get_wavefront_kernel_shader(uint32_t p_wf_flags, uint32_t p_slot) const;
+	uint32_t get_wavefront_kernel_slots(uint32_t p_wf_flags) const;
 
 	// RT pipeline limits (must match GLSL payload/hit attribute struct sizes).
 	// 1: primary/bounce from raygen
@@ -889,6 +902,7 @@ private:
 		RD::ShaderStageSPIRVData base_any_hit_stage; // Used when slot doesn't override AH.
 		bool base_any_hit_valid = false;
 		String ch_template; // Template GLSL with /* RT_CUSTOM_* */ markers.
+		String ch_base; // The base hit group's closest hit (HG0), for its wavefront shade kernel (path_core 2).
 		String ah_template;
 		String is_template;
 		// The shadow callable (inline shadow ray variants, _shadow_callables_enabled()): every hit group gets one,
@@ -955,6 +969,24 @@ private:
 	RID _shader_from_bytecode_shared(const Vector<uint8_t> &p_binary);
 	void _shader_release(RID p_shader);
 	static Vector<RD::PipelineSpecializationConstant> _hit_stage_spec_constants(uint32_t p_rt_flags);
+	// rendering/pathtracing/path_core 2's shade kernels for one variant's pipeline (request_wavefront_kernels()). The
+	// worker fills shaders/pipelines from sources and sets done; the render thread reads them only after.
+	struct WavefrontKernels {
+		uint32_t rt_flags = 0;
+		RID for_pipeline; // The variant's raytracing pipeline when the build started: its hit groups.
+		LocalVector<String> sources; // A slot's closest hit with RT_STAGE_SHADE, empty where the pipeline has none.
+		LocalVector<RID> shaders; // A slot.
+		LocalVector<RID> pipelines; // A key: slot * 2 + bounce hit group.
+		bool failed = false;
+		SafeFlag done;
+		WorkerThreadPool::TaskID worker_id = WorkerThreadPool::INVALID_TASK_ID;
+		uint64_t start_usec = 0;
+	};
+	HashMap<uint32_t, WavefrontKernels *> wavefront_kernels;
+	static void _build_wavefront_kernels_static(void *p_userdata);
+	void _build_wavefront_kernels(WavefrontKernels *p_kernels);
+	static void _free_wavefront_kernels(WavefrontKernels *p_kernels);
+	void _free_all_wavefront_kernels();
 	CompileLane compile_lane;
 	uint32_t ready_version = 0;
 

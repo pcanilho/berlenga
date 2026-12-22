@@ -840,6 +840,16 @@ void RenderRaytracing::initialize(RenderForwardClustered *p_owner) {
 		rest_compact_shader.pipeline = RD::get_singleton()->compute_pipeline_create(rest_compact_shader.version_shader);
 	}
 
+	// rendering/pathtracing/path_core 2's sort of a band's recorded hits.
+	{
+		Vector<String> modes;
+		modes.push_back("\n");
+		path_sort_shader.shader.initialize(modes);
+		path_sort_shader.version = path_sort_shader.shader.version_create();
+		path_sort_shader.version_shader = path_sort_shader.shader.version_get_shader(path_sort_shader.version, 0);
+		path_sort_shader.pipeline = RD::get_singleton()->compute_pipeline_create(path_sort_shader.version_shader);
+	}
+
 	_omm_initialize();
 	clusters.initialize();
 }
@@ -885,6 +895,9 @@ RenderRaytracing::~RenderRaytracing() {
 	_free_rest_tiles();
 	if (_rt_rest_owner == this) {
 		_rt_rest_owner = nullptr;
+	}
+	if (path_sort_shader.version.is_valid()) {
+		path_sort_shader.shader.version_free(path_sort_shader.version);
 	}
 	if (rest_compact_shader.version.is_valid()) {
 		rest_compact_shader.shader.version_free(rest_compact_shader.version);
@@ -999,6 +1012,9 @@ void RenderRaytracing::_free_viewport_state_internal(RTViewportState *p_state) {
 	}
 	if (p_state->path_queue_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(p_state->path_queue_buffer);
+	}
+	if (p_state->path_wf_args_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(p_state->path_wf_args_buffer);
 	}
 	if (p_state->caustics_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(p_state->caustics_buffer);
@@ -1197,7 +1213,103 @@ bool RenderRaytracing::orca_wanted(uint32_t p_rt_flags) {
 
 bool RenderRaytracing::path_core_wanted(uint32_t p_rt_flags) {
 	const uint32_t excluded = SceneShaderRaytracing::RT_FLAG_INDIRECT_REUSE_ENABLED | SceneShaderRaytracing::RT_FLAG_HYBRID_GI | SceneShaderRaytracing::RT_FLAG_IR_PASSES;
-	return (p_rt_flags & excluded) == 0 && !orca_wanted(p_rt_flags) && GLOBAL_GET_CACHED(int, "rendering/pathtracing/path_core") == 1;
+	const int path_core = GLOBAL_GET_CACHED(int, "rendering/pathtracing/path_core");
+	return (p_rt_flags & excluded) == 0 && !orca_wanted(p_rt_flags) && (path_core == 1 || path_core == 2);
+}
+
+uint32_t RenderRaytracing::path_pool_paths() {
+	static const uint32_t paths = [] {
+		const int64_t value = OS::get_singleton()->get_environment("BERLENGA_PT_PATH_POOL").strip_edges().to_int();
+		return value > 0 ? uint32_t(MIN(value, int64_t(1) << 26)) : RT_PATH_POOL_PATHS;
+	}();
+	return paths;
+}
+
+bool RenderRaytracing::path_wavefront_wanted(uint32_t p_rt_flags) {
+	const uint32_t excluded = SceneShaderRaytracing::RT_FLAG_RAY_QUERY_SHADOWS_ENABLED | SceneShaderRaytracing::RT_FLAG_DEBUG_VIS_ENABLED | SceneShaderRaytracing::RT_FLAG_TIMING_ENABLED;
+	return path_core_wanted(p_rt_flags) && (p_rt_flags & excluded) == 0 && GLOBAL_GET_CACHED(int, "rendering/pathtracing/path_core") == 2 &&
+			GLOBAL_GET_CACHED(bool, "rendering/pathtracing/shadow_single_site") && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/shadow_resolve_at_end");
+}
+
+void RenderRaytracing::path_wavefront_sort_and_shade(RTViewportState *p_state, uint32_t p_wf_flags, const uint32_t *p_band, uint32_t p_band_size, uint32_t p_paths) {
+	ERR_FAIL_NULL(p_state);
+	ERR_FAIL_COND(!path_sort_shader.pipeline.is_valid() || !p_state->path_wf_args_buffer.is_valid() || shader == nullptr);
+	RD *rd = RD::get_singleton();
+	const uint32_t slots = shader->get_wavefront_kernel_slots(p_wf_flags);
+	const uint32_t keys = MIN(slots * 2, RT_PATH_WAVEFRONT_KEYS);
+	const uint32_t width = p_band[6] & 0xffffu;
+	// rt_wf_base(): after the planes of the pool's paths (p_band's word 7).
+	const uint32_t hdr = p_band[7] * RT_PATH_WAVEFRONT_PLANE_WORDS;
+	// The counts start at zero; the scan writes the rest of the header.
+	rd->buffer_clear(p_state->path_queue_buffer, hdr * sizeof(uint32_t), keys * sizeof(uint32_t));
+
+	// The sort: count, scan, scatter, each a list of its own so each waits for the last.
+	{
+		Vector<RD::Uniform> uniforms;
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, p_state->path_queue_buffer));
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, p_state->path_wf_args_buffer));
+		RID sort_set = rd->uniform_set_create(uniforms, path_sort_shader.version_shader, 0, /*p_linear_pool=*/true);
+		ERR_FAIL_COND(!sort_set.is_valid());
+		for (uint32_t mode = 0; mode < 3; mode++) {
+			const uint32_t push[8] = { hdr, p_band[7], width, p_band[0], p_paths, 0u, keys, mode };
+			RD::ComputeListID list = rd->compute_list_begin();
+			rd->compute_list_bind_compute_pipeline(list, path_sort_shader.pipeline);
+			rd->compute_list_bind_uniform_set(list, sort_set, 0);
+			rd->compute_list_set_push_constant(list, push, sizeof(push));
+			rd->compute_list_dispatch(list, mode == 1 ? 1u : (p_paths + 255) / 256, 1, 1);
+			rd->compute_list_end();
+		}
+		rd->free_rid(sort_set);
+	}
+
+	// The shade kernels, one indirect dispatch a key (as many threads as hits it sorted). Their sets: this frame's set-0
+	// uniforms, as the trace's, made for each kernel's shader; the bindless textures' set kept for each shader.
+	HashMap<RID, RID> bindless_sets;
+	LocalVector<RID> scene_sets;
+	RD::ComputeListID list = rd->compute_list_begin();
+	for (uint32_t slot = 0; slot < slots; slot++) {
+		const RID kernel_shader = shader->get_wavefront_kernel_shader(p_wf_flags, slot);
+		if (!kernel_shader.is_valid()) {
+			continue;
+		}
+		RID scene_set = rd->uniform_set_create(p_state->scene_uniforms, kernel_shader, 0, /*p_linear_pool=*/true);
+		if (!scene_set.is_valid()) {
+			continue;
+		}
+		scene_sets.push_back(scene_set);
+		RID bindless_set;
+		if (const RID *kept = path_wf_bindless_sets.getptr(kernel_shader); kept && rd->uniform_set_is_valid(*kept)) {
+			bindless_set = *kept;
+		} else if (bindless_block && bindless_block->is_initialized()) {
+			bindless_set = bindless_block->create_uniform_set(kernel_shader, 1);
+		}
+		bindless_sets.insert(kernel_shader, bindless_set);
+		for (uint32_t bounce_group = 0; bounce_group < 2; bounce_group++) {
+			const uint32_t key = slot * 2 + bounce_group;
+			const RID pipeline = shader->get_wavefront_kernel(p_wf_flags, key);
+			if (!pipeline.is_valid() || key >= keys) {
+				continue;
+			}
+			rd->compute_list_bind_compute_pipeline(list, pipeline);
+			rd->compute_list_bind_uniform_set(list, scene_set, 0);
+			if (bindless_set.is_valid()) {
+				rd->compute_list_bind_uniform_set(list, bindless_set, 1);
+			}
+			rd->compute_list_set_push_constant(list, p_band, p_band_size);
+			rd->compute_list_dispatch_indirect(list, p_state->path_wf_args_buffer, key * 3 * sizeof(uint32_t));
+		}
+	}
+	rd->compute_list_end();
+	for (const RID &rid : scene_sets) {
+		rd->free_rid(rid);
+	}
+	// The sets of shaders no longer in use (kernels rebuilt for a new pipeline) go.
+	for (const KeyValue<RID, RID> &kv : path_wf_bindless_sets) {
+		if (!bindless_sets.has(kv.key) && rd->uniform_set_is_valid(kv.value)) {
+			rd->free_rid(kv.value);
+		}
+	}
+	path_wf_bindless_sets = bindless_sets;
 }
 
 bool RenderRaytracing::sky_after_trace_mask_wanted() {
@@ -13448,24 +13560,40 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		uniforms.push_back(u);
 	}
 
-	// Binding 60: the path queue (rendering/pathtracing/path_core 1, scene_raytracing_raygen.glsl RT_PQ_*): every pixel's
-	// path between the trace's dispatches, field-major. Its fields are written before they are read each frame, so it is
-	// made without data, sized for the internal size and the radiance cache records a path may keep (four with
-	// radiance_cache_every_bounce, else one; the raygen keeps no more). A 16-byte stand-in otherwise.
+	// Binding 60: the path queue (rendering/pathtracing/path_core 1 and 2, scene_raytracing_raygen.glsl RT_PQ_*): the path
+	// of every pixel of a pool of whole rows between the trace's dispatches, field-major (the path core runs a pool
+	// through every pass, then the next: path_pool_paths()). Its fields are written before they are read each frame,
+	// so it is made without data, sized for the internal size's rows and the radiance cache records a path may keep
+	// (four with radiance_cache_every_bounce, else one; the raygen keeps no more). A 16-byte stand-in otherwise.
 	{
 		uint32_t paths = 0;
 		uint64_t bytes = 16;
+		uint32_t wf_capacity = 0;
 		if (path_core_wanted(p_rt_flags)) {
 			const Size2i size = rb->get_internal_size();
 			const uint32_t records = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/radiance_cache_every_bounce") ? 4u : 1u;
-			paths = uint32_t(MAX(size.width, 1) * MAX(size.height, 1));
+			const uint32_t width = uint32_t(MAX(size.width, 1));
+			// Whole rows of the internal width; a render size below it (dynamic resolution) fits more of its rows.
+			paths = MAX(MIN(uint32_t(MAX(size.height, 1)) * width, path_pool_paths()) / width, 1u) * width;
 			bytes = uint64_t(paths) * (RT_PATH_QUEUE_BASE_WORDS + records * RT_PATH_QUEUE_RECORD_WORDS) * sizeof(uint32_t);
+			// rendering/pathtracing/path_core 2: the wavefront's region after every plane a path may use
+			// (raytracing_common_inc.glsl rt_wf_base()), for the same pool.
+			if (path_wavefront_wanted(p_rt_flags)) {
+				wf_capacity = paths;
+				bytes = (uint64_t(paths) * RT_PATH_WAVEFRONT_PLANE_WORDS + RT_PATH_WAVEFRONT_HEADER_WORDS + uint64_t(wf_capacity) * (1 + RT_PATH_WAVEFRONT_FIELDS)) * sizeof(uint32_t);
+			}
 			if (bytes > uint64_t(UINT32_MAX)) {
-				WARN_PRINT_ONCE("Path tracing: the path queue (rendering/pathtracing/path_core) would pass 4 GiB at this internal size; tracing in one dispatch.");
+				WARN_PRINT_ONCE("Path tracing: the path queue (rendering/pathtracing/path_core) would pass 4 GiB; tracing in one dispatch. Lower BERLENGA_PT_PATH_POOL.");
 				paths = 0;
 				bytes = 16;
+				wf_capacity = 0;
 			}
 		}
+		if (wf_capacity > 0 && !p_state->path_wf_args_buffer.is_valid()) {
+			p_state->path_wf_args_buffer = RD::get_singleton()->storage_buffer_create(RT_PATH_WAVEFRONT_KEYS * 3 * sizeof(uint32_t), {}, RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
+			RD::get_singleton()->set_resource_name(p_state->path_wf_args_buffer, "RT Path Wavefront Shade Args");
+		}
+		p_state->path_wf_capacity = wf_capacity;
 		if (p_state->path_queue_buffer.is_valid() && p_state->path_queue_bytes != bytes) {
 			RD::get_singleton()->free_rid(p_state->path_queue_buffer);
 			p_state->path_queue_buffer = RID();
@@ -13664,6 +13792,7 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 			RD::get_singleton()->set_resource_name(p_state->volume_params_buffer, "RT Volume Params");
 		}
 		RD::get_singleton()->buffer_update(p_state->volume_params_buffer, 0, sizeof(VolumeParams), &vp);
+		p_state->volume_active = vp.world_max[3] > 0.5f; // rt_volume_enabled()
 
 		RD::Uniform u;
 		u.binding = 47;
@@ -13882,6 +14011,12 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 	}
 
 	RID shader_rd = shader ? shader->get_pipeline_shader_rd(p_rt_flags) : RID();
+	// rendering/pathtracing/path_core 2's shade kernels make their sets from the same uniforms.
+	if (p_state->path_wf_capacity > 0) {
+		p_state->scene_uniforms = uniforms;
+	} else {
+		p_state->scene_uniforms.clear();
+	}
 
 	RID result;
 	if (shader_rd.is_valid()) {

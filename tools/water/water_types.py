@@ -6,7 +6,7 @@
 # and Shirley 2013 multi-lobe fit) under a 6504 K blackbody, to linear sRGB, then
 # sigma_c = -ln(sum T w_c / sum w_c) / L over a path L = 2 m.
 #
-# Output: the C++ table for modules/godot_physx/water/water_types.h and a check table (photopic beam attenuation,
+# Output: the C++ table for modules/water/water_types.h and a check table (photopic beam attenuation,
 # black-disc sighting range 4.8 / c(550): Davies-Colley 1988, Zaneveld and Pegau 2003).
 #
 # Run: python3 -I tools/water/water_types.py [--check]

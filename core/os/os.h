@@ -43,6 +43,8 @@
 
 class MainLoop;
 
+class HapticPattern;
+
 class OS {
 public:
 	typedef void (*ImeCallback)(void *p_inp, const String &p_text, Point2 p_selection);
@@ -223,6 +225,24 @@ public:
 	virtual int get_process_exit_code(const ProcessID &p_pid) const = 0;
 	virtual void vibrate_handheld(int p_duration_ms = 500, float p_amplitude = -1.0) {}
 
+	// Haptics hooks (core/input/haptics.h). Defaults: no haptics, every call a silent no-op.
+	virtual uint32_t get_haptics_capabilities() const { return 0; }
+	virtual bool haptics_is_primitive_supported(int p_primitive) const { return false; }
+	virtual bool haptics_is_low_power_mode() const { return false; }
+	virtual void haptics_prepare() {}
+	virtual bool haptics_play_preset(int p_preset, float p_scale) { return false; }
+	virtual bool haptics_play_pattern(int p_id, const HapticPattern &p_pattern, float p_scale) { return false; }
+	virtual void haptics_set_parameters(int p_id, float p_intensity_scale, float p_sharpness_offset) {}
+	virtual void haptics_stop(int p_id) {}
+	virtual void haptics_stop_all() {}
+
+	// Mobile audio session hooks (servers/audio/audio_session.h). Defaults: nothing to share with.
+	virtual bool audio_session_is_supported() const { return false; }
+	virtual void audio_session_set_category(int p_category, uint32_t p_options) {}
+	virtual bool audio_session_is_other_audio_playing() const { return false; }
+	virtual int audio_session_get_output_route() const { return 0; }
+	virtual void audio_session_set_output_paused(bool p_paused) {}
+
 	virtual Error shell_open(const String &p_uri);
 	virtual Error shell_show_in_file_manager(String p_path, bool p_open_folder = true);
 	virtual Error set_cwd(const String &p_cwd);
@@ -305,6 +325,26 @@ public:
 	virtual uint64_t get_static_memory_peak_usage() const;
 	virtual Dictionary get_memory_info() const;
 
+	// The device's thermal state (docs/ideas/mobile-thermal-scaling.md), as Apple's ProcessInfo.thermalState; Android's
+	// thermal statuses map onto it. UNKNOWN where the platform tells nothing.
+	enum ThermalState {
+		THERMAL_STATE_UNKNOWN = -1,
+		THERMAL_STATE_NOMINAL,
+		THERMAL_STATE_FAIR,
+		THERMAL_STATE_SERIOUS,
+		THERMAL_STATE_CRITICAL,
+	};
+	// Overridden by BERLENGA_THERMAL_FORCE for tests (thermal_force_active()).
+	ThermalState get_thermal_state() const;
+	// Android's thermal headroom (0 = no throttling, 1 = severe throttling), forecast p_forecast_seconds ahead;
+	// -1 where the platform gives none.
+	float get_thermal_headroom(int p_forecast_seconds) const;
+
+protected:
+	virtual ThermalState _get_thermal_state() const { return THERMAL_STATE_UNKNOWN; }
+	virtual float _get_thermal_headroom(int p_forecast_seconds) const { return -1.0f; }
+
+public:
 	bool is_separate_thread_rendering_enabled() const { return _separate_thread_render; }
 
 	virtual String get_locale() const;

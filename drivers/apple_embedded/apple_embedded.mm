@@ -30,8 +30,11 @@
 
 #import "apple_embedded.h"
 
+#include "core/input/haptic_pattern.h"
+#include "core/input/haptics.h"
 #include "core/object/class_db.h"
 #import "drivers/apple_embedded/app_delegate_service.h"
+#import "drivers/apple_embedded/godot_view_apple_embedded.h"
 #import "drivers/apple_embedded/godot_view_controller.h"
 
 #import <CoreHaptics/CoreHaptics.h>
@@ -46,117 +49,310 @@ void AppleEmbedded::_bind_methods() {
 }
 
 bool AppleEmbedded::supports_haptic_engine() {
-	if (@available(iOS 13, *)) {
-		id<CHHapticDeviceCapability> capabilities = [CHHapticEngine capabilitiesForHardware];
-		return capabilities.supportsHaptics;
-	}
-
-	return false;
+	return [CHHapticEngine capabilitiesForHardware].supportsHaptics;
 }
 
-CHHapticEngine *AppleEmbedded::get_haptic_engine_instance() API_AVAILABLE(ios(13)) {
-	if (haptic_engine == nullptr) {
-		NSError *error = nullptr;
-		haptic_engine = [[CHHapticEngine alloc] initAndReturnError:&error];
-
-		if (!error) {
-			[haptic_engine setAutoShutdownEnabled:true];
-		} else {
-			haptic_engine = nullptr;
+CHHapticEngine *AppleEmbedded::get_haptic_engine_instance() {
+	if (haptic_engine == nil && supports_haptic_engine()) {
+		NSError *error = nil;
+		CHHapticEngine *engine = [[CHHapticEngine alloc] initAndReturnError:&error];
+		if (error || engine == nil) {
 			NSLog(@"Could not initialize haptic engine: %@", error);
+			return nil;
 		}
-	}
+		// Haptics only: the engine then does not depend on the game's audio session category.
+		engine.playsHapticsOnly = YES;
+		engine.autoShutdownEnabled = YES;
+		haptic_players = [NSMutableDictionary dictionary];
 
+		// Apple: after a stop for an external cause or a haptic server reset, players are invalid and the engine
+		// must be started again. Both run on an internal queue; the engine's state is the main thread's.
+		AppleEmbedded *self_ptr = this;
+		engine.stoppedHandler = ^(CHHapticEngineStoppedReason reason) {
+			dispatch_async(dispatch_get_main_queue(), ^{
+				self_ptr->haptic_engine_running = false;
+				[self_ptr->haptic_players removeAllObjects];
+			});
+		};
+		engine.resetHandler = ^{
+			dispatch_async(dispatch_get_main_queue(), ^{
+				self_ptr->haptic_engine_running = false;
+				[self_ptr->haptic_players removeAllObjects];
+			});
+		};
+		haptic_engine = engine;
+	}
 	return haptic_engine;
 }
 
-void AppleEmbedded::vibrate_haptic_engine(float p_duration_seconds, float p_amplitude) API_AVAILABLE(ios(13)) {
-	if (@available(iOS 13, *)) { // We need the @available check every time to make the compiler happy...
-		if (supports_haptic_engine()) {
-			CHHapticEngine *cur_haptic_engine = get_haptic_engine_instance();
-			if (cur_haptic_engine) {
-				NSDictionary *hapticDict;
-				if (p_amplitude < 0) {
-					hapticDict = @{
-						CHHapticPatternKeyPattern : @[
-							@{CHHapticPatternKeyEvent : @{
-								CHHapticPatternKeyEventType : CHHapticEventTypeHapticContinuous,
-								CHHapticPatternKeyTime : @(CHHapticTimeImmediate),
-								CHHapticPatternKeyEventDuration : @(p_duration_seconds),
-							},
-							},
-						],
-					};
-				} else {
-					hapticDict = @{
-						CHHapticPatternKeyPattern : @[
-							@{CHHapticPatternKeyEvent : @{
-								CHHapticPatternKeyEventType : CHHapticEventTypeHapticContinuous,
-								CHHapticPatternKeyTime : @(CHHapticTimeImmediate),
-								CHHapticPatternKeyEventDuration : @(p_duration_seconds),
-								CHHapticPatternKeyEventParameters : @[
-									@{
-										CHHapticPatternKeyParameterID : @("HapticIntensity"),
-										CHHapticPatternKeyParameterValue : @(p_amplitude)
-									},
-								],
-							},
-							},
-						],
-					};
-				}
-
-				NSError *error;
-				CHHapticPattern *pattern = [[CHHapticPattern alloc] initWithDictionary:hapticDict error:&error];
-
-				[[cur_haptic_engine createPlayerWithPattern:pattern error:&error] startAtTime:0 error:&error];
-
-				NSLog(@"Could not vibrate using haptic engine: %@", error);
-			}
-
-			return;
-		}
+bool AppleEmbedded::_ensure_haptic_engine_running() {
+	CHHapticEngine *engine = get_haptic_engine_instance();
+	if (engine == nil) {
+		return false;
 	}
+	if (!haptic_engine_running) {
+		NSError *error = nil;
+		[engine startAndReturnError:&error];
+		if (error) {
+			// Expected while the app is in the background or the audio session is interrupted.
+			print_verbose(vformat("Haptics: could not start the haptic engine: %s", String::utf8(error.localizedDescription.UTF8String)));
+			return false;
+		}
+		haptic_engine_running = true;
+	}
+	return true;
+}
 
-	NSLog(@"Haptic engine is not supported");
+void AppleEmbedded::vibrate_haptic_engine(float p_duration_seconds, float p_amplitude) {
+	// Input.vibrate_handheld(): one continuous event, intensity only, as before.
+	if (!_ensure_haptic_engine_running()) {
+		return;
+	}
+	NSMutableArray<CHHapticEventParameter *> *params = [NSMutableArray array];
+	if (p_amplitude >= 0.0f) {
+		[params addObject:[[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:p_amplitude]];
+	}
+	CHHapticEvent *event = [[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticContinuous parameters:params relativeTime:0 duration:p_duration_seconds];
+	NSError *error = nil;
+	CHHapticPattern *pattern = [[CHHapticPattern alloc] initWithEvents:@[ event ] parameters:@[] error:&error];
+	id<CHHapticPatternPlayer> player = error ? nil : [haptic_engine createPlayerWithPattern:pattern error:&error];
+	if (player) {
+		[player startAtTime:CHHapticTimeImmediate error:&error];
+	}
+	if (error) {
+		NSLog(@"Could not vibrate using haptic engine: %@", error);
+	}
 }
 
 void AppleEmbedded::start_haptic_engine() {
-	if (@available(iOS 13, *)) {
-		if (supports_haptic_engine()) {
-			CHHapticEngine *cur_haptic_engine = get_haptic_engine_instance();
-			if (cur_haptic_engine) {
-				[cur_haptic_engine startWithCompletionHandler:^(NSError *returnedError) {
-					if (returnedError) {
-						NSLog(@"Could not start haptic engine: %@", returnedError);
-					}
-				}];
-			}
-
-			return;
-		}
+	if (!supports_haptic_engine()) {
+		return;
 	}
-
-	NSLog(@"Haptic engine is not supported");
+	_ensure_haptic_engine_running();
 }
 
 void AppleEmbedded::stop_haptic_engine() {
-	if (@available(iOS 13, *)) {
-		if (supports_haptic_engine()) {
-			CHHapticEngine *cur_haptic_engine = get_haptic_engine_instance();
-			if (cur_haptic_engine) {
-				[cur_haptic_engine stopWithCompletionHandler:^(NSError *returnedError) {
-					if (returnedError) {
-						NSLog(@"Could not stop haptic engine: %@", returnedError);
-					}
-				}];
-			}
+	if (haptic_engine == nil) {
+		return;
+	}
+	[haptic_players removeAllObjects];
+	haptic_engine_running = false;
+	[haptic_engine stopWithCompletionHandler:^(NSError *returnedError) {
+		if (returnedError) {
+			NSLog(@"Could not stop haptic engine: %@", returnedError);
+		}
+	}];
+}
 
+// Haptics backend.
+
+uint32_t AppleEmbedded::haptics_get_capabilities() {
+	if (!supports_haptic_engine()) {
+		return 0;
+	}
+	return Haptics::CAPABILITY_VIBRATE | Haptics::CAPABILITY_AMPLITUDE | Haptics::CAPABILITY_TRANSIENTS | Haptics::CAPABILITY_SHARPNESS |
+			Haptics::CAPABILITY_ENVELOPES | Haptics::CAPABILITY_PRESETS | Haptics::CAPABILITY_LIVE_PARAMETERS | Haptics::CAPABILITY_PATTERNS;
+}
+
+#ifdef IOS_ENABLED
+void AppleEmbedded::_make_feedback_generators() {
+	if (selection_generator != nil) {
+		return;
+	}
+	const UIImpactFeedbackStyle styles[5] = { UIImpactFeedbackStyleLight, UIImpactFeedbackStyleMedium, UIImpactFeedbackStyleHeavy, UIImpactFeedbackStyleSoft, UIImpactFeedbackStyleRigid };
+	UIView *view = GDTAppDelegateService.viewController.godotView;
+	// init(style:) is deprecated in iOS 27; the view-based initialisers exist since iOS 17.5.
+	if (@available(iOS 17.5, *)) {
+		if (view) {
+			for (int i = 0; i < 5; i++) {
+				impact_generators[i] = [UIImpactFeedbackGenerator feedbackGeneratorWithStyle:styles[i] forView:view];
+			}
+			selection_generator = [UISelectionFeedbackGenerator feedbackGeneratorForView:view];
+			notification_generator = [UINotificationFeedbackGenerator feedbackGeneratorForView:view];
 			return;
 		}
 	}
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+	for (int i = 0; i < 5; i++) {
+		impact_generators[i] = [[UIImpactFeedbackGenerator alloc] initWithStyle:styles[i]];
+	}
+	selection_generator = [[UISelectionFeedbackGenerator alloc] init];
+	notification_generator = [[UINotificationFeedbackGenerator alloc] init];
+#pragma clang diagnostic pop
+}
+#endif
 
-	NSLog(@"Haptic engine is not supported");
+void AppleEmbedded::haptics_prepare() {
+#ifdef IOS_ENABLED
+	_make_feedback_generators();
+	for (int i = 0; i < 5; i++) {
+		[impact_generators[i] prepare];
+	}
+	[selection_generator prepare];
+	[notification_generator prepare];
+#endif
+	if (supports_haptic_engine()) {
+		_ensure_haptic_engine_running();
+	}
+}
+
+bool AppleEmbedded::haptics_play_preset(int p_preset, float p_scale) {
+#ifdef IOS_ENABLED
+	// UIKit's generators follow the user's System Haptics switch. Impacts take an intensity; selection and
+	// notifications do not, so a scaled-down master intensity plays them as Core Haptics patterns instead.
+	_make_feedback_generators();
+	switch (p_preset) {
+		case Haptics::PRESET_LIGHT:
+		case Haptics::PRESET_MEDIUM:
+		case Haptics::PRESET_HEAVY:
+		case Haptics::PRESET_SOFT:
+		case Haptics::PRESET_RIGID: {
+			const int index = p_preset == Haptics::PRESET_SOFT ? 3 : (p_preset == Haptics::PRESET_RIGID ? 4 : p_preset - Haptics::PRESET_LIGHT);
+			[impact_generators[index] impactOccurredWithIntensity:CLAMP(p_scale, 0.0f, 1.0f)];
+			return true;
+		}
+		default:
+			break;
+	}
+	if (p_scale >= 0.999f) {
+		switch (p_preset) {
+			case Haptics::PRESET_SELECTION:
+				[selection_generator selectionChanged];
+				return true;
+			case Haptics::PRESET_SUCCESS:
+				[notification_generator notificationOccurred:UINotificationFeedbackTypeSuccess];
+				return true;
+			case Haptics::PRESET_WARNING:
+				[notification_generator notificationOccurred:UINotificationFeedbackTypeWarning];
+				return true;
+			case Haptics::PRESET_ERROR:
+				[notification_generator notificationOccurred:UINotificationFeedbackTypeError];
+				return true;
+			default:
+				break;
+		}
+	}
+#endif
+	Ref<HapticPattern> pattern = Haptics::get_singleton()->get_preset_pattern(Haptics::Preset(p_preset));
+	return pattern.is_valid() && haptics_play_pattern(0, **pattern, p_scale);
+}
+
+static NSArray<CHHapticParameterCurve *> *_haptic_curves(CHHapticDynamicParameterID p_id, const PackedVector2Array &p_points) {
+	// Split long curves into 16-point pieces that share their end points, the per-curve size Core Haptics
+	// accepts in practice.
+	NSMutableArray<CHHapticParameterCurve *> *curves = [NSMutableArray array];
+	const int n = p_points.size();
+	int start = 0;
+	while (start < n) {
+		const int end = MIN(n, start + 16);
+		const float t0 = p_points[start].x;
+		NSMutableArray<CHHapticParameterCurveControlPoint *> *pts = [NSMutableArray array];
+		for (int i = start; i < end; i++) {
+			[pts addObject:[[CHHapticParameterCurveControlPoint alloc] initWithRelativeTime:p_points[i].x - t0 value:p_points[i].y]];
+		}
+		[curves addObject:[[CHHapticParameterCurve alloc] initWithParameterID:p_id controlPoints:pts relativeTime:t0]];
+		if (end == n) {
+			break;
+		}
+		start = end - 1;
+	}
+	return curves;
+}
+
+bool AppleEmbedded::haptics_play_pattern(int p_id, const HapticPattern &p_pattern, float p_scale) {
+	if (!_ensure_haptic_engine_running()) {
+		return false;
+	}
+	NSMutableArray<CHHapticEvent *> *events = [NSMutableArray array];
+	for (int i = 0; i < p_pattern.get_event_count(); i++) {
+		const HapticPattern::Event &e = p_pattern.get_event(i);
+		NSMutableArray<CHHapticEventParameter *> *params = [NSMutableArray array];
+		[params addObject:[[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:CLAMP(e.intensity * p_scale, 0.0f, 1.0f)]];
+		[params addObject:[[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:e.sharpness]];
+		if (e.attack > 0.0f) {
+			[params addObject:[[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDAttackTime value:e.attack]];
+		}
+		if (e.decay > 0.0f) {
+			[params addObject:[[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDDecayTime value:e.decay]];
+		}
+		if (e.release > 0.0f) {
+			[params addObject:[[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDReleaseTime value:e.release]];
+		}
+		if (!e.sustained) {
+			[params addObject:[[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDSustained value:0.0f]];
+		}
+		if (e.type == HapticPattern::EVENT_TRANSIENT) {
+			[events addObject:[[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticTransient parameters:params relativeTime:e.time]];
+		} else {
+			[events addObject:[[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticContinuous parameters:params relativeTime:e.time duration:e.duration]];
+		}
+	}
+	NSMutableArray<CHHapticParameterCurve *> *curves = [NSMutableArray array];
+	[curves addObjectsFromArray:_haptic_curves(CHHapticDynamicParameterIDHapticIntensityControl, p_pattern.get_intensity_curve())];
+	[curves addObjectsFromArray:_haptic_curves(CHHapticDynamicParameterIDHapticSharpnessControl, p_pattern.get_sharpness_curve())];
+
+	NSError *error = nil;
+	CHHapticPattern *pattern = [[CHHapticPattern alloc] initWithEvents:events parameterCurves:curves error:&error];
+	id<CHHapticAdvancedPatternPlayer> player = error ? nil : [haptic_engine createAdvancedPlayerWithPattern:pattern error:&error];
+	if (player == nil || error) {
+		ERR_PRINT(vformat("Haptics: could not build the pattern: %s", String::utf8(error.localizedDescription.UTF8String)));
+		return false;
+	}
+	if (p_id > 0) {
+		NSNumber *key = @(p_id);
+		haptic_players[key] = player;
+		NSMutableDictionary *players = haptic_players;
+		player.completionHandler = ^(NSError *_Nullable completion_error) {
+			dispatch_async(dispatch_get_main_queue(), ^{
+				[players removeObjectForKey:key];
+			});
+		};
+	}
+	if (![player startAtTime:CHHapticTimeImmediate error:&error]) {
+		if (p_id > 0) {
+			[haptic_players removeObjectForKey:@(p_id)];
+		}
+		print_verbose(vformat("Haptics: could not start the pattern: %s", String::utf8(error.localizedDescription.UTF8String)));
+		return false;
+	}
+	return true;
+}
+
+void AppleEmbedded::haptics_set_parameters(int p_id, float p_intensity_scale, float p_sharpness_offset) {
+	id<CHHapticAdvancedPatternPlayer> player = haptic_players[@(p_id)];
+	if (player == nil) {
+		return;
+	}
+	NSArray<CHHapticDynamicParameter *> *params = @[
+		[[CHHapticDynamicParameter alloc] initWithParameterID:CHHapticDynamicParameterIDHapticIntensityControl
+														value:p_intensity_scale
+												 relativeTime:0],
+		[[CHHapticDynamicParameter alloc] initWithParameterID:CHHapticDynamicParameterIDHapticSharpnessControl
+														value:p_sharpness_offset
+												 relativeTime:0],
+	];
+	[player sendParameters:params atTime:CHHapticTimeImmediate error:nil];
+}
+
+void AppleEmbedded::haptics_stop(int p_id) {
+	NSNumber *key = @(p_id);
+	id<CHHapticAdvancedPatternPlayer> player = haptic_players[key];
+	if (player != nil) {
+		[player stopAtTime:CHHapticTimeImmediate error:nil];
+		[haptic_players removeObjectForKey:key];
+	}
+}
+
+void AppleEmbedded::haptics_stop_all() {
+	for (id<CHHapticAdvancedPatternPlayer> player in haptic_players.allValues) {
+		[player stopAtTime:CHHapticTimeImmediate error:nil];
+	}
+	[haptic_players removeAllObjects];
+}
+
+bool AppleEmbedded::is_low_power_mode() const {
+	return [NSProcessInfo processInfo].lowPowerModeEnabled;
 }
 
 void AppleEmbedded::alert(const char *p_alert, const char *p_title) {

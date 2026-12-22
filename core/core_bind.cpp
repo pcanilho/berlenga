@@ -613,6 +613,28 @@ Dictionary OS::get_memory_info() const {
 	return ::OS::get_singleton()->get_memory_info();
 }
 
+OS::ThermalState OS::get_thermal_state() const {
+	return ThermalState(::OS::get_singleton()->get_thermal_state());
+}
+
+float OS::get_thermal_headroom(int p_forecast_seconds) const {
+	return ::OS::get_singleton()->get_thermal_headroom(p_forecast_seconds);
+}
+
+void OS::poll_thermal_state() {
+	// The platforms answer from a cache or a cheap property; once every quarter second is plenty for heat.
+	const uint64_t now = ::OS::get_singleton()->get_ticks_msec();
+	if (last_thermal_poll_msec != 0 && now - last_thermal_poll_msec < 250) {
+		return;
+	}
+	last_thermal_poll_msec = now;
+	const ThermalState state = get_thermal_state();
+	if (int(state) != last_thermal_state) {
+		last_thermal_state = int(state);
+		emit_signal(SNAME("thermal_state_changed"), state);
+	}
+}
+
 /** This method uses a signed argument for better error reporting as it's used from the scripting API. */
 void OS::delay_usec(int p_usec) const {
 	ERR_FAIL_COND_MSG(
@@ -834,6 +856,8 @@ void OS::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_static_memory_usage"), &OS::get_static_memory_usage);
 	ClassDB::bind_method(D_METHOD("get_static_memory_peak_usage"), &OS::get_static_memory_peak_usage);
 	ClassDB::bind_method(D_METHOD("get_memory_info"), &OS::get_memory_info);
+	ClassDB::bind_method(D_METHOD("get_thermal_state"), &OS::get_thermal_state);
+	ClassDB::bind_method(D_METHOD("get_thermal_headroom", "forecast_seconds"), &OS::get_thermal_headroom, DEFVAL(0));
 
 	ClassDB::bind_method(D_METHOD("move_to_trash", "path"), &OS::move_to_trash);
 	ClassDB::bind_method(D_METHOD("get_user_data_dir"), &OS::get_user_data_dir);
@@ -893,6 +917,14 @@ void OS::_bind_methods() {
 	BIND_ENUM_CONSTANT(STD_HANDLE_FILE);
 	BIND_ENUM_CONSTANT(STD_HANDLE_PIPE);
 	BIND_ENUM_CONSTANT(STD_HANDLE_UNKNOWN);
+
+	BIND_ENUM_CONSTANT(THERMAL_STATE_UNKNOWN);
+	BIND_ENUM_CONSTANT(THERMAL_STATE_NOMINAL);
+	BIND_ENUM_CONSTANT(THERMAL_STATE_FAIR);
+	BIND_ENUM_CONSTANT(THERMAL_STATE_SERIOUS);
+	BIND_ENUM_CONSTANT(THERMAL_STATE_CRITICAL);
+
+	ADD_SIGNAL(MethodInfo("thermal_state_changed", PropertyInfo(Variant::INT, "state", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_DEFAULT | PROPERTY_USAGE_CLASS_IS_ENUM, "OS.ThermalState")));
 }
 
 OS::OS() {

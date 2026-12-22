@@ -170,6 +170,10 @@ public:
 	~ToneMapper();
 
 	struct TonemapSettings {
+		// Dynamic resolution (docs/ideas/mobile-thermal-scaling.md): only this part of the destination is drawn (its
+		// render area), each pixel reading the source pixel it covers. Empty: the whole destination.
+		Rect2i dest_region;
+
 		bool use_glow = false;
 		RSE::EnvironmentGlowBlendMode glow_mode = RSE::ENV_GLOW_BLEND_MODE_SCREEN;
 		float glow_intensity = 0.3;

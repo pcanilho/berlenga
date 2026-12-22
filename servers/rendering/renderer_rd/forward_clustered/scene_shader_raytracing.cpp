@@ -559,6 +559,7 @@ SceneShaderRaytracing::~SceneShaderRaytracing() {
 	failed_async_variants.clear();
 	_join_lane_for_shutdown();
 	invalidate_pipeline_bundles();
+	_free_all_wavefront_kernels();
 
 	if (raygen_shader_version.is_valid()) {
 		raygen_shader.version_free(raygen_shader_version);
@@ -583,6 +584,7 @@ void SceneShaderRaytracing::invalidate_pipeline_bundles() {
 		_shader_release(b.base_shader);
 	}
 	pipeline_bundles.clear();
+	_free_all_wavefront_kernels();
 	variant_compile_contexts.clear();
 	ready_version++;
 }
@@ -1396,6 +1398,11 @@ bool SceneShaderRaytracing::is_compiling() {
 			return true;
 		}
 	}
+	for (const KeyValue<uint32_t, WavefrontKernels *> &kv : wavefront_kernels) {
+		if (!kv.value->done.is_set()) {
+			return true; // rendering/pathtracing/path_core 2's shade kernels
+		}
+	}
 	for (const KeyValue<uint32_t, PipelineBundle> &kv : pipeline_bundles) {
 		// A variant nobody traces any more stays dirty until it is freed: it is not being built, so it is not waited for.
 		if (kv.value.dirty && kv.value.initial_pipeline_built && kv.value.last_used_tick + 1 >= bundle_tick) {
@@ -1437,6 +1444,10 @@ uint32_t SceneShaderRaytracing::path_camera_flags(uint32_t p_rt_flags) {
 
 uint32_t SceneShaderRaytracing::path_bounce_flags(uint32_t p_rt_flags) {
 	return path_camera_flags(p_rt_flags) | (1u << RT_SAMPLE_MODE_SHIFT);
+}
+
+uint32_t SceneShaderRaytracing::path_wavefront_flags(uint32_t p_rt_flags) {
+	return path_camera_flags(p_rt_flags) | (2u << RT_SAMPLE_MODE_SHIFT);
 }
 
 // Scene-feature prediction (docs/ideas/pipeline-precompilation.md, "Cold start: link once").
@@ -2242,6 +2253,7 @@ bool SceneShaderRaytracing::_prepare_variant_sources(uint32_t p_rt_flags, Varian
 
 	VariantCompileContext &ctx = r_ctx;
 	ctx.ch_template = base_ch_src.insert(base_ch_src.find("\n", base_ch_ver) + 1, custom_hg_define);
+	ctx.ch_base = base_ch_src;
 	ctx.ah_template = base_ah_src.insert(base_ah_src.find("\n", base_ah_ver) + 1, custom_hg_define);
 	ctx.has_callables = has_callables;
 	if (has_callables) {
@@ -2755,6 +2767,9 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 			s = s.replace("/* RT_CUSTOM_TEXTURE_DEFINES */", tex_defines);
 			s = s.replace("/* RT_CUSTOM_VERTEX_FUNCTION */", vertex_function);
 			s = s.replace("/* RT_CUSTOM_VERTEX_CALL */", vertex_call);
+			// The hit group's slot, which its hits record for their shade kernel (rendering/pathtracing/path_core 2).
+			const int ver = s.find("#version");
+			s = s.insert(s.find("\n", ver) + 1, vformat("#define RT_WF_SLOT %du\n", i));
 			si.ch_src = s;
 		}
 		// Per-HG any-hit: alpha-clip materials need it for scissor, blend
@@ -2896,6 +2911,20 @@ void SceneShaderRaytracing::_add_check_jobs(LocalVector<ShaderRD::CheckJob> &r_j
 		}
 		base.sources = sources;
 		r_jobs.push_back(base);
+		// rendering/pathtracing/path_core 2: a hit group's closest hit compiled as its shade kernel (RT_STAGE_SHADE).
+		auto add_shade_job = [&](const String &p_label, const String &p_ch_src) {
+			ShaderRD::CheckJob shade;
+			shade.label = p_label;
+			shade.sources.resize(RD::SHADER_STAGE_MAX);
+			String src = p_ch_src;
+			inject(src, "#define RT_STAGE_SHADE 1\n");
+			inject(src, c.defines);
+			shade.sources.write[RD::SHADER_STAGE_COMPUTE] = src;
+			r_jobs.push_back(shade);
+		};
+		if (c.hit_groups) {
+			add_shade_job(context + " shade kernel", ctx.ch_base);
+		}
 		if (!c.hit_groups || self->hit_group_slots.size() <= 1) {
 			continue;
 		}
@@ -2926,6 +2955,7 @@ void SceneShaderRaytracing::_add_check_jobs(LocalVector<ShaderRD::CheckJob> &r_j
 				inject(hg.sources.write[s], c.defines);
 			}
 			r_jobs.push_back(hg);
+			add_shade_job(vformat("%s hit group %d shade kernel", context, i), si.ch_src);
 		}
 		memdelete(task);
 	}
@@ -3966,4 +3996,204 @@ bool SceneShaderRaytracing::is_advanced_shader_group_enabled(bool p_multiview) c
 uint32_t SceneShaderRaytracing::get_pipeline_compilations(RSE::PipelineSource p_source) {
 	MutexLock lock(SceneShaderRaytracing::singleton_mutex);
 	return pipeline_compilations[p_source];
+}
+
+// rendering/pathtracing/path_core 2 (docs/ideas/pt-core-occupancy.md, Form B): the shade kernels. Each hit group the
+// wavefront variant's pipeline holds has its closest hit compiled once more, as a compute shader (RT_STAGE_SHADE: the
+// hit's built-ins read from the record its extend pass wrote), and two pipelines of it, with the specialization
+// constants the raytracing pipeline gives the hit group's camera and bounce records (_build_pipeline_worker()).
+bool SceneShaderRaytracing::request_wavefront_kernels(uint32_t p_wf_flags) {
+	HashMap<uint32_t, PipelineBundle>::ConstIterator bit = pipeline_bundles.find(p_wf_flags);
+	if (bit == pipeline_bundles.end() || !bit->value.pipeline.is_valid() || !bit->value.initial_pipeline_built) {
+		return false;
+	}
+	const PipelineBundle &bundle = bit->value;
+	WavefrontKernels **found = wavefront_kernels.getptr(p_wf_flags);
+	WavefrontKernels *kernels = found ? *found : nullptr;
+	if (kernels != nullptr) {
+		if (!kernels->done.is_set()) {
+			return false; // Building (for this pipeline or the one before it, which finishes first).
+		}
+		if (kernels->worker_id != WorkerThreadPool::INVALID_TASK_ID) {
+			WorkerThreadPool::get_singleton()->wait_for_task_completion(kernels->worker_id);
+			kernels->worker_id = WorkerThreadPool::INVALID_TASK_ID;
+			uint32_t built = 0;
+			for (const RID &rid : kernels->shaders) {
+				built += rid.is_valid() ? 1 : 0;
+			}
+			print_line(vformat("PT_PIPELINE wavefront kernels variant 0x%x %s: %d hit groups, %d ms", p_wf_flags, kernels->failed ? "failed" : "built", built,
+					(int64_t)((OS::get_singleton()->get_ticks_usec() - kernels->start_usec) / 1000)));
+		}
+		if (kernels->for_pipeline == bundle.pipeline) {
+			return !kernels->failed;
+		}
+		// The variant's pipeline changed (a material's hit group arrived): kernels for its hit groups now.
+		_free_wavefront_kernels(kernels);
+		wavefront_kernels.erase(p_wf_flags);
+	}
+
+	HashMap<uint32_t, VariantCompileContext>::ConstIterator cit = variant_compile_contexts.find(_compile_context_key(p_wf_flags));
+	if (cit == variant_compile_contexts.end() || cit->value.ch_base.is_empty()) {
+		return false;
+	}
+	PipelineBundle scratch;
+	PipelineBuildTask *task = _make_pipeline_build_task(p_wf_flags, scratch);
+	if (task == nullptr) {
+		return false;
+	}
+	kernels = memnew(WavefrontKernels);
+	kernels->rt_flags = p_wf_flags;
+	kernels->for_pipeline = bundle.pipeline;
+	const uint32_t n = task->slots.size();
+	kernels->sources.resize(n);
+	for (uint32_t i = 0; i < n; i++) {
+		const bool in_pipeline = i == 0 || (i < bundle.live_ready_mask.size() && bundle.live_ready_mask[i]);
+		if (!in_pipeline) {
+			continue;
+		}
+		String src = i == 0 ? cit->value.ch_base : task->slots[i].ch_src;
+		if (src.is_empty()) {
+			kernels->failed = true; // In the pipeline but not compilable now: no wavefront for this pipeline.
+			continue;
+		}
+		const int ver = src.find("#version");
+		kernels->sources[i] = src.insert(src.find("\n", ver) + 1, "#define RT_STAGE_SHADE 1\n");
+	}
+	memdelete(task);
+	kernels->start_usec = OS::get_singleton()->get_ticks_usec();
+	wavefront_kernels.insert(p_wf_flags, kernels);
+	if (kernels->failed) {
+		kernels->done.set();
+		print_line(vformat("PT_PIPELINE wavefront kernels variant 0x%x failed: a hit group of its pipeline has no source", p_wf_flags));
+		return false;
+	}
+	print_line(vformat("PT_PIPELINE wavefront kernels variant 0x%x compiling: %d slots", p_wf_flags, n));
+	if (async_compilation_enabled) {
+		kernels->worker_id = WorkerThreadPool::get_singleton()->add_native_task(&SceneShaderRaytracing::_build_wavefront_kernels_static, kernels,
+				/*high_priority=*/false, "RT Wavefront Kernels");
+		return false;
+	}
+	_build_wavefront_kernels(kernels);
+	print_line(vformat("PT_PIPELINE wavefront kernels variant 0x%x %s: %d ms", p_wf_flags, kernels->failed ? "failed" : "built",
+			(int64_t)((OS::get_singleton()->get_ticks_usec() - kernels->start_usec) / 1000)));
+	return !kernels->failed;
+}
+
+void SceneShaderRaytracing::_build_wavefront_kernels_static(void *p_userdata) {
+	WavefrontKernels *kernels = static_cast<WavefrontKernels *>(p_userdata);
+	if (singleton) {
+		singleton->_build_wavefront_kernels(kernels);
+	} else {
+		kernels->failed = true;
+		kernels->done.set();
+	}
+}
+
+void SceneShaderRaytracing::_build_wavefront_kernels(WavefrontKernels *p_kernels) {
+	const uint32_t n = p_kernels->sources.size();
+	p_kernels->shaders.resize(n);
+	p_kernels->pipelines.resize(n * 2);
+	// As the raytracing pipeline's hit groups: the camera's record with the hit stages' bits only, the bounce record
+	// with the variant's whole flags and RT_BOUNCE_HIT_GROUP.
+	const Vector<RD::PipelineSpecializationConstant> camera_spec = _hit_stage_spec_constants(p_kernels->rt_flags);
+	Vector<RD::PipelineSpecializationConstant> bounce_spec;
+	{
+		RD::PipelineSpecializationConstant sc;
+		sc.constant_id = 0;
+		sc.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_INT;
+		sc.int_value = (int)p_kernels->rt_flags;
+		bounce_spec.push_back(sc);
+		sc = RD::PipelineSpecializationConstant();
+		sc.constant_id = RT_BOUNCE_HIT_GROUP_CONSTANT_ID;
+		sc.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_BOOL;
+		sc.bool_value = true;
+		bounce_spec.push_back(sc);
+	}
+	const bool serialize = !parallel_builds;
+	SafeFlag failed;
+	auto build_slot = [&](uint32_t i) {
+		const String &src = p_kernels->sources[i];
+		if (src.is_empty() || failed.is_set()) {
+			return;
+		}
+		String error;
+		Vector<uint8_t> spirv = _compile_spirv_cached(RD::SHADER_STAGE_COMPUTE, src, &error, serialize);
+		if (spirv.is_empty()) {
+			_dump_failed_shader(src, vformat("hg%d_v%x_shade", i, p_kernels->rt_flags), error);
+			failed.set();
+			return;
+		}
+		Vector<RD::ShaderStageSPIRVData> stages;
+		RD::ShaderStageSPIRVData sd;
+		sd.shader_stage = RD::SHADER_STAGE_COMPUTE;
+		sd.spirv = spirv;
+		stages.push_back(sd);
+		Vector<uint8_t> binary;
+		if (serialize) {
+			MutexLock lock(spirv_compile_mutex);
+			binary = RD::get_singleton()->shader_compile_binary_from_spirv(stages, vformat("RT_shade_hg%d_v%x", i, p_kernels->rt_flags));
+		} else {
+			binary = RD::get_singleton()->shader_compile_binary_from_spirv(stages, vformat("RT_shade_hg%d_v%x", i, p_kernels->rt_flags));
+		}
+		const RID shader = binary.is_empty() ? RID() : RD::get_singleton()->shader_create_from_bytecode(binary);
+		if (!shader.is_valid()) {
+			failed.set();
+			return;
+		}
+		RD::get_singleton()->set_resource_name(shader, vformat("RT shade kernel [hg=%d, flags=0x%x]", i, p_kernels->rt_flags));
+		p_kernels->shaders[i] = shader;
+		p_kernels->pipelines[i * 2] = RD::get_singleton()->compute_pipeline_create(shader, camera_spec);
+		p_kernels->pipelines[i * 2 + 1] = RD::get_singleton()->compute_pipeline_create(shader, bounce_spec);
+		if (!p_kernels->pipelines[i * 2].is_valid() || !p_kernels->pipelines[i * 2 + 1].is_valid()) {
+			failed.set();
+		}
+	};
+	rt_parallel_for(n, parallel_builds ? rt_parallel_build_threads() : 1, build_slot);
+	p_kernels->failed = failed.is_set();
+	p_kernels->done.set();
+}
+
+void SceneShaderRaytracing::_free_wavefront_kernels(WavefrontKernels *p_kernels) {
+	if (p_kernels->worker_id != WorkerThreadPool::INVALID_TASK_ID) {
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(p_kernels->worker_id);
+	}
+	for (const RID &rid : p_kernels->pipelines) {
+		if (rid.is_valid()) {
+			RD::get_singleton()->free_rid(rid);
+		}
+	}
+	for (const RID &rid : p_kernels->shaders) {
+		if (rid.is_valid()) {
+			RD::get_singleton()->free_rid(rid);
+		}
+	}
+	memdelete(p_kernels);
+}
+
+void SceneShaderRaytracing::_free_all_wavefront_kernels() {
+	for (KeyValue<uint32_t, WavefrontKernels *> &kv : wavefront_kernels) {
+		_free_wavefront_kernels(kv.value);
+	}
+	wavefront_kernels.clear();
+}
+
+RID SceneShaderRaytracing::get_wavefront_kernel(uint32_t p_wf_flags, uint32_t p_key) const {
+	WavefrontKernels *const *found = wavefront_kernels.getptr(p_wf_flags);
+	if (found == nullptr || !(*found)->done.is_set() || (*found)->failed || p_key >= (*found)->pipelines.size()) {
+		return RID();
+	}
+	return (*found)->pipelines[p_key];
+}
+
+RID SceneShaderRaytracing::get_wavefront_kernel_shader(uint32_t p_wf_flags, uint32_t p_slot) const {
+	WavefrontKernels *const *found = wavefront_kernels.getptr(p_wf_flags);
+	if (found == nullptr || !(*found)->done.is_set() || (*found)->failed || p_slot >= (*found)->shaders.size()) {
+		return RID();
+	}
+	return (*found)->shaders[p_slot];
+}
+
+uint32_t SceneShaderRaytracing::get_wavefront_kernel_slots(uint32_t p_wf_flags) const {
+	WavefrontKernels *const *found = wavefront_kernels.getptr(p_wf_flags);
+	return found == nullptr || !(*found)->done.is_set() || (*found)->failed ? 0 : (*found)->shaders.size();
 }

@@ -7073,6 +7073,26 @@ float ground_deform_water_mud(vec3 p_world) {
 	}
 	return 400.0 * max(-ground_deform_sample(p_world.xz).a, 0.0);
 }
+// The four texels round p_uv of a map's red and green channels, in textureGather order. The Compatibility renderer
+// (GLSL ES 3.0) has no textureGather: it fetches the same four texels, clamped at the map's edge. Elsewhere the macro
+// keeps textureGather inline, so no texture goes through a function argument.
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+void ground_gather_rg(sampler2D p_map, vec2 p_uv, out vec4 r_r, out vec4 r_g) {
+	ivec2 size = textureSize(p_map, 0);
+	ivec2 t0 = ivec2(floor(p_uv * vec2(size) - 0.5));
+	ivec2 lo = clamp(t0, ivec2(0), size - 1);
+	ivec2 hi = clamp(t0 + 1, ivec2(0), size - 1);
+	vec4 x = texelFetch(p_map, ivec2(lo.x, hi.y), 0);
+	vec4 y = texelFetch(p_map, hi, 0);
+	vec4 z = texelFetch(p_map, ivec2(hi.x, lo.y), 0);
+	vec4 w = texelFetch(p_map, lo, 0);
+	r_r = vec4(x.r, y.r, z.r, w.r);
+	r_g = vec4(x.g, y.g, z.g, w.g);
+}
+#define GROUND_GATHER_RG(m, uv, r, g) ground_gather_rg(m, uv, r, g)
+#else
+#define GROUND_GATHER_RG(m, uv, r, g) r = textureGather(m, uv, 0); g = textureGather(m, uv, 1)
+#endif
 // Standing water's depth between texels. The water's level (bed plus depth) is what varies smoothly, so the depth
 // is taken as the level less the bed, interpolated, with dry texels given their wet neighbours' mean level (a
 // level-set extension, as heightfield water renderers do at the wet/dry front): the waterline then runs across the
@@ -7099,12 +7119,15 @@ float ground_deform_water(vec3 p_world) {
 		return 0.0;
 	}
 	vec2 f = fract(uv * vec2(textureSize(ground_deform_map, 0)) - 0.5);
-	float w = ground_water_between(textureGather(ground_deform_map, uv, 0), textureGather(ground_deform_map, uv, 1), f);
+	vec4 gr, gg;
+	GROUND_GATHER_RG(ground_deform_map, uv, gr, gg);
+	float w = ground_water_between(gr, gg, f);
 	float nw = ground_deform_near_weight(p_world.xz);
 	if (nw > 0.0) {
 		vec2 nuv = (p_world.xz - ground_deform_near_rect.xy) / ground_deform_near_rect.z;
 		vec2 nf = fract(nuv * vec2(textureSize(ground_deform_near_map, 0)) - 0.5);
-		w = mix(w, ground_water_between(textureGather(ground_deform_near_map, nuv, 0), textureGather(ground_deform_near_map, nuv, 1), nf), nw);
+		GROUND_GATHER_RG(ground_deform_near_map, nuv, gr, gg);
+		w = mix(w, ground_water_between(gr, gg, nf), nw);
 	}
 	return w;
 }
