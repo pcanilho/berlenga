@@ -100,10 +100,14 @@ void fragment() {
 	code += R"(
 	SIX_WAY_RTB = a.rgb;
 	SIX_WAY_LBF = b.rgb;
-	// Premultiplied: the smoke covers what is behind by its opacity, its glow adds on top.
-	ALBEDO = albedo.rgb * COLOR.rgb * alpha;
+	// Premultiplied: the smoke covers what is behind by its opacity, its glow adds on top. The factor is applied after the
+	// fog, which would otherwise be added whole over the clear part of every card.
+	float cover = max(alpha, 0.001);
+	ALBEDO = albedo.rgb * COLOR.rgb;
 	ALPHA = alpha;
-	EMISSION = texture(emission_ramp, vec2(b.a, 0.5)).rgb * emission_energy * COLOR.a;
+	PREMUL_ALPHA_FACTOR = cover;
+	EMISSION = texture(emission_ramp, vec2(b.a, 0.5)).rgb * emission_energy * COLOR.a / cover;
+	SPECULAR = 0.0; // fully diffuse: no sky mirrored in it
 }
 )";
 	shaders[p_index] = RS::get_singleton()->shader_create();
