@@ -1,0 +1,46 @@
+diff --git a/src/auxiliary/bench_mode.cpp b/src/auxiliary/bench_mode.cpp
+index a887210..ccfe0f2 100644
+--- a/src/auxiliary/bench_mode.cpp
++++ b/src/auxiliary/bench_mode.cpp
+@@ -605,6 +605,12 @@ void BenchMode::beginCell(ForestElement& element)
+ 
+   LOGI("Bench: round %u/%u, view '%s', variant '%s'\n", cell.round + 1, m_rounds, m_views[cell.view].name.c_str(),
+        variant.name.c_str());
++  // Local addition (not NVIDIA's): what the frame holds, for comparing with other renderers.
++  if(m_cell == 0)
++    LOGI("BENCH_SCENE virtual triangles %.3f G, spp %u, GI depth %d, RR %d preset %d, DLSS mode %d\n",
++         double(renderer.m_forestVk.m_virtualTriangleCount) / 1e9, renderer.m_spp, renderer.m_pushConst.maxDepth,
++         int(renderer.dlssRayReconstruction().m_useRR), int(renderer.dlssRayReconstruction().m_preset),
++         int(renderer.dlssBeautyMode()));
+   m_phase        = Phase::eWarmup;
+   m_frameInPhase = 0;
+ }
+diff --git a/src/forest_element.cpp b/src/forest_element.cpp
+index 96da2c2..fd7ff18 100644
+--- a/src/forest_element.cpp
++++ b/src/forest_element.cpp
+@@ -41,6 +41,7 @@
+ // imgui.h; include it before any nvgui/<imgui> consumer so later includes
+ // of imgui_internal.h (through forest_element.hpp) see the math-operator
+ // implementation.
++#include <cstdlib>
+ #include "app_ui.hpp"
+ 
+ #include <algorithm>
+@@ -1321,6 +1322,16 @@ void ForestElement::onResize(VkCommandBuffer cmd, const VkExtent2D& _size)
+     }
+     info.inputSize.width  = std::clamp(info.inputSize.width, 1u, sizeInfo.outputSize.width);
+     info.inputSize.height = std::clamp(info.inputSize.height, 1u, sizeInfo.outputSize.height);
++    // Local addition (not NVIDIA's): FOREST_INPUT_HEIGHT traces at this height, inside the range DLSS takes.
++    if(const char* forcedInput = std::getenv("FOREST_INPUT_HEIGHT"); forcedInput != nullptr && std::atoi(forcedInput) > 0)
++    {
++      const uint32_t h      = std::clamp(uint32_t(std::atoi(forcedInput)), sizes.minSize.height, sizes.maxSize.height);
++      info.inputSize.height = h;
++      info.inputSize.width  = uint32_t(uint64_t(h) * outputSize.width / outputSize.height);
++    }
++    LOGI("BENCH_SIZE trace %ux%u output %ux%u (DLSS range %ux%u to %ux%u, optimal %ux%u)\n", info.inputSize.width,
++         info.inputSize.height, outputSize.width, outputSize.height, sizes.minSize.width, sizes.minSize.height,
++         sizes.maxSize.width, sizes.maxSize.height, sizes.optimalSize.width, sizes.optimalSize.height);
+     info.outputSize       = outputSize;
+     info.hardwareDepth    = m_renderer.settings().dlssUseHwDepth;
+ 
