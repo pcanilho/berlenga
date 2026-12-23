@@ -55,7 +55,7 @@ by default; Forward+ is unchanged.
    render buffers stay at the internal size; opaque, sky and transparent draws take the render size's part as their
    region, and the scene data's screen size is the render size, so the frame is the one a buffer of that size would
    give. The tonemap draws only that part (render area) and the upscaler reads it. Held at the internal size (log
-   line as Forward+): several views, motion vectors, a depth override, compositor effects, depth of field, SMAA, VRS,
+   line as Forward+): several views, motion vectors, a depth override, compositor effects, depth of field, SMAA,
    a canvas background, debug draws. The rest works on the part ("Whole-frame features on a part" below). With dynamic resolution on,
    a spatial mode is kept at scale 1 and the upscaler is skipped while the render size is the output size.
    **Whole-frame features on a part** (23 Dec, after the correctness pass: with glow, MSAA or water in the scene the
