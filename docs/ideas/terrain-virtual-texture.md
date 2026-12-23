@@ -504,15 +504,100 @@ starts on the full shader. Only the colour pass changes shader (`RenderingServer
 the page bakes, depth, shadows and the path tracer keep the ground's own material, and a tile waits on the full shader
 until the page shader's pipelines are compiled. (As a material override, the first try, a tile dropped out of the bakes.)
 Rejected: drawing the full shader over the page shader where needed (two draws of the ground, and its registers for a
-test); a stencil mark for it (a stencil written after a discard gives up the early depth test).
+test); a stencil mark for it (a stencil written after a discard gives up the early depth test). The mark came back the same
+day as a draw of its own ("Two shaders on one tile, split by pixel", below).
 
 Settings: `rendering/terrain/virtual_texture/page_shader` (on); `raster_pages_only_test` puts all ground in view on it, the
 most it can save. `get_stats()["page_shader_draws"]` counts the draws on it.
 
-Timed on lavapipe, on and off by turns in one launch (`landscape_edits --page-shader-ab`): 156 to 168 ms on (without its
+Timed on lavapipe, on and off by turns in one launch (`landscape_edits --ab=terrain/virtual_texture/page_shader`): 156 to 168 ms on (without its
 first turn, 193 ms), 157 to 160 ms off: no gain there. The "272 to 171 ms" in the commit that added it came from two
 launches sharing the CPU. The page shader is for the 4090's "No Instructions" stall ("The ground shader's size", below),
 which a software renderer does not have: shots 7 to 9 of the PC job decide.
+
+### Effects compiled out of the draws they cannot reach (23 Dec)
+
+Ask: where does the ground's time per pixel go now that the pages are read, and what is the biggest fix?
+
+Shader sizes with RADV (navi31, offline; `tools/rt_shader_stats` with vert and frag), the valley's material:
+
+| Shader | Instructions | VGPRs |
+| --- | --- | --- |
+| Ground, with the blend per pixel | 226,807 | 252 (and 1,860 spilled SGPRs) |
+| Page shader | 45,007 | 144 |
+| Page shader without mud, prints and water | 35,495 | 144 |
+| Page shader without snow | 39,961 | 120 |
+| Page shader without sand, gravel, cover, trails, frost and canopy | 36,873 | 144 |
+| Page shader without grass tint and weather | 31,811 | 144 |
+| Page shader without any of them | 8,573 | 108 |
+| A plain material | 6,462 | 108 |
+
+So four fifths of the page shader are effects laid over the ground after the page is read, each behind its own test for
+"is there any here".
+
+Research (latest first): Doom: The Dark Ages (Microsoft, April 2026) shades its opaque world from a visibility buffer with
+deferred texturing and variable rate compute, 1 to 2 ms at 60 Hz saved by the latter; Call of Duty's terrain (Advances
+2023) reads one virtual texture and little else per pixel; Horizon Forbidden West resolves a visibility buffer per material
+in compute; Uncharted 4 (Advances 2016) gives each screen tile the smallest shader that does. None gives a terrain time at
+1440p, and the SIGGRAPH 2026 Advances course has no terrain talk. What they share: a pixel runs only the code it needs.
+NVIDIA's note on instruction cache misses says why it matters here (the 4090's top stall in the ground shader).
+
+Built: region gates. `RenderingServer.shader_set_region_gate` names the global shader parameters that say where an effect
+lives (up to eight gates a shader); the shader guards the effect with `REGION_REACH0` to `REGION_REACH7`. For each opaque
+draw of the camera the renderer tests the instance's box against those rects, and a gate none reaches is a
+specialization constant of the draw's pipeline, as the camera cut-out's already was: the driver drops the code. Until such
+a pipeline is compiled the draw uses the ubershader, which tests the same bits, so nothing pops. TerrainMaterial3D joins
+each gate to the effect's own test, so a closed gate takes the branch the effect has for "none here". Fragment stage only:
+the vertex stage must place vertices exactly as the depth prepass did. The page shader also drops the ruts, prints and mud
+of the patch round a character, which it is never drawn on.
+Setting: `rendering/shading/region_gates` (on). Diagnostic: `rendering/terrain/virtual_texture/raster_flat_test` draws the
+ground in view plain grey, for what its geometry and lighting cost without its shader.
+
+### Two shaders on one tile, split by pixel (23 Dec)
+
+Ask: why does the page shader hardly run in the valley on the 4090?
+
+The log of the first run with it (23 Dec, 1920x1080 drawn, 2560x1440 out): the view asks for 1,181 pages, the pool holds
+900, 99.7% of the asking cells read a held page, and 8 draws had the page shader. The rule was per tile: one pixel in need
+of the blend sends the whole tile back. With more pages asked for than the pool holds, nearly every tile has one.
+
+Options:
+
+| | Picture | Cost |
+| --- | --- | --- |
+| A pool that holds all (1,296 slots or more) | same | about 300 MB more, and still per tile: scree, prints, another face's depth keep their tiles |
+| Coarser pages for the pixels without one | softer there | none |
+| Split by pixel | same | a depth-only draw of the tile |
+
+Research: Nanite's compute materials put pixels into bins by shader before any is shaded, so a cheap variant takes the
+pixels it can serve and not whole clusters ("Nanite GPU Driven Materials", GDC 2024); Uncharted 4 (Advances 2016) classifies
+screen tiles and shades each with the smallest shader that serves it. Forward+ here draws the ground, so the bins are the
+stencil's.
+
+Built: `RenderingServer.instance_geometry_set_color_material` takes a pick material. The colour pass draws such surfaces
+after the others, in three rounds: the pick material, depth only, marks the pixels it does not discard; the page shader
+draws the marked ones; the full shader the rest. TerrainMaterial3D's pick shader makes the page lookup's decision as the
+other two make it. Tiles all of whose pixels report a page still take the page shader alone, without the pick.
+The pick is a draw of its own because of the depth test: the page shader asks for pages through a buffer write, and a
+shader that writes and discards cannot have its depth test run first, so hidden ground would be shaded too.
+A view with a material that uses the stencil, or without the depth prepass, draws all of such a tile with the full shader.
+Setting: `rendering/terrain/virtual_texture/page_shader_split` (on).
+
+### Pages trading places in a full pool (23 Dec)
+
+Seen on the 4090 with a still camera and 1,181 to 1,523 pages asked for 900 slots: 0 to 2 pages baked every frame, for as
+long as the run lasts. A page's worth is its count of asking cells, one pixel in 64 a readback, faded by 0.75 each time:
+an average over four readbacks. A page few cells see swings by half its count, more than the margin a swap needs.
+
+Simulated (1,181 pages, 900 slots, 16,200 asking cells a readback spread log-normally, Poisson counts):
+
+| Fade a readback | Swaps a readback, still | Share of pixels held 8, 16, 24 readbacks after 30% of the view changes at once |
+| --- | --- | --- |
+| 0.75 (was) | 3.2 | 97.6%, 98.3%, 98.3% |
+| 0.9 | 0.02 | 91.1%, 95.6%, 97.2% |
+| 0.9, and 0.5 once unseen for five readbacks | 0.03 | 96.9%, 98.3%, 98.3% |
+
+Built: the last. The bake pass is then free with a still camera, whatever the pool's size.
 
 ### Cheaper terrain hits for path-traced bounces (8 Dec)
 

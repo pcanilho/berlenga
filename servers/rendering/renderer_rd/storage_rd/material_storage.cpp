@@ -38,11 +38,13 @@
 #include "core/os/frame_cpu_stats.h"
 #include "core/os/os.h"
 #include "core/templates/local_vector.h"
+#include "servers/rendering/renderer_compositor.h"
 #include "servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.h"
 #include "servers/rendering/renderer_rd/forward_mobile/scene_shader_forward_mobile.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_rt_material_state.h"
+#include "servers/rendering/rendering_server_globals.h"
 #include "servers/rendering/storage/variant_converters.h"
 
 #include "modules/modules_enabled.gen.h"
@@ -2449,6 +2451,9 @@ void MaterialStorage::shader_set_code(RID p_shader, const String &p_code) {
 					shader->data->set_default_texture_parameter(E.key, E2.value, E2.key);
 				}
 			}
+			for (const KeyValue<int, PackedStringArray> &E : shader->region_gates) {
+				shader->data->set_region_gate(E.key, E.value);
+			}
 		}
 	}
 
@@ -2509,6 +2514,86 @@ void MaterialStorage::shader_set_path_hint(RID p_shader, const String &p_path) {
 	if (shader->data) {
 		shader->data->set_path_hint(p_path);
 	}
+}
+
+void MaterialStorage::shader_set_region_gate(RID p_shader, int p_gate, const PackedStringArray &p_regions) {
+	Shader *shader = shader_owner.get_or_null(p_shader);
+	ERR_FAIL_NULL(shader);
+	ERR_FAIL_INDEX(p_gate, RSE::SHADER_REGION_GATE_MAX);
+
+	shader->region_gates[p_gate] = p_regions;
+	if (shader->data) {
+		shader->data->set_region_gate(p_gate, p_regions);
+	}
+}
+
+void MaterialStorage::ShaderData::set_region_gate(int p_gate, const PackedStringArray &p_regions) {
+	for (uint32_t i = 0; i < regions.size();) {
+		if (regions[i].gate == p_gate) {
+			regions.remove_at_unordered(i);
+		} else {
+			i++;
+		}
+	}
+	region_gates &= ~(1u << p_gate);
+	regions_frame = UINT64_MAX;
+	for (const String &r : p_regions) {
+		Region region;
+		region.gate = p_gate;
+		region.global = r.get_slicec(':', 0);
+		const String mode = r.get_slice_count(":") > 1 ? r.get_slicec(':', 1) : String("rect");
+		if (mode == "square") {
+			region.mode = REGION_SQUARE;
+		} else if (mode == "set") {
+			region.mode = REGION_SET;
+		} else {
+			ERR_CONTINUE_MSG(mode != "rect", vformat("Shader region gate: unknown mode \"%s\" (rect, square or set).", mode));
+		}
+		regions.push_back(region);
+		region_gates |= 1u << p_gate;
+	}
+}
+
+uint32_t MaterialStorage::ShaderData::region_off(const AABB &p_world_aabb) {
+	if (region_gates == 0) {
+		return 0;
+	}
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
+	if (regions_frame != frame) {
+		regions_frame = frame;
+		regions_everywhere = 0;
+		region_rects.clear();
+		for (const Region &r : regions) {
+			const Variant v = MaterialStorage::get_singleton()->global_shader_parameter_get_internal(r.global);
+			const uint32_t bit = 1u << r.gate;
+			if (v.get_type() == Variant::VECTOR4) {
+				const Vector4 rect = v;
+				if (!(rect.z > 0.0)) {
+					continue;
+				}
+				if (r.mode == REGION_SET) {
+					regions_everywhere |= bit;
+				} else {
+					region_rects.push_back(Pair<uint32_t, Rect2>(bit, Rect2(rect.x, rect.y, rect.z, r.mode == REGION_SQUARE ? rect.z : rect.w)));
+				}
+			} else if (v.get_type() == Variant::RID) {
+				regions_everywhere |= RID(v).is_valid() ? bit : 0;
+			} else if (v.get_type() == Variant::OBJECT) {
+				regions_everywhere |= v.get_validated_object() ? bit : 0;
+			} else {
+				regions_everywhere |= v.booleanize() ? bit : 0;
+			}
+		}
+	}
+	uint32_t reached = regions_everywhere;
+	// 2 m for what vertex() moves past the box.
+	const Rect2 box = Rect2(p_world_aabb.position.x, p_world_aabb.position.z, p_world_aabb.size.x, p_world_aabb.size.z).grow(2.0);
+	for (const Pair<uint32_t, Rect2> &r : region_rects) {
+		if (!(reached & r.first) && box.intersects(r.second, true)) {
+			reached |= r.first;
+		}
+	}
+	return region_gates & ~reached;
 }
 
 String MaterialStorage::shader_get_code(RID p_shader) const {

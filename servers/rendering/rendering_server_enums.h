@@ -108,6 +108,9 @@ enum ShaderMode {
 	SHADER_MAX,
 };
 
+// shader_set_region_gate(): gates per shader (REGION_REACH0 to REGION_REACH7).
+constexpr int SHADER_REGION_GATE_MAX = 8;
+
 enum CullMode {
 	CULL_MODE_DISABLED,
 	CULL_MODE_FRONT,

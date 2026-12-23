@@ -364,7 +364,48 @@ static void _compatibility_tier_code(String &r_code) {
 	}
 }
 
-String TerrainMaterial3D::_generate_shader_code(bool p_page_shader) const {
+// The effects drawn over the ground that live in a region of the world, by the global shader parameter that says where
+// (RenderingServer.shader_set_region_gate): a draw none of a gate's regions reaches compiles their code out. "rect":
+// the effect is nothing outside its rect; "set": it reaches past it (a clamped or faded edge), so only its absence
+// closes the gate.
+static const char *const region_gate_list[RSE::SHADER_REGION_GATE_MAX] = {
+	"snow_map_rect,snow_world_rect",
+	"ground_deform_rect:set,ground_ripple_rect:set,ground_wet_map:set",
+	"weather_map_rect:set,weather_contact_rect:set",
+	"grass_ground_rect:set",
+	"crop_ground_rect,forest_floor_rect,vegetation_far_rect",
+	"terrain_stand_rect,terrain_frost_rect,rock_contact_rect",
+	"weather_spray_rect",
+	"terrain_canopy_rect,terrain_cover_rect,rock_far_cover_rect",
+};
+
+// Each effect already asks whether its region is there: the gate joins that question, so closing it takes the branch
+// the effect has for "none here".
+static void _region_gate_code(String &r_code) {
+	for (int i = 0; i < RSE::SHADER_REGION_GATE_MAX; i++) {
+		const String reach = "REGION_REACH" + itos(i);
+		for (const String &region : String(region_gate_list[i]).split(",")) {
+			const String name = region.get_slicec(':', 0);
+			if (name == "ground_wet_map") {
+				continue;
+			}
+			r_code = r_code.replace(name + ".z > 0.0", "(" + reach + " && " + name + ".z > 0.0)");
+			r_code = r_code.replace(name + ".z <= 0.0", "(!" + reach + " || " + name + ".z <= 0.0)");
+		}
+	}
+	// The wet map has no rect: its size says whether it holds blocks.
+	const String size = "ivec2 ts = textureSize(ground_wet_map, 0);\n\tif (";
+	r_code = r_code.replace(size, size + "!REGION_REACH1 || ");
+}
+
+static void _region_gates_set(const Ref<Shader> &p_shader) {
+	for (int i = 0; i < RSE::SHADER_REGION_GATE_MAX; i++) {
+		RS::get_singleton()->shader_set_region_gate(p_shader->get_rid(), i, String(region_gate_list[i]).split(","));
+	}
+}
+
+String TerrainMaterial3D::_generate_shader_code(GroundShader p_kind) const {
+	const bool p_page_shader = p_kind != GROUND_SHADER_FULL;
 	String c;
 	c += "// TerrainMaterial3D (docs/ideas/terrain-material.md). Generated: edit the material, not this code.\n";
 	c += "shader_type spatial;\nrender_mode cull_back;\n\n";
@@ -4745,6 +4786,22 @@ TM_SC_TINT	sn = normalize(wn + dn);
 			c = c.substr(0, at) + vformat("const bool %s = %s", f.name, f.value ? "true" : "false") + c.substr(end);
 		}
 	}
+	if (p_page_shader) {
+		// Never the patch's material (get_page_material()): its ruts, prints and mud leave the shader. Only what the
+		// fragment calls: the vertex function stays word for word the ground's own.
+		c = c.replace("if (!ground_deform_patch || ground_deform_rect.z <= 0.0) {", "if (true) {");
+	}
+	if (p_kind == GROUND_SHADER_PICK) {
+		// Depth only, no page asked for and nothing reported: a write would keep the depth test from running first.
+		const String ask = "\t\t\tPAGE_FEEDBACK = vt_key;\n";
+		const int report = c.find("\tif (!IN_BAKE_PASS && !IN_RAY_TRACING && terrain_vt_params.w > 0.5 && terrain_vt_params2.w > 1.5 &&");
+		const int report_end = report < 0 ? -1 : c.find("\n\t}\n", report);
+		const String guard = "\tif (!IN_DEPTH_ONLY_PASS) {\n";
+		ERR_FAIL_COND_V(!c.contains(ask) || report_end < 0 || !c.contains(guard), String());
+		c = c.substr(0, report) + "\tif (!tm_vt_may || tm_vt_why != 0.0) {\n\t\tdiscard; // the blend per pixel draws it\n\t}\n" + c.substr(report_end + 4);
+		c = c.replace(ask, "").replace(guard, "\tif (true) {\n");
+	}
+	_region_gate_code(c);
 	c = c.replace("TM_VT_GATE", ground_deform_enabled ? "&& !ground_deform_patch && ground_deform_exposed(wp) <= 0.0" : "");
 	c = c.replace("TM_VT_SCREE_GATE", rock_detail_enabled ? "if (vt2.g > 1e-3 && (TM_VT_PAGE || !TM_VT_ANY)) {\n\t\t\t\tfloat vt_blocks = tm_scree_blocks_distance > 0.0 ? smoothstep(0.8 * tm_scree_blocks_distance, tm_scree_blocks_distance, tm_cam_d) : 1.0;\n\t\t\t\tvt_whole = vt_whole && vt_blocks * (1.0 - smoothstep(0.03, 0.08, max(length(tm_dpx), length(tm_dpy)) / tm_rock_detail_scale)) <= 0.0;\n\t\t\t}" : "");
 	c = c.replace("TM_VT_ANY", vt_any);
@@ -4992,8 +5049,13 @@ String TerrainMaterial3D::get_shader_code() const {
 void TerrainMaterial3D::update_shader() {
 	dirty = false;
 	shader->set_code(get_shader_code());
+	_region_gates_set(shader);
 	if (page_shader.is_valid()) {
-		page_shader->set_code(_generate_shader_code(true));
+		page_shader->set_code(_generate_shader_code(GROUND_SHADER_PAGE));
+		_region_gates_set(page_shader);
+	}
+	if (pick_shader.is_valid()) {
+		pick_shader->set_code(_generate_shader_code(GROUND_SHADER_PICK));
 	}
 	_update_params();
 }
@@ -5623,10 +5685,29 @@ void TerrainMaterial3D::set_vt_driven(bool p_driven) {
 
 // The same material without the blend per pixel, for ground whose pages all serve it: a shader of its own, so its pixels
 // do not carry the blend's registers and code. Its parameters follow this one's.
-RID TerrainMaterial3D::get_page_material() {
+// p_flat: a diagnostic, the ground's own vertices with a plain grey surface: what the ground costs without its shader.
+RID TerrainMaterial3D::get_page_material(bool p_flat) {
+	if (bool(get_shader_parameter("ground_deform_patch"))) {
+		return RID(); // the patch round a character shows its ruts, which no page holds
+	}
+	if (p_flat) {
+		if (flat_material.is_null()) {
+			Ref<Shader> flat_shader;
+			flat_shader.instantiate();
+			const String guard = "\tif (!IN_DEPTH_ONLY_PASS) {\n";
+			flat_shader->set_code(_generate_shader_code(GROUND_SHADER_PAGE).replace(guard, "\tif (true) {\n\t\tALBEDO = vec3(0.2);\n\t\tROUGHNESS = 0.9;\n\t} else {\n"));
+			flat_material.instantiate();
+			flat_material->set_shader(flat_shader);
+			for (const KeyValue<StringName, Variant> &kv : _get_shader_parameters()) {
+				flat_material->set_shader_parameter(kv.key, kv.value);
+			}
+		}
+		return flat_material->get_rid();
+	}
 	if (page_material.is_null()) {
 		page_shader.instantiate();
-		page_shader->set_code(_generate_shader_code(true));
+		page_shader->set_code(_generate_shader_code(GROUND_SHADER_PAGE));
+		_region_gates_set(page_shader);
 		page_material.instantiate();
 		page_material->set_shader(page_shader);
 		for (const KeyValue<StringName, Variant> &kv : _get_shader_parameters()) {
@@ -5642,9 +5723,33 @@ RID TerrainMaterial3D::get_page_material() {
 	return page_material->get_rid();
 }
 
+// The pixels get_page_material() draws, by what this one leaves: it discards those whose page is not held or does not hold
+// what is there. For RenderingServer.instance_geometry_set_color_material().
+RID TerrainMaterial3D::get_page_pick_material() {
+	if (bool(get_shader_parameter("ground_deform_patch"))) {
+		return RID();
+	}
+	if (pick_material.is_null()) {
+		pick_shader.instantiate();
+		pick_shader->set_code(_generate_shader_code(GROUND_SHADER_PICK));
+		pick_material.instantiate();
+		pick_material->set_shader(pick_shader);
+		for (const KeyValue<StringName, Variant> &kv : _get_shader_parameters()) {
+			pick_material->set_shader_parameter(kv.key, kv.value);
+		}
+	}
+	return pick_material->get_rid();
+}
+
 void TerrainMaterial3D::_shader_parameter_set(const StringName &p_param, const Variant &p_value) {
 	if (page_material.is_valid()) {
 		page_material->set_shader_parameter(p_param, p_value);
+	}
+	if (pick_material.is_valid()) {
+		pick_material->set_shader_parameter(p_param, p_value);
+	}
+	if (flat_material.is_valid()) {
+		flat_material->set_shader_parameter(p_param, p_value);
 	}
 }
 
@@ -5969,7 +6074,8 @@ void TerrainMaterial3D::_bind_methods() {
 	BIND_PROP(Variant::BOOL, grass_tint_enabled, is_grass_tint_enabled, PROPERTY_HINT_NONE, "")
 	ClassDB::bind_method(D_METHOD("set_vt_driven", "driven"), &TerrainMaterial3D::set_vt_driven);
 	ClassDB::bind_method(D_METHOD("is_vt_driven"), &TerrainMaterial3D::is_vt_driven);
-	ClassDB::bind_method(D_METHOD("get_page_material"), &TerrainMaterial3D::get_page_material);
+	ClassDB::bind_method(D_METHOD("get_page_material", "flat"), &TerrainMaterial3D::get_page_material, DEFVAL(false));
+	ClassDB::bind_method(D_METHOD("get_page_pick_material"), &TerrainMaterial3D::get_page_pick_material);
 	BIND_PROP(Variant::BOOL, rock_detail_enabled, is_rock_detail_enabled, PROPERTY_HINT_NONE, "")
 	BIND_PROP(Variant::BOOL, relief_displacement, is_relief_displacement, PROPERTY_HINT_NONE, "")
 	BIND_PROP(Variant::FLOAT, rock_detail_scale, get_rock_detail_scale, PROPERTY_HINT_RANGE, "0.1,10,0.01")

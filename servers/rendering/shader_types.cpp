@@ -111,6 +111,11 @@ ShaderTypes::ShaderTypes() {
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_DEPTH_ONLY_PASS"] = constt(ShaderLanguage::TYPE_BOOL);
 	// False when the camera cut-out cannot reach this draw (a constant for the pipeline: its discard compiles out).
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["CAMERA_CUTOUT_REACH"] = constt(ShaderLanguage::TYPE_BOOL);
+	// REGION_REACH0..7: false when none of the regions of that gate (RenderingServer.shader_set_region_gate) reaches this
+	// draw, a constant for the pipeline: the effect's code compiles out. True where the renderer has no gates.
+	for (int i = 0; i < RSE::SHADER_REGION_GATE_MAX; i++) {
+		shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins[StringName("REGION_REACH" + itos(i))] = constt(ShaderLanguage::TYPE_BOOL);
+	}
 	// True in the path tracer's any-hit pass, which reads only the coverage and the light let through.
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_ANY_HIT"] = constt(ShaderLanguage::TYPE_BOOL);
 	// Stochastic texture filtering (docs/ideas/stochastic-texture-filtering.md): true where a weighted sum of texture

@@ -70,9 +70,14 @@ void initialize_terrain_deform_module(ModuleInitializationLevel p_level) {
 	// Raster: ground whose pages serve every pixel is drawn with a second shader, without the blend per pixel's code and
 	// registers (Landscape3D picks it per tile from the page feedback).
 	GLOBAL_DEF("rendering/terrain/virtual_texture/page_shader", true);
+	// The rest of the ground, with some pixels no page serves: that shader draws the pixels it can, the full one only the
+	// others, told apart by a depth-only draw and the stencil. Off: the full one draws all of such a tile.
+	GLOBAL_DEF("rendering/terrain/virtual_texture/page_shader_split", true);
 	// Diagnostic only: that shader for all ground in view, whatever its pixels need (a page not held gives way to a coarser
 	// one): the most it could save.
 	GLOBAL_DEF("rendering/terrain/virtual_texture/raster_pages_only_test", false);
+	// Diagnostic only: ground in view drawn plain grey: what its geometry and lighting cost without its shader.
+	GLOBAL_DEF("rendering/terrain/virtual_texture/raster_flat_test", false);
 	// Path-traced bounces read pages only (coarser ones down to the coarsest), never the blend per pixel: in the bounce
 	// hit groups (RAY_IS_PRIMARY false at compile time) the blend folds away. Read when the ground shader is built.
 	GLOBAL_DEF("rendering/terrain/virtual_texture/bounce_pages_only", true);
