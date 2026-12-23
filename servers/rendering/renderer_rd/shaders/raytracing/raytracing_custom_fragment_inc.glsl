@@ -265,14 +265,15 @@ rt_run_fragment_shader();
 #if defined(PAGE_FEEDBACK_USED) && defined(RT_STAGE_CLOSEST_HIT)
 // Page feedback, as the raster colour pass writes it (scene_forward_clustered.glsl): one pixel of each 8 x 8 cell, a
 // different one each frame, stores the page its camera ray wanted. The path tracer draws no colour pass, so without
-// this a virtual texture knows nothing of what the view shows. Bounces ask for nothing: they read whatever coarser
-// page is resident. Compiled out of the bounce hit groups (rt_ray_is_primary()).
-if (rt_ray_is_primary(payload.packed_bounces_flags) && is_sample_zero(payload.packed_bounces_flags) && page_feedback != uvec2(0u)) {
+// this a virtual texture knows nothing of what the view shows. A mirror's or water's hit asks too, where the pixel's
+// path has not asked yet: its ground is as sharp in the picture as ground seen directly, often behind the camera.
+// Diffuse bounces ask for nothing: they read whatever coarser page is resident.
+if ((rt_ray_is_primary(payload.packed_bounces_flags) || rt_ray_is_specular(payload.packed_bounces_flags)) && is_sample_zero(payload.packed_bounces_flags) && page_feedback != uvec2(0u)) {
 	const uvec2 rt_fb_px = RT_LAUNCH_ID.xy;
 	const uint rt_fb_pick = (uint(get_rt_param(RT_PARAM_FRAME_INDEX)) * 37u) & 63u;
 	if (((rt_fb_px.x & 7u) | ((rt_fb_px.y & 7u) << 3u)) == rt_fb_pick) {
 		const uint rt_fb_i = (rt_fb_px.y >> 3u) * ((RT_LAUNCH_SIZE.x + 7u) >> 3u) + (rt_fb_px.x >> 3u);
-		if (rt_fb_i < RT_PAGE_FEEDBACK_CELLS) {
+		if (rt_fb_i < RT_PAGE_FEEDBACK_CELLS && (rt_ray_is_primary(payload.packed_bounces_flags) || rt_page_feedback.data[rt_fb_i] == uvec2(0u))) {
 			rt_page_feedback.data[rt_fb_i] = page_feedback;
 		}
 	}
