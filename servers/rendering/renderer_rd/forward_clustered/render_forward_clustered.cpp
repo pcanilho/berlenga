@@ -8486,6 +8486,7 @@ void RenderForwardClustered::_render_shadow_append_lamps(const ShadowViewPending
 		uint32_t record;
 		uint32_t cluster_job; // Of cluster_templates, for a clustered one.
 		bool mirror;
+		uint8_t lod_index; // Of its face, which a cluster hierarchy's key leaves out.
 		_FORCE_INLINE_ bool operator<(const LampElement &p_other) const {
 			if (key2 != p_other.key2) {
 				return key2 < p_other.key2;
@@ -8609,7 +8610,7 @@ void RenderForwardClustered::_render_shadow_append_lamps(const ShadowViewPending
 					cluster_templates.resize(cluster_job);
 				}
 			}
-			plain.push_back({ surface->sort.sort_key2, key1, skin, uint64_t(uintptr_t(surface->material)), surface, (v << 24) | surface->shadow_object, cluster_job, inst->mirror });
+			plain.push_back({ surface->sort.sort_key2, key1, skin, uint64_t(uintptr_t(surface->material)), surface, (v << 24) | surface->shadow_object, cluster_job, inst->mirror, uint8_t(surface->sort.lod_index) });
 		}
 		rl.elements.resize(view_to);
 		if (page_raster) {
@@ -8679,9 +8680,11 @@ void RenderForwardClustered::_render_shadow_append_lamps(const ShadowViewPending
 			RID index_array;
 			RID table;
 			const uint32_t clusters = MAX(1u, mesh_storage->mesh_surface_get_clusters(surface->surface, lod_index, index_array, table));
-			const uint32_t count = MIN(joined, MAX(1u, (1u << 22) / clusters));
+			const uint32_t count = MIN(joined, MAX(1u, 65535u * 64u / clusters)); // The workgroups every Vulkan device takes, 64 wide.
 			cluster_group.clear();
+			uint32_t whole_lod = 0xFF; // Drawn whole when the buffers have no room: the finest any face asks for.
 			for (uint32_t j = i; j < i + count; j++) {
+				whole_lod = MIN(whole_lod, uint32_t(plain[j].lod_index));
 				cluster_group.push_back(&cluster_templates[plain[j].cluster_job]);
 			}
 			const uint32_t cluster_job = _mm_cluster_join(surface, lod_index, cluster_group.ptr(), count, mm_cull.stat_views.is_empty() ? 0 : mm_cull.stat_views.size() - p_count + (plain[i].record >> 24));
@@ -8690,6 +8693,7 @@ void RenderForwardClustered::_render_shadow_append_lamps(const ShadowViewPending
 				element_info.repeat = i + count - j;
 				element_info.cluster_job = cluster_job;
 				element_info.cluster_bands = cluster_job != 0 ? 1 : 0;
+				element_info.lod_index = cluster_job != 0 ? lod_index : whole_lod;
 			}
 			draws += count < joined ? 1 : 0;
 			i += count;
