@@ -273,6 +273,9 @@ layout(set = 0, binding = 2) uniform sampler shadow_sampler;
 #define INSTANCE_FLAGS_CLUSTER_TRIANGLE_BASE (1 << 17)
 // A raster dice mesh's draw (never particles, as bit 16; 17 is PR 564's CLUSTER_TRIANGLE_BASE): DISPLACEMENT_SPACING from the scene's dice spacing.
 #define INSTANCE_FLAGS_DICED (1 << 18)
+// draw_call.assembly_band_base of a MultiMesh copy's dice mesh draw (never a mesh part's): its instance is shared with
+// the undiced copies, so the draw says it.
+#define ASSEMBLY_BAND_BASE_DICED 0xFFFFFFFFu
 #define INSTANCE_FLAGS_PARTICLE_TRAIL_SHIFT 16
 #define INSTANCE_FLAGS_FADE_SHIFT 24
 //3 bits of stride

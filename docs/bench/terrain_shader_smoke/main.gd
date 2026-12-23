@@ -1,5 +1,6 @@
 extends Node3D
-# Precheck smoke (tools/precheck.sh): a TerrainMaterial3D with every overlay scan set, its generated ground shader
+# Precheck smoke (tools/precheck.sh): a TerrainMaterial3D with every overlay scan and every class map surface slot set, and
+# its layers' relief displacing the ground, its generated ground shader
 # drawn for a few frames, so a scan function's signature change that a caller misses fails as a shader compile error
 # (21 Dec: tm_ov_snow lost its relief argument and every terrain with a snow scan failed to compile on the 4090).
 #
@@ -21,6 +22,20 @@ func _ready() -> void:
 		l.normal_texture = tex
 		l.height_texture = tex
 		m.set_overlay(i, l)
+	m.relief_displacement = true
+	# A class map using every surface slot (asphalt, paving, gravel, concrete), each with its own scan.
+	var classes := Image.create(4, 4, false, Image.FORMAT_L8)
+	for i in 16:
+		classes.set_pixel(i % 4, i / 4, Color.from_rgba8(1 + i % 4, 1 + i % 4, 1 + i % 4))
+	for i in TerrainMaterial3D.SURFACE_MAX:
+		var l := TerrainMaterialLayer.new()
+		l.albedo_texture = tex
+		l.normal_texture = tex
+		l.height_texture = tex
+		m.set_surface(i, l)
+		m.set_surface_class(1 + i, TerrainMaterial3D.TARGET_ASPHALT + i)
+	m.surface_class_map = classes
+	m.surface_class_rect = Rect2(-1, -1, 2, 2)
 	var mi := MeshInstance3D.new()
 	mi.mesh = PlaneMesh.new()
 	mi.material_override = m

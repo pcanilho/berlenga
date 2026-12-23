@@ -114,8 +114,8 @@ Source: nvpro-samples/vk_forest_ray_tracing 2c1831f8 (Apache 2.0).
 ## Step 5: motion-aware bone merges with a crossfade (21-22 Dec, forest follow-up 2)
 
 Paulo picked "All, in ranked order" (21 Dec) and then asked for every unblocked item to start (22 Dec). This one had
-waited for the 4090 numbers on step 4 only to size the gain. It is built off by default
-(`rendering/pathtracing/bone_part_merge`), so those numbers decide whether it goes on.
+waited for the 4090 numbers on step 4 only to size the gain. It is on by default (23 Dec;
+`rendering/pathtracing/bone_part_merge`); the 4090 numbers confirm it, and a loss there turns it off again.
 
 **What the demo does.** Source: `libs/ommlod/src/ommlod_skeleton.cpp` (`ommlod_createBoneMergeSchedule`),
 `plant_lod_bone_fit.cpp`, and `forest_shaderio.h` `computeLocalBoneTransform3x4`.

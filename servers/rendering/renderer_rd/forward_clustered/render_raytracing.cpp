@@ -4352,7 +4352,7 @@ bool RenderRaytracing::slot_captures_hold(const RTPersistentInstances &p_persist
 		captured++;
 		// As _commit_capture() finds one: recorded this frame, or held from before.
 		const CaptureBinding *binding = _capture_binding(info.surf);
-		if (!binding || dice_record_sets.has(info.surf)) {
+		if (!binding || has_dice_records(info.surf)) {
 			return false;
 		}
 		const RTCaptureState *capture = _peek_capture_state(*binding);
@@ -5185,6 +5185,8 @@ const RenderRaytracing::CageCapture *RenderRaytracing::get_cage_capture(const vo
 static constexpr uint64_t RT_REST_RECORD_COPIES_PER_FRAME = 2u * 1024u * 1024u;
 // Frames a tile's rest records outlive its last listing (out of range, freed, relinked): then their memory goes.
 static constexpr uint32_t RT_REST_TILE_KEEP_FRAMES = 120;
+// Diced record sets of surfaces not planned for this long are dropped (well past their captures' own lifetime).
+static constexpr uint64_t RT_DICE_RECORDS_KEEP_FRAMES = 600;
 
 // Queues the rest record pass of every rest variants tile that rests or may rest soon and whose records are missing or
 // out of date: vertex 0 of each copy writes its RT_REST_VARIANT and RT_REST_TRANSFORM (IN_RT_REST) to the arena, which
@@ -6856,7 +6858,9 @@ bool RenderRaytracing::_plan_capture_instance(const RTPlanContext &p_ctx, const 
 		const uint64_t triangles = uint64_t(_rt_indices_to_primitives(surf->primitive, p_ctx.mesh_storage->mesh_surface_get_vertices_drawn_count(surf->surface))) * layout.instance_count;
 		capture.triangle_count = uint32_t(MIN(triangles, uint64_t(UINT32_MAX)));
 		capture.surface_key = source.particles ? surface_ordinal : surf->surface_index;
-		capture.flags = uint8_t((merged ? RT_PLAN_CAPTURE_MERGED : 0) | ((capture.dependencies & RTVertexCapture::DEP_CAMERA) ? RT_PLAN_CAPTURE_CAMERA_DEPENDENT : 0));
+		// A displacing MultiMesh leaves out the records each view dices by its own camera: a capture per view.
+		const bool per_view = (capture.dependencies & RTVertexCapture::DEP_CAMERA) || (merged && dicer && surf->shader->rt_capture.displaces);
+		capture.flags = uint8_t((merged ? RT_PLAN_CAPTURE_MERGED : 0) | (per_view ? RT_PLAN_CAPTURE_CAMERA_DEPENDENT : 0));
 		r_arena.capture_aabbs[index] = inst->transformed_aabb;
 	}
 	if (!has_capture_surface) {
@@ -6955,7 +6959,8 @@ void RenderRaytracing::_apply_capture_instance(const RTPlanContext &p_ctx, RTVie
 		item.every_frame = (cluster_capture && clusters.is_ready(static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(capture.surf)->surface));
 		item.group = inst->assembly_group; // A plant's parts update in the same frame as the records they follow.
 		// A dice mesh is made anew every frame: capture it every frame too.
-		item.every_frame = dice_surface != nullptr;
+		// And a merged capture whose diced records changed: held, it would trace them twice or not at all.
+		item.every_frame = item.every_frame || dice_surface != nullptr || records_changed;
 		dynamic_items.push_back(item);
 		capture_candidates.push_back(CaptureCandidate{ capture.surf, binding, capture.layout, capture_transform, source.dead_position });
 	}
@@ -6963,29 +6968,17 @@ void RenderRaytracing::_apply_capture_instance(const RTPlanContext &p_ctx, RTVie
 
 // Queues the dice captures of p_capture's MultiMesh records near enough to dice on their own: each its own capture
 // entry, rebuilt every frame like a mesh surface's dice mesh. True when the set differs from the one the merged capture
-// last collapsed.
+// last collapsed in this view.
 bool RenderRaytracing::_apply_dice_records(const RTPlanContext &p_ctx, RTViewportState *p_state, const void *p_inst, const RTInstanceSource &p_source, const RTPlanCapture &p_capture,
 		const RTMMSurfaceKey &p_key, const Transform3D &p_capture_transform, const AABB &p_aabb) {
 	const RenderForwardClustered::GeometryInstanceForwardClustered *inst =
 			static_cast<const RenderForwardClustered::GeometryInstanceForwardClustered *>(p_inst);
 	LocalVector<uint32_t> records;
-	if (dicer && !p_source.particles && p_source.world_space == false) {
+	if (dicer && !p_source.particles && !p_source.world_space && p_capture.layout.assembly_parts == 0) {
 		dicer->_dice_select_records(p_capture.surf, p_source, inst->transform, records);
 	}
-	uint64_t hash = records.size();
-	for (uint32_t record : records) {
-		hash = hash_murmur3_one_64(record, hash);
-	}
-	DiceRecordSet *set = dice_record_sets.getptr(p_capture.surf);
-	if (!set) {
-		if (records.is_empty()) {
-			return false;
-		}
-		set = &dice_record_sets.insert(p_capture.surf, DiceRecordSet())->value;
-	}
-	set->last_frame = p_ctx.view_stamps.frame;
-	const bool changed = set->hash != hash;
-	set->hash = hash;
+	// Of the records queued below: one the budget has no dice mesh for yet stays in the merged capture. 0: none.
+	uint64_t hash = 0;
 
 	const float *mm_data = records.is_empty() ? nullptr : RendererRD::MeshStorage::get_singleton()->multimesh_get_local_data_ptr(p_source.base);
 	for (uint32_t i = 0; mm_data && i < records.size(); i++) {
@@ -7028,8 +7021,19 @@ bool RenderRaytracing::_apply_dice_records(const RTPlanContext &p_ctx, RTViewpor
 		item.every_frame = true;
 		dynamic_items.push_back(item);
 		capture_candidates.push_back(CaptureCandidate{ capture.surf, binding, capture.layout, p_capture_transform, p_source.dead_position });
+		hash = hash_murmur3_one_64(uint64_t(record) + 1, hash);
 	}
-	return changed;
+
+	RTDiceRecordSet *set = p_state->dice_record_sets.getptr(p_capture.surf);
+	if (!set) {
+		if (hash == 0) {
+			return false;
+		}
+		set = &p_state->dice_record_sets.insert(p_capture.surf, RTDiceRecordSet())->value;
+	}
+	set->last_frame = p_ctx.view_stamps.frame;
+	set->wanted = hash;
+	return set->collapsed != hash;
 }
 
 void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data, uint32_t p_rt_flags, LocalVector<RTCaptureRequest> &r_requests) {
@@ -7042,6 +7046,10 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 	_clear_capture_bindings();
 	capture_candidates.clear();
 	capture_arena_used = 0;
+	dice_view_state = nullptr;
+	if (dicer) {
+		dicer->_dice_prune();
+	}
 	_refresh_custom_shader_slots();
 	const RTVertexCapture::Mode mode = read_capture_mode();
 	_update_capture_mode(mode);
@@ -7062,8 +7070,20 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 	if (dicer) {
 		dicer->set_view(p_render_data);
 	}
+	dice_view_state = state;
 	RTPlanContext ctx = _make_plan_context(p_render_data, p_rt_flags, nullptr);
 	ctx.frustum = &frustum;
+	if (!state->dice_record_sets.is_empty()) {
+		LocalVector<const void *> stale;
+		for (const KeyValue<const void *, RTDiceRecordSet> &kv : state->dice_record_sets) {
+			if (ctx.view_stamps.frame - kv.value.last_frame > RT_DICE_RECORDS_KEEP_FRAMES) {
+				stale.push_back(kv.key);
+			}
+		}
+		for (const void *surf : stale) {
+			state->dice_record_sets.erase(surf);
+		}
+	}
 	RTPlanArena &arena = _open_plan_arena(state, p_render_data, ctx);
 	const PagedArray<RenderGeometryInstance *> &rt_instances = *p_render_data->rt_instances;
 	// Instances that kept their persistent slot have no plan range, unless it holds captured surfaces (CLEAN_KEPT_PLANNED).
@@ -7121,8 +7141,15 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 			// One record, drawn as its own instance: its points start at the block's start.
 			params.vertex_count = 0;
 			dice_skips[candidate.surf].count++;
-		} else if (candidate.binding.merged && dice_record_sets.has(candidate.surf)) {
-			dice_skips[candidate.surf].request = capture_params.size();
+		} else if (candidate.binding.merged) {
+			// Recorded: from here on the merged capture leaves out the records this view dices, and only those.
+			if (RTDiceRecordSet *set = state->dice_record_sets.getptr(candidate.surf)) {
+				dice_skips[candidate.surf].request = capture_params.size();
+				set->collapsed = set->wanted;
+				if (set->wanted == 0) {
+					state->dice_record_sets.erase(candidate.surf);
+				}
+			}
 		}
 		capture_params.push_back(params);
 		const RenderForwardClustered::GeometryInstanceSurfaceDataCache *candidate_surf = static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(candidate.surf);
@@ -12939,7 +12966,7 @@ bool RTTlasBuilder::_keeps_merged(const PendingMMSurface &p_pending) const {
 	const RTInstanceSource &source = p_pending.source;
 	return persistent && !source.particles && source.prev_offset == source.current_offset && !p_pending.transparent && !p_pending.owner_records.is_valid() &&
 			p_pending.assembly_parts == 0 && !p_pending.record_split && !p_pending.aggregate && !p_pending.ray_planes && p_pending.bake.billboard_index == UINT32_MAX &&
-			!p_pending.mm_surf->owner->rt_rest_variant_source && !(p_pending.bake.captured && rt.dice_record_sets.has(p_pending.mm_surf));
+			!p_pending.mm_surf->owner->rt_rest_variant_source && !(p_pending.bake.captured && rt.has_dice_records(p_pending.mm_surf));
 }
 
 // Enters a merged surface baked before, after the instance's p_mark, and lists it for the instance's slot.
@@ -13815,8 +13842,12 @@ void RTTlasBuilder::_push_cage_instances(const RenderRaytracing::RTCageSurface &
 			}
 		}
 		if (push_entries) {
+			uint32_t level = all_levels ? 0u : pick.level;
 			for (uint32_t t = first_tet; t < end_tet; t++) {
-				RTGeometrySources sources = p_cage.level_sources[pick.level];
+				while (t >= p_cage.level_first[level + 1]) {
+					level++;
+				}
+				RTGeometrySources sources = p_cage.level_sources[level];
 				if (p_instance_data != nullptr && p_instance_data->address != 0) {
 					sources.instance_data = p_instance_data->source;
 				}

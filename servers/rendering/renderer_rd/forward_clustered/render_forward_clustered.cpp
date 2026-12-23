@@ -1090,7 +1090,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 				RD::get_singleton()->draw_list_draw_indirect(draw_list, true, surf->raster_dice_args, surf->raster_dice_args_offset, 1, 0);
 			} else if (indirect) {
 				RD::get_singleton()->draw_list_draw_indirect(draw_list, index_array_rd.is_valid(), mesh_storage->_multimesh_get_command_buffer_rd_rid(surf->owner->data->base), surf->surface_index * sizeof(uint32_t) * mesh_storage->INDIRECT_MULTIMESH_COMMAND_STRIDE, 1, 0);
-			} else if (surf->raster_dice_copies_frame == RSG::rasterizer->get_frame_number() && surf->raster_dice_copies && index_array_rd.is_valid()) {
+			} else if (surf->has_raster_dice_copies() && index_array_rd.is_valid()) {
 				// The undiced copies by ranges, then each diced copy from its dice mesh as that one instance.
 				const RasterDiceCopies &dc = *surf->raster_dice_copies;
 				const bool shadow_surface = mesh_surface != surf->surface && dc.shadow_levels > 0;
@@ -1101,6 +1101,9 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 				}
 				const uint64_t input_mask = shader->get_vertex_input_mask(pipeline_key.version, pipeline_key.color_pass_flags, pipeline_key.ubershader);
 				const bool motion_vectors = pipeline_key.color_pass_flags & SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS;
+				// These draws are of dice meshes, the ranges' are not, under one instance: DISPLACEMENT_SPACING goes by this.
+				push_constant.assembly_band_base = ASSEMBLY_BAND_BASE_DICED;
+				RD::get_singleton()->draw_list_set_push_constant(draw_list, &push_constant, push_constant_size);
 				for (const RasterDiceCopies::Copy &copy : dc.copies) {
 					RID copy_vertex_array;
 					RD::VertexFormatID copy_format = 0;
@@ -1586,8 +1589,10 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 		// walk the records its cull job keeps.
 		// Mesh parts under MultiMesh records (PR 537) stay on the vertex path: the page traversal does not decode records x
 		// part records.
-		const bool paged = !(inst->assembly & ASSEMBLY_PART_COUNT_MASK) && _pages_wanted(surface);
-		uint32_t cull_command = _mm_cull_element(surface, surface->sort.lod_index, cull_list_offset, cull_bands, cull_job, cull_band_skip, paged);
+		// Dice meshes and the ranges of copies round them are drawn whole, by record: no cull list, pages or clusters.
+		const bool diced = raster_diced || surface->has_raster_dice_copies();
+		const bool paged = !diced && !(inst->assembly & ASSEMBLY_PART_COUNT_MASK) && _pages_wanted(surface);
+		uint32_t cull_command = diced ? 0 : _mm_cull_element(surface, surface->sort.lod_index, cull_list_offset, cull_bands, cull_job, cull_band_skip, paged);
 		bool multi_view = cull_command && mm_cull.element_multi_view;
 		mm_cull.element_multi_view = false;
 		// Step 5: a big mesh at full detail draws by the clusters that survive (a MultiMesh's from its band 0 list).
@@ -1612,7 +1617,7 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 			// buffers, made again here (before any draw list) if they were released.
 			RendererRD::MeshStorage::get_singleton()->mesh_surface_use_buffers(surface->surface);
 		}
-		const uint32_t cluster_job = !page_job && (cull_command || !(inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH)) ? _mm_cluster_element(surface, surface->sort.lod_index, cull_command ? cull_job : 0xFFFFFFFF, cull_command ? cull_bands : 1, cull_command ? cull_band_skip : 0, cluster_bands) : 0;
+		const uint32_t cluster_job = !diced && !page_job && (cull_command || !(inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH)) ? _mm_cluster_element(surface, surface->sort.lod_index, cull_command ? cull_job : 0xFFFFFFFF, cull_command ? cull_bands : 1, cull_command ? cull_band_skip : 0, cluster_bands) : 0;
 		const uint32_t cull_list = cull_command ? cull_list_offset + 1 : 0;
 		// The camera's opaque list: a lone mesh's cluster draws for the visibility resolve and the software rasterizer.
 		if (cluster_job != 0 && cluster_bands == 1 && software_raster.view && p_render_list == RENDER_LIST_OPAQUE) {
@@ -11095,4 +11100,8 @@ RenderForwardClustered::~RenderForwardClustered() {
 
 bool RenderForwardClustered::GeometryInstanceSurfaceDataCache::is_raster_diced() const {
 	return raster_dice_surface != nullptr && raster_dice_frame == RSG::rasterizer->get_frame_number();
+}
+
+bool RenderForwardClustered::GeometryInstanceSurfaceDataCache::has_raster_dice_copies() const {
+	return raster_dice_copies != nullptr && raster_dice_copies_frame == RSG::rasterizer->get_frame_number();
 }

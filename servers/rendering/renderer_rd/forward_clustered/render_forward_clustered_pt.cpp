@@ -2145,13 +2145,22 @@ RTDisplacementDicer *RenderForwardClusteredPT::_get_dicer() {
 // tessellation, dicing follows the camera; shadow views draw the camera's dice.
 void RenderForwardClusteredPT::_prepare_raster_dicing(const RenderDataRD *p_render_data) {
 	static const bool enabled = GLOBAL_GET("rendering/pathtracing/tessellated_displacement");
+	if (dicer) {
+		dicer->_dice_prune(); // Here too: once nothing displaces in view, nothing dices.
+	}
+	if (p_render_data && p_render_data->scene_data && p_render_data->reflection_probe.is_valid()) {
+		// A probe draws the dice meshes a camera made this frame, at that camera's spacing.
+		p_render_data->scene_data->dice_spacing_per_metre = raster_dice_spacing_per_metre;
+		p_render_data->scene_data->dice_spacing = raster_dice_spacing;
+		return;
+	}
 	raster_dice_spacing_per_metre = 0.0f;
 	raster_dice_spacing = 0.0f;
 	if (p_render_data && p_render_data->scene_data) {
 		p_render_data->scene_data->dice_spacing_per_metre = 0.0f;
 		p_render_data->scene_data->dice_spacing = 0.0f;
 	}
-	if (!enabled || !p_render_data || !p_render_data->instances || !p_render_data->scene_data || p_render_data->reflection_probe.is_valid()) {
+	if (!enabled || !p_render_data || !p_render_data->instances || !p_render_data->scene_data) {
 		return;
 	}
 	raster_dice_requests.clear();
@@ -2164,8 +2173,7 @@ void RenderForwardClusteredPT::_prepare_raster_dicing(const RenderDataRD *p_rend
 			continue;
 		}
 		for (GeometryInstanceSurfaceDataCache *surf = inst->surface_caches; surf; surf = surf->next) {
-			if (!surf->shader || !surf->shader->rt_capture.displaces || surf->raster_dice_frame == frame ||
-					surf->raster_dice_copies_frame == frame) {
+			if (!surf->shader || !surf->shader->rt_capture.displaces) {
 				continue;
 			}
 			if (!d) {
@@ -2180,6 +2188,9 @@ void RenderForwardClusteredPT::_prepare_raster_dicing(const RenderDataRD *p_rend
 				(orthogonal ? p_render_data->scene_data->dice_spacing : p_render_data->scene_data->dice_spacing_per_metre) = spacing;
 				raster_dice_spacing_per_metre = p_render_data->scene_data->dice_spacing_per_metre;
 				raster_dice_spacing = p_render_data->scene_data->dice_spacing;
+			}
+			if (surf->raster_dice_frame == frame || surf->raster_dice_copies_frame == frame) {
+				continue; // Diced for an earlier view this frame, whose dice meshes this one draws at its own spacing.
 			}
 			if (inst->data->base_type == RSE::INSTANCE_MULTIMESH) {
 				_prepare_raster_dice_copies(d, inst, surf, frame);
@@ -2221,7 +2232,7 @@ void RenderForwardClusteredPT::_prepare_raster_dicing(const RenderDataRD *p_rend
 void RenderForwardClusteredPT::_prepare_raster_dice_copies(RTDisplacementDicer *p_dicer, GeometryInstanceForwardClustered *p_inst, GeometryInstanceSurfaceDataCache *p_surf, uint64_t p_frame) {
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	const RID multimesh = p_inst->data->base;
-	if (mesh_storage->multimesh_get_transform_format(multimesh) != RSE::MULTIMESH_TRANSFORM_3D || (p_inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT) ||
+	if (p_inst->assembly != 0 || mesh_storage->multimesh_get_transform_format(multimesh) != RSE::MULTIMESH_TRANSFORM_3D || (p_inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT) ||
 			(mesh_storage->mesh_surface_get_format(p_surf->surface) & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) || !mesh_storage->mesh_surface_get_index_array(p_surf->surface, 0).is_valid()) {
 		return;
 	}

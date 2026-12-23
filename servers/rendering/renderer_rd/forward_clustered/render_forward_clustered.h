@@ -84,6 +84,8 @@ class RenderForwardClustered : public RendererSceneRenderRD {
 protected:
 	// Push constant assembly word (scene shaders' draw_call.assembly, MeshStorage::multimesh_get_assembly_word()).
 	static constexpr uint32_t ASSEMBLY_PART_COUNT_MASK = 0xFFFFFF;
+	// PushConstant::assembly_band_base of a MultiMesh copy's dice mesh draw (as in scene_forward_clustered_inc.glsl).
+	static constexpr uint32_t ASSEMBLY_BAND_BASE_DICED = 0xFFFFFFFF;
 	static constexpr uint32_t ASSEMBLY_SINGLE_OWNER = 1u << 29;
 	static constexpr uint32_t ASSEMBLY_THIN_SHIFT = 30; // bits 30-31: the parts' thinning step (mesh_set_parts_thinning())
 	// A multi-view job's most views (Job.views, _mm_cull_job_views_add()).
@@ -837,6 +839,7 @@ protected:
 		// other copies are drawn by ranges, the diced ones from their dice meshes. Valid while its frame is current.
 		RasterDiceCopies *raster_dice_copies = nullptr;
 		uint64_t raster_dice_copies_frame = UINT64_MAX; // raster_dice_copies is only read while this is the frame.
+		bool has_raster_dice_copies() const;
 
 		GeometryInstanceSurfaceDataCache *next = nullptr;
 		GeometryInstanceForwardClustered *owner = nullptr;

@@ -521,7 +521,7 @@ void rt_store_velocity(vec3 hit_pos) {
 // Write motion vectors for primary ray hits (bounce 0, sample 0 only).
 // Peel rays defer to the dominant-layer logic in shade_and_bounce.
 void write_primary_hit_velocity(vec3 hit_pos) {
-	if (rt_hit_bounces(payload.packed_bounces_flags) > 1u || !is_sample_zero(payload.packed_bounces_flags) ||
+	if (rt_hit_bounces(payload.packed_bounces_flags) != 0u || !is_sample_zero(payload.packed_bounces_flags) ||
 			(payload.packed_bounces_flags & PEEL_RAY_FLAG) != 0u) {
 		return;
 	}

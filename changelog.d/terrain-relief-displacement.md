@@ -1,5 +1,5 @@
 ### Added
-- Terrain: the ground layers' scans displace the ground on tessellated draws, raster and path traced alike, by each scan's own relief range (`TerrainMaterialLayer.displacement` / `displacement_midlevel`, read from the scan set's `displacement` and `midlevel` keys), band-limited to the dice spacing (`TerrainMaterial3D.relief_displacement`).
+- Terrain: the ground layers' scans displace the ground on tessellated draws, raster and path traced alike, by each scan's own relief range (`TerrainMaterialLayer.displacement` / `displacement_midlevel`, read from the scan set's `displacement` and `midlevel` keys), band-limited to the dice spacing (`TerrainMaterial3D.relief_displacement`, off).
 - Shaders: `DISPLACEMENT_SPACING` on raster dice draws too (shadow views take the camera's), and `BAKE_OUTPUT4` (a float) in the bake pass.
 
 ### Fixed

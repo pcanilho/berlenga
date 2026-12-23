@@ -65,6 +65,8 @@ public:
 		uint64_t cluster_frame = UINT64_MAX; // Frame its records were last written for flush_clusters().
 		Transform3D transform; // Mesh to world, as captured this frame.
 		uint64_t last_frame = 0;
+		uint64_t dice_frame = UINT64_MAX; // Frame it was last diced (dispatch_dicing()).
+		bool stats_requested = false; // The pending read-back holds its need.
 		uint32_t stats_slot = UINT32_MAX; // Its need's slot in dice_stats.
 		uint32_t needed = UINT32_MAX; // Triangles its split triangles last needed at the dice rate; UINT32_MAX unknown.
 		uint32_t small_frames = 0; // Frames in a row it needed under a quarter of its capacity.
@@ -97,9 +99,11 @@ public:
 	LocalVector<uint32_t> dice_free_slots;
 	bool dice_stats_pending = false;
 	uint64_t dice_stats_frame = 0;
-	uint64_t dice_desired_current = 0; // Capacities wanted by this frame's jobs so far.
-	uint64_t dice_desired_previous = 0; // The last frame's total.
-	uint64_t dice_capacity_current = 0; // Triangles (base and extra) this frame's dice meshes hold so far (bounded by the budget).
+	uint64_t dice_dispatch_frame = UINT64_MAX; // Last frame that diced.
+	void _dice_request_stats(uint64_t p_frame);
+	uint64_t dice_desired_current = 0; // Capacities wanted by this view's jobs so far.
+	uint64_t dice_desired_previous = 0; // The last view's total.
+	uint64_t dice_capacity_current = 0; // Triangles (base and extra) this view's dice meshes hold so far (bounded by the budget).
 	// Rate controller (NVIDIA vk_forest_ray_tracing, TerrainVk::applyTessellationRateAdaptation): the dice rate is
 	// displacement_dice_rate times dice_rate_scale, which holds while the triangles the dicing needs stay within 60-90%
 	// of displacement_triangle_budget and settles back to 70-80% at most 1% a frame once they leave it (x1.3 past 95%).
@@ -145,7 +149,7 @@ public:
 	// The dice mesh surface p_surf's capture draws this frame, made or resized as needed; null when it isn't diced.
 	void *_dice_prepare(const void *p_surf, const Transform3D &p_transform, uint32_t p_record = UINT32_MAX);
 	float _dice_edge_pixels(const AABB &p_world_box, uint32_t p_triangles) const;
-	// Frees the jobs of surfaces not diced for a while.
+	// Frees the jobs of surfaces not diced for a while. Called for every view, whether or not it dices.
 	void _dice_prune();
 	static float _dice_pixels_per_unit(const RenderDataRD *p_render_data, bool &r_orthogonal);
 	float _dice_rate() const; // displacement_dice_rate times the controller's scale.

@@ -253,9 +253,9 @@ void TerrainMaterial3D::_surface_class_code(String &r_code, int p_used) const {
 			const String n = String("sf_") + SURFACE_NAMES[i];
 			const char *ch = "xyzw";
 			const String k = itos(i);
-			eval += vformat("\tvec3 tm_sfa%s = vec3(0.0);\n\tfloat tm_sfr%s = 1.0;\n\tvec3 tm_sfd%s = vec3(0.0);\n\tfloat tm_sfh%s = -1e9;\n", k, k, k, k);
-			eval += vformat("\tif (tm_sfw.%c > 1e-3) {\n\t\tfloat h;\n\t\ttm_%s(wp, tm_pn, cliff, tm_dpx, tm_dpy, tm_xi, tm_lc, tm_lc_dn, tm_sfa%s, tm_sfr%s, tm_sfd%s, h);\n\t\ttm_sfh%s = tm_sfw.%c + h * tm_blend_depth * 2.0;\n\t\ttop = max(top, tm_sfh%s);\n\t}\n", ch[i], n, k, k, k, k, ch[i], k);
-			blend += vformat("\t{\n\t\tfloat b = tm_sfw.%c > 1e-3 ? max(tm_sfh%s - top + tm_hb_depth, 0.0) : 0.0;\n\t\ttotal += b;\n\t\talbedo += tm_sfa%s * b;\n\t\trough += tm_sfr%s * b;\n\t\tdn += tm_sfd%s * b;\n\t\tporosity += tm_%s_porosity * b;\n\t\ttm_sf_b += b;\n", ch[i], k, k, k, k, n);
+			eval += vformat("\tvec3 tm_sfa%s = vec3(0.0);\n\tfloat tm_sfr%s = 1.0;\n\tvec3 tm_sfd%s = vec3(0.0);\n\tfloat tm_sfh%s = -1e9;\n\tfloat tm_sfm%s = 0.0;\n", k, k, k, k, k);
+			eval += vformat("\tif (tm_sfw.%c > 1e-3) {\n\t\tfloat h;\n\t\ttm_%s(wp, tm_pn, cliff, tm_dpx, tm_dpy, tm_xi, tm_lc, tm_lc_dn, tm_sfa%s, tm_sfr%s, tm_sfd%s, h, tm_sfm%s);\n\t\ttm_sfh%s = tm_sfw.%c + h * tm_blend_depth * 2.0;\n\t\ttop = max(top, tm_sfh%s);\n\t}\n", ch[i], n, k, k, k, k, k, ch[i], k);
+			blend += vformat("\t{\n\t\tfloat b = tm_sfw.%c > 1e-3 ? max(tm_sfh%s - top + tm_hb_depth, 0.0) : 0.0;\n\t\ttotal += b;\n\t\talbedo += tm_sfa%s * b;\n\t\trough += tm_sfr%s * b;\n\t\tdn += tm_sfd%s * b;\n\t\tporosity += tm_%s_porosity * b;\n\t\ttm_disp_m += tm_sfm%s * b;\n\t\ttm_sf_b += b;\n", ch[i], k, k, k, k, n, k);
 			if (tint) {
 				blend += vformat("\t\ttm_tmean += tm_%s_tint_mean * b;\n", n);
 			}
@@ -745,7 +745,7 @@ float tm_gc_grain(vec2 p_world, float s, float cover, out float tone, out vec3 g
 			}
 			const Ref<TerrainMaterialLayer> &l = surfaces[i];
 			const String n = String("sf_") + SURFACE_NAMES[i];
-			c += vformat("uniform vec4 tm_%s_color : source_color = vec4(1.0);\nuniform float tm_%s_roughness = 0.9;\nuniform float tm_%s_normal = 1.0;\nuniform float tm_%s_scale = 0.25;\nuniform float tm_%s_porosity = 0.1;\n", n, n, n, n, n);
+			c += vformat("uniform vec4 tm_%s_color : source_color = vec4(1.0);\nuniform float tm_%s_roughness = 0.9;\nuniform float tm_%s_normal = 1.0;\nuniform float tm_%s_scale = 0.25;\nuniform float tm_%s_porosity = 0.1;\nuniform vec2 tm_%s_disp = vec2(0.0, 0.5);\n", n, n, n, n, n, n);
 			if (l.is_valid() && l->get_albedo_texture().is_valid()) {
 				c += vformat("uniform sampler2D tm_%s_albedo_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;\nuniform vec3 tm_%s_albedo_mean = vec3(1.0);\n", n, n);
 			}
@@ -1639,10 +1639,10 @@ void tm_surface_class(vec3 wp, float fp, out vec4 cn, out float cs, out vec4 cf,
 			const Ref<TerrainMaterialLayer> &l = surfaces[i];
 			const String n = String("sf_") + SURFACE_NAMES[i];
 			const bool has_a = l.is_valid() && l->get_albedo_texture().is_valid();
-			c += vformat("\nvoid tm_%s(vec3 p, vec3 n, bool cliff, vec3 dpx, vec3 dpy, float xi, vec2 lc, vec3 lc_dn, out vec3 albedo, out float rough, out vec3 dn, out float h) {\n", n);
-			c += "\tvec3 sd;\n\tfloat sr;\n\tvec3 sdn;\n\tfloat sh;\n";
+			c += vformat("\nvoid tm_%s(vec3 p, vec3 n, bool cliff, vec3 dpx, vec3 dpy, float xi, vec2 lc, vec3 lc_dn, out vec3 albedo, out float rough, out vec3 dn, out float h, out float dm) {\n", n);
+			c += "\tvec3 sd;\n\tfloat sr;\n\tvec3 sdn;\n\tfloat sh;\n\tfloat sm;\n";
 			c += scan_code(n, l, false);
-			c += vformat("\talbedo = tm_%s_color.rgb * sd;\n\trough = min(tm_%s_roughness * sr, 1.0);\n\tdn = sdn;\n\th = sh;\n", n, n);
+			c += vformat("\talbedo = tm_%s_color.rgb * sd;\n\trough = min(tm_%s_roughness * sr, 1.0);\n\tdn = sdn;\n\th = sh;\n\tdm = sm;\n", n, n);
 			c += has_a ? "\talbedo *= lc.x;\n" : "\talbedo *= lc.x * lc.y;\n\tdn += lc_dn;\n";
 			c += "}\n";
 		}
@@ -4645,6 +4645,7 @@ void TerrainMaterial3D::_update_params() {
 			set_shader_parameter(n + "_normal", l.is_valid() ? l->get_normal_strength() : 1.0f);
 			set_shader_parameter(n + "_scale", 1.0f / (l.is_valid() ? l->get_tile_size() : 4.0f));
 			set_shader_parameter(n + "_porosity", l.is_valid() ? l->get_porosity() : SURFACE_DEFAULT_POROSITY[i]);
+			set_shader_parameter(n + "_disp", l.is_valid() && l->get_height_texture().is_valid() ? Vector2(l->get_displacement(), l->get_displacement_midlevel()) : Vector2(0.0f, 0.5f));
 			if (l.is_valid()) {
 				if (l->get_albedo_texture().is_valid()) {
 					set_shader_parameter(n + "_albedo_tex", l->get_albedo_texture());

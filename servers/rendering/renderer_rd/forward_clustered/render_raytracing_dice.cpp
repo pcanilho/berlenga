@@ -296,6 +296,13 @@ void *RTDisplacementDicer::_dice_prepare(const void *p_surf, const Transform3D &
 			return nullptr;
 		}
 	}
+	// Another view this frame: the dice mesh as the first left it. Its raster draws and captures hold the mesh and its
+	// buffers until the frame ends, so it is only resized or made anew on a frame's first use.
+	if (existing && existing->surface && existing->last_frame == RSG::rasterizer->get_frame_number()) {
+		dice_capacity_current += uint64_t(existing->base_triangles) + existing->extra_vertices;
+		existing->transform = p_transform;
+		return existing->surface;
+	}
 	// Capacity follows what the surface needed at the dice rate (read back a few frames late), with a quarter of
 	// headroom, in power-of-two steps; the view's budget is shared out in proportion when the needs exceed it. Until
 	// a need is known, a first guess; the dicing coarsens its rate meanwhile rather than drop triangles.
@@ -513,6 +520,11 @@ void RTDisplacementDicer::dispatch_dicing(const RenderDataRD *p_render_data, con
 	RD *rd = RD::get_singleton();
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	const RenderSceneDataRD *scene_data = p_render_data->scene_data;
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
+	if (frame != dice_dispatch_frame) {
+		_dice_request_stats(frame);
+		dice_dispatch_frame = frame;
+	}
 	_dice_update_rate();
 	const float dice_rate = _dice_rate();
 	bool orthogonal = false;
@@ -547,6 +559,7 @@ void RTDisplacementDicer::dispatch_dicing(const RenderDataRD *p_render_data, con
 		params.stats_slot = job->stats_slot;
 		params.first_instance = job->first_instance;
 		params.cluster_capacity = job->cluster_capacity;
+		job->dice_frame = frame;
 		rd->buffer_update(job->params, 0, sizeof(params), &params);
 		rd->buffer_clear(job->counters, 0, DICE_COUNTER_BYTES);
 		rd->buffer_clear(mesh_storage->mesh_surface_get_index_buffer(job->surface, 0), 0, job->index_bytes);
@@ -596,17 +609,23 @@ void RTDisplacementDicer::dispatch_dicing(const RenderDataRD *p_render_data, con
 			}
 		}
 	}
-	dice_desired_previous = dice_desired_current;
-	dice_desired_current = 0;
-	dice_capacity_current = 0;
-	if (!dice_stats_pending && RSG::rasterizer->get_frame_number() - dice_stats_frame >= DICE_STATS_INTERVAL) {
-		if (rd->buffer_get_data_async(dice_stats, callable_mp_static(&RTDisplacementDicer::_on_dice_stats_read)) == OK) {
-			dice_stats_pending = true;
-			dice_request_scale = dice_rate_scale;
-			dice_stats_frame = RSG::rasterizer->get_frame_number();
-		}
+}
+
+// Asks for the needs the last frame that diced wrote, before this frame's first dicing writes over them: those of the
+// surfaces it diced only, so ground the camera has turned away from does not count against the budget.
+void RTDisplacementDicer::_dice_request_stats(uint64_t p_frame) {
+	if (dice_stats_pending || dice_dispatch_frame == UINT64_MAX || p_frame - dice_stats_frame < DICE_STATS_INTERVAL) {
+		return;
 	}
-	_dice_prune();
+	if (RD::get_singleton()->buffer_get_data_async(dice_stats, callable_mp_static(&RTDisplacementDicer::_on_dice_stats_read)) != OK) {
+		return;
+	}
+	for (KeyValue<DiceKey, DiceJob> &kv : dice_jobs) {
+		kv.value.stats_requested = kv.value.dice_frame == dice_dispatch_frame;
+	}
+	dice_stats_pending = true;
+	dice_request_scale = dice_rate_scale;
+	dice_stats_frame = p_frame;
 }
 
 void RTDisplacementDicer::_on_dice_stats_read(const PackedByteArray &p_data) {
@@ -619,7 +638,8 @@ void RTDisplacementDicer::_on_dice_stats_read(const PackedByteArray &p_data) {
 	const uint32_t slots = uint32_t(p_data.size() / sizeof(uint32_t));
 	uint64_t total = 0;
 	for (KeyValue<DiceKey, DiceJob> &kv : dice_owner->dice_jobs) {
-		if (kv.value.stats_slot < slots && kv.value.surface) {
+		if (kv.value.stats_requested && kv.value.stats_slot < slots) {
+			kv.value.stats_requested = false;
 			kv.value.needed = needed[kv.value.stats_slot];
 			total += kv.value.needed;
 		}
@@ -711,6 +731,9 @@ bool RTDisplacementDicer::get_dice_indexed_args(const void *p_surf, uint32_t p_r
 }
 
 void RTDisplacementDicer::set_view(const RenderDataRD *p_render_data) {
+	dice_desired_previous = dice_desired_current > 0 ? dice_desired_current : dice_desired_previous;
+	dice_desired_current = 0;
+	dice_capacity_current = 0;
 	dice_view_px = _dice_pixels_per_unit(p_render_data, dice_view_orthogonal);
 	dice_view_camera = p_render_data->scene_data->cam_transform.origin;
 }

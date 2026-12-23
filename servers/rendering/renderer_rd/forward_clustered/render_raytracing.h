@@ -1616,6 +1616,14 @@ struct RTTlasScratch;
 // Lifetime is tied to a `RenderSceneBuffersRD`: created lazily on first
 // `build_tlas` for that viewport, freed via `RenderRaytracing::free_viewport_state`
 // from `RenderBufferDataForwardClustered::free_data()`.
+// The records of a displacing MultiMesh surface diced on their own in a view (RenderRaytracing::_apply_dice_records()),
+// as hashes; 0: none.
+struct RTDiceRecordSet {
+	uint64_t wanted = 0; // Queued this frame.
+	uint64_t collapsed = 0; // Left out of the merged capture last recorded; another set asks for it again until it is.
+	uint64_t last_frame = 0;
+};
+
 struct RTViewportState {
 	RenderSceneBuffersRD *render_buffers = nullptr;
 	RID tlas;
@@ -1660,6 +1668,7 @@ struct RTViewportState {
 	// meshes, into merged_mm_pool for MultiMesh and particle surfaces.
 	HashMap<RTMMSurfaceKey, RID> capture_entries;
 	HashMap<RTMMSurfaceKey, RID> captured_mm_entries;
+	HashMap<const void *, RTDiceRecordSet> dice_record_sets; // By surface cache; kept across frames.
 	RTHandleMapCursor capture_prune;
 	RTHandleMapCursor captured_mm_prune;
 
@@ -2689,11 +2698,9 @@ private:
 	RID omm_sampler;
 	// MultiMesh records near enough to dice on their own, per surface this view: the merged capture collapses them
 	// (capture_record_words) and each traces its own dice mesh as a TLAS instance of its own.
-	struct DiceRecordSet {
-		uint64_t hash = 0; // Of the records selected when the merged capture was last asked for.
-		uint64_t last_frame = 0;
-	};
-	HashMap<const void *, DiceRecordSet> dice_record_sets; // By surface cache; kept across frames.
+	// The sets are the view's (RTViewportState::dice_record_sets): each view dices by its own camera.
+	RTViewportState *dice_view_state = nullptr; // The view prepare_vertex_captures() last ran for.
+	bool has_dice_records(const void *p_surf) const { return dice_view_state && dice_view_state->dice_record_sets.has(p_surf); }
 	struct DiceSkip {
 		uint32_t request = UINT32_MAX; // The merged capture's request this view.
 		uint32_t first = 0; // Records it collapses, in capture_record_words.
