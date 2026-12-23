@@ -2843,7 +2843,7 @@ void tm_vt_axes(int p_side, vec3 p_dx, vec3 p_dy, out vec2 r_dx, out vec2 r_dy) 
 
 // The page shader's report on the ground under a pixel, in the same feedback (level field 15, no page's): its 16 m cell,
 // and p_need: 0 its page served it, 1 its page is missing for now, 2 it needs the blend for good (scree in parallax,
-// moraine stones, prints, a face the page does not hold).
+// moraine stones, prints), 3 its page holds another face, 4 no ground baked there; + 8 from the path tracer.
 uvec2 tm_vt_report(int p_need, vec3 p_wp) {
 	ivec2 pg = ivec2(floor(p_wp.xz / 16.0));
 	uint x = uint(pg.x) & 0xFFFFFFFu;
@@ -3297,14 +3297,22 @@ TM_SC_VT			}
 	}
 	// Every other frame a pixel asks for no page and reports whether the page shader serves it (Landscape3D draws a tile
 	// with that shader once all its pixels say so).
-	if (!IN_BAKE_PASS && !IN_RAY_TRACING && terrain_vt_params.w > 0.5 && terrain_vt_params2.w > 1.5 && (uint(FRAGCOORD.x) & 1u) == 1u) {
-		PAGE_FEEDBACK = tm_vt_report(!tm_vt_may || tm_vt_why > 1.5 ? 2 : (tm_vt_why != 0.0 ? 1 : 0), wp);
+	// The path tracer's camera hits say so too (+ 8), only for the statistics (params2.w + 4: TERRAIN_VT_STATS).
+	if (!IN_BAKE_PASS && RAY_IS_PRIMARY && terrain_vt_params.w > 0.5 && terrain_vt_params2.w > (IN_RAY_TRACING ? 3.5 : 1.5) && (uint(FRAGCOORD.x) & 1u) == 1u) {
+		PAGE_FEEDBACK = tm_vt_report((!tm_vt_may ? 2 : (tm_vt_why > 1.5 ? int(tm_vt_why + 1.5) : (tm_vt_why != 0.0 ? 1 : 0))) + (IN_RAY_TRACING ? 8 : 0), wp);
 	}
 	// Without a blend to fall back on (TM_VT_ANY) the blend is left out: in the bounce hit group (RAY_IS_PRIMARY false)
 	// it folds away at compile time, and with it its registers. The pages-only diagnostic
 	// (rendering/terrain/virtual_texture/pt_pages_only_test) does the same for every path-traced hit, to measure what
 	// the blend's registers cost the hits that read pages: it loses detail, not for frames anyone looks at.
-	if (!tm_vt && !TM_VT_ANY) {
+	// The path tracer's camera hits run a build without the blend first (TM_VT_CHEAP, constant there), which reads pages
+	// exactly as this one does: the few hits no page serves ask for this one instead, so no detail is lost, and the rest
+	// never load the blend's code or registers (as Unreal's Ray Tracing Quality Switch gives hits a cheaper material, but
+	// chosen per hit and never seen).
+	if (TM_VT_CHEAP && !tm_vt) {
+		NEEDS_FULL_HIT = true;
+	}
+	if (!tm_vt && !TM_VT_ANY && !TM_VT_CHEAP) {
 	float tm_sb = 1.0 + 2.0 * smoothstep(0.05, 0.6, tm_fp0);
 	// The slope thresholds and the geology's rock edge are broken by noise (5 m and 1.3 m, the fine one faded out
 	// as the pixel grows): taken as they are, rock and soil met along smooth contours, a clean cut-out edge between
@@ -4720,6 +4728,8 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		// time there and the blend folds away; with one hit group it is a run-time test and only saves the work.
 		const bool bounce_only = bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/virtual_texture/bounce_pages_only", true));
 		const bool vt_on = bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/virtual_texture/enabled", true));
+		const bool cheap_hits = bool(ProjectSettings::get_singleton()->get_setting("rendering/pathtracing/cheap_camera_hits", true));
+		c = c.replace("TM_VT_CHEAP", vt_on && vt_driven && cheap_hits && !pages_only && !p_page_shader ? "RAY_CHEAP_HIT" : "false");
 		vt_any = !vt_on || !vt_driven ? "false" : (p_page_shader ? "(!IN_BAKE_PASS && (!IN_RAY_TRACING || !RAY_IS_PRIMARY))" : (pages_only ? "IN_RAY_TRACING" : (bounce_only ? "(!RAY_IS_PRIMARY)" : "false")));
 	}
 	// The material's feature switches compiled in (specialisation, not a uniform branch): a switch that is off takes
