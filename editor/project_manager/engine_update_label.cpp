@@ -47,7 +47,7 @@ bool EngineUpdateLabel::_can_check_updates() const {
 void EngineUpdateLabel::_check_update() {
 	checked_update = true;
 	_set_status(UpdateStatus::BUSY);
-	// Berlenga ships builds named after their commit on GitHub releases, not Godot version numbers.
+	// Berlenga releases are GitHub releases of its own version tags, not Godot version numbers.
 	http->request("https://api.github.com/repos/pcanilho/berlenga/releases/latest", { "Accept: application/vnd.github+json" });
 }
 
@@ -85,17 +85,26 @@ void EngineUpdateLabel::_http_request_completed(int p_result, int p_response_cod
 		return;
 	}
 
-	// Release tags are "build-<short commit hash>". The build being run is the latest release
-	// when its own commit hash starts with that short hash.
-	const String release_hash = tag.trim_prefix("build-");
-	const String own_hash = String(GODOT_VERSION_HASH);
-	const bool same_build = !own_hash.is_empty() && !release_hash.is_empty() && own_hash.begins_with(release_hash);
-
-	// Otherwise the release is newer when it was published after this build's commit.
+	// Release tags are version tags, "v1.2.3".
+	bool newer = false;
+#ifdef BERLENGA_VERSION
+	const PackedStringArray release_parts = tag.trim_prefix("v").split(".");
+	const PackedStringArray own_parts = String(BERLENGA_VERSION).split(".");
+	for (int i = 0; i < 3 && release_parts.size() == 3 && own_parts.size() == 3; i++) {
+		const int64_t release_part = release_parts[i].to_int();
+		const int64_t own_part = own_parts[i].to_int();
+		if (release_part != own_part) {
+			newer = release_part > own_part;
+			break;
+		}
+	}
+#else
+	// A build with no version of its own: the release is newer when it was published after this build's commit.
 	const int64_t published_unix = Time::get_singleton()->get_unix_time_from_datetime_string(published);
-	const bool newer = published_unix > 0 && (GODOT_VERSION_TIMESTAMP == 0 || published_unix > (int64_t)GODOT_VERSION_TIMESTAMP);
+	newer = published_unix > 0 && (GODOT_VERSION_TIMESTAMP == 0 || published_unix > (int64_t)GODOT_VERSION_TIMESTAMP);
+#endif
 
-	if (!same_build && newer) {
+	if (newer) {
 		available_newer_version = tag;
 		available_url = release.get("html_url", "https://github.com/pcanilho/berlenga/releases/latest");
 		_set_status(UpdateStatus::UPDATE_AVAILABLE);
