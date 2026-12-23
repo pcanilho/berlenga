@@ -73,7 +73,7 @@ VRS::~VRS() {
 	vrs_shader.shader.version_free(vrs_shader.shader_version);
 }
 
-void VRS::copy_vrs(RID p_source_rd_texture, RID p_dest_framebuffer, bool p_multiview) {
+void VRS::copy_vrs(RID p_source_rd_texture, RID p_dest_framebuffer, bool p_multiview, const Rect2i &p_region) {
 	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
 	ERR_FAIL_NULL(uniform_set_cache);
 	MaterialStorage *material_storage = MaterialStorage::get_singleton();
@@ -100,7 +100,7 @@ void VRS::copy_vrs(RID p_source_rd_texture, RID p_dest_framebuffer, bool p_multi
 	RID shader = vrs_shader.shader.version_get_shader(vrs_shader.shader_version, mode);
 	ERR_FAIL_COND(shader.is_null());
 
-	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(p_dest_framebuffer, RD::DRAW_IGNORE_ALL);
+	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(p_dest_framebuffer, RD::DRAW_IGNORE_ALL, Vector<Color>(), 1.0f, 0, p_region);
 	RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, vrs_shader.pipelines[mode].get_render_pipeline(RD::INVALID_ID, RD::get_singleton()->framebuffer_get_format(p_dest_framebuffer)));
 	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, uniform_set_cache->get_cache(shader, 0, u_source_rd_texture), 0);
 	RD::get_singleton()->draw_list_set_push_constant(draw_list, &push_constant, sizeof(VRSPushConstant));
@@ -113,12 +113,13 @@ Size2i VRS::get_vrs_texture_size(const Size2i p_base_size) const {
 	return Size2i((p_base_size.x + vrs_texel_size.x - 1) / vrs_texel_size.x, (p_base_size.y + vrs_texel_size.y - 1) / vrs_texel_size.y);
 }
 
-void VRS::update_vrs_texture(RID p_vrs_fb, RID p_render_target) {
+bool VRS::update_vrs_texture(RID p_vrs_fb, RID p_render_target, const Rect2i &p_region, bool p_relayout) {
+	bool written = false;
 	TextureStorage *texture_storage = TextureStorage::get_singleton();
 	RSE::ViewportVRSMode vrs_mode = texture_storage->render_target_get_vrs_mode(p_render_target);
 	RSE::ViewportVRSUpdateMode vrs_update_mode = texture_storage->render_target_get_vrs_update_mode(p_render_target);
 
-	if (vrs_mode != RSE::VIEWPORT_VRS_DISABLED && vrs_update_mode != RSE::VIEWPORT_VRS_UPDATE_DISABLED) {
+	if (vrs_mode != RSE::VIEWPORT_VRS_DISABLED && (vrs_update_mode != RSE::VIEWPORT_VRS_UPDATE_DISABLED || p_relayout)) {
 		RD::get_singleton()->draw_command_begin_label("VRS Setup");
 
 		if (vrs_mode == RSE::VIEWPORT_VRS_TEXTURE) {
@@ -128,7 +129,8 @@ void VRS::update_vrs_texture(RID p_vrs_fb, RID p_render_target) {
 				int layers = texture_storage->texture_get_layers(vrs_texture);
 				if (rd_texture.is_valid()) {
 					// Copy into our density buffer
-					copy_vrs(rd_texture, p_vrs_fb, layers > 1);
+					copy_vrs(rd_texture, p_vrs_fb, layers > 1, p_region);
+					written = true;
 				}
 			}
 #ifndef XR_DISABLED
@@ -142,7 +144,8 @@ void VRS::update_vrs_texture(RID p_vrs_fb, RID p_render_target) {
 
 					if (rd_texture.is_valid()) {
 						// Copy into our density buffer
-						copy_vrs(rd_texture, p_vrs_fb, layers > 1);
+						copy_vrs(rd_texture, p_vrs_fb, layers > 1, p_region);
+						written = true;
 					}
 				}
 			}
@@ -155,4 +158,6 @@ void VRS::update_vrs_texture(RID p_vrs_fb, RID p_render_target) {
 
 		RD::get_singleton()->draw_command_end_label();
 	}
+
+	return written;
 }
