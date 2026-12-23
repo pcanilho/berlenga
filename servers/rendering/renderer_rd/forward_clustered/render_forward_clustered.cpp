@@ -2071,7 +2071,8 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 				// surfaces stay out of the raster overlay; raster path uses flags.
 				const uint32_t pass_flags = p_alpha_only ? surf->rt_pass_flags : surf->flags;
 
-				if (!p_alpha_only && !force_alpha && (pass_flags & (GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH | GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE))) {
+				surf->in_opaque_list = !p_alpha_only && !force_alpha && (pass_flags & (GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH | GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE));
+				if (surf->in_opaque_list) {
 					rl->add_element(surf);
 				}
 
@@ -4492,7 +4493,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 	uint32_t band_skip = 0;
 	float band_edge[MM_CULL_MAX_BANDS - 1] = {};
 	// A mesh with a cluster LOD hierarchy (step 5c) keeps every record in band 0: its cluster job picks the detail.
-	const bool dag = c.cluster_supported && !c.list_blended && !(inst->assembly & ASSEMBLY_PART_COUNT_MASK) && mesh_storage->mesh_surface_has_cluster_dag(p_surface->surface) && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_culling") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_lod");
+	const bool dag = c.cluster_supported && _mm_clusters_allowed(p_surface) && !(inst->assembly & ASSEMBLY_PART_COUNT_MASK) && mesh_storage->mesh_surface_has_cluster_dag(p_surface->surface) && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_culling") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_lod");
 	if (!forced && !p_paged && c.view_lod && !dag && mesh_storage->mesh_surface_has_lod(lod_surface)) {
 		const AABB &box = inst->transformed_aabb;
 		Vector3 far_point;
@@ -4898,6 +4899,22 @@ uint32_t RenderForwardClustered::_mm_cull_multi_view_job(GeometryInstanceSurface
 	return job_index;
 }
 
+// Whether a surface may draw by clusters in the list being filled. The surviving clusters append in any order, so blended
+// triangles would change order between frames. A surface of the alpha list whose depth the prepass drew needs the same
+// answer in both lists: clusters in one and whole levels in the other are different triangles, and the colour pass then
+// fails the depth test in pinholes. Alpha to coverage (leaf cards, needles) shades only the nearest fragment the prepass
+// kept, whatever the order, so it takes clusters in both; a soft depth_prepass_alpha edge blends, so it takes none.
+bool RenderForwardClustered::_mm_clusters_allowed(const GeometryInstanceSurfaceDataCache *p_surface) const {
+	if (mm_cull.view_shadow) {
+		return true;
+	}
+	if (!(p_surface->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_ALPHA)) {
+		return !mm_cull.list_blended; // Fading or GeometryInstance3D.transparency: only in the alpha list, blended.
+	}
+	const bool nearest_only = p_surface->shader && p_surface->shader->uses_alpha_antialiasing && !p_surface->shader->uses_depth_prepass_alpha;
+	return nearest_only && (!mm_cull.list_blended || p_surface->in_opaque_list);
+}
+
 // Step 5 (docs/ideas/gpu-driven-plants.md): a mesh with clusters (MeshStorage::_mesh_build_clusters()) drawn at full
 // detail is drawn by the clusters that survive the view (frustum, backface cone, depth pyramid), each record x cluster
 // tested in compute and drawn by an indexed indirect draw whose count the GPU writes (Haar and Aaltonen 2015, the
@@ -4908,8 +4925,8 @@ uint32_t RenderForwardClustered::_mm_cluster_element(GeometryInstanceSurfaceData
 	if (!c.view_valid || !c.cluster_supported || !GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_culling")) {
 		return 0;
 	}
-	if (c.list_blended) {
-		return 0; // The surviving clusters append in any order, so blended triangles would change order between frames.
+	if (!_mm_clusters_allowed(p_surface)) {
+		return 0;
 	}
 	GeometryInstanceForwardClustered *inst = p_surface->owner;
 	if (inst->mesh_instance.is_valid() || (inst->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) || (p_surface->shader && p_surface->shader->uses_point_size)) {
