@@ -9853,6 +9853,34 @@ void RenderForwardClustered::_geometry_instance_update(RenderGeometryInstance *p
 						}
 					}
 				}
+				// The mesh's parts read their owner record's state. Where none of the mesh's own materials has one (a tree's
+				// wood under instanced shoots), the parts' material runs it for the record, if they all share one shader: a
+				// state means what its own shader wrote. Its CULL flags are about the part, not the record, and stay unused.
+				if (ginstance->instance_state_material.is_null()) {
+					RID part_state_material;
+					const SceneShaderForwardClustered::ShaderData *part_state_shader = nullptr;
+					bool one_shader = true;
+					for (const RID &part_multimesh : mesh_storage->mesh_get_parts(mesh)) {
+						const RID part_mesh = mesh_storage->multimesh_get_mesh(part_multimesh);
+						uint32_t part_surfaces = 0;
+						const RID *part_materials = part_mesh.is_valid() ? mesh_storage->mesh_get_surface_count_and_materials(part_mesh, part_surfaces) : nullptr;
+						for (uint32_t j = 0; part_materials && j < part_surfaces; j++) {
+							SceneShaderForwardClustered::MaterialData *md = part_materials[j].is_valid() ? static_cast<SceneShaderForwardClustered::MaterialData *>(RendererRD::MaterialStorage::get_singleton()->material_get_data(part_materials[j], RendererRD::MaterialStorage::SHADER_TYPE_3D)) : nullptr;
+							if (!md || !md->shader_data || !md->shader_data->instance_state.valid) {
+								continue;
+							}
+							if (part_state_shader == nullptr) {
+								part_state_shader = md->shader_data;
+								part_state_material = part_materials[j];
+							}
+							one_shader = one_shader && md->shader_data == part_state_shader;
+						}
+					}
+					if (part_state_shader && one_shader) {
+						ginstance->instance_state_material = part_state_material;
+						state_per = part_state_shader->instance_state.per;
+					}
+				}
 				mesh_storage->multimesh_set_instance_state(ginstance->data->base, state_per, state_cull);
 
 				ginstance->instance_count = mesh_storage->multimesh_get_instances_to_draw(ginstance->data->base);
