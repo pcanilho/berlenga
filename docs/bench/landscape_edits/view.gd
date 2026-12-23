@@ -342,9 +342,10 @@ func _initialize() -> void:
 	# --page-ab=N: path traced, N frames each with the camera's ground hits on the blend-free shader first
 	# (rendering/pathtracing/cheap_camera_hits) and without, twice: on, off, on2, off2. A still of each at --page-spp=S
 	# samples; their times with --gpu-profile, the share of hits it serves with TERRAIN_VT_STATS=1 in the environment.
+	# --ab-setting=rendering/... switches another setting read every frame instead (rendering/pathtracing/diffuse_hit_groups).
 	if args.has("page-ab"):
 		for mode in ["on", "off", "on2", "off2"]:
-			ProjectSettings.set_setting("rendering/pathtracing/cheap_camera_hits", mode.begins_with("on"))
+			ProjectSettings.set_setting(args.get("ab-setting", "rendering/pathtracing/cheap_camera_hits"), mode.begins_with("on"))
 			print("PAGE_AB %s" % mode)
 			for i in int(args["page-ab"]):
 				await RenderingServer.frame_post_draw
