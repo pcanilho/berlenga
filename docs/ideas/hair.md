@@ -442,7 +442,10 @@ Ours:
 - **Opacity maps**: no more cells across than the hair has pixels (32 to 256).
 - **Render mesh**: also made with a quarter of the slots, a sixteenth and so on, and the smallest that
   holds the strands is drawn. The path tracer takes its strand count from these meshes, so its
-  acceleration structure is remade only at those steps, with a fifth of hysteresis.
+  acceleration structure is remade only at those steps, with a fifth of hysteresis. This is off for now
+  (`BERLENGA_PT_HAIR_LOD=1` turns it on): when several heads change count at once, for example on a camera
+  cut, those whose new structure waits for the build budget would be traced as groomed until it is
+  built. Ray traced GI traces the same meshes, so with it on the full mesh stays.
 - **Sort**: 512 strands at a time in one thread group's shared memory (`MODE_SORT_BLOCK`), so 131,072
   slots take 45 dispatches instead of 153. The path tracer doesn't blend, so there it isn't sorted.
 - **Waits** (`SolverPassBatch`): every cloth's and hair's passes are collected and run just before the
@@ -465,7 +468,7 @@ repeatable from run to run. Three times the strands (48 a pixel) at 48 px gave t
 where more strands stop helping. Growing from 10 to 96 px over 60 frames, no frame changed the picture more than
 0.9 levels RMS beyond what the hair with every strand changed.
 
-Path traced (`--pt`, 64 samples a pixel), in the same frames:
+Path traced (`--pt`, 64 samples a pixel, `BERLENGA_PT_HAIR_LOD=1`), in the same frames:
 
 | hair on screen | strands traced | against every strand | average colour |
 |---|---|---|---|

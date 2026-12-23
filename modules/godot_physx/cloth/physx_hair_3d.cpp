@@ -20,10 +20,12 @@
 #include "physx_skinned_cloth_3d.h"
 
 #include "core/config/engine.h"
+#include "core/config/project_settings.h"
 #include "core/math/geometry_3d.h"
 #include "core/math/random_pcg.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "core/os/os.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
 #include "scene/3d/camera_3d.h"
@@ -2023,12 +2025,15 @@ void PhysXHair3D::_step(double p_delta) {
 	// strands' slots, so those keep every strand.
 	// The path tracer takes as many as the render mesh that holds them has slots for: a change of
 	// mesh makes a new acceleration structure, so its count changes a few times over the whole range.
+	// Off for now: when several heads change mesh at once, the ones whose structure waits for the build
+	// budget would be traced as groomed, not as posed. BERLENGA_PT_HAIR_LOD=1 turns it on, for testing.
+	static const bool lod_path_traced = OS::get_singleton()->get_environment("BERLENGA_PT_HAIR_LOD") == "1";
 	const bool own_shader = copy_material.is_valid() && (render_material.is_null() || render_material->get_shader().is_null());
 	const int groom_total = card_first > 0 ? card_first : strand_total;
 	int drawn = groom_total;
 	int cells = HairStrandSolverGPU::DOM_CELLS;
 	float strand_scale = 1.0f;
-	if (lod_enabled && lod_strands_per_pixel > 0.0f && camera && render_instance && snow_look <= 0.0f && own_shader && groom_total > 0) {
+	if (lod_enabled && lod_strands_per_pixel > 0.0f && (!path_traced || lod_path_traced) && camera && render_instance && snow_look <= 0.0f && own_shader && groom_total > 0) {
 		const Transform3D to_world = render_instance->get_global_transform();
 		const float hair_px = _screen_size(camera) * MAX(get_viewport()->get_visible_rect().size.y, 1.0f); // its sphere's diameter
 		const float diameter = MAX(to_world.xform(hair_bounds).size.length(), 1e-6f);
@@ -2038,7 +2043,8 @@ void PhysXHair3D::_step(double p_delta) {
 		const int keep = (int)CLAMP(wanted, (double)least, (double)groom_total);
 		const int cards = strand_total - groom_total;
 		drawn = path_traced ? keep : MIN(keep, MAX((int)Math::ceil(s.lod_keep * groom_total), least));
-		_pick_strand_mesh(cards + drawn);
+		// Raster with ray traced GI traces the same meshes, so there it keeps the full one, its spare slots empty.
+		_pick_strand_mesh(!path_traced && GLOBAL_GET_CACHED(bool, "rendering/raytraced_gi/enabled") ? strand_total : cards + drawn);
 		if (path_traced && !strand_meshes.is_empty()) {
 			drawn = strand_meshes[strand_mesh_level].slots - cards;
 		}

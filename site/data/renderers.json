@@ -516,7 +516,7 @@
 "hair#moving-strand-hair": "YYYN",
 "hair#swept-sphere-strands": "YNNN",
 "hair#raster-strands": "NYYN",
-"hair#level-of-detail": "YYYN",
+"hair#level-of-detail": "NYYN",
 "hair#far-hair-for-crowds": "YYYN",
 "hair#motion-vectors-for-strands": "YYNN",
 "hair#wet-hair": "YYYN",
@@ -4143,7 +4143,7 @@
 "title": "Hair",
 "name": "Level of detail",
 "id": "level-of-detail",
-"r": "YYYN"
+"r": "NYYN"
 },
 {
 "page": "hair",
