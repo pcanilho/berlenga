@@ -1,6 +1,7 @@
-# Berlenga: docs/bench/mobile_smoke with the Mobile renderer through Metal on a Mac's own graphics chip, then as an iOS
-# app in the iPhone simulator (tools/phone_test.sh). The simulator's engine has no Metal (platform/ios/detect.py), so
-# there the app falls back to the Compatibility renderer: it proves that the iOS build installs, starts and draws.
+# Berlenga: docs/bench/mobile_smoke as an iOS app in the iPhone simulator, and with the Mobile renderer through Metal on
+# an Apple Silicon Mac's own graphics chip (tools/phone_test.sh). The simulator's engine has no Metal
+# (platform/ios/detect.py), so there the app falls back to the Compatibility renderer: it proves that the iOS build
+# installs, starts and draws. The engine's Intel build has no Metal either (platform/macos/detect.py).
 name: Phone test (iPhone)
 on:
   push:
@@ -17,15 +18,21 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  ios:
-    name: iPhone simulator (${{ matrix.os }})
+  test:
+    name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        # (Apple Silicon Macs wait an hour for a machine, or for ever.)
-        os: [macos-26-intel]
+        include:
+          # (Its processor draws an iPhone's full resolution, half a minute a frame.)
+          - name: iPhone simulator
+            os: macos-26-intel
+            run: ios
+          - name: Mobile renderer through Metal
+            os: macos-15
+            run: metal
     env:
       # A build-only release run: its macOS editor and its iOS template, which holds the simulator's libraries.
       EDITOR: 17671845649
@@ -56,31 +63,27 @@ jobs:
           system_profiler SPDisplaysDataType | head -20
           xcrun simctl list devices available | head -30
 
-      - name: Mobile renderer through Metal, on this Mac
-        id: metal
-        continue-on-error: true
-        run: tools/phone_test.sh run-metal metal --shots=$SHOTS --measure
+      - name: Metal
+        if: matrix.run == 'metal'
+        run: tools/phone_test.sh run-metal out --shots=$SHOTS --measure
 
-      - name: Export
-        run: tools/phone_test.sh export-ios xcode --shots=lit --measure
+      - name: Export the app
+        if: matrix.run == 'ios'
+        run: tools/phone_test.sh export-ios xcode --shots=lit --frames=8 --measure
 
-      - name: Build and run
+      - name: Build and run the app
+        if: matrix.run == 'ios'
         run: tools/phone_test.sh run-ios xcode out 1500
 
       - name: Report
         if: always()
-        run: cat metal/*_report.json out/*_report.json || true
+        run: cat out/*_report.json || true
 
       - name: Keep the results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: phone-test-ios-${{ matrix.os }}
-          path: |
-            out
-            metal
+          name: phone-test-${{ matrix.run }}
+          path: out
           retention-days: 7
 
-      - name: Metal's verdict
-        if: always() && steps.metal.outcome == 'failure'
-        run: exit 1

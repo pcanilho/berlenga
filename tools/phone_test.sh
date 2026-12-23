@@ -11,6 +11,7 @@
 #   tools/phone_test.sh compare OUT SHOT...               the stills against this machine's, at the device's size
 #   tools/phone_test.sh export-ios DIR [scene arguments...]   an Xcode project (IOS_TEMPLATE: ios.zip)
 #   tools/phone_test.sh run-metal OUT [scene arguments...]    the scene on this Mac, Mobile renderer through Metal
+#                                                         (Apple Silicon: the engine's Intel build has no Metal)
 #   tools/phone_test.sh run-ios DIR OUT [seconds]         builds it and runs it in the iPhone simulator, on a Mac
 #
 # Environment: GODOT (the editor), ANDROID_TEMPLATE (android_debug.apk), ANDROID_HOME (platform-tools,
@@ -102,7 +103,7 @@ do_export_ios() {
 
 # Builds the project, runs it in a new simulator and reads it back (needs a Mac with Xcode).
 do_run_ios() {
-	local dir=$1 out=$2 limit=${3:-900} phone data pid memory
+	local dir=$1 out=$2 limit=${3:-900} phone data pid log memory finished=
 	mkdir -p "$out"
 	xcodebuild -project "$dir/smoke.xcodeproj" -scheme smoke -configuration Debug -sdk iphonesimulator \
 		-destination "generic/platform=iOS Simulator" -derivedDataPath "$dir/build" ARCHS="$(uname -m)" \
@@ -114,27 +115,38 @@ do_run_ios() {
 	xcrun simctl boot "$phone"
 	xcrun simctl bootstatus "$phone" > "$out/boot.log"
 	xcrun simctl install "$phone" "$dir/build/Build/Products/Debug-iphonesimulator/smoke.app"
-	xcrun simctl launch --console-pty "$phone" $app > "$out/log.txt" 2>&1 &
+	# The engine writes to the system's log, and an iOS app does not end by itself: over when its report is written or
+	# its last line is logged.
+	xcrun simctl spawn "$phone" log stream --style compact --predicate 'process == "smoke"' > "$out/log.txt" 2>&1 &
+	log=$!
+	sleep 3
+	xcrun simctl launch --console-pty "$phone" $app > "$out/console.txt" 2>&1 &
 	pid=$!
+	data=$(xcrun simctl get_app_container "$phone" $app data)
 	SECONDS=0
 	while [ $SECONDS -lt "$limit" ] && kill -0 $pid 2> /dev/null; do
+		if [ -f "$data/Documents/${name}_report.json" ] || grep -qE "$end" "$out/log.txt"; then
+			finished=1
+			sleep 2
+			break
+		fi
 		sleep 5
 		memory=$(ps -axo rss=,comm= | awk '/smoke.app\/smoke/ && !n++ {print $1}')
 		[ -z "$memory" ] || echo "$memory" >> "$out/memory.txt"
 	done
 	xcrun simctl io "$phone" screenshot "$out/screen.png" > /dev/null 2>&1 || true
-	kill $pid 2> /dev/null || true
-	data=$(xcrun simctl get_app_container "$phone" $app data)
+	local seconds=$SECONDS
+	kill $pid $log 2> /dev/null || true
 	cp "$data"/Documents/"$name"_* "$out/" 2> /dev/null || true
 	xcrun simctl delete "$phone" 2> /dev/null || true
 	grep -E "MOBILE_SMOKE|PHONE_SCENE|ERROR|Metal|Vulkan" "$out/log.txt" | cut -c1-300 | head -60 || true
 	[ ! -f "$out/memory.txt" ] || echo "most memory: $(sort -n "$out/memory.txt" | tail -1) KB"
-	grep -qE "$end" "$out/log.txt" || die "the app did not finish: stopped, or over $limit s"
+	[ -n "$finished" ] || die "the app did not finish: stopped, or over $limit s"
 	! grep -q "PHONE_SCENE $name FAIL" "$out/log.txt" || die "the scene failed"
-	if grep -qE "^(SHADER |SCRIPT |USER )?ERROR" "$out/log.txt"; then
+	if grep -qE "(^|[ \]])(SHADER |SCRIPT |USER )?ERROR: " "$out/log.txt" "$out/console.txt"; then
 		die "errors in the log"
 	fi
-	echo "finished in $SECONDS s"
+	echo "finished in $seconds s"
 }
 
 # The Mobile renderer on this Mac's own graphics chip, through Metal: Apple's shader compiler and driver, without a phone.
