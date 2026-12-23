@@ -813,6 +813,14 @@ protected:
 		SceneShaderForwardClustered::ShaderData *shader = nullptr;
 		SceneShaderForwardClustered::MaterialData *material = nullptr;
 
+		// instance_geometry_set_color_material(): what the opaque colour pass draws instead, from the first frame none of its
+		// pipelines is still compiling.
+		SceneShaderForwardClustered::MaterialData *color_material = nullptr;
+		bool color_ready = false;
+		SceneShaderForwardClustered::MaterialData *get_color_material() const { return color_ready ? color_material : material; }
+		SceneShaderForwardClustered::ShaderData *get_color_shader() const { return color_ready ? color_material->shader_data : shader; }
+		RID get_color_uniform_set() const { return color_ready ? color_material->uniform_set : material_uniform_set; }
+
 		void *surface_shadow = nullptr;
 		RID material_uniform_set_shadow;
 		SceneShaderForwardClustered::ShaderData *shader_shadow = nullptr;
@@ -997,6 +1005,7 @@ protected:
 		bool can_use_lightmap = false;
 		bool uses_oit = false; // blend_oit: drawn in the weighted blended OIT pass.
 		bool uses_screen_texture = false; // Drawn depth-only with its own material by the refraction second layer.
+		bool color_only = false; // color_material: no other pass draws it.
 	};
 
 	struct GlobalPipelineData {

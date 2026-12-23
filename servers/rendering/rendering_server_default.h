@@ -1063,6 +1063,7 @@ public:
 	FUNC2(instance_set_rt_rest_variants, RID, const TypedArray<RID> &)
 	FUNC2(instance_geometry_set_material_override, RID, RID)
 	FUNC2(instance_geometry_set_material_overlay, RID, RID)
+	FUNC2(instance_geometry_set_color_material, RID, RID)
 
 	FUNC6(instance_geometry_set_visibility_range, RID, float, float, float, float, RSE::VisibilityRangeFadeMode)
 	FUNC4(instance_geometry_set_lightmap, RID, RID, const Rect2 &, int)

@@ -282,6 +282,7 @@ void TerrainVirtualTexture::_feedback_take(int p_base) {
 		feedback_active = false;
 		return;
 	}
+	ground_reports.clear();
 	LocalVector<uint64_t> raw;
 	const uint64_t s = pf->take(feedback_serial, raw);
 	if (s != feedback_serial) {
@@ -291,6 +292,13 @@ void TerrainVirtualTexture::_feedback_take(int p_base) {
 		int cells_held = 0;
 		for (uint64_t v : raw) {
 			const int l1 = int(v >> 60);
+			if (l1 == 15) {
+				// Which shader the ground there needs (tm_vt_report). Neighbouring screen cells mostly say the same.
+				if (ground_reports.is_empty() || ground_reports[ground_reports.size() - 1] != v) {
+					ground_reports.push_back(v);
+				}
+				continue;
+			}
 			if (l1 < 1 || l1 > p_base) {
 				continue; // not ours, torn or the coarsest level (always resident)
 			}

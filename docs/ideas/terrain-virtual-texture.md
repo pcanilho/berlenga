@@ -484,8 +484,30 @@ the face lags. A still sun costs nothing.
 
 Result, the same view: 264 to 163 ms.
 
-`rendering/terrain/virtual_texture/raster_pages_only_test` compiles the blend out of the raster shader (a page not held
-gives way to a coarser one): a diagnostic, the most that a separate small shader for page pixels could save.
+### A second shader for ground whose pages serve it (23 Dec)
+
+Ask: with nearly every pixel reading a page, what does such a pixel still execute, and what is the smallest shader for it?
+It ran the full ground shader and branched round the blend. A branch not taken still costs its registers (they are set for
+the whole shader, so fewer pixels run at once) and its code.
+
+Research (latest first): Unreal 5.4's compute materials bin visible pixels by shader and shade each bin alone; Uncharted 4
+(Advances 2016) classifies screen tiles and gives each the smallest shader that does; Call of Duty's terrain (Advances
+2023) shades from the pages alone, a missing one read coarser, with the page wanted reported per pixel. The ground here is
+drawn forward, so the bin is the draw: a chunk, tile or batch of Landscape3D.
+
+Built: `TerrainMaterial3D.get_page_material` is the same material compiled without the blend. A pixel's reads are the full
+shader's; where that one would run the blend it reads a coarser page. Both shaders report through the page feedback, every
+other frame, whether the pixel's page served it (`tm_vt_report`: a 16 m cell, and why not). Landscape3D draws a tile with
+the page shader after 16 frames of reports without a need, and goes back at the first one: for 16 frames after a page that
+was not held yet, for 120 after what no page holds (scree in parallax, moraine stones, prints). So ground coming into view
+starts on the full shader. Only the colour pass changes shader (`RenderingServer.instance_geometry_set_color_material`):
+the page bakes, depth, shadows and the path tracer keep the ground's own material, and a tile waits on the full shader
+until the page shader's pipelines are compiled. (As a material override, the first try, a tile dropped out of the bakes.)
+Rejected: drawing the full shader over the page shader where needed (two draws of the ground, and its registers for a
+test); a stencil mark for it (a stencil written after a discard gives up the early depth test).
+
+Settings: `rendering/terrain/virtual_texture/page_shader` (on); `raster_pages_only_test` puts all ground in view on it, the
+most it can save. `get_stats()["page_shader_draws"]` counts the draws on it.
 
 ### Cheaper terrain hits for path-traced bounces (8 Dec)
 

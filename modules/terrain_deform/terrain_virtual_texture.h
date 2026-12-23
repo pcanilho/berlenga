@@ -56,7 +56,7 @@ public:
 	static constexpr int BORDER = 8; // anisotropic footprints up to 2 x BORDER - 1 texels stay in the slot (set_anisotropy)
 	static constexpr int SLOT = PAGE + 2 * BORDER;
 	static constexpr int WINDOW = 64;
-	static constexpr int MAX_LEVELS = 16;
+	static constexpr int MAX_LEVELS = 15; // the feedback's keys keep 15 for the ground reports
 	static constexpr int LAYERS = 4; // the bake pass's colour outputs
 	// + the relief (BAKE_OUTPUT4: the layer blend's height in metres off the undisplaced ground, the bake's fifth, R32F
 	// output), packed into an RGBA8 page layer of its own (.r: RELIEF_RANGE metres about 0.5) for the second mip and
@@ -167,6 +167,7 @@ private:
 	int feedback_cells = 0; // requests in the last readback
 	int feedback_cells_held = 0; // of those, the ones whose page was resident
 	HashMap<uint64_t, FeedbackEntry> feedback_keys;
+	LocalVector<uint64_t> ground_reports; // the last readback's reports on the shader the ground needs
 	void _feedback_take(int p_base);
 	bool side_dirty = true;
 	void _side_range(const Rect2 &p_rect, float *r_lo, float *r_hi, uint8_t &r_face) const;
@@ -310,11 +311,19 @@ public:
 	int get_resident_count() const { return resident.size(); }
 	int get_level_count() const { return levels; }
 	bool is_ready() const { return ready; }
+	// Every page holds the ledges' horizon toward the sun, or none needs one: the page shader cannot march it.
+	bool is_ledge_shadow_ready() const { return !ledge_shadow || sun_ready || sun_baked.is_zero_approx(); }
 	int get_baked_last_frame() const { return baked_last_frame; }
 	int get_wanted_count() const { return wanted_last_frame; }
 	int get_capacity() const { return atlas_pages * atlas_pages; }
 	// Of the pixels that asked for a page in the last readback, the share whose page was held (0..1); -1 while no
 	// view asks.
+	// The ground reports that came back this frame (TerrainMaterial3D tm_vt_report): a 16 m cell of the world's plan and
+	// what the blend per pixel is needed for there: 0 nothing, 1 a page not held yet, 2 what no page holds.
+	static constexpr real_t REPORT_CELL = 16.0;
+	const LocalVector<uint64_t> &get_ground_reports() const { return ground_reports; }
+	static Vector2i report_cell(uint64_t p_report) { return _key_page(p_report); }
+	static int report_need(uint64_t p_report) { return int((p_report >> 56) & 15); }
 	float get_feedback_held_share() const { return feedback_active && feedback_cells > 0 ? float(feedback_cells_held) / float(feedback_cells) : -1.0f; }
 
 	int baked_last_frame = 0;
