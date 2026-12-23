@@ -533,6 +533,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 	const uint64_t frame_number = RSG::rasterizer->get_frame_number();
 	const bool state_specialization = GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/instance_state_specialization");
 	const bool state_stats = _mm_cull_stats_enabled();
+	const bool motion_one_call = GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/motion_previous_vertex") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/motion_specialization");
 
 	bool should_request_redraw = false;
 
@@ -1004,6 +1005,22 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 
 		RID vertex_array_rd;
 		RID index_array_rd;
+		if constexpr (p_pass_mode == PASS_MODE_COLOR || p_pass_mode == PASS_MODE_DEPTH || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS) {
+			// The motion pass of a MultiMesh that did not change since last frame (no skinning or blend shape, the same
+			// instance transform, one set of records for both frames): the shader's own per-vertex test always passes, so
+			// neither it nor the second vertex() call behind it is compiled in.
+			const GeometryInstanceForwardClustered *inst = surf->owner;
+			if (motion_one_call && (pipeline_key.color_pass_flags & SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS) && shader->uses_previous_vertex && pipeline_specialization.multimesh && !(inst->base_flags & INSTANCE_DATA_FLAG_PARTICLES) && inst->data->base_type == RSE::INSTANCE_MULTIMESH && inst->mesh_instance.is_null()) {
+				uint32_t current_offset = 0;
+				uint32_t previous_offset = 0;
+				mesh_storage->_multimesh_get_motion_vectors_offsets(inst->data->base, current_offset, previous_offset);
+				pipeline_specialization.motion_one_call = current_offset == previous_offset && (!inst->store_transform_cache || inst->transform == inst->prev_transform);
+				if (unlikely(state_stats)) {
+					motion_one_call_draws[pipeline_specialization.motion_one_call].increment();
+				}
+			}
+		}
+
 		RID pipeline_rd;
 		const uint32_t ubershader_iterations = _ubershaders_skipped() ? 1 : 2; // no ubershader variants on a CPU device
 		bool pipeline_valid = false;
@@ -3128,6 +3145,9 @@ void RenderForwardClustered::_update_instance_states(RenderDataRD *p_render_data
 	if (unlikely(_mm_cull_stats_enabled()) && frame % 10 == 0) {
 		// Draws of shaders with an instance_state(), by whether their MultiMesh had one written. Without, every vertex works
 		// the values out itself, at several times the cost.
+		print_line(vformat("MOTION_ONE_CALL_DRAWS since the last line: one_call=%d tested_per_vertex=%d", motion_one_call_draws[1].get(), motion_one_call_draws[0].get()));
+		motion_one_call_draws[0].set(0);
+		motion_one_call_draws[1].set(0);
 		print_line(vformat("INSTANCE_STATE_DRAWS since the last line: camera written=%d not=%d, shadows written=%d not=%d", instance_state_draws[0][1].get(), instance_state_draws[0][0].get(), instance_state_draws[1][1].get(), instance_state_draws[1][0].get()));
 		for (int i = 0; i < 2; i++) {
 			instance_state_draws[i][0].set(0);

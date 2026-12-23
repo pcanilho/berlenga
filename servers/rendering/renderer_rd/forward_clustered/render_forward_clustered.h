@@ -1339,6 +1339,7 @@ protected:
 	RID instance_state_params_buffer;
 	uint32_t instance_state_params_capacity = 0;
 	SafeNumeric<uint32_t> instance_state_draws[2][2]; // BERLENGA_MM_CULL_STATS=1: [shadow pass][state written this frame]
+	SafeNumeric<uint32_t> motion_one_call_draws[2]; // The same: MultiMesh motion pass draws [one call for the whole draw].
 	RID instance_state_frame_buffer;
 	RID instance_state_frame_set;
 	void _gather_instance_state(RenderGeometryInstance *p_instance, uint64_t p_frame);

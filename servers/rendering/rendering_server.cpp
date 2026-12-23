@@ -4042,6 +4042,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/gpu_driven/multimesh_cull_batched", true);
 	GLOBAL_DEF("rendering/gpu_driven/shadow_thinning", true);
 	GLOBAL_DEF("rendering/gpu_driven/motion_previous_vertex", true);
+	GLOBAL_DEF("rendering/gpu_driven/motion_specialization", true);
 	GLOBAL_DEF("rendering/gpu_driven/multimesh_culling", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/gpu_driven/multimesh_culling_min_triangles", PROPERTY_HINT_RANGE, "0,1000000,1,or_greater"), 4096);
 	GLOBAL_DEF("rendering/gpu_driven/multimesh_culling_mobile", true);
