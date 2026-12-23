@@ -162,6 +162,14 @@ def get_version_info(module_version_string="", silent=False):
         if not silent:
             print_info(f"Using version status '{version_info['status']}', overriding the original '{version.status}'.")
 
+    # Berlenga's own version, set by the release workflow from the version tag (1.2.3). It also goes in
+    # the module config, so a release only accepts its own export templates.
+    version_info["berlenga_define"] = ""
+    berlenga_version = os.getenv("BERLENGA_VERSION", "")
+    if berlenga_version:
+        version_info["berlenga_define"] = f'#define BERLENGA_VERSION "{berlenga_version}"\n'
+        version_info["module_config"] += f".berlenga-{berlenga_version}"
+
     return version_info
 
 

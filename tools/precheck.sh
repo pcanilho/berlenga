@@ -546,6 +546,12 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 			result PASS "tests $name ($(grep -cE 'PASS' "$log") checks passed)"
 		fi
 	}
+	# A shared texture published by several systems a frame once rebuilt every plant material each frame (22 Dec):
+	# steady frames must rebuild none.
+	BERLENGA_FRAME_CPU_STATS=20 run_suite material_updates MATERIALS docs/bench/material_updates 1
+	if [ -f "$OUT/test_material_updates.log" ]; then
+		if gate=$(python3 tools/material_updates_gate.py "$OUT/test_material_updates.log"); then result PASS "$gate"; else result FAIL "$gate"; fi
+	fi
 	run_suite vegetation VEG docs/bench/vegetation 1
 	run_suite grass GRASS docs/bench/grass 0
 	run_suite landscape_edits EDITS docs/bench/landscape_edits 0 edits_test.gd
