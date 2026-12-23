@@ -112,7 +112,11 @@ multiscale mean estimator of surfel GI, Halen et al. 2021), which makes the long
   takes `light_indirect_energy`. Bias against the 8 bounce reference +0.35% before, -0.37% after, both inside the 4% that
   means of 200 updates wander.
 
-Not measured: the 4090's cost. Off-screen cells few paths train are shaded now where they were read.
+- A cell needs about one sample every 7 frames to stay readable. A gorge 2 km long traced at 1920x1080, first bounces after
+  30 frames: 5.7% shade their hit against 4.6% with the old rule, 49% end in the cache, 45% leave to the sky. The ray
+  traced GI tier trains with about an eighth of the samples, so its cells live 8 times longer.
+
+Not measured: the 4090's cost, and the ray traced GI tier's share of unread cells.
 
 ## Next, if it still costs much
 

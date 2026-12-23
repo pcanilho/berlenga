@@ -41,7 +41,7 @@
 //
 // Old light has to leave a cell when a lamp goes off, a door shuts or a train moves on, also where few paths train.
 // The resolve therefore ages every cell each frame, three ways:
-//  - The mean's sample count decays (RT_RC_AGE), so the mean spans a bounded number of frames, as SHaRC's
+//  - The mean's sample count decays (RT_RC_AGE_FRAMES), so the mean spans a bounded number of frames, as SHaRC's
 //    accumulatedFrameNumMax bounds it, and not only of samples: 64 samples can be many seconds in a seldom hit cell.
 //  - A cell unwritten for RT_RC_STALE frames is no longer read (SHaRC's staleFrameNumMax): the hit is shaded.
 //  - A second mean over a short window runs beside the long one, with the samples' variance. When the two differ by
@@ -72,7 +72,8 @@ rt_rc;
 #define RT_RC_HISTORY 64.0 // samples the mean remembers
 #define RT_RC_MIN_SAMPLES 4.0 // samples before a cell is read
 #define RT_RC_STALE 32u // frames unwritten before a cell is no longer read and may be taken by another key
-#define RT_RC_AGE (1.0 - 1.0 / 64.0) // what a frame leaves of a mean's sample count
+#define RT_RC_AGE_FRAMES 64.0 // frames a mean's sample count fades over
+#define RT_RC_HGI_SLOWER 8.0 // the ray traced GI tier trains with about an eighth of the path tracer's samples
 #define RT_RC_SHORT_BLEND 0.08 // weight of one sample in the short mean (Halen et al. 2021)
 #define RT_RC_CHANGE_SIGMAS2 3.0 // squared standard errors between the means that count as noise
 #define RT_RC_TRAIN_EVERY 8u // one pixel in this many trains the cache
@@ -220,8 +221,9 @@ void rt_rc_write_key(uint key, vec3 p_radiance, inout uint rng_state) {
 }
 
 // Folds the accumulator last frame wrote, and last frame's shiny marks, into the slots this thread owns. Runs in its
-// own dispatch before the trace (RT_LAUNCH_RC_RESOLVE), never beside the paths that read the means.
-void rt_rc_resolve(uint p_thread, uint p_threads) {
+// own dispatch before the trace (RT_LAUNCH_RC_RESOLVE), never beside the paths that read the means. p_slower: how many
+// times longer the cells live where fewer samples train them, so that as many stay readable.
+void rt_rc_resolve(uint p_thread, uint p_threads, float p_slower) {
 	uint frame = rt_rc_frame();
 	uint parity = (frame + 1u) & 1u;
 	for (uint s = p_thread; s < RT_RC_ENTRIES; s += p_threads) {
@@ -236,8 +238,8 @@ void rt_rc_resolve(uint p_thread, uint p_threads) {
 			shiny = RT_RC_SHINY_HOLD;
 			rt_rc.data[base + 11u] = 0u;
 		}
-		float old_n = min(unpackHalf2x16(count).x, RT_RC_HISTORY) * RT_RC_AGE;
-		if (frame - rt_rc.data[base + 1u] > RT_RC_STALE) {
+		float old_n = min(unpackHalf2x16(count).x, RT_RC_HISTORY) * (1.0 - 1.0 / (RT_RC_AGE_FRAMES * p_slower));
+		if (frame - rt_rc.data[base + 1u] > uint(float(RT_RC_STALE) * p_slower)) {
 			old_n = 0.0;
 		}
 		uint acc = base + 2u + 4u * parity;
