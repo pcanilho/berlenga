@@ -3,6 +3,7 @@
 #version 460
 
 #extension GL_EXT_control_flow_attributes : enable
+#define SHADER_LOOP_DONT_UNROLL [[dont_unroll]] // raytracing_lights_inc.glsl
 
 #VERSION_DEFINES
 
@@ -3130,6 +3131,9 @@ void main() {
 #extension GL_EXT_buffer_reference2 : require
 #extension GL_ARB_gpu_shader_int64 : require
 #extension GL_EXT_nonuniform_qualifier : require
+#extension GL_EXT_control_flow_attributes : require
+// Material loops written [[dont_unroll]] (ShaderCompiler, DefaultIdentifierActions::loop_attributes).
+#define SHADER_LOOP_DONT_UNROLL [[dont_unroll]]
 #if defined(USE_SER) && !defined(RT_STAGE_SHADE)
 #extension GL_EXT_shader_invocation_reorder : enable
 #endif
@@ -4748,10 +4752,6 @@ void main() {
 #if defined(RT_LSS) && !defined(RT_STAGE_SHADE)
 	rt_lss_resolve();
 #endif
-	if ((payload.packed_bounces_flags & SSS_PROBE_FLAG) != 0u) {
-		rt_sss_probe_hit();
-		return;
-	}
 	// The camera cut-out (raygen): a camera ray's surface that opens in the cut, short of where the cut ends, reports
 	// its distance unshaded so the ray goes on past it, as raster discards it.
 	if (payload.hit_t <= -CUTOUT_PROBE_BASE && payload.hit_t > -CUTOUT_REPORTED && gl_HitTEXT < -payload.hit_t - CUTOUT_PROBE_BASE &&
@@ -4768,12 +4768,17 @@ void main() {
 	}
 #endif
 	HitData h = compute_hit_data();
+	if ((payload.packed_bounces_flags & SSS_PROBE_FLAG) != 0u) {
+		rt_sss_probe_hit(h);
+		return;
+	}
 	write_primary_hit_depth(h.hit_pos);
 	write_primary_hit_velocity(h.hit_pos);
 	rt_count_primary_coverage(h.geometry_idx, RT_HIT_PRIMITIVE_ID);
 	if (rt_rc_end_before_material(h)) {
 		return;
 	}
+	rt_triangle_shape(h);
 
 #ifdef RT_CUSTOM_HIT_GROUP
 	uint rt_geometry_idx = h.geometry_idx;
@@ -6315,6 +6320,9 @@ void main() {
 #extension GL_EXT_buffer_reference2 : require
 #extension GL_ARB_gpu_shader_int64 : require
 #extension GL_EXT_nonuniform_qualifier : require
+#extension GL_EXT_control_flow_attributes : require
+// Material loops written [[dont_unroll]] (ShaderCompiler, DefaultIdentifierActions::loop_attributes).
+#define SHADER_LOOP_DONT_UNROLL [[dont_unroll]]
 #ifdef RT_LSS
 #extension GL_NV_linear_swept_spheres : require
 #endif
@@ -6421,6 +6429,9 @@ void main() {
 #extension GL_EXT_buffer_reference2 : require
 #extension GL_ARB_gpu_shader_int64 : require
 #extension GL_EXT_nonuniform_qualifier : require
+#extension GL_EXT_control_flow_attributes : require
+// Material loops written [[dont_unroll]] (ShaderCompiler, DefaultIdentifierActions::loop_attributes).
+#define SHADER_LOOP_DONT_UNROLL [[dont_unroll]]
 
 #define GLSL 1
 #define RT_STAGE_INTERSECTION 1
@@ -6565,6 +6576,9 @@ void main() {
 #extension GL_EXT_buffer_reference2 : require
 #extension GL_ARB_gpu_shader_int64 : require
 #extension GL_EXT_nonuniform_qualifier : require
+#extension GL_EXT_control_flow_attributes : require
+// Material loops written [[dont_unroll]] (ShaderCompiler, DefaultIdentifierActions::loop_attributes).
+#define SHADER_LOOP_DONT_UNROLL [[dont_unroll]]
 
 #define GLSL 1
 #define RT_STAGE_CALLABLE 1

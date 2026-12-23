@@ -3741,6 +3741,7 @@ void SceneShaderRaytracing::init(const String p_defines) {
 
 		// Builtins.
 
+		actions.loop_attributes = true; // SHADER_LOOP_DONT_UNROLL: scene_raytracing_raygen.glsl
 		actions.renames["TIME"] = "global_time";
 		actions.renames["PREV_TIME"] = "global_prev_time";
 		actions.renames["EXPOSURE"] = "(1.0 / scene_data_block.data.emissive_exposure_normalization)";
