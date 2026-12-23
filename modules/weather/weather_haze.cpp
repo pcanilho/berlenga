@@ -303,6 +303,10 @@ void WeatherMap3D::_apply_haze() {
 	// The uniform part at the camera, for the distance. Falling rain and snow keep CURTAIN_KEEP of theirs there; the
 	// rest is drawn in curtains near the camera (_apply_curtains()), its mean the same.
 	const Vector3 at = _follow_position();
+	// Without froxels (Mobile's default, Compatibility) nothing draws the near parts, so the exponential fog and the
+	// sky take the whole of it from the camera on: the rain unsplit, the aerosol at the camera's height, the ground
+	// layers' height fog and the sky's air from zero.
+	const bool froxels = FogVolume::is_drawn_by_renderer();
 	float uniform = 0.0f;
 	bool layers = valley_active || mist_active;
 	float curtain_sigma = 0.0f;
@@ -312,7 +316,10 @@ void WeatherMap3D::_apply_haze() {
 	for (const HazeSource &h : haze_sources) {
 		if (h.height_scale > 0.0f) {
 			layers = layers || h.sigma > 0.0f;
-		} else if (rain_curtains && h.fall_speed > 0.0f && h.radius <= 0.0f) {
+			if (!froxels && h.source == get_instance_id()) {
+				uniform += h.sigma * Math::exp(-MAX(at.y - _haze_base(h), 0.0f) / h.height_scale);
+			}
+		} else if (froxels && rain_curtains && h.fall_speed > 0.0f && h.radius <= 0.0f) {
 			const float s = h.sigma * (1.0f - CURTAIN_KEEP);
 			uniform += h.sigma * CURTAIN_KEEP;
 			curtain_sigma += s;
@@ -401,7 +408,7 @@ void WeatherMap3D::_apply_haze() {
 	if (!height_fog && !fog_base.fog_enabled && uniform <= 0.0f && env->is_fog_enabled()) {
 		env->set_fog_enabled(false);
 	}
-	env->set_volumetric_fog_enabled(fog_base.volumetric_enabled || layers);
+	env->set_volumetric_fog_enabled(fog_base.volumetric_enabled || (layers && froxels));
 	// Turned on only for the layers: the environment's own volumetric density (0.05 /m by default)
 	// would fill the air everywhere, so it stays at zero.
 	// Its 64 m default reach would also cut the layer off a little way from the camera; 300 m covers
@@ -416,10 +423,11 @@ void WeatherMap3D::_apply_haze() {
 		// Falling rain and snow are as forward or more, so the layers share it.
 		env->set_volumetric_fog_anisotropy(aerosol_haze ? 0.6f : fog_base.volumetric_anisotropy);
 	}
+	const float froxel_reach = froxels && env->is_volumetric_fog_enabled() ? env->get_volumetric_fog_length() : 0.0f;
 	// The aerosol past the froxels' reach, in the sky's air (its shafts across the sky, its haze at the horizon).
-	_apply_sky_aerosol(aerosol_haze && applied_aerosol > 0.0f ? applied_aerosol : 0.0f, env->is_volumetric_fog_enabled() ? env->get_volumetric_fog_length() : 0.0f);
+	_apply_sky_aerosol(aerosol_haze && applied_aerosol > 0.0f ? applied_aerosol : 0.0f, froxel_reach);
 	{
-		const Vector4 hf = height_fog ? Vector4(height_d0, height_base, 1.0f / height_scale, env->is_volumetric_fog_enabled() ? env->get_volumetric_fog_length() : 0.0f) : Vector4(0.0f, fog_base.height, fog_base.height_falloff, fog_base.height_start);
+		const Vector4 hf = height_fog ? Vector4(height_d0, height_base, 1.0f / height_scale, froxel_reach) : Vector4(0.0f, fog_base.height, fog_base.height_falloff, fog_base.height_start);
 		if (hf != applied_height_fog) {
 			env->set_fog_height(height_fog ? hf.y : fog_base.height);
 			env->set_fog_height_density(height_fog ? hf.x : fog_base.height_density);
@@ -500,7 +508,7 @@ void WeatherMap3D::_apply_haze() {
 		h.volume->set_size(Vector3(width, height, width));
 		h.volume->set_global_position(Vector3(centre.x, _haze_base(h), centre.z));
 	}
-	_apply_traced_haze(traced_medium, traced_medium.x > 0.0f && env->is_volumetric_fog_enabled() ? env->get_volumetric_fog_length() : 0.0f);
+	_apply_traced_haze(traced_medium, traced_medium.x > 0.0f ? froxel_reach : 0.0f);
 	_apply_valley_fog(valley_active);
 	_apply_ground_mist(mist_active, at, env->get_volumetric_fog_length(), float(get_physics_process_delta_time()));
 	_apply_curtains(curtain_sigma, curtain_albedo, curtain_fall, get_rainfall_at(at) + get_snowfall_at(at), at, env->get_volumetric_fog_length(), float(get_physics_process_delta_time()));

@@ -67,6 +67,10 @@ public:
 	Ref<Material> get_material() const;
 
 	virtual AABB get_aabb() const override;
+	// Whether the running renderer draws volumetric fog at all: Forward+ always, Mobile by its project setting (read at
+	// startup, so a change counts from the next run), Compatibility never.
+	static bool is_drawn_by_renderer();
+
 	PackedStringArray get_configuration_warnings() const override;
 
 	FogVolume();

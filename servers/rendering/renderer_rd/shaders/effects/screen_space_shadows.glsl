@@ -140,7 +140,8 @@ void main() {
 	}
 
 	// The sky (far plane) takes no shadow; it still fills its part of the shared depths.
-	bool skip_pixel = sampling_depth[0] == params.far_depth || any(lessThan(write_xy, vec2(0.0))) || any(greaterThanEqual(write_xy, vec2(params.depth_size)));
+	bool sky = sampling_depth[0] == params.far_depth;
+	bool skip_pixel = any(lessThan(write_xy, vec2(0.0))) || any(greaterThanEqual(write_xy, vec2(params.depth_size)));
 
 	for (int i = 0; i < READ_COUNT; i++) {
 		float stored_depth = (shadowing_depth[i] - params.light_coordinate.z) / sample_distance[i];
@@ -154,6 +155,10 @@ void main() {
 	barrier();
 
 	if (skip_pixel) {
+		return;
+	}
+	if (sky) {
+		imageStore(output_image, ivec2(write_xy), vec4(1.0)); // not left as an earlier frame wrote it
 		return;
 	}
 

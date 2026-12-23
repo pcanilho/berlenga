@@ -2480,7 +2480,19 @@ void fragment_shader(in SceneData scene_data) {
 				if (i == 0u) {
 					shadow *= sun_shadow; // SUN_SHADOW
 #ifndef USE_MULTIVIEW
-					shadow *= texelFetch(sampler2D(screen_space_shadow, SAMPLER_NEAREST_CLAMP), min(ivec2(FS_FRAG_COORD.xy), textureSize(sampler2D(screen_space_shadow, SAMPLER_NEAREST_CLAMP), 0) - 1), 0).r; // screen-space sun shadows (the 1x1 white stand-in when off)
+					// Screen-space sun shadows (the 1x1 white stand-in when off). They are the depth pre-pass's surface's: in the
+					// transparent pass (opaque_prepass_threshold above 0) only what the pre-pass drew takes them, or a
+					// snowflake or a pane would stand in the shadow of whatever is behind it.
+#if (defined(USE_OPAQUE_PREPASS) || defined(ALPHA_ANTIALIASING_EDGE_USED)) && defined(OPAQUE_PREPASS_THRESHOLD_USED)
+					bool in_prepass = scene_data.opaque_prepass_threshold <= 0.0 || alpha >= opaque_prepass_threshold_out;
+#elif defined(USE_OPAQUE_PREPASS) || defined(ALPHA_ANTIALIASING_EDGE_USED)
+					bool in_prepass = alpha >= scene_data.opaque_prepass_threshold;
+#else
+					bool in_prepass = scene_data.opaque_prepass_threshold <= 0.0;
+#endif
+					if (in_prepass) {
+						shadow *= texelFetch(sampler2D(screen_space_shadow, SAMPLER_NEAREST_CLAMP), min(ivec2(FS_FRAG_COORD.xy), textureSize(sampler2D(screen_space_shadow, SAMPLER_NEAREST_CLAMP), 0) - 1), 0).r;
+					}
 #endif
 				}
 				if (i < 4) {

@@ -132,6 +132,11 @@ AABB FogVolume::get_aabb() const {
 	return AABB();
 }
 
+bool FogVolume::is_drawn_by_renderer() {
+	const String method = OS::get_singleton()->get_current_rendering_method();
+	return method == "forward_plus" || (method == "mobile" && bool(GLOBAL_GET("rendering/environment/volumetric_fog/mobile/enabled")));
+}
+
 PackedStringArray FogVolume::get_configuration_warnings() const {
 	PackedStringArray warnings = VisualInstance3D::get_configuration_warnings();
 
