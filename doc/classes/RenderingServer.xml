@@ -2058,6 +2058,14 @@
 				Sets the renderers that draw this geometry instance's shadow while its cast shadows setting is not [constant SHADOW_CASTING_SETTING_OFF]. Equivalent to [member GeometryInstance3D.shadow_renderers].
 			</description>
 		</method>
+		<method name="instance_geometry_set_transmittance_shadow_density">
+			<return type="void" />
+			<param index="0" name="instance" type="RID" />
+			<param index="1" name="density" type="float" />
+			<description>
+				Sets how much the instance's particles darken the sun through the smoke shadow map. Equivalent to [member GeometryInstance3D.transmittance_shadow_density].
+			</description>
+		</method>
 		<method name="instance_geometry_set_transparency">
 			<return type="void" />
 			<param index="0" name="instance" type="RID" />
@@ -2711,7 +2719,16 @@
 			<param index="0" name="mesh" type="RID" />
 			<param index="1" name="enable" type="bool" />
 			<description>
-				If [param enable] is [code]true[/code], the mesh's triangle surfaces get a foliage cluster LOD hierarchy for geometry streaming pages only (Forward+ only): its simplification pushes open borders, such as leaf and card edges, outward to keep the covered area, so each cluster keeps its own positions. What the mesh draws while resident does not change, including [method mesh_set_cluster_lod]'s choice. Default: [code]false[/code].
+				If [param enable] is [code]true[/code], the mesh's triangle surfaces get a foliage cluster LOD hierarchy for geometry streaming pages only (Forward+ only): its simplification pushes open borders, such as leaf and card edges, outward to keep the covered area, so each cluster keeps its own positions. What the mesh draws while resident does not change, including [method mesh_set_cluster_lod]'s choice. Built only with [member ProjectSettings.rendering/streaming/geometry_streaming] on, as nothing else reads it. Default: [code]false[/code].
+			</description>
+		</method>
+		<method name="mesh_set_cluster_foliage_cards">
+			<return type="void" />
+			<param index="0" name="mesh" type="RID" />
+			<param index="1" name="reach" type="float" />
+			<param index="2" name="min_rank" type="float" />
+			<description>
+				Declares the leaf cards of a mesh with a foliage hierarchy (see [method mesh_set_cluster_foliage]) whose shader shrinks cards out with distance and grows the survivors to keep the covered area (SpeedTree's leaf reduction). A card's triangles carry [constant Mesh.ARRAY_CUSTOM0] in [constant Mesh.ARRAY_CUSTOM_RGBA_FLOAT] format: the card's pivot in [code]xyz[/code] and, in [code]w[/code], its length in millimetres plus its rank in [code][0, 1)[/code]; triangles whose [code]w[/code] is under [code]1[/code] are not cards. The shader must have shrunk a card to nothing wherever the camera is farther than [code]length * reach / rank[/code] (length in metres, scaled as the instance is); cards of rank [param min_rank] or less never go. The geometry pages then keep the cards as they are instead of simplifying them, in clusters of cards that leave together, and draw a cluster until the camera is that far from it, so streamed pages show the same plants as the mesh's own levels. [param reach] [code]0[/code] declares no cards. Default: [code]0[/code].
 			</description>
 		</method>
 		<method name="mesh_set_cluster_lod">
@@ -5793,7 +5810,11 @@
 		<constant name="VIEWPORT_SCALING_3D_MODE_DLSS" value="6" enum="ViewportScaling3DMode">
 			Use NVIDIA DLSS upscaling for the viewport's 3D buffer. The amount of scaling can be set using [member Viewport.scaling_3d_scale]. Values less than [code]1.0[/code] will result in the viewport being upscaled using DLSS Super Resolution or DLSS Ray Regeneration, depending on raytracing mode. Values greater than [code]1.0[/code] are not supported and bilinear downsampling will be used instead. A value of [code]1.0[/code] will use DLSS at native resolution as a TAA solution (DLAA).
 		</constant>
-		<constant name="VIEWPORT_SCALING_3D_MODE_MAX" value="7" enum="ViewportScaling3DMode">
+		<constant name="VIEWPORT_SCALING_3D_MODE_GSR" value="7" enum="ViewportScaling3DMode">
+			Use Snapdragon Game Super Resolution 1 upscaling for the viewport's 3D buffer: one fragment pass with edge-adaptive sharpening, suited to tile-based mobile GPUs. The amount of scaling can be set using [member Viewport.scaling_3d_scale]. Values less than [code]1.0[/code] will result in the viewport being upscaled using GSR. Values greater than [code]1.0[/code] are not supported and bilinear downsampling will be used instead. A value of [code]1.0[/code] disables scaling.
+			[b]Note:[/b] Only supported by the Forward+ and Mobile renderers. With [member ProjectSettings.rendering/scaling_3d/dynamic_resolution] on the Mobile renderer, the render size moves under GSR every frame.
+		</constant>
+		<constant name="VIEWPORT_SCALING_3D_MODE_MAX" value="8" enum="ViewportScaling3DMode">
 			Represents the size of the [enum ViewportScaling3DMode] enum.
 		</constant>
 		<constant name="VIEWPORT_UPDATE_DISABLED" value="0" enum="ViewportUpdateMode">
@@ -6789,6 +6810,9 @@
 		</constant>
 		<constant name="RENDERING_NOT_READY_PIPELINE_PRECOMPILE" value="16" enum="RenderingNotReadyReason" is_bitfield="true">
 			Path tracing pipelines that earlier launches used are compiling in the background before any view asked for them (see [member ProjectSettings.rendering/pathtracing/precompile/recorded_variants]). Nothing drawn now waits for them; a loading screen can wait for this reason to clear so the first traced frames do not.
+		</constant>
+		<constant name="RENDERING_NOT_READY_MESH_CLUSTER_BUILDS" value="32" enum="RenderingNotReadyReason" is_bitfield="true">
+			Meshes added recently are still building their clusters on worker threads (cluster culling, cluster LOD and the software rasterizer's lists). Until they finish, those surfaces draw without their clusters, and their cluster buffers are still to be allocated: a loading screen or a benchmark can wait for this reason to clear so that frame times and video memory are those of the finished scene.
 		</constant>
 		<constant name="PIPELINE_SOURCE_CANVAS" value="0" enum="PipelineSource">
 			Pipeline compilation that was triggered by the 2D canvas renderer.

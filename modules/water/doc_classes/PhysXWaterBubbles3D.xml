@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="PhysXWaterBubbles3D" inherits="Node3D" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Air bubbles in a [PhysXWaterSurface3D]: trapped by bodies, propellers and breath, rising to the surface.
+	</brief_description>
+	<description>
+		Add one per water body (by default as a child of the [PhysXWaterSurface3D]). Every physics tick it finds the bodies in the water, the nodes in the [code]world_contact[/code] group and the bodies a [PhysXBuoyancy3D] floats, and makes the bubbles they would trap:
+		- Breaking the surface: once the water runs past the body fast for its width (the Froude number onset the white water uses), [member entrainment_rate] bubbles a second for each square metre of the body's cross-section.
+		- Falling in: a burst of [member entry_bubbles] (for a 0.3 m body entering at 5 m/s, scaled with its cross-section and speed), and the cavity's air along its path while it still sinks fast.
+		- A [PhysXBoat3D]'s propeller: [member propeller_rate] a second at full thrust, in its wash.
+		- Breathing out: a body with the meta [code]bubble_breath[/code] set to [code]true[/code], wholly under water, breathes out [member breath_volume] every [member breath_period], compressed to the pressure at its depth, at its top.
+		Sizes follow the spectrum measured under breaking waves: the count goes as radius^-3/2 below 1 mm and radius^-10/3 above it, between [member min_radius] and [member max_radius] (breath up to four times larger). Each bubble rises at the terminal speed of an air bubble in natural water ([method rise_speed]), drifts with the water's flow, grows as the pressure falls ([method radius_at_depth]) and is retired at the surface.
+		The bubbles are one [GPUParticles3D] of small spheres, each shaded as an air pocket seen from the water: Fresnel from the water side, so the rim past the critical angle is a mirror and the middle mostly shows what is behind it. Raster and the path tracer draw the same particles.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="emit_bubble">
+			<return type="void" />
+			<param index="0" name="position" type="Vector3" />
+			<param index="1" name="radius" type="float" />
+			<description>
+				Emits one bubble of [param radius] (metres, at the surface) at [param position], for a script's own sources such as a leak or a vent. Nothing is emitted above the water.
+			</description>
+		</method>
+		<method name="get_emitted_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				How many bubbles have been emitted since the node entered the tree.
+			</description>
+		</method>
+		<method name="radius_at_depth" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="radius" type="float" />
+			<param index="1" name="depth" type="float" />
+			<description>
+				The radius at [param depth] metres of a bubble whose radius at the surface is [param radius] (Boyle's law).
+			</description>
+		</method>
+		<method name="rise_speed" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="radius" type="float" />
+			<description>
+				The terminal rise speed (m/s) of an air bubble of [param radius] metres in natural water at 15 C: the smaller of a solid sphere's (surfactants make small bubbles' surfaces rigid) and the speed of deformed and cap bubbles (Mendelson's wave analogy). About 0.1 m/s at 1 mm across, 0.2 m/s at 2 mm, 0.23 m/s at 5 mm.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="breath_period" type="float" setter="set_breath_period" getter="get_breath_period" default="4.0">
+			Seconds between breaths for a body with the meta [code]bubble_breath[/code] (15 a minute, at rest). The out-breath takes the first 1.5 s.
+		</member>
+		<member name="breath_volume" type="float" setter="set_breath_volume" getter="get_breath_volume" default="0.5">
+			Litres breathed out at a time, at the surface's pressure (an adult's tidal volume at rest).
+		</member>
+		<member name="entrainment_rate" type="float" setter="set_entrainment_rate" getter="get_entrainment_rate" default="600.0">
+			Bubbles a second for each square metre of a body's cross-section while it breaks the surface at full churn.
+		</member>
+		<member name="entry_bubbles" type="int" setter="set_entry_bubbles" getter="get_entry_bubbles" default="160">
+			Bubbles in the burst when a 0.3 m body falls in at 5 m/s; scaled with the body's cross-section and entry speed.
+		</member>
+		<member name="max_bubbles" type="int" setter="set_max_bubbles" getter="get_max_bubbles" default="2048">
+			The most bubbles in the water at once (the particle buffer's size).
+		</member>
+		<member name="max_radius" type="float" setter="set_max_radius" getter="get_max_radius" default="0.005">
+			The largest trapped bubble's radius at the surface, in metres. Breath reaches four times it.
+		</member>
+		<member name="min_radius" type="float" setter="set_min_radius" getter="get_min_radius" default="0.0005">
+			The smallest bubble drawn, in metres. Smaller ones read only as the milky plume the water shader draws under foam.
+		</member>
+		<member name="propeller_rate" type="float" setter="set_propeller_rate" getter="get_propeller_rate" default="300.0">
+			Bubbles a second from a [PhysXBoat3D]'s propeller at full thrust, while it is under water.
+		</member>
+		<member name="water_surface_path" type="NodePath" setter="set_water_surface_path" getter="get_water_surface_path" default="NodePath(&quot;..&quot;)">
+			The [PhysXWaterSurface3D] the bubbles are in.
+		</member>
+	</members>
+</class>

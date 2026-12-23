@@ -17,6 +17,7 @@ extends Node3D
 #   --view=storm    a gale over deep open sea (22 m/s, 4 cascades, depth 80 m, no floor) from 7 m up; storm_sun looks
 #                   toward the sun from 9 m up, through the crests; storm_low looks downwind from 3.5 m at 20 m/s
 #                   (the windrows run away from the viewer)
+#   --view=deep     8 m down in open sea (5 m/s), looking up toward the sun's side (underwater light shafts)
 #   --view=sea_level  eye 1 m above a moderate sea (5 m/s), into a low sun: near crests in silhouette
 #   --view=storm_roller 1.75 m up, across the wind at the front face of spilling crests, low side sun (20 degrees)
 #   --view=storm_plume 4 m up, steeply down on a fresh whitecap and its turquoise bubble plume (as storm_foam)
@@ -42,10 +43,13 @@ extends Node3D
 #   --wader-speed=U  the legs' speed (m/s), e.g. 4 for running through the shallows
 #   --wader-contact  the legs also in the world_contact group (WaterBodyContacts: ripples and the Froude-gated white
 #                   water round bodies; docs/ideas/water.md "White water round bodies in the water")
+#   --bubbles       PhysXWaterBubbles3D: a breathing body under water in the submerged view and a vent on the floor
 #   --stack         a sea stack (8 x 6 m, 10 m tall) in 3 m of water at z = -30: wave impact spray up its face, the
 #                   waves reflected off it and the lee behind it; --view=stack looks at its face from the side,
 #                   --view=stack_top straight down on it and its lee
 #   --spp=N --bounces=N  path tracing samples and bounces (default 16, 3)
+#   --dlss=S        path traced through DLSS (Ray Reconstruction) upscaling from S of the output, as a game runs it
+#                   (e.g. 0.75; 1 = DLAA); without it the bench traces at the output size with no denoiser
 #   --frames=N      frames rendered before --out is saved (default 12); with no output asked for (--out, --flow-out,
 #                   --whitecaps), a given --frames ends the run there, after the --perf lines
 #   --set=setting:value  any project setting, e.g. --set=rendering/pathtracing/refraction:0
@@ -81,7 +85,8 @@ extends Node3D
 #   --dump-shader=path  write the water material's shader code to a file
 #   --shader-file=path  replace the water material's shader with this file (try a shader change without a rebuild)
 #   --perf          print the mean process, physics and GPU time per frame (after frame 60) and the cost of sample_height()
-#   --ab=uniform:v1,v2,...  with --perf: from frame 60 the sea's shader uniform takes each value in turn for --ab-frames
+#   --ab=uniform:v1,v2,...  with --perf: from frame 60 the sea's shader uniform (or, with a "/" in its name, a project
+#                   setting the engine reads every frame, e.g. physics/physx_3d/water/breakers_thread) takes each value in turn for --ab-frames
 #                   frames (default 120), round and round until --frames; one PERF_AB line per phase (GPU ms), so switches
 #                   the shader reads every frame are timed against each other in one launch (e.g. rt_full_anyhit:false,true)
 #   --still-spp=N1,N2,...  path traced: at --frames the scene stops (time scale 0) and one still is traced at each
@@ -105,6 +110,7 @@ extends Node3D
 var view := "beach"
 var raster := false
 var spp := 16
+var dlss_scale := 0.0 # --dlss=S: DLSS upscaling from S of the output under path tracing (0: none)
 var bounces := 3
 var frames := 12
 var out := ""
@@ -140,6 +146,9 @@ var tracer_pos := PackedVector3Array()
 var tracer_rng := RandomNumberGenerator.new()
 var n := 0
 var water: Node3D
+var bubbles_on := false
+var bubbles: Node3D
+var bubble_rng := RandomNumberGenerator.new()
 var sea_series := PackedFloat32Array()
 var height_out := ""
 var whitecap_winds := PackedFloat32Array()
@@ -155,6 +164,8 @@ var ab_frames := 120
 var ab_gpu := 0.0
 var ab_n := 0
 var ab_wall := 0.0
+var ab_phys := 0.0
+var ab_lips := 0.0
 var perf_wall := 0.0
 var _frame_us := 0
 var _frame_dt := 0.0 # ms, wall time since the last _process
@@ -230,11 +241,13 @@ func _ready() -> void:
 		elif a.begins_with("--wader-speed="): wader_speed = float(a.substr(14))
 		elif a == "--wader-contact": wader_contact = true
 		elif a == "--stack": stack = true
+		elif a == "--bubbles": bubbles_on = true
 		elif a.begins_with("--shadow-bar="): _add_shadow_bar.call_deferred(float(a.substr(13)))
 		elif a == "--clip-test": _add_clip_test.call_deferred()
 		elif a == "--contact": contact = true
 		elif a == "--wader-nopush": wader_on = true; wader_push = false
 		elif a.begins_with("--spp="): spp = int(a.substr(6))
+		elif a.begins_with("--dlss="): dlss_scale = float(a.substr(7))
 		elif a.begins_with("--bounces="): bounces = int(a.substr(10))
 		elif a.begins_with("--frames="):
 			frames = int(a.substr(9))
@@ -316,6 +329,9 @@ func _ready() -> void:
 	bench_env = env
 	env.pathtracing_samples_per_pixel = spp
 	env.pathtracing_max_bounces = bounces
+	if dlss_scale > 0.0 and not raster:
+		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_DLSS
+		get_viewport().scaling_3d_scale = dlss_scale
 	env.pathtracing_debug_mode = debug_mode
 	var we := WorldEnvironment.new()
 	we.environment = env
@@ -393,7 +409,7 @@ func _ready() -> void:
 		# Under water the floor needs to fall away faster, for depth to look through.
 		slope_deg = 12.0 if view in ["submerged", "waterline", "up"] else 5.0
 	var slope := deg_to_rad(slope_deg)
-	if boat_speed > 0.0 or view.begins_with("storm"):
+	if boat_speed > 0.0 or view.begins_with("storm") or view == "deep":
 		pass # open sea: no floor
 	else:
 		# Wide enough that its far edge (a straight colour line through clear water) stays out of every view.
@@ -458,7 +474,7 @@ func _ready() -> void:
 		elif view == "storm_glitter":
 			water.set("wind_speed", 8.0)
 			water.set("wave_cascades", 3)
-	if view == "sea_level":
+	if view == "sea_level" or view == "deep":
 		water.set("render_extent", 3000.0)
 		water.set("depth", 80.0)
 		water.set("wind_speed", 5.0)
@@ -473,6 +489,18 @@ func _ready() -> void:
 			push_error("--node=%s: the water has no such property (a shader uniform takes --water=)" % k)
 		water.set(k, node_params[k])
 	add_child(water)
+	if bubbles_on:
+		# PhysXWaterBubbles3D (docs/ideas/water.md "Bubbles"): a body breathing under water in the submerged view, and a
+		# steady vent on the floor (emit_bubble) so a still always has bubbles at every height.
+		bubbles = ClassDB.instantiate("PhysXWaterBubbles3D")
+		water.add_child(bubbles)
+		var diver := Node3D.new()
+		diver.add_to_group("world_contact")
+		diver.set_meta("touch_radius", 0.25)
+		diver.set_meta("bubble_breath", true)
+		diver.position = Vector3(-3.0, -1.9, -10.5)
+		add_child(diver)
+		bubble_rng.seed = 11
 	var wm: ShaderMaterial = water.call("get_water_material")
 	for k in water_params:
 		if wm: wm.set_shader_parameter(k, water_params[k])
@@ -626,6 +654,11 @@ func _ready() -> void:
 			var wdc := Vector2(-0.3, 1.0).normalized()
 			var across := Vector3(wdc.y, 0.0, -wdc.x)
 			cam.look_at_from_position(Vector3(0, 1.75, 0.0), across * 18.0 + Vector3(0, 0.2, 0))
+		"deep":
+			# 8 m down in open sea (5 m/s), looking 20 degrees up toward the sun's side: the waves' light shafts.
+			var to_sun_d := sun.transform.basis.z
+			var fwd_d := Vector3(to_sun_d.x, 0.0, to_sun_d.z).normalized()
+			cam.look_at_from_position(Vector3(0, -8.0, 0.0), Vector3(0, -8.0, 0.0) + fwd_d * 10.0 + Vector3(0, 3.6, 0))
 		"sea_level":
 			# Eye 1 m above the mean sea, looking across a moderate sea at the low sun: the near crests stand in
 			# silhouette against the sky and the glitter.
@@ -718,6 +751,10 @@ func _add_wader() -> void:
 
 
 func _physics_process(delta: float) -> void:
+	if bubbles != null:
+		for i in 3:
+			var r := bubble_rng.randf_range(0.0006, 0.003)
+			bubbles.emit_bubble(Vector3(-1.5 + bubble_rng.randf_range(-0.1, 0.1), -2.3, -11.5 + bubble_rng.randf_range(-0.1, 0.1)), r)
 	if wader != null:
 		wader.position.x = minf(wader.position.x + wader_speed * delta, 4.0)
 	if boat != null:
@@ -1053,15 +1090,23 @@ func _ab_step() -> void:
 	var wm: ShaderMaterial = water.call("get_water_material")
 	if within == 0:
 		if phase > 0 and ab_n > 0:
-			print("PERF_AB %s=%s phase %d gpu %.3f ms, wall %.3f ms per frame over %d frames" % [ab_key, str(ab_vals[(phase - 1) % ab_vals.size()]), phase - 1, ab_gpu / ab_n, ab_wall / ab_n, ab_n])
+			print("PERF_AB %s=%s phase %d gpu %.3f ms, wall %.3f ms, physics %.3f ms, lips %.3f ms per frame over %d frames" % [ab_key, str(ab_vals[(phase - 1) % ab_vals.size()]), phase - 1, ab_gpu / ab_n, ab_wall / ab_n, ab_phys / ab_n, ab_lips / ab_n, ab_n])
 		ab_gpu = 0.0
 		ab_wall = 0.0
+		ab_phys = 0.0
+		ab_lips = 0.0
 		ab_n = 0
-		if wm:
+		if "/" in ab_key:
+			# A project setting the engine reads every frame (e.g. physics/physx_3d/water/breakers_thread).
+			ProjectSettings.set_setting(ab_key, ab_vals[phase % ab_vals.size()])
+		elif wm:
 			wm.set_shader_parameter(ab_key, ab_vals[phase % ab_vals.size()])
 	elif within >= 10:
 		ab_gpu += RenderingServer.viewport_get_measured_render_time_gpu(get_viewport().get_viewport_rid())
 		ab_wall += _frame_dt
+		ab_phys += 1000.0 * Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS)
+		if water.has_method("get_breaker_stats"):
+			ab_lips += float(water.call("get_breaker_stats")["cpu_ms"])
 		ab_n += 1
 
 

@@ -29,6 +29,7 @@ vec2 ray_query_uv(uint geometry_idx, uint primitive_id, vec2 candidate_bary, Mat
 	vec3 bary = vec3(1.0 - candidate_bary.x - candidate_bary.y, candidate_bary.x, candidate_bary.y);
 
 	GeometryData geom = geometries[geometry_idx];
+	rt_resolve_streamed(geom, primitive_id);
 	uint i0, i1, i2;
 	get_triangle_indices_ex(geom, primitive_id, i0, i1, i2);
 	return fetch_uv(geom, i0, i1, i2, bary) * mat.uv1_scale.xy + mat.uv1_offset.xy;

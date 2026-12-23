@@ -477,6 +477,28 @@ RID LightStorage::directional_volume_shadow_get_texture() {
 	return volume_shadow_empty;
 }
 
+void LightStorage::directional_smoke_shadow_set(RID p_light, RID p_texture_a, RID p_texture_b, const Transform3D &p_world_to_map, uint32_t p_mode, float p_depth_range) {
+	smoke_shadow.light = p_light;
+	smoke_shadow.texture_a = p_texture_a;
+	smoke_shadow.texture_b = p_texture_b;
+	smoke_shadow.world_to_map = p_world_to_map;
+	smoke_shadow.mode = p_texture_a.is_valid() && p_light.is_valid() ? p_mode : 0;
+	smoke_shadow.depth_range = p_depth_range;
+	smoke_shadow.frame = RSG::rasterizer->get_frame_number();
+}
+
+RID LightStorage::directional_smoke_shadow_get_texture(int p_index) {
+	const RID tex = p_index == 0 ? smoke_shadow.texture_a : smoke_shadow.texture_b;
+	// The textures stay bound while they live, so a frame without casters does not rebuild the scene's uniform sets.
+	if (tex.is_valid() && RD::get_singleton()->texture_is_valid(tex)) {
+		return tex;
+	}
+	if (!smoke_shadow_empty.is_valid()) {
+		smoke_shadow_empty = RendererRD::TextureStorage::get_singleton()->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK);
+	}
+	return smoke_shadow_empty;
+}
+
 void LightStorage::light_directional_set_projector_rect(RID p_light, const Rect2 &p_rect) {
 	Light *light = light_owner.get_or_null(p_light);
 	ERR_FAIL_NULL(light);
@@ -635,7 +657,7 @@ RID LightStorage::light_instance_create(RID p_light) {
 	return li;
 }
 
-bool LightStorage::light_instance_ensure_shadow_cache(RID p_light_instance, const Size2i &p_size, RD::DataFormat p_format, bool p_cube, int p_layers, bool p_pair) {
+bool LightStorage::light_instance_ensure_shadow_cache(RID p_light_instance, const Size2i &p_size, RD::DataFormat p_format, bool p_cube, int p_layers, bool p_pair, bool p_sampled) {
 	LightInstance *li = light_instance_owner.get_or_null(p_light_instance);
 	ERR_FAIL_NULL_V(li, false);
 	const bool pair = p_pair && !p_cube;
@@ -643,7 +665,7 @@ bool LightStorage::light_instance_ensure_shadow_cache(RID p_light_instance, cons
 	// as many exist as the light's cached cascades (and the layers made ahead for it) use.
 	const int layers = pair ? LightInstance::SHADOW_CACHE_POOL : (p_cube ? 6 : CLAMP(p_layers, 1, 6));
 	const bool made_before = pair ? li->shadow_cache_pair : (li->shadow_cache.is_valid() && RD::get_singleton()->texture_is_valid(li->shadow_cache));
-	if (made_before && li->shadow_cache_size == p_size && li->shadow_cache_format == p_format && li->shadow_cache_cube == p_cube && li->shadow_cache_layers == layers && li->shadow_cache_pair == pair) {
+	if (made_before && li->shadow_cache_size == p_size && li->shadow_cache_format == p_format && li->shadow_cache_cube == p_cube && li->shadow_cache_layers == layers && li->shadow_cache_pair == pair && li->shadow_cache_sampled == p_sampled) {
 		return false;
 	}
 	light_instance_free_shadow_cache(p_light_instance);
@@ -652,6 +674,7 @@ bool LightStorage::light_instance_ensure_shadow_cache(RID p_light_instance, cons
 	li->shadow_cache_cube = p_cube;
 	li->shadow_cache_layers = layers;
 	li->shadow_cache_pair = pair;
+	li->shadow_cache_sampled = p_sampled;
 	li->shadow_cache_fresh = 0;
 	if (pair) {
 		return true;
@@ -663,6 +686,9 @@ bool LightStorage::light_instance_ensure_shadow_cache(RID p_light_instance, cons
 	tf.texture_type = p_cube ? RD::TEXTURE_TYPE_CUBE : (layers > 1 ? RD::TEXTURE_TYPE_2D_ARRAY : RD::TEXTURE_TYPE_2D);
 	tf.array_layers = layers;
 	tf.usage_bits = RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT;
+	if (p_sampled) {
+		tf.usage_bits |= RD::TEXTURE_USAGE_SAMPLING_BIT;
+	}
 	li->shadow_cache = RD::get_singleton()->texture_create(tf, RD::TextureView());
 	RD::get_singleton()->set_resource_name(li->shadow_cache, "Shadow Still Casters Cache");
 	for (int i = 0; i < layers; i++) {
@@ -683,6 +709,9 @@ RID LightStorage::_shadow_cache_pair_make(LightInstance *p_li, const char *p_nam
 	tf.texture_type = RD::TEXTURE_TYPE_2D;
 	tf.array_layers = 1;
 	tf.usage_bits = RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT;
+	if (p_li->shadow_cache_sampled) {
+		tf.usage_bits |= RD::TEXTURE_USAGE_SAMPLING_BIT;
+	}
 	RID tex = RD::get_singleton()->texture_create(tf, RD::TextureView());
 	RD::get_singleton()->set_resource_name(tex, p_name);
 	if (p_framebuffer) {
@@ -1077,6 +1106,27 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 					}
 					memcpy(&light_data.pad[0], &volume_shadow.albedo, sizeof(float));
 					memcpy(&light_data.pad[1], &volume_shadow.anisotropy, sizeof(float));
+				}
+
+				// Smoke shadow: view space -> (u, v, depth) of the particle smoke's transmittance map, this frame only
+				// (the map is splatted every frame it is on).
+				for (int k = 0; k < 4; k++) {
+					light_data.smoke_shadow_u[k] = 0.0;
+					light_data.smoke_shadow_v[k] = 0.0;
+					light_data.smoke_shadow_w[k] = 0.0;
+					light_data.smoke_shadow_params[k] = 0.0;
+				}
+				if (smoke_shadow.mode != 0 && smoke_shadow.light == light_instance->light && smoke_shadow.frame == RSG::rasterizer->get_frame_number()) {
+					const Transform3D view_to_map = smoke_shadow.world_to_map * p_camera_transform;
+					float *rows[3] = { light_data.smoke_shadow_u, light_data.smoke_shadow_v, light_data.smoke_shadow_w };
+					for (int r = 0; r < 3; r++) {
+						rows[r][0] = view_to_map.basis.rows[r].x;
+						rows[r][1] = view_to_map.basis.rows[r].y;
+						rows[r][2] = view_to_map.basis.rows[r].z;
+						rows[r][3] = view_to_map.origin[r];
+					}
+					light_data.smoke_shadow_params[0] = float(smoke_shadow.mode);
+					light_data.smoke_shadow_params[1] = smoke_shadow.depth_range;
 				}
 
 				if (light_data.shadow_opacity > 0.001) {

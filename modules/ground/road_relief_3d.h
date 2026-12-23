@@ -79,6 +79,7 @@ private:
 	float _height_map_at(float p_x, float p_z) const;
 	LocalVector<Vector2> inlet_at; // resolved: x along, y side
 	void _resolve_inlets();
+	float _wheel_path_wander(float p_wx, float p_wz) const;
 	float _inlet_dip(float p_x, float p_z) const;
 
 	bool dirty = true;
@@ -131,6 +132,14 @@ public:
 	// Whether a world point lies over an inlet's grate (water reaching it leaves the street).
 	bool is_inlet_at(const Vector3 &p_world) const;
 	bool contains(const Vector3 &p_world) const;
+	// Where lane p_lane's centre runs (road-frame z; lanes counted from the -Z kerb), and its wheel path on p_side
+	// (-1 or +1) at p_x, the bottom of the rut, wander included: where traffic's marks and fatigue cracks gather.
+	float get_lane_center_z(int p_lane) const;
+	float get_wheel_path_z(int p_lane, int p_side, float p_x) const;
+	// The storm inlets as built (empty before the first build): x along, y the side (-1 the -Z kerb, +1 the +Z),
+	// each INLET_LENGTH long and a gutter wide.
+	static constexpr float INLET_LENGTH = 0.9f;
+	PackedVector2Array get_built_inlets() const;
 	void rebuild();
 
 	void set_length(float p_v);

@@ -745,13 +745,17 @@ vec3 lights_directional_projector_beam(RTLightData light, vec3 p_pos) {
 // TerminateOnFirstHit exits on the first opaque or stochastic alpha blocker.
 // p_shadow_mask is the light's 8-bit shadow-caster group mask.
 vec3 lights_trace_shadow_ray_pipeline(vec3 origin, vec3 direction, float max_dist, uint p_shadow_mask, inout uint rng_state) {
-#if defined(USE_SER)
+#if defined(RT_STAGE_SHADE)
+	// A compute shade kernel (rendering/pathtracing/path_core 2) traces nothing: its shadow queue waits for the resume
+	// pass (raygen), which traces it here with the same rays. Never reached: the hit only queues (RT_SHADOW_DEFER_NEE).
+	return vec3(0.0);
+#elif defined(USE_SER)
 	PathPayload saved_payload = payload;
 	PathState shadow_ps;
 	shadow_ps.bsdf_pdf = 0.0;
 	shadow_ps.radiance = vec3(0.0);
 	shadow_ps.throughput = vec3(1.0);
-	shadow_ps.packed_bounces_flags = set_shadow_ray(0u);
+	shadow_ps.packed_bounces_flags = set_shadow_ray(rt_shadow_input_flags);
 	shadow_ps.rng_state = rng_state;
 	shadow_ps.hit_t = 0.0;
 	shadow_ps.offset_normal = vec3(0.0, 0.0, 1.0);
@@ -778,7 +782,7 @@ vec3 lights_trace_shadow_ray_pipeline(vec3 origin, vec3 direction, float max_dis
 	shadow_ps.bsdf_pdf = 0.0;
 	shadow_ps.radiance = vec3(0.0);
 	shadow_ps.throughput = vec3(1.0);
-	shadow_ps.packed_bounces_flags = set_shadow_ray(0u);
+	shadow_ps.packed_bounces_flags = set_shadow_ray(rt_shadow_input_flags);
 	shadow_ps.rng_state = rng_state;
 	shadow_ps.hit_t = 0.0;
 	shadow_ps.offset_normal = vec3(0.0, 0.0, 1.0);

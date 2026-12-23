@@ -57,6 +57,22 @@
 #define RT_CAUSTICS_LAMP_MAX_TAN 5.6712818 // a spot's map at most 80 degrees off its axis
 #define RT_CAUSTICS_LAMP_FIXTURE 0.3 // metres round a lamp in which dry surfaces (its fixture) let photons through
 
+// Light shafts (rendering/pathtracing/caustics_volume; docs/ideas/water.md, "Light shafts through the waves"): the
+// map above only holds the focusing where photons land, so the water between the surface and the floor, and open sea
+// with no floor at all, took the plain sun. A column map over cascade 0's square holds the same bent-over-straight
+// ratio a fixed depth below the surface (or on a floor nearer than that), with each texel's surface depth beside it.
+// A point in the water reads the beam's area as linear in its depth below the surface between there and the map's
+// depth (the beam volumes of Liktor and Dachsbacher 2011 and Gruen, Ray Tracing Gems 2019 ch. 14, evaluated per
+// point): 1 / |1 + (s / s_map) (1 / R - 1)|, the same model as the raster shafts. Four uints a texel: bent, straight,
+// and the straight photons' surface and landing depths.
+#define RT_CAUSTICS_VOLUME_RES 256u
+#define RT_CAUSTICS_VOLUME_SLOT_UINTS (RT_CAUSTICS_VOLUME_RES * RT_CAUSTICS_VOLUME_RES * 4u)
+#define RT_CAUSTICS_VOLUME_BASE RT_CAUSTICS_UINTS
+#define RT_CAUSTICS_VOLUME_UINTS (RT_CAUSTICS_VOLUME_BASE + 3u * RT_CAUSTICS_VOLUME_SLOT_UINTS) // must match RT_CAUSTICS_VOLUME_UINTS (render_raytracing.h)
+#define RT_CAUSTICS_VOLUME_DEPTH 2.0 // metres below the surface (along the sun) the column map is taken at
+#define RT_CAUSTICS_VOLUME_FADE_START 3.0 // shafts fade to the plain sun from 3 to 8 map depths down, where the
+#define RT_CAUSTICS_VOLUME_FADE_END 8.0 // sun's disc has blurred the pattern (as the raster shafts and bed caustics)
+
 // Ray input on non-peel rays: a caustic photon. The hit reports the surface instead of shading
 // it: MEDIUM_CHANGE_FLAG for a medium's surface, with next_ray_dir the photon's direction past it
 // (bent at a front face; bsdf_pdf 1 when it was), and nothing for any other surface.
@@ -68,7 +84,7 @@ layout(set = 0, binding = RT_CAUSTICS_BINDING, std430) coherent buffer CausticsB
 rt_caustics;
 
 // RT_PARAM_CAUSTICS_STATE: 0 off, else 1 + the slot written this frame + 4 when last frame's is valid
-// + 8 times (the cascades in use - 1).
+// + 8 times (the cascades in use - 1) + 32 with the column map (light shafts).
 bool rt_caustics_enabled() {
 	return get_rt_param(RT_PARAM_CAUSTICS_STATE) > 0.5 && uint(rt_caustics.data.length()) >= RT_CAUSTICS_UINTS;
 }
@@ -82,7 +98,12 @@ bool rt_caustics_history() {
 }
 
 uint rt_caustics_cascades() {
-	return min(((uint(get_rt_param(RT_PARAM_CAUSTICS_STATE)) - 1u) >> 3u) + 1u, RT_CAUSTICS_CASCADES);
+	return min((((uint(get_rt_param(RT_PARAM_CAUSTICS_STATE)) - 1u) >> 3u) & 3u) + 1u, RT_CAUSTICS_CASCADES);
+}
+
+bool rt_caustics_volume_enabled() {
+	return rt_caustics_enabled() && ((uint(get_rt_param(RT_PARAM_CAUSTICS_STATE)) - 1u) & 32u) != 0u &&
+			uint(rt_caustics.data.length()) >= RT_CAUSTICS_VOLUME_UINTS;
 }
 
 // Where slot p_slot of cascade p_cascade starts.
@@ -135,6 +156,17 @@ vec3 rt_caustics_slot_center(uint p_slot) {
 	return vec3(uintBitsToFloat(rt_caustics.data[h + 1u]), uintBitsToFloat(rt_caustics.data[h + 2u]), uintBitsToFloat(rt_caustics.data[h + 3u]));
 }
 
+// The column map's frame: cascade 0's square at the column map's resolution, snapped to its own texels.
+bool rt_caustics_volume_frame(vec3 p_center, out CausticsFrame f) {
+	if (!rt_caustics_frame(p_center, 0u, f)) {
+		return false;
+	}
+	f.res = RT_CAUSTICS_VOLUME_RES;
+	float texel = f.size / float(f.res);
+	f.origin = floor(vec2(dot(p_center, f.r), dot(p_center, f.u)) / texel) * texel - 0.5 * f.size;
+	return true;
+}
+
 // The map position of p in texels (centres at .5) and its stored depth.
 vec2 rt_caustics_texel(CausticsFrame f, vec3 p) {
 	return (vec2(dot(p, f.r), dot(p, f.u)) - f.origin) / f.size * float(f.res);
@@ -169,7 +201,35 @@ void rt_caustics_deposit(CausticsFrame f, uint p_slot, vec3 p, uint p_channel) {
 	}
 }
 
-// How much the water above p focuses the sun there in one cascade, or -1 where it holds nothing for
+// A column photon (bent, or a straight twin with the depth of the surface it entered at).
+void rt_caustics_volume_deposit(CausticsFrame f, uint p_slot, vec3 p, bool p_straight, uint p_entry_depth) {
+	vec2 st = rt_caustics_texel(f, p) - 0.5;
+	ivec2 i0 = ivec2(floor(st));
+	vec2 fr = st - vec2(i0);
+	uint depth = uint(rt_caustics_depth(f, p));
+	for (int k = 0; k < 4; k++) {
+		ivec2 o = ivec2(k & 1, k >> 1);
+		ivec2 t = i0 + o;
+		if (any(lessThan(t, ivec2(0))) || any(greaterThanEqual(t, ivec2(f.res)))) {
+			continue;
+		}
+		vec2 w2 = mix(1.0 - fr, fr, vec2(o));
+		uint w = uint(w2.x * w2.y * RT_CAUSTICS_WEIGHT + 0.5);
+		if (w == 0u) {
+			continue;
+		}
+		uint idx = RT_CAUSTICS_VOLUME_BASE + p_slot * RT_CAUSTICS_VOLUME_SLOT_UINTS + (uint(t.y) * f.res + uint(t.x)) * 4u;
+		if (!p_straight) {
+			atomicAdd(rt_caustics.data[idx], w);
+		} else {
+			atomicAdd(rt_caustics.data[idx + 1u], w);
+			atomicAdd(rt_caustics.data[idx + 2u], w * p_entry_depth);
+			atomicAdd(rt_caustics.data[idx + 3u], w * depth);
+		}
+	}
+}
+
+// How much the water above p focuses the sun in one cascade, or -1 where it holds nothing for
 // p; r_fade is 1 inside the square and falls to 0 over its border.
 float rt_caustics_lookup_cascade(vec3 p_center, uint p_cascade, uint p_slot, vec3 p, out float r_fade) {
 	r_fade = 0.0;
@@ -243,9 +303,58 @@ float rt_caustics_lookup(vec3 p) {
 	return result;
 }
 
-// The sun's multiplier at p (1: as the straight shadow ray has it).
+// The focusing at a point in the water column from the column map, or -1 where it holds nothing for p (outside cascade
+// 0's square, above the surface its texel's photons entered at, or below where they landed).
+float rt_caustics_volume_lookup(vec3 p) {
+	if (!rt_caustics_volume_enabled() || !rt_caustics_history()) {
+		return -1.0;
+	}
+	uint slot = (rt_caustics_write_slot() + 2u) % 3u;
+	CausticsFrame f;
+	if (!rt_caustics_volume_frame(rt_caustics_slot_center(slot), f)) {
+		return -1.0;
+	}
+	vec2 st = rt_caustics_texel(f, p) - 0.5;
+	float res = float(f.res);
+	if (any(lessThan(st, vec2(-0.5))) || any(greaterThan(st, vec2(res - 0.5)))) {
+		return -1.0;
+	}
+	ivec2 i0 = ivec2(floor(st));
+	vec2 fr = st - vec2(i0);
+	vec4 sum = vec4(0.0);
+	uint base = RT_CAUSTICS_VOLUME_BASE + slot * RT_CAUSTICS_VOLUME_SLOT_UINTS;
+	for (int k = 0; k < 4; k++) {
+		ivec2 o = ivec2(k & 1, k >> 1);
+		ivec2 t = clamp(i0 + o, ivec2(0), ivec2(f.res - 1u));
+		vec2 w2 = mix(1.0 - fr, fr, vec2(o));
+		uint idx = base + (uint(t.y) * f.res + uint(t.x)) * 4u;
+		sum += w2.x * w2.y * vec4(float(rt_caustics.data[idx]), float(rt_caustics.data[idx + 1u]), float(rt_caustics.data[idx + 2u]), float(rt_caustics.data[idx + 3u]));
+	}
+	if (sum.y < 0.5 * RT_CAUSTICS_WEIGHT) {
+		return -1.0;
+	}
+	float entry = sum.z / sum.y;
+	// Depths below the surface, along the sun.
+	float s = (entry - rt_caustics_depth(f, p)) / RT_CAUSTICS_DEPTH_SCALE;
+	float s_map = (entry - sum.w / sum.y) / RT_CAUSTICS_DEPTH_SCALE;
+	if (s <= 0.0 || s_map < 0.05 || s > s_map + RT_CAUSTICS_DEPTH_TOLERANCE && s_map < RT_CAUSTICS_VOLUME_DEPTH - 0.01) {
+		return -1.0; // above the water, or past a floor nearer than the map's depth
+	}
+	float r_map = max(sum.x / sum.y, 1.0 / RT_CAUSTICS_MAX_RATIO);
+	float r = 1.0 / max(abs(1.0 + (s / s_map) * (1.0 / r_map - 1.0)), 1.0 / RT_CAUSTICS_MAX_RATIO);
+	vec2 edge = min(st + 0.5, vec2(res - 0.5) - st);
+	float fade = smoothstep(0.0, RT_CAUSTICS_EDGE_FADE * res, min(edge.x, edge.y)) *
+			(1.0 - smoothstep(RT_CAUSTICS_VOLUME_FADE_START * RT_CAUSTICS_VOLUME_DEPTH, RT_CAUSTICS_VOLUME_FADE_END * RT_CAUSTICS_VOLUME_DEPTH, s));
+	return mix(1.0, r, fade);
+}
+
+// The sun's multiplier at p (1: as the straight shadow ray has it). The landing map first (floors and what lies at its
+// photons' depth), then the column map for the water above them.
 float rt_caustics_ratio(vec3 p) {
 	float ratio = rt_caustics_lookup(p);
+	if (ratio < 0.0) {
+		ratio = rt_caustics_volume_lookup(p);
+	}
 	return ratio < 0.0 ? 1.0 : ratio;
 }
 

@@ -305,6 +305,12 @@
 				Largest height change in the last step, in metres. Small against [member uplift] times [member time_step] means the landscape is close to equilibrium.
 			</description>
 		</method>
+		<method name="get_last_spikes_capped" qualifiers="const">
+			<return type="int" />
+			<description>
+				How many nodes of soft ground the last run lowered because they stood over three or four of their side neighbours (a knob one cell wide, at most two long) by more than a hill one cell wide can at [member critical_slope] (half a cell's rise): features narrower than two cells, which the ground's reconstruction would draw as steep cones. Longer crests (walls, a lake's rim), knobs beside a channel ([member strata_channel_area]) and hard rock are left as they stand.
+			</description>
+		</method>
 		<method name="get_last_coarse_levels" qualifiers="const">
 			<return type="int" />
 			<description>
@@ -1090,6 +1096,9 @@
 		</member>
 		<member name="initial_roughness" type="float" setter="set_initial_roughness" getter="get_initial_roughness" default="1.0">
 			Height of the seeded random roughness the simulation starts from, in metres.
+		</member>
+		<member name="knob_limit" type="bool" setter="set_knob_limit" getter="get_knob_limit" default="true">
+			If [code]true[/code], knobs of soft ground one cell wide (a node over three or four of its side neighbours, away from channels) are lowered to half a cell's rise at [member critical_slope]: the most a hill one cell wide can stand on the grid. Without it, nodes held up by uplift against diffusion stood twice that and were drawn as steep cones. See [method get_last_spikes_capped].
 		</member>
 		<member name="lake_catchment" type="float" setter="set_lake_catchment" getter="get_lake_catchment" default="200000.0">
 			Least drainage area (m²) above an automatic dam.

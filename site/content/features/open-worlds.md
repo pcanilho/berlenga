@@ -31,17 +31,24 @@ Kilometres of world with tens of thousands of objects: streamed, drawn coarser w
 
 - **Cached far sun shadows** (`rendering/lights_and_shadows/directional_shadow/far_cascades_cached`): still casters redraw only when they change.
 - **Shadow caster culling** (`rendering/lights_and_shadows/directional_shadow/cull_hidden_casters`): casters whose shadows fall only where nothing is seen are skipped.
+- **Plant culling on Mobile** (`rendering/gpu_driven/multimesh_culling_mobile`): the Mobile renderer culls large MultiMeshes per instance for the camera and each shadow, picks each instance's level of detail by its own distance and crossfades visibility ranges per instance, as Forward+ does.
 - **Texture streaming** (`rendering/textures/streaming/enabled`): mip levels stream in by what is on screen, within a memory budget.
 - **Physics streaming** (`physics/physx_3d/streaming/statics_per_step`): static bodies enter over a few frames, nearest first.
+- **Geometry streaming** (`rendering/streaming/geometry_streaming`, off by default; `raster_pages`, `path_traced_pages`, `hit_streaming`, `geometry_page_cache`): mesh detail loads in fixed pages into one memory pool as the view needs it, and the raster and path tracer draw from those pages.
+- **Paged leaves** (`rendering/gpu_driven/cluster_foliage_coverage_error`; with `rendering/streaming/raster_pages`): plant fields draw their leaves from streamed geometry pages, leaf cards included, and distant leaves keep their coverage.
+- **Software rasterizer** (`rendering/gpu_driven/software_raster`, off by default; `software_raster_edge_bound`, `software_raster_vertex_reuse`): clusters of tiny triangles are rasterized in compute.
 
 ## Path tracing
 
 - **Camera-relative tracing** (`rendering/pathtracing/relative_origin_grid`): shadows, reflections and fine detail stay exact far from the world origin.
 - **Persistent instances** (`rendering/pathtracing/persistent_instances`): unchanged objects cost no per-frame work.
 - **Off-screen culling** (`rendering/pathtracing/cull_max_distance`, `cull_min_size`): small or distant unseen objects leave the trace.
-- **Opacity micromaps** (`rendering/pathtracing/opacity_micromaps`): cut-out foliage traced without any-hit shaders.
+- **Opacity micromaps** (`rendering/pathtracing/opacity_micromaps`): cut-out foliage traced without any-hit shaders, at full detail and at cached cluster LOD levels.
 - **Mesh LOD in the path tracer** (`rendering/pathtracing/mesh_lod`).
+- **Far planes for placed trees** (`rendering/pathtracing/mesh_lod`): trees placed one by one trace three crossed micromap planes once their detail and their sway in the wind are under a few pixels; `HLOD3D` and `WorldPartition3D` give placed plants their sway bound from the weather.
 - **Compacted ray tracing structures** (`rendering/rendering_device/acceleration_structure/compaction`): static structures shrink in video memory.
+- **Cluster ray tracing** (`rendering/pathtracing/cluster_acceleration_structures`, off by default; `cluster_lod`, `cluster_lod_pixel_error`, `cluster_lod_budget_mb`): RTX Mega Geometry cluster structures; each copy traces a cut of its mesh's cluster hierarchy at its screen error.
+- **Path traced culling** (`rendering/pathtracing/pt_only_culling`): path traced frames skip the raster-only culling work.
 
 Settings for a large world, in `project.godot`:
 

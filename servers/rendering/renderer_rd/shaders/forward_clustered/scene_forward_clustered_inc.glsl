@@ -27,6 +27,14 @@
 #define TANGENT_USED
 #endif
 
+// IN_CLUSTER_PAGES: this draw takes streamed page clusters (geometry streaming step 4, the paged mesh variants), whose
+// simplification already keeps a foliage surface's covered area (docs/ideas/cluster-blas-main.md, "Leaves").
+#ifdef MESH_PAGES
+#define in_cluster_pages true
+#else
+#define in_cluster_pages false
+#endif
+
 layout(push_constant, std430) uniform DrawCall {
 	uint instance_index;
 	uint uv_offset;
@@ -55,6 +63,10 @@ layout(push_constant, std430) uniform DrawCall {
 	uint mesh_recheck_offset; // Prepass phase 2: the draw's first entry in mesh_recheck_list, its mesh_recheck_args record.
 	uint mesh_recheck_slot;
 	uint mesh_instance_count; // Copies drawn: task lanes walk meshlet_count x mesh_instance_count (meshlet fastest).
+	float mesh_cull_margin; // Model-space reach of the vertex code past the rest pose (a declared bound): grows every sphere.
+	uint mesh_pad_0;
+	uint mesh_pad_1;
+	uint mesh_pad_2;
 #endif
 }
 draw_call;
@@ -255,6 +267,10 @@ layout(set = 0, binding = 2) uniform sampler shadow_sampler;
 #define INSTANCE_FLAGS_SHADOW_VIEW_SHIFT 0
 #define INSTANCE_FLAGS_SHADOW_VIEW_MASK 3
 #define INSTANCE_FLAGS_SHADOW_VIEW_FROM_CULL (1 << 16)
+// A lone mesh drawn by its clusters for the visibility resolve (docs/ideas/software-raster.md): each cluster's draw
+// carries its first triangle as its first instance (multimesh_cull.glsl, MODE_CLUSTER_FILL), not an instance offset.
+// Bit 17, as particle trails only use bits 16-23 for MultiMeshes and particles.
+#define INSTANCE_FLAGS_CLUSTER_TRIANGLE_BASE (1 << 17)
 // A raster dice mesh's draw (never particles, as bit 16; 17 is PR 564's CLUSTER_TRIANGLE_BASE): DISPLACEMENT_SPACING from the scene's dice spacing.
 #define INSTANCE_FLAGS_DICED (1 << 18)
 #define INSTANCE_FLAGS_PARTICLE_TRAIL_SHIFT 16
@@ -370,6 +386,9 @@ layout(set = 0, binding = 26, std140) uniform CloudSkyDataBlock {
 	vec4 info; // x: 1 when on
 }
 cloud_sky_data;
+// The particle smoke's transmittance map along the sun (LightStorage::SmokeShadow; smoke_shadow_inc.glsl).
+layout(set = 0, binding = 27) uniform texture2D smoke_shadow_a;
+layout(set = 0, binding = 28) uniform texture2D smoke_shadow_b;
 /* Set 1: Render Pass (changes per render pass) */
 
 layout(set = 1, binding = 0, std140) uniform SceneDataBlock {

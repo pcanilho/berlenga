@@ -516,6 +516,11 @@ private:
 		if (wetness_standing_water) {
 			mk.flags |= (1u << 28);
 		}
+		// And wetness_body under that.
+		static_assert(FLAG_MAX < 27);
+		if (wetness_body) {
+			mk.flags |= (1u << 27);
+		}
 		// And glaze in the features' top bit.
 		static_assert(FEATURE_MAX < 31);
 		if (glaze) {
@@ -674,6 +679,7 @@ private:
 	bool wetness_from_weather = true;
 	bool wetness_canopy = false;
 	bool wetness_moving = false;
+	bool wetness_body = false; // a body's own water (rain, wading) from instance uniform slot 15
 	bool camera_cutout = true;
 	bool wetness_standing_water = true; // puddles in the face's relief from the weather's pooled water
 	float wetness_standing_relief = 8.0f; // mm, lowest to highest point of the relief the water fills
@@ -939,6 +945,8 @@ public:
 	bool is_wetness_canopy() const;
 	void set_wetness_moving(bool p_enable);
 	bool is_wetness_moving() const;
+	void set_wetness_body(bool p_enable);
+	bool is_wetness_body() const;
 	void set_wetness_standing_water(bool p_enable);
 	bool is_wetness_standing_water() const;
 	void set_wetness_standing_relief(float p_mm);

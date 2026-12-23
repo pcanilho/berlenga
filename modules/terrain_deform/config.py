@@ -9,6 +9,7 @@ def configure(env):
 
 def get_doc_classes():
     return [
+        "TerrainBreakline",
         "Landscape3D",
         "TerrainBrush3D",
         "TerrainSculptLayer3D",

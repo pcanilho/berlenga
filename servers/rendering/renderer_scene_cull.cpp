@@ -837,6 +837,7 @@ void RendererSceneCull::instance_set_base(RID p_instance, RID p_base) {
 				geom->geometry_instance->set_rt_rest_variant_source(instance->rt_rest_variant_source);
 				geom->geometry_instance->set_assembly_part(instance->assembly_part);
 				geom->geometry_instance->set_assembly_single_owner(instance->assembly_single_owner);
+				geom->geometry_instance->set_assembly_owner_mesh(instance->assembly_owner_mesh);
 				geom->geometry_instance->set_ray_only(instance->ray_only);
 				geom->geometry_instance->set_assembly_group(instance->assembly_group);
 				if (instance->lightmap_sh.size() == 9) {
@@ -956,15 +957,17 @@ void RendererSceneCull::_instance_update_parts(Instance *p_instance) {
 	const bool under_records = p_instance->base_type == RSE::INSTANCE_MULTIMESH;
 	const uint32_t group = MAX(uint32_t(p_instance->self.get_id()), 1u);
 	_instance_set_assembly_group(p_instance, group);
-	// Under records, the parts' cards and far planes (mesh_set_parts_ray_cards(), mesh_set_parts_ray_planes()) are more
-	// parts, drawn by the path tracer only.
+	// The parts' cards and far planes (mesh_set_parts_ray_cards(), mesh_set_parts_ray_planes()) are more parts, drawn
+	// by the path tracer only: under records it picks planes or parts per record, for a single instance per instance
+	// (a placed tree under HLOD3D, say). Cards come under records only.
 	Vector<RID> drawn = *parts;
 	const int drawn_parts = drawn.size();
 	const RID *cards = under_records ? mesh_ray_cards.getptr(mesh) : nullptr;
 	if (cards) {
 		drawn.push_back(*cards);
 	}
-	const RID *planes = under_records ? mesh_ray_planes.getptr(mesh) : nullptr;
+	// Only where the renderer keeps ray-only parts out of raster (the one that path traces).
+	const RID *planes = scene_render->geometry_instance_supports_assembly_parts() ? mesh_ray_planes.getptr(mesh) : nullptr;
 	if (planes) {
 		drawn.push_back(*planes);
 	}
@@ -979,6 +982,7 @@ void RendererSceneCull::_instance_update_parts(Instance *p_instance) {
 		// Before the base: the geometry instance takes them when created.
 		part_instance->assembly_part = under_records ? mm : RID();
 		part_instance->assembly_single_owner = !under_records;
+		part_instance->assembly_owner_mesh = under_records ? RID() : mesh;
 		part_instance->ray_only = i >= drawn_parts;
 		part_instance->assembly_group = group;
 		instance_set_base(part, under_records ? p_instance->base : mm);
@@ -1000,6 +1004,9 @@ void RendererSceneCull::_instance_update_parts(Instance *p_instance) {
 			instance_set_visibility_parent(part, p_instance->visibility_parent->self);
 		}
 		instance_geometry_set_lod_bias(part, p_instance->lod_bias);
+		if (p_instance->transmittance_shadow_density > 0.0f) {
+			instance_geometry_set_transmittance_shadow_density(part, p_instance->transmittance_shadow_density);
+		}
 		instance_attach_object_instance_id(part, p_instance->object_id);
 		if (p_instance->vertex_motion_bound >= 0.0f) {
 			instance_geometry_set_motion_bound(part, p_instance->vertex_motion_bound);
@@ -2022,6 +2029,41 @@ void RendererSceneCull::instance_geometry_bump_motion_version(RID p_instance) {
 	Instance *instance = instance_owner.get_or_null(p_instance);
 	ERR_FAIL_NULL(instance);
 	instance->version++;
+}
+
+void RendererSceneCull::instance_geometry_set_transmittance_shadow_density(RID p_instance, float p_density) {
+	Instance *instance = instance_owner.get_or_null(p_instance);
+	ERR_FAIL_NULL(instance);
+	for (const RID &part : instance->part_instances) { // Mesh parts follow their instance (mesh_set_parts).
+		instance_geometry_set_transmittance_shadow_density(part, p_density);
+	}
+	instance->transmittance_shadow_density = MAX(p_density, 0.0f);
+	if (instance->transmittance_shadow_density > 0.0f) {
+		smoke_shadow_instances.insert(instance);
+	} else {
+		smoke_shadow_instances.erase(instance);
+	}
+}
+
+// The smoke casters of p_scenario this render (docs/ideas/smoke-shadows-six-way.md): visible particles, MultiMeshes
+// and meshes with a transmittance shadow density. The renderer keeps those its smoke shadow map reaches.
+void RendererSceneCull::_gather_smoke_casters(Scenario *p_scenario, uint32_t p_visible_layers) {
+	smoke_shadow_casters.clear();
+	for (Instance *instance : smoke_shadow_instances) {
+		if (instance->scenario != p_scenario || !instance->visible || !(instance->layer_mask & p_visible_layers) || !instance->base.is_valid()) {
+			continue;
+		}
+		if (instance->base_type != RSE::INSTANCE_PARTICLES && instance->base_type != RSE::INSTANCE_MULTIMESH && instance->base_type != RSE::INSTANCE_MESH) {
+			continue;
+		}
+		RendererSceneRender::SmokeShadowCaster caster;
+		caster.base = instance->base;
+		caster.type = instance->base_type;
+		caster.transform = instance->transform;
+		caster.aabb = instance->transformed_aabb;
+		caster.density = instance->transmittance_shadow_density;
+		smoke_shadow_casters.push_back(caster);
+	}
 }
 
 void RendererSceneCull::instance_geometry_set_lod_bias(RID p_instance, float p_lod_bias) {
@@ -4194,7 +4236,9 @@ void RendererSceneCull::render_camera(const Ref<RenderSceneBuffers> &p_render_bu
 
 	RENDER_TIMESTAMP("Update Occlusion Buffer")
 	// For now just cull on the first camera
-	RendererSceneOcclusionCull::get_singleton()->buffer_update(p_viewport, camera_data.main_transform, camera_data.main_projection, camera_data.is_orthogonal);
+	if (_occlusion_culling_is_used(environment, p_viewport)) {
+		RendererSceneOcclusionCull::get_singleton()->buffer_update(p_viewport, camera_data.main_transform, camera_data.main_projection, camera_data.is_orthogonal);
+	}
 
 	_render_scene(&camera_data, p_render_buffers, environment, camera->attributes, compositor, camera->visible_layers, p_scenario, p_viewport, p_shadow_atlas, RID(), -1, p_screen_mesh_lod_threshold, p_window_output_max_value, true, r_render_info);
 #endif
@@ -4631,7 +4675,9 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 						idata.instance_geometry->set_parent_fade_alpha(fade);
 					}
 
-					if (geometry_instance_pair_mask & (1 << RSE::INSTANCE_LIGHT) && (idata.flags & InstanceData::FLAG_GEOM_LIGHTING_DIRTY)) {
+					// Only the raster draw reads the pairings; under traced transparency they wait (dirty flags kept) for its return.
+					const bool raster_pairing = cull_data.cull->raster_list_used;
+					if (raster_pairing && geometry_instance_pair_mask & (1 << RSE::INSTANCE_LIGHT) && (idata.flags & InstanceData::FLAG_GEOM_LIGHTING_DIRTY)) {
 						InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(idata.instance->base_data);
 						ERR_FAIL_NULL(geom->geometry_instance);
 						// Clear any existing light instances for this mesh and find the max count per-mesh, and total (per-scene).
@@ -4767,7 +4813,7 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 						idata.flags &= ~InstanceData::FLAG_GEOM_LIGHTING_DIRTY;
 					}
 
-					if (idata.flags & InstanceData::FLAG_GEOM_PROJECTOR_SOFTSHADOW_DIRTY) {
+					if (raster_pairing && (idata.flags & InstanceData::FLAG_GEOM_PROJECTOR_SOFTSHADOW_DIRTY)) {
 						InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(idata.instance->base_data);
 
 						ERR_FAIL_NULL(geom->geometry_instance);
@@ -4777,7 +4823,7 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 						idata.flags &= ~InstanceData::FLAG_GEOM_PROJECTOR_SOFTSHADOW_DIRTY;
 					}
 
-					if (geometry_instance_pair_mask & (1 << RSE::INSTANCE_REFLECTION_PROBE) && (idata.flags & InstanceData::FLAG_GEOM_REFLECTION_DIRTY)) {
+					if (raster_pairing && geometry_instance_pair_mask & (1 << RSE::INSTANCE_REFLECTION_PROBE) && (idata.flags & InstanceData::FLAG_GEOM_REFLECTION_DIRTY)) {
 						InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(idata.instance->base_data);
 						uint32_t idx = 0;
 
@@ -4795,7 +4841,7 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 						idata.flags &= ~InstanceData::FLAG_GEOM_REFLECTION_DIRTY;
 					}
 
-					if (geometry_instance_pair_mask & (1 << RSE::INSTANCE_DECAL) && (idata.flags & InstanceData::FLAG_GEOM_DECAL_DIRTY)) {
+					if (raster_pairing && geometry_instance_pair_mask & (1 << RSE::INSTANCE_DECAL) && (idata.flags & InstanceData::FLAG_GEOM_DECAL_DIRTY)) {
 						InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(idata.instance->base_data);
 						uint32_t idx = 0;
 
@@ -4814,7 +4860,7 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 						idata.flags &= ~InstanceData::FLAG_GEOM_DECAL_DIRTY;
 					}
 
-					if (idata.flags & InstanceData::FLAG_GEOM_VOXEL_GI_DIRTY) {
+					if (raster_pairing && (idata.flags & InstanceData::FLAG_GEOM_VOXEL_GI_DIRTY)) {
 						InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(idata.instance->base_data);
 						uint32_t idx = 0;
 						for (const Instance *E : geom->voxel_gi_instances) {
@@ -4832,7 +4878,7 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 						idata.flags &= ~InstanceData::FLAG_GEOM_VOXEL_GI_DIRTY;
 					}
 
-					if ((idata.flags & InstanceData::FLAG_LIGHTMAP_CAPTURE) && idata.instance->last_frame_pass != frame_number && !idata.instance->lightmap_target_sh.is_empty() && !idata.instance->lightmap_sh.is_empty()) {
+					if (raster_pairing && (idata.flags & InstanceData::FLAG_LIGHTMAP_CAPTURE) && idata.instance->last_frame_pass != frame_number && !idata.instance->lightmap_target_sh.is_empty() && !idata.instance->lightmap_sh.is_empty()) {
 						InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(idata.instance->base_data);
 						Color *sh = idata.instance->lightmap_sh.ptrw();
 						const Color *target_sh = idata.instance->lightmap_target_sh.ptr();
@@ -5122,7 +5168,7 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 
 	// MultiMeshes fading themselves pick each record's form on the GPU (RenderForwardClustered::_mm_cull_element(), the
 	// same conditions): the camera's raster views, not path traced, not reflection probes, one view.
-	visibility_record_ranges = GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_visibility_range") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_culling") && p_reflection_probe.is_null() && p_camera_data->view_count == 1 && !scene_render->pathtracing_is_used(p_environment, p_viewport);
+	visibility_record_ranges = scene_render->supports_multimesh_record_ranges() && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_visibility_range") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_culling") && p_reflection_probe.is_null() && p_camera_data->view_count == 1 && !scene_render->pathtracing_is_used(p_environment, p_viewport);
 
 	RENDER_TIMESTAMP("Update Visibility Dependencies");
 
@@ -5164,6 +5210,7 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 
 	// RT: build wider AABB cull volume for TLAS and light gathering.
 	cull.rt_enabled = p_reflection_probe.is_null() && scene_render->pathtracing_is_used(p_environment, p_viewport);
+	cull.raster_list_used = !cull.rt_enabled || scene_render->pathtracing_uses_raster_list();
 	cull.motion_bound_still = GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/directional_shadow/cached_motion_bound");
 	cull.rt_gather = cull.rt_enabled || (p_reflection_probe.is_null() && scene_render->raytraced_gi_is_used(p_environment, p_viewport));
 	if (cull.rt_gather) {
@@ -5268,7 +5315,8 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 		cull_data.cam_transform = p_camera_data->main_transform;
 		cull_data.visible_layers = p_visible_layers;
 		cull_data.render_reflection_probe = render_reflection_probe;
-		cull_data.occlusion_buffer = RendererSceneOcclusionCull::get_singleton()->buffer_get_ptr(p_viewport);
+		// Without the raster draw the buffer isn't updated (render_camera): the frustum alone decides what is on screen.
+		cull_data.occlusion_buffer = cull.raster_list_used ? RendererSceneOcclusionCull::get_singleton()->buffer_get_ptr(p_viewport) : nullptr;
 		cull_data.camera_matrix = &p_camera_data->main_projection;
 		cull_data.visibility_viewport_mask = scenario->viewport_visibility_masks.has(p_viewport) ? scenario->viewport_visibility_masks[p_viewport] : 0;
 #ifdef DEBUG_CULL_TIME
@@ -5519,6 +5567,13 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 	if (!rt_rest_variant_sets.is_empty() && scene_cull_result.rt_geometry_instances.size() > 0) {
 		_rt_resolve_rest_variant_sets(scene_cull_result.rt_geometry_instances);
 		rt_cull.rest_variant_sets = &rt_rest_variant_frame_sets;
+	}
+
+	if (!smoke_shadow_instances.is_empty() && p_reflection_probe.is_null()) {
+		_gather_smoke_casters(scenario, p_visible_layers);
+		scene_render->set_smoke_shadow_casters(smoke_shadow_casters.ptr(), smoke_shadow_casters.size());
+	} else {
+		scene_render->set_smoke_shadow_casters(nullptr, 0);
 	}
 
 	RENDER_TIMESTAMP("Render 3D Scene");
@@ -6335,6 +6390,7 @@ bool RendererSceneCull::free(RID p_rid) {
 		instance_attach_skeleton(p_rid, RID());
 
 		instance->instance_uniforms.free(instance->self);
+		smoke_shadow_instances.erase(instance);
 		update_dirty_instances(); //in case something changed this
 
 		instance_owner.free(p_rid);

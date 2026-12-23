@@ -55,13 +55,54 @@ struct MeshletJob {
 	Vector<uint8_t> vertex_data;
 	Vector<uint8_t> index_data; // Empty for non-indexed surfaces.
 	Vector<Vector<uint8_t>> lod_index_data;
-	WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
+	WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID; // INVALID_TASK_ID while queued.
+	uint32_t queued_frames = 0; // meshlets_process() calls spent in the queue.
 
 	// Result: words of the buffer, then first meshlet and meshlet count per level.
 	LocalVector<uint32_t> words;
 	LocalVector<uint32_t> lod_offsets;
 	LocalVector<uint32_t> lod_counts;
 };
+
+void MeshStorage::mesh_fetch_header(uint64_t p_format, uint32_t p_vertex_count, uint32_t *r_words) {
+	uint32_t *w = r_words;
+	memset(w, 0, MESHLET_HEADER_WORDS * 4);
+	uint32_t attrib_offsets[RSE::ARRAY_MAX] = {};
+	uint32_t attrib_stride_bytes = 0;
+	for (int a = RSE::ARRAY_COLOR; a <= RSE::ARRAY_CUSTOM3; a++) {
+		if (a == RSE::ARRAY_BONES || a == RSE::ARRAY_WEIGHTS || !(p_format & (1ULL << a))) {
+			continue;
+		}
+		attrib_offsets[a] = attrib_stride_bytes;
+		uint32_t size = 4;
+		if (a == RSE::ARRAY_TEX_UV || a == RSE::ARRAY_TEX_UV2) {
+			size = (p_format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) ? 4 : 8;
+		} else if (a >= RSE::ARRAY_CUSTOM0) {
+			static const uint32_t custom_size[RSE::ARRAY_CUSTOM_MAX] = { 4, 4, 4, 8, 4, 8, 12, 16 };
+			size = custom_size[(p_format >> (RSE::ARRAY_FORMAT_CUSTOM_BASE + (a - RSE::ARRAY_CUSTOM0) * RSE::ARRAY_FORMAT_CUSTOM_BITS)) & RSE::ARRAY_FORMAT_CUSTOM_MASK];
+		}
+		attrib_stride_bytes += size;
+	}
+	const bool compressed = p_format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES;
+	const uint32_t position_stride_bytes = compressed ? 8 : 12;
+	uint32_t normal_bytes = 0;
+	if (p_format & RSE::ARRAY_FORMAT_NORMAL) {
+		normal_bytes = (compressed || !(p_format & RSE::ARRAY_FORMAT_TANGENT)) ? 4 : 8;
+	}
+	w[4] = position_stride_bytes;
+	w[5] = position_stride_bytes * p_vertex_count;
+	w[6] = normal_bytes;
+	w[7] = attrib_stride_bytes;
+	w[8] = attrib_offsets[RSE::ARRAY_COLOR] | (attrib_offsets[RSE::ARRAY_TEX_UV] << 16);
+	w[9] = attrib_offsets[RSE::ARRAY_TEX_UV2] | (attrib_offsets[RSE::ARRAY_CUSTOM0] << 16);
+	w[10] = attrib_offsets[RSE::ARRAY_CUSTOM1] | (attrib_offsets[RSE::ARRAY_CUSTOM2] << 16);
+	w[11] = attrib_offsets[RSE::ARRAY_CUSTOM3];
+	// Which arrays exist (bits as in the surface format, vertex to custom3), compressed in bit 16; then the four
+	// custom formats, 3 bits each.
+	w[12] = uint32_t(p_format & ((1u << (RSE::ARRAY_CUSTOM3 + 1)) - 1)) | (compressed ? (1u << 16) : 0u);
+	w[13] = uint32_t((p_format >> RSE::ARRAY_FORMAT_CUSTOM_BASE) & ((1u << (RSE::ARRAY_FORMAT_CUSTOM_BITS * 4)) - 1));
+	w[14] = p_vertex_count;
+}
 
 void MeshStorage::_meshlets_build_job(void *p_job) {
 	MeshletJob *job = static_cast<MeshletJob *>(p_job);
@@ -174,44 +215,7 @@ void MeshStorage::_meshlets_build_job(void *p_job) {
 		r[7] = d.vertex_count | (d.triangle_count << 8);
 	}
 	// Header, but for the buffer addresses (filled in at upload).
-	memset(w, 0, MESHLET_HEADER_WORDS * 4);
-	{
-		uint32_t attrib_offsets[RSE::ARRAY_MAX] = {};
-		uint32_t attrib_stride_bytes = 0;
-		for (int a = RSE::ARRAY_COLOR; a <= RSE::ARRAY_CUSTOM3; a++) {
-			if (a == RSE::ARRAY_BONES || a == RSE::ARRAY_WEIGHTS || !(job->format & (1ULL << a))) {
-				continue;
-			}
-			attrib_offsets[a] = attrib_stride_bytes;
-			uint32_t size = 4;
-			if (a == RSE::ARRAY_TEX_UV || a == RSE::ARRAY_TEX_UV2) {
-				size = (job->format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) ? 4 : 8;
-			} else if (a >= RSE::ARRAY_CUSTOM0) {
-				static const uint32_t custom_size[RSE::ARRAY_CUSTOM_MAX] = { 4, 4, 4, 8, 4, 8, 12, 16 };
-				size = custom_size[(job->format >> (RSE::ARRAY_FORMAT_CUSTOM_BASE + (a - RSE::ARRAY_CUSTOM0) * RSE::ARRAY_FORMAT_CUSTOM_BITS)) & RSE::ARRAY_FORMAT_CUSTOM_MASK];
-			}
-			attrib_stride_bytes += size;
-		}
-		const bool compressed = job->format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES;
-		const uint32_t position_stride_bytes = compressed ? 8 : 12;
-		uint32_t normal_bytes = 0;
-		if (job->format & RSE::ARRAY_FORMAT_NORMAL) {
-			normal_bytes = (compressed || !(job->format & RSE::ARRAY_FORMAT_TANGENT)) ? 4 : 8;
-		}
-		w[4] = position_stride_bytes;
-		w[5] = position_stride_bytes * job->vertex_count;
-		w[6] = normal_bytes;
-		w[7] = attrib_stride_bytes;
-		w[8] = attrib_offsets[RSE::ARRAY_COLOR] | (attrib_offsets[RSE::ARRAY_TEX_UV] << 16);
-		w[9] = attrib_offsets[RSE::ARRAY_TEX_UV2] | (attrib_offsets[RSE::ARRAY_CUSTOM0] << 16);
-		w[10] = attrib_offsets[RSE::ARRAY_CUSTOM1] | (attrib_offsets[RSE::ARRAY_CUSTOM2] << 16);
-		w[11] = attrib_offsets[RSE::ARRAY_CUSTOM3];
-		// Which arrays exist (bits as in the surface format, vertex to custom3), compressed in bit 16; then the four
-		// custom formats, 3 bits each.
-		w[12] = uint32_t(job->format & ((1u << (RSE::ARRAY_CUSTOM3 + 1)) - 1)) | (compressed ? (1u << 16) : 0u);
-		w[13] = uint32_t((job->format >> RSE::ARRAY_FORMAT_CUSTOM_BASE) & ((1u << (RSE::ARRAY_FORMAT_CUSTOM_BITS * 4)) - 1));
-		w[14] = job->vertex_count;
-	}
+	mesh_fetch_header(job->format, job->vertex_count, w);
 	if (all_vertices.size()) {
 		memcpy(w + vertex_base, all_vertices.ptr(), all_vertices.size() * 4);
 	}
@@ -243,17 +247,25 @@ void MeshStorage::_meshlets_request(Mesh::Surface *p_surface, const RenderingSer
 	for (int i = 0; i < p_data.lods.size(); i++) {
 		job->lod_index_data.push_back(p_data.lods[i].index_data);
 	}
-	job->task = WorkerThreadPool::get_singleton()->add_native_task(&MeshStorage::_meshlets_build_job, job, false, "Build meshlets");
+	// Queued, not started: meshlets_process() starts it once the surface has lived MESHLET_SETTLE_FRAMES, a few at
+	// a time, so surfaces rebuilt every few frames (streamed terrain chunks) never build and the pool keeps room.
 	p_surface->meshlet_job = job;
-	meshlet_pending.push_back(p_surface);
+	meshlet_queue.push_back(p_surface);
 }
 
 void MeshStorage::_meshlets_drop(Mesh::Surface *p_surface) {
-	if (p_surface->meshlet_job) {
-		WorkerThreadPool::get_singleton()->wait_for_task_completion(p_surface->meshlet_job->task);
-		memdelete(p_surface->meshlet_job);
+	MeshletJob *job = p_surface->meshlet_job;
+	if (job) {
 		p_surface->meshlet_job = nullptr;
-		meshlet_pending.erase(p_surface);
+		if (job->task == WorkerThreadPool::INVALID_TASK_ID) {
+			meshlet_queue.erase(p_surface);
+			memdelete(job);
+		} else {
+			meshlet_pending.erase(p_surface);
+			// Never wait on the render thread for a build whose result is no longer wanted: it finishes on its
+			// worker and meshlets_process() frees it.
+			meshlet_orphans.push_back(job);
+		}
 	}
 	if (p_surface->meshlet_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(p_surface->meshlet_buffer);
@@ -263,7 +275,30 @@ void MeshStorage::_meshlets_drop(Mesh::Surface *p_surface) {
 	p_surface->meshlet_lods.clear();
 }
 
+void MeshStorage::_meshlets_free_all() {
+	while (meshlet_queue.size()) {
+		_meshlets_drop(meshlet_queue[meshlet_queue.size() - 1]);
+	}
+	while (meshlet_pending.size()) {
+		_meshlets_drop(meshlet_pending[meshlet_pending.size() - 1]);
+	}
+	for (MeshletJob *job : meshlet_orphans) {
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(job->task);
+		memdelete(job);
+	}
+	meshlet_orphans.clear();
+}
+
 void MeshStorage::meshlets_process() {
+	for (uint32_t i = 0; i < meshlet_orphans.size();) {
+		if (!WorkerThreadPool::get_singleton()->is_task_completed(meshlet_orphans[i]->task)) {
+			i++;
+			continue;
+		}
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(meshlet_orphans[i]->task);
+		memdelete(meshlet_orphans[i]);
+		meshlet_orphans.remove_at_unordered(i);
+	}
 	for (uint32_t i = 0; i < meshlet_pending.size();) {
 		Mesh::Surface *s = meshlet_pending[i];
 		MeshletJob *job = s->meshlet_job;
@@ -283,6 +318,7 @@ void MeshStorage::meshlets_process() {
 			job->words[2] = uint32_t(attribute_address);
 			job->words[3] = uint32_t(attribute_address >> 32);
 			s->meshlet_buffer = RD::get_singleton()->storage_buffer_create(job->words.size() * 4, Span<uint8_t>(reinterpret_cast<const uint8_t *>(job->words.ptr()), job->words.size() * 4), 0, bits);
+			RD::get_singleton()->set_resource_name(s->meshlet_buffer, "Mesh meshlets"); // RD_MEMORY_REPORT groups them by name.
 			s->meshlet_address = RD::get_singleton()->buffer_get_device_address(s->meshlet_buffer);
 			s->meshlet_lods.resize(job->lod_offsets.size());
 			for (uint32_t l = 0; l < job->lod_offsets.size(); l++) {
@@ -294,6 +330,25 @@ void MeshStorage::meshlets_process() {
 		s->meshlet_job = nullptr;
 		meshlet_pending.remove_at_unordered(i);
 	}
+
+	// Start settled surfaces' builds, oldest first, as many at once as the pool runs low-priority tasks (as cluster
+	// builds do): a wait on the render thread for any other task then never sits behind a backlog of builds.
+	const uint32_t running_max = MAX(1, int(WorkerThreadPool::get_singleton()->get_thread_count() * 0.3f));
+	uint32_t kept = 0;
+	for (uint32_t i = 0; i < meshlet_queue.size(); i++) {
+		Mesh::Surface *s = meshlet_queue[i];
+		MeshletJob *job = s->meshlet_job;
+		if (job->queued_frames < MESHLET_SETTLE_FRAMES) {
+			job->queued_frames++;
+		}
+		if (job->queued_frames >= MESHLET_SETTLE_FRAMES && meshlet_pending.size() + meshlet_orphans.size() < running_max) {
+			job->task = WorkerThreadPool::get_singleton()->add_native_task(&MeshStorage::_meshlets_build_job, job, false, "Build meshlets");
+			meshlet_pending.push_back(s);
+		} else {
+			meshlet_queue[kept++] = s;
+		}
+	}
+	meshlet_queue.resize(kept);
 }
 
 } // namespace RendererRD

@@ -8,6 +8,9 @@ Usage: vram_gate.py LOG [--budget-mb 21000] [--pixel-scale K] [--as-factor F] [-
 
 - Growth: a category (allocation kind + resource name) whose bytes rise in GROW_SAMPLES consecutive samples after the
   first SETTLE_SAMPLES, by more than GROW_MIN_MB in all, fails: a cache with no bound (14 Dec captured merges).
+  Samples taken while pipelines were still compiling (compiles_in_flight > 0 on the categories line), and the one
+  after, are warm-up and break a run: a path tracing variant that lands brings its materials' surfaces into the ray
+  traced scene at once (22 Dec crop: BLAS and captured geometry 120 -> 1300 MB as 14 hit groups landed, flat after).
 - Projection: render buffers x PIXEL_SCALE (target pixels / run pixels), acceleration structures x AS_FACTOR (target
   driver / this driver, calibrated from the same build on both), other memory x 1, plus FIXED_MB (upscaler, swapchain,
   driver). The peak projected sample over BUDGET_MB fails.
@@ -24,7 +27,7 @@ HEADER = re.compile(
 CATEGORIES_LINE = re.compile(r"RD memory categories \(MB, frame (\d+)\): (.*)$")
 # Meadow budget at 1440p, DLSS 0.75, fitting a 12 GB card (docs/ideas/vram-budget.md, VRAM thread 14 Dec), MB.
 CATEGORY_BUDGETS = {
-	"as": 1536.0,  # blas + blas_captured + tlas + clas_pool (persistent CLAS of streamed groups)
+	"as": 1536.0,  # blas + blas_captured + tlas + clas_pool (persistent CLAS of streamed groups) + level_blas_pool
 	"rt_geometry": 1024.0,
 	"mesh_multimesh": 1536.0,  # mesh + multimesh + geometry_pool + geometry_root (streamed pages replace mesh buffers)
 	"textures": 3072.0,
@@ -51,7 +54,7 @@ def read_category_lines(path):
 							vals[k] = float(v.rstrip(",."))
 						except ValueError:
 							pass
-				vals["as"] = vals.get("blas", 0.0) + vals.get("blas_captured", 0.0) + vals.get("tlas", 0.0) + vals.get("clas_pool", 0.0)
+				vals["as"] = vals.get("blas", 0.0) + vals.get("blas_captured", 0.0) + vals.get("tlas", 0.0) + vals.get("clas_pool", 0.0) + vals.get("level_blas_pool", 0.0)
 				vals["mesh_multimesh"] = vals.get("mesh", 0.0) + vals.get("multimesh", 0.0) + vals.get("geometry_pool", 0.0) + vals.get("geometry_root", 0.0)
 				out.append((int(m.group(1)), vals))
 	return out
@@ -139,7 +142,14 @@ def main():
 			print(f"VRAM_GATE {level} category allocator_free: {af:.0f} MB is over 10% of process {proc:.0f} MB")
 			fail = fail or level == "FAIL"
 
+	compiling = {frame: vals.get("compiles_in_flight", 0.0) > 0 for frame, vals in cat_lines}
 	tail = samples[a.settle_samples:]
+	warm = []
+	for i, t in enumerate(tail):
+		before = tail[i - 1]["frame"] if i > 0 else None
+		warm.append(compiling.get(t["frame"], False) or (before is not None and compiling.get(before, False)))
+	if any(warm):
+		print(f"VRAM_GATE note: {sum(warm)} of {len(tail)} samples are pipeline warm-up (compiles in flight), not judged for growth")
 	keys = set()
 	for t in tail:
 		keys.update(t["categories"].keys())
@@ -148,6 +158,9 @@ def main():
 		run = 0
 		start = 0
 		for i in range(1, len(series)):
+			if warm[i]:
+				run = 0
+				continue
 			if series[i][0] > series[i - 1][0] + 0.05:
 				if run == 0:
 					start = i - 1

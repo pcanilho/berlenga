@@ -119,6 +119,71 @@ TEST_CASE("[RTDynamicScheduler] Every-frame items update each frame outside the 
 	}
 }
 
+TEST_CASE("[RTDynamicScheduler] Particle systems rebuild every frame outside the budgets, unless set to refit") {
+	Harness h;
+	RTSchedulerBudgets budgets;
+	budgets.max_operations = 1;
+	budgets.build_triangles = 10;
+	budgets.update_triangles = 10;
+	h.scheduler.set_budgets(budgets);
+	LocalVector<RTSchedulerItem> items = make_items(4, 1000);
+	for (RTSchedulerItem &item : items) {
+		item.particles = true;
+	}
+	items[3].blas_update = RSE::RT_BLAS_UPDATE_REFIT; // Asked to refit: scheduled as any other item.
+	h.estimator.held.insert(2); // Out of view: still rebuilt.
+	h.frame(items);
+	for (int f = 0; f < 10; f++) {
+		const LocalVector<RTSchedulerAction> &actions = h.frame(items);
+		CHECK(actions[0] == RT_SCHEDULER_REBUILD);
+		CHECK(actions[1] == RT_SCHEDULER_REBUILD);
+		CHECK(actions[2] == RT_SCHEDULER_REBUILD);
+		CHECK(actions[3] != RT_SCHEDULER_REBUILD);
+		CHECK(h.scheduler.get_stats().every_frame == 3);
+		CHECK(h.scheduler.get_stats().builds == 0);
+	}
+	CHECK(rt_particles_rebuild_every_frame(true, RSE::RT_BLAS_UPDATE_AUTO));
+	CHECK(rt_particles_rebuild_every_frame(true, RSE::RT_BLAS_UPDATE_REBUILD));
+	CHECK_FALSE(rt_particles_rebuild_every_frame(true, RSE::RT_BLAS_UPDATE_REFIT));
+	CHECK_FALSE(rt_particles_rebuild_every_frame(false, RSE::RT_BLAS_UPDATE_AUTO));
+}
+
+TEST_CASE("[RTDynamicScheduler] Only held builds count as unbuilt; items held past the staleness bound as overdue") {
+	Harness h;
+	RTSchedulerBudgets budgets;
+	budgets.max_operations = 1;
+	budgets.max_stale_frames = 1000;
+	h.scheduler.set_budgets(budgets);
+	const LocalVector<RTSchedulerItem> items = make_items(6);
+	h.frame(items); // One build a frame: five of the six new items are held.
+	CHECK(h.scheduler.get_stats().unbuilt == 5);
+	for (int f = 0; f < 5; f++) {
+		h.frame(items);
+	}
+	CHECK(h.scheduler.get_stats().unbuilt == 0);
+	// All built, one update a frame: five held in turn, within the bound; out of view, held too. Neither waits.
+	for (int f = 0; f < 3; f++) {
+		h.frame(items);
+		CHECK(h.scheduler.get_stats().held == 5);
+		CHECK(h.scheduler.get_stats().unbuilt == 0);
+		CHECK(h.scheduler.get_stats().overdue == 0);
+	}
+	h.estimator.held.insert(4);
+	h.frame(items);
+	CHECK(h.scheduler.get_stats().unbuilt == 0);
+	CHECK(h.scheduler.get_stats().overdue == 0);
+	// A bound of two frames with six items and one update a frame: some are held past it.
+	budgets.max_stale_frames = 2;
+	h.scheduler.set_budgets(budgets);
+	uint32_t overdue = 0;
+	for (int f = 0; f < 6; f++) {
+		h.frame(items);
+		overdue += h.scheduler.get_stats().overdue;
+		CHECK(h.scheduler.get_stats().unbuilt == 0);
+	}
+	CHECK(overdue > 0);
+}
+
 TEST_CASE("[RTDynamicScheduler] New items build, then one in every rebuild_interval_frames updates is a rebuild") {
 	Harness h;
 	RTSchedulerBudgets budgets;

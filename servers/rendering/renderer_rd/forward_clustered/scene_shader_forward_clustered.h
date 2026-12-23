@@ -58,6 +58,8 @@ public:
 		SHADER_GROUP_VISIBILITY_IDS, // Normal-roughness prepass with triangle IDs; compiled when the IDs are first wanted.
 		SHADER_GROUP_PREPASS_MOTION, // Prepass versions writing motion vectors (step 3h); compiled when first wanted.
 		SHADER_GROUP_MESH, // Mesh shading depth pass (meshlet surfaces in shadow passes); compiled on first use.
+		SHADER_GROUP_MESH_PAGES, // Mesh shading from streamed geometry pages (geometry-streaming-pool.md step 4); on first use.
+		SHADER_GROUP_MESH_PAGES_MULTIVIEW, // The page versions in multiview passes (XR); on first use.
 	};
 
 	// Not an enum because these values are constants that are processed as numbers
@@ -105,6 +107,13 @@ public:
 	static constexpr uint16_t SHADER_VERSION_MESH_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI = SHADER_VERSION_MESH_DEPTH_PASS + 2;
 	static constexpr uint16_t SHADER_VERSION_MESH_COLOR_PASS = SHADER_VERSION_MESH_DEPTH_PASS + 3;
 	static constexpr uint16_t SHADER_VERSION_MESH_MAX = SHADER_VERSION_MESH_COLOR_PASS + 4;
+	// The same seven versions drawing streamed pages (MESH_PAGES), in the same order.
+	static constexpr uint16_t SHADER_VERSION_MESH_PAGES_DEPTH_PASS = SHADER_VERSION_MESH_MAX;
+	static constexpr uint16_t SHADER_VERSION_MESH_PAGES_SEVEN_MAX = SHADER_VERSION_MESH_PAGES_DEPTH_PASS + (SHADER_VERSION_MESH_MAX - SHADER_VERSION_MESH_DEPTH_PASS);
+	// Page only: an omni light's dual paraboloid shadow half (MODE_DUAL_PARABOLOID), then the seven in multiview.
+	static constexpr uint16_t SHADER_VERSION_MESH_PAGES_DEPTH_PASS_DP = SHADER_VERSION_MESH_PAGES_SEVEN_MAX;
+	static constexpr uint16_t SHADER_VERSION_MESH_PAGES_MULTIVIEW_DEPTH_PASS = SHADER_VERSION_MESH_PAGES_DEPTH_PASS_DP + 1;
+	static constexpr uint16_t SHADER_VERSION_MESH_PAGES_MAX = SHADER_VERSION_MESH_PAGES_MULTIVIEW_DEPTH_PASS + (SHADER_VERSION_MESH_MAX - SHADER_VERSION_MESH_DEPTH_PASS);
 	// The color pass flags a mesh shading colour variant exists for.
 	static constexpr uint32_t MESH_COLOR_PASS_FLAGS = (1 << 1) | (1 << 4); // PIPELINE_COLOR_PASS_FLAG_SEPARATE_SPECULAR | _MOTION_VECTORS
 
@@ -263,7 +272,7 @@ public:
 			ShaderSpecialization shader_specialization = {};
 			uint32_t wireframe = false;
 			uint32_t ubershader = false;
-			uint32_t mesh_shading = false; // The variant with task and mesh stages; vertex_format_id is INVALID_ID.
+			uint32_t mesh_shading = 0; // 1: the variant with task and mesh stages (vertex_format_id INVALID_ID); 2: its page variant.
 
 			uint32_t hash() const {
 				uint32_t h = hash_murmur3_one_64(vertex_format_id);
@@ -288,7 +297,7 @@ public:
 
 		RID version;
 
-		static const uint32_t VERTEX_INPUT_MASKS_SIZE = SHADER_VERSION_MESH_MAX;
+		static const uint32_t VERTEX_INPUT_MASKS_SIZE = SHADER_VERSION_MESH_PAGES_MAX;
 		std::atomic<uint64_t> vertex_input_masks[VERTEX_INPUT_MASKS_SIZE] = {};
 
 		Vector<ShaderCompiler::GeneratedCode::Texture> texture_uniforms;
@@ -368,6 +377,10 @@ public:
 		// Also: fragments keep the raster depth and the normal depth test, stencil off: meshlets behind the depth
 		// prepass draw nothing in the colour pass, so its task stage may skip them.
 		bool mesh_hiz_safe = false;
+		// Moves vertices only in vertex(), in model space: a box its mesh declares for every pose (custom AABB) bounds
+		// them, so a page draw may cull clusters by spheres grown by that reach (no normal cones: the normals move too).
+		bool mesh_bound_cull_safe = false;
+		bool mesh_bound_hiz_safe = false; // mesh_bound_cull_safe, and the depth conditions of mesh_hiz_safe.
 		bool writes_depth = false;
 		bool uses_world_coordinates = false;
 		RenderingBillboard::Settings billboard;
@@ -434,6 +447,8 @@ public:
 		bool visibility_resolve_compile();
 		void _free_visibility_resolve();
 		RID get_visibility_resolve_pipeline(RD::FramebufferFormatID p_framebuffer_format, bool p_separate_specular, bool p_motion_vectors, const ShaderSpecialization &p_specialization);
+		// The normal-roughness target alone: the prepass's outputs for the pixels the software rasterizer drew.
+		RID get_visibility_resolve_normal_roughness_pipeline(RD::FramebufferFormatID p_framebuffer_format, const ShaderSpecialization &p_specialization);
 
 		enum RTBlendClass {
 			RT_BLEND_OPAQUE,
@@ -545,7 +560,8 @@ public:
 		virtual Pair<ShaderRD *, RID> get_native_shader_and_version() const override;
 		uint16_t _get_shader_version(PipelineVersion p_pipeline_version, uint32_t p_color_pass_flags, bool p_ubershader) const;
 		// The mesh shading variant for a pass, or 0 when there is none.
-		static uint16_t get_mesh_shader_version(PipelineVersion p_pipeline_version, uint32_t p_color_pass_flags);
+		static uint16_t get_mesh_shader_version(PipelineVersion p_pipeline_version, uint32_t p_color_pass_flags, bool p_pages = false);
+		static uint16_t _get_mesh_shader_version(PipelineVersion p_pipeline_version, uint32_t p_color_pass_flags);
 		RID _get_shader_variant(uint16_t p_shader_version) const;
 		void _clear_vertex_input_mask_cache();
 		RID get_shader_variant(PipelineVersion p_pipeline_version, uint32_t p_color_pass_flags, bool p_ubershader) const;
@@ -599,6 +615,7 @@ public:
 		VISIBILITY_RESOLVE_VARIANT_SEPARATE_SPECULAR,
 		VISIBILITY_RESOLVE_VARIANT_MOTION_VECTORS,
 		VISIBILITY_RESOLVE_VARIANT_SEPARATE_SPECULAR_MOTION_VECTORS,
+		VISIBILITY_RESOLVE_VARIANT_NORMAL_ROUGHNESS, // the software rasterizer's pixels' normal and roughness (prepass outputs)
 		VISIBILITY_RESOLVE_VARIANT_MAX,
 	};
 	SceneForwardClusteredShaderRD visibility_resolve_shader;

@@ -641,3 +641,31 @@ switched along the texels' edges. A type is a category, never filtered as a numb
 each give their type's colour, weighted bilinearly and by their cover (manual filtering of an index map, as
 index-map terrains blend material ids; Terrain3D's shader design reads its control map four times). The near and far
 maps' colours hand over with the same weight as their cover.
+
+## Compatibility (22 Dec, the material failed to link on GL)
+
+The material linked about sixty samplers on OpenGL ("Too many fragment shader texture samplers" on llvmpipe, 32 units).
+OpenGL ES 3.0 guarantees 16 fragment texture units, and the GLES3 renderer binds its own textures to the top 11
+(`max_texture_image_units - 2` to `- 11` in rasterizer_scene_gles3.cpp), so a material has five.
+
+How others fit terrain into it: Unreal builds a lower tier of one material per feature level (the Feature Level Switch
+node; mobile landscapes keep a few weightmap layers), Unity strips features per tier with `shader_feature` keywords,
+Terrain3D packs its layers into two texture arrays (albedo + height, normal + roughness). Only samplers a program reads
+count toward the limit, so the tier compiles systems out rather than binding fewer.
+
+Built: `_compatibility_tier_code()` adds, after each system's presence global (its rect, z 0 = none), a `#define` under
+`#if CURRENT_RENDERER == RENDERER_COMPATIBILITY` pinning it to none; the code folds away with its samplers. The units
+left after the material's own textures and the pore water map (CPU-written, read by wetness, cracks, ice, salt and
+sand) go in order to climate, geology and cliffs (2); the rest (page cache, deformation, snow, weather, ripples, scans,
+grass, crops, forest litter, canopy, sky occlusion, rock field maps) stay out on Compatibility. Measured on llvmpipe GL:
+the default material reads 5 material samplers (wet, cliff, cliff foot, climate, geology) plus the shadow atlas. Other
+renderers are unchanged.
+
+Found on the way: (1) far_blend off failed to compile (the relief, stand and rock field globals were declared only
+inside its block though read outside); they are declared always now. (2) GLES3 left CUSTOM0-3 of a mesh without
+custom arrays at the GL default (0, 0, 0, 1), where the RenderingDevice renderers read zero; the w of 1 switched on the
+cliff relief and drew a plain mesh black. The scene renderer now sets them to zero.
+
+Next: layer textures beyond the budget (each set layer texture takes a unit) go into two texture arrays on
+Compatibility, as Terrain3D does; until then a warning names the shortfall.
+

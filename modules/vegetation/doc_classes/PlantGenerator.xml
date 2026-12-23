@@ -489,6 +489,13 @@
 				A [TreeGenerator] shrub ([enum TreeGenerator.Preset], [enum TreeGenerator.ShrubForm]) for a heath or scrub set: [method TreeGenerator.make_shrub_species] with at most two variants, the given density and clumps (patches); its climate and terrain rules are the caller's.
 			</description>
 		</method>
+		<method name="set_cluster_foliage" qualifiers="static">
+			<return type="void" />
+			<param index="0" name="mesh" type="Mesh" />
+			<description>
+				Flags [param mesh] for streamed foliage pages (built only with [member ProjectSettings.rendering/streaming/geometry_streaming] on): [method RenderingServer.mesh_set_cluster_foliage], and, when the mesh has ranked leaf cards and its material runs the card reduction, [method RenderingServer.mesh_set_cluster_foliage_cards] with the plant shader's own card rule, so pages drop each group of cards only once the shader has shrunk all of them and both paths draw the same leaves. [VegetationField3D] calls it for its leaf-card and ranged meshes.
+			</description>
+		</method>
 		<method name="set_parallel_sets" qualifiers="static">
 			<return type="void" />
 			<param index="0" name="enable" type="bool" />

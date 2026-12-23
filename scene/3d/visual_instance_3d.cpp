@@ -427,6 +427,15 @@ float GeometryInstance3D::get_vertex_motion_bound() const {
 	return vertex_motion_bound;
 }
 
+void GeometryInstance3D::set_transmittance_shadow_density(float p_density) {
+	transmittance_shadow_density = MAX(p_density, 0.0f);
+	RS::get_singleton()->instance_geometry_set_transmittance_shadow_density(get_instance(), transmittance_shadow_density);
+}
+
+float GeometryInstance3D::get_transmittance_shadow_density() const {
+	return transmittance_shadow_density;
+}
+
 void GeometryInstance3D::bump_motion_version() {
 	RS::get_singleton()->instance_geometry_bump_motion_version(get_instance());
 }
@@ -596,6 +605,8 @@ void GeometryInstance3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_lod_bias"), &GeometryInstance3D::get_lod_bias);
 	ClassDB::bind_method(D_METHOD("set_vertex_motion_bound", "metres"), &GeometryInstance3D::set_vertex_motion_bound);
 	ClassDB::bind_method(D_METHOD("get_vertex_motion_bound"), &GeometryInstance3D::get_vertex_motion_bound);
+	ClassDB::bind_method(D_METHOD("set_transmittance_shadow_density", "density"), &GeometryInstance3D::set_transmittance_shadow_density);
+	ClassDB::bind_method(D_METHOD("get_transmittance_shadow_density"), &GeometryInstance3D::get_transmittance_shadow_density);
 	ClassDB::bind_method(D_METHOD("bump_motion_version"), &GeometryInstance3D::bump_motion_version);
 
 	ClassDB::bind_method(D_METHOD("set_transparency", "transparency"), &GeometryInstance3D::set_transparency);
@@ -646,6 +657,7 @@ void GeometryInstance3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "material_overlay", PROPERTY_HINT_RESOURCE_TYPE, "BaseMaterial3D,ShaderMaterial", PROPERTY_USAGE_DEFAULT), "set_material_overlay", "get_material_overlay");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "transparency", PROPERTY_HINT_RANGE, "0.0,1.0,0.01"), "set_transparency", "get_transparency");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "cast_shadow", PROPERTY_HINT_ENUM, "Off,On,Double-Sided,Shadows Only,Self Shadowing"), "set_cast_shadows_setting", "get_cast_shadows_setting");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "transmittance_shadow_density", PROPERTY_HINT_RANGE, "0,8,0.01,or_greater"), "set_transmittance_shadow_density", "get_transmittance_shadow_density");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "shadow_renderers", PROPERTY_HINT_FLAGS, "Rasterizer,Path Tracer"), "set_shadow_renderers", "get_shadow_renderers");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "extra_cull_margin", PROPERTY_HINT_RANGE, "0,16384,0.01,suffix:m"), "set_extra_cull_margin", "get_extra_cull_margin");
 	ADD_PROPERTY(PropertyInfo(Variant::AABB, "custom_aabb", PROPERTY_HINT_NONE, "suffix:m"), "set_custom_aabb", "get_custom_aabb");

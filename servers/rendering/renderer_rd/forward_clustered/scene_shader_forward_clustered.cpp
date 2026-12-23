@@ -280,7 +280,8 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	rt_capture.writes_vertex = uses_vertex;
 	rt_capture.displaces = writes_displacement;
 	writes_modelview_or_projection = writes_modelview || writes_projection;
-	mesh_cull_safe = !uses_vertex && !uses_position && !writes_modelview_or_projection && !uses_particle_trails && !billboard.is_camera_dependent() && !uses_z_clip_scale;
+	mesh_bound_cull_safe = !uses_position && !writes_modelview_or_projection && !uses_particle_trails && !billboard.is_camera_dependent() && !uses_z_clip_scale;
+	mesh_cull_safe = mesh_bound_cull_safe && !uses_vertex;
 	rt_capture.writes_modelview = writes_modelview;
 	rt_capture.particle_trails = uses_particle_trails;
 	rt_capture.keeps_vertex_outputs = gen_code.uses_vertex_varyings || writes_vertex_attributes;
@@ -309,7 +310,8 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	stencil_flags = stencil_readi | stencil_writei | stencil_write_depth_faili;
 	stencil_compare = StencilCompare(stencil_comparei);
 	stencil_reference = stencil_referencei;
-	mesh_hiz_safe = mesh_cull_safe && depth_test == DEPTH_TEST_ENABLED && !writes_depth && !stencil_enabled;
+	mesh_bound_hiz_safe = mesh_bound_cull_safe && depth_test == DEPTH_TEST_ENABLED && !writes_depth && !stencil_enabled;
+	mesh_hiz_safe = mesh_cull_safe && mesh_bound_hiz_safe;
 
 #if 0
 	print_line("**compiling shader:");
@@ -667,7 +669,45 @@ uint16_t SceneShaderForwardClustered::ShaderData::_get_shader_version(PipelineVe
 	}
 }
 
-uint16_t SceneShaderForwardClustered::ShaderData::get_mesh_shader_version(PipelineVersion p_pipeline_version, uint32_t p_color_pass_flags) {
+uint16_t SceneShaderForwardClustered::ShaderData::get_mesh_shader_version(PipelineVersion p_pipeline_version, uint32_t p_color_pass_flags, bool p_pages) {
+	if (!p_pages) {
+		return _get_mesh_shader_version(p_pipeline_version, p_color_pass_flags); // No dual paraboloid or multiview.
+	}
+	// Page draws also cover the omni lights' dual paraboloid halves and multiview (XR) passes.
+	if (p_pipeline_version == PIPELINE_VERSION_DEPTH_PASS_DP) {
+		return SHADER_VERSION_MESH_PAGES_DEPTH_PASS_DP;
+	}
+	PipelineVersion base = p_pipeline_version;
+	uint32_t flags = p_color_pass_flags;
+	bool multiview = false;
+	switch (p_pipeline_version) {
+		case PIPELINE_VERSION_DEPTH_PASS_MULTIVIEW:
+			base = PIPELINE_VERSION_DEPTH_PASS;
+			multiview = true;
+			break;
+		case PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_MULTIVIEW:
+			base = PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS;
+			multiview = true;
+			break;
+		case PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI_MULTIVIEW:
+			base = PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI;
+			multiview = true;
+			break;
+		case PIPELINE_VERSION_COLOR_PASS:
+			multiview = (flags & PIPELINE_COLOR_PASS_FLAG_MULTIVIEW) != 0;
+			flags &= ~uint32_t(PIPELINE_COLOR_PASS_FLAG_MULTIVIEW);
+			break;
+		default:
+			break;
+	}
+	const uint16_t version = _get_mesh_shader_version(base, flags);
+	if (version == 0) {
+		return 0;
+	}
+	return version - SHADER_VERSION_MESH_DEPTH_PASS + (multiview ? SHADER_VERSION_MESH_PAGES_MULTIVIEW_DEPTH_PASS : SHADER_VERSION_MESH_PAGES_DEPTH_PASS);
+}
+
+uint16_t SceneShaderForwardClustered::ShaderData::_get_mesh_shader_version(PipelineVersion p_pipeline_version, uint32_t p_color_pass_flags) {
 	if (p_pipeline_version != PIPELINE_VERSION_COLOR_PASS && (p_color_pass_flags & PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS)) {
 		// A prepass that writes motion vectors (PR 441 step 3h) has no mesh-shader variant: vertex path.
 		return 0;
@@ -943,7 +983,7 @@ void SceneShaderForwardClustered::ShaderData::_create_pipeline(PipelineKey p_pip
 	sc.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_BOOL;
 	specialization_constants.push_back(sc);
 
-	RID shader_rid = p_pipeline_key.mesh_shading ? _get_shader_variant(get_mesh_shader_version(p_pipeline_key.version, p_pipeline_key.color_pass_flags)) : get_shader_variant(p_pipeline_key.version, p_pipeline_key.color_pass_flags, p_pipeline_key.ubershader);
+	RID shader_rid = p_pipeline_key.mesh_shading ? _get_shader_variant(get_mesh_shader_version(p_pipeline_key.version, p_pipeline_key.color_pass_flags, p_pipeline_key.mesh_shading == 2)) : get_shader_variant(p_pipeline_key.version, p_pipeline_key.color_pass_flags, p_pipeline_key.ubershader);
 	ERR_FAIL_COND(shader_rid.is_null());
 
 	// PIPELINE_MEM_LOG=1 in the environment: one line per pipeline compiled, with its time, the process's resident
@@ -1166,6 +1206,49 @@ RID SceneShaderForwardClustered::ShaderData::get_visibility_resolve_pipeline(RD:
 	return pipeline;
 }
 
+RID SceneShaderForwardClustered::ShaderData::get_visibility_resolve_normal_roughness_pipeline(RD::FramebufferFormatID p_framebuffer_format, const ShaderSpecialization &p_specialization) {
+	if (!visibility_resolve_compile()) {
+		return RID();
+	}
+	// Apart from the colour keys: bit 62 (the colour key's motion bit is 63, separate specular bit 0).
+	const uint64_t key = ((uint64_t(p_framebuffer_format) * 2654435761u) ^ (uint64_t(p_specialization.packed_0) << 1) ^ (uint64_t(p_specialization.packed_1) << 33)) | 0x4000000000000000ull;
+	if (RID *pipeline = visibility_resolve.pipelines.getptr(key)) {
+		return *pipeline;
+	}
+	SceneShaderForwardClustered *ss = SceneShaderForwardClustered::singleton;
+	const int variant = VISIBILITY_RESOLVE_VARIANT_NORMAL_ROUGHNESS;
+	if (!ss->visibility_resolve_shader.is_group_enabled(variant)) {
+		ss->visibility_resolve_shader.enable_group(variant);
+	}
+	RID shader_rid = ss->visibility_resolve_shader.version_get_shader(visibility_resolve.version, variant);
+	if (shader_rid.is_null()) {
+		visibility_resolve.pipelines[key] = RID();
+		return RID();
+	}
+	Vector<RD::PipelineSpecializationConstant> specialization_constants;
+	RD::PipelineSpecializationConstant sc;
+	sc.constant_id = 0;
+	sc.int_value = p_specialization.packed_0;
+	sc.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_INT;
+	specialization_constants.push_back(sc);
+	sc.constant_id = 1;
+	sc.int_value = p_specialization.packed_1;
+	specialization_constants.push_back(sc);
+	sc = {};
+	sc.constant_id = 2;
+	sc.bool_value = false;
+	sc.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_BOOL;
+	specialization_constants.push_back(sc);
+
+	RD::PipelineRasterizationState raster_state;
+	raster_state.cull_mode = RD::POLYGON_CULL_DISABLED;
+	RD::PipelineDepthStencilState depth_stencil_state; // no test, no write
+	RD::PipelineColorBlendState blend_state = RD::PipelineColorBlendState::create_disabled(1);
+	RID pipeline = RD::get_singleton()->render_pipeline_create(shader_rid, p_framebuffer_format, RD::INVALID_ID, RD::RENDER_PRIMITIVE_TRIANGLES, raster_state, RD::PipelineMultisampleState(), depth_stencil_state, blend_state, 0, 0, specialization_constants);
+	visibility_resolve.pipelines[key] = pipeline;
+	return pipeline;
+}
+
 bool SceneShaderForwardClustered::visibility_resolve_supported() const {
 	RD *rd = RD::get_singleton();
 	return rd->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS) &&
@@ -1189,6 +1272,7 @@ bool SceneShaderForwardClustered::visibility_resolve_initialize() {
 	versions.push_back(ShaderRD::VariantDefine(VISIBILITY_RESOLVE_VARIANT_SEPARATE_SPECULAR, "\n#define MODE_VISIBILITY_RESOLVE\n#define MODE_SEPARATE_SPECULAR\n", false));
 	versions.push_back(ShaderRD::VariantDefine(VISIBILITY_RESOLVE_VARIANT_MOTION_VECTORS, "\n#define MODE_VISIBILITY_RESOLVE\n#define MOTION_VECTORS\n", false));
 	versions.push_back(ShaderRD::VariantDefine(VISIBILITY_RESOLVE_VARIANT_SEPARATE_SPECULAR_MOTION_VECTORS, "\n#define MODE_VISIBILITY_RESOLVE\n#define MODE_SEPARATE_SPECULAR\n#define MOTION_VECTORS\n", false));
+	versions.push_back(ShaderRD::VariantDefine(VISIBILITY_RESOLVE_VARIANT_NORMAL_ROUGHNESS, "\n#define MODE_VISIBILITY_RESOLVE\n#define MODE_RENDER_DEPTH\n#define MODE_RENDER_NORMAL_ROUGHNESS\n", false));
 	Vector<uint64_t> dynamic_buffers;
 	dynamic_buffers.push_back(ShaderRD::DynamicBuffer::encode(RenderForwardClustered::RENDER_PASS_UNIFORM_SET, 2));
 	visibility_resolve_shader.initialize(versions, visibility_resolve_defines, Vector<RD::PipelineImmutableSampler>(), dynamic_buffers);
@@ -1430,6 +1514,20 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 			}
 			shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_MESH, version, false));
 		}
+		// SHADER_VERSION_MESH_PAGES_DEPTH_PASS to SHADER_VERSION_MESH_PAGES_SEVEN_MAX: the same, reading streamed pages.
+		DEV_ASSERT(shader_versions.size() == SHADER_VERSION_MESH_MAX);
+		for (int i = SHADER_VERSION_MESH_DEPTH_PASS; i < SHADER_VERSION_MESH_MAX; i++) {
+			const String text = String::utf8(shader_versions[i].text.get_data()) + "#define MESH_PAGES\n";
+			shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_MESH_PAGES, text, false));
+		}
+		// SHADER_VERSION_MESH_PAGES_DEPTH_PASS_DP, then the seven page versions in multiview.
+		shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_MESH_PAGES, mesh_define + "#define MODE_RENDER_DEPTH\n#define MODE_DUAL_PARABOLOID\n#define MESH_PAGES\n", false));
+		DEV_ASSERT(shader_versions.size() == SHADER_VERSION_MESH_PAGES_MULTIVIEW_DEPTH_PASS);
+		for (int i = SHADER_VERSION_MESH_DEPTH_PASS; i < SHADER_VERSION_MESH_MAX; i++) {
+			const String text = String::utf8(shader_versions[i].text.get_data()) + "#define USE_MULTIVIEW\n#define MESH_PAGES\n";
+			shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_MESH_PAGES_MULTIVIEW, text, false));
+		}
+		DEV_ASSERT(shader_versions.size() == SHADER_VERSION_MESH_PAGES_MAX);
 
 		Vector<uint64_t> dynamic_buffers;
 		dynamic_buffers.push_back(ShaderRD::DynamicBuffer::encode(RenderForwardClustered::RENDER_PASS_UNIFORM_SET, 2));
@@ -1545,8 +1643,10 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["PAGE_FEEDBACK"] = "page_feedback";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "(!sc_camera_cutout_off())";
 		actions.renames["IN_ANY_HIT"] = "false";
+		actions.renames["STOCHASTIC_FILTERING"] = "bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_STOCHASTIC_FILTERING)";
+		actions.renames["STOCHASTIC_RANDOM"] = "stochastic_random()";
 		actions.renames["IN_RT_REST"] = "SHADER_IN_RT_REST"; // True only in the path tracer's rest captures (rt_capture_inc.glsl).
-		actions.renames["IN_CLUSTER_PAGES"] = "false"; // Until the cluster page fetch draws (geometry streaming step 4).
+		actions.renames["IN_CLUSTER_PAGES"] = "in_cluster_pages"; // True in the paged mesh variants (scene_forward_clustered_inc.glsl).
 		actions.renames["VIEWPORT_SIZE"] = "read_viewport_size";
 
 		actions.renames["FRAGCOORD"] = "gl_FragCoord";
@@ -1594,6 +1694,8 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["FOG"] = "fog";
 		actions.renames["RADIANCE"] = "custom_radiance";
 		actions.renames["IRRADIANCE"] = "custom_irradiance";
+		actions.renames["SIX_WAY_RTB"] = "six_way_rtb";
+		actions.renames["SIX_WAY_LBF"] = "six_way_lbf";
 		actions.renames["BONE_INDICES"] = "bone_attrib";
 		actions.renames["BONE_WEIGHTS"] = "weight_attrib";
 		actions.renames["CUSTOM0"] = "custom0_attrib";
@@ -1686,6 +1788,8 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.usage_defines["FOG"] = "#define CUSTOM_FOG_USED\n";
 		actions.usage_defines["RADIANCE"] = "#define CUSTOM_RADIANCE_USED\n";
 		actions.usage_defines["IRRADIANCE"] = "#define CUSTOM_IRRADIANCE_USED\n";
+		actions.usage_defines["SIX_WAY_RTB"] = "#define SIX_WAY_USED\n#define TANGENT_USED\n#define NORMAL_USED\n";
+		actions.usage_defines["SIX_WAY_LBF"] = "@SIX_WAY_RTB";
 
 		actions.usage_defines["MODEL_MATRIX"] = "#define MODEL_MATRIX_USED\n";
 
@@ -1802,7 +1906,9 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["CAMERA_CUTOUT_REACH"] = "false";
 		actions.renames["IN_ANY_HIT"] = "false";
 		actions.renames["IN_RT_REST"] = "false"; // The path tracer's rest capture runs vertex() only, never this pass.
-		actions.renames["IN_CLUSTER_PAGES"] = "false"; // Until the cluster page fetch draws (geometry streaming step 4).
+		actions.renames["STOCHASTIC_FILTERING"] = "false"; // No temporal resolve averages this pass.
+		actions.renames["STOCHASTIC_RANDOM"] = "0.5";
+		actions.renames["IN_CLUSTER_PAGES"] = "false"; // Instance state runs per record, never per page cluster.
 		actions.renames["PI"] = String::num(Math::PI);
 		actions.renames["TAU"] = String::num(Math::TAU);
 		actions.renames["E"] = String::num(Math::E);

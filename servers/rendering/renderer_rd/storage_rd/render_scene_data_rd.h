@@ -85,6 +85,10 @@ public:
 	float volumetric_fog_inv_length = 0.0;
 	float volumetric_fog_detail_spread = 0.0;
 	uint32_t volumetric_fog_sampling = 0; // RSE::EnvironmentVolumetricFogSampling
+	// The Mobile renderer's screen-space ambient occlusion (docs/ideas/mobile-ssao-water.md): how much it darkens
+	// direct light and how much of it the material AO channel follows. Forward+ keeps these in its own data and leaves 0.
+	float ssao_light_affect = 0.0;
+	float ssao_ao_affect = 0.0;
 
 	uint32_t directional_light_count = 0;
 	float dual_paraboloid_side = 0.0;
@@ -93,6 +97,7 @@ public:
 	float emissive_exposure_normalization = 0.0;
 	bool shadow_pass = false;
 	bool bake_pass = false; // render_material()'s bake pass (IN_BAKE_PASS)
+	bool stochastic_filtering = false; // SCENE_DATA_FLAGS_STOCHASTIC_FILTERING: the view is resolved temporally and the setting is on
 	uint32_t peel_flags = 0; // SCENE_DATA_FLAGS_PEEL_* for the next uniform buffer setup
 	static constexpr uint32_t PEEL_FRONT = 1 << 11; // SCENE_DATA_FLAGS_PEEL_FRONT
 	static constexpr uint32_t PEEL_BEHIND = 1 << 12; // SCENE_DATA_FLAGS_PEEL_BEHIND
@@ -153,9 +158,12 @@ private:
 		SCENE_DATA_FLAGS_PEEL_ACTIVE = 1 << 13, // the transparent pass, with a peeled screen copy
 		SCENE_DATA_FLAGS_PEEL_FRONT_COLOR = 1 << 14, // the front layer, in colour
 		SCENE_DATA_FLAGS_BAKE_PASS = 1 << 15, // render_material()'s bake pass: the material writes BAKE_OUTPUT0..3
+		SCENE_DATA_FLAGS_STOCHASTIC_FILTERING = 1 << 16, // STOCHASTIC_FILTERING (docs/ideas/stochastic-texture-filtering.md)
 		// One-call motion vectors (docs/ideas/gpu-driven-plants.md, step 3g): materials writing PREVIOUS_VERTEX skip
 		// the previous-frame vertex() call (rendering/gpu_driven/motion_previous_vertex, read every frame).
 		SCENE_DATA_FLAGS_MOTION_PREVIOUS_VERTEX = 1 << 17, // 16: STF (coordinator allocation)
+		// Sun PCF taps compare at the receiver's plane (scene_forward_lights_inc.glsl, directional_receiver_plane()).
+		SCENE_DATA_FLAGS_RECEIVER_PLANE_BIAS = 1 << 18,
 		SCENE_DATA_FLAGS_MAX
 	};
 
@@ -243,7 +251,8 @@ private:
 		uint32_t volumetric_fog_sampling;
 
 		float buffer_uv_scale[2]; // dynamic resolution: render size / internal size (scene_data_inc.glsl)
-		float buffer_uv_scale_pad[2];
+		float ssao_light_affect; // Mobile SSAO (above); 0 in Forward+.
+		float ssao_ao_affect;
 		float dice_spacing_per_metre; // DISPLACEMENT_SPACING on raster dice draws (see dice_spacing_per_metre above)
 		float dice_spacing;
 		float dice_pad[2];

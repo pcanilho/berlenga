@@ -49,6 +49,7 @@
 #include "servers/rendering/renderer_rd/shaders/raytracing/multimesh_merge.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/multimesh_tlas_records.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/opacity_micromap.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/raytracing/raytracing_path_sort.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/raytracing_rr_guide_flatten.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/raytracing_sky_composite.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/rest_records_compact.glsl.gen.h"
@@ -103,7 +104,7 @@ class RenderForwardClustered;
 class SceneShaderRaytracing;
 class RTDisplacementDicer;
 
-// Must match GLSL GeometryData (std430, 160 bytes, 8-byte alignment).
+// Must match GLSL GeometryData (std430, 176 bytes, 8-byte alignment).
 struct alignas(8) RT_GeometryData {
 	uint64_t vertex_buffer_address;
 	uint64_t attribute_buffer_address;
@@ -146,8 +147,16 @@ struct alignas(8) RT_GeometryData {
 	// The CUSTOM0-3 vertex attributes in the attribute buffer: bits 0-7 byte offset of the first present one, then per
 	// attribute 4 bits (bit 3 present, bits 0-2 its RSE::ArrayCustomFormat). Packed by rt_pack_custom_layout().
 	uint32_t custom_layout;
+	// A cached LOD level built from streamed geometry pages (docs/ideas/geometry-streaming-pool.md "Step 5b"): its
+	// clusters' page table (RTClusterLod::page_clusters_address), which hit shaders with RT_STREAMED_CLUSTERS read
+	// the hit triangle's attributes through. 0 for everything else.
+	uint64_t streamed_clusters_address;
+	// A cached LOD level: its triangle table (RTClusterLod::level_triangles_address), from which emissive light
+	// sampling draws the level's triangles (primitive_count is then the level's triangle count). 0: primitive_count
+	// triangles from the start of the index buffer.
+	uint64_t emissive_triangles_address;
 };
-static_assert(sizeof(RT_GeometryData) == 160, "RT_GeometryData must be 160 bytes for std430");
+static_assert(sizeof(RT_GeometryData) == 176, "RT_GeometryData must be 176 bytes for std430");
 
 // Marks an absent field in RT_GeometryData::instance_data_layout.
 static constexpr uint32_t RT_INSTANCE_DATA_FIELD_NONE = 0xFF;
@@ -302,7 +311,8 @@ struct alignas(16) RT_MaterialData {
 		uint32_t wetness_moving : 1; // BaseMaterial3D wetness_moving: slipstream and wiper from instance uniform slots 13, 14.
 		uint32_t camera_cutout : 1; // The shader cuts itself round the player (material_uses_camera_cutout()).
 		uint32_t ground_clod : 1; // BaseMaterial3D ground_mud_clod: the ground's tint at the instance and the mud scan.
-		uint32_t unused : 2;
+		uint32_t wetness_body : 1; // BaseMaterial3D wetness_body: the body's water from instance uniform slot 15.
+		uint32_t unused : 1;
 	} subsurface_texture;
 	// BaseMaterial3D Hair (RT_MAT_FLAG_HAIR), see rt_material_set_hair() and GLSL rt_material_hair().
 	struct {
@@ -683,6 +693,10 @@ enum {
 	RT_CAUSTICS_LAMPS = 4,
 	RT_CAUSTICS_LAMP_RES = 256,
 	RT_CAUSTICS_UINTS = RT_CAUSTICS_RES * RT_CAUSTICS_RES * 3 * 3 + (RT_CAUSTICS_CASCADES - 1) * RT_CAUSTICS_RES_OUTER * RT_CAUSTICS_RES_OUTER * 3 * 3 + 12 + 3 * RT_CAUSTICS_LAMPS * RT_CAUSTICS_LAMP_RES * RT_CAUSTICS_LAMP_RES * 3 + 3 * RT_CAUSTICS_LAMPS * 4,
+	// Then the column map for light shafts in the water (rendering/pathtracing/caustics_volume): three slots of
+	// VOLUME_RES x VOLUME_RES texels, 4 uints a texel (3 MiB, allocated with the rest so the setting can turn at run time).
+	RT_CAUSTICS_VOLUME_RES = 256,
+	RT_CAUSTICS_VOLUME_UINTS = RT_CAUSTICS_UINTS + 3 * RT_CAUSTICS_VOLUME_RES * RT_CAUSTICS_VOLUME_RES * 4,
 	// Emissive surfaces sampled as lights (appended to the light grid buffer, header [9]): at
 	// most this many per frame, the strongest at the camera; the rest are found by bounce rays only.
 	RT_EMISSIVE_MAX = 1024,
@@ -825,6 +839,9 @@ enum {
 	// record table names the row's tile slot in the rest tile table (RaytracingParams::rt_rest_tiles), which gives the
 	// hit the copy (the tile's live list), its instance data and its RT_REST_TRANSFORM.
 	RT_GEOM_FLAG_REST_VARIANT = 4096u,
+	// A cluster LOD hierarchy copy whose surface streams (rendering/streaming/hit_streaming): closest hits report the
+	// group they hit (RTClusters::register_streamed_geometry(), rt_geometry_hit_report()).
+	RT_GEOM_FLAG_STREAMED_HIERARCHY = 8192u,
 	// A mesh part under MultiMesh records (RenderingServer.mesh_set_parts): instance_data_address is its
 	// RTAssemblyRecords, which gives the hit its part record (colour, INSTANCE_CUSTOM) and its owner record
 	// (ASSEMBLY_CUSTOM). The copy index (primitive / instance_data_primitive_divisor) is the part record, or with
@@ -1028,6 +1045,9 @@ struct RTDeformedGeometrySource {
 	// A built opacity micromap of the surface's LOD 0 triangles (captured surfaces, render_raytracing_omm.cpp): the
 	// capture keeps the mesh's triangle order, so the classic BLAS carries it.
 	RTOmmEntry *omm = nullptr;
+	// The built micromap over the surface's cluster LOD hierarchy triangles (RTOmmKey::hierarchy): with it, a copy
+	// with a LOD 0 micromap may trace its hierarchy's cut too (RTClusters::use()).
+	RTOmmEntry *omm_hierarchy = nullptr;
 	// The capture is of the surface's dice mesh (tessellated displacement): its geometry comes from that mesh surface,
 	// its topology changes every capture, and its points have no previous positions of their own.
 	void *dice_surface = nullptr;
@@ -1374,9 +1394,12 @@ struct RTOmmKey {
 	uint32_t albedo_alpha = 0;
 	uint32_t threshold = 0;
 	uint32_t opaque_unknown = 0; // 1: the shader may cut elsewhere (render_mode rt_opacity_albedo), opaque is unknown-opaque.
+	// 1: over the surface's cluster LOD hierarchy triangles (MeshStorage::mesh_surface_get_cluster_dag's index buffer)
+	// instead of LOD 0's, for the hierarchy's cluster templates (docs/ideas/cluster-opacity-micromaps.md "Hierarchy").
+	uint32_t hierarchy = 0;
 
 	bool operator==(const RTOmmKey &p_other) const {
-		return mesh_id == p_other.mesh_id && surface_index == p_other.surface_index && surface_counter == p_other.surface_counter && texture_id == p_other.texture_id &&
+		return hierarchy == p_other.hierarchy && mesh_id == p_other.mesh_id && surface_index == p_other.surface_index && surface_counter == p_other.surface_counter && texture_id == p_other.texture_id &&
 				uv_scale[0] == p_other.uv_scale[0] && uv_scale[1] == p_other.uv_scale[1] && uv_offset[0] == p_other.uv_offset[0] && uv_offset[1] == p_other.uv_offset[1] &&
 				albedo_alpha == p_other.albedo_alpha && threshold == p_other.threshold && opaque_unknown == p_other.opaque_unknown;
 	}
@@ -1393,6 +1416,7 @@ struct RTOmmKey {
 		h = hash_murmur3_one_32(p_key.albedo_alpha, h);
 		h = hash_murmur3_one_32(p_key.threshold, h);
 		h = hash_murmur3_one_32(p_key.opaque_unknown, h);
+		h = hash_murmur3_one_32(p_key.hierarchy, h);
 		return hash_fmix32(h);
 	}
 };
@@ -1415,6 +1439,9 @@ struct RTOmmEntry {
 	RID micromap;
 	RID index_buffer; // One int32 a primitive: a micromap entry or a special index.
 	LocalVector<RD::MicromapUsage> index_usages; // The primitives' references per level, special indices left out.
+	// Each primitive's subdivision level (0: a special index), so a BLAS over a subset of the primitives (a plain
+	// cached cluster LOD level) can give the exact usage counts VK_EXT_opacity_micromap requires.
+	LocalVector<uint8_t> primitive_levels;
 	RTSurfaceData *surface = nullptr; // The surface's own BLAS with the micromap, for single-surface and expanded MultiMesh instances.
 	LocalVector<RTMeshGroupKey> groups; // The mesh group BLASes that carry it.
 	LocalVector<RID> deformed_blases; // Captured surfaces' classic BLASes built with it (RD frees them with it).
@@ -1648,17 +1675,24 @@ struct RTViewportState {
 	// shadow-ray hits and tries, which light selection reads. Kept across frames.
 	RID light_visibility_buffer;
 	RID radiance_cache_buffer;
-	// The path queue (binding 60, rendering/pathtracing/path_core 1): sized for path_queue_paths paths, a 16-byte stand-in
-	// (path_queue_paths 0) while unused.
 	// Binding 62: primary-hit coverage per plant record (RenderRaytracing::coverage_*), live while records are counted.
 	RID coverage_buffer;
 	uint32_t coverage_buffer_capacity = 0;
 	bool coverage_live = false;
 	uint32_t coverage_counter_offset = 0; // Byte offset of the counters, after the header.
 	uint32_t coverage_slot_count = 0;
+	// The path queue (binding 60, rendering/pathtracing/path_core 1 and 2): planes of path_queue_paths paths, the pool of
+	// whole rows the path core runs at a time (RenderRaytracing::path_pool_paths()), a 16-byte stand-in (0) while unused.
 	RID path_queue_buffer;
 	uint32_t path_queue_paths = 0;
 	uint64_t path_queue_bytes = 0;
+	// rendering/pathtracing/path_core 2 (the wavefront): the paths its passes take, the pool's (the queue holds its region
+	// after the planes, RenderRaytracing::RT_PATH_WAVEFRONT_*; 0 while unused), its shade kernels' indirect dispatches,
+	// this frame's set-0 uniforms (its kernels' sets are made from them), and whether simulated gas is in this frame.
+	uint32_t path_wf_capacity = 0;
+	RID path_wf_args_buffer;
+	Vector<RD::Uniform> scene_uniforms;
+	bool volume_active = false;
 	// The buffer also holds ORCA's per-frame map after the cells (RenderRaytracing::orca_wanted()).
 	bool radiance_cache_has_orca = false;
 	// Water caustics map (binding 46): made when first enabled, kept.
@@ -1782,6 +1816,7 @@ public:
 		uint32_t level_count = 0; // Coarser levels; level 0 is the mesh itself.
 		float threshold[DAG_MAX_LEVELS] = {};
 		uint32_t triangles[DAG_MAX_LEVELS] = {};
+		bool streamed = false; // Path traced pages: level 0 (the leaves) is a cached level built from pages too.
 	};
 
 private:
@@ -1792,11 +1827,24 @@ private:
 		// shading reading the hierarchy's own index buffer. cluster_unsupported: the mesh can't (compressed positions).
 		RTSurfaceData *cluster_ptr = nullptr;
 		RID cluster_dag_index_buffer;
+		// The mesh's buffers the cluster entry's addresses came from, and its vertex buffer as the level builds read it,
+		// kept from creation: a streamed surface's later frames take them from here instead of the mesh's accessors,
+		// which would make released buffers resident again (rendering/streaming/release_mesh_buffers).
+		RTGeometrySources mesh_sources;
+		RID vertex_buffer;
+		uint32_t vertex_offset = 0;
+		uint32_t vertex_stride = 0;
 		bool cluster_unsupported = false;
+		// A plain level's micromap references: its triangles' entries copied from the hierarchy's micromap index
+		// buffer, and the micromap's serial (0: built without one).
+		RID omm_index_buffer;
+		uint64_t omm_serial = 0;
 	};
 	HashMap<uint32_t, RTDagLevels> dag_levels;
 	HashMap<uint64_t, RTDagLevelEntry> dag_level_cache;
 	void _free_dag_level(RTDagLevelEntry &r_entry);
+	void _free_dag_level_cluster(RTDagLevelEntry &r_entry);
+	void _free_dag_level_plain(RTDagLevelEntry &r_entry);
 	uint32_t surface_evict_cursor = 0; // Next surface_chunks chunk _evict_surfaces checks.
 	HashSet<uint32_t> captured_surface_keys; // Static cache keys of surfaces traced through a capture; their bare BLAS goes once unused.
 	Vector<RTMaterialCacheEntry *> material_chunks;
@@ -2344,6 +2392,15 @@ private:
 	uint64_t rest_live_next_ticket = 0;
 	RID rest_live_count_buffer;
 	uint32_t rest_live_count_capacity = 0;
+	// rendering/pathtracing/path_core 2's sort (raytracing_path_sort.glsl), and the bindless set of each shade kernel's
+	// shader (BindlessBlock::create_uniform_set(): the block releases them when it swaps).
+	struct PathSortShader {
+		RaytracingPathSortShaderRD shader;
+		RID version;
+		RID version_shader;
+		RID pipeline;
+	} path_sort_shader;
+	HashMap<RID, RID> path_wf_bindless_sets;
 	struct RestCompactShader {
 		RestRecordsCompactShaderRD shader;
 		RID version;
@@ -2647,9 +2704,10 @@ private:
 	// The micromap for surface p_surf (a RenderForwardClustered::GeometryInstanceSurfaceDataCache) traced with
 	// p_material on a TLAS entry with p_material_flags and p_instance_alpha; queued for its bake when new. Null when the alpha test is not
 	// the plain hit group 0 one the bake follows.
-	RTOmmEntry *_omm_request(const void *p_surf, uint32_t p_surface_counter, const RTMaterialData *p_material, uint32_t p_material_flags, float p_instance_alpha);
+	// p_hierarchy: the micromap over the surface's cluster LOD hierarchy triangles (RTOmmKey::hierarchy).
+	RTOmmEntry *_omm_request(const void *p_surf, uint32_t p_surface_counter, const RTMaterialData *p_material, uint32_t p_material_flags, float p_instance_alpha, bool p_hierarchy = false);
 	// The built micromap of _omm_request, or null.
-	RTOmmEntry *_omm_built(const void *p_surf, uint32_t p_surface_counter, const RTMaterialData *p_material, uint32_t p_material_flags, float p_instance_alpha);
+	RTOmmEntry *_omm_built(const void *p_surf, uint32_t p_surface_counter, const RTMaterialData *p_material, uint32_t p_material_flags, float p_instance_alpha, bool p_hierarchy = false);
 	// p_plain's surface traced with the micromap of _omm_built when it has one, else p_plain.
 	RTSurfaceData *_omm_surface(const void *p_surf, uint32_t p_surface_counter, const RTMaterialData *p_material, uint32_t p_material_flags, float p_instance_alpha, RTSurfaceData *p_plain, LocalVector<RID> &r_dirty_blas_list);
 	static void _omm_attach(const RTOmmEntry *p_entry, RD::AccelerationStructureGeometry &r_geometry);
@@ -2691,6 +2749,9 @@ private:
 	LocalVector<int32_t> motion_indices; // Per-instance: index into motion_transforms[], or -1.
 	// Persistent instances only, parallel to geometry_data: the material cache slot of each entry (UINT32_MAX for none).
 	LocalVector<uint32_t> geometry_material_slots;
+	// Mesh buffer residency (geometry-streaming-pool.md "Step 5c"): the mesh buffers this frame's rows point into, in row
+	// order (only while some surface can release them), so a persistent slot holds what its rows read.
+	LocalVector<RID> row_buffer_rids;
 	// Entries of the geometry buffer the last built view uploaded: persistent rows included.
 	uint32_t geometry_row_count = 0;
 	LocalVector<RT_InstanceMotionData> motion_transforms; // Compact: only moving instances.
@@ -2804,6 +2865,9 @@ private:
 	// _refresh_custom_shader_slots before planning; others are checked by process_material on first use.
 	LocalVector<uint32_t> custom_material_slots; // Custom-shader material slots touched in material_frame.
 	LocalVector<uint32_t> custom_material_slots_prev; // Same, for the frame before.
+	HashMap<uint32_t, uint32_t> shadow_callable_slots; // Custom materials whose shadow needs their any-hit: slot -> frame last traced.
+	uint32_t material_frame_count = 0; // Refreshes so far (the first two know no materials yet).
+	uint32_t shadow_callable_clear_frames = 0; // Refreshes in a row with no material in shadow_callable_slots.
 	uint32_t material_frame = UINT32_MAX; // Frame _refresh_custom_shader_slots last ran in.
 	uint64_t material_slot_version = 0; // Bumped when a material's hit group slot changes; part of RTPlanKey::material_version.
 	// Whether a cached material can bound a medium (RT_MATERIAL_FEATURE_MEDIA): scanned again when a material changes or
@@ -2894,7 +2958,9 @@ private:
 			uint32_t p_mesh_rid_version,
 			uint32_t p_surface_invalidation_counter,
 			uint32_t p_level,
-			LocalVector<RID> &r_dirty_blas_list);
+			LocalVector<RID> &r_dirty_blas_list,
+			bool p_fallback = false, // p_fallback: only a level already built, nothing asked for.
+			const RTClusterOmm *p_omm = nullptr); // The hierarchy's micromap its CLAS carry (RTClusters::use_static_level).
 	void _evict_surface_lods(uint32_t p_frame);
 	void _evict_surfaces(uint32_t p_frame);
 	RTCacheEntry *_find_surface_cache_entry(uint32_t p_index) const;
@@ -3075,6 +3141,30 @@ public:
 	// The path queue's words a path: the raygen's RT_PQ_BASE_WORDS and RT_PQ_RECORD_WORDS a radiance cache record.
 	static constexpr uint32_t RT_PATH_QUEUE_BASE_WORDS = 33;
 	static constexpr uint32_t RT_PATH_QUEUE_RECORD_WORDS = 6;
+	// rendering/pathtracing/path_core 2 (docs/ideas/pt-core-occupancy.md, Form B): the bounce passes as a wavefront, each
+	// bounce of a band of rows in four steps: extend (trace, the closest hit records its hit), sort by hit group, one
+	// compute shade kernel a hit group, resume (the rays the kernels cannot trace, then the segment's end). Path core 1's
+	// conditions, and none of what the kernels leave out: inline shadow rays, a debug view or the timing heatmap; the
+	// closest hit's shadow rays traced at its end (shadow_single_site, shadow_resolve_at_end). Simulated gas is checked a
+	// frame at a time (render_forward_clustered_pt.cpp).
+	static bool path_wavefront_wanted(uint32_t p_rt_flags);
+	// Its region of the path queue (raytracing_common_inc.glsl RT_WF_*): after the planes of RT_PATH_WAVEFRONT_PLANE_WORDS
+	// a path, a header of RT_PATH_WAVEFRONT_HEADER_WORDS, then 1 + RT_PATH_WAVEFRONT_FIELDS planes of the pool's paths.
+	static constexpr uint32_t RT_PATH_WAVEFRONT_PLANE_WORDS = RT_PATH_QUEUE_BASE_WORDS + 4 * RT_PATH_QUEUE_RECORD_WORDS; // RT_PQ_FULL_WORDS
+	static constexpr uint32_t RT_PATH_WAVEFRONT_KEYS = 8192; // RT_WF_KEYS: two a hit group slot
+	static constexpr uint32_t RT_PATH_WAVEFRONT_HEADER_WORDS = 3 * RT_PATH_WAVEFRONT_KEYS; // RT_WF_HDR_WORDS
+	static constexpr uint32_t RT_PATH_WAVEFRONT_FIELDS = 79; // RT_WF_FIELDS
+	// The path core's pool (docs/ideas/pt-core-occupancy.md, "Bounded path pool"): it runs a pool of whole rows at a
+	// time through every pass (camera, bounces, finish), so the queue holds a pool's paths, not a frame's. pbrt-v4's
+	// wavefront integrator renders in batches of scanlines the same way; Laine et al. (HPG 2013) keep 1 Mi paths in
+	// flight. 256 Ki paths (1080p in 8 pools) is several times what a 4090 keeps resident at the raygen's registers, and
+	// keeps the queue inside the frame's pt_state budget: 60 MB with Form A, 144 MB with Form B.
+	static constexpr uint32_t RT_PATH_POOL_PATHS = 1u << 18;
+	// RT_PATH_POOL_PATHS, or the environment's BERLENGA_PT_PATH_POOL (paths, at least a row; for tests and memory A/Bs).
+	static uint32_t path_pool_paths();
+	// The sort of one band's recorded hits (raytracing_path_sort.glsl), then its shade kernels (p_band: the launch
+	// band the kernels read, as the band's extend pass had it). After the extend pass's raytracing list, before resume.
+	void path_wavefront_sort_and_shade(RTViewportState *p_state, uint32_t p_wf_flags, const uint32_t *p_band, uint32_t p_band_size, uint32_t p_paths);
 	// The radiance map's time-sliced band (async-sky.md) runs beside the trace instead of ahead of it.
 	static bool sky_band_beside_trace_wanted();
 	RID rt_get_sky_mask_source(RenderSceneBuffersRD *p_render_buffers) const; // Weight view, alpha swizzled into red.

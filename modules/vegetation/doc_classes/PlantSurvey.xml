@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="PlantSurvey" inherits="Resource" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Known plants for a [VegetationField3D]: where each stands, how tall, its crown and its kind.
+	</brief_description>
+	<description>
+		A list of surveyed plants, such as trees found in a lidar canopy height model (lidR [code]locate_trees[/code]) or a city tree register, for [member VegetationField3D.plant_survey]. Each record is a position, a height, an optional crown radius and a kind; [member kind_species] maps kinds to the field's species. Records under [member min_height] are left out (the 2 m floor of lidR's local-maximum filter). A [member complete] survey says no other crowned plants stand in [method get_complete_area], so the field generates none there.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="add_plant">
+			<return type="void" />
+			<param index="0" name="position" type="Vector3" />
+			<param index="1" name="height" type="float" />
+			<param index="2" name="crown_radius" type="float" default="0.0" />
+			<param index="3" name="kind" type="int" default="0" />
+			<description>
+				Adds a plant at [param position] (x, z; y is taken from the ground), [param height] metres tall, with an optional crown radius (0: the variant's own) and kind.
+			</description>
+		</method>
+		<method name="clear">
+			<return type="void" />
+			<description>
+				Removes every record.
+			</description>
+		</method>
+		<method name="get_bounds" qualifiers="const">
+			<return type="Rect2" />
+			<description>
+				The records' bounds (x, z).
+			</description>
+		</method>
+		<method name="get_complete_area" qualifiers="const">
+			<return type="Rect2" />
+			<description>
+				Where the survey is complete: [member area], or the records' bounds grown by [member complete_margin].
+			</description>
+		</method>
+		<method name="get_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				The number of records.
+			</description>
+		</method>
+		<method name="get_crown_radius" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="index" type="int" />
+			<description>
+				Record [param index]'s crown radius in metres, 0 when not measured.
+			</description>
+		</method>
+		<method name="get_height" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="index" type="int" />
+			<description>
+				Record [param index]'s height in metres.
+			</description>
+		</method>
+		<method name="get_kind" qualifiers="const">
+			<return type="int" />
+			<param index="0" name="index" type="int" />
+			<description>
+				Record [param index]'s kind.
+			</description>
+		</method>
+		<method name="get_position" qualifiers="const">
+			<return type="Vector3" />
+			<param index="0" name="index" type="int" />
+			<description>
+				Record [param index]'s position (y is 0).
+			</description>
+		</method>
+		<method name="get_species_of" qualifiers="const">
+			<return type="int" />
+			<param index="0" name="index" type="int" />
+			<description>
+				The field species index record [param index] is placed as: its kind through [member kind_species], or the kind itself when that map is empty; -1 for none.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="area" type="Rect2" setter="set_area" getter="get_area" default="Rect2(0, 0, 0, 0)">
+			Where the survey is complete (x, z). Empty: the records' bounds grown by [member complete_margin].
+		</member>
+		<member name="complete" type="bool" setter="set_complete" getter="is_complete" default="true">
+			Whether the survey holds every crowned plant in its area. When true the field generates no crowned plants of its own there; when false generated plants fill round the records.
+		</member>
+		<member name="complete_margin" type="float" setter="set_complete_margin" getter="get_complete_margin" default="5.0">
+			How far round the records' bounds a complete survey reaches when [member area] is empty, in metres (about a crown's radius).
+		</member>
+		<member name="kind_species" type="PackedInt32Array" setter="set_kind_species" getter="get_kind_species" default="PackedInt32Array()">
+			Maps each kind to a species index of the field's [Biome]; -1 leaves that kind out. Empty: a kind is its species index.
+		</member>
+		<member name="kinds" type="PackedInt32Array" setter="set_kinds" getter="get_kinds" default="PackedInt32Array()">
+			Each record's kind.
+		</member>
+		<member name="min_height" type="float" setter="set_min_height" getter="get_min_height" default="2.0">
+			Records shorter than this are left out, in metres. 2 m by default, the floor of lidR's [code]lmf[/code] tree finder.
+		</member>
+		<member name="records" type="PackedVector4Array" setter="set_records" getter="get_records" default="PackedVector4Array()">
+			The records as (x, z, height, crown radius).
+		</member>
+	</members>
+</class>

@@ -17,7 +17,7 @@ layout(buffer_reference, std430) readonly buffer Uint32Buffer {
 };
 
 // ============================================================================
-// GEOMETRY DATA (matches C++ RT_GeometryData, 160 bytes, 8-byte alignment)
+// GEOMETRY DATA (matches C++ RT_GeometryData, 176 bytes, 8-byte alignment)
 // ============================================================================
 struct GeometryData {
 	uint64_t vertex_address;
@@ -69,6 +69,10 @@ struct GeometryData {
 	// CUSTOM0-3 vertex attributes: bits 0-7 byte offset of the first present one, then 4 bits each (bit 3 present,
 	// bits 0-2 the custom format). See fetch_custom_attrib().
 	uint custom_layout;
+	// Step 5b: a cached LOD level built from streamed pages, its clusters' page table (see rt_resolve_streamed()).
+	uint64_t streamed_clusters_address;
+	// A cached LOD level's triangle table for emissive light sampling (see rt_emissive_level_triangle()); 0: none.
+	uint64_t emissive_triangles_address;
 };
 
 // ============================================================================
@@ -304,6 +308,15 @@ bool rt_material_wetness_moving(MaterialData p_mat) {
 		return false;
 	}
 	return ((p_mat.subsurface_texture >> 27u) & 1u) != 0u;
+}
+
+// BaseMaterial3D wetness_body: a body's own water (rain on skin, the band waded through), instance uniform slot 15
+// (docs/ideas/wet-skin.md). Shares the moving surfaces' elision bit (no flag bits are left).
+bool rt_material_wetness_body(MaterialData p_mat) {
+	if (RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_MOVING_WET)) {
+		return false;
+	}
+	return ((p_mat.subsurface_texture >> 30u) & 1u) != 0u;
 }
 
 // The material cuts itself round the player (BaseMaterial3D camera_cutout, or a shader calling camera_cutout_discard()).

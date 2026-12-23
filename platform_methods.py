@@ -291,6 +291,14 @@ def generate_bundle_apple_embedded(platform, framework_dir, framework_dir_sim, u
 
     if use_mkv:
         mvk_path = detect_mvk(env, "ios-arm64")
+        if mvk_path == "" and env["vulkan"]:
+            # The exported Xcode project always links MoltenVK.xcframework, and the Vulkan driver in the library
+            # needs it: a bundle without it can't be built in Xcode, so it is not made.
+            raise RuntimeError(
+                "MoltenVK.xcframework with an ios-arm64 slice was not found, and this build uses Vulkan. Install the "
+                "Vulkan SDK with its MoltenVK component (misc/scripts/install_vulkan_sdk_macos.sh) or pass "
+                "vulkan_sdk_path; build with vulkan=no for a bundle without it."
+            )
         if mvk_path != "":
             shutil.copytree(mvk_path + "/ios-arm64", app_dir + "/MoltenVK.xcframework/ios-arm64")
             shutil.copytree(

@@ -431,6 +431,7 @@ public:
 		// set_assembly_part()), or (assembly_single_owner) the base is the part MultiMesh of a single instance's mesh.
 		RID assembly_part;
 		bool assembly_single_owner = false;
+		RID assembly_owner_mesh; // Of a single instance's part: that instance's mesh.
 		// A part only the path tracer draws (mesh_set_parts_ray_planes(): a plant's far planes); raster skips it
 		// (RenderGeometryInstance::set_ray_only()).
 		bool ray_only = false;
@@ -444,6 +445,8 @@ public:
 		bool teleported = false;
 
 		float lod_bias;
+		// Transmittance (smoke) shadow: the peak optical depth of one fully opaque particle (0: casts none).
+		float transmittance_shadow_density = 0.0f;
 
 		bool ignore_occlusion_culling;
 		bool ignore_all_culling;
@@ -1328,6 +1331,11 @@ public:
 
 	virtual void instance_geometry_set_lightmap(RID p_instance, RID p_lightmap, const Rect2 &p_lightmap_uv_scale, int p_slice_index);
 	virtual void instance_geometry_set_lod_bias(RID p_instance, float p_lod_bias);
+	virtual void instance_geometry_set_transmittance_shadow_density(RID p_instance, float p_density);
+	// The instances with a transmittance shadow density (smoke casters), gathered per render (_gather_smoke_casters()).
+	HashSet<Instance *> smoke_shadow_instances;
+	LocalVector<RendererSceneRender::SmokeShadowCaster> smoke_shadow_casters;
+	void _gather_smoke_casters(Scenario *p_scenario, uint32_t p_visible_layers);
 	virtual void instance_geometry_set_motion_bound(RID p_instance, float p_metres);
 	virtual void instance_geometry_bump_motion_version(RID p_instance);
 
@@ -1449,6 +1457,9 @@ public:
 		// The ray-traced instance lists are gathered: path tracing, or a raster frame's ray-traced GI tier
 		// (docs/ideas/raster-selective-rt-tier.md), which keeps raster shadows (rt_enabled false).
 		bool rt_gather = false;
+		// The raster draw reads the culled geometry list beyond screen overlays (pathtracing_uses_raster_list): when false,
+		// the per-instance pairing is left for later (its dirty flags stay set) and the occlusion buffer goes unused.
+		bool raster_list_used = true;
 		bool motion_bound_still = true; // cached_motion_bound: material-swayed casters under half a texel are still
 		AABB rt_aabb;
 		// Off-screen instances whose bounding sphere spans less than this ratio of radius to distance
@@ -1497,6 +1508,8 @@ public:
 	static void _scene_particles_set_view_axis(RID p_particles, const Vector3 &p_axis, const Vector3 &p_up_axis);
 	// Requests simulation and view sorting for a visible particle system. Returns false when it is inactive.
 	bool _scene_particles_request_process(CullData &p_cull_data, RID p_particles);
+	// The occlusion buffer only serves the raster draw; path-traced frames without it skip its update and test.
+	bool _occlusion_culling_is_used(RID p_environment, RID p_viewport) const { return !scene_render->pathtracing_is_used(p_environment, p_viewport) || scene_render->pathtracing_uses_raster_list(); }
 	_FORCE_INLINE_ bool _visibility_parent_check(const CullData &p_cull_data, const InstanceData &p_instance_data);
 
 	bool _render_reflection_probe_step(Instance *p_instance, int p_step, int p_face_from = 0, int p_face_count = 6);

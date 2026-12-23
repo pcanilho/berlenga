@@ -4,7 +4,8 @@ extends Node3D
 # (rendering/pathtracing/inline_shadow_rays) pixel by pixel, and to time them.
 #
 #   godot --path docs/bench/shadow_rays --rendering-driver vulkan -- [options]
-#     --shadow-rays=inline|traced   inline ray queries (default) or the pipeline for every shadow ray
+#     --shadow-rays=inline|traced|auto  inline ray queries (default), the pipeline for every shadow ray, or inline only
+#                                   while no traced material needs its own shadow any-hit (inline_shadow_rays_auto)
 #     --scene=casters|forest        casters (default): the row below; forest: a field of alpha-cut cards
 #                                   (StandardMaterial3D, hit group 0) for timing
 #     --custom                      add the custom-shader casters (inline: their shadow callables; traced: their
@@ -66,6 +67,8 @@ func _ready() -> void:
 		args[kv[0]] = kv[1] if kv.size() > 1 else ""
 	var mode: String = args.get("shadow-rays", "inline")
 	ProjectSettings.set_setting("rendering/pathtracing/inline_shadow_rays", mode == "inline")
+	# auto: inline only while no traced material needs its own shadow any-hit (rendering/pathtracing/inline_shadow_rays_auto).
+	ProjectSettings.set_setting("rendering/pathtracing/inline_shadow_rays_auto", mode == "auto")
 	ProjectSettings.set_setting("rendering/pathtracing/use_simple_shadows", false)
 	frames = int(args.get("frames", "8"))
 	if args.has("roulette"):

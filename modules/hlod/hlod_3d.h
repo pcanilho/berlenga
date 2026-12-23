@@ -124,6 +124,17 @@ class HLOD3D : public Node3D {
 	bool impostors_traced = false;
 	bool impostors_found = false;
 	double impostor_check = 0.0;
+	// Runtime motion bounds (GeometryInstance3D.vertex_motion_bound) of the plants this node places, as
+	// VegetationField3D gives its own cells: with a bound, the path tracer traces a far swaying plant rigid at its
+	// far levels and planes (plant-assemblies.md step 7c) instead of capturing it whole, and cached shadows keep it.
+	// Impostor nodes and the originals hung on them, set twice a second, never in the editor (scenes keep -1).
+	double motion_bound_clock = 0.0;
+	float motion_bound_speed = -1.0f;
+	bool motion_nodes_found = false;
+	LocalVector<ObjectID> motion_originals; // originals hung on impostor nodes whose bound was unknown (-1)
+	HashMap<ObjectID, float> motion_offsets; // by mesh, at motion_bound_speed
+	HashMap<ObjectID, float> motion_node_scales; // by impostor node: its largest record scale
+	void _motion_bound_step(double p_delta);
 
 	static int _triangle_count(const Ref<Mesh> &p_mesh);
 	bool _impostor_candidate(const Source &p_source) const;

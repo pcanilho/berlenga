@@ -19,8 +19,13 @@
 #   smoke    (minutes)  one lavapipe launch of docs/bench/rt_gi: the RT GI tier and a path traced shot with ReSTIR
 #                       light and indirect reuse on (the reuse passes' own variant), failing on a crash, a script error,
 #                       a failed pipeline or a shader/uniform set error in the log (--no-smoke skips it); then one
+#                       launch of docs/bench/geometry_streaming with the streaming self-tests (residency, CLAS pool,
+#                       GPU page CLAS records), failing on any error they report; then one
 #                       launch of docs/bench/xr_smoke: a stereo multiview frame (Native mobile XR interface), failing
-#                       on any uniform set or texture type error
+#                       on any uniform set or texture type error; then docs/bench/mobile_smoke with the Mobile renderer,
+#                       Forward+ and Compatibility (sky, sun/omni/spot shadows, decal, MultiMesh ranges, a PREV_TIME
+#                       shader, fog, MSAA, SSAO, SDFGI), failing on any shader, uniform or render graph error, and on a
+#                       Mobile still that is mostly black or far from the Forward+ one (tools/mobile_smoke_compare.py)
 #   memory   (~12 min)  one lavapipe launch of docs/bench/grass path traced (wind, 160x90, 120 frames) with
 #                       RD_MEMORY_REPORT; tools/vram_gate.py fails when any memory category grows in 3 samples in a row
 #                       (a cache with no bound) and warns on the per-category meadow budget (docs/ideas/vram-budget.md).
@@ -30,7 +35,9 @@
 #                       tools/tlas_cpu_budget.json (per-frame CPU rebuilds, docs/ideas/persistent-instances.md stage C).
 #                       --no-memory skips it
 #   tests    (~10 min)  the bench test suites that guard engine modules: docs/bench/vegetation --test on lavapipe (its
-#                       queries, streaming, LOD and draw blocks need a renderer) and docs/bench/grass --test headless;
+#                       queries, streaming, LOD and draw blocks need a renderer), docs/bench/grass --test headless,
+#                       docs/bench/landscape_edits/edits_test.gd headless (run-time ground edits, ~1 min) and
+#                       docs/bench/landscape_edits/follow_test.gd headless (snow, weather, ground, rivers follow an edit);
 #                       fails on a non-zero exit, a FAIL result line, a missing result line or a crash (--no-tests skips it);
 #                       fails at once when the binary has no PhysX module (build with physx_sdk) and stops a launch at
 #                       the first script parse/load error instead of idling to the timeout
@@ -252,6 +259,24 @@ elif [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ]; t
 	fi
 fi
 
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/geometry_streaming/project.godot ]; then
+	echo "== smoke: geometry streaming device self-tests (lavapipe)"
+	# The streaming pool's GPU passes checked against their host references (docs/ideas/geometry-streaming-pool.md):
+	# residency words and page loads, the CLAS pool allocator, GPU-written page CLAS records vs the driver's encoding.
+	VK_ICD_FILENAMES=$ICD BERLENGA_GEOMETRY_STREAMING_SELFTEST=1 BERLENGA_CLAS_POOL_SELFTEST=1 BERLENGA_PAGE_CLAS_RECORDS_SELFTEST=1 \
+		timeout 600 xvfb-run -a "$GODOT" --path docs/bench/geometry_streaming --rendering-driver vulkan --quit-after 3 -- --frames=1 \
+		>"$OUT/smoke_streaming_selftests.log" 2>&1
+	rc=$?
+	lines=$(grep -E '^(GEOMETRY_STREAMING|CLAS_POOL|PAGE_CLAS_RECORDS)_SELFTEST' "$OUT/smoke_streaming_selftests.log")
+	bad=$(echo "$lines" | grep -vE 'skipped' | grep -E 'errors=[1-9]|mismatches=[1-9]|bad_words=[1-9]|order_violations=[1-9]|FAIL')
+	count=$(echo "$lines" | grep -c SELFTEST)
+	if [ $rc -ne 0 ] || [ -n "$bad" ] || [ "$count" -lt 4 ]; then
+		echo "$lines"; result FAIL "smoke streaming self-tests (rc=$rc, $count of 4 reported; see $OUT/smoke_streaming_selftests.log)"
+	else
+		result PASS "smoke streaming self-tests ($count reported, 0 errors)"
+	fi
+fi
+
 if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/grass/project.godot ] && [ -f docs/bench/trees/project.godot ]; then
 	echo "== smoke: GPU-culled MultiMesh raster shadows, every shadow append on a new instance buffer (lavapipe)"
 	# 15 Dec crashes (JIT segfaults in the vertex stage, on lavapipe and the leaves thread's meadow): a shadow append that
@@ -313,6 +338,37 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 		echo "$hits"; result FAIL "smoke XR multiview (rc=$rc; see $OUT/smoke_xr.log)"
 	else
 		result PASS "smoke XR multiview ($(ls "$OUT"/smoke_xr_*.png 2>/dev/null | wc -l) stills, no uniform/texture errors)"
+	fi
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/mobile_smoke/project.godot ]; then
+	echo "== smoke: Mobile renderer stills against Forward+, Compatibility errors (lavapipe, #613)"
+	# Nothing else drew with the Mobile renderer, so its breaks showed up only on a phone (PREV_TIME left unnamed, the
+	# sky's radiance slice in one draw list, #597). Forward+ on the same build is the reference: no stored images.
+	BAD_M='SCRIPT ERROR|Error compiling|undeclared identifier|failed to compile|Uniform set|is not compatible|was not provided|never supplied|Validation Error|Program crashed|Segmentation fault|Aborted|have itself as a dependency|ERROR: .*(pipeline|shader|uniform|binding|framebuffer)'
+	bench_snapshot docs/bench/mobile_smoke
+	m_fail=""
+	# SDFGI in its own launch: llvmpipe's optimiser darkens the Mobile SDFGI sun shadow, GALLIVM_PERF=nopt draws it right.
+	for run in "mobile|lit,fog,msaa,ssao|" "mobile|sdfgi|nopt" "forward_plus|lit,fog,msaa,ssao|" "forward_plus|sdfgi|nopt" "gl_compatibility|lit|"; do
+		IFS='|' read -r method shots perf <<<"$run"
+		name=smoke_mobile_${method}_${shots%%,*}
+		driver=vulkan; [ "$method" = gl_compatibility ] && driver=opengl3
+		launch_watched 900 300 "$OUT/$name.log" "$BAD_M" "" env VK_ICD_FILENAMES=$ICD ${perf:+GALLIVM_PERF=$perf} xvfb-run -a "$GODOT" --path docs/bench/mobile_smoke \
+			--rendering-driver $driver --rendering-method $method --resolution 320x180 --fixed-fps 30 -- --shots=$shots --out="$OUT/smoke_mobile_$method"
+		rc=$?
+		hits=$(grep -E "$BAD_M" "$OUT/$name.log" | sort | uniq -c | sort -rn | head -12)
+		if [ $rc -ne 0 ] || [ -n "$hits" ] || ! grep -q '^MOBILE_SMOKE done' "$OUT/$name.log"; then
+			echo "$hits"; m_fail="$m_fail $method:$shots(rc=$rc)"
+		fi
+	done
+	bench_restore docs/bench/mobile_smoke
+	cmp_out=$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_forward_plus" lit fog msaa ssao sdfgi --min-psnr 26)
+	echo "$cmp_out"
+	echo "$cmp_out" | grep -q ' FAIL' && m_fail="$m_fail stills"
+	if [ -n "$m_fail" ]; then
+		result FAIL "smoke Mobile renderer:$m_fail (see $OUT/smoke_mobile_*.log)"
+	else
+		result PASS "smoke Mobile renderer (5 stills against Forward+, Compatibility drew, no shader or graph errors)"
 	fi
 fi
 
@@ -400,8 +456,8 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	probe="$OUT/.class_probe.gd"
 	printf 'extends SceneTree\nfunc _init():\n\tprint("HAS_PHYSX ", ClassDB.class_exists("PhysXRiver3D"))\n\tquit()\n' >"$probe"
 	HAS_PHYSX=$(timeout 120 "$GODOT" --headless --script "$probe" 2>/dev/null | grep -m1 '^HAS_PHYSX' | cut -d' ' -f2)
-	run_suite() { # name tag project needs_renderer
-		local name=$1 tag=$2 proj=$3 gpu=$4 rc log="$OUT/test_$1.log"
+	run_suite() { # name tag project needs_renderer [SceneTree test script, instead of the main scene's --test]
+		local name=$1 tag=$2 proj=$3 gpu=$4 script=${5:-} rc log="$OUT/test_$1.log"
 		[ -f "$proj/project.godot" ] || { result SKIP "tests $name (no $proj on this tree)"; return; }
 		if [ "$gpu" = 1 ] && [ -z "${ICD:-}" ]; then result SKIP "tests $name (no lavapipe)"; return; fi
 		if [ "$HAS_PHYSX" != true ]; then
@@ -412,6 +468,8 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 		bench_snapshot "$proj"
 		if [ "$gpu" = 1 ]; then
 			run_watched 2400 "$log" env VK_ICD_FILENAMES="$ICD" xvfb-run -a "$GODOT" --path "$proj" -- --test
+		elif [ -n "$script" ]; then
+			run_watched 1800 "$log" "$GODOT" --headless --path "$proj" --script "$script"
 		else
 			run_watched 1800 "$log" "$GODOT" --headless --path "$proj" -- --test
 		fi
@@ -430,6 +488,8 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	}
 	run_suite vegetation VEG docs/bench/vegetation 1
 	run_suite grass GRASS docs/bench/grass 0
+	run_suite landscape_edits EDITS docs/bench/landscape_edits 0 edits_test.gd
+	run_suite landscape_follow FOLLOW docs/bench/landscape_edits 0 follow_test.gd
 fi
 
 # GPU lifetime (14 Dec): RenderingDevice prints "RD lifetime:" when a resource is queued for disposal on a frame after
