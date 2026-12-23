@@ -118,7 +118,9 @@ void PlantGenerator::_build_marsh_marigold() {
 			const float u = float(i) / leaves; // Outer (older) leaves on longer, more arching stalks.
 			const float az = spin + i * WS_GOLDEN;
 			const float stalk = _rand(0.08f, 0.2f) * Math::lerp(1.0f, 0.55f, u) * grown;
-			const Transform3D top = _add_stem(ws_base(az, Math::lerp(0.9f, 1.35f, u) + _rand(-0.1f, 0.1f)), stalk, 0.0028f, 0.0022f, _rand(0.25f, 0.6f), 5, 0.0f);
+			const float draw_1 = _rand(0.25f, 0.6f);
+			const float draw_2 = _rand(-0.1f, 0.1f);
+			const Transform3D top = _add_stem(ws_base(az, Math::lerp(0.9f, 1.35f, u) + draw_2), stalk, 0.0028f, 0.0022f, draw_1, 5, 0.0f);
 			// Kidney-shaped: wider than long, a deep, narrow sinus, the margin a little turned down.
 			const float rad = _rand(0.03f, 0.05f) * Math::lerp(1.0f, 0.7f, u) * grown;
 			const Vector3 d = (ws_dir(az, 0.0f) + Vector3(0, _rand(0.2f, 0.5f), 0)).normalized();
@@ -237,7 +239,10 @@ void PlantGenerator::_build_meadowsweet() {
 		const int basal = int(_rand(3.0f, 6.99f));
 		for (int i = 0; i < basal; i++) {
 			const float az = spin + i * WS_GOLDEN;
-			pinnate(ws_base(az, _rand(0.75f, 1.15f), Vector3(0, 0.005f, 0)), _rand(0.25f, 0.4f) * fs.unfurl, _rand(0.3f, 0.6f), 0.0f);
+			const float draw_1 = _rand(0.3f, 0.6f);
+			const float draw_2 = _rand(0.25f, 0.4f);
+			const float draw_3 = _rand(0.75f, 1.15f);
+			pinnate(ws_base(az, draw_3, Vector3(0, 0.005f, 0)), draw_2 * fs.unfurl, draw_1, 0.0f);
 		}
 	}
 	// Flowering stems: in flower, in fruit, or standing dead in winter.
@@ -311,7 +316,10 @@ void PlantGenerator::_build_butterbur() {
 			const float az = spin + i * WS_GOLDEN;
 			const float u = float(i) / leaves;
 			const float stalk = _rand(0.35f, 0.75f) * Math::lerp(1.0f, 0.7f, u) * (0.35f + 0.65f * fs.unfurl);
-			const Transform3D top = _add_stem(ws_base(az, _rand(1.15f, 1.4f), Vector3(Math::cos(az), 0.0f, Math::sin(az)) * _rand(0.0f, 0.12f)), stalk, 0.008f, 0.005f, _rand(0.1f, 0.35f), 8, 0.0f);
+			const float draw_1 = _rand(0.1f, 0.35f);
+			const float draw_2 = _rand(0.0f, 0.12f);
+			const float draw_3 = _rand(1.15f, 1.4f);
+			const Transform3D top = _add_stem(ws_base(az, draw_3, Vector3(Math::cos(az), 0.0f, Math::sin(az)) * draw_2), stalk, 0.008f, 0.005f, draw_1, 8, 0.0f);
 			// The blade spreads level from the stalk's top, a little tilted to the light; its broad
 			// margin droops and waves, young leaves still cupped.
 			const float rad = _rand(0.15f, 0.26f) * (0.25f + 0.75f * fs.unfurl);
@@ -331,7 +339,9 @@ void PlantGenerator::_build_butterbur() {
 		const Wither wither(this, dead);
 		const bool fruit = bloom == BLOOM_SEED;
 		const float az = _rand(0.0f, Math::TAU);
-		const Transform3D base = ws_base(az, _rand(1.4f, 1.55f), Vector3(Math::cos(az), 0.0f, Math::sin(az)) * _rand(0.02f, 0.15f));
+		const float draw_4 = _rand(0.02f, 0.15f);
+		const float draw_5 = _rand(1.4f, 1.55f);
+		const Transform3D base = ws_base(az, draw_5, Vector3(Math::cos(az), 0.0f, Math::sin(az)) * draw_4);
 		const float len = fruit ? _rand(0.3f, 0.5f) : _rand(0.12f, 0.28f);
 		const LocalVector<Transform3D> frames = _stem_frames(base, len, 0.05f, 6);
 		_add_stem(base, len, 0.007f, 0.005f, 0.05f, 6, 0.0f);
@@ -384,7 +394,9 @@ void PlantGenerator::_build_river_moss() {
 	const int from[SURFACE_MAX] = { int(builders[0].verts.size()), int(builders[1].verts.size()), int(builders[2].verts.size()), int(builders[3].verts.size()) };
 	auto shoot = [&](const Transform3D &p_base, float p_length) {
 		const int segs = 6;
-		const float droop = _rand(0.1f, 0.35f) * (rng.randf() < 0.5f ? 1.0f : -0.4f); // Laid on the stone by the current, some tips lifting.
+		const float draw_1 = _rand(0.1f, 0.35f);
+		const float draw_2 = rng.randf();
+		const float droop = draw_1 * (draw_2 < 0.5f ? 1.0f : -0.4f); // Laid on the stone by the current, some tips lifting.
 		LocalVector<Transform3D> fr = _stem_frames(p_base, p_length, droop, segs);
 		_add_stem(p_base, p_length, 0.0005f, 0.0003f, droop, segs, 0.0f);
 		const int n = int(p_length / 0.0026f);
@@ -404,7 +416,9 @@ void PlantGenerator::_build_river_moss() {
 	for (int i = 0; i < shoots; i++) {
 		// Held to the stone upstream of its middle, trailing over it, so the clump fits on a cobble's
 		// top (its reach from the origin is what the placement fits to the cap).
-		const Vector3 at(_rand(-0.035f, -0.01f), 0.002f, _rand(-0.025f, 0.025f));
+		const float draw_3 = _rand(-0.025f, 0.025f);
+		const float draw_4 = _rand(-0.035f, -0.01f);
+		const Vector3 at(draw_4, 0.002f, draw_3);
 		const float az = _rand(-0.4f, 0.4f) + at.z * 5.0f; // Fanning a little from the hold.
 		const float len = _rand(0.035f, 0.08f);
 		const LocalVector<Transform3D> fr = shoot(ws_base(az, _rand(0.06f, 0.2f), at), len);

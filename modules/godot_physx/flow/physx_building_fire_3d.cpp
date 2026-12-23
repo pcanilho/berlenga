@@ -1216,8 +1216,13 @@ void PhysXBuildingFire3D::_shatter(int p_room, Opening &r_opening) {
 			const Vector3 local = _face_point(r, r_opening.face, r_opening.rect.position + mid) + _face_normal(r_opening.face) * 0.05f;
 			rb->set_global_transform(Transform3D(xf.basis * b, xf.xform(local)));
 			// Out with the fire's pressure (a metre or two a second near flashover), turning as it goes.
-			rb->set_linear_velocity(n * (hot ? 0.5f + 1.5f * _rand() : 0.2f * _rand()) + Vector3(0, -0.3f * _rand(), 0));
-			rb->set_angular_velocity(Vector3(_rand() - 0.5f, _rand() - 0.5f, _rand() - 0.5f) * 6.0f);
+			const float draw_1 = _rand();
+			const float draw_2 = hot ? 0.5f + 1.5f * _rand() : 0.2f * _rand();
+			rb->set_linear_velocity(n * draw_2 + Vector3(0, -0.3f * draw_1, 0));
+			const float draw_3 = _rand();
+			const float draw_4 = _rand();
+			const float draw_5 = _rand();
+			rb->set_angular_velocity(Vector3(draw_5 - 0.5f, draw_4 - 0.5f, draw_3 - 0.5f) * 6.0f);
 			shard_count++;
 		}
 	}
@@ -1323,7 +1328,9 @@ void PhysXBuildingFire3D::_update_roof(int p_room) {
 		rb->add_child(mi);
 		mi->set_transform(Transform3D(g.basis.orthonormalized().inverse() * g.basis, -box.get_center() * g.basis.get_scale()));
 		// It gives way at one end first.
-		rb->set_angular_velocity(Vector3(_rand() - 0.5f, 0.0f, _rand() - 0.5f) * 0.8f);
+		const float draw_1 = _rand();
+		const float draw_2 = _rand();
+		rb->set_angular_velocity(Vector3(draw_2 - 0.5f, 0.0f, draw_1 - 0.5f) * 0.8f);
 	}
 }
 

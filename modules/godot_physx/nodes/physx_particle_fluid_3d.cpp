@@ -1100,10 +1100,13 @@ void PhysXParticleFluid3D::spawn() {
 	for (int iy = 0; iy < counts.y && n < cap; iy++) {
 		for (int iz = 0; iz < counts.z && n < cap; iz++) {
 			for (int ix = 0; ix < counts.x && n < cap; ix++) {
+				const float draw_1 = Math::randf();
+				const float draw_2 = Math::randf();
+				const float draw_3 = Math::randf();
 				Vector3 local(
-						-half.x + (ix + 0.5f) * spacing + Math::randf() * jitter,
-						-half.y + (iy + 0.5f) * spacing + Math::randf() * jitter,
-						-half.z + (iz + 0.5f) * spacing + Math::randf() * jitter);
+						-half.x + (ix + 0.5f) * spacing + draw_3 * jitter,
+						-half.y + (iy + 0.5f) * spacing + draw_2 * jitter,
+						-half.z + (iz + 0.5f) * spacing + draw_1 * jitter);
 				w[n++] = xf.xform(local);
 			}
 		}
@@ -1119,7 +1122,10 @@ void PhysXParticleFluid3D::spawn() {
 // of jitter made the stream leave a round spout as a square column.
 static Vector3 _random_in_sphere() {
 	for (int k = 0; k < 16; k++) {
-		const Vector3 j(Math::randf() * 2.0f - 1.0f, Math::randf() * 2.0f - 1.0f, Math::randf() * 2.0f - 1.0f);
+		const float draw_1 = Math::randf();
+		const float draw_2 = Math::randf();
+		const float draw_3 = Math::randf();
+		const Vector3 j(draw_3 * 2.0f - 1.0f, draw_2 * 2.0f - 1.0f, draw_1 * 2.0f - 1.0f);
 		if (j.length_squared() <= 1.0f) {
 			return j;
 		}
@@ -1879,7 +1885,10 @@ void PhysXParticleFluid3D::_editor_preview_step(double p_delta) {
 		if (respawn && budget > 0) {
 			budget--;
 			preview_age[i] = 0.0f;
-			const Vector3 j(Math::randf() * 2 - 1, Math::randf() * 2 - 1, Math::randf() * 2 - 1);
+			const float draw_1 = Math::randf();
+			const float draw_2 = Math::randf();
+			const float draw_3 = Math::randf();
+			const Vector3 j(draw_3 * 2 - 1, draw_2 * 2 - 1, draw_1 * 2 - 1);
 			if (jet) {
 				preview_pos[i] = j * emission_radius;
 				preview_vel[i] = emission_velocity + j * (emission_velocity.length() * 0.12f);

@@ -155,7 +155,10 @@ void ColorTransferGrade::_fit_distribution(const Vector<Vector3> &p_source, cons
 		for (int k = 0; k < 3; k++) {
 			Vector3 v;
 			do {
-				v = Vector3(rng.randfn(0.0, 1.0), rng.randfn(0.0, 1.0), rng.randfn(0.0, 1.0));
+				const double draw_1 = rng.randfn(0.0, 1.0);
+				const double draw_2 = rng.randfn(0.0, 1.0);
+				const double draw_3 = rng.randfn(0.0, 1.0);
+				v = Vector3(draw_3, draw_2, draw_1);
 				for (int j = 0; j < k; j++) {
 					v -= axis[j] * v.dot(axis[j]);
 				}

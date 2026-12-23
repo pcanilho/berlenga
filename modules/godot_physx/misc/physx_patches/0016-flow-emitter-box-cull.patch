@@ -1,0 +1,119 @@
+diff --git a/flow/source/nvflowext/shaders/EmitterBoxCS.hlsl b/flow/source/nvflowext/shaders/EmitterBoxCS.hlsl
+index c9e313c..fe15591 100644
+--- a/flow/source/nvflowext/shaders/EmitterBoxCS.hlsl
++++ b/flow/source/nvflowext/shaders/EmitterBoxCS.hlsl
+@@ -97,8 +97,32 @@ float computeCoverage(uint instanceIdx, float3 worldPos, float3 halfSize)
+     return inBox ? 1.f : 0.f;
+ }
+ 
++// The boxes of a block that reach this group's voxels, one bit each in list order: a block can hold hundreds
++// of small boxes (a terrain floor's tiles), and each voxel is inside a few of them at most.
++#define BOX_MASK_WORDS 32u
++#define BOX_MASK_BITS (BOX_MASK_WORDS * 32u)
++groupshared uint sboxMask[BOX_MASK_WORDS];
++
++// False only when computeCoverage() is 0 at every voxel whose centre lies in [vidxMin, vidxMax], sub-samples included.
++bool boxReachesVoxels(uint instanceIdx, float3 vidxMin, float3 vidxMax)
++{
++    float3 vidxToWorld = gInstanceParams[instanceIdx].vidxToWorld;
++    float3 center = 0.5f * (vidxMin + vidxMax) * vidxToWorld;
++    float3 extent = (0.5f * (vidxMax - vidxMin) + float3(0.25f, 0.25f, 0.25f)) * abs(vidxToWorld);
++    float4x4 worldToLocal = gInstanceParams[instanceIdx].worldToLocal;
++    float3 position = gInstanceParams[instanceIdx].position;
++    float3 halfSize = gInstanceParams[instanceIdx].halfSize;
++
++    float3 localCenter = mul(float4(center, 1.f), worldToLocal).xyz - position;
++    float3 localExtent = extent.x * abs(worldToLocal[0].xyz) + extent.y * abs(worldToLocal[1].xyz) + extent.z * abs(worldToLocal[2].xyz);
++    // Far from the origin the transform's terms cancel: allow for their rounding.
++    float3 rounding = 4e-6f * (abs(center.x) * abs(worldToLocal[0].xyz) + abs(center.y) * abs(worldToLocal[1].xyz) +
++        abs(center.z) * abs(worldToLocal[2].xyz) + abs(worldToLocal[3].xyz) + abs(position) + localExtent + halfSize);
++    return all(abs(localCenter) <= halfSize + localExtent + rounding);
++}
++
+ [numthreads(128, 1, 1)]
+-void main(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : SV_GroupID)
++void main(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : SV_GroupID, uint groupThreadIdx : SV_GroupIndex)
+ {
+     int3 threadIdx = NvFlowComputeThreadIdx(gParams.table, dispatchThreadID.x);
+     uint listIdx = groupID.y + gParams.blockIdxOffset;
+@@ -106,21 +130,74 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : SV_Group
+     uint blockIdx = gBlockIdx[listIdx];
+ 
+     int4 location = int4(0, 0, 0, 0);
+-    if (!NvFlowBlockIdxToLocation(gTable, gParams.table, blockIdx, location))
++    bool isValid = NvFlowBlockIdxToLocation(gTable, gParams.table, blockIdx, location);
++
++    uint2 range = gRange[listIdx];
++    uint rangeCount = isValid ? range.y - range.x : 0u;
++    bool useMask = rangeCount <= BOX_MASK_BITS;
++
++    // 128 consecutive threads fill a box of voxels: their index's low bits run from all 0 to all 1.
++    int3 vidxBase = location.xyz << gParams.table.blockDimBits;
++    float3 groupVidxMin = float3(vidxBase + NvFlowComputeThreadIdx(gParams.table, groupID.x * 128u)) + float3(0.5f, 0.5f, 0.5f);
++    float3 groupVidxMax = float3(vidxBase + NvFlowComputeThreadIdx(gParams.table, groupID.x * 128u + 127u)) + float3(0.5f, 0.5f, 0.5f);
++
++    if (groupThreadIdx < BOX_MASK_WORDS)
+     {
+-        return;
++        sboxMask[groupThreadIdx] = 0u;
++    }
++    GroupMemoryBarrierWithGroupSync();
++    if (useMask)
++    {
++        for (uint localIdx = groupThreadIdx; localIdx < rangeCount; localIdx += 128u)
++        {
++            uint instanceIdx = gInstanceId[range.x + localIdx];
++            if (gInstanceParams[instanceIdx].enabled != 0u && gInstanceParams[instanceIdx].layerAndLevel == location.w &&
++                boxReachesVoxels(instanceIdx, groupVidxMin, groupVidxMax))
++            {
++                InterlockedOr(sboxMask[localIdx >> 5u], 1u << (localIdx & 31u));
++            }
++        }
+     }
++    GroupMemoryBarrierWithGroupSync();
+ 
+-    uint2 range = gRange[listIdx];
++    if (!isValid)
++    {
++        return;
++    }
+ 
+-    int3 vidx = (location.xyz << gParams.table.blockDimBits) + threadIdx;
++    int3 vidx = vidxBase + threadIdx;
+     float3 vidxf = float3(vidx)+float3(0.5f, 0.5f, 0.5f);
+ 
+     bool valueFetched = false;
+     float4 value = float4(0.f, 0.f, 0.f, 0.f);
+-    for (uint rangeIdx = range.x; rangeIdx < range.y; rangeIdx++)
++    uint maskWordIdx = 0u;
++    uint maskWord = useMask ? sboxMask[0u] : 0u;
++    uint nextIdx = 0u;
++    while (true)
+     {
+-        uint instanceIdx = gInstanceId[rangeIdx];
++        // In list order, as each box blends over the ones before it.
++        uint localIdx = nextIdx;
++        if (useMask)
++        {
++            while (maskWord == 0u && maskWordIdx + 1u < BOX_MASK_WORDS)
++            {
++                maskWordIdx++;
++                maskWord = sboxMask[maskWordIdx];
++            }
++            if (maskWord == 0u)
++            {
++                break;
++            }
++            localIdx = 32u * maskWordIdx + firstbitlow(maskWord);
++            maskWord &= maskWord - 1u;
++        }
++        else if (nextIdx >= rangeCount)
++        {
++            break;
++        }
++        nextIdx = localIdx + 1u;
++
++        uint instanceIdx = gInstanceId[range.x + localIdx];
+         if (gInstanceParams[instanceIdx].enabled != 0u && gInstanceParams[instanceIdx].layerAndLevel == location.w)
+         {
+             float3 worldPos = gInstanceParams[instanceIdx].vidxToWorld * vidxf;

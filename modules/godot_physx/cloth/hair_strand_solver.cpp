@@ -28,6 +28,7 @@
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_device_binds.h"
 #include "servers/rendering/rendering_server.h"
+#include "servers/rendering/rendering_server_globals.h"
 
 namespace {
 // std140 Params in hair_strands.glsl: 7 vec4, 4 mat4, MAX_SPHERES vec4, 3 vec4 (SDF), 2 vec4 (volume),
@@ -628,6 +629,9 @@ void HairStrandSolverGPU::rt_step(Ref<HairStrandSolverGPU> p_self, PackedByteArr
 	}
 	rd->buffer_update(buf_params, 0, PARAMS_BYTES, params.ptr());
 
+	if (!local) {
+		RENDER_TIMESTAMP("Hair solve");
+	}
 	PassConstants pc = { MODE_STEP, 0.0f, 0.0f, 0 };
 	RD::ComputeListID cl = rd->compute_list_begin();
 	rd->compute_list_bind_compute_pipeline(cl, pipeline);
@@ -725,6 +729,8 @@ void HairStrandSolverGPU::rt_step(Ref<HairStrandSolverGPU> p_self, PackedByteArr
 	if (local) {
 		rd->submit();
 		rd->sync();
+	} else {
+		RENDER_TIMESTAMP("< Hair solve");
 	}
 }
 
