@@ -84,6 +84,8 @@ void vertex_shader(vec3 vertex_input,
 	// instance times the MultiMesh record it is drawn under. Any other draw is its own assembly: MODEL_MATRIX (the
 	// record's transform included), INSTANCE_CUSTOM.
 	mat4 assembly_matrix = model_matrix;
+	// ASSEMBLY_PART_MATRIX: a part record's own transform, in its owner's space. Identity for any other draw.
+	mat4 assembly_part_matrix = mat4(1.0);
 	vec4 assembly_custom = vec4(0.0);
 
 	if (sc_multimesh()) {
@@ -168,7 +170,9 @@ void vertex_shader(vec3 vertex_input,
 		if (ASSEMBLY_PART_COUNT != 0u) {
 			// Under the record: owner space to the record's, then the part record's own colour and custom data.
 			assembly_matrix = model_matrix * transpose(matrix);
-			matrix = assembly_part_rows() * matrix;
+			mat4 part_rows = assembly_part_rows();
+			assembly_part_matrix = transpose(part_rows);
+			matrix = part_rows * matrix;
 			uint o = vertex_assembly_part * ASSEMBLY_PART_STRIDE + 3u;
 			if (ASSEMBLY_PART_HAS_COLOR) {
 #ifdef COLOR_USED
@@ -178,6 +182,7 @@ void vertex_shader(vec3 vertex_input,
 			}
 			instance_custom = ASSEMBLY_PART_HAS_CUSTOM ? assembly_parts.data[o] : vec4(0.0);
 		} else if (ASSEMBLY_OWNER_SINGLE) {
+			assembly_part_matrix = transpose(matrix);
 			assembly_custom = vec4(0.0);
 		} else {
 			assembly_matrix = model_matrix * transpose(matrix);
@@ -929,9 +934,7 @@ void vertex_stage_main() {
 	global_time = scene_data_block.data.time;
 	global_prev_time = scene_data_block.prev_data.time;
 	global_previous_frame = false;
-#if defined(MODE_RENDER_DEPTH) && !defined(MODE_DUAL_PARABOLOID)
-	// The visibility resolve's normal-roughness version (VS_IN_FRAGMENT) only runs camera views: no cascades.
-#ifndef VS_IN_FRAGMENT
+#ifdef SHADOW_VIEWS_USED
 	if (sc_shadow_views()) {
 		// The cascade: from the culled record's slot for a GPU-culled MultiMesh, else from the instance's flags. Its
 		// scene data already maps the cascade onto its rectangle of the atlas; the clip planes keep it there.
@@ -968,14 +971,11 @@ void vertex_stage_main() {
 		gl_ClipDistance[3] = r.w * VS_POSITION.w - VS_POSITION.y;
 		return;
 	}
-#endif
 	shadow_view_interp = 0u;
-#ifndef VS_IN_FRAGMENT
 	gl_ClipDistance[0] = 1.0;
 	gl_ClipDistance[1] = 1.0;
 	gl_ClipDistance[2] = 1.0;
 	gl_ClipDistance[3] = 1.0;
-#endif
 #endif
 	vertex_shader(vertex,
 #ifdef NORMAL_USED
