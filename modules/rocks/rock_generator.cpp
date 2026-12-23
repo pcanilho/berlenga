@@ -876,7 +876,10 @@ Ref<ImporterMesh> RockGenerator::build_importer_mesh(Dictionary &r_meta) {
 	c = MIN(c, 1.0f);
 	LocalVector<RockPlane> planes;
 	auto jitter_dir = [&](const Vector3 &p_axis, float p_degrees) {
-		const Vector3 r(rng.randf() * 2.0f - 1.0f, rng.randf() * 2.0f - 1.0f, rng.randf() * 2.0f - 1.0f);
+		const float draw_1 = rng.randf();
+		const float draw_2 = rng.randf();
+		const float draw_3 = rng.randf();
+		const Vector3 r(draw_3 * 2.0f - 1.0f, draw_2 * 2.0f - 1.0f, draw_1 * 2.0f - 1.0f);
 		return (p_axis + r * Math::tan(Math::deg_to_rad(p_degrees))).normalized();
 	};
 	if ((family == FAMILY_SEA_STACK || family == FAMILY_CLIFF_PILLAR) || family == FAMILY_HOODOO || family == FAMILY_GOBLIN) {
@@ -989,7 +992,10 @@ Ref<ImporterMesh> RockGenerator::build_importer_mesh(Dictionary &r_meta) {
 		// A stack's: one to three dominant joint faces, steep, at any azimuth, cutting deep into one side.
 		const int count = family == FAMILY_CLIFF_PILLAR ? int(rng.randf() * 1.99f) : (family == FAMILY_SEA_STACK ? 1 + int(rng.randf() * 2.99f) : 4 + int(rng.randf() * 3.0f));
 		for (int k = 0; k < count; k++) {
-			Vector3 n((family == FAMILY_SEA_STACK || family == FAMILY_CLIFF_PILLAR) ? Math::abs(rng.randfn(0.0f, 0.15f)) : rng.randfn(0.0f, 1.0f), rng.randfn(0.0f, 1.0f) * (family == FAMILY_SEA_ARCH ? 0.5f : 1.0f), rng.randfn(0.0f, 1.0f));
+			const float draw_4 = rng.randfn(0.0f, 1.0f);
+			const float draw_5 = rng.randfn(0.0f, 1.0f);
+			const float draw_6 = (family == FAMILY_SEA_STACK || family == FAMILY_CLIFF_PILLAR) ? Math::abs(rng.randfn(0.0f, 0.15f)) : rng.randfn(0.0f, 1.0f);
+			Vector3 n(draw_6, draw_5 * (family == FAMILY_SEA_ARCH ? 0.5f : 1.0f), draw_4);
 			n = n.length_squared() > 1e-6f ? n.normalized() : Vector3(0, 0, 1);
 			// (A stack's face leans in toward the top: it takes more off up there and leaves the foot.)
 			if (family == FAMILY_CLIFF_PILLAR) {
@@ -1023,7 +1029,9 @@ Ref<ImporterMesh> RockGenerator::build_importer_mesh(Dictionary &r_meta) {
 		// and fresh tension fractures, and the block that goes leaves a scar).
 		const int breaks = 1 + int(rng.randf() * 1.99f);
 		for (int k = 0; k < breaks; k++) {
-			const Vector3 n = Vector3((rng.randf() - 0.5f) * 1.1f, (rng.randf() - 0.35f) * 0.3f, 1.0f).normalized();
+			const float draw_7 = rng.randf();
+			const float draw_8 = rng.randf();
+			const Vector3 n = Vector3((draw_8 - 0.5f) * 1.1f, (draw_7 - 0.35f) * 0.3f, 1.0f).normalized();
 			const float support = Math::abs(n.x) * a + Math::abs(n.y) * c + n.z;
 			planes.push_back({ n, support * (0.8f + 0.12f * rng.randf()), k == breaks - 1 && rng.randf() < 0.5f });
 		}
@@ -1044,7 +1052,10 @@ Ref<ImporterMesh> RockGenerator::build_importer_mesh(Dictionary &r_meta) {
 	// Secondary fractures: corner and edge cuts, fresh faces where the block broke when it fell or was struck.
 	const int cuts = (family == FAMILY_SEA_PLATFORM || landform) ? 0 : int(lith.extra_cuts * (family == FAMILY_ROCKFALL || family == FAMILY_SCREE ? 3.0f : 1.0f) * (0.5f + rng.randf()) + 0.5f);
 	for (int k = 0; k < cuts; k++) {
-		const Vector3 corner(a * (rng.randf() < 0.5f ? -1.0f : 1.0f), c * (rng.randf() < 0.5f ? -1.0f : 1.0f), rng.randf() < 0.5f ? -1.0f : 1.0f);
+		const float draw_9 = rng.randf();
+		const float draw_10 = rng.randf();
+		const float draw_11 = rng.randf();
+		const Vector3 corner(a * (draw_11 < 0.5f ? -1.0f : 1.0f), c * (draw_10 < 0.5f ? -1.0f : 1.0f), draw_9 < 0.5f ? -1.0f : 1.0f);
 		const Vector3 n = jitter_dir(corner.normalized(), 25.0f);
 		planes.push_back({ n, float(n.dot(corner) * ((family == FAMILY_ROCKFALL || family == FAMILY_SCREE) ? 0.45f + 0.3f * rng.randf() : 0.6f + 0.25f * rng.randf())), true });
 	}
@@ -1054,7 +1065,10 @@ Ref<ImporterMesh> RockGenerator::build_importer_mesh(Dictionary &r_meta) {
 	if (family == FAMILY_ROCKFALL || family == FAMILY_SCREE || family == FAMILY_CLIFF_BLOCK) {
 		const int through = (family == FAMILY_CLIFF_BLOCK ? 1 : 2) + int(rng.randf() * 2.99f);
 		for (int k = 0; k < through; k++) {
-			Vector3 n(rng.randfn(0.0f, 1.0f), rng.randfn(0.0f, 1.0f) * 0.6f, rng.randfn(0.0f, 1.0f));
+			const float draw_12 = rng.randfn(0.0f, 1.0f);
+			const float draw_13 = rng.randfn(0.0f, 1.0f);
+			const float draw_14 = rng.randfn(0.0f, 1.0f);
+			Vector3 n(draw_14, draw_13 * 0.6f, draw_12);
 			n = n.length_squared() > 1e-6f ? n.normalized() : Vector3(1, 0, 0);
 			// Support of the block along n, then cut back from it.
 			const float support = Math::abs(n.x) * a + Math::abs(n.y) * c + Math::abs(n.z);
@@ -1064,7 +1078,9 @@ Ref<ImporterMesh> RockGenerator::build_importer_mesh(Dictionary &r_meta) {
 	if (fragment_form == 3) {
 		// A wedge: one face cut steeply across the top, from near full height on one side to low on the other.
 		const float side = rng.randf() < 0.5f ? -1.0f : 1.0f;
-		const Vector3 n = Vector3(side * (0.8f + 0.5f * rng.randf()) * c / a, 1.0f, (rng.randf() - 0.5f) * 0.4f).normalized();
+		const float draw_15 = rng.randf();
+		const float draw_16 = rng.randf();
+		const Vector3 n = Vector3(side * (0.8f + 0.5f * draw_16) * c / a, 1.0f, (draw_15 - 0.5f) * 0.4f).normalized();
 		planes.push_back({ n, float(n.y * c * (0.15f + 0.25f * rng.randf()) + Math::abs(n.x) * a * 0.3f), true });
 	}
 	// Impact chips: conchoidal scoops off corners and edges (bed-load chipping, Novák-Szabó et al. 2018), fresh.
@@ -1072,7 +1088,10 @@ Ref<ImporterMesh> RockGenerator::build_importer_mesh(Dictionary &r_meta) {
 	LocalVector<RockScoop> scoops;
 	const int chips = chips_per_family[family] + int(rng.randf() * 2.0f);
 	for (int k = 0; k < chips; k++) {
-		Vector3 sp(a * (rng.randf() < 0.5f ? -1.0f : 1.0f), c * (rng.randf() < 0.5f ? -1.0f : 1.0f), rng.randf() < 0.5f ? -1.0f : 1.0f);
+		const float draw_17 = rng.randf();
+		const float draw_18 = rng.randf();
+		const float draw_19 = rng.randf();
+		Vector3 sp(a * (draw_19 < 0.5f ? -1.0f : 1.0f), c * (draw_18 < 0.5f ? -1.0f : 1.0f), draw_17 < 0.5f ? -1.0f : 1.0f);
 		sp[rng.rand() % 3] *= rng.randf() * 2.0f - 1.0f; // an edge as often as a corner
 		const Vector3 out = jitter_dir(sp.normalized(), 20.0f);
 		const float r = (0.3f + 0.5f * rng.randf()) * c;
@@ -1085,7 +1104,9 @@ Ref<ImporterMesh> RockGenerator::build_importer_mesh(Dictionary &r_meta) {
 		const float r = (0.25f + 0.25f * rng.randf()) * MIN(a, 1.0f);
 		const float depth = (0.08f + 0.1f * rng.randf()) * c;
 		const float big = r * 2.2f; // a large, shallow sphere: a pan with a flat floor and a sloping rim
-		const Vector3 at((rng.randf() - 0.5f) * a * 0.6f, c * 0.95f - depth + big, (rng.randf() - 0.5f) * 0.6f);
+		const float draw_20 = rng.randf();
+		const float draw_21 = rng.randf();
+		const Vector3 at((draw_21 - 0.5f) * a * 0.6f, c * 0.95f - depth + big, (draw_20 - 0.5f) * 0.6f);
 		scoops.push_back({ at, big });
 	}
 	// Partial cracks along the joint directions, open only near the surface (fresh rockfall and cliff blocks).
@@ -1249,7 +1270,15 @@ Ref<ImporterMesh> RockGenerator::build_importer_mesh(Dictionary &r_meta) {
 	if (family == FAMILY_GLACIAL) {
 		const int facets = 1 + int(rng.randf() * 1.99f);
 		for (int k = 0; k < facets; k++) {
-			Vector3 n = k == 0 ? jitter_dir(Vector3(0, -1, 0), 12.0f) : jitter_dir(Vector3(rng.randfn(0.0f, 1.0f), rng.randfn(0.0f, 0.4f), rng.randfn(0.0f, 1.0f)).normalized(), 5.0f);
+			Vector3 n;
+			if (k == 0) {
+				n = jitter_dir(Vector3(0, -1, 0), 12.0f);
+			} else {
+				const float side_z = rng.randfn(0.0f, 1.0f);
+				const float side_y = rng.randfn(0.0f, 0.4f);
+				const float side_x = rng.randfn(0.0f, 1.0f);
+				n = jitter_dir(Vector3(side_x, side_y, side_z).normalized(), 5.0f);
+			}
 			float support = -1e9f;
 			for (int z = 0; z < fine.nz; z++) {
 				for (int y = 0; y < fine.ny; y++) {
@@ -1306,7 +1335,9 @@ Ref<ImporterMesh> RockGenerator::build_importer_mesh(Dictionary &r_meta) {
 		}
 		// (A stack's beds dip plainly, 3 to 10 degrees: level courses on a column read as masonry.)
 		const float dip_k = (family == FAMILY_SEA_STACK || family == FAMILY_CLIFF_PILLAR) ? 2.8f : 1.0f;
-		const Vector3 dip = (Vector3(0.0f, 0.0f, (rng.randf() - 0.5f) * 0.12f) + (bed_axis == 0 ? Vector3(0, (rng.randf() - 0.5f) * 0.12f, 0) : Vector3((rng.randf() - 0.5f) * 0.12f, 0, 0))) * dip_k;
+		const Vector3 draw_22 = bed_axis == 0 ? Vector3(0, (rng.randf() - 0.5f) * 0.12f, 0) : Vector3((rng.randf() - 0.5f) * 0.12f, 0, 0);
+		const float draw_23 = rng.randf();
+		const Vector3 dip = (Vector3(0.0f, 0.0f, (draw_23 - 0.5f) * 0.12f) + draw_22) * dip_k;
 		const float step_w = 0.75f * h;
 		// The recess at p: its bed's, eased into the neighbours' over a cell, varying along the bed, and hard beds
 		// broken back here and there where a block fell out of the lip.
@@ -1394,7 +1425,10 @@ Ref<ImporterMesh> RockGenerator::build_importer_mesh(Dictionary &r_meta) {
 				NotchCave nc;
 				nc.out = out;
 				nc.side = Vector3(0.0f, -out.z, out.y);
-				nc.r = Vector3((0.18f + 0.15f * lrng.randf()) * c, (0.3f + 0.2f * lrng.randf()) * c, (0.14f + 0.12f * lrng.randf()) * c);
+				const float draw_24 = lrng.randf();
+				const float draw_25 = lrng.randf();
+				const float draw_26 = lrng.randf();
+				nc.r = Vector3((0.18f + 0.15f * draw_26) * c, (0.3f + 0.2f * draw_25) * c, (0.14f + 0.12f * draw_24) * c);
 				nc.c = Vector3(notch_x - 0.2f * notch_w, 0.0f, 0.0f) + out * reach * (0.78f + 0.1f * lrng.randf());
 				notch_caves.push_back(nc);
 			}
@@ -1429,7 +1463,9 @@ Ref<ImporterMesh> RockGenerator::build_importer_mesh(Dictionary &r_meta) {
 			for (int k = 0; k < count; k++) {
 				const float th = rng.randf() * float(Math::TAU);
 				const Vector3 n = Vector3((rng.randf() - 0.5f) * 0.3f, Math::cos(th), Math::sin(th)).normalized();
-				const float off = (0.3f + 0.35f * rng.randf()) * (rng.randf() < 0.5f ? -1.0f : 1.0f) * Math::sqrt(c * c * n.y * n.y + n.z * n.z);
+				const float draw_27 = rng.randf();
+				const float draw_28 = rng.randf();
+				const float off = (0.3f + 0.35f * draw_27) * (draw_28 < 0.5f ? -1.0f : 1.0f) * Math::sqrt(c * c * n.y * n.y + n.z * n.z);
 				joints.push_back({ n, off, MAX(0.06f * c, 2.5f * h), 0.5f * c, x_lo + (0.4f + 0.35f * rng.randf()) * (x_hi - x_lo) });
 			}
 		}
@@ -1458,7 +1494,9 @@ Ref<ImporterMesh> RockGenerator::build_importer_mesh(Dictionary &r_meta) {
 			for (int k = 0; k < count; k++) {
 				const float r = 0.25f + 0.35f * rng.randf();
 				const float depth = (0.25f + 0.25f * rng.randf()) * c;
-				pools.push_back({ Vector3((rng.randf() - 0.5f) * 1.6f * a, extent.y + r - depth, (rng.randf() - 0.5f) * 1.4f), r });
+				const float draw_29 = rng.randf();
+				const float draw_30 = rng.randf();
+				pools.push_back({ Vector3((draw_30 - 0.5f) * 1.6f * a, extent.y + r - depth, (draw_29 - 0.5f) * 1.4f), r });
 			}
 		}
 		const float near = ((family == FAMILY_SEA_STACK || family == FAMILY_CLIFF_PILLAR) ? 1.2f : 0.5f) * c;
@@ -1803,7 +1841,10 @@ Ref<ImporterMesh> RockGenerator::build_importer_mesh(Dictionary &r_meta) {
 				knot_rec.push_back((soft ? 0.14f + 0.2f * rng.randf() : 0.0f) * c); // a soft bed's groove depth
 				knot_az.push_back(rng.randf() * float(Math::TAU));
 				soft = rng.randf() < 0.75f ? !soft : soft;
-				b += 0.2f + 1.1f * rng.randf() * rng.randf() + 0.1f * rng.randf(); // thin and thick beds
+				const float draw_31 = rng.randf();
+				const float draw_32 = rng.randf();
+				const float draw_33 = rng.randf();
+				b += 0.2f + 1.1f * draw_31 * draw_32 + 0.1f * draw_33; // thin and thick beds
 			}
 		}
 		// Fin (Arches, Entrada and Navajo sandstone): a wall between two joints, its top and ends rounded by sheet wash,
@@ -1884,7 +1925,10 @@ Ref<ImporterMesh> RockGenerator::build_importer_mesh(Dictionary &r_meta) {
 			float px = -0.7f * a + 0.4f * a * rng.randf();
 			const float pz = (rng.randf() - 0.5f) * 0.6f;
 			for (int k = 0; k < count && px < 0.8f * a; k++) {
-				const float r = 0.14f + 0.36f * rng.randf() * rng.randf() + 0.08f * rng.randf();
+				const float draw_34 = rng.randf();
+				const float draw_35 = rng.randf();
+				const float draw_36 = rng.randf();
+				const float r = 0.14f + 0.36f * draw_34 * draw_35 + 0.08f * draw_36;
 				const float depth = MIN(r * (0.8f + 1.4f * rng.randf()), 1.7f * c);
 				potholes.push_back({ px + r, pz + (rng.randf() - 0.5f) * 0.25f, r, depth });
 				px += 2.0f * r * (0.75f + 0.8f * rng.randf()); // under 1: breached into the next
@@ -1903,7 +1947,9 @@ Ref<ImporterMesh> RockGenerator::build_importer_mesh(Dictionary &r_meta) {
 				const float r = 0.08f + 0.12f * rng.randf();
 				const float depth = (0.15f + 0.2f * rng.randf()) * c;
 				const float big = r * 2.5f; // flat-floored: a large shallow sphere
-				pans.push_back({ Vector3((rng.randf() - 0.5f) * 1.8f * a, y_top + big - depth, (rng.randf() - 0.5f) * 1.8f), big });
+				const float draw_37 = rng.randf();
+				const float draw_38 = rng.randf();
+				pans.push_back({ Vector3((draw_38 - 0.5f) * 1.8f * a, y_top + big - depth, (draw_37 - 0.5f) * 1.8f), big });
 			}
 		}
 		for (int z = 0; z < fine.nz; z++) {
@@ -2127,13 +2173,21 @@ Ref<ImporterMesh> RockGenerator::build_importer_mesh(Dictionary &r_meta) {
 		const int nl = 7 + int(rng.randf() * 5.0f);
 		for (int k = 0; k < nl; k++) {
 			const float r = (0.3f + 0.22f * rng.randf()) * MIN(c * 1.6f, 1.0f);
-			lobes.push_back({ Vector3((rng.randf() - 0.5f) * 1.6f * MAX(a - r, 0.0f), (rng.randf() - 0.6f) * 0.8f * c, (rng.randf() - 0.5f) * 1.6f * MAX(1.0f - r, 0.0f)), r });
+			const float draw_39 = rng.randf();
+			const float draw_40 = rng.randf();
+			const float draw_41 = rng.randf();
+			lobes.push_back({ Vector3((draw_41 - 0.5f) * 1.6f * MAX(a - r, 0.0f), (draw_40 - 0.6f) * 0.8f * c, (draw_39 - 0.5f) * 1.6f * MAX(1.0f - r, 0.0f)), r });
 		}
 		LocalVector<RockScoop> vugs;
 		const int nv = 30 + int(rng.randf() * 20.0f);
 		for (int k = 0; k < nv; k++) {
-			const Vector3 dir = Vector3(rng.randf() - 0.5f, (rng.randf() - 0.3f) * 0.8f, rng.randf() - 0.5f).normalized();
-			const float r = (0.015f + 0.04f * rng.randf() * rng.randf()) * MAX(c, 0.4f);
+			const float draw_42 = rng.randf();
+			const float draw_43 = rng.randf();
+			const float draw_44 = rng.randf();
+			const Vector3 dir = Vector3(draw_44 - 0.5f, (draw_43 - 0.3f) * 0.8f, draw_42 - 0.5f).normalized();
+			const float draw_45 = rng.randf();
+			const float draw_46 = rng.randf();
+			const float r = (0.015f + 0.04f * draw_45 * draw_46) * MAX(c, 0.4f);
 			vugs.push_back({ Vector3(dir.x * a, dir.y * c, dir.z) * (0.95f + 0.1f * rng.randf()), r });
 		}
 		for (int z = 0; z < fine.nz; z++) {
@@ -2300,8 +2354,13 @@ Ref<ImporterMesh> RockGenerator::build_importer_mesh(Dictionary &r_meta) {
 		for (int attempt = 0; attempt < target * 8 && placed < target; attempt++) {
 			const int f = attempt % faces;
 			// Round the cluster's middle: spread across the face and up and down it (the column's length).
-			const float az = face_az[f] + (trng.randf() + trng.randf() + trng.randf() - 1.5f) * 1.2f;
-			const float hy = CLAMP(face_hy[f] + (trng.randf() + trng.randf() - 1.0f) * 0.45f * up_len, -0.45f * up_len, 0.38f * up_len);
+			const float draw_47 = trng.randf();
+			const float draw_48 = trng.randf();
+			const float draw_49 = trng.randf();
+			const float az = face_az[f] + (draw_47 + draw_48 + draw_49 - 1.5f) * 1.2f;
+			const float draw_50 = trng.randf();
+			const float draw_51 = trng.randf();
+			const float hy = CLAMP(face_hy[f] + (draw_50 + draw_51 - 1.0f) * 0.45f * up_len, -0.45f * up_len, 0.38f * up_len);
 			const Vector3 o0 = c0 + t_up * hy;
 			const Vector3 d = t_a1 * Math::cos(az) + t_a2 * Math::sin(az);
 			float t = 0.0f;
@@ -2337,7 +2396,10 @@ Ref<ImporterMesh> RockGenerator::build_importer_mesh(Dictionary &r_meta) {
 			// Nested hollows in the back wall and roof of the bigger ones.
 			const int nested = R > 5.0f * fine.h ? 1 + int(trng.randf() * 3.0f) : 0;
 			for (int m = 0; m < nested; m++) {
-				const Vector3 o = (t_a1 * (trng.randf() - 0.5f) + t_a2 * (trng.randf() - 0.5f) + t_up * (0.3f + 0.5f * trng.randf())) * R;
+				const float draw_52 = trng.randf();
+				const float draw_53 = trng.randf();
+				const float draw_54 = trng.randf();
+				const Vector3 o = (t_a1 * (draw_54 - 0.5f) + t_a2 * (draw_53 - 0.5f) + t_up * (0.3f + 0.5f * draw_52)) * R;
 				const float r2 = R * (0.3f + 0.15f * trng.randf());
 				if (r2 >= 2.0f * fine.h) {
 					hollows.push_back({ c - d * (0.55f * R) + o * 0.8f, r2 });
@@ -2400,7 +2462,9 @@ Ref<ImporterMesh> RockGenerator::build_importer_mesh(Dictionary &r_meta) {
 	const bool fresh_family = family == FAMILY_ROCKFALL || family == FAMILY_SCREE || family == FAMILY_CLIFF_BLOCK;
 	// Periodic marks finer than about five grid cells alias into combs and notches: no period below that.
 	const float min_period = 5.0f * hb;
-	const Vector3 striae_dir = Vector3(Math::cos(rng.randf() * float(Math::TAU)), 0.0f, Math::sin(rng.randf() * float(Math::TAU))).normalized();
+	const float draw_55 = rng.randf();
+	const float draw_56 = rng.randf();
+	const Vector3 striae_dir = Vector3(Math::cos(draw_56 * float(Math::TAU)), 0.0f, Math::sin(draw_55 * float(Math::TAU))).normalized();
 	const Vector3 striae_perp(-striae_dir.z, 0.0f, striae_dir.x);
 	const float bed_tilt = (rng.randf() - 0.5f) * 0.35f;
 	for (uint32_t k = 0; k < band.size(); k++) {
@@ -2804,7 +2868,10 @@ Ref<ImporterMesh> RockGenerator::build_importer_mesh(Dictionary &r_meta) {
 			Vector3 best;
 			float best_d = -1.0f;
 			for (int c = 0, found = 0; c < 400 && found < 6; c++) {
-				const Vector3 p = lo + Vector3(frng.randf(), frng.randf(), frng.randf()) * span;
+				const float draw_57 = frng.randf();
+				const float draw_58 = frng.randf();
+				const float draw_59 = frng.randf();
+				const Vector3 p = lo + Vector3(draw_59, draw_58, draw_57) * span;
 				if (fine.sample(p) > -2.0f * h) {
 					continue;
 				}

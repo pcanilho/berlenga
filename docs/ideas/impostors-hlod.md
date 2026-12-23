@@ -95,6 +95,13 @@ colours mean other things) stay merged, which keeps their look exactly.
    **per-tree crown tone** applies: a third atlas (RG, BC5) holds sky visibility and tone share, the impostor writes
    the same AO and hashes the same tone from each instance's position. Without these the far trees came out 1.8x too
    bright (the crown's inside is about a fifth as lit by the sky as its outside).
+   **Hashed cut** (23 Dec; every impostor but the plant shader's, whose cards grow with distance): a texel kept at a
+   coverage of one half loses a crown thinner than that at every mip, so a spruce one or two pixels wide was not drawn
+   at all and far conifer forests were bare hills. The pixel is kept with the chance of its coverage instead: hashed
+   alpha testing (Wyman and McGuire, "Hashed Alpha Testing", I3D 2017), the hash fixed to the quad in cells about a
+   pixel wide so it does not crawl, two octaves blended and their distribution flattened. The atlases' colour, sky light
+   and tone mips are coverage-weighted means (the colour in linear light; premultiplied averaging, Porter and Duff
+   1984): a plain mean counts the empty frame round a tree as black, and small far trees went nearly black.
    **Filtered light** (HLOD's impostors only; the vegetation fields keep theirs): a texel covers many leaves facing
    every way, and their mean normal points about at the viewer, so a crown lit by that normal shades flat and too
    dark or too bright with the sun's side. The bake keeps the mean normal's length k per texel (the shade atlas's

@@ -590,6 +590,7 @@ void RendererSceneCull::scenario_remove_viewport_visibility_mask(RID p_scenario,
 	uint64_t mask = scenario->viewport_visibility_masks[p_viewport];
 	scenario->used_viewport_visibility_bits &= ~mask;
 	scenario->viewport_visibility_masks.erase(p_viewport);
+	scenario->viewport_shadow_record_eyes.erase(p_viewport);
 }
 
 void RendererSceneCull::scenario_add_viewport_visibility_mask(RID p_scenario, RID p_viewport) {
@@ -827,6 +828,7 @@ void RendererSceneCull::instance_set_base(RID p_instance, RID p_base) {
 				geom->geometry_instance->set_layer_mask(instance->layer_mask);
 				geom->geometry_instance->set_pivot_data(instance->sorting_offset, instance->use_aabb_center);
 				geom->geometry_instance->set_lod_bias(instance->lod_bias);
+				geom->geometry_instance->set_lod_record_scale(instance->lod_record_scale);
 				geom->geometry_instance->set_motion_bound(instance->vertex_motion_bound);
 				geom->geometry_instance->set_transparency(instance->transparency);
 				geom->geometry_instance->set_use_baked_light(instance->baked_light);
@@ -959,9 +961,15 @@ void RendererSceneCull::_instance_update_parts(Instance *p_instance) {
 	const bool under_records = p_instance->base_type == RSE::INSTANCE_MULTIMESH;
 	const uint32_t group = MAX(uint32_t(p_instance->self.get_id()), 1u);
 	_instance_set_assembly_group(p_instance, group);
-	// The parts' far planes (mesh_set_parts_ray_planes()) are one more part, drawn by the path tracer only: under records
-	// it picks planes or parts per record, for a single instance per instance (a placed tree under HLOD3D, say).
+	// The parts' cards and far planes (mesh_set_parts_ray_cards(), mesh_set_parts_ray_planes()) are more parts, drawn
+	// by the path tracer only: under records it picks planes or parts per record, for a single instance per instance
+	// (a placed tree under HLOD3D, say). Cards come under records only.
 	Vector<RID> drawn = *parts;
+	const int drawn_parts = drawn.size();
+	const RID *cards = under_records ? mesh_ray_cards.getptr(mesh) : nullptr;
+	if (cards) {
+		drawn.push_back(*cards);
+	}
 	// Only where the renderer keeps ray-only parts out of raster (the one that path traces).
 	const RID *planes = scene_render->geometry_instance_supports_assembly_parts() ? mesh_ray_planes.getptr(mesh) : nullptr;
 	if (planes) {
@@ -979,7 +987,7 @@ void RendererSceneCull::_instance_update_parts(Instance *p_instance) {
 		part_instance->assembly_part = under_records ? mm : RID();
 		part_instance->assembly_single_owner = !under_records;
 		part_instance->assembly_owner_mesh = under_records ? RID() : mesh;
-		part_instance->ray_only = planes && i == drawn.size() - 1;
+		part_instance->ray_only = i >= drawn_parts;
 		part_instance->assembly_group = group;
 		instance_set_base(part, under_records ? p_instance->base : mm);
 		instance_set_layer_mask(part, p_instance->layer_mask);
@@ -1000,6 +1008,7 @@ void RendererSceneCull::_instance_update_parts(Instance *p_instance) {
 			instance_set_visibility_parent(part, p_instance->visibility_parent->self);
 		}
 		instance_geometry_set_lod_bias(part, p_instance->lod_bias);
+		instance_geometry_set_lod_record_scale(part, p_instance->lod_record_scale);
 		if (p_instance->transmittance_shadow_density > 0.0f) {
 			instance_geometry_set_transmittance_shadow_density(part, p_instance->transmittance_shadow_density);
 		}
@@ -1062,6 +1071,19 @@ void RendererSceneCull::mesh_set_parts_ray_planes(RID p_mesh, RID p_planes, floa
 	}
 }
 
+void RendererSceneCull::mesh_set_parts_ray_cards(RID p_mesh, RID p_cards, float p_error) {
+	const bool valid = p_cards.is_valid() && p_error > 0.0f && RSG::utilities->get_base_type(p_cards) == RSE::INSTANCE_MULTIMESH;
+	if (valid) {
+		mesh_ray_cards[p_mesh] = p_cards;
+	} else {
+		mesh_ray_cards.erase(p_mesh);
+	}
+	RSG::mesh_storage->mesh_set_parts_ray_cards(p_mesh, valid ? p_cards : RID(), valid ? p_error : 0.0f);
+	if (mesh_parts.has(p_mesh)) {
+		_mesh_parts_changed(p_mesh);
+	}
+}
+
 void RendererSceneCull::_mesh_parts_changed(RID p_mesh) {
 	// Instances already drawing the mesh take the new parts.
 	const LocalVector<RID> owned = instance_owner.get_owned_list();
@@ -1091,6 +1113,7 @@ TypedArray<RID> RendererSceneCull::mesh_get_parts(RID p_mesh) const {
 void RendererSceneCull::mesh_parts_free(RID p_mesh) {
 	mesh_parts.erase(p_mesh);
 	mesh_ray_planes.erase(p_mesh);
+	mesh_ray_cards.erase(p_mesh);
 }
 
 void RendererSceneCull::instance_set_scenario(RID p_instance, RID p_scenario) {
@@ -2063,6 +2086,22 @@ void RendererSceneCull::instance_geometry_set_lod_bias(RID p_instance, float p_l
 		InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(instance->base_data);
 		ERR_FAIL_NULL(geom->geometry_instance);
 		geom->geometry_instance->set_lod_bias(p_lod_bias);
+	}
+}
+
+void RendererSceneCull::instance_geometry_set_lod_record_scale(RID p_instance, float p_scale) {
+	Instance *instance = instance_owner.get_or_null(p_instance);
+	ERR_FAIL_NULL(instance);
+	for (const RID &part : instance->part_instances) { // Mesh parts hang under the same records.
+		instance_geometry_set_lod_record_scale(part, p_scale);
+	}
+
+	instance->lod_record_scale = p_scale;
+
+	if ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK && instance->base_data) {
+		InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(instance->base_data);
+		ERR_FAIL_NULL(geom->geometry_instance);
+		geom->geometry_instance->set_lod_record_scale(p_scale);
 	}
 }
 
@@ -4293,6 +4332,23 @@ float RendererSceneCull::_visibility_record_slack(const Instance *p_instance) co
 	return float(p_instance->transformed_aabb.size.length()) * 0.5f;
 }
 
+// What a kept shadow layer's pages count of a caster besides its version: the eye its records are measured from, while
+// a range's edge may lie among them (elsewhere they are all in, or all out, from any eye near).
+uint32_t RendererSceneCull::_shadow_record_signature(const InstanceVisibilityData &p_vis_data) const {
+	if (!visibility_record_ranges || p_vis_data.record_slack <= 0.0f) {
+		return 0;
+	}
+	const float d = shadow_record_eye.distance_to(p_vis_data.position);
+	const bool begin = p_vis_data.range_begin > 0.0f && Math::abs(d - p_vis_data.range_begin) <= p_vis_data.range_begin_margin + p_vis_data.record_slack;
+	const bool end = p_vis_data.range_end > 0.0f && Math::abs(d - p_vis_data.range_end) <= p_vis_data.range_end_margin + p_vis_data.record_slack;
+	if (!begin && !end) {
+		return 0;
+	}
+	uint32_t h = hash_murmur3_one_real(shadow_record_eye.x, 1);
+	h = hash_murmur3_one_real(shadow_record_eye.y, h);
+	return hash_murmur3_one_real(shadow_record_eye.z, h);
+}
+
 template <bool p_fade_check>
 int RendererSceneCull::_visibility_range_check(InstanceVisibilityData &r_vis_data, const Vector3 &p_camera_pos, uint64_t p_viewport_mask) {
 	float dist = p_camera_pos.distance_to(r_vis_data.position);
@@ -4307,8 +4363,10 @@ int RendererSceneCull::_visibility_range_check(InstanceVisibilityData &r_vis_dat
 	}
 	if (visibility_record_ranges) {
 		// Its records pick their own form on the GPU: keep the cell while any record may be in range.
-		begin_offset -= r_vis_data.record_slack;
-		end_offset += r_vis_data.record_slack;
+		// Kept shadow layers measure the records from an eye up to a step behind.
+		const float slack = r_vis_data.record_slack > 0.0f ? r_vis_data.record_slack + SHADOW_RECORD_EYE_STEP : 0.0f;
+		begin_offset -= slack;
+		end_offset += slack;
 	}
 
 	if (r_vis_data.range_end > 0.0f && dist > r_vis_data.range_end + end_offset) {
@@ -4908,7 +4966,8 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 									// The instance and its update version (it counts every change to it or its base),
 									// so a page redraws when a still caster over it comes, goes or changes.
 									const uint32_t id_hash = hash_murmur3_one_64((uint64_t)idata.instance);
-									const uint64_t signature = (uint64_t(id_hash) << 32) | hash_murmur3_one_64(idata.instance->version, id_hash);
+									const uint32_t record_eye = idata.visibility_index == -1 ? 0 : _shadow_record_signature(cull_data.scenario->instance_visibility[idata.visibility_index]);
+									const uint64_t signature = (uint64_t(id_hash) << 32) | hash_murmur3_one_64(idata.instance->version, id_hash ^ record_eye);
 									cull_result.directional_shadows[j].cascade_still_casters[k].push_back({ idata.instance_geometry, _instance_bounds_aabb(cull_data.scenario->instance_aabbs[i]), signature });
 								}
 							} else if (cull_data.cull->shadows[j].cascades[k].masked) {
@@ -5161,6 +5220,15 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 			scenario_add_viewport_visibility_mask(scenario->self, p_viewport);
 		}
 
+		Vector3 *held = scenario->viewport_shadow_record_eyes.getptr(p_viewport);
+		if (!held) {
+			held = &scenario->viewport_shadow_record_eyes.insert(p_viewport, camera_position)->value;
+		} else if (held->distance_to(camera_position) > SHADOW_RECORD_EYE_STEP) {
+			*held = camera_position;
+		}
+		shadow_record_eye = *held;
+		scene_render->set_shadow_record_eye(shadow_record_eye);
+
 		VisibilityCullData visibility_cull_data;
 		visibility_cull_data.scenario = scenario;
 		visibility_cull_data.viewport_mask = scenario->viewport_visibility_masks[p_viewport];
@@ -5369,6 +5437,11 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 				rsd.receiver_near = c.receiver_near;
 				rsd.receiver_far = c.receiver_far;
 				rsd.soft_expand = c.soft_expand;
+				rsd.caster_planes.clear();
+				for (const Plane &plane : c.frustum.planes) {
+					rsd.caster_planes.push_back(plane);
+				}
+				light_culler->get_directional_cull_planes(i, j, rsd.caster_planes);
 				rsd.instances.merge_unordered(scene_cull_result.directional_shadows[i].cascade_geometry_instances[j]);
 				if (c.cached && light && cull.rt_enabled) {
 					// Path tracing draws no shadow map: the layer is not kept up to date, so it starts over after.

@@ -2660,7 +2660,7 @@ bodies' heights, the sources' inflow per cell (recomputed and compared, sent whe
 copy, as before. Streaming areas stay on the CPU (their edges trade water with sleeping tiles every substep).
 `LiveWaterGPU` holds the device objects (render thread), as GroundRipplesGPU does.
 
-- Setting `physics/physx_3d/water/live_water_gpu`, off until timed on a GPU (then on by default if it holds).
+- Setting `physics/physx_3d/water/live_water_gpu`, on since 23 Dec; the 4090 still has to time it.
   `is_solving_on_gpu()`; with no rendering device (`--headless`) it solves on the CPU.
 - Parity (lavapipe, dam break, 158 x 158 cells, 200 ticks, `BERLENGA_LIVE_WATER_GPU_SYNC=1` so both step from the
   same water): every depth identical (max difference 0.0 m), loss 210.075 vs 210.082 m^3 (summation order).
@@ -4479,7 +4479,7 @@ tick built, as before. Everything that rebuilds a grid the compute reads (shore 
 caches, wave obstacles, the next tick) waits for it first. Wakes are read through their own locked caches, and
 nodes are freed only after process. Off, the tick builds and hands over in place, as before.
 
-### Step 2 (built 14 Dec, `breakers_gpu`, off until the 4090): the lips bent on the GPU
+### Step 2 (built 14 Dec, `breakers_gpu`, on since 23 Dec): the lips bent on the GPU
 
 The lips are already drawn with the water shader (`BREAKER_LIP`), which has the whole surface height (cascades,
 wakes, reflections, shore waves) and the shore wave field (`shore_wave_tex_*`). So the lip can be a fixed mesh of

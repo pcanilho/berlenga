@@ -131,23 +131,37 @@ void PhysXFirebrands::release(float p_count, const LocalVector<Release> &p_point
 			// velocity, too heavy for the column to hold (cylinders of 1 to 3 cm: 6 to 12 m/s, Tohidi et al. 2015),
 			// and glows on the ground for a minute or two.
 			const float d = p_points[k].twig * (0.6f + 0.8f * _rand());
-			b.p = p_points[k].position + Vector3((_rand() - 0.5f) * 0.6f, (_rand() - 0.5f) * 0.6f, (_rand() - 0.5f) * 0.6f);
-			b.v = Vector3((_rand() - 0.5f) * 0.6f, -0.5f * _rand(), (_rand() - 0.5f) * 0.6f);
+			const float draw_1 = _rand();
+			const float draw_2 = _rand();
+			const float draw_3 = _rand();
+			b.p = p_points[k].position + Vector3((draw_3 - 0.5f) * 0.6f, (draw_2 - 0.5f) * 0.6f, (draw_1 - 0.5f) * 0.6f);
+			const float draw_4 = _rand();
+			const float draw_5 = _rand();
+			const float draw_6 = _rand();
+			b.v = Vector3((draw_6 - 0.5f) * 0.6f, -0.5f * draw_5, (draw_4 - 0.5f) * 0.6f);
 			b.vt = MIN(3.0f + 350.0f * d, 12.0f);
 			b.life = MIN(30.0f + 3000.0f * d * (0.7f + 0.6f * _rand()), 120.0f);
 			b.n = per;
 			brands.push_back(b);
 			continue;
 		}
-		b.p = p_points[k].position + Vector3((_rand() - 0.5f) * 0.3f, _rand() * 0.3f, (_rand() - 0.5f) * 0.3f);
+		const float draw_7 = _rand();
+		const float draw_8 = _rand();
+		const float draw_9 = _rand();
+		b.p = p_points[k].position + Vector3((draw_9 - 0.5f) * 0.3f, draw_8 * 0.3f, (draw_7 - 0.5f) * 0.3f);
 		// Thrown up into the plume; the gas carries it from there.
-		b.v = Vector3((_rand() - 0.5f) * 1.0f, 1.5f + _rand() * 2.5f, (_rand() - 0.5f) * 1.0f);
+		const float draw_10 = _rand();
+		const float draw_11 = _rand();
+		const float draw_12 = _rand();
+		b.v = Vector3((draw_12 - 0.5f) * 1.0f, 1.5f + draw_11 * 2.5f, (draw_10 - 0.5f) * 1.0f);
 		if (p_flow) {
 			b.v += p_flow->sample_velocity(b.p);
 		}
 		// Bark and twig flakes of 2 to 10 mm: falling at 2 to 6 m/s (Tohidi et al. 2015), glowing for about 10 to 50 s
 		// (Tarifa et al. 1965: burnout time grows with size).
-		const float d = 0.002f + 0.008f * _rand() * _rand();
+		const float draw_13 = _rand();
+		const float draw_14 = _rand();
+		const float d = 0.002f + 0.008f * draw_13 * draw_14;
 		b.vt = 2.0f + 400.0f * d + _rand();
 		b.life = 6.0f + 4500.0f * d * (0.7f + 0.6f * _rand());
 		b.n = per;

@@ -128,6 +128,12 @@ void vertex_shader(vec3 vertex_input,
 			pcolor += transforms.data[boffset + 3] * weight_attrib.w;
 #endif
 		}
+		// Four of a vertex's weights: less than 1 in all on a mesh that has eight.
+		float weight_total = max(matrix[3].w, 1e-6);
+		matrix /= weight_total;
+#ifdef COLOR_USED
+		pcolor /= weight_total;
+#endif
 
 		instance_custom = transforms.data[offset + 4];
 
@@ -298,6 +304,9 @@ void vertex_shader(vec3 vertex_input,
 #ifdef POINT_SIZE_USED
 	float point_size = 1.0;
 #endif
+#ifdef DISPLACEMENT_USED
+	float displacement = 0.0;
+#endif
 
 #ifdef BILLBOARD_RENDER_MODE_USED
 	billboard_apply_render_modes(modelview, modelview_normal, read_view_matrix, scene_data.main_cam_inv_view_matrix, inv_view_matrix, projection_matrix, instance_custom, OUTPUT_IS_MULTIVIEW);
@@ -324,10 +333,60 @@ void vertex_shader(vec3 vertex_input,
 #endif
 #endif
 
+#ifdef DISPLACEMENT_SPACING_USED
+#ifdef MODE_RT_CAPTURE
+	// The diced capture's point spacing at this point's distance (rt_rest_vertex is in view space).
+	float displacement_spacing = rt_capture_displacement_spacing(length(rt_rest_vertex));
+#ifdef DISPLACEMENT_MAX_USED
+	displacement_spacing *= rt_capture_off_view(rt_rest_vertex); // Only a bounded relief is split coarser off view.
+#endif
+#else
+	// A raster dice draw: the same spacing at the main camera's distance (the dice follows the camera; shadow views
+	// draw the camera's dice). Other draws displace at their own vertices.
+	float displacement_spacing = 0.0;
+	if (bool(instances.data[instance_index].flags & INSTANCE_FLAGS_DICED) || draw_call.assembly_band_base == ASSEMBLY_BAND_BASE_DICED) {
+		vec3 dsp_w = (model_matrix * vec4(vertex, 1.0)).xyz;
+		displacement_spacing = scene_data.dice_spacing_per_metre * distance(dsp_w, scene_data.main_cam_inv_view_matrix[3].xyz) + scene_data.dice_spacing;
+#ifdef DISPLACEMENT_MAX_USED
+		displacement_spacing *= dice_off_view((dsp_w - scene_data.main_cam_inv_view_matrix[3].xyz) * mat3(scene_data.main_cam_inv_view_matrix), scene_data.dice_view_sides, scene_data.dice_off_view_scale);
+#endif
+	}
+#endif
+#endif
+
 	global_previous_vertex = vertex; // PREVIOUS_VERTEX: rigid motion only, where vertex() leaves it.
 	{
 #CODE : VERTEX
 	}
+
+#ifdef DISPLACEMENT_USED
+	// DISPLACEMENT raises the point along its normal, in vertex()'s space (the path tracer dices it finer).
+	vec3 displacement_dir = normalize(normal_highp);
+#ifdef DISPLACEMENT_MAX_USED
+	// The material's displacement_max uniform bounds its relief: it eases out as that bound shrinks to a pixel, where
+	// the dicer stops splitting edges, so no line shows between tessellated and plain ground (Unreal's
+	// FDisplacementFadeRange). The main camera's distance in every pass, as the dicing's.
+	{
+#if defined(SKIP_TRANSFORM_USED)
+		vec3 fade_point = (inv_view_matrix * vec4(vertex, 1.0)).xyz;
+		float fade_bound = material.m_displacement_max;
+#elif defined(VERTEX_WORLD_COORDS_USED)
+		vec3 fade_point = vertex;
+		float fade_bound = material.m_displacement_max;
+#else
+		vec3 fade_point = (model_matrix * vec4(vertex, 1.0)).xyz;
+		float fade_bound = material.m_displacement_max * length(mat3(model_matrix) * displacement_dir);
+#endif
+#ifdef MODE_RT_CAPTURE
+		displacement *= rt_capture_displacement_fade(fade_bound, length(rt_rest_vertex));
+#else
+		displacement *= displacement_fade(fade_bound, distance(fade_point, scene_data.main_cam_inv_view_matrix[3].xyz),
+				vec2(scene_data.dice_pixel_per_metre, scene_data.dice_pixel), vec2(scene_data.dice_fade_scale, scene_data.dice_fade_bias));
+#endif
+	}
+#endif
+	vertex += displacement_dir * displacement;
+#endif
 
 	float roughness = roughness_highp;
 #ifdef NORMAL_USED

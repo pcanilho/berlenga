@@ -90,5 +90,7 @@ Error ResourceImporterImage::import(ResourceUID::ID p_source_id, const String &p
 	//SAVE the actual image
 	f->store_buffer(data.ptr(), len);
 
+	const Error err = f->finish_write();
+	ERR_FAIL_COND_V_MSG(err != OK, err, vformat("Could not write all of '%s.image' (is the disk full?).", p_save_path));
 	return OK;
 }
