@@ -1,0 +1,3 @@
+### Fixed
+
+- Path tracing: no crash ("Index p_index is out of bounds") when path tracing goes on after a pause of more than 120 frames with swaying plants that trace their tetrahedral cages. The cages were freed right after the view had chosen to keep the slots that use them.

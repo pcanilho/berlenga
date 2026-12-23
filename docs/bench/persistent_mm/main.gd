@@ -5,7 +5,8 @@ extends Node3D
 #                   materials are edited, one is hidden and shown again, the camera moves, a mesh joins and another is
 #                   edited in place at the end.
 #                   cages: the only copies are tet-caged (a grove behind the camera, its shadows in view), so the slots
-#                   hold cage jobs alone; another plant's cage lands later
+#                   hold cage jobs alone; another plant's cage lands later. Then path tracing pauses for longer than an untraced
+#                   cage is kept, and goes on.
 #                   parts: tiles of plants drawn as parts under MultiMesh records (ArrayMesh.parts), with levels of detail
 #                   and far planes, half of them swaying. The camera goes from far to near and back, a leaf material is
 #                   edited: four stills side by side.
@@ -42,6 +43,8 @@ const WALK_STEP := 0.05
 const WALK_OFFSET := Vector3(5000, 0, 0)
 const REST_FAR := Vector3(0, 1.6, 7.5)
 const REST_NEAR := Vector3(0.4, 0.9, 1.0)
+const CAGES_PAUSE := 40 # Frame path tracing stops at in the cages scene, once both plants hold slots.
+const CAGES_RESUME := 180 # Past the 120 frames a cage outlives its last trace.
 
 var scene := "mixed"
 var out := ""
@@ -446,6 +449,8 @@ func _process(_delta: float) -> void:
 	n += 1
 	if scene == "cages" and n == 25:
 		_add_late_grove()
+	if scene == "cages" and (n == CAGES_PAUSE or n == CAGES_RESUME):
+		world.environment.pathtracing_enabled = n == CAGES_RESUME
 	if scene == "mixed":
 		if n == 25:
 			for m in mats:
@@ -493,7 +498,7 @@ func _process(_delta: float) -> void:
 			elif shots.size() == 3:
 				camera.position.z = PARTS_NEAR
 				mats[0].set_shader_parameter("col", EDITED)
-	if n == ({"rest": REST_SHOTS[-1] + 1, "walk": WALK_SHOTS[-1] + 1}.get(scene, 65)):
+	if n == ({"cages": CAGES_RESUME + 25, "rest": REST_SHOTS[-1] + 1, "walk": WALK_SHOTS[-1] + 1}.get(scene, 65)):
 		await RenderingServer.frame_post_draw
 		var image := get_viewport().get_texture().get_image()
 		image.convert(Image.FORMAT_RGB8)
