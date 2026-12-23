@@ -218,10 +218,22 @@ private:
 	bool paused = false; // the shader reads no page and nothing bakes (A/B within one launch); pages stay resident
 	// GPU page feedback (PageFeedbackRD; Call of Duty's terrain, Advances 2023): the pages the colour pass asked for.
 	// In view they come first; the distance rule's in-view pages only fill the slots left (prefetch).
+	static constexpr uint64_t FEEDBACK_KEEP = 90; // frames an ask is remembered
+	static constexpr uint64_t FEEDBACK_CELL_PIXELS = 64; // a readback samples one pixel in so many
 	struct FeedbackEntry {
 		float hits = 0.0f; // decayed count of the cells that asked for it
 		uint64_t seen = 0; // the frame of the last readback that had it
 	};
+	// The pixels a page not held has cost since it was first asked for: a full atlas gives it another asked-for page's
+	// place only once they would have paid for its bake (update()).
+	struct MissedEntry {
+		uint64_t pixels = 0; // shaded by the blend per pixel for want of it
+		uint64_t since = 0; // the frame it was first asked for
+		uint64_t seen = 0; // the frame it was last asked for
+	};
+	HashMap<uint64_t, MissedEntry> missed;
+	void _missed_add(uint64_t p_key, uint64_t p_pixels, uint64_t p_frames);
+	bool _missed_pays(uint64_t p_key) const;
 	bool feedback = true;
 	bool relief = false; // the material displaces by the pages' relief: the coarser pages it reads are wanted too
 	// The ledges' horizons toward the sun in the pages (TerrainMaterial3D cliff_self_shadow): the pages with steep

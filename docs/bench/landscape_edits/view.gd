@@ -220,6 +220,22 @@ func _initialize() -> void:
 			after += vt.get_baked_last_frame()
 		print("VT pages baked in 120 frames: %d with nothing changing, %d after the edit" % [idle, after])
 	await _settle("after")
+	# --still=N: pages baked over N more frames of the settled view. Any is a page that lost its slot to another one: with
+	# a pool smaller than the pages asked for (rendering/terrain/virtual_texture/cache_pages) they must not trade places.
+	# --wobble=PIXELS: the view turns by up to that many pixels from frame to frame, as in a hand; the feedback reads one
+	# pixel in 64, always the same ones in a view that never moves.
+	vt = land.get_virtual_texture()
+	if vt and args.has("still"):
+		var again := PackedInt32Array()
+		var turn := cam.rotation
+		for i in int(args["still"]):
+			if i % 30 == 0:
+				again.append(0)
+			var wobble := deg_to_rad(cam.fov) / get_root().size.y * float(args.get("wobble", "0"))
+			cam.rotation = turn + Vector3(sin(i * 2.4), cos(i * 1.7), 0) * wobble
+			await RenderingServer.frame_post_draw
+			again[-1] += vt.get_baked_last_frame()
+		print("VT pages baked again with a still view, per 30 frames: %s; hit %.1f%% asked %d of %d slots" % [again, vt.get_feedback_held_share() * 100.0, vt.get_feedback_count(), vt.get_capacity()])
 	get_root().get_texture().get_image().save_png("%s/crater_after_%s.png" % [out, tag])
 	# --sun-turn=DEG: the sun goes round by DEG in steps of --sun-step a frame, a still as it stops (ledge shadows baked
 	# for an earlier sun), then one settled.
