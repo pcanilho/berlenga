@@ -11773,8 +11773,8 @@ static func _frame_gen_report(frame_gen: bool, mean_ms: float, start: Vector2i =
 	if Engine.has_singleton("Streamline"):
 		var sl = Engine.get_singleton("Streamline")
 		var st: Dictionary = sl.get_frame_generation_state()
-		driver = " driver_profile=%s driver_blocks=%s smooth_motion=%s smooth_motion_loaded=%s" % [
-				st.get("driver_profile", "?"), st.get("driver_blocks", "?"), st.get("smooth_motion", "?"), st.get("smooth_motion_loaded", "?")]
+		driver = " driver_profile=%s driver_blocks=%s smooth_motion=%s smooth_motion_loaded=%s in_front=%s" % [
+				st.get("driver_profile", "?"), st.get("driver_blocks", "?"), st.get("smooth_motion", "?"), st.get("smooth_motion_loaded", "?"), st.get("window_in_front", "?")]
 		if st.get("active", false):
 			multiplier = int(st.get("multiplier", 2))
 			status = int(st.get("status", -1))
