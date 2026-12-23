@@ -51,7 +51,8 @@ sample mode 3, so no new flag bit), timed as `PT Light Grid Reach`, `Bounce` and
    counts as every slice.
 2. `RT_PASS_GRID_BOUNCE`: each block of cells takes one ray for the sky and the light bounced off the scene, from a
    random point in the block in a random direction, its hit reordered before it is shaded.
-   `transparent_lighting/bounce_block` sets the block: 1, 2 (default) or 4 cells a side, so 2 is an eighth of the rays.
+   `transparent_lighting/bounce_block` sets the block: 1 (default), 2 or 4 cells a side, so 2 is an eighth of the rays. Above 1
+   the light can cross a thin wall by up to a block and blurs next to glowing surfaces, so it is off.
 3. `RT_PASS_GRID_CELLS`: each cell takes its sun and lamp rays as before, and the indirect light from the 8 blocks around
    it, weighted by distance. That average also carries less noise than the cell's own ray did.
 
