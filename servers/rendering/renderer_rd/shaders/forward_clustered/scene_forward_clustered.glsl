@@ -2281,6 +2281,7 @@ void fragment_shader(in SceneData scene_data) {
 					if (sc_use_directional_soft_shadows() && directional_lights.data[i].softshadow_angle > 0) {
 						uint blend_count = 0;
 						const uint blend_max = directional_lights.data[i].blend_splits ? 2 : 1;
+						const float tex_tan = directional_lights.data[i].softshadow_angle * directional_lights.data[i].soft_shadow_scale;
 
 						if (depth_z < directional_lights.data[i].shadow_split_offsets.x) {
 							vec4 v = vec4(vertex, 1.0);
@@ -2292,7 +2293,7 @@ void fragment_shader(in SceneData scene_data) {
 
 							// How far the edge of the sun's disc moves across the map over its whole depth.
 							vec2 tex_scale = directional_lights.data[i].uv_scale1 * (directional_lights.data[i].shadow_z_range.x * directional_lights.data[i].softshadow_angle);
-							shadow = sample_directional_soft_shadow(directional_shadow_atlas, pssm_coord.xyz, tex_scale * directional_lights.data[i].soft_shadow_scale, directional_lights.data[i].shadow_soft_reach.x / directional_lights.data[i].shadow_z_range.x, scene_data.taa_frame_count);
+							shadow = sample_directional_soft_shadow(directional_shadow_atlas, pssm_coord.xyz, tex_scale * directional_lights.data[i].soft_shadow_scale, directional_lights.data[i].shadow_soft_reach.x / directional_lights.data[i].shadow_z_range.x, tex_tan, scene_data.taa_frame_count);
 							blend_count++;
 						}
 
@@ -2306,7 +2307,7 @@ void fragment_shader(in SceneData scene_data) {
 
 							// How far the edge of the sun's disc moves across the map over its whole depth.
 							vec2 tex_scale = directional_lights.data[i].uv_scale2 * (directional_lights.data[i].shadow_z_range.y * directional_lights.data[i].softshadow_angle);
-							float s = sample_directional_soft_shadow(directional_shadow_atlas, pssm_coord.xyz, tex_scale * directional_lights.data[i].soft_shadow_scale, directional_lights.data[i].shadow_soft_reach.y / directional_lights.data[i].shadow_z_range.y, scene_data.taa_frame_count);
+							float s = sample_directional_soft_shadow(directional_shadow_atlas, pssm_coord.xyz, tex_scale * directional_lights.data[i].soft_shadow_scale, directional_lights.data[i].shadow_soft_reach.y / directional_lights.data[i].shadow_z_range.y, tex_tan, scene_data.taa_frame_count);
 
 							if (blend_count == 0) {
 								shadow = s;
@@ -2329,7 +2330,7 @@ void fragment_shader(in SceneData scene_data) {
 
 							// How far the edge of the sun's disc moves across the map over its whole depth.
 							vec2 tex_scale = directional_lights.data[i].uv_scale3 * (directional_lights.data[i].shadow_z_range.z * directional_lights.data[i].softshadow_angle);
-							float s = sample_directional_soft_shadow(directional_shadow_atlas, pssm_coord.xyz, tex_scale * directional_lights.data[i].soft_shadow_scale, directional_lights.data[i].shadow_soft_reach.z / directional_lights.data[i].shadow_z_range.z, scene_data.taa_frame_count);
+							float s = sample_directional_soft_shadow(directional_shadow_atlas, pssm_coord.xyz, tex_scale * directional_lights.data[i].soft_shadow_scale, directional_lights.data[i].shadow_soft_reach.z / directional_lights.data[i].shadow_z_range.z, tex_tan, scene_data.taa_frame_count);
 
 							if (blend_count == 0) {
 								shadow = s;
@@ -2352,7 +2353,7 @@ void fragment_shader(in SceneData scene_data) {
 
 							// How far the edge of the sun's disc moves across the map over its whole depth.
 							vec2 tex_scale = directional_lights.data[i].uv_scale4 * (directional_lights.data[i].shadow_z_range.w * directional_lights.data[i].softshadow_angle);
-							float s = sample_directional_soft_shadow(directional_shadow_atlas, pssm_coord.xyz, tex_scale * directional_lights.data[i].soft_shadow_scale, directional_lights.data[i].shadow_soft_reach.w / directional_lights.data[i].shadow_z_range.w, scene_data.taa_frame_count);
+							float s = sample_directional_soft_shadow(directional_shadow_atlas, pssm_coord.xyz, tex_scale * directional_lights.data[i].soft_shadow_scale, directional_lights.data[i].shadow_soft_reach.w / directional_lights.data[i].shadow_z_range.w, tex_tan, scene_data.taa_frame_count);
 
 							if (blend_count == 0) {
 								shadow = s;
