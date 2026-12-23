@@ -1943,6 +1943,12 @@ private:
 		uint64_t measured = 0; // Bytes of those entries.
 		bool over = false;
 	} capture_budget;
+	struct CaptureBudgetCandidate {
+		float distance_squared = 0.0f;
+		uint64_t bytes = 0;
+		bool operator<(const CaptureBudgetCandidate &p_other) const { return distance_squared < p_other.distance_squared; }
+	};
+	LocalVector<CaptureBudgetCandidate> capture_budget_candidates; // Storage kept from frame to frame.
 	void _update_capture_budget(const RenderDataRD *p_render_data);
 	void _update_capture_budget_records(const RenderDataRD *p_render_data);
 	void _measure_capture_memory(uint32_t p_frame);
