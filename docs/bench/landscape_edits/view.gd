@@ -3,7 +3,7 @@
 # Prints the VT pages baked over 120 frames with nothing changing and over the 120 after the edit (--edit-off=150 puts
 # the crater off the view's own pages: only the pages over it rebake).
 # xvfb-run -a godot --path docs/bench/landscape_edits --rendering-driver vulkan --script view.gd -- --out=DIR
-#     [--raster] [--snow=MM] [--spp=4] [--radius=5] [--plain] [--uplift=0.3] [--up=2.5 --back=3] [--lset=prop:value,...] [--edit-off=DX] [--scans=DIR] [--sea=y] [--vt-frames=300]
+#     [--raster] [--snow=MM] [--spp=4] [--radius=5] [--plain] [--uplift=0.3] [--up=2.5 --back=3] [--lset=prop:value,...] [--edit-off=DX] [--scans=DIR] [--sea=y] [--only-after] [--vt-frames=300]
 # (size: the engine's --resolution 960x540 before --script)
 extends SceneTree
 
@@ -155,12 +155,13 @@ func _initialize() -> void:
 	print("crater centre projects to %s of %s" % [cam.unproject_position(at), get_root().get_visible_rect().size])
 	var out: String = args.get("out", "/tmp")
 	var tag := "raster" if raster else "pt"
-	await _settle("before")
-	get_root().get_texture().get_image().save_png("%s/crater_before_%s.png" % [out, tag])
+	if not args.has("only-after"): # --only-after: the crater's still alone, in half the time
+		await _settle("before")
+		get_root().get_texture().get_image().save_png("%s/crater_before_%s.png" % [out, tag])
 	# Pages the VT bakes over 120 frames with nothing changing, then over the 120 after the edit.
 	var vt: TerrainVirtualTexture = land.get_virtual_texture()
 	var idle := 0
-	if vt:
+	if vt and not args.has("only-after"):
 		for i in 120:
 			await RenderingServer.frame_post_draw
 			idle += vt.get_baked_last_frame()
@@ -170,7 +171,7 @@ func _initialize() -> void:
 	ep.y = land.get_height(ep)
 	land.add_crater(ep, r)
 	land.flush_edits()
-	if vt:
+	if vt and not args.has("only-after"):
 		var after := 0
 		for i in 120:
 			await RenderingServer.frame_post_draw

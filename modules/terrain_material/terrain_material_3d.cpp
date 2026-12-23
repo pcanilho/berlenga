@@ -2112,11 +2112,12 @@ vec2 tm_cl_weights(vec3 n) {
 	return vec2(wt, wb);
 }
 // Tent-filtered over 1.5 times the relief's reach either way, as Landscape3D::_relief_weights_at (a fade within one
-// cell at a sharp cliff foot folded the surface).
+// cell at a sharp cliff foot folded the surface); none on soil an edit turned over, as there.
 vec2 tm_cl_weights_at(vec2 xz) {
+	float unturned = tm_unturned(vec3(xz.x, 0.0, xz.y));
 	float r = 2.625 * max(terrain_cliff_relief.x, terrain_bank_relief.x);
 	if (r < 0.25 * terrain_cliff_relief.y) {
-		return tm_cl_weights(tm_cl_land_n(xz));
+		return tm_cl_weights(tm_cl_land_n(xz)) * unturned;
 	}
 	vec2 w = vec2(0.0);
 	for (int j = 0; j < 3; j++) {
@@ -2125,7 +2126,7 @@ vec2 tm_cl_weights_at(vec2 xz) {
 			w += tm_cl_weights(tm_cl_land_n(xz + vec2(float(i) - 1.0, float(j) - 1.0) * 2.0 * r)) * t;
 		}
 	}
-	return w / 16.0;
+	return w * (unturned / 16.0);
 }
 )";
 	}
