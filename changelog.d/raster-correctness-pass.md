@@ -8,3 +8,4 @@
 - HLOD3D's far stand-ins keep a source's shadow off when it is off, and its MultiMesh instance colours.
 - Impostors baked from custom shaders use the shader's default for parameters that are not set.
 - Changing GrassField3D's wind response at run time also changes how far the other plants lean, and their shadows follow.
+- Lamps, decals and reflection probes reach the last pixel rows and columns of windows whose size is just past a multiple of 32.

@@ -29,7 +29,7 @@
 #                       Forward+ and Compatibility (sky, sun/omni/spot shadows, decal, MultiMesh ranges, a PREV_TIME
 #                       shader, fog, MSAA, SSAO, SDFGI), failing on any shader, uniform or render graph error, and on a
 #                       Mobile still that is mostly black or far from the Forward+ one (tools/mobile_smoke_compare.py);
-#                       then docs/bench/raster_switches: six scenes drawn with each raster speed-up they could upset off
+#                       then docs/bench/raster_switches: seven scenes drawn with each raster speed-up they could upset off
 #                       and on must match (tools/raster_switches.py);
 #                       then docs/bench/displaced_lod: surfaces a material raises keep every triangle under the cluster
 #                       LOD and the raster pages; then docs/bench/dice: a displaced MultiMesh diced from coarse copies
@@ -445,9 +445,9 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	# 23 Dec: kept sun shadows outlived a changed material, mesh or camera distance; the GPU culls and the visibility
 	# resolve cut what a material moves out of its box; contact shadows covered open ground in an orthographic view; the
 	# grass blades no cull had thinned were widened all the same; the camera cut-out's globals, set every frame, redrew
-	# the kept shadow of all it cuts. Each scene is drawn with its switches off and on.
+	# the kept shadow of all it cuts; no lamp reached the last pixel row of some picture heights. Each scene is drawn with its switches off and on.
 	r_fail=""
-	for run in "changes|sun_cache|45|--changes --shots=116,124,132,140,148,156,164,172,180,188" "cutout|sun_cache|60|--cutout --shots=100,130" \
+	for run in "changes|sun_cache|45|--changes --shots=116,124,132,140,148,156,164,172,180,188" "cutout|sun_cache|60|--cutout --shots=100,130" "edges|clusters|60|--edges --shots=20" \
 		"lifted|clusters,multimesh_culling,occlusion|50|--lifted --shots=20" "bare|contact_shadows|60|--bare --shots=20" \
 		"cases|visibility_resolve,resolve_and_software|60|--cases --shots=20" "blades|shadow_thinning,multimesh_culling|50|--blades=small --shots=20"; do
 		IFS='|' read -r name switches least bench_args <<<"$run"
@@ -460,7 +460,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	if [ -n "$r_fail" ]; then
 		result FAIL "smoke raster speed-ups:$r_fail (see $OUT/raster_*/)"
 	else
-		result PASS "smoke raster speed-ups (6 scenes the same with each speed-up on and off)"
+		result PASS "smoke raster speed-ups (7 scenes the same with each speed-up on and off)"
 	fi
 fi
 

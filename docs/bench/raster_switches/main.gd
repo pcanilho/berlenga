@@ -15,6 +15,8 @@
 #                    (two shrink as the camera nears, and the camera steps forward last)
 #   --cutout         still boxes cut round a player who walks behind them (the camera_cutout global moves every frame):
 #                    the cut-out leaves shadows whole, so once kept, no shadow is drawn again (the bench fails otherwise)
+#   --edges          ground under one lamp, in a window just past a multiple of the light clusters' 32 pixels both ways: the
+#                    lamp reaches the last row and column (the bench fails otherwise)
 #   --bare           open sunlit ground under an orthographic camera: no contact shadow falls anywhere
 #   --blades         patches of thin blades whose shadow the cull thins and their material widens to match: small patches
 #                    (never culled) in front, one large patch behind (--blades=small: without it)
@@ -71,6 +73,8 @@ func _ready() -> void:
 		_changing()
 	elif _args.has("cutout"):
 		_cut_out()
+	elif _args.has("edges"):
+		_edges()
 	elif _args.has("lifted"):
 		_lifted()
 	elif _args.has("bare"):
@@ -481,6 +485,30 @@ func _lifted() -> void:
 	add_child(many)
 
 
+func _edges() -> void:
+	get_window().size = Vector2i(385, 225)
+	_sun.visible = false
+	var ground := PlaneMesh.new()
+	ground.size = Vector2(60, 60)
+	_add(ground, _material(Color(0.7, 0.7, 0.7)), Vector3.ZERO)
+	var lamp := OmniLight3D.new()
+	lamp.position = Vector3(0, 6, 0)
+	lamp.omni_range = 40.0
+	lamp.light_energy = 6.0
+	add_child(lamp)
+
+
+# How much darker the picture's last row or column is than the one beside it.
+func _edge_step(image: Image) -> float:
+	var last := image.get_size() - Vector2i.ONE
+	var step := 0.0
+	for x in last.x:
+		step = maxf(step, image.get_pixel(x, last.y - 1).v - image.get_pixel(x, last.y).v)
+	for y in last.y:
+		step = maxf(step, image.get_pixel(last.x - 1, y).v - image.get_pixel(last.x, y).v)
+	return step
+
+
 func _bare() -> void:
 	var ground := PlaneMesh.new()
 	ground.size = Vector2(200, 200)
@@ -529,6 +557,10 @@ void fragment() { ALBEDO = vec3(0.3, 0.5, 0.2); }""" % [WIDTH, KEEP_MIN])
 
 
 func _place() -> void:
+	if _args.has("edges"):
+		_cam.position = Vector3(0, 10, 0)
+		_cam.rotation_degrees = Vector3(-90, 0, 0)
+		return
 	if _args.has("cutout"):
 		_cam.position = Vector3(0, 7, 6)
 		_cam.rotation_degrees = Vector3(-52, 0, 0)
@@ -577,8 +609,13 @@ func _process(_delta: float) -> void:
 	if _frame in _shots:
 		var f := _frame
 		await RenderingServer.frame_post_draw
-		get_viewport().get_texture().get_image().save_png("%s_%d.png" % [_args.get("out", "user://switch"), f])
+		var image := get_viewport().get_texture().get_image()
+		image.save_png("%s_%d.png" % [_args.get("out", "user://switch"), f])
 		if f == _shots[-1]:
+			if _args.has("edges"):
+				print("RASTER_SWITCHES edge step ", _edge_step(image), " at ", image.get_size())
+				if _edge_step(image) > 0.05:
+					push_error("The lamp does not reach the picture's last row or column")
 			if _args.has("cutout"):
 				var drawn := RenderingServer.viewport_get_render_info(get_viewport().get_viewport_rid(), RenderingServer.VIEWPORT_RENDER_INFO_TYPE_SHADOW, RenderingServer.VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME)
 				print("RASTER_SWITCHES shadow draws of the last frame: ", drawn)
