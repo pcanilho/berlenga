@@ -15,7 +15,7 @@
 # Environment: GODOT (the editor), ANDROID_TEMPLATE (android_debug.apk), ANDROID_HOME (platform-tools,
 # build-tools; emulator and IMAGE for "emulator"), JAVA_HOME.
 # A scene ends with "MOBILE_SMOKE done" or "PHONE_SCENE <name> PASS" (or FAIL or UNSUPPORTED, and why), saves user://<name>_<shot>.png and
-# user://<name>_report.json, and prints no errors.
+# user://<name>_report.json, and prints no errors. <name> is its folder's, without "phone_".
 # No --verbose: it makes the engine name its Vulkan objects, and the Android 16 emulator's driver crashes on that
 # (github.com/google/gfxstream/issues/199).
 # An emulator proves that the app starts, draws and fits in memory. Its times mean nothing.
@@ -24,7 +24,8 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 scene=${SCENE:-mobile_smoke}
 app=dev.berlenga.phonetest
-end="MOBILE_SMOKE done|PHONE_SCENE $scene (PASS|FAIL|UNSUPPORTED)"
+name=${scene#phone_}
+end="MOBILE_SMOKE done|PHONE_SCENE $name (PASS|FAIL|UNSUPPORTED)"
 image=${IMAGE:-system-images;android-36;google_apis;x86_64}
 adb=${ANDROID_HOME:-}/platform-tools/adb
 
@@ -123,12 +124,12 @@ do_run_ios() {
 	xcrun simctl io "$phone" screenshot "$out/screen.png" > /dev/null 2>&1 || true
 	kill $pid 2> /dev/null || true
 	data=$(xcrun simctl get_app_container "$phone" $app data)
-	cp "$data"/Documents/"$scene"_* "$out/" 2> /dev/null || true
+	cp "$data"/Documents/"$name"_* "$out/" 2> /dev/null || true
 	xcrun simctl delete "$phone" 2> /dev/null || true
 	grep -E "MOBILE_SMOKE|PHONE_SCENE|ERROR|Metal|Vulkan" "$out/log.txt" | cut -c1-300 | head -60 || true
 	[ ! -f "$out/memory.txt" ] || echo "most memory: $(sort -n "$out/memory.txt" | tail -1) KB"
 	grep -qE "$end" "$out/log.txt" || die "the app did not finish: stopped, or over $limit s"
-	! grep -q "PHONE_SCENE $scene FAIL" "$out/log.txt" || die "the scene failed"
+	! grep -q "PHONE_SCENE $name FAIL" "$out/log.txt" || die "the scene failed"
 	if grep -qE "^(SHADER |SCRIPT |USER )?ERROR" "$out/log.txt"; then
 		die "errors in the log"
 	fi
@@ -186,14 +187,14 @@ do_run() {
 	sleep 2
 	"$adb" exec-out screencap -p > "$out/screen.png" || true
 	kill $logger 2> /dev/null || true
-	for f in $("$adb" shell run-as $app ls files 2> /dev/null | tr -d '\r' | grep "^${scene}_"); do
+	for f in $("$adb" shell run-as $app ls files 2> /dev/null | tr -d '\r' | grep "^${name}_"); do
 		"$adb" exec-out run-as $app cat "files/$f" > "$out/$f"
 	done
-	grep -E "MOBILE_SMOKE|PHONE_SCENE|SHADER ERROR|USER ERROR| E godot" "$out/log.txt" | cut -c1-300 | head -60 || true
+	grep -E "MOBILE_SMOKE|PHONE_SCENE|E/godot" "$out/log.txt" | cut -c1-300 | head -60 || true
 	[ -f "$out/memory.txt" ] && echo "most memory: $(grep -oE '[0-9]+' "$out/memory.txt" | sort -n | tail -1) KB"
 	grep -qE "$end" "$out/log.txt" || die "the app did not finish: stopped, or over $limit s"
-	! grep -q "PHONE_SCENE $scene FAIL" "$out/log.txt" || die "the scene failed"
-	if grep -qE "SHADER ERROR| E godot *\([ 0-9]+\): (USER )?ERROR" "$out/log.txt"; then
+	! grep -q "PHONE_SCENE $name FAIL" "$out/log.txt" || die "the scene failed"
+	if grep -qE "E/godot *\([ 0-9]+\): ((SHADER|SCRIPT|USER) )?ERROR" "$out/log.txt"; then
 		die "errors in the log"
 	fi
 	echo "finished in $SECONDS s"

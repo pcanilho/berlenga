@@ -1,0 +1,73 @@
+# Berlenga: docs/bench/mobile_smoke in the iPhone simulator (tools/phone_test.sh). Proves that the iOS build
+# installs, starts, draws the right pictures and fits in memory. Not speed: the simulator draws on the Mac's graphics chip.
+name: Phone test (iPhone)
+on:
+  push:
+    branches: ["claude/phone-test-*"]
+    paths: [".github/workflows/phone-test-ios.yml", "docs/bench/mobile_smoke/**", "misc/dist/phone_test/**"]
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: phone-test-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ios:
+    name: iPhone simulator (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-26-intel]
+    env:
+      # A build-only release run: its macOS editor and its iOS template, which holds the simulator's libraries.
+      EDITOR: 17671845649
+      TEMPLATE: 17680408464
+      SHOTS: lit,far,fog,mist,msaa,ssao,glass,screen
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Editor and iOS template
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for id in $EDITOR $TEMPLATE; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > a.zip
+            unzip -q -o a.zip -d "artifact_$id" && rm a.zip
+          done
+          find artifact_* -maxdepth 3
+          zip=$(find "artifact_$EDITOR" -name "*.zip" | head -1)
+          [ -z "$zip" ] || unzip -q "$zip" -d editor
+          app=$(find editor "artifact_$EDITOR" -name "*.app" -maxdepth 4 2> /dev/null | head -1)
+          bin=$(find "$app/Contents/MacOS" -type f | head -1)
+          chmod +x "$bin" && xattr -cr "$app"
+          "$bin" --version || (codesign --force --deep -s - "$app" && "$bin" --version)
+          echo "GODOT=$PWD/$bin" >> "$GITHUB_ENV"
+          echo "IOS_TEMPLATE=$PWD/$(find "artifact_$TEMPLATE" -name ios.zip)" >> "$GITHUB_ENV"
+          system_profiler SPDisplaysDataType | head -20
+          xcrun simctl list devices available | head -30
+
+      - name: Export
+        run: tools/phone_test.sh export-ios xcode --shots=$SHOTS --measure
+
+      - name: Build and run
+        run: tools/phone_test.sh run-ios xcode out 1500
+
+      - name: Report
+        if: always()
+        run: cat out/mobile_smoke_report.json || true
+
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: phone-test-ios-${{ matrix.os }}
+          path: out
+          retention-days: 7
