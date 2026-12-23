@@ -38,6 +38,8 @@ static constexpr float RT_SCHEDULER_VISIBILITY_FLOOR = 1e-4f;
 static constexpr float RT_SCHEDULER_FORCED_SCORE_BONUS = 1e6f;
 // New items aren't traced until built. Mandatory scores are 0..1, so 1 ranks them first.
 static constexpr float RT_SCHEDULER_NEW_ITEM_SCORE_BONUS = 1.0f;
+// Bounds that moved this share of their radius moved visibly (a few millimetres on a head of hair).
+static constexpr float RT_SCHEDULER_MOVED_RADIUS_SHARE = 0.01f;
 
 struct RTCandidateSort {
 	template <typename T>
@@ -91,6 +93,7 @@ void RTDynamicScheduler::_ensure_slot(uint32_t p_slot) {
 	slot_last_update.resize(size);
 	slot_rebuild_countdown.resize(size);
 	slot_last_center.resize(size);
+	slot_last_size.resize(size);
 	slot_build_area.resize(size);
 	slot_build_serial.resize(size);
 	slot_measured_build_area.resize(size);
@@ -156,6 +159,21 @@ bool RTDynamicScheduler::_try_refit(const RTSchedulerItem &p_item) {
 	stats.refits++;
 	stats.refit_triangles += p_item.triangle_count;
 	return true;
+}
+
+// Whether a rebuild-only item larger than the whole build budget takes its next rebuild now. The frame's first build may
+// pass the budget, so such an item would take a full rebuild every frame it comes first. It is rebuilt at once when its
+// bounds moved, otherwise as often as the budget would pay for it.
+bool RTDynamicScheduler::_oversized_rebuild_due(const RTSchedulerItem &p_item) const {
+	if (p_item.blas_update != RSE::RT_BLAS_UPDATE_REBUILD || p_item.triangle_count <= budgets.build_triangles) {
+		return true;
+	}
+	const uint64_t frames = p_item.triangle_count / MAX(budgets.build_triangles, uint64_t(1));
+	if (frame - slot_last_update[p_item.slot] >= MIN(frames, uint64_t(budgets.max_stale_frames))) {
+		return true;
+	}
+	const real_t moved = slot_last_center[p_item.slot].distance_to(p_item.aabb.get_center()) + slot_last_size[p_item.slot].distance_to(p_item.aabb.size) * 0.5f;
+	return moved > p_item.aabb.size.length() * 0.5f * RT_SCHEDULER_MOVED_RADIUS_SHARE;
 }
 
 // Whether the item's bounds grew past refit_area_ratio times their area at its last rebuild: its AABB, or the bounds
@@ -224,6 +242,7 @@ void RTDynamicScheduler::_record(const RTSchedulerItem &p_item, uint16_t p_rebui
 	}
 	slot_last_update[p_item.slot] = frame;
 	slot_last_center[p_item.slot] = p_item.aabb.get_center();
+	slot_last_size[p_item.slot] = p_item.aabb.size;
 	slot_rebuild_countdown[p_item.slot] = p_rebuild_countdown;
 }
 
@@ -328,6 +347,10 @@ void RTDynamicScheduler::schedule(RTVisibilityEstimator &p_estimator, const RTSc
 		if (!candidate.forced && hold) {
 			stats.held += candidate.members;
 			stats.invisible += candidate.members;
+			continue;
+		}
+		if (candidate.members == 1 && !_oversized_rebuild_due(p_items[i])) {
+			stats.held++;
 			continue;
 		}
 		candidate.score = visibility * float(1 + MIN(since_update, uint64_t(budgets.max_stale_frames)));

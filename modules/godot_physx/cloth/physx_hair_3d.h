@@ -68,6 +68,7 @@ class PhysXHair3D : public Node3D {
 	float vsp_coeff = 0.8f;
 	float vsp_accel_threshold = 50.0f;
 	float max_speed = 12.0f;
+	float teleport_distance = 3.0f;
 	bool use_world_gravity = true;
 	Vector3 fixed_gravity = Vector3(0, -9.8f, 0);
 	Vector3 wind;
@@ -277,6 +278,8 @@ public:
 	float get_vsp_accel_threshold() const;
 	void set_max_speed(float p_value);
 	float get_max_speed() const;
+	void set_teleport_distance(float p_value);
+	float get_teleport_distance() const;
 	void set_use_world_gravity(bool p_use);
 	bool is_using_world_gravity() const;
 	void set_fixed_gravity(const Vector3 &p_gravity);

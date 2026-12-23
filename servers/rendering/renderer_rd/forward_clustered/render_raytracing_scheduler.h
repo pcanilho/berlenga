@@ -94,6 +94,7 @@ class RTDynamicScheduler {
 	LocalVector<uint64_t> slot_last_update;
 	LocalVector<uint16_t> slot_rebuild_countdown;
 	LocalVector<Vector3> slot_last_center;
+	LocalVector<Vector3> slot_last_size;
 	LocalVector<float> slot_build_area; // Bounds' surface area at the last rebuild.
 	// Measured bounds (apply_measured_area): bumped on every rebuild, so late measurements of older builds are dropped.
 	LocalVector<uint32_t> slot_build_serial;
@@ -121,6 +122,7 @@ class RTDynamicScheduler {
 	bool _has_history(const RTSchedulerItem &p_item) const;
 	bool _try_rebuild(const RTSchedulerItem &p_item, bool p_ignore_triangle_budget);
 	bool _try_refit(const RTSchedulerItem &p_item);
+	bool _oversized_rebuild_due(const RTSchedulerItem &p_item) const;
 	bool _bounds_grew(const RTSchedulerItem &p_item, bool &r_measured) const;
 	RTSchedulerAction _try_update(const RTSchedulerItem &p_item, uint32_t p_interval);
 	void _record(const RTSchedulerItem &p_item, uint16_t p_rebuild_countdown, bool p_rebuilt);
