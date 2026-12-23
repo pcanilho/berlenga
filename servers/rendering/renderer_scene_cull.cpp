@@ -3278,7 +3278,7 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 		const InstanceLightData::KeptCascade &k = light->kept_cascades[i];
 		// Its casters were culled to what the camera saw then, grown by KEPT_CASCADE_MOVE and k.turn: a camera that moved,
 		// turned or zoomed out past them may see a point whose casters were left out.
-		const bool looks_past = kept_masked && (k.camera.distance_to(p_cam_transform.origin) > KEPT_CASCADE_MOVE || view_turn(k.camera_basis) > k.turn || k.camera_projection != p_cam_projection);
+		const bool looks_past = k.masked && (k.camera.distance_to(p_cam_transform.origin) > KEPT_CASCADE_MOVE || view_turn(k.camera_basis) > k.turn || k.camera_projection != p_cam_projection);
 		if (frame - k.frame == 1 && k.camera.distance_to(p_cam_transform.origin) <= 2.0 && k.direction.dot(direction) >= 0.99999985 && !looks_past) { // 0.03 degrees
 			cull.shadows[p_shadow_index].drawn_cascades &= ~(1u << i);
 		}
@@ -3325,6 +3325,7 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 			k.camera_basis = p_cam_transform.basis;
 			k.camera_projection = p_cam_projection;
 			k.turn = kept_turn;
+			k.masked = cascade.gpu_masked;
 			k.direction = direction;
 		} else {
 			cascade.projection = k.projection;

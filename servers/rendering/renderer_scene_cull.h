@@ -891,6 +891,7 @@ public:
 			Basis camera_basis;
 			Projection camera_projection;
 			real_t turn = 0; // How far the camera may turn and the cascade still be kept.
+			bool masked = false; // Drawn without the casters its view's receivers don't need; another view may need them.
 			Vector3 direction;
 		} kept_cascades[4];
 		// The camera of the last frame that set up the cascades, whichever it drew.
