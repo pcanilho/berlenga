@@ -4184,7 +4184,8 @@ void RenderingServer::init() {
 	// The raster draws streamed surfaces from their resident pages (step 4, mesh shading path); read every frame. Off
 	// until a 4090 A/B. Pixel error: a group's simplification may span that many pixels of the view's height.
 	GLOBAL_DEF("rendering/streaming/raster_pages", false);
-	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/streaming/raster_pixel_error", PROPERTY_HINT_RANGE, "0,8,0.05"), 1.0);
+	// The resident cluster LOD's: rendering/gpu_driven/cluster_lod_threshold_scale times the default mesh LOD threshold.
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/streaming/raster_pixel_error", PROPERTY_HINT_RANGE, "0,8,0.05"), 0.25);
 	GLOBAL_DEF_RST("rendering/streaming/hit_streaming", false);
 	// Path traced cached LOD levels build their CLAS from resident pages (step 5b). Off until a 4090 A/B.
 	GLOBAL_DEF_RST("rendering/streaming/path_traced_pages", false);

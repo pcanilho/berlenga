@@ -74,4 +74,5 @@ Result (A9 891cb8a6, M1 meadow PT 2560x1440 at realtime 0.75, two pairs in one l
 222.15 ms off, 187.27 and 191.31 ms at 0.25 (-15%), 190.26 and 196.87 ms at 0.1; video memory the same; image means
 inside the same-setting spread and no visible noise at 100% crop. The launch ran in a heavy trace state (see
 fork/pc-results 22dec judge_A9_M1_meadow.md), so the share may differ in a normal frame; the gain is far outside the
-+-4 ms spread. Default 0.25.
++-4 ms spread. Its stills were different moments, so they do not settle the noise either. Default 0.25 for now: a clean
+meadow launch decides (next-batch-default-flips.md section 5), and it goes back to 0 without a gain there.
