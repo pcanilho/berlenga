@@ -1727,6 +1727,12 @@
 				[b]Note:[/b] When using the OpenGL rendering driver or when running in headless mode, this function always returns [code]null[/code].
 			</description>
 		</method>
+		<method name="get_perf_feature_counters" qualifiers="const">
+			<return type="Dictionary" />
+			<description>
+				Returns what the renderer's speed-ups did in the last drawn frame, by name, such as [code]cull_records[/code] and [code]cull_records_drawn[/code] ([MultiMesh] instances tested on the GPU, and kept), [code]rt_slots_kept[/code] (path traced entries carried over from the frame before) or [code]sky_specialized[/code]. A setting that is on but shows [code]0[/code] here does nothing in this scene. The counts are for profiling and may change between versions. [code]cull_records_drawn[/code] comes from the GPU: it is copied back for the frame after a call, so read it on a second call a few frames later.
+			</description>
+		</method>
 		<method name="get_rendering_info">
 			<return type="int" />
 			<param index="0" name="info" type="int" enum="RenderingServer.RenderingInfo" />

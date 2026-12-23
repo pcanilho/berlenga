@@ -53,6 +53,7 @@
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_billboard.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_rt_material_state.h"
 #include "servers/rendering/rendering_server_globals.h"
 #include "servers/rendering/storage/environment_storage.h"
@@ -8219,6 +8220,7 @@ void RenderRaytracing::_refresh_custom_shader_slots() {
 		// Logged when the choice changes, so a run shows which shadow rays it timed.
 		static int last_inline = -1;
 		const bool inline_now = SceneShaderRaytracing::use_inline_shadow_rays();
+		perf_feature_set(PERF_RT_INLINE_SHADOWS, inline_now);
 		if (int(inline_now) != last_inline) {
 			last_inline = int(inline_now);
 			print_line(vformat("Path tracing: shadow rays %s (%d traced custom materials need their own shadow any-hit).", inline_now ? "inline" : "traced", callable_materials));
@@ -9134,6 +9136,7 @@ void RenderRaytracing::_persistent_open(RTViewportState *p_state, const RenderDa
 	_rt_persistent_drop_lost(p);
 	if (reset || p_state->shadow_groups.self_shadow_bit == 0) {
 		p.reset();
+		perf_feature_add(PERF_RT_SLOT_RESETS, 1);
 		RTShadowGroupTable &groups = p_state->shadow_groups;
 		groups.reset();
 		for (uint32_t mask : p.caster_masks) {
@@ -9472,6 +9475,7 @@ Error RenderRaytracing::build_acceleration_structures(RTViewportState *p_state, 
 		cage_record_count = 0;
 		return ERR_CANT_CREATE;
 	}
+	perf_feature_set(PERF_RT_GPU_RECORDS, cage_record_count);
 	if (cage_record_count > 0) {
 		uint32_t first = 0;
 		if (partitioned) {
@@ -14151,6 +14155,8 @@ void RenderRaytracing::_apply_tiny_far_cull(RTViewportState *p_state, RTPersiste
 		base.clear();
 	}
 	if (tiny == 0 || !p_state->tiny_cull_valid) {
+		perf_feature_set(PERF_RT_TINY_TESTED, 0);
+		perf_feature_set(PERF_RT_TINY_CULLED, 0);
 		return;
 	}
 	const uint32_t kept = base.size();
@@ -14201,6 +14207,8 @@ void RenderRaytracing::_apply_tiny_far_cull(RTViewportState *p_state, RTPersiste
 		}
 		p_state->tiny_culled += want ? 1 : 0;
 	}
+	perf_feature_set(PERF_RT_TINY_TESTED, count);
+	perf_feature_set(PERF_RT_TINY_CULLED, p_state->tiny_culled);
 	// RT_TINY_FAR_CULL_STATS=1: entries on the lane every 8 frames.
 	static const bool stats = !OS::get_singleton()->get_environment("RT_TINY_FAR_CULL_STATS").is_empty();
 	if (stats && (Engine::get_singleton()->get_frames_drawn() % 8) == 0) {
@@ -14329,6 +14337,12 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 	}
 #endif
 	finalize_buffers(state);
+	{
+		const RTPersistentInstances *p = state->persistent && state->persistent->active ? state->persistent : nullptr;
+		perf_feature_set(PERF_RT_SLOTS_KEPT, p ? int64_t(p->enabled_instances) - int64_t(p->written_instances) : 0);
+		perf_feature_set(PERF_RT_SLOTS_WRITTEN, p ? p->written_instances : 0);
+		perf_feature_set(PERF_RT_ENTRIES_PER_FRAME, frame_instances);
+	}
 	if (cpu_stats_interval > 0) {
 		cpu_t[6] = OS::get_singleton()->get_ticks_usec();
 		// Sums over the interval: cages+plan context, gather (plan + apply), multimesh, finish, AS build (instance
@@ -15466,6 +15480,7 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		}
 		const bool rt_positional_lights = rt_light_count > rt_directional_count;
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_LIGHT_VISIBILITY] = (p_state && p_state->light_visibility_buffer.is_valid() && rt_positional_lights && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/light_visibility_memory")) ? 1.0f : 0.0f;
+		perf_feature_set(PERF_RT_LIGHT_MEMORY, rt_ubo.params[SceneShaderRaytracing::RT_PARAM_LIGHT_VISIBILITY] > 0.5f);
 		static const bool light_stats = OS::get_singleton()->get_environment("BERLENGA_RT_LIGHT_STATS") == "1";
 		if (light_stats && p_state && (p_state->frame_counter % 16) == 0) {
 			print_line(vformat("RT_LIGHT_STATS lights=%d directional=%d positional=%d visibility_memory=%d", rt_light_count, rt_directional_count, rt_light_count - rt_directional_count, rt_ubo.params[SceneShaderRaytracing::RT_PARAM_LIGHT_VISIBILITY] > 0.5f ? 1 : 0));
