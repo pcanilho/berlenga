@@ -109,7 +109,8 @@ void PlantGenerator::_build_moss_campion() {
 			continue;
 		}
 		Vector3 nrm;
-		const Vector3 at = surface(Math::sqrt(_rand(0.0f, 0.92f)), a, nrm) + nrm * 0.004f;
+		const Vector3 foot = surface(Math::sqrt(_rand(0.0f, 0.92f)), a, nrm);
+		const Vector3 at = foot + nrm * 0.004f;
 		const Basis fb = alp_frame(nrm, Vector3(1, 0, 0));
 		if (bloom == BLOOM_SEED) {
 			_add_head(SURFACE_STEM, Transform3D(fb, at), 0.0018f, 0.004f, Color(0.8f, 0.7f, 0.5f), 2, 6);

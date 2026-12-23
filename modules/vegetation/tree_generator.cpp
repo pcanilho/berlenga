@@ -12677,7 +12677,10 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_uni
 						const Vector3 sb = base + ax * (0.004f + L * 0.4f * tt) + rd * (r0 * Math::lerp(0.5f, 1.12f, Math::sqrt(tt)));
 						const Vector3 tip = sb + (rd * 0.8f - ax * 0.4f).normalized() * (L * 0.18f);
 						const Vector3 w = ax.cross(rd).normalized() * (L * 0.03f);
-						tri(vert(sb - w, Vector2(), cup_c), vert(tip, Vector2(), cup_c * 0.7f), vert(sb + w, Vector2(), cup_c));
+						const int s2 = vert(sb + w, Vector2(), cup_c);
+						const int s1 = vert(tip, Vector2(), cup_c * 0.7f);
+						const int s0 = vert(sb - w, Vector2(), cup_c);
+						tri(s0, s1, s2);
 					}
 					stalk(n.start + d * (n.length * 0.5f), base, 0.0012f, cup_c);
 				}
