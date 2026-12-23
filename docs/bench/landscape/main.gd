@@ -50,8 +50,8 @@ extends Node3D
 #   --far-blend [--far-start=M]   TerrainMaterial3D's far blend over a test plant cover map
 #   --lake-pick=high  the lake views and checks use the highest lake (default the biggest)
 #   --cam=x,y,z --look=x,y,z  a fixed camera (a negative y: that height above the ground)
-#   --stand  the fixed camera is a walking player's view: stop with an error when nobody could stand there
-#   --pt-debug=N  in a --shots line after the first: one of the path tracer's debug views (Environment.PathtracingDebugMode)
+#   --stand  the camera is a walking player's view: stop with an error when nobody could stand there
+#   --pt-debug=N  one of the path tracer's debug views (Environment.PathtracingDebugMode)
 #   --ev100=auto|N  meter the still like a camera (incident meter, ISO 2720 C=250: EV100 = log2(E/2.5) for the
 #                   ground lux E); daylight at 100 klux (EV100 15.3) is the bench's unmetered exposure
 #   --ev-comp=EV    exposure compensation on top of the meter (a storm is shot about -0.8 EV under it)
@@ -3956,6 +3956,7 @@ func _build_weather() -> void:
 	env.pathtracing_sky_shader_enabled = args.get("pt-sky", "1") != "0"
 	env.tonemap_mode = Environment.TONE_MAPPER_AGX
 	env.pathtracing_enabled = not args.has("raster")
+	env.pathtracing_debug_mode = int(args.get("pt-debug", "0")) as Environment.PathtracingDebugMode
 	if args.has("dof-far") or args.has("dof-near") or args.has("grade") or args.has("vignette") or args.has("lens") or args.has("ev100") or args.has("ev-comp"):
 		_apply_film_look.call_deferred(env)
 	if args.has("raster") and args.get("aa", "1") != "0":
@@ -6332,16 +6333,6 @@ func _aim_from_args() -> void:
 		cam.position = cv
 		cam.look_at(lv)
 		_log("cam %.1f,%.1f,%.1f look %.1f,%.1f,%.1f" % [cv.x, cv.y, cv.z, lv.x, lv.y, lv.z])
-		if gen != null:
-			var rise := Vector2(gen.get_height(cv + Vector3(2, 0, 0)) - gen.get_height(cv - Vector3(2, 0, 0)),
-					gen.get_height(cv + Vector3(0, 0, 2)) - gen.get_height(cv - Vector3(0, 0, 2))) / 4.0
-			var eye := cv.y - gen.get_height(cv)
-			var slope := rad_to_deg(atan(rise.length()))
-			_log("eye %.2f m over the ground, slope %.0f degrees" % [eye, slope])
-			# --stand: the shot stands for a walking player's view, so it must be one (CharacterBody3D walks up to 45).
-			if args.has("stand") and (eye < 1.0 or eye > 2.5 or slope > 45.0):
-				_log("ERROR: --stand, but nobody can stand here")
-				get_tree().quit(1)
 		if clock != null:
 			_log("sun toward %s (altitude %.1f deg)" % [clock.get_sun_direction(), clock.get_sun_altitude()])
 		if args.has("zoom-pixel"):
@@ -6365,6 +6356,24 @@ func _aim_from_args() -> void:
 			hf = Vector3(sin(hd), 0.0, -cos(hd))
 		var pr := deg_to_rad(float(args["pitch"]))
 		cam.look_at(cam.global_position + hf * cos(pr) + Vector3.UP * sin(pr))
+	_check_stand()
+
+
+# Where the camera stands, whichever view placed it. --stand: the shot stands for a walking player's view, so it must be
+# one (CharacterBody3D walks up to 45 degrees), or the run stops.
+func _check_stand() -> void:
+	var stands := false
+	if gen != null:
+		var p := cam.position
+		var rise := Vector2(gen.get_height(p + Vector3(2, 0, 0)) - gen.get_height(p - Vector3(2, 0, 0)),
+				gen.get_height(p + Vector3(0, 0, 2)) - gen.get_height(p - Vector3(0, 0, 2))) / 4.0
+		var eye := p.y - gen.get_height(p)
+		var slope := rad_to_deg(atan(rise.length()))
+		_log("eye %.2f m over the ground, slope %.0f degrees" % [eye, slope])
+		stands = eye >= 1.0 and eye <= 2.5 and slope <= 45.0
+	if args.has("stand") and not stands:
+		_log("ERROR: --stand, but %s" % ("nobody can stand here" if gen != null else "there is no generator to measure the ground"))
+		get_tree().quit(1)
 
 
 # Herbs, flowers and waterside plants from PlantGenerator, streamed round the camera on the world's data map
@@ -11483,7 +11492,6 @@ func _shot_setup() -> void:
 	var raster := args.has("raster")
 	var aa: bool = raster and args.get("aa", "1") != "0"
 	env.pathtracing_enabled = not raster
-	# --pt-debug=N: one of the path tracer's debug views (Environment.PathtracingDebugMode), for this shot only.
 	env.pathtracing_debug_mode = int(args.get("pt-debug", "0")) as Environment.PathtracingDebugMode
 	# Under --realtime every shot traces 1 spp, as the launch's first shot does (DLSS RR accumulates over frames).
 	env.pathtracing_samples_per_pixel = 1 if args.has("realtime") else int(args.get("spp", "16"))
