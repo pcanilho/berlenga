@@ -2405,3 +2405,15 @@ Built (rendering/environment/sky/alternate_frames, on; RD_SKY_ALTERNATE=0 off; 8
 Found on the way: black dots along sunlit rims with 8x8 blocks, on and off alike, none with 4x4. The Catmull-Rom read of the history
 rings below zero beside a rim many times brighter than the sky, and was cut to black there. The read is now held to the range of its
 nearest four pixels (the deringing in AMD's FSR 2).
+
+Measured on lavapipe (compute passes, 640x360, 200 frames), PSNR against 4x4 blocks and against each other:
+
+| view | off, against 4x4 | on, against 4x4 | on against off |
+|---|---|---|---|
+| clouds drifting | 43.5 dB | 43.3 dB | 46.3 dB |
+| frozen | 42.8 dB | 42.3 dB | 45.7 dB |
+| turning 3 degrees a second | 43.6 dB | 43.7 dB | 45.7 dB |
+| sharp horizon, low sun (deringed) | 34.7 dB | 34.3 dB | 40.6 dB |
+
+At 100% on the horizon view the thin lit rims are kept better with it on, since a box sees twice the rows. The bench's test sky, thin
+stripes toward the horizon, comes closer to 4x4 too (32.6 dB off, 33.4 on). The 4090 has not timed it.
