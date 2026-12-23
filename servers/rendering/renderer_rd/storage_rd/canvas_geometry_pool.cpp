@@ -94,6 +94,11 @@ void CanvasGeometryPool::free(const Allocation &p_allocation) {
 uint8_t *CanvasGeometryPool::write(const Allocation &p_allocation) {
 	Page &page = pages[p_allocation.page];
 	page.written.push_back({ p_allocation.offset, p_allocation.offset + p_allocation.size });
+	if (page.written.size() >= MAX_SPANS) {
+		// Shapes are redrawn while nothing is drawn (a minimized window), so no flush() comes. Joined, a page of 256 KB
+		// keeps fewer than 256.
+		join_spans(page.written);
+	}
 	dirty = true;
 	return page.memory.ptr() + p_allocation.offset;
 }
