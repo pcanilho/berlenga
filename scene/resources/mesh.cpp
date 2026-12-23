@@ -2310,6 +2310,19 @@ void ArrayMesh::set_parts(const TypedArray<MultiMesh> &p_parts) {
 	RS::get_singleton()->mesh_set_parts(mesh, rids);
 }
 
+void ArrayMesh::set_cluster_lod(bool p_enable) {
+	if (cluster_lod == p_enable) {
+		return; // The server's own default also says who asked for it (vertex() that moves the mesh), so it is left alone.
+	}
+	_create_if_empty();
+	cluster_lod = p_enable;
+	RS::get_singleton()->mesh_set_cluster_lod(mesh, cluster_lod);
+}
+
+bool ArrayMesh::is_cluster_lod_enabled() const {
+	return cluster_lod;
+}
+
 void ArrayMesh::set_parts_thinning(float p_keep_per_level) {
 	_create_if_empty();
 	parts_thinning = CLAMP(p_keep_per_level, 0.375f, 1.0f);
@@ -2437,6 +2450,8 @@ void ArrayMesh::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_shadow_mesh"), &ArrayMesh::get_shadow_mesh);
 	ClassDB::bind_method(D_METHOD("set_parts", "parts"), &ArrayMesh::set_parts);
 	ClassDB::bind_method(D_METHOD("get_parts"), &ArrayMesh::get_parts);
+	ClassDB::bind_method(D_METHOD("set_cluster_lod", "enable"), &ArrayMesh::set_cluster_lod);
+	ClassDB::bind_method(D_METHOD("is_cluster_lod_enabled"), &ArrayMesh::is_cluster_lod_enabled);
 	ClassDB::bind_method(D_METHOD("set_parts_thinning", "keep_per_level"), &ArrayMesh::set_parts_thinning);
 	ClassDB::bind_method(D_METHOD("get_parts_thinning"), &ArrayMesh::get_parts_thinning);
 	ClassDB::bind_method(D_METHOD("set_ray_planes", "planes"), &ArrayMesh::set_ray_planes);
@@ -2455,6 +2470,8 @@ void ArrayMesh::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("_get_surfaces"), &ArrayMesh::_get_surfaces);
 
 	ADD_PROPERTY(PropertyInfo(Variant::PACKED_STRING_ARRAY, "_blend_shape_names", PROPERTY_HINT_NO_NODEPATH, "", PROPERTY_USAGE_NO_EDITOR | PROPERTY_USAGE_INTERNAL), "_set_blend_shape_names", "_get_blend_shape_names");
+	// Before the surfaces: a loaded mesh then never starts a hierarchy it would drop.
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "cluster_lod"), "set_cluster_lod", "is_cluster_lod_enabled");
 	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "_surfaces", PROPERTY_HINT_NO_NODEPATH, "", PROPERTY_USAGE_NO_EDITOR | PROPERTY_USAGE_INTERNAL), "_set_surfaces", "_get_surfaces");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "blend_shape_mode", PROPERTY_HINT_ENUM, "Normalized,Relative"), "set_blend_shape_mode", "get_blend_shape_mode");
 	ADD_PROPERTY(PropertyInfo(Variant::AABB, "custom_aabb", PROPERTY_HINT_NO_NODEPATH, "suffix:m"), "set_custom_aabb", "get_custom_aabb");
