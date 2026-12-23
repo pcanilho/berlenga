@@ -1,0 +1,13 @@
+; Surfaces drawn by the default hit group while their own compiles (tools/precheck.sh, main.gd).
+config_version=5
+
+[application]
+
+config/name="pending_hit_groups"
+run/main_scene="res://main.tscn"
+config/features=PackedStringArray("4.8", "Forward Plus")
+
+[rendering]
+
+renderer/rendering_method="forward_plus"
+pathtracing/async_shader_compilation=false

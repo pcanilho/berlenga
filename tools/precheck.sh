@@ -32,7 +32,8 @@
 #                       then docs/bench/displaced_lod: surfaces a material raises keep every triangle under the cluster
 #                       LOD and the raster pages; then docs/bench/dice: a displaced MultiMesh diced from coarse copies
 #                       matches dense ones; then docs/bench/material_switches on the three renderers: every StandardMaterial3D switch
-#                       flipped, failing on any shader error; then docs/bench/grass headless with --render-thread
+#                       flipped, failing on any shader error; then docs/bench/pending_hit_groups: a hand-written shader's
+#                       surface keeps its texture and colour while its path tracing hit group compiles; then docs/bench/grass headless with --render-thread
 #                       separate: tools/server_sync_check.py fails when a settled frame waits for the rendering server
 #   memory   (~12 min)  one lavapipe launch of docs/bench/grass path traced (wind, 160x90, 120 frames) with
 #                       RD_MEMORY_REPORT; tools/vram_gate.py fails when any memory category grows in 3 samples in a row
@@ -543,6 +544,30 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 		result FAIL "smoke material switches:$s_fail (see $OUT/smoke_switches_*.log)"
 	else
 		result PASS "smoke material switches ($(grep -o 'switches=[0-9]*' "$OUT/smoke_switches_forward_plus.log") on 3 renderers)"
+	fi
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/pending_hit_groups/project.godot ]; then
+	echo "== smoke: surfaces whose path tracing hit group is still compiling (lavapipe)"
+	# 23 Dec (4090): a coat with a shader of its own was plain white in a still taken while its hit group was linking.
+	BAD_P="^ERROR:|SCRIPT ERROR|SHADER ERROR|$FATAL_RE"
+	bench_snapshot docs/bench/pending_hit_groups
+	h_fail=""
+	for skip in "" all; do
+		log="$OUT/smoke_pending_hit_groups_${skip:-own}.log"
+		args="--out=$OUT/smoke_pending_hit_groups.png"; [ -n "$skip" ] && args="--compare=$OUT/smoke_pending_hit_groups.png"
+		launch_watched 900 600 "$log" "$BAD_P" "" env VK_ICD_FILENAMES=$ICD BERLENGA_RT_SKIP_HIT_GROUPS=$skip xvfb-run -a "$GODOT" --path docs/bench/pending_hit_groups \
+			--audio-driver Dummy --rendering-driver vulkan --fixed-fps 30 --resolution 320x64 -- "$args"
+		rc=$?
+		grep '^pending_hit_groups' "$log"
+		{ [ $rc -eq 0 ] && grep -q '^PENDING_HIT_GROUPS done PASS' "$log"; } || h_fail="$h_fail ${skip:-own}(rc=$rc)"
+	done
+	grep -q '^pending_hit_groups' "$log" || h_fail="$h_fail nothing_compared"
+	bench_restore docs/bench/pending_hit_groups
+	if [ -n "$h_fail" ]; then
+		result FAIL "smoke pending hit groups:$h_fail (see $OUT/smoke_pending_hit_groups_*.log)"
+	else
+		result PASS "smoke pending hit groups (the stand-in keeps each surface's texture and colour)"
 	fi
 fi
 
