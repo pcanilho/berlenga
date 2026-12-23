@@ -1,9 +1,10 @@
 # A mirror ball in a room of objects, seen through one reflection probe that is drawn every frame, once with the depth
 # prepass of its faces and once without (rendering/reflections/reflection_probes/no_depth_prepass_max_size). Saves both
 # pictures and prints how far apart they are: the two must show the same.
-#   godot --path docs/bench/probe_faces --rendering-driver vulkan -- --out=DIR [--stencil] [--early] [--boxes=N]
+#   godot --path docs/bench/probe_faces --rendering-driver vulkan -- --out=DIR [--stencil] [--early] [--faces=N] [--boxes=N]
 # --early: the second picture is taken 8 frames after the switch, while the general (uber) shaders still draw. On a
 # software device that needs PIPELINE_CPU_UBERSHADERS=1.
+# --faces=N: draw N faces a frame (update_always_faces_per_frame) for the second picture.
 # --stencil: an opaque material that writes stencil, which keeps the whole prepass.
 extends Node3D
 
@@ -13,6 +14,7 @@ const SETTLE := 90 # Pipelines are ready and the boot splash is gone by then.
 var out := "user://"
 var stencil := false
 var early := false
+var faces := 6
 var boxes := 60
 var images: Array[Image] = []
 var frame := 0
@@ -51,6 +53,8 @@ func _ready() -> void:
 			stencil = true
 		elif arg == "--early":
 			early = true
+		elif arg.begins_with("--faces="):
+			faces = arg.trim_prefix("--faces=").to_int()
 		elif arg.begins_with("--boxes="):
 			boxes = arg.trim_prefix("--boxes=").to_int()
 
@@ -130,6 +134,7 @@ func _process(_delta: float) -> void:
 	images.push_back(image)
 	if images.size() == 1:
 		ProjectSettings.set_setting(SETTING, 512)
+		ProjectSettings.set_setting("rendering/reflections/reflection_probes/update_always_faces_per_frame", faces)
 		return
 	var differ := 0
 	var most := 0

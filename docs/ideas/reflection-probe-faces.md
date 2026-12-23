@@ -36,10 +36,22 @@ An opaque material that uses stencil keeps the prepass for the whole face, as in
 While the specialised pipelines compile, the general (uber) shader draws. It culls by `discard`, which has the same
 problem, so for these draws the cull mode stays in the pipeline.
 
+## Which faces share a frame
+
+With `update_always_faces_per_frame` below 6 the faces used to go in fixed order, so opposite ones shared a frame. Along
+a street or a train both of those are full and the others nearly empty: one frame in three cost over twice the mean. The
+faces are now shared out by the objects each held when it was last drawn, the fullest first, to the turn with the least
+so far (Graham's longest processing time rule, 1969). The split is kept until another would make its fullest turn a
+tenth lighter, so that faces are mostly drawn at even intervals.
+
+In the scene below, the probe's costliest frame of each block went from 2.3 to 1.4 times the mean (blocks of 20 frames
+before and of 6 after, which favours the second a little).
+
 ## Bench
 
 `docs/bench/probe_faces`: a mirror ball among 60 boxes and pairs of cards with each kind of transparency and fade. The
-pictures with and without the prepass are identical, also with `--stencil`.
+pictures with and without the prepass are identical, also with `--stencil`, while
+the uber shaders draw (`--early`) and with two faces a frame (`--faces=2`).
 
 A night street scene with one probe, two faces a frame, drawing skipped in the driver so that only processor time is
 left (4-core cloud machine, median of the frames measured, one launch each): the probe's share of the render thread went
