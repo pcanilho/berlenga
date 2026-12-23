@@ -421,6 +421,15 @@ GPU day's split says which kind dominates (lesson 33).
 - Captures are still planned for a kept instance (`CLEAN_KEPT_PLANNED`), so it keeps its plan range. Once they are
   recorded, `slot_captures_hold()` checks that each captured surface has a capture and no other surface got one. If
   not, the instance is gathered again in the same frame.
+- A resting surface can be merged too (few triangles over all copies), and then takes no cage. The slot names those
+  (`rest_merged_mask`), so the keep test doesn't ask whether their cage corners are captured (it did at first: 73
+  MultiMeshes a frame in the grass bench were written again for nothing).
+- Open, not from the slots: those merged surfaces stand still while the same plant's caged copies sway, and their
+  corners are captured for nothing. Whether a rested surface with a cage should stay unmerged is a cost to measure on
+  the 4090.
+- Grass bench (lavapipe, 160 frames, settled, wind): MultiMeshes kept a frame 909 to 1,855 of 2,370, rows written 3,709 to
+  512, TLAS instances written 1,981 to 0; 0 px against slots off. What stays per frame: 195 tiles on rest variants and
+  the 320 variants themselves.
 - An edited material: MultiMesh rows had no material slot, so a kept MultiMesh went on with the old parameters after an
   edit (since stage A, for expanded ones). The rows name their material now, and `can_keep()` refuses them that frame.
 - `docs/bench/persistent_mm` covers these in about a minute: merged, expanded and captured MultiMeshes with edited

@@ -1,8 +1,8 @@
 {
-	"_comment": "tools/tlas_cpu_gate.py budgets: per settled frame, the most rows rebuilt, TLAS instances written and listed MultiMeshes not kept (docs/ideas/persistent-instances.md, stage C). A ratchet: each step lowers it to what it measured plus about 5%; a change that adds per-frame work raises it in the same commit and says why. History: 22 Dec bd9c235e grass_wind measured 8730 / 1981 / 2370. 22 Dec C2+C4 (rested stand-ins and cage jobs kept) measured 3668 / 1981 / 1461.",
+	"_comment": "tools/tlas_cpu_gate.py budgets: per settled frame, the most rows rebuilt, TLAS instances written and listed MultiMeshes not kept (docs/ideas/persistent-instances.md, stage C). A ratchet: each step lowers it to what it measured plus about 5%; a change that adds per-frame work raises it in the same commit and says why. History: 22 Dec bd9c235e grass_wind measured 8730 / 1981 / 2370. 22 Dec C2+C4 (rested stand-ins and cage jobs kept) measured 3668 / 1981 / 1461. 23 Dec C3 (merged and captured MultiMeshes kept) measured 512 / 0 / 515.",
 	"grass_wind": {
-		"frame_rows": 3850,
-		"written_instances": 2100,
-		"mm_not_kept": 1535
+		"frame_rows": 540,
+		"written_instances": 50,
+		"mm_not_kept": 541
 	}
 }
