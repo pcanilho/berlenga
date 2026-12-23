@@ -2357,7 +2357,8 @@ Built (rendering/environment/sky/skip_hidden, on; RD_SKY_SKIP_HIDDEN=0 off):
   of the depth, and each block reads its share of that part.
 - Next frame's half resolution pass looks its pixels up there through last frame's camera, and keeps the history where no
   sky is near and the direction has been on screen for 192 frames (all the samples a pixel's mean holds).
-- Every 21st frame draws the hidden part as well, so its history stays complete, only older. All of it in one frame:
+- Every 21st frame draws the hidden part as well, so its history stays complete, only older: with 8x8 blocks each hidden
+  pixel has its turn every 21 x 64 = 1,344 frames (22 s at 60 fps), 320 while the camera turns. All of it in one frame:
   the pass lasts as long as its longest ray (above, "what bounds the 4090 passes"), so a share of the hidden rays each
   frame would cost as much as all of them. Every 5th frame while the camera turns, because each turned frame reads the
   history between its pixels and softens it.

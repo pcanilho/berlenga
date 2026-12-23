@@ -237,7 +237,7 @@ public:
 			uint32_t frame_number; // 4 - 356
 			uint32_t reprojection_block; // 4 - 360: the half-res pass's pixels are this many screen pixels apart
 			uint32_t reprojection_period; // 4 - 364: frames between a pixel's samples (16, 64, or 256 settled)
-			uint32_t reproject_tile; // 4 - 368: 16x16 settled: bits 0-3 the 4x4 tile whose turn it is, bit 4 on, bit 5 history valid
+			uint32_t reproject_tile; // 4 - 368: 16x16 settled: bits 0-3 the 4x4 tile whose turn it is, bit 4 on, bit 5 history valid; skip_hidden: bit 6 the half resolution pass, bit 7 the quarter one
 
 			float reproject_to_prev[12]; // 48 - 416: this frame's view space to last frame's (columns)
 			float reproject_prev_projection[4]; // 16 - 432: last frame's projection (as sky.glsl's projection)
@@ -360,6 +360,7 @@ public:
 		uint32_t since_reset = 0; // frames drawn since the history was last invalid
 		int block = 4; // rendering/environment/sky/reprojection_block's
 		uint32_t last_frame_number = 0; // the last frame it was resolved in (alternate_frames)
+		uint32_t draws = 0; // frames its pass drew in: all of them without alternate_frames
 		Vector3 prev_origin; // last frame's camera position (world), for the layer's parallax
 		Vector3 prev_drift; // the layer's drift at last frame
 		float prev_luminance = 1.0f; // last frame's luminance multiplier (the pre-exposure the history holds)
@@ -370,6 +371,8 @@ public:
 		uint32_t mask_index = 0; // the newest
 		uint32_t mask_frame = 0; // the frame it was written in (0: none)
 		uint32_t mask_wanted = 0; // the frame whose reprojection asked for one
+		uint32_t mask_spread = 4; // how near the sky must be to count, in blocks
+		float quarter_luminance = 0.0f; // the luminance multiplier of the last whole quarter resolution pass
 
 		RID layer_buffer; // sky_reproject.glsl's Layer block
 		virtual void configure(RenderSceneBuffersRD *p_render_buffers) override { valid = false; }
