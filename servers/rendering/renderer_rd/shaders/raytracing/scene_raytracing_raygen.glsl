@@ -2298,10 +2298,19 @@ void main() {
 			// hit_t alone (closest hit), so a further layer reuses the payload as it is, and no copy of the state stays
 			// live across the trace (it was spilled to the ray tracing stack at every bounce).
 			// Camera hits take the full hit groups, later ones the bounce hit groups (rt_sbt_ray_type()).
-			// Camera hits try the cheap hit groups first; one that needs its whole shader is traced again below.
+			// Camera hits try the cheap hit groups first; one that needs its whole shader is traced again below. Where the
+			// cell's last tested pixel needed it, only this frame's test pixel tries (rt_cheap_refused).
 			uint sbt_ray_type = rt_sbt_ray_type(ps.packed_bounces_flags);
+			uint cheap_test_cell = RT_CHEAP_REFUSED_CELLS;
 			if (camera_segment && rt_wf_pass != RT_PASS_PATH_EXTEND && rt_ray_is_primary(ps.packed_bounces_flags) && rt_material_feature(RT_MATERIAL_FEATURE_CHEAP_CAMERA_HITS)) {
-				sbt_ray_type = RT_SBT_RAY_TYPE_CHEAP;
+				const uint cell = (uint(pixel.y) >> 3u) * 480u + (uint(pixel.x) >> 3u);
+				const uint pick = (uint(get_rt_param(RT_PARAM_FRAME_INDEX)) * 37u) & 63u;
+				if (cell < RT_CHEAP_REFUSED_CELLS && ((uint(pixel.x) & 7u) | ((uint(pixel.y) & 7u) << 3u)) == pick) {
+					cheap_test_cell = cell;
+				}
+				if (cell >= RT_CHEAP_REFUSED_CELLS || cheap_test_cell == cell || rt_cheap_refused.data[cell] == 0u) {
+					sbt_ray_type = RT_SBT_RAY_TYPE_CHEAP;
+				}
 			}
 			if (rt_wf_pass == RT_PASS_PATH_RESUME) {
 				// The segment's hit as its shade kernel left it, then its end (the rays the kernel could not trace).
@@ -2353,6 +2362,9 @@ void main() {
 						cut_probe = false;
 					}
 					payload.hit_t = cut_probe ? -(t_cut + CUTOUT_PROBE_BASE) : -1.0;
+				}
+				if (cheap_test_cell < RT_CHEAP_REFUSED_CELLS) {
+					rt_cheap_refused.data[cheap_test_cell] = sbt_ray_type == RT_SBT_RAY_TYPE_CHEAP ? 0u : 1u;
 				}
 				if (rt_wf_pass == RT_PASS_PATH_EXTEND) {
 					if (payload.hit_t == RT_WF_RECORDED_T) {
