@@ -316,8 +316,9 @@ public:
 	// Whether render_scene draws a shadow kept in two parts (RenderShadowData::cached). A renderer that
 	// does not is handed every caster in `instances`.
 	virtual bool supports_cached_shadows() const { return false; }
-	// Whether the renderer gives each record of a big MultiMesh its own visibility range (Forward+'s GPU cull). Only
-	// then may the culler keep a MultiMesh while any record may be in range; others fade the MultiMesh whole.
+	// Whether the renderer gives each record of a big MultiMesh its own visibility range: its GPU cull, with the setting that
+	// turns that cull on. Only then may the culler keep a MultiMesh while any record may be in range; others fade the
+	// MultiMesh whole.
 	virtual bool supports_multimesh_record_ranges() const { return false; }
 	// Where a directional light's kept shadow layers measure the records' ranges from, for the next render_scene().
 	virtual void set_shadow_record_eye(const Vector3 &p_eye) {}

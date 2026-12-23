@@ -1075,6 +1075,15 @@ layout(location = 14) in vec2 point_coord_interp;
 // share faded, 0 none.
 layout(location = 10) flat in uint record_fade_interp;
 
+#ifdef USE_MULTIVIEW
+// The combined frustum's UV, as Forward+ reads the fog volume under multiview. Above the defines below: they rename
+// `projection_matrix`, the struct member included.
+vec2 multiview_combined_uv(vec3 p_vertex) {
+	vec4 combined_projected = scene_data_block.data.projection_matrix * vec4(p_vertex, 1.0);
+	return (combined_projected.xy / combined_projected.w) * 0.5 + 0.5;
+}
+#endif
+
 //defines to keep compatibility with vertex
 
 #ifdef USE_MULTIVIEW
@@ -1766,9 +1775,7 @@ void main() {
 	// Not gated by sc_disable_fog(), which only says the environment's fixed fog is off.
 	if (sc_use_volumetric_fog()) {
 #ifdef USE_MULTIVIEW
-		// The combined frustum's UV, as Forward+ reads the volume under multiview.
-		vec4 combined_projected = scene_data.projection_matrix * vec4(vertex, 1.0);
-		vec2 fog_uv = (combined_projected.xy / combined_projected.w) * 0.5 + 0.5;
+		vec2 fog_uv = multiview_combined_uv(vertex);
 #else
 		vec2 fog_uv = screen_uv;
 #endif

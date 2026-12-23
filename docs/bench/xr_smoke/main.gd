@@ -1,9 +1,10 @@
 # XR smoke (tools/precheck.sh): a stereo multiview frame through the Native mobile XR interface (no headset needed),
 # with the passes a multiview frame takes: the scene's render pass set (texture arrays), clustered lights with an omni
-# shadow, the tonemapper (glow off, then on) and the final blit of a layered target. Any uniform set or texture type
+# shadow, the tonemapper (glow off, then on), SSAO, volumetric fog, a material that reads the screen and depth textures,
+# and the final blit of a layered target. Run it with --rendering-method forward_plus and mobile. Any uniform set or texture type
 # error in the log fails the smoke. Arguments (after --):
 #   --frames=N     frames per shot (default 8)
-#   --out=PREFIX   stills PREFIX_noglow.png and PREFIX_glow.png (default user://xr_smoke)
+#   --out=PREFIX   stills PREFIX_<shot>.png, shots noglow glow ssao fog glass (default user://xr_smoke)
 extends Node3D
 
 var _args := {}
@@ -66,9 +67,42 @@ func _shot(name: String) -> void:
 	get_viewport().get_texture().get_image().save_png(path)
 	print("XR_SMOKE still %s" % path)
 
+# A transparent card that reads the screen and the depth behind it, which are texture arrays in a multiview frame.
+func _add_glass() -> void:
+	var shader := Shader.new()
+	shader.code = """shader_type spatial;
+render_mode unshaded;
+uniform sampler2D screen : hint_screen_texture, filter_linear;
+uniform sampler2D depth : hint_depth_texture, filter_nearest;
+void fragment() {
+	float z = texture(depth, SCREEN_UV).r;
+	ALBEDO = texture(screen, SCREEN_UV).rgb * vec3(0.5, 1.0, 0.6) + vec3(z * 0.5, 0.0, 0.0);
+	ALPHA = 1.0;
+}
+"""
+	var mat := ShaderMaterial.new()
+	mat.shader = shader
+	var quad := QuadMesh.new()
+	quad.size = Vector2(1.5, 1.5)
+	quad.material = mat
+	var card := MeshInstance3D.new()
+	card.mesh = quad
+	card.position = Vector3(0, 1.2, 1.5)
+	add_child(card)
+
 func _run() -> void:
 	await _shot("noglow")
 	_env.glow_enabled = true
 	await _shot("glow")
+	_env.glow_enabled = false
+	_env.ssao_enabled = true
+	await _shot("ssao")
+	_env.volumetric_fog_enabled = true
+	_env.volumetric_fog_density = 0.06
+	await _shot("fog")
+	_env.volumetric_fog_enabled = false
+	_env.ssao_enabled = false
+	_add_glass()
+	await _shot("glass")
 	print("XR_SMOKE done")
 	get_tree().quit()

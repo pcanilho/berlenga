@@ -52,6 +52,10 @@ Left for later: VoxelGI injection into the fog (Mobile has no `RenderBuffersGI`;
 temporal filter's history on tilers (kept as in Forward+, measure first), and the analytic Local-Fog-Volume style
 fallback for devices without compute.
 
+`FogVolume.pixel_distance` stays a Forward+ feature: its near march composites in compute over an RGBA16F colour buffer
+with storage, which Mobile's tile pass does not have. Mobile (and Forward+ with MSAA) therefore asks for the whole
+volume in the froxels (`VolumetricFogSettings::pixel_volumes` off), so the near part is softer but never missing.
+
 ## Checks
 
 - Lavapipe: Mobile vs Forward+ stills of the same fog scene (sun shadow shafts, a FogVolume box, an omni and a spot

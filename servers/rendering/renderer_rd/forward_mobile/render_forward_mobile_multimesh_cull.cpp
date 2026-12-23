@@ -189,6 +189,14 @@ void RenderForwardMobile::_mm_cull_set_view(const Projection &p_projection, cons
 	// instance's LOD. A cascade's texel floor too (shadow_lod_floor, set only with cached shadows,
 	// docs/ideas/mobile-shadow-caching.md), as _fill_render_list() takes it.
 	c.view_eye = p_scene_data ? p_scene_data->main_cam_transform.origin : p_transform.origin;
+	// A cached shadow layer, as in Forward+ (_mm_cull_view()): the ranges go by the held eye the casters' page
+	// signatures count (RendererSceneCull::_shadow_record_signature()), not by the camera of the frame that drew it. A
+	// lamp's kept layer outlives the camera it was drawn for: every record there.
+	c.view_camera_free = p_shadow && p_scene_data && p_scene_data->lod_distance_multiplier == 0.0f;
+	c.view_ranges = !c.view_camera_free || p_projection.is_orthogonal();
+	if (c.view_camera_free && c.view_ranges) {
+		c.view_eye = c.shadow_record_eye; // The LODs go by the floor alone, wherever it is.
+	}
 	c.view_lod_threshold = 0.0f;
 	if (GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_lod") && p_scene_data && !p_scene_data->cam_orthogonal && p_scene_data->screen_mesh_lod_threshold > 0.0f) {
 		c.view_lod_multiplier = p_scene_data->lod_distance_multiplier;
@@ -231,7 +239,7 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 	if ((p_surface->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) && inst->trail_steps < 2) {
 		return 0;
 	}
-	const bool ranges = _mm_cull_record_ranges(inst);
+	const bool ranges = _mm_cull_record_ranges(inst) && c.view_ranges;
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	// A shadow view draws the shadow mesh (_render_list_template()).
 	void *draw_surface = c.view_shadow && p_surface->surface_shadow ? p_surface->surface_shadow : p_surface->surface;
@@ -342,7 +350,7 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 		job.range[1] = inst->fade_near_end;
 		job.range[2] = inst->fade_far_begin;
 		job.range[3] = inst->fade_far_end;
-		job.cull_flags = layout.cull_flags;
+		job.cull_flags = c.view_camera_free ? 0xFFFFFFFF : layout.cull_flags;
 		job.state_time = c.frame_time;
 		job.lod_bands = bands;
 		job.lod_first = p_lod_index;

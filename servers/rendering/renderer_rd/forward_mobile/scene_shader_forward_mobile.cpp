@@ -344,8 +344,10 @@ void SceneShaderForwardMobile::ShaderData::_create_pipeline(PipelineKey p_pipeli
 		RD::RENDER_PRIMITIVE_TRIANGLE_STRIPS,
 	};
 
-	depth_stencil_state.enable_stencil = stencil_enabled;
-	if (stencil_enabled) {
+	// Only the colour passes, as in Forward+: a stencil written by the depth prepass would be tested against itself.
+	const bool color_pass = p_pipeline_key.version == SHADER_VERSION_COLOR_PASS || p_pipeline_key.version == SHADER_VERSION_COLOR_PASS_MULTIVIEW || p_pipeline_key.version == SHADER_VERSION_LIGHTMAP_COLOR_PASS || p_pipeline_key.version == SHADER_VERSION_LIGHTMAP_COLOR_PASS_MULTIVIEW;
+	depth_stencil_state.enable_stencil = stencil_enabled && color_pass;
+	if (depth_stencil_state.enable_stencil) {
 		static const RD::CompareOperator stencil_compare_rd_table[STENCIL_COMPARE_MAX] = {
 			RD::COMPARE_OP_LESS,
 			RD::COMPARE_OP_EQUAL,
@@ -1127,6 +1129,18 @@ void SceneShaderForwardMobile::enable_multiview_shader_group() {
 
 bool SceneShaderForwardMobile::is_multiview_shader_group_enabled() const {
 	return shader.is_group_enabled(SHADER_GROUP_FP32_MULTIVIEW) || shader.is_group_enabled(SHADER_GROUP_FP16_MULTIVIEW);
+}
+
+RID SceneShaderForwardMobile::get_default_shader_rd(bool p_is_multiview) {
+	if (!p_is_multiview) {
+		return default_shader_rd;
+	}
+	if (default_multiview_shader_rd.is_null()) {
+		ERR_FAIL_NULL_V(default_material_shader_ptr, RID());
+		enable_multiview_shader_group();
+		default_multiview_shader_rd = default_material_shader_ptr->get_shader_variant(SHADER_VERSION_COLOR_PASS_MULTIVIEW, false);
+	}
+	return default_multiview_shader_rd;
 }
 
 SceneShaderForwardMobile::~SceneShaderForwardMobile() {

@@ -232,13 +232,16 @@ void SmokeShadow::render(const Transform3D &p_camera, const PagedArray<RID> &p_l
 		// The splat's radius: half the mesh's longest side (a 1 m quad puffs 0.5 m around its centre), times the
 		// caster's own scale; each record's scale multiplies it in the shader.
 		const real_t mesh_radius = mesh.is_valid() ? 0.5 * mesh_storage->mesh_get_aabb(mesh).get_longest_axis_size() : real_t(0.5);
-		const Basis &b = caster.transform.basis;
+		// Particles in world coordinates have world-space records: the emitter's transform is already in them.
+		const bool world_records = caster.type == RSE::INSTANCE_PARTICLES && !particles_storage->particles_is_using_local_coords(caster.base);
+		const Transform3D record_transform = world_records ? Transform3D() : caster.transform;
+		const Basis &b = record_transform.basis;
 		const real_t caster_scale = (b.get_column(0).length() + b.get_column(1).length() + b.get_column(2).length()) / 3.0;
 		push.radius_uv = float(mesh_radius * caster_scale / extent);
 		push.radius_depth = float(mesh_radius * caster_scale / depth_range);
 		push.density = caster.density;
 
-		const Transform3D to_map = world_to_map * caster.transform;
+		const Transform3D to_map = world_to_map * record_transform;
 		float *rows[3] = { push.to_map_u, push.to_map_v, push.to_map_w };
 		for (int r = 0; r < 3; r++) {
 			rows[r][0] = float(to_map.basis.rows[r].x);
