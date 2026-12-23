@@ -224,7 +224,7 @@ uniform float cloud_steps_grazing_max : hint_range(1, 3) = 3.0; // the most long
 // mean also keeps what the earlier turns drew (a panorama from the warm-up: 37.7 dB against the march, 46.1 dB off).
 // cloud_far_panorama 2 and 3 (debug): the screen shows the far clouds alone, as read from the panorama or as marched.
 uniform float cloud_far_split : hint_range(2000, 100000, 100) = 12000.0;
-uniform float cloud_far_panorama = 1.0;
+uniform float cloud_far_panorama : hint_specialize = 1.0;
 uniform float cloud_far_panorama_reach : hint_range(0, 0.5) = 0.05;
 uniform float cloud_far_panorama_blend : hint_range(0, 0.95) = 0.0;
 
@@ -2204,7 +2204,7 @@ global uniform float weather_ground_height;
 global uniform sampler2D weather_terrain_map;
 global uniform vec4 weather_terrain_rect;
 global uniform vec4 weather_terrain_info;
-uniform vec4 cloud_dust = vec4(0.0); // the highest top over the map (m above the ground), the largest column (g/m2); 0: none
+uniform vec4 cloud_dust : hint_specialize = vec4(0.0); // the highest top over the map (m above the ground), the largest column (g/m2); 0: none
 
 float dust_ground(vec2 xz) {
 	if (weather_terrain_info.z > 0.0 && weather_terrain_rect.z > 0.0) {
@@ -2487,13 +2487,24 @@ vec4 march_cloud_layers(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3
 	if (con.a < 1.0) {
 		high = cam.y < cloud_high_height ? cloud_over(high, d_high, con, d_con, d_high) : cloud_over(con, d_con, high, d_high, d_high);
 	}
-	// The two wave slabs, nearer first (the camera is under both but on a mountain top).
-	float d_wa;
-	vec4 wa = march_wave(cloud_wave_slab.xy, cam, rd, sun_dir, sun_mid, ambient_top, ambient_bottom, jitter, p_pixel, d_wa);
-	wa.rgb *= side;
-	float d_wb;
-	vec4 wb = march_wave(cloud_wave_slab.zw, cam, rd, sun_dir, sun_mid, ambient_top, ambient_bottom, jitter, p_pixel, d_wb);
-	wb.rgb *= side;
+	// The two wave slabs, nearer first (the camera is under both but on a mountain top). From one call site: two were a
+	// third of the pass's code.
+	float d_wa = 0.0;
+	float d_wb = 0.0;
+	vec4 wa = vec4(0.0, 0.0, 0.0, 1.0);
+	vec4 wb = wa;
+	[[dont_unroll]] for (int k = 0; k < 2; k++) {
+		float d_w;
+		vec4 w = march_wave(k == 0 ? cloud_wave_slab.xy : cloud_wave_slab.zw, cam, rd, sun_dir, sun_mid, ambient_top, ambient_bottom, jitter, p_pixel, d_w);
+		w.rgb *= side;
+		if (k == 0) {
+			wa = w;
+			d_wa = d_w;
+		} else {
+			wb = w;
+			d_wb = d_w;
+		}
+	}
 	float d_wave;
 	vec4 wave = cam.y < cloud_wave_slab.z ? cloud_over(wa, d_wa, wb, d_wb, d_wave) : cloud_over(wb, d_wb, wa, d_wa, d_wave);
 	float d;
