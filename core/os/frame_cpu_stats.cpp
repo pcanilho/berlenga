@@ -184,7 +184,8 @@ void FrameCpuStats::pass(const String &p_name) {
 		c.usec += now - pass_begin;
 		c.count++;
 	}
-	pass_name = p_name;
+	// "< X" marks the end of X: what follows until the next mark is not X's.
+	pass_name = p_name.begins_with("< ") ? "(after " + p_name.substr(2) + ")" : p_name;
 	pass_begin = now;
 }
 

@@ -5931,28 +5931,6 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 
 	RENDER_TIMESTAMP("Render 3D Scene");
 	scene_render->set_render_scenario(p_scenario);
-	{
-		static const bool dump = OS::get_singleton()->has_environment("ZZHASH");
-		if (dump) {
-			uint64_t h = 5381; uint32_t still = 0, mov = 0, red = 0;
-			for (uint32_t i = 0; i < max_shadows_used; i++) {
-				auto &d = render_shadow_data[i];
-				h = hash_murmur3_one_64(d.pass, h); h = hash_murmur3_one_64(d.cached * 2 + d.static_redraw, h); red += d.static_redraw;
-				for (auto *arr : { &d.instances, &d.dynamic_instances }) {
-					h = hash_murmur3_one_64(arr->size(), h);
-					(arr == &d.instances ? still : mov) += arr->size();
-					uint64_t sum = 0;
-					for (uint64_t j = 0; j < arr->size(); j++) {
-						uint64_t h = 5381; const Transform3D &t = static_cast<RenderGeometryInstanceBase *>((*arr)[j])->transform;
-						h = hash_murmur3_one_float(t.origin.x, h); h = hash_murmur3_one_float(t.origin.y, h); h = hash_murmur3_one_float(t.origin.z, h); h = hash_murmur3_one_float(t.basis.rows[0].x, h);
-						sum += hash_murmur3_one_64(h, 77);
-					}
-					h = hash_murmur3_one_64(sum, h);
-				}
-			}
-			print_line(vformat("ZZ %d passes %d still %d moving %d redraw %d", int64_t(h), max_shadows_used, still, mov, red));
-		}
-	}
 	scene_render->render_scene(p_render_buffers, p_camera_data, prev_camera_data, scene_cull_result.geometry_instances, scene_cull_result.light_instances, scene_cull_result.reflections, scene_cull_result.voxel_gi_instances, scene_cull_result.decals, scene_cull_result.lightmaps, scene_cull_result.fog_volumes, p_environment, camera_attributes, p_compositor, p_shadow_atlas, occluders_tex, p_reflection_probe.is_valid() ? RID() : scenario->reflection_atlas, p_reflection_probe, p_reflection_probe_pass, p_screen_mesh_lod_threshold, render_shadow_data, max_shadows_used, render_sdfgi_data, cull.sdfgi.region_count, p_window_output_max_value, &sdfgi_update_data, r_render_info, &rt_cull, p_viewport);
 
 	if (p_viewport.is_valid()) {
@@ -6703,6 +6681,10 @@ void RendererSceneCull::_update_moved_instances(uint32_t p_chunk, void *) const 
 		}
 		InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(instance->base_data);
 		if (!geom || !geom->geometry_instance || geom->lightmap_captures.size() || !instance->lightmap_sh.is_empty()) {
+			continue;
+		}
+		// A pose or records written this frame tell the instance only after the updates: its own box is read again.
+		if (!instance->aabb.has_surface() || instance->skeleton.is_valid() || !instance->part_instances.is_empty() || (instance->base_type == RSE::INSTANCE_MULTIMESH && RSG::mesh_storage->multimesh_is_aabb_dirty(instance->base))) {
 			continue;
 		}
 		const bool indexed = instance->scenario && instance->visible && instance->transform.basis.determinant() != 0;

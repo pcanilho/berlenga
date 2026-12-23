@@ -1517,6 +1517,7 @@ public:
 	virtual AABB _multimesh_get_custom_aabb(RID p_multimesh) const override;
 
 	virtual AABB _multimesh_get_aabb(RID p_multimesh) override;
+	virtual bool multimesh_is_aabb_dirty(RID p_multimesh) const override;
 
 	virtual MultiMeshInterpolator *_multimesh_get_interpolator(RID p_multimesh) const override;
 
