@@ -3129,7 +3129,7 @@ void RenderForwardMobile::_fill_render_list(RenderListType p_render_list, const 
 
 			if (p_render_data->scene_data->screen_mesh_lod_threshold > 0.0 && mesh_storage->mesh_surface_has_lod(surf->surface)) {
 				uint32_t indices = 0;
-				surf->sort.lod_index = mesh_storage->mesh_surface_get_lod(surf->surface, inst->lod_model_scale * inst->lod_bias, MAX(lod_distance * p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->shadow_lod_floor), p_render_data->scene_data->screen_mesh_lod_threshold, indices, p_render_data->scene_data->shadow_pass);
+				surf->sort.lod_index = mesh_storage->mesh_surface_get_lod(surf->surface, inst->lod_instance_scale(), MAX(lod_distance * p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->shadow_lod_floor), p_render_data->scene_data->screen_mesh_lod_threshold, indices, p_render_data->scene_data->shadow_pass);
 				if (p_render_data->render_info) {
 					indices = _indices_to_primitives(surf->primitive, indices);
 					if (p_render_list == RENDER_LIST_OPAQUE) { //opaque

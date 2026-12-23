@@ -517,7 +517,7 @@ uint32_t RenderRaytracing::surface_lod(const void *p_inst, const void *p_surf, c
 		distance = Vector3().max(aabb_min - p_lod.camera).max(p_lod.camera - aabb_max).length();
 	}
 	uint32_t indices = 0;
-	return mesh_storage->mesh_surface_get_lod(surface->surface, inst.lod_model_scale * inst.lod_bias, distance * p_lod.distance_multiplier, p_lod.threshold, indices);
+	return mesh_storage->mesh_surface_get_lod(surface->surface, inst.lod_instance_scale(), distance * p_lod.distance_multiplier, p_lod.threshold, indices);
 }
 
 // A mesh part under MultiMesh records (RenderingServer.mesh_set_parts): the part records each record draws in the
@@ -12667,7 +12667,7 @@ uint32_t RTTlasBuilder::_surface_lod(const Instance &p_inst, const RTPlanSurface
 		distance = Vector3().max(aabb_min - lod_camera).max(lod_camera - aabb_max).length();
 	}
 	uint32_t indices = 0;
-	return mesh_storage->mesh_surface_get_lod(surf->surface, p_inst.lod_model_scale * p_inst.lod_bias, distance * lod_distance_multiplier, lod_threshold, indices);
+	return mesh_storage->mesh_surface_get_lod(surf->surface, p_inst.lod_instance_scale(), distance * lod_distance_multiplier, lod_threshold, indices);
 }
 
 // The LOD level the rasterizer draws a MultiMesh's surface at (the whole MultiMesh's bounds, as
@@ -12684,7 +12684,7 @@ uint32_t RTTlasBuilder::_mm_surface_lod(const Instance &p_inst, const SurfaceCac
 		distance = Vector3().max(aabb_min - lod_camera).max(lod_camera - aabb_max).length();
 	}
 	uint32_t indices = 0;
-	return mesh_storage->mesh_surface_get_lod(p_surf->surface, p_inst.lod_model_scale * p_inst.lod_bias, distance * lod_distance_multiplier, lod_threshold, indices);
+	return mesh_storage->mesh_surface_get_lod(p_surf->surface, p_inst.lod_instance_scale(), distance * lod_distance_multiplier, lod_threshold, indices);
 }
 
 RTSurfaceData *RTTlasBuilder::_process_plan_surface(const Instance &p_inst, const RTPlanSurface &p_surface, uint32_t p_lod) {

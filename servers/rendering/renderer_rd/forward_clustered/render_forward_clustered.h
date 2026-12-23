@@ -132,6 +132,7 @@ protected:
 public:
 	virtual bool supports_cached_shadows() const override { return true; }
 	virtual bool supports_multimesh_record_ranges() const override { return true; }
+	virtual void set_shadow_record_eye(const Vector3 &p_eye) override { mm_cull.shadow_record_eye = p_eye; }
 
 	/* Framebuffer */
 
@@ -1513,6 +1514,8 @@ protected:
 		// A shadow layer drawn for a cache (lod_distance_multiplier 0, PR 443's whole, rect and band layer draws): what
 		// it draws must not depend on the camera, or pages drawn at different times disagree and never update.
 		bool view_camera_free = false;
+		bool view_ranges = true; // the records' visibility ranges, from view_eye
+		Vector3 shadow_record_eye; // view_eye in a directional light's kept shadow layers
 		Vector3 view_origin; // the view's own position (the light's, in a shadow)
 		bool cluster_supported = false;
 		// Software rasterizer (docs/ideas/software-raster.md): the clusters the camera's prepass culls append
@@ -1551,6 +1554,7 @@ protected:
 		float lod_threshold = 0.0f;
 		float lod_floor = 0.0f;
 		bool camera_free = false;
+		bool ranges = true;
 		uint32_t receiver_mask = 0xFFFFFFFF;
 		float shadow_texel = 0.0f; // MultiMeshCull::view_shadow_texel (JobView.texel.x)
 	};
