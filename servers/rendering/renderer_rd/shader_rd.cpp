@@ -1366,7 +1366,7 @@ void ShaderRD::_initialize_cache() {
 
 			if (d->change_dir(name) != OK) {
 				Error err = d->make_dir(name);
-				if (err != OK) {
+				if (err != OK && err != ERR_ALREADY_EXISTS) { // Another instance sharing the cache made it first.
 					shader_cache_user_dir_valid = false;
 					ERR_FAIL_MSG(vformat("Unable to create shader cache directory %s at %s.", name, shader_cache_user_dir));
 				}
@@ -1376,7 +1376,7 @@ void ShaderRD::_initialize_cache() {
 
 			if (d->change_dir(group_sha256[E.key]) != OK) {
 				Error err = d->make_dir(group_sha256[E.key]);
-				if (err != OK) {
+				if (err != OK && err != ERR_ALREADY_EXISTS) { // Another instance sharing the cache made it first.
 					shader_cache_user_dir_valid = false;
 					ERR_FAIL_MSG(vformat("Unable to create shader cache directory %s/%s at %s.", name, group_sha256[E.key], shader_cache_user_dir));
 				}
