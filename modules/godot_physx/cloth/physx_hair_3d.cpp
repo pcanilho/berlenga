@@ -1601,6 +1601,11 @@ void PhysXHair3D::_build() {
 	hair_bounds = bounds;
 	strand_reach = longest + 0.05f;
 	render_instance->set_custom_aabb(rest_bounds.grow(strand_reach));
+	// Strands long enough to swing past their neighbours leave a refitted BLAS with boxes that overlap all through the
+	// hair, inside bounds that never grow: rebuilt instead, as shipped path traced hair is (docs/ideas/hair.md).
+	// Shorter ones (brows, lashes, stubble) move with the skin.
+	constexpr float REBUILD_LENGTH = 0.02f;
+	render_instance->set_rt_blas_update(longest > REBUILD_LENGTH ? GeometryInstance3D::RT_BLAS_UPDATE_REBUILD : GeometryInstance3D::RT_BLAS_UPDATE_AUTO);
 
 	solver = memnew(HairStrandSolver);
 	if (!solver->is_available()) {
@@ -1868,6 +1873,7 @@ void PhysXHair3D::_step(double p_delta) {
 	s.vsp_coeff = vsp_coeff;
 	s.vsp_accel_threshold = vsp_accel_threshold;
 	s.max_speed = max_speed;
+	s.teleport_distance = teleport_distance;
 	s.gravity = fixed_gravity;
 	if (use_world_gravity && is_inside_tree()) {
 		const Ref<World3D> w = get_world_3d();
@@ -2586,6 +2592,14 @@ void PhysXHair3D::set_max_speed(float p_value) {
 
 float PhysXHair3D::get_max_speed() const {
 	return max_speed;
+}
+
+void PhysXHair3D::set_teleport_distance(float p_value) {
+	teleport_distance = MAX(p_value, 0.0f);
+}
+
+float PhysXHair3D::get_teleport_distance() const {
+	return teleport_distance;
 }
 
 void PhysXHair3D::set_use_world_gravity(bool p_use) {
@@ -3394,6 +3408,8 @@ void PhysXHair3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_vsp_accel_threshold"), &PhysXHair3D::get_vsp_accel_threshold);
 	ClassDB::bind_method(D_METHOD("set_max_speed", "value"), &PhysXHair3D::set_max_speed);
 	ClassDB::bind_method(D_METHOD("get_max_speed"), &PhysXHair3D::get_max_speed);
+	ClassDB::bind_method(D_METHOD("set_teleport_distance", "value"), &PhysXHair3D::set_teleport_distance);
+	ClassDB::bind_method(D_METHOD("get_teleport_distance"), &PhysXHair3D::get_teleport_distance);
 	ClassDB::bind_method(D_METHOD("set_use_world_gravity", "enabled"), &PhysXHair3D::set_use_world_gravity);
 	ClassDB::bind_method(D_METHOD("is_using_world_gravity"), &PhysXHair3D::is_using_world_gravity);
 	ClassDB::bind_method(D_METHOD("set_fixed_gravity", "gravity"), &PhysXHair3D::set_fixed_gravity);
@@ -3501,6 +3517,7 @@ void PhysXHair3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "vsp_coeff", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_vsp_coeff", "get_vsp_coeff");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "vsp_accel_threshold", PROPERTY_HINT_RANGE, "0,200,0.1,or_greater,suffix:m/s²"), "set_vsp_accel_threshold", "get_vsp_accel_threshold");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "max_speed", PROPERTY_HINT_RANGE, "0,50,0.1,or_greater,suffix:m/s"), "set_max_speed", "get_max_speed");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "teleport_distance", PROPERTY_HINT_RANGE, "0,20,0.1,or_greater,suffix:m"), "set_teleport_distance", "get_teleport_distance");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "use_world_gravity"), "set_use_world_gravity", "is_using_world_gravity");
 	ADD_PROPERTY(PropertyInfo(Variant::VECTOR3, "fixed_gravity", PROPERTY_HINT_NONE, "suffix:m/s²"), "set_fixed_gravity", "get_fixed_gravity");
 	ADD_PROPERTY(PropertyInfo(Variant::VECTOR3, "wind", PROPERTY_HINT_NONE, "suffix:m/s"), "set_wind", "get_wind");
