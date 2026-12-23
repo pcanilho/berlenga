@@ -22,9 +22,12 @@ extends Node3D
 #                   16 frames after.
 #                   views: walk's tiles seen by two path traced viewports from both ends, both still. Between "watching" and
 #                   "watched" a tile is baked at most once more, to be compacted: each keeps the records of its nearest view. A still of each.
+#                   moving: mesh instances of every kind that slide, turn, grow, stop, jump, mirror themselves and change
+#                   material on the way, with lights among them: what only moved is moved in place in its slot
 #   --patches=on|off  rest, walk, cut, views: rendering/pathtracing/grass_patches
 #   --plants=on|off|switch  parts: rendering/pathtracing/merge_plant_parts; switch: off and on again every 3 frames
 #   --dolly         parts: the camera walks from far to near and back, a step a frame, instead of jumping
+#   --movers=N      moving: instances (default 60); thousands, with BERLENGA_TLAS_CPU_STATS=30, to time them
 #   --tiles=N       parts: tiles of each kind (default 6); hundreds, with BERLENGA_FRAME_CPU_STATS, to time them
 #   --lod=off       parts: no levels of detail and no far planes, as rendering/pathtracing/mesh_lod is by default
 #   --slots=on|off  rendering/pathtracing/persistent_instances
@@ -71,6 +74,8 @@ var camera := Camera3D.new()
 var second: SubViewport # views: the second one.
 var world := WorldEnvironment.new()
 var tiles := 6
+var movers: Array[MeshInstance3D] = []
+var mover_count := 60
 var lod := true
 var switch_plants := false
 var dolly := false
@@ -97,6 +102,7 @@ func _init() -> void:
 		elif a == "--dolly": dolly = true
 		elif a == "--lod=off": lod = false
 		elif a.begins_with("--tiles="): tiles = a.substr(8).to_int()
+		elif a.begins_with("--movers="): mover_count = a.substr(9).to_int()
 		elif a.begins_with("--out="): out = a.substr(6)
 		elif a.begins_with("--compare="): compare = a.substr(10)
 	ProjectSettings.set_setting("rendering/pathtracing/tet_cages", scene == "cages")
@@ -107,6 +113,8 @@ func _init() -> void:
 	ProjectSettings.set_setting("rendering/pathtracing/inline_shadow_rays_auto", false)
 	# Its draw hashes the TLAS instance index, which slots change: another noise pattern, not another picture.
 	ProjectSettings.set_setting("rendering/pathtracing/shadow_transmittance_roulette", 0.0)
+	if scene == "moving":
+		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod", false) # Its levels follow the camera: no slot.
 	if scene == "parts" and lod:
 		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod", true)
 		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod_per_record", true)
@@ -177,6 +185,11 @@ func _ready() -> void:
 			eye.fov = camera.fov
 			second.add_child(eye)
 			eye.look_at_from_position(REST_OPPOSITE, Vector3(0, 0, -5))
+		return
+	if scene == "moving":
+		sun.rotation_degrees = Vector3(-40, 30, 0)
+		camera.look_at_from_position(Vector3(0, 3, 7), Vector3(0, 0, 0))
+		_add_movers()
 		return
 	sun.rotation_degrees = Vector3(-40, 30, 0)
 	camera.position = Vector3(0, 1, 5)
@@ -470,6 +483,80 @@ func _walk_step() -> void:
 	mats[0].set_shader_parameter("band", Vector4(camera.position.x, camera.position.z, 13.0, 5.0))
 
 
+# Plain, two materials on one mesh, glass, plain (one of them a light) and a mesh with one-sided faces, in turn.
+func _add_movers() -> void:
+	var ground := MeshInstance3D.new()
+	var plane := PlaneMesh.new()
+	plane.size = Vector2(60, 60)
+	ground.mesh = plane
+	ground.position.y = -0.5
+	add_child(ground)
+	for i in 5:
+		var m := StandardMaterial3D.new()
+		m.albedo_color = Color.from_hsv(i * 0.2, 0.7, 0.8, 0.4 if i == 2 else 1.0)
+		if i == 2:
+			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		elif i == 3:
+			m.emission_enabled = true
+			m.emission = Color(1.0, 0.8, 0.4)
+			m.emission_energy_multiplier = 4.0
+		mats.push_back(m)
+	var box := BoxMesh.new()
+	box.size = Vector3.ONE * 0.4
+	var pair := ArrayMesh.new()
+	pair.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, box.get_mesh_arrays())
+	var knob := SphereMesh.new()
+	knob.radius = 0.28
+	knob.height = 0.56
+	pair.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, knob.get_mesh_arrays())
+	pair.surface_set_material(0, mats[0])
+	pair.surface_set_material(1, mats[1])
+	var quad := QuadMesh.new()
+	quad.size = Vector2.ONE * 0.5
+	for i in mover_count:
+		var mi := MeshInstance3D.new()
+		mi.mesh = [box, pair, box, box, quad][i % 5]
+		if i % 5 != 1:
+			# One light: which of several a ray samples follows their order, another noise pattern with slots.
+			mi.material_override = mats[0 if i % 5 == 3 and i != 8 else i % 5]
+		add_child(mi)
+		movers.push_back(mi)
+	_move(0)
+
+
+func _move(p_frame: int) -> void:
+	for i in movers.size():
+		var frame := p_frame
+		if i % 7 == 3:
+			frame = mini(frame, 20 + i % 11) # Stops.
+		elif i % 7 == 5:
+			frame = frame / 4 * 4 # Moves every fourth frame.
+		elif i % 7 == 6:
+			continue # Never moves.
+		var angle := i * 2.4
+		var radius := 0.35 * sqrt(i)
+		var at := Vector3(cos(angle) * radius, 0.1 * (i % 4), sin(angle) * radius) + Vector3(sin(frame * 0.1 + i) * 0.4, 0, 0)
+		if i % 9 == 4 and frame >= 30:
+			at.z += 1.0 # Jumps.
+		var basis := Basis(Vector3.UP, frame * 0.05 * (i % 3))
+		if i % 6 == 2:
+			basis = basis.scaled(Vector3.ONE * (1.0 + 0.3 * sin(frame * 0.2)))
+		if i % 8 == 1 and frame >= 40:
+			basis = basis.scaled(Vector3(-1, 1, 1)) # Turns inside out.
+		movers[i].transform = Transform3D(basis, at)
+	if p_frame == 25:
+		for i in range(0, movers.size(), 10):
+			movers[i].material_override = mats[4]
+	elif p_frame == 33:
+		mats[0].albedo_color = EDITED
+	elif p_frame == 45:
+		for i in range(3, movers.size(), 20):
+			movers[i].visible = false
+	elif p_frame == 52:
+		for i in range(3, movers.size(), 20):
+			movers[i].visible = true
+
+
 # How many frames shader compiles take depends on the shader cache. The scene starts once they are done, from the same
 # state in every launch: TIME at 0, and an environment of its own, for which the path tracer starts a new viewport state
 # (its noise sequence and slots).
@@ -492,6 +579,8 @@ func _process(_delta: float) -> void:
 		_start_when_ready()
 		return
 	n += 1
+	if scene == "moving":
+		_move(n)
 	if scene == "cages" and n == 25:
 		_add_late_grove(1.6)
 	if scene == "cages" and (n == CAGES_PAUSE or n == CAGES_RESUME):
