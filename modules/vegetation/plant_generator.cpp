@@ -8966,9 +8966,12 @@ vec3 plant_pose(vec3 v, inout vec3 n, float time, bool st, vec4 s0, vec4 s1, vec
 			float lws = length(lw.xz);
 			if (lws > 0.3) {
 				vec3 cell = floor(pivot / 0.35);
-				// The plant's own number (a part's is its owner's) in both, or every copy of a variant moves in step.
-				float bph = fract(sin(dot(cell, vec3(12.9898, 78.233, 37.719))) * 43758.5453 + plant_rnd);
-				float lph = fract(sin(dot(pivot, vec3(12.9898, 78.233, 37.719))) * 43758.5453 + plant_rnd);
+				// The plant's own number (a part's is its owner's) in both, or every copy of a variant moves in step. From
+				// its rank and scale, as its tone: a moved plant or world origin keeps its phases, and so do the path
+				// tracer's merged copies, whose model is the field's. A plant with no custom data has only its place.
+				float own = icustom.z > 0.0 ? fract(sin(dot(icustom.xz, vec2(39.3468, 11.1353))) * 24634.6345) : plant_rnd;
+				float bph = fract(sin(dot(cell, vec3(12.9898, 78.233, 37.719))) * 43758.5453 + own);
+				float lph = fract(sin(dot(pivot, vec3(12.9898, 78.233, 37.719))) * 43758.5453 + own);
 				float ab = min(0.1 * pow(lws / 6.0, 11.0 / 6.0), 0.25);
 				float fb = 0.8 + 0.5 * bph;
 				float tb = time * 6.2832 * fb + 6.2832 * bph;
