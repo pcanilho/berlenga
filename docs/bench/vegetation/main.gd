@@ -557,6 +557,7 @@ func _physics_process(_d: float) -> void:
 		_terracette_check()
 		await _lazy_near_checks()
 		await _tree_block_draws_check()
+		await _leaf_facing_check()
 		_deadwood_checks()
 		await _place_form_checks()
 		await _species_mix_check()
@@ -4867,6 +4868,55 @@ func _lazy_near_checks() -> void:
 	field.stream_target = NodePath()
 	field.populate()
 	target.queue_free()
+
+# Leaves are lit from both sides, so one wound the wrong way still draws: its normal turns away from the sun it lies in,
+# and it shows only the light through it. One kind of each leaf form: every blade's front face is its normal's side.
+func _leaf_facing_check() -> void:
+	var worst := 1.0
+	var at := ""
+	var seen := 0
+	for preset in [TreeGenerator.PRESET_HAZEL, TreeGenerator.PRESET_HAWTHORN, TreeGenerator.PRESET_FIELD_MAPLE, TreeGenerator.PRESET_ROWAN, TreeGenerator.PRESET_BROOM, TreeGenerator.PRESET_CAMELLIA]:
+		var tg := TreeGenerator.new()
+		tg.preset = preset
+		tg.near_leaf_range = 30.0
+		var sp: PlantSpecies = tg.make_species(false, 1)
+		var meshes: Array = [TreeGenerator.get_living_meshes(sp)[0]]
+		if sp.near_mesh_source != null:
+			var near: Mesh = null
+			for i in 1200:
+				near = sp.near_mesh_source.request_near_mesh(sp.near_mesh_key, 0)
+				if near != null:
+					break
+				await get_tree().process_frame
+			meshes.push_back(near)
+		for m in meshes:
+			if m == null:
+				continue
+			for part in [m] + (Array(m.parts) if m is ArrayMesh else []):
+				var me: Mesh = part.mesh if part is MultiMesh else part
+				for s in me.get_surface_count():
+					if me.surface_get_name(s) != "leaves":
+						continue
+					var arr := me.surface_get_arrays(s)
+					var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+					var n: PackedVector3Array = arr[Mesh.ARRAY_NORMAL]
+					var idx: PackedInt32Array = arr[Mesh.ARRAY_INDEX]
+					var right := 0
+					var count := 0
+					for t in range(0, idx.size() - 2, 3 * maxi(1, idx.size() / 6000)):
+						# Front faces wind clockwise: the cross product points away from the viewer.
+						var c := (v[idx[t + 1]] - v[idx[t]]).cross(v[idx[t + 2]] - v[idx[t]])
+						if c.length_squared() < 1e-16:
+							continue
+						count += 1
+						right += 1 if c.dot(n[idx[t]] + n[idx[t + 1]] + n[idx[t + 2]]) < 0.0 else 0
+					if count == 0:
+						continue
+					seen += 1
+					if float(right) / count < worst:
+						worst = float(right) / count
+						at = "preset %d%s" % [preset, " near" if m != meshes[0] else ""]
+	_check("a leaf's front face is the side of its normal", seen >= 12 and worst > 0.97, "%d leaf surfaces, worst %.2f %s" % [seen, worst, at])
 
 # Trees in draw blocks (VegetationField3D.draw_block_size, docs/ideas/tree-draw-blocks.md): the draw-count gate. Four
 # species with near meshes, tile by tile (the reference) and in blocks: the same plants in a quarter of the draws or
