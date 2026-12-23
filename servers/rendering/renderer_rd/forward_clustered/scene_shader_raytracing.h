@@ -816,8 +816,6 @@ public:
 	static bool wants_startup_precompile();
 	// Built, and no rebuild waits or runs for it: every material that has arrived is in its pipeline.
 	bool is_pipeline_bundle_complete(uint32_t p_rt_flags);
-	// Hit groups its live pipeline can trace, the default one included; 0 before it is built.
-	uint32_t get_ready_hit_group_count(uint32_t p_rt_flags) const;
 	// The variant this frame is traced with: its rebuild goes first.
 	void set_traced_variant(uint32_t p_rt_flags);
 	// While the scene loads, keeps compiled in the features the last launch's scene used, so the variant it ends with

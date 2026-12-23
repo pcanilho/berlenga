@@ -1463,18 +1463,6 @@ bool SceneShaderRaytracing::is_pipeline_bundle_complete(uint32_t p_rt_flags) {
 	return compile_lane.to_be_built == nullptr || compile_lane.to_be_built->rt_flags != p_rt_flags;
 }
 
-uint32_t SceneShaderRaytracing::get_ready_hit_group_count(uint32_t p_rt_flags) const {
-	HashMap<uint32_t, PipelineBundle>::ConstIterator it = pipeline_bundles.find(p_rt_flags);
-	if (it == pipeline_bundles.end() || !it->value.initial_pipeline_built) {
-		return 0;
-	}
-	uint32_t count = 0;
-	for (const bool ready : it->value.live_ready_mask) {
-		count += ready ? 1 : 0;
-	}
-	return count;
-}
-
 uint32_t SceneShaderRaytracing::ir_pass_flags(uint32_t p_rt_flags) {
 	// The passes read no sample count; hybrids follow RT_FLAG_IR_ENHANCED, which p_rt_flags already carries.
 	return (p_rt_flags & ~(RT_SAMPLE_MODE_MASK << RT_SAMPLE_MODE_SHIFT)) | RT_FLAG_IR_PASSES;

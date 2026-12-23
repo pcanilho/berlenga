@@ -220,10 +220,9 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// brings in a feature the last variant left out, only that one holds the feature: it comes last, first with any
 		// fog compiled in that covers this frame's (it draws the frame exactly), then with fog left out for now.
 		// UINT32_MAX when nothing fits.
-		// p_groups: only one that is complete, or holds more of the materials' hit groups than that.
-		const auto find_stand_in = [&](uint32_t p_groups) -> uint32_t {
+		const auto find_stand_in = [&](bool p_complete) -> uint32_t {
 			const auto usable = [&](uint32_t p_variant) {
-				return p_groups == 0 ? rt_shader->is_pipeline_bundle_ready(p_variant) : (rt_shader->is_pipeline_bundle_complete(p_variant) || rt_shader->get_ready_hit_group_count(p_variant) > p_groups);
+				return p_complete ? rt_shader->is_pipeline_bundle_complete(p_variant) : rt_shader->is_pipeline_bundle_ready(p_variant);
 			};
 			if (full_rt_flags != rt_flags && usable(full_rt_flags)) {
 				return full_rt_flags;
@@ -245,13 +244,9 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		if (rt_shader->request_pipeline_bundle(rt_flags)) {
 			// A variant that has just been built holds no material's hit group yet: its surfaces would stay out of
 			// the scene until its rebuild lands (seconds to minutes). Until then trace with a variant that holds
-			// them all, when one fits, or with one that holds more of them: a material that came in meanwhile leaves no
-			// variant complete, and the whole scene's surfaces went missing until both rebuilds landed.
+			// them all, when one fits.
 			if (!rt_shader->is_pipeline_bundle_complete(rt_flags)) {
-				uint32_t stand_in = find_stand_in(UINT32_MAX);
-				if (stand_in == UINT32_MAX) {
-					stand_in = find_stand_in(MAX(rt_shader->get_ready_hit_group_count(rt_flags), 1u));
-				}
+				const uint32_t stand_in = find_stand_in(true);
 				if (stand_in != UINT32_MAX) {
 					rt_flags = stand_in;
 				}
@@ -271,7 +266,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 				rt_shader->request_pipeline_bundle(full_rt_flags);
 			}
 		} else {
-			const uint32_t stand_in = find_stand_in(0);
+			const uint32_t stand_in = find_stand_in(false);
 			if (stand_in != UINT32_MAX) {
 				rt_flags = stand_in;
 			} else {

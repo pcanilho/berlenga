@@ -5,7 +5,3 @@
 ### Changed
 
 - Path tracing: ground read from its virtual texture is shaded without the layer blend's code; hits a page cannot serve still get the whole blend.
-
-### Fixed
-
-- Path tracing: surfaces no longer go missing for a while when a new material arrives just as the path tracer changes its pipeline variant.
