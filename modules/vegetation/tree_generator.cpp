@@ -19369,6 +19369,85 @@ void TreeGenerator::_leaf_shadow_levels(Builder &r_leaves, PackedInt32Array &r_o
 	}
 }
 
+// The small slender pieces of the crown parts (buds: 28 triangles for 6 mm) as shadow-only levels: where a piece is no
+// longer than the level's error, two crossed diamonds through its own vertices, from end to end and across its widest
+// places. A convex body's mean projected area is a quarter of its surface (Cauchy) and a flat face's half its area, so
+// a piece whose diamonds cover less than four fifths of that (a ball) stays whole.
+void TreeGenerator::_piece_shadow_levels(const Builder &p_parts, Dictionary &r_lods) {
+	const int32_t *idx = p_parts.indices.ptr();
+	const Vector3 *verts = p_parts.verts.ptr();
+	const int count = p_parts.indices.size();
+	int last = count;
+	for (const TreeLod &level : TREE_SHADOW_LODS) {
+		PackedInt32Array out;
+		int from = 0;
+		while (from < count) {
+			// Each piece is grown whole: a triangle whose vertices all come after the piece's starts the next one.
+			int to = from, v0 = idx[from], v1 = v0;
+			float surface = 0.0f;
+			for (; to + 2 < count; to += 3) {
+				const int lo = MIN(idx[to], MIN(idx[to + 1], idx[to + 2]));
+				if (to > from && lo > v1) {
+					break;
+				}
+				v0 = MIN(v0, lo);
+				v1 = MAX(v1, MAX(idx[to], MAX(idx[to + 1], idx[to + 2])));
+				surface += 0.5f * float((verts[idx[to + 1]] - verts[idx[to]]).cross(verts[idx[to + 2]] - verts[idx[to]]).length());
+			}
+			to = MAX(to, from + 3);
+			bool drawn = false;
+			if (to - from > 12) {
+				// Its ends: the vertex farthest from the first, and the one farthest from that.
+				const auto farthest = [&](const Vector3 &p_at) {
+					int best = v0;
+					for (int v = v0; v <= v1; v++) {
+						if (verts[v].distance_squared_to(p_at) > verts[best].distance_squared_to(p_at)) {
+							best = v;
+						}
+					}
+					return best;
+				};
+				const int a = farthest(verts[v0]), b = farthest(verts[a]);
+				const Vector3 axis = verts[b] - verts[a];
+				const float length = axis.length();
+				if (length > 1e-6f && length <= level.error) {
+					const Vector3 dir = axis / length;
+					const Vector3 side = (Math::abs(dir.y) < 0.9f ? Vector3(0, 1, 0) : Vector3(1, 0, 0)).cross(dir).normalized();
+					const Vector3 ways[2] = { side, dir.cross(side) };
+					int across[4] = { a, a, a, a };
+					float area = 0.0f;
+					for (int k = 0; k < 2; k++) {
+						for (int v = v0; v <= v1; v++) {
+							across[k * 2] = ways[k].dot(verts[v]) > ways[k].dot(verts[across[k * 2]]) ? v : across[k * 2];
+							across[k * 2 + 1] = ways[k].dot(verts[v]) < ways[k].dot(verts[across[k * 2 + 1]]) ? v : across[k * 2 + 1];
+						}
+						for (int e = 0; e < 2; e++) {
+							area += 0.5f * float(axis.cross(verts[across[k * 2 + e]] - verts[a]).length());
+						}
+					}
+					if (0.5f * area >= 0.8f * 0.25f * surface) {
+						for (int k = 0; k < 2; k++) {
+							const int quad[6] = { a, across[k * 2], b, a, b, across[k * 2 + 1] };
+							for (int q : quad) {
+								out.push_back(q);
+							}
+						}
+						drawn = true;
+					}
+				}
+			}
+			for (int k = from; k < to && !drawn; k++) {
+				out.push_back(idx[k]);
+			}
+			from = to;
+		}
+		if (out.size() < last * 9 / 10) {
+			r_lods[-level.error] = out;
+			last = out.size();
+		}
+	}
+}
+
 Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 	struct SpiralGuard {
 		~SpiralGuard() { tube_spiral = 0.0f; }
@@ -23554,9 +23633,14 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 				p.mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, ta, TypedArray<Array>(), tlods, 0);
 				p.mesh->surface_set_name(1, "bark");
 				p.mesh->surface_set_material(1, twig_material);
-				if (far_shoots) {
+				if (far_shoots || !skip_lods) {
 					// Its shadow levels: the bend in its middle left out where the level's error covers it.
+					// (One its camera drops before a shadow level's error, a shrub's thinnest, stays dropped.)
+					const bool gone = !far_shoots && !tlods.is_empty() && float(tlods.keys()[0]) < TREE_SHADOW_LODS[1].error;
 					for (const TreeLod &level : TREE_SHADOW_LODS) {
+						if (gone) {
+							break;
+						}
 						PackedInt32Array axis;
 						if (!_tube_axis_shadow_level(tb.verts, tb.indices, part, level.error, axis)) {
 							axis = tb.indices;
@@ -23567,9 +23651,10 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 					twig_shadow_lods = tlods;
 				}
 			}
-			if (far_shoots) {
+			if (far_shoots || !skip_lods) {
 				// Shadow passes draw a mesh of their own (Mesh.shadow_mesh): the leaves flat, then as diamonds, at every level the
-				// far mesh thins at, the camera's and the path tracer's leaves as they are.
+				// far mesh thins at, the camera's and the path tracer's leaves as they are. A near mesh's keep the leaves its
+				// own first levels drop, and take those levels again where they are the lighter.
 				Builder sb = pb;
 				sb.verts = proto_verts;
 				PackedInt32Array outline, diamond;
@@ -23578,7 +23663,8 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 				leaf_lods[-TREE_SHADOW_LODS[0].error] = outline;
 				leaf_lods[-TREE_SHADOW_LODS[1].error] = diamond;
 				for (const TreeLod &level : tree_lods(false)) {
-					leaf_lods[level.error] = diamond;
+					const PackedInt32Array own = far_shoots ? PackedInt32Array() : PackedInt32Array(kept.get(level.error, PackedInt32Array()));
+					leaf_lods[level.error] = !own.is_empty() && own.size() < diamond.size() ? own : diamond;
 				}
 				arrays[Mesh::ARRAY_VERTEX] = sb.verts;
 				arrays[Mesh::ARRAY_NORMAL] = sb.normals;
@@ -24355,6 +24441,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 							}
 						} else {
 							lods[TREE_LODS[0].error] = keep;
+							_piece_shadow_levels(b, lods);
 						}
 					}
 				} else if (s == 5 || s == 7) {
