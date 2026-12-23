@@ -158,6 +158,9 @@ ShaderTypes::ShaderTypes() {
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["INSTANCE_CUSTOM"] = constt(ShaderLanguage::TYPE_VEC4);
 	// The plant (assembly) a vertex belongs to: a mesh part's owner (RenderingServer.mesh_set_parts), else the instance.
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["ASSEMBLY_MATRIX"] = constt(ShaderLanguage::TYPE_MAT4);
+	// A mesh part's own transform in its owner's space: ASSEMBLY_MATRIX * ASSEMBLY_PART_MATRIX = MODEL_MATRIX. Else
+	// identity, but in the path tracer the record's transform on a merged MultiMesh, whose ASSEMBLY_MATRIX is the node's.
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["ASSEMBLY_PART_MATRIX"] = constt(ShaderLanguage::TYPE_MAT4);
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["ASSEMBLY_CUSTOM"] = constt(ShaderLanguage::TYPE_VEC4);
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["VERTEX_ID"] = constt(ShaderLanguage::TYPE_INT);
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["ROUGHNESS"] = ShaderLanguage::TYPE_FLOAT;

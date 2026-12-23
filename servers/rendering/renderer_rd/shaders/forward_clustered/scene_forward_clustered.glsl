@@ -204,7 +204,7 @@ FS_IN(9, float, dp_clip)
 #endif
 
 FS_IN_FLAT(10, uint, instance_index_interp)
-#if defined(MODE_RENDER_DEPTH) && !defined(MODE_DUAL_PARABOLOID)
+#ifdef SHADOW_VIEWS_USED
 FS_IN_FLAT(13, uint, shadow_view_interp)
 #endif
 
@@ -3183,7 +3183,7 @@ void main() {
 #endif
 	}
 #endif
-#if defined(MODE_RENDER_DEPTH) && !defined(MODE_DUAL_PARABOLOID)
+#ifdef SHADOW_VIEWS_USED
 	if (sc_shadow_views()) {
 		fragment_shader(shadow_views.data[shadow_view_interp]);
 	} else

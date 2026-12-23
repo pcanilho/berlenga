@@ -166,6 +166,7 @@ if ((rt_geom.flags & FLAG_INSTANCE_XFORM) != 0u) {
 	rt_ixf[0].xyz *= rt_part_scale;
 	rt_ixf[1].xyz *= rt_part_scale;
 	rt_ixf[2].xyz *= rt_part_scale;
+	assembly_part_matrix = rt_ixf;
 	rt_ixf = rt_assembly_owner * rt_ixf;
 	rt_ixf_inv3 = inverse(mat3(rt_ixf));
 	vertex = rt_ixf_inv3 * (vertex - rt_ixf[3].xyz);

@@ -25522,7 +25522,7 @@ uniform float wood_scan_strength = 0.0;
 	bark_tree_y = ASSEMBLY_MATRIX[3].y;
 	bark_scan_off = fract(ASSEMBLY_MATRIX[3].xz * vec2(0.1373, 0.0917));
 	{
-		vec3 bark_p = (inverse(ASSEMBLY_MATRIX) * (MODEL_MATRIX * vec4(VERTEX, 1.0))).xyz;
+		vec3 bark_p = (ASSEMBLY_PART_MATRIX * vec4(VERTEX, 1.0)).xyz;
 		float bark_b = bark_moss_noise(bark_p * 1.3 + vec3(3.3, 0.0, 9.1), 0x6d616372u);
 		float bark_wt = bark_moss_noise(bark_p * 0.7 + vec3(5.9, 0.0, 1.7), 0x6d616373u) - 0.5;
 		float bark_k = mix(0.88, 1.12, bark_b);

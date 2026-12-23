@@ -799,6 +799,7 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.renames["INSTANCE_CUSTOM"] = "instance_custom";
 		// No mesh parts under MultiMesh records here: a part's assembly is its own instance.
 		actions.renames["ASSEMBLY_MATRIX"] = "read_model_matrix";
+		actions.renames["ASSEMBLY_PART_MATRIX"] = "mat4(1.0)"; // ASSEMBLY_MATRIX is MODEL_MATRIX here.
 		actions.renames["ASSEMBLY_CUSTOM"] = "instance_custom";
 		actions.renames["SCREEN_UV"] = "screen_uv";
 		actions.renames["SCENE_DEPTH"] = "scene_depth_fetch()";

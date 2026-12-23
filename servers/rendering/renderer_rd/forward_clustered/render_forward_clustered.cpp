@@ -694,8 +694,9 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 		pipeline_specialization.multimesh_has_color = bool(surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH_HAS_COLOR);
 		pipeline_specialization.multimesh_has_custom_data = bool(surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH_HAS_CUSTOM_DATA);
 		if constexpr (p_pass_mode != PASS_MODE_SDF && p_pass_mode != PASS_MODE_DEPTH_MATERIAL) {
-			// _update_instance_states() wrote every record's state, for this frame and the last, or none of them: known per
-			// draw here, so the vertex shader need not carry the code that works the same values out per vertex.
+			// _update_instance_states() wrote every record's state, for this frame and the last, or none of them (a job it
+			// gathered can still be skipped: only a recorded dispatch counts as written). Known per draw here, so the vertex
+			// shader need not carry the code that works the same values out per vertex.
 			if (pipeline_specialization.multimesh && shader->instance_state.valid && surf->owner->data->base_type == RSE::INSTANCE_MULTIMESH) {
 				const bool written = mesh_storage->multimesh_has_instance_state(surf->owner->data->base, frame_number);
 				pipeline_specialization.instance_state_valid = written && state_specialization;
@@ -3271,6 +3272,8 @@ void RenderForwardClustered::_update_instance_states(RenderDataRD *p_render_data
 		}
 	};
 	static const bool stats = OS::get_singleton()->get_environment("BERLENGA_INSTANCE_STATE_STATS") == "1";
+	// For tests: every job is skipped as if its material's uniforms were not uploaded yet. The pictures must not change.
+	static const bool skip_all = OS::get_singleton()->get_environment("BERLENGA_INSTANCE_STATE_SKIP") == "1";
 	uint32_t stat_dispatches = 0;
 	uint32_t stat_batched = 0;
 	uint32_t i = 0;
@@ -3289,7 +3292,7 @@ void RenderForwardClustered::_update_instance_states(RenderDataRD *p_render_data
 		}
 		const bool has_material_set = md->shader_data->instance_state.ubo_size > 0 || !md->shader_data->instance_state.texture_uniforms.is_empty();
 		RID material_set = has_material_set ? md->get_instance_state_uniform_set() : RID();
-		if (has_material_set && material_set.is_null()) {
+		if (skip_all || (has_material_set && material_set.is_null())) {
 			i = end; // Its uniforms are not uploaded yet: vertex() works the values out this frame.
 			continue;
 		}
@@ -3314,6 +3317,9 @@ void RenderForwardClustered::_update_instance_states(RenderDataRD *p_render_data
 				rd->compute_list_dispatch(compute_list, MIN(MAX_GROUPS, groups - base), 1, 1);
 				stat_dispatches++;
 			}
+			for (uint32_t k = i; k < end; k++) {
+				mesh_storage->multimesh_set_instance_state_written(instance_state_dispatches[k].multimesh, frame);
+			}
 			stat_batched += end - i;
 			i = end;
 			continue;
@@ -3332,6 +3338,7 @@ void RenderForwardClustered::_update_instance_states(RenderDataRD *p_render_data
 		uint32_t push[4] = { i, 0, 0, 0 };
 		rd->compute_list_set_push_constant(compute_list, push, sizeof(push));
 		rd->compute_list_dispatch_threads(compute_list, d.count, 1, 1);
+		mesh_storage->multimesh_set_instance_state_written(d.multimesh, frame);
 		stat_dispatches++;
 		i = end;
 	}
