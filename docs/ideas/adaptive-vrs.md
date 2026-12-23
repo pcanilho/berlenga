@@ -90,6 +90,17 @@ two shaders alone: at 0.75 and 0.6 scale the rates equal those of buffers of tha
 equal an independent port except where a sample falls exactly on a tile edge. Before, about a quarter of the drawn tiles
 had another tile's rate and 11 to 15% were coarser than their content allows.
 
+Review (23 Dec): shaders that write DEPTH are 1x1 too, because the prepass, which has no rate image, wrote it per pixel.
+On Direct3D 12 the rate is command list state, not the pipeline's: the driver sets the image's combiner to pass-through
+when a full-rate pipeline is bound (Vulkan has it in the pipeline). The full-rate rule holds in the Texture and XR modes
+as well, unlike upstream: a coarse discard makes holes there just the same.
+
+Open: the analysed image was itself shaded at last frame's rates. A coarse tile's inner differences are zero and its
+mips one level blurrier, so fine detail that comes into view in a coarse tile may be measured as flat and stay coarse.
+Intel's VALAR, the Gears articles and NVIDIA's patent do not discuss it. The PC job compares the rates and the
+picture after a run at coarse rates with those after 1x1 frames at the same moment; if they differ, tiles need a regular
+full-rate frame to be measured on.
+
 ## Cloud check (8 Dec, lavapipe)
 
 Lavapipe (Mesa 25/26) does not expose VK_KHR_fragment_shading_rate, so the cloud cannot draw coarse pixels. The two

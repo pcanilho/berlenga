@@ -829,7 +829,7 @@ public:
 		float line_width = 1.0f;
 		uint32_t patch_control_points = 1;
 		// Berlenga: shade at 1x1 whatever the shading rate attachment asks (draws that can discard: under coarse
-		// shading a discard drops the whole coarse pixel; docs/ideas/adaptive-vrs.md).
+		// shading a discard drops the whole coarse pixel; draws that write depth; docs/ideas/adaptive-vrs.md).
 		bool full_rate_shading = false;
 	};
 

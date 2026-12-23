@@ -857,8 +857,9 @@ void SceneShaderForwardClustered::ShaderData::_create_pipeline(PipelineKey p_pip
 	// color_after_prepass): a coarse discard there would drop pixels the prepass kept, leaving holes. The MultiMesh
 	// record crossfade skips its colour-pass discard after the prepass, so it keeps VRS. Screen-reading surfaces
 	// (water, glass) are peeled per pixel against the front layer's depth (SCENE_DATA_FLAGS_PEEL_BEHIND) and refract
-	// the screen copy pixel by pixel, so they stay 1x1 too.
-	raster_state.full_rate_shading = uses_alpha_clip || alpha_antialiasing_mode != ALPHA_ANTIALIASING_OFF || (uses_discard && !cutout_discard_compiled_out) || p_pipeline_key.shader_specialization.dither_fade || uses_screen_texture;
+	// the screen copy pixel by pixel, so they stay 1x1 too. So do shaders that write DEPTH: the prepass wrote it per pixel,
+	// and one depth for a whole coarse pixel would fail the test in part of it.
+	raster_state.full_rate_shading = uses_alpha_clip || alpha_antialiasing_mode != ALPHA_ANTIALIASING_OFF || (uses_discard && !cutout_discard_compiled_out) || p_pipeline_key.shader_specialization.dither_fade || uses_screen_texture || writes_depth;
 
 	if (p_pipeline_key.version == PIPELINE_VERSION_RT_CAPTURE) {
 		// One point per vertex; the vertex stage stores its output and nothing is rasterized.
