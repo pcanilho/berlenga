@@ -243,6 +243,32 @@ transforms inside it, drawn in raster and traced in the path tracer. Target: a d
        out red), so the 4090 A/B judges the sun-lit side.
      - TreeGenerator: far meshes with instanced shoots call it (`ray_planes`, on); stages plant_sets_v15 /
        plant_variants_v12 (v13/v10 before the fork-bend rigs merged).
+   - 7f. **Far aggregates** (20 Dec, NVIDIA forest demo port step 2, docs/ideas/mega-geometry-forest.md item 9).
+     Source: vk_forest_ray_tracing 2c1831f8, `shaders/forest/forest_2_update_groups.comp.glsl` and
+     `plant_lod_omm_proxy.cpp` `createGroupOmmGeometry()`. The demo bins plants into groups (128 m cells x size
+     layers); each group with a medium or large plant bakes one geometry that concatenates every plant's coarsest
+     form (three OMM triangles off its box), micromaps shared through the per-plant OMM indices. A group switches as
+     a whole, per frame, from individual plants to that one BLAS once the distance to the group's box passes the
+     largest of its plants' last-level end distances (`startDistance`, jittered), so membership never changes and the
+     geometry is baked once. The fork's equivalent of the demo's last level is 7d's planes: one TLAS row per tree.
+     Port: per owner MultiMesh and planes part, the owner records are binned by 128 m cell of their origin in node
+     space (fixed membership, rebuilt when the records change). A cell's group takes its aggregate when the planes'
+     test passes on the group's box with the group's largest record scale (the box is nearer than any of its plants,
+     so every plant would take its planes too) and none of its records is captured. The aggregate is a MultiMesh the
+     renderer keeps for the group, records = owner record x part record, merged into one BLAS by the regular merge
+     path (`multimesh_set_rt_merged` rules, OMM index replicated as 7b), entered once. The hit finds each copy's owner
+     record through the RTAssemblyRecords owner list (as 7c's captured splits do), so instance colour and custom data
+     stay per tree. Cost: the planes' triangles once per tree in the group BLAS (tens of triangles a tree); saves a
+     TLAS row and a BLAS entry per far tree, and the TLAS over far stands holds one box per cell instead of one per
+     tree (the trace side of the demo's win).
+     Hit fix found by the first A/B (lavapipe stands, 128 m cells): with the owner record baked into the copy rather
+     than the TLAS row, `ASSEMBLY_MATRIX` was the node's matrix, so every tree of a group took one crown tone (band
+     ~3% brighter). The hit now rebuilds each copy's transform as owner record x part record whenever the copies
+     hold both (RTAssemblyRecords.parts != 0: far aggregates and 7c captures), for `ASSEMBLY_MATRIX` and for
+     vertex()'s own space (`assembly_owner_transform()`), and such entries carry both record addresses even without
+     colour or custom data. 7c captures (bamboo twigs) had the same gap: their copies carry no record data, so
+     vertex() ran in the node's space with the node as `ASSEMBLY_MATRIX`; it now runs in the part record's space under
+     its own plant, as raster does.
    Each step: raster and path traced 100% crop against the grown plant, BLAS memory and TLAS counts on the deer wood
    stand, plant suites.
 8. **Grass and bamboo** (vegetation thread): bamboo twigs as parts on main 2dacd512 (off until step 4).

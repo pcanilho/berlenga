@@ -95,6 +95,8 @@ public:
 		// rest shapes, captured with IN_RT_REST on from canonical instance data (the material's owner says which:
 		// GrassField3D.get_rest_variant_custom), scaled per copy (docs/ideas/grass.md, "Rest variants").
 		bool rest_variants = false;
+		// vertex() writes DISPLACEMENT: the path tracer dices the surface first (tessellated displacement).
+		bool displaces = false;
 		VertexDependencies dependencies;
 		uint32_t code_version = 0;
 	};
@@ -125,6 +127,9 @@ public:
 		// capture traced until then (RTCaptureState::records).
 		uint64_t records = 0;
 		uint32_t mode_version = 0; // Any change rebuilds.
+		// Set after needs_recapture() compared the rest (RenderRaytracing::_apply_capture_instance()).
+		uint64_t displacement_fade = 0; // RTDisplacementDicer::get_fade_stamp(): the relief's fade follows the camera.
+		bool diced = false; // Captured from its dice mesh.
 	};
 
 	enum Recapture : uint8_t {
@@ -246,9 +251,23 @@ public:
 		// A capture of some owner records only: 1 + the first word of its owner record list in the capture records
 		// buffer (RenderRaytracing::capture_records_buffer); 0: the draw's record slots are the owner records.
 		uint32_t record_list = 0;
-		uint32_t pad = 0;
+		// A diced capture's point spacing: per metre of distance from the camera, plus a constant (orthographic).
+		float dice_spacing_per_metre = 0.0f;
+		float dice_spacing = 0.0f;
+		// Drawn records a merged MultiMesh capture collapses to dead_position (diced on their own), in the capture
+		// records buffer from word skip_first.
+		uint32_t skip_first = 0;
+		uint32_t skip_count = 0;
+		// Displacement fade (RTDisplacementDicer::get_view_fade()): scale 0 without one.
+		float fade_scale = 0.0f;
+		float fade_bias = 0.0f;
+		float pixel_per_metre = 0.0f;
+		float pixel = 0.0f;
+		// The dicing outside the view (RTDisplacementDicer::get_view_off_view()): its scale, and the view's sides.
+		float off_view_scale = 0.0f;
+		float view_sides[4] = {};
 	};
-	static_assert(sizeof(DrawParams) == 96, "Must match RTCaptureDraw in rt_capture_inc.glsl.");
+	static_assert(sizeof(DrawParams) == 144, "Must match RTCaptureDraw in rt_capture_inc.glsl.");
 
 	// p_arena_offset must be 4-byte aligned. p_dead_position is in capture space.
 	static DrawParams make_draw_params(const Layout &p_layout, uint32_t p_arena_offset, const Transform3D &p_local_to_world, const Transform3D &p_camera, const Vector3 &p_dead_position) {

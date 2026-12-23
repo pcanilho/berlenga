@@ -319,6 +319,8 @@ public:
 	// Whether the renderer gives each record of a big MultiMesh its own visibility range (Forward+'s GPU cull). Only
 	// then may the culler keep a MultiMesh while any record may be in range; others fade the MultiMesh whole.
 	virtual bool supports_multimesh_record_ranges() const { return false; }
+	// Where a directional light's kept shadow layers measure the records' ranges from, for the next render_scene().
+	virtual void set_shadow_record_eye(const Vector3 &p_eye) {}
 
 	struct RenderShadowData {
 		RID light;
@@ -338,6 +340,9 @@ public:
 		float receiver_near = 0.0;
 		float receiver_far = 0.0;
 		float soft_expand = 0.0;
+		// A directional cascade: what an instance was culled against (outward normals). A renderer that culls inside an
+		// instance on the CPU (Compatibility's animated MultiMeshes) uses the same.
+		LocalVector<Plane> caster_planes;
 		// A directional cascade's still part kept in a texture of the light's pool (docs/ideas/shadow-caching.md):
 		// it is in `cache_layer` (0 to 7). With `static_redraw` the whole layer is drawn with `instances`;
 		// otherwise, with `scroll`, the layer last drawn (`copy_layer`, the same one) is first copied across by the

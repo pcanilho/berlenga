@@ -54,7 +54,7 @@ private:
 	static void _bake_stars();
 
 	bool cloud_reprojection = true;
-	bool cloud_merged_march = false;
+	bool cloud_merged_march = true;
 	AtmosphereModel atmosphere_model = ATMOSPHERE_SCATTERING;
 	RID cloud_shadow_map; // the last one given, so a moving corner does not rebind the texture
 	RID cloud_light_grid; // likewise

@@ -215,7 +215,7 @@ uniform vec4 cloud_sky_vis_box = vec4(0.0);
 uniform vec4 cloud_sky_vis_y = vec4(0.0, 1.0, 0.0, 0.0);
 uniform float cloud_sky_vis_grid = 1.0;
 uniform float cloud_light_grid_read : hint_range(32, 2048) = 512.0; // m along the sun path to the light grid's read (GRID_READ)
-uniform float cloud_steps_grazing_max : hint_range(1, 3) = 3.0; // the most long steps a grazing path takes, in cloud_steps (an A/B switch)
+uniform float cloud_steps_grazing_max : hint_range(1, 3) = 2.0; // the most long steps a grazing path takes, in cloud_steps (an A/B switch)
 // The far panorama (rendering/environment/sky/far_panorama): the cumulus past cloud_far_split is drawn into it from the
 // camera, a band of columns a frame, and the screen's and the radiance map's passes read it there instead of marching
 // it (cloud_far_panorama, a switch). Read while the camera is within cloud_far_panorama_reach of the split from where

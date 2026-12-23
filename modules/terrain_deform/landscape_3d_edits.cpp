@@ -300,6 +300,7 @@ void Landscape3D::flush_edits() {
 // (dry soil Da = 0.5 Ra); the lip's crest at 1.25 Ra, 0.25 Da over the ground, reached from the bowl's wall slope
 // (2 Da / Ra) by a cubic that flattens at the crest (no overshoot); continuous ejecta to 2.15 Ra thinning as
 // (Rc / R)^3.86 (their eq. 6.75.1). Lip and ejecta hold about 1.1 times the bowl's volume (broken soil bulks).
+static constexpr real_t EDIT_CLEAR_DEPTH = 0.05; // moved ground (m) that clears plants, edit_heights' default
 void Landscape3D::add_crater(const Vector3 &p_position, real_t p_radius, real_t p_depth, uint32_t p_clear) {
 	ERR_FAIL_COND_MSG(p_radius <= 0.0, "Landscape3D.add_crater: the radius must be over 0.");
 	const real_t ra = p_radius;
@@ -337,14 +338,16 @@ void Landscape3D::add_crater(const Vector3 &p_position, real_t p_radius, real_t 
 				scorch = float(0.4 * (1.0 - t));
 			} else if (r < re) {
 				h = lip * Math::pow(rc / r, real_t(3.86)) * (1.0 - Math::smoothstep(real_t(0.85) * re, re, r));
-				disturbed = float(1.0 - Math::smoothstep(rc, re, r));
+				// Thrown soil covers the ground where it lies thick enough to bury the sward: half its mark at the depth
+				// that clears plants (below), so the soil drawn and the blades taken away end together.
+				disturbed = float(Math::smoothstep(real_t(0.0), real_t(2.0) * EDIT_CLEAR_DEPTH, h));
 			}
 			hw[j * n + i] = float(h);
 			mw[(j * n + i) * 2] = disturbed;
 			mw[(j * n + i) * 2 + 1] = scorch;
 		}
 	}
-	edit_heights(rect, heights, EDIT_ADD, 1.0, marks, p_clear, 0.05);
+	edit_heights(rect, heights, EDIT_ADD, 1.0, marks, p_clear, EDIT_CLEAR_DEPTH);
 }
 
 // Between worker batches: none of the jobs that read the grid (meshes, pages, blocks, tile gaps, the 4 m grid's
@@ -471,7 +474,8 @@ void Landscape3D::_apply_edit_request(const EditRequest &p_req, const Transform3
 				tile->disturbed[i] = MAX(tile->disturbed[i], uint8_t(CLAMP(md * 255.0f + 0.5f, 0.0f, 255.0f)));
 				tile->scorch[i] = MAX(tile->scorch[i], uint8_t(CLAMP(msc * 255.0f + 0.5f, 0.0f, 255.0f)));
 			}
-			if (p_req.clear && (marked || Math::abs(now - old) > float(p_req.clear_above))) {
+			// A mark clears from a half on, where the material draws more turned soil than grass.
+			if (p_req.clear && (MAX(md, msc) >= 0.5f || Math::abs(now - old) > float(p_req.clear_above))) {
 				if (tile->cleared.is_empty()) {
 					tile->cleared.resize_initialized(EDIT_TILE * EDIT_TILE);
 				}
@@ -724,11 +728,35 @@ void Landscape3D::exclusion_shapes(uint32_t p_kind, LocalVector<WorldExclusionSh
 		WorldExclusionShape s;
 		s.type = WorldExclusionShape::TYPE_GRID;
 		s.kinds = any;
-		s.grid = t.cleared;
-		s.grid_size = Vector2i(EDIT_TILE, EDIT_TILE);
-		const Vector2 corner = origin + Vector2(kv.key * EDIT_TILE) * spacing + Vector2(o.x, o.z);
+		// The tile's points and one more all round, so the edge reads across tiles without a seam.
+		const int gs = EDIT_TILE + 2;
+		s.grid_size = Vector2i(gs, gs);
+		s.grid.resize_initialized(gs * gs);
+		s.grid_cover.resize_initialized(gs * gs);
+		uint8_t *gw = s.grid.ptrw();
+		uint8_t *gc = s.grid_cover.ptrw();
+		const EditTile *near[3][3];
+		for (int j = 0; j < 3; j++) {
+			for (int i = 0; i < 3; i++) {
+				near[j][i] = edit_tiles.getptr(kv.key + Vector2i(i - 1, j - 1));
+			}
+		}
+		for (int j = 0; j < gs; j++) {
+			for (int i = 0; i < gs; i++) {
+				const int x = i - 1 + EDIT_TILE, z = j - 1 + EDIT_TILE;
+				const EditTile *e = near[z / EDIT_TILE][x / EDIT_TILE];
+				if (!e) {
+					continue;
+				}
+				const int k = (z % EDIT_TILE) * EDIT_TILE + x % EDIT_TILE;
+				gw[j * gs + i] = e->cleared.is_empty() ? uint8_t(0) : e->cleared[k];
+				// Cleared by its movement alone: all of it. Else as far as its soil is turned.
+				gc[j * gs + i] = gw[j * gs + i] && !e->disturbed[k] ? uint8_t(255) : e->disturbed[k];
+			}
+		}
+		const Vector2 corner = origin + Vector2(kv.key * EDIT_TILE - Vector2i(1, 1)) * spacing + Vector2(o.x, o.z);
 		s.to_local = Transform2D(0.0, Vector2(1.0 / spacing, 1.0 / spacing), 0.0, -corner / spacing);
-		s.bounds = Rect2(corner - Vector2(spacing, spacing) * 0.5, Vector2(EDIT_TILE, EDIT_TILE) * spacing);
+		s.bounds = Rect2(corner, Vector2(gs - 1, gs - 1) * spacing);
 		r_shapes.push_back(s);
 	}
 }

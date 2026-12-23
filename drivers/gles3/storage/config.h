@@ -58,6 +58,7 @@ public:
 	bool use_depth_prepass = true;
 
 	GLint max_vertex_texture_image_units = 0;
+	GLint max_combined_texture_image_units = 0;
 	GLint max_texture_image_units = 0;
 	GLint max_texture_size = 0;
 	GLint max_viewport_size[2] = { 0, 0 };

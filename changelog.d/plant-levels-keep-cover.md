@@ -1,0 +1,2 @@
+### Changed
+- Plants: `PlantGenerator` distance levels keep each piece's cover. Stems drop rings within the level's error and go from five sides to three once the error reaches half their radius, widened to the same mean width; flowers, heads and other pieces use NVIDIA's feature-preserving edge contraction (ommlod, from the RTX Mega Geometry forest demo) or the importer's simplification, whichever keeps their area with fewer triangles. Stems no longer thin out and vanish at distance.

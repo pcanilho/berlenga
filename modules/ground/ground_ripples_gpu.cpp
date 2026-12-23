@@ -26,6 +26,7 @@
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_device_binds.h"
 #include "servers/rendering/rendering_server.h"
+#include "servers/rendering/rendering_server_globals.h"
 
 namespace {
 enum {
@@ -207,6 +208,7 @@ void GroundRipplesGPU::rt_run(const PackedFloat32Array &p_h, const PackedFloat32
 	}
 	_rt_ensure(p_n);
 	const int bytes = p_n * p_n * 4;
+	RENDER_TIMESTAMP("Ground ripples");
 	rd->buffer_update(buf_h, 0, bytes, p_h.ptr());
 	rd->buffer_update(buf_mask, 0, bytes, p_mask.ptr());
 	const float *c = p_consts.ptr();
@@ -250,6 +252,7 @@ void GroundRipplesGPU::rt_run(const PackedFloat32Array &p_h, const PackedFloat32
 	} else {
 		rd->buffer_get_data_async(buf_h, callable_mp(this, &GroundRipplesGPU::rt_on_read).bind(p_ticket), 0, bytes);
 	}
+	RENDER_TIMESTAMP("< Ground ripples");
 }
 
 void GroundRipplesGPU::rt_on_read(const PackedByteArray &p_data, uint64_t p_ticket) {

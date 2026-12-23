@@ -91,8 +91,12 @@ void PlantGenerator::_build_marram() {
 		l.bend = old ? _rand(1.0f, 1.9f) : _rand(0.15f, 0.6f); // Stiff; the dead ones flop.
 		l.twist = _rand(-0.9f, 0.9f);
 		l.segments = 8;
-		const Vector3 at(_rand(-0.04f, 0.04f), 0.0f, _rand(-0.04f, 0.04f));
-		_add_leaf(SURFACE_LEAF, Transform3D(dune_frame(dune_dir(_rand(0.0f, Math::TAU), old ? _rand(0.7f, 1.2f) : _rand(1.0f, 1.45f)), Vector3(0, 1, 0)), at), l, 0.0f, 0.9f);
+		const float draw_1 = _rand(-0.04f, 0.04f);
+		const float draw_2 = _rand(-0.04f, 0.04f);
+		const Vector3 at(draw_2, 0.0f, draw_1);
+		const float draw_3 = old ? _rand(0.7f, 1.2f) : _rand(1.0f, 1.45f);
+		const float draw_4 = _rand(0.0f, Math::TAU);
+		_add_leaf(SURFACE_LEAF, Transform3D(dune_frame(dune_dir(draw_4, draw_3), Vector3(0, 1, 0)), at), l, 0.0f, 0.9f);
 	}
 	const int culms = int(_rand(0.0f, 3.99f));
 	for (int c = 0; c < culms; c++) {
@@ -102,8 +106,16 @@ void PlantGenerator::_build_marram() {
 			continue;
 		}
 		const Wither wither(this, bloom == BLOOM_SEED ? 0.35f : dead * 0.4f); // Bleached, not browned.
-		const Transform3D top = _add_stem(dune_base(_rand(0.0f, Math::TAU), _rand(1.4f, 1.53f), Vector3(_rand(-0.03f, 0.03f), 0.0f, _rand(-0.03f, 0.03f))), _rand(0.55f, 0.95f), 0.0022f, 0.0016f, _rand(-0.15f, 0.15f), 8, 0.0f);
-		_add_dune_spike(top, _rand(0.1f, 0.2f), _rand(0.007f, 0.01f));
+		const float draw_5 = _rand(-0.15f, 0.15f);
+		const float draw_6 = _rand(0.55f, 0.95f);
+		const float draw_7 = _rand(-0.03f, 0.03f);
+		const float draw_8 = _rand(-0.03f, 0.03f);
+		const float draw_9 = _rand(1.4f, 1.53f);
+		const float draw_10 = _rand(0.0f, Math::TAU);
+		const Transform3D top = _add_stem(dune_base(draw_10, draw_9, Vector3(draw_8, 0.0f, draw_7)), draw_6, 0.0022f, 0.0016f, draw_5, 8, 0.0f);
+		const float draw_11 = _rand(0.007f, 0.01f);
+		const float draw_12 = _rand(0.1f, 0.2f);
+		_add_dune_spike(top, draw_12, draw_11);
 	}
 }
 
@@ -123,8 +135,12 @@ void PlantGenerator::_build_lyme_grass() {
 		l.bend = _rand(0.6f, 1.4f);
 		l.twist = _rand(-0.5f, 0.5f);
 		l.segments = 8;
-		const Vector3 at(_rand(-0.025f, 0.025f), 0.0f, _rand(-0.025f, 0.025f));
-		_add_leaf(SURFACE_LEAF, Transform3D(dune_frame(dune_dir(_rand(0.0f, Math::TAU), _rand(0.95f, 1.4f)), Vector3(0, 1, 0)), at), l, 0.0f, 0.8f);
+		const float draw_1 = _rand(-0.025f, 0.025f);
+		const float draw_2 = _rand(-0.025f, 0.025f);
+		const Vector3 at(draw_2, 0.0f, draw_1);
+		const float draw_3 = _rand(0.95f, 1.4f);
+		const float draw_4 = _rand(0.0f, Math::TAU);
+		_add_leaf(SURFACE_LEAF, Transform3D(dune_frame(dune_dir(draw_4, draw_3), Vector3(0, 1, 0)), at), l, 0.0f, 0.8f);
 	}
 	const int culms = int(_rand(0.0f, 2.99f));
 	for (int c = 0; c < culms; c++) {
@@ -134,8 +150,14 @@ void PlantGenerator::_build_lyme_grass() {
 			continue;
 		}
 		const Wither wither(this, bloom == BLOOM_SEED ? 0.5f : dead * 0.5f);
-		const Transform3D top = _add_stem(dune_base(_rand(0.0f, Math::TAU), _rand(1.42f, 1.54f)), _rand(0.5f, 0.9f), 0.003f, 0.0022f, _rand(-0.12f, 0.12f), 8, 0.0f);
-		_add_dune_spike(top, _rand(0.15f, 0.28f), _rand(0.008f, 0.011f));
+		const float draw_5 = _rand(-0.12f, 0.12f);
+		const float draw_6 = _rand(0.5f, 0.9f);
+		const float draw_7 = _rand(1.42f, 1.54f);
+		const float draw_8 = _rand(0.0f, Math::TAU);
+		const Transform3D top = _add_stem(dune_base(draw_8, draw_7), draw_6, 0.003f, 0.0022f, draw_5, 8, 0.0f);
+		const float draw_9 = _rand(0.008f, 0.011f);
+		const float draw_10 = _rand(0.15f, 0.28f);
+		_add_dune_spike(top, draw_10, draw_9);
 	}
 }
 
@@ -149,9 +171,13 @@ void PlantGenerator::_build_sea_holly() {
 	const float spin = _rand(0.0f, Math::TAU);
 	for (int i = 0; i < basal; i++) {
 		const float az = spin + i * DUNE_GOLDEN;
-		const Transform3D stalk = _add_stem(dune_base(az, _rand(0.5f, 0.9f)), _rand(0.03f, 0.07f), 0.0025f, 0.002f, 0.2f, 4, 0.0f);
+		const float draw_1 = _rand(0.03f, 0.07f);
+		const float draw_2 = _rand(0.5f, 0.9f);
+		const Transform3D stalk = _add_stem(dune_base(az, draw_2), draw_1, 0.0025f, 0.002f, 0.2f, 4, 0.0f);
 		const Vector3 d = (dune_dir(az, 0.0f) + Vector3(0, _rand(0.3f, 0.7f), 0)).normalized();
-		_add_disc_leaf(Transform3D(dune_frame(d, Vector3(0, 1, 0)), stalk.origin), _rand(0.035f, 0.05f), 0.35f, 0.0f, 0.14f, int(_rand(5.0f, 7.99f)), 0.9f, 4, 48, 0.32f);
+		const float draw_3 = _rand(5.0f, 7.99f);
+		const float draw_4 = _rand(0.035f, 0.05f);
+		_add_disc_leaf(Transform3D(dune_frame(d, Vector3(0, 1, 0)), stalk.origin), draw_4, 0.35f, 0.0f, 0.14f, int(draw_3), 0.9f, 4, 48, 0.32f);
 	}
 	const int stems = int(_rand(1.0f, 2.99f));
 	for (int s = 0; s < stems; s++) {
@@ -160,7 +186,10 @@ void PlantGenerator::_build_sea_holly() {
 		const Wither wither(this, dead);
 		const float az = _rand(0.0f, Math::TAU);
 		// Stout, branching low: a stiff, rounded bush rather than a stalk.
-		Transform3D top = _add_stem(dune_base(az, _rand(1.25f, 1.45f)), _rand(0.07f, 0.14f), 0.0055f, 0.0045f, _rand(-0.2f, 0.2f), 5, 0.0f);
+		const float draw_5 = _rand(-0.2f, 0.2f);
+		const float draw_6 = _rand(0.07f, 0.14f);
+		const float draw_7 = _rand(1.25f, 1.45f);
+		Transform3D top = _add_stem(dune_base(az, draw_7), draw_6, 0.0055f, 0.0045f, draw_5, 5, 0.0f);
 		for (int tier = 0; tier < 2; tier++) {
 			const int branches = int(_rand(2.0f, 3.99f));
 			Transform3D next = top;
@@ -224,9 +253,14 @@ void PlantGenerator::_build_creeping_willow() {
 	for (int s = 0; s < shoots; s++) {
 		const float az = spin + s * 2.39996f + _rand(-0.3f, 0.3f);
 		// The runner, just under and along the sand, then the shoot rising from its end.
-		const Transform3D runner = _add_stem(dune_base(az, _rand(0.05f, 0.2f), Vector3(0, -0.01f, 0)), _rand(0.06f, 0.2f), 0.004f, 0.003f, 0.1f, 3, 0.0f);
+		const float draw_1 = _rand(0.06f, 0.2f);
+		const float draw_2 = _rand(0.05f, 0.2f);
+		const Transform3D runner = _add_stem(dune_base(az, draw_2, Vector3(0, -0.01f, 0)), draw_1, 0.004f, 0.003f, 0.1f, 3, 0.0f);
 		const float len = _rand(0.12f, 0.45f);
-		const LocalVector<Transform3D> frames = _stem_frames(Transform3D(dune_frame(dune_dir(az + _rand(-0.5f, 0.5f), _rand(0.7f, 1.25f)), Vector3(0, 1, 0)), runner.origin), len, _rand(-0.3f, 0.1f), 8);
+		const float draw_3 = _rand(-0.3f, 0.1f);
+		const float draw_4 = _rand(0.7f, 1.25f);
+		const float draw_5 = _rand(-0.5f, 0.5f);
+		const LocalVector<Transform3D> frames = _stem_frames(Transform3D(dune_frame(dune_dir(az + draw_5, draw_4), Vector3(0, 1, 0)), runner.origin), len, draw_3, 8);
 		_add_stem_along(frames, 0.003f, 0.0012f, 0.15f);
 		const int leaves = int(len / 0.022f) + 2; // One every 2 cm or so.
 		float phyl = _rand(0.0f, Math::TAU);
@@ -411,7 +445,10 @@ void PlantGenerator::_build_drinn() {
 		const Wither wither(this, bloom == BLOOM_SEED ? 0.4f : dead * 0.4f);
 		const float az = _rand(0.0f, Math::TAU);
 		const float len = _rand(0.6f, 1.1f);
-		const Transform3D base = dune_base(az, _rand(1.3f, 1.5f), Vector3(_rand(-0.05f, 0.05f), 0.0f, _rand(-0.05f, 0.05f)));
+		const float draw_1 = _rand(-0.05f, 0.05f);
+		const float draw_2 = _rand(-0.05f, 0.05f);
+		const float draw_3 = _rand(1.3f, 1.5f);
+		const Transform3D base = dune_base(az, draw_3, Vector3(draw_2, 0.0f, draw_1));
 		const Transform3D top = _add_stem(base, len, 0.0022f, 0.0014f, _rand(-0.2f, 0.2f), 8, 0.0f);
 		// An open panicle over its top 20 to 30 cm: branches each with a few spikelets.
 		const int branches = int(_rand(6.0f, 11.0f));
@@ -480,7 +517,9 @@ void PlantGenerator::_build_esparto() {
 			const float a = _rand(0.0f, Math::TAU);
 			l.length = _rand(0.04f, 0.12f);
 			l.bend = _rand(0.0f, 0.4f);
-			_add_leaf(SURFACE_LEAF, Transform3D(dune_frame(dune_dir(_rand(0.0f, Math::TAU), _rand(0.05f, 0.5f)), Vector3(0, 1, 0)), Vector3(Math::cos(a) * r, 0.0f, Math::sin(a) * r)), l, 0.0f, 0.75f);
+			const float draw_1 = _rand(0.05f, 0.5f);
+			const float draw_2 = _rand(0.0f, Math::TAU);
+			_add_leaf(SURFACE_LEAF, Transform3D(dune_frame(dune_dir(draw_2, draw_1), Vector3(0, 1, 0)), Vector3(Math::cos(a) * r, 0.0f, Math::sin(a) * r)), l, 0.0f, 0.75f);
 		}
 	}
 	const int culms = int(_rand(2.0f, 7.0f) * (ring ? 1.5f : 1.0f));
@@ -586,7 +625,9 @@ void PlantGenerator::_build_thatching_grass() {
 				cl.length = _rand(0.08f, 0.18f);
 				cl.bend = _rand(0.4f, 1.0f);
 				const Vector3 at = base.origin.lerp(mid.origin, _rand(0.3f, 0.95f));
-				_add_leaf(SURFACE_LEAF, Transform3D(dune_frame(dune_dir(_rand(0.0f, Math::TAU), _rand(0.5f, 1.1f)), Vector3(0, 1, 0)), at), cl, 0.3f, 0.9f);
+				const float draw_1 = _rand(0.5f, 1.1f);
+				const float draw_2 = _rand(0.0f, Math::TAU);
+				_add_leaf(SURFACE_LEAF, Transform3D(dune_frame(dune_dir(draw_2, draw_1), Vector3(0, 1, 0)), at), cl, 0.3f, 0.9f);
 			}
 		}
 		const Transform3D top = _add_stem(mid, len * 0.45f, 0.0014f, 0.0009f, _rand(-0.3f, 0.3f), 5, 0.4f);
@@ -647,18 +688,26 @@ void PlantGenerator::_build_desert_annuals() {
 			l.length = _rand(0.03f, 0.1f);
 			l.bend = _rand(0.4f, 1.2f);
 			l.twist = _rand(-0.5f, 0.5f);
-			_add_leaf(SURFACE_LEAF, Transform3D(dune_frame(dune_dir(_rand(0.0f, Math::TAU), _rand(0.8f, 1.4f)), Vector3(0, 1, 0)), at), l, 0.0f, 0.9f);
+			const float draw_1 = _rand(0.8f, 1.4f);
+			const float draw_2 = _rand(0.0f, Math::TAU);
+			_add_leaf(SURFACE_LEAF, Transform3D(dune_frame(dune_dir(draw_2, draw_1), Vector3(0, 1, 0)), at), l, 0.0f, 0.9f);
 		}
 		if (_rand(0.0f, 1.0f) < 0.5f) {
 			// A thin culm with a small dense panicle.
-			const Transform3D top = _add_stem(dune_base(_rand(0.0f, Math::TAU), _rand(1.2f, 1.5f), at), _rand(0.05f, 0.14f), 0.0006f, 0.0004f, _rand(0.0f, 0.4f), 3, 0.0f);
+			const float draw_3 = _rand(0.0f, 0.4f);
+			const float draw_4 = _rand(0.05f, 0.14f);
+			const float draw_5 = _rand(1.2f, 1.5f);
+			const float draw_6 = _rand(0.0f, Math::TAU);
+			const Transform3D top = _add_stem(dune_base(draw_6, draw_5, at), draw_4, 0.0006f, 0.0004f, draw_3, 3, 0.0f);
 			_add_head(SURFACE_CENTRE, top, 0.002f, 0.012f, Color(1, 1, 1), 2, 5);
 		}
 	}
 	const int rosettes = int(_rand(1.0f, 4.0f));
 	for (int i = 0; i < rosettes; i++) {
 		const Wither wither(this, CLAMP(dry + _rand(-0.1f, 0.1f), 0.0f, 1.0f));
-		const Vector3 at(_rand(-0.1f, 0.1f), 0.0f, _rand(-0.1f, 0.1f));
+		const float draw_7 = _rand(-0.1f, 0.1f);
+		const float draw_8 = _rand(-0.1f, 0.1f);
+		const Vector3 at(draw_8, 0.0f, draw_7);
 		const int leaves = int(_rand(5.0f, 10.0f));
 		Leaf l;
 		l.shape = LEAF_LANCEOLATE;
@@ -673,7 +722,10 @@ void PlantGenerator::_build_desert_annuals() {
 		}
 		if (dry < 0.6f && _rand(0.0f, 1.0f) < 0.6f) {
 			// Small flowers on short stalks (Plantago's spikes, Erodium's pink stars stand for all of them).
-			const Transform3D top = _add_stem(dune_base(_rand(0.0f, Math::TAU), _rand(1.2f, 1.5f), at), _rand(0.02f, 0.06f), 0.0005f, 0.0004f, 0.2f, 3, 0.0f);
+			const float draw_9 = _rand(0.02f, 0.06f);
+			const float draw_10 = _rand(1.2f, 1.5f);
+			const float draw_11 = _rand(0.0f, Math::TAU);
+			const Transform3D top = _add_stem(dune_base(draw_11, draw_10, at), draw_9, 0.0005f, 0.0004f, 0.2f, 3, 0.0f);
 			_add_head(SURFACE_PETAL, top, 0.0025f, 0.006f);
 		}
 	}
@@ -740,7 +792,10 @@ void PlantGenerator::_build_soil_crust() {
 		const float u = Math::sqrt(_rand(0.0f, 0.8f));
 		const Vector3 at(Math::cos(a) * rim(a) * u, 0.003f + height * 0.55f, Math::sin(a) * rim(a) * u);
 		const bool moss = _rand(0.0f, 1.0f) < 0.35f;
-		_add_head(SURFACE_CENTRE, Transform3D(dune_frame(Vector3(0, 1, 0), Vector3(1, 0, 0)), at), _rand(0.003f, 0.01f), _rand(0.001f, 0.003f), moss ? CRUST_MOSS : CRUST_LICHEN * _rand(0.85f, 1.0f), 2, 7);
+		const Color draw_1 = moss ? CRUST_MOSS : CRUST_LICHEN * _rand(0.85f, 1.0f);
+		const float draw_2 = _rand(0.001f, 0.003f);
+		const float draw_3 = _rand(0.003f, 0.01f);
+		_add_head(SURFACE_CENTRE, Transform3D(dune_frame(Vector3(0, 1, 0), Vector3(1, 0, 0)), at), draw_3, draw_2, draw_1, 2, 7);
 	}
 	// Pinnacles and lichen specks.
 	const int knobs = int(_rand(60.0f, 110.0f));
@@ -757,7 +812,11 @@ void PlantGenerator::_build_soil_crust() {
 		} else if (pick < 0.24f) {
 			tint = Color(1.0f, 0.55f, 0.12f); // Orange Fulgensia.
 		}
-		_add_head(SURFACE_CENTRE, Transform3D(dune_frame(Vector3(_rand(-0.2f, 0.2f), 1.0f, _rand(-0.2f, 0.2f)).normalized(), Vector3(1, 0, 0)), at), _rand(0.002f, 0.005f), _rand(0.002f, 0.008f), tint, 2, 6);
+		const float draw_4 = _rand(0.002f, 0.008f);
+		const float draw_5 = _rand(0.002f, 0.005f);
+		const float draw_6 = _rand(-0.2f, 0.2f);
+		const float draw_7 = _rand(-0.2f, 0.2f);
+		_add_head(SURFACE_CENTRE, Transform3D(dune_frame(Vector3(draw_7, 1.0f, draw_6).normalized(), Vector3(1, 0, 0)), at), draw_5, draw_4, tint, 2, 6);
 	}
 }
 

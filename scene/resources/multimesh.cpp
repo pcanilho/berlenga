@@ -468,6 +468,39 @@ float MultiMesh::get_animated_instance_clip_time(int p_instance) const {
 	return baked_animation->get_clip_time(int(r[0]) & 4095, float(get_animation_time()) * r[2] + r[3]);
 }
 
+// How the instance's root moves while animation_time goes between two times: its clips' root motion, blended by the
+// weight and on the phase of the pose.
+Transform3D MultiMesh::get_animated_instance_root_motion(int p_instance, double p_from, double p_to) const {
+	ERR_FAIL_INDEX_V(p_instance, get_animated_instance_count(), Transform3D());
+	ERR_FAIL_COND_V(baked_animation.is_null() || baked_animation->get_clip_count() == 0, Transform3D());
+	const float *r = animated_instances.ptr() + p_instance * 24 + 20;
+	const int last_clip = baked_animation->get_clip_count() - 1;
+	const int clip = MIN(int(r[0]) & 4095, last_clip);
+	const int blend_clip = MIN(int(r[0]) >> 12, last_clip);
+	const double length = baked_animation->get_clip_length(clip);
+	const double from = (p_from * r[2] + r[3]) / length;
+	const double to = (p_to * r[2] + r[3]) / length;
+	const Transform3D motion = baked_animation->get_root_motion_phase_delta(clip, from, to);
+	if (r[1] <= 0.0f || blend_clip == clip) {
+		return motion;
+	}
+	return motion.interpolate_with(baked_animation->get_root_motion_phase_delta(blend_clip, from, to), r[1]);
+}
+
+void MultiMesh::apply_root_motion(double p_from, double p_to) {
+	ERR_FAIL_COND_MSG(baked_animation.is_null() || !baked_animation->has_root_motion(), "The baked animation has no root motion.");
+	const int count = get_animated_instance_count();
+	for (int i = 0; i < count; i++) {
+		set_animated_instance_transform(i, get_animated_instance_transform(i) * get_animated_instance_root_motion(i, p_from, p_to));
+	}
+}
+
+void MultiMesh::_validate_property(PropertyInfo &p_property) const {
+	if (p_property.name == "buffer" && baked_animation.is_valid()) {
+		p_property.usage &= ~PROPERTY_USAGE_STORAGE; // The animation pass writes the records: animated_instances_buffer is what counts.
+	}
+}
+
 void MultiMesh::set_animated_instances_buffer(const PackedFloat32Array &p_buffer) {
 	ERR_FAIL_COND_MSG(p_buffer.size() % 24 != 0, "Animated instances hold 24 floats each.");
 	animated_instances = p_buffer;
@@ -605,6 +638,8 @@ void MultiMesh::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_animated_instance_custom_data", "instance", "custom_data"), &MultiMesh::set_animated_instance_custom_data);
 	ClassDB::bind_method(D_METHOD("get_animated_instance_clip", "instance"), &MultiMesh::get_animated_instance_clip);
 	ClassDB::bind_method(D_METHOD("get_animated_instance_clip_time", "instance"), &MultiMesh::get_animated_instance_clip_time);
+	ClassDB::bind_method(D_METHOD("get_animated_instance_root_motion", "instance", "from", "to"), &MultiMesh::get_animated_instance_root_motion);
+	ClassDB::bind_method(D_METHOD("apply_root_motion", "from", "to"), &MultiMesh::apply_root_motion);
 	ClassDB::bind_method(D_METHOD("set_animated_instances_buffer", "buffer"), &MultiMesh::set_animated_instances_buffer);
 	ClassDB::bind_method(D_METHOD("get_animated_instances_buffer"), &MultiMesh::get_animated_instances_buffer);
 	ClassDB::bind_method(D_METHOD("set_animation_time", "time"), &MultiMesh::set_animation_time);
