@@ -7067,6 +7067,7 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 	// Held captures keep their last capture; a held first capture leaves the surface unbound (static fallback), and so
 	// does a held rebuild, unless only its set of owner records changed (traced on its last capture until then).
 	_schedule_dynamic_items(p_render_data, state);
+	const bool avoid_inactive_primitives = RD::get_singleton()->get_driver_workarounds().avoid_inactive_primitives;
 	uint64_t arena_size = 0;
 	for (uint32_t i = 0; i < capture_candidates.size(); i++) {
 		CaptureCandidate &candidate = capture_candidates[i];
@@ -7087,9 +7088,8 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 		candidate.binding.rebuild = candidate.binding.rebuild || dynamic_actions[i] == RT_SCHEDULER_REBUILD;
 		_bind_capture(candidate.surf, candidate.binding);
 		r_requests.push_back(request);
-		// A particle system rebuilt every frame: its culled particles become inactive primitives (NaN), left out of the tree.
-		const bool dead_inactive = dynamic_actions[i] == RT_SCHEDULER_REBUILD && rt_particles_rebuild_every_frame(dynamic_items[i].particles, dynamic_items[i].blas_update);
-		RTVertexCapture::DrawParams params = RTVertexCapture::make_draw_params(candidate.layout, request.arena_offset, candidate.transform, scene_data->cam_transform, dead_inactive ? Vector3(NAN, NAN, NAN) : candidate.dead_position);
+		const bool rebuilt_particles = dynamic_actions[i] == RT_SCHEDULER_REBUILD && rt_particles_rebuild_every_frame(dynamic_items[i].particles, dynamic_items[i].blas_update);
+		RTVertexCapture::DrawParams params = RTVertexCapture::make_draw_params(candidate.layout, request.arena_offset, candidate.transform, scene_data->cam_transform, rt_particles_dead_position(rebuilt_particles, avoid_inactive_primitives, candidate.dead_position));
 		if (request.dice_surface) {
 			// DISPLACEMENT_SPACING: the dice rate's footprint, what the dicing aims each segment at.
 			bool orthogonal = false;
@@ -12807,7 +12807,7 @@ bool RTTlasBuilder::_bake_merged(const PendingMMSurface &p_pending, const Merged
 	RTInstanceSource rebuilt_particles;
 	if (p_job.action == RT_SCHEDULER_REBUILD && !p_pending.bake.captured && rt_particles_rebuild_every_frame(p_pending.source.particles, p_pending.blas_update)) {
 		rebuilt_particles = p_pending.source;
-		rebuilt_particles.dead_position = Vector3(NAN, NAN, NAN);
+		rebuilt_particles.dead_position = rt_particles_dead_position(true, RD::get_singleton()->get_driver_workarounds().avoid_inactive_primitives, p_pending.source.dead_position);
 		merge_source = &rebuilt_particles;
 	}
 	return p_job.entry && rt._build_merged_mm_blas(*merge_source, p_pending.mesh_surface, p_pending.surface_counter, *p_job.entry, p_job.cache_key,

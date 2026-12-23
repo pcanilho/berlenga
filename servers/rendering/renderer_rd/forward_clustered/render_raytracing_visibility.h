@@ -68,6 +68,13 @@ constexpr bool rt_particles_rebuild_every_frame(bool p_particles, RSE::RTBlasUpd
 	return p_particles && p_blas_update != RSE::RT_BLAS_UPDATE_REFIT;
 }
 
+// Where a particle system's dead particles go in this frame's build: NaN, inactive primitives left out of the tree, when
+// it is rebuilt every frame. Otherwise p_collapsed, a point no ray hits (degenerate triangles, which refits and drivers
+// that mishandle inactive primitives take: RD::DriverWorkarounds::avoid_inactive_primitives).
+inline Vector3 rt_particles_dead_position(bool p_rebuilt_every_frame, bool p_avoid_inactive, const Vector3 &p_collapsed) {
+	return p_rebuilt_every_frame && !p_avoid_inactive ? Vector3(NAN, NAN, NAN) : p_collapsed;
+}
+
 constexpr RSE::RTBlasUpdate rt_resolve_blas_update(RSE::RTBlasUpdate p_instance, RSE::RTBlasUpdate p_shader) {
 	return p_instance != RSE::RT_BLAS_UPDATE_AUTO ? p_instance : p_shader;
 }

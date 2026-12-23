@@ -287,9 +287,11 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	# CLAS records, level pool, persistent slots (docs/ideas/geometry-streaming-pool.md "Dry run"). The pixel error is
 	# scaled down so 160x90 picks the levels a full-size view would. The pictures prove nothing: cluster-traced rocks are missing.
 	BAD='SCRIPT ERROR|Program crashed|Segmentation fault|Aborted|Validation Error|RD lifetime:|read_quantized_positions|Acceleration structure build failed'
+	# The still run streams its pages from page files (the default), the swaying one from system memory.
 	for run in "still|0|--still --frames=400 --fly=300" "sway|16|--frames=130"; do
 		pool=${run#*|}; pool=${pool%%|*}
 		d="$OUT/cluster_dry_${run%%|*}"
+		page_cache=""; [ "${run%%|*}" = still ] && page_cache="$(realpath -m "$d")/pages"
 		rm -rf "$d"; cp -r docs/bench/cluster_lod "$d"
 		cat > "$d/override.cfg" <<-CFG
 			[rendering]
@@ -305,7 +307,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 			streaming/geometry_pool_mb=$pool
 			streaming/level_blas_pool_mb=1
 			streaming/release_mesh_buffers=true
-			streaming/geometry_page_cache=""
+			streaming/geometry_page_cache="$page_cache"
 		CFG
 		launch_watched 900 300 "$OUT/smoke_cluster_dry_${run%%|*}.log" "$BAD" "" env VK_ICD_FILENAMES=$ICD BERLENGA_CLUSTER_DRY_RUN=1 BERLENGA_PAGE_CLAS_RECORDS_VERIFY=1 \
 			BERLENGA_GEOMETRY_STREAMING_STATS=60 xvfb-run -a -s "-screen 0 320x180x24" "$GODOT" --path "$d" --rendering-driver vulkan --resolution 160x90 --fixed-fps 30 -- \
@@ -317,7 +319,8 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	verdict=$(python3 tools/cluster_dry_run_check.py "$OUT/smoke_cluster_dry_still.log" "$OUT/smoke_cluster_dry_sway.log"); rc=$?
 	hits=$(grep -hE "$BAD" "$OUT"/smoke_cluster_dry_*.log | sort | uniq -c | sort -rn | head -8)
 	echo "$verdict"
-	if [ $rc_still -ne 0 ] || [ $rc_sway -ne 0 ] || [ $rc -ne 0 ] || [ -n "$hits" ]; then
+	page_files=$(ls "$OUT"/cluster_dry_still/pages/*.begf 2>/dev/null | wc -l); echo "page files written: $page_files"
+	if [ $rc_still -ne 0 ] || [ $rc_sway -ne 0 ] || [ $rc -ne 0 ] || [ "$page_files" -ne 24 ] || [ -n "$hits" ]; then
 		echo "$hits"; result FAIL "smoke cluster dry run (rc=$rc_still/$rc_sway; see $OUT/smoke_cluster_dry_*.log)"
 	else
 		result PASS "smoke cluster dry run (path traced pages, hit streaming, both pools)"
