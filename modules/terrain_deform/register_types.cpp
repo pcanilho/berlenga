@@ -70,7 +70,9 @@ void initialize_terrain_deform_module(ModuleInitializationLevel p_level) {
 	// Path-traced bounces read pages only (coarser ones down to the coarsest), never the blend per pixel: in the bounce
 	// hit groups (RAY_IS_PRIMARY false at compile time) the blend folds away. Read when the ground shader is built.
 	GLOBAL_DEF("rendering/terrain/virtual_texture/bounce_pages_only", true);
-	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/terrain/virtual_texture/cache_pages", PROPERTY_HINT_RANGE, "8,60,1"), 24);
+	// 30 x 30 = 900 slots, about 670 MB: the landscape bench's valley asks for about 490 pages at 1080p (99% of its pixels
+	// for 360 of them), up to 1.8 times that at 1440p (docs/ideas/terrain-virtual-texture.md, "Cache size").
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/terrain/virtual_texture/cache_pages", PROPERTY_HINT_RANGE, "8,60,1"), 30);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/terrain/virtual_texture/bake_budget", PROPERTY_HINT_RANGE, "1,64,1"), 16);
 	// BC3 / BC5 pages compressed on the GPU as they bake (6 bytes a texel instead of 16).
 	GLOBAL_DEF("rendering/terrain/virtual_texture/compression", true);

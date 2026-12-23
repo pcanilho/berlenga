@@ -64,6 +64,9 @@ using namespace RendererRD;
 #define RB_REPROJECT_NEW_DEPTH SNAME("reproject_new_depth")
 #define RB_REPROJECT_DEPTH_ACC SNAME("reproject_depth_acc")
 #define RB_REPROJECT_DEPTH_HISTORY SNAME("reproject_depth_history")
+#define RB_HIDDEN_FIND SNAME("hidden_find")
+#define RB_HIDDEN_MASK_0 SNAME("hidden_mask_0")
+#define RB_HIDDEN_MASK_1 SNAME("hidden_mask_1")
 
 ////////////////////////////////////////////////////////////////////////////////
 // SKY COMPUTE SHADER (docs/ideas/async-sky.md)
@@ -240,6 +243,9 @@ void main() {
 		return;
 	}
 	if (sky_discarded) {
+#ifdef USE_QUARTER_RES_PASS
+		return; // the target keeps what it held, as the raster pass's
+#endif
 		// What the raster pass's clear leaves there (alpha -1: not drawn this frame, for the resolve).
 		frag_color = vec4(0.0, 0.0, 0.0, -1.0);
 #ifdef SKY_OUT_DEPTH
@@ -1116,6 +1122,22 @@ RID SkyRD::Sky::get_textures(SkyTextureSetVersion p_version, RID p_default_shade
 		d.append_id(read ? panorama_depth[panorama_read] : texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK));
 		uniforms.push_back(d);
 	}
+	{
+		// The hidden mask last frame left (update_hidden_mask()), read by the reprojected half resolution pass.
+		RID mask;
+		if ((p_version == SKY_TEXTURE_SET_HALF_RES || p_version == SKY_TEXTURE_SET_QUARTER_RES) && p_render_buffers->has_custom_data(RB_REPROJECT_STATE)) {
+			const Ref<SkyReprojectState> state = p_render_buffers->get_custom_data(RB_REPROJECT_STATE);
+			const StringName name = state->mask_index ? RB_HIDDEN_MASK_1 : RB_HIDDEN_MASK_0;
+			if (p_render_buffers->has_texture(RB_SCOPE_SKY, name)) {
+				mask = p_render_buffers->get_texture(RB_SCOPE_SKY, name);
+			}
+		}
+		RD::Uniform u;
+		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+		u.binding = 5;
+		u.append_id(mask.is_valid() ? mask : texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK));
+		uniforms.push_back(u);
+	}
 
 	return UniformSetCacheRD::get_singleton()->get_cache_vec(p_default_shader_rd, SKY_SET_TEXTURES, uniforms);
 }
@@ -1332,6 +1354,14 @@ void SkyRD::init() {
 			sky_reproject.shader_rd = sky_reproject.shader.version_get_shader(sky_reproject.version, 0);
 			if (sky_reproject.shader_rd.is_valid()) {
 				sky_reproject.pipeline = RD::get_singleton()->compute_pipeline_create(sky_reproject.shader_rd);
+			}
+			Vector<String> mask_modes;
+			mask_modes.push_back("");
+			sky_hidden_mask.shader.initialize(mask_modes);
+			sky_hidden_mask.version = sky_hidden_mask.shader.version_create();
+			sky_hidden_mask.shader_rd = sky_hidden_mask.shader.version_get_shader(sky_hidden_mask.version, 0);
+			if (sky_hidden_mask.shader_rd.is_valid()) {
+				sky_hidden_mask.pipeline = RD::get_singleton()->compute_pipeline_create(sky_hidden_mask.shader_rd);
 			}
 		}
 
@@ -1550,7 +1580,7 @@ void sky() {
 			u.append_id(texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_WHITE));
 			uniforms.push_back(u);
 		}
-		for (int binding = 3; binding <= 4; binding++) { // no far panorama
+		for (int binding = 3; binding <= 5; binding++) { // no far panorama, no hidden mask
 			RD::Uniform u;
 			u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
 			u.binding = binding;
@@ -1575,6 +1605,9 @@ SkyRD::~SkyRD() {
 	if (sky_reproject.version.is_valid()) {
 		// The pipeline goes with its shader.
 		sky_reproject.shader.version_free(sky_reproject.version);
+	}
+	if (sky_hidden_mask.version.is_valid()) {
+		sky_hidden_mask.shader.version_free(sky_hidden_mask.version);
 	}
 	for (uint32_t r = 0; r < 2; r++) {
 		if (RD::get_singleton()->uniform_set_is_valid(sky_scene_state.ring_uniform_set[r])) {
@@ -2440,6 +2473,31 @@ int SkyRD::_reprojection_mode() const {
 	return mode;
 }
 
+void SkyRD::_draw_quarter_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky *p_sky, SkyShaderData *p_shader_data, SkyMaterialData *p_material, double p_time, const Projection &p_projection, const Basis &p_orientation, float p_luminance_multiplier, float p_brightness_multiplier, SkyResMode p_mode, bool p_keep_hidden) {
+	const uint32_t usage = RD::TEXTURE_USAGE_SAMPLING_BIT | (p_mode == SKY_RES_RASTER ? RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT : RD::TEXTURE_USAGE_STORAGE_BIT);
+	// Each pass under its own timestamp: the label's one figure could not tell the quarter resolution pass (a
+	// weather sky's air) from the half resolution one (its clouds).
+	RENDER_TIMESTAMP("Sky Quarter Res");
+	PipelineCacheRD *pipeline = &p_shader_data->pipelines[sky_scene_state.view_count > 1 ? SKY_VERSION_QUARTER_RES_MULTIVIEW : SKY_VERSION_QUARTER_RES];
+
+	// Grab texture and framebuffer from cache, create if needed...
+	Size2i quarter_size = p_sky->screen_size / 4;
+	RID texture = p_render_buffers->create_texture(RB_SCOPE_SKY, RB_QUARTER_TEXTURE, texture_format, usage, RD::TEXTURE_SAMPLES_1, quarter_size);
+
+	if (p_mode != SKY_RES_RASTER) {
+		RID texture_uniform_set = p_sky->get_textures(SKY_TEXTURE_SET_QUARTER_RES, p_shader_data->compute_shaders[SKY_COMPUTE_VERSION_QUARTER_RES], p_render_buffers, p_shader_data->uses_radiance);
+		_compute_sky(p_shader_data, p_material, SKY_COMPUTE_VERSION_QUARTER_RES, texture_uniform_set, texture, RID(), quarter_size, p_time, p_projection, p_orientation, sky_scene_state.cam_transform.origin, p_luminance_multiplier, p_brightness_multiplier);
+	} else {
+		RID framebuffer = FramebufferCacheRD::get_singleton()->get_cache_multiview(sky_scene_state.view_count, texture);
+
+		RID texture_uniform_set = p_sky->get_textures(SKY_TEXTURE_SET_QUARTER_RES, sky_shader.default_shader_rd, p_render_buffers, p_shader_data->uses_radiance);
+
+		RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(framebuffer, p_keep_hidden ? RD::DRAW_DEFAULT_ALL : RD::DRAW_IGNORE_COLOR_ALL);
+		_render_sky(draw_list, p_time, framebuffer, pipeline, p_material->uniform_set, texture_uniform_set, p_projection, p_orientation, sky_scene_state.cam_transform.origin, p_luminance_multiplier, p_brightness_multiplier, p_sky->uv_border_size);
+		RD::get_singleton()->draw_list_end();
+	}
+}
+
 void SkyRD::_reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky *p_sky, SkyShaderData *p_shader_data, SkyMaterialData *p_material, double p_time, const Projection &p_projection, const Basis &p_orientation, float p_luminance_multiplier, float p_brightness_multiplier, SkyResMode p_mode) {
 	// Nubis (Schneider, SIGGRAPH 2015 and 2017): one pixel of each 4x4 block is drawn a frame, in
 	// a Bayer order, and sky_reproject.glsl keeps the rest from last frame at full resolution.
@@ -2461,6 +2519,9 @@ void SkyRD::_reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky 
 	const int divisor = GLOBAL_GET_CACHED(int, "rendering/environment/sky/reprojection_resolution") == 1 ? 2 : 1;
 	const Size2i size = p_sky->screen_size / divisor;
 	if (size.x < 4 || size.y < 4) {
+		if (p_shader_data->uses_quarter_res) {
+			_draw_quarter_res(p_render_buffers, p_sky, p_shader_data, p_material, p_time, p_projection, p_orientation, p_luminance_multiplier, p_brightness_multiplier, p_mode, false);
+		}
 		return;
 	}
 	const Size2i low_size((size.x + block - 1) / block, (size.y + block - 1) / block);
@@ -2533,10 +2594,28 @@ void SkyRD::_reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky 
 		jittered.columns[1][1] = unjittered.columns[1][1] / sy;
 	}
 
-	if (tiled) {
+	// rendering/environment/sky/skip_hidden: what last frame's opaque surfaces hid is drawn every 21st frame only. All
+	// of it together, not a share each frame: the pass lasts as long as its longest ray (docs/ideas/clouds.md, Nsight),
+	// so a few hidden rays would cost as much as all. 21 shares no factor with the block's 16 or 64 frames, so every
+	// pixel still gets its turn. 16x16 settled has turns of its own.
+	// While the view turns, the resolve reads the history between its pixels every frame, which softens it a little each
+	// time: every 5th frame then, so it is not read many times more often between two samples than where the sky shows.
+	uint32_t hidden_every = 21;
+	if (state->valid) {
+		const Basis turn = state->prev_orientation.inverse() * p_orientation;
+		const real_t pixels = turn.get_column(2).distance_to(Vector3(0, 0, 1)) * p_projection.columns[1][1] * 0.5 * size.y;
+		const real_t roll = turn.get_column(0).distance_to(Vector3(1, 0, 0)) * 0.5 * size.x;
+		hidden_every = MAX(Math::abs(pixels), roll) > 0.1 ? 5 : 21;
+	}
+	const bool mask_on = !tiled && _skip_hidden_enabled() && sky_hidden_mask.pipeline.is_valid();
+	const bool skip_hidden = mask_on && sky_scene_state.ubo.frame_number % hidden_every != 0 && state->valid && state->mask_frame != 0 && state->mask_frame + 1 == state->frame && p_render_buffers->has_texture(RB_SCOPE_SKY, state->mask_index ? RB_HIDDEN_MASK_1 : RB_HIDDEN_MASK_0);
+	const bool gaps = tiled || skip_hidden; // some of the pass's pixels are not drawn
+	if (gaps) {
 		// What sky.glsl's discard reads: whose turn it is, and last frame's view to tell the tiles it saw.
 		SkySceneState::UBO &u = sky_scene_state.ubo;
-		u.reproject_tile = tile_turn | 16u | (state->valid ? 32u : 0u);
+		u.reproject_tile = tiled ? (tile_turn | 16u | (state->valid ? 32u : 0u)) : 64u;
+		u.hidden_mask_scale[0] = float(p_sky->screen_size.x) / HIDDEN_MASK_BLOCK;
+		u.hidden_mask_scale[1] = float(p_sky->screen_size.y) / HIDDEN_MASK_BLOCK;
 		const Basis to_prev = state->valid ? state->prev_orientation.inverse() * p_orientation : Basis();
 		for (int c = 0; c < 3; c++) {
 			const Vector3 col = to_prev.get_column(c);
@@ -2554,17 +2633,23 @@ void SkyRD::_reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky 
 		RD::get_singleton()->buffer_update(sky_scene_state.uniform_buffer, from, sizeof(SkySceneState::UBO) - from, reinterpret_cast<const uint8_t *>(&u) + from);
 	}
 
+	if (p_shader_data->uses_quarter_res) {
+		// It has no history: what it leaves out keeps the last full frame's colour, at most 20 frames old (4 in a turn).
+		_draw_quarter_res(p_render_buffers, p_sky, p_shader_data, p_material, p_time, p_projection, p_orientation, p_luminance_multiplier, p_brightness_multiplier, p_mode, skip_hidden);
+	}
+	RENDER_TIMESTAMP("Sky Half Res (Reprojected)");
+
 	if (p_mode != SKY_RES_RASTER) {
-		// The compute variant writes every pixel, the cleared values where the 16x16 settled turn skips one.
+		// The compute variant writes every pixel, the cleared values where one is skipped (16x16 settled, hidden).
 		RID texture_uniform_set = p_sky->get_textures(SKY_TEXTURE_SET_HALF_RES, p_shader_data->compute_shaders[SKY_COMPUTE_VERSION_HALF_RES], p_render_buffers, p_shader_data->uses_radiance);
 		_compute_sky(p_shader_data, p_material, SKY_COMPUTE_VERSION_HALF_RES, texture_uniform_set, new_tex, new_depth_tex, low_size, p_time, jittered, p_orientation, sky_scene_state.cam_transform.origin, p_luminance_multiplier, p_brightness_multiplier);
 	} else {
 		PipelineCacheRD *pipeline = &p_shader_data->pipelines[SKY_VERSION_HALF_RES];
 		RID framebuffer = FramebufferCacheRD::get_singleton()->get_cache_multiview(1, new_tex, new_depth_tex);
 		RID texture_uniform_set = p_sky->get_textures(SKY_TEXTURE_SET_HALF_RES, sky_shader.default_shader_rd, p_render_buffers, p_shader_data->uses_radiance);
-		// 16x16 settled: the tiles not drawn keep alpha -1 (the resolve's marker); their depth 0.
+		// 16x16 settled, hidden blocks: what is not drawn keeps alpha -1 (the resolve's marker) and depth 0.
 		RD::DrawListID draw_list;
-		if (tiled) {
+		if (gaps) {
 			draw_list = RD::get_singleton()->draw_list_begin(framebuffer, use_depth ? RD::DRAW_CLEAR_COLOR_0 | RD::DRAW_CLEAR_COLOR_1 : RD::DRAW_CLEAR_COLOR_0, use_depth ? Vector<Color>({ Color(0.0f, 0.0f, 0.0f, -1.0f), Color(0.0f, 0.0f, 0.0f, 0.0f) }) : Vector<Color>({ Color(0.0f, 0.0f, 0.0f, -1.0f) }));
 		} else {
 			draw_list = RD::get_singleton()->draw_list_begin(framebuffer, RD::DRAW_IGNORE_COLOR_ALL);
@@ -2606,6 +2691,17 @@ void SkyRD::_reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky 
 	store_columns(state->valid ? state->prev_orientation.inverse() * p_orientation : Basis(), pc.to_prev_view);
 	store_projection(unjittered, pc.projection);
 	store_projection(state->valid ? state->prev_projection : unjittered, pc.prev_projection);
+	if (mask_on) {
+		HiddenMaskPushConstant &mask = state->mask_view;
+		memset(&mask, 0, sizeof(HiddenMaskPushConstant));
+		memcpy(mask.to_prev_view, pc.to_prev_view, sizeof(mask.to_prev_view));
+		memcpy(mask.projection, pc.projection, sizeof(mask.projection));
+		memcpy(mask.prev_projection, pc.prev_projection, sizeof(mask.prev_projection));
+		mask.size[0] = p_sky->screen_size.x;
+		mask.size[1] = p_sky->screen_size.y;
+		mask.history_valid = state->valid ? 1u : 0u;
+		state->mask_wanted = state->frame;
+	}
 	pc.size[0] = size.x;
 	pc.size[1] = size.y;
 	pc.offset[0] = offset.x;
@@ -2640,7 +2736,7 @@ void SkyRD::_reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky 
 		float data[12] = {
 			float(c.x), float(c.y), float(c.z), layer ? 1.0f : 0.0f,
 			float(up.x), float(up.y), float(up.z), float(p_sky->reprojection_height - origin.y),
-			200000.0f, float(block), tiled ? 1.0f : 0.0f, use_depth ? 1.0f : 0.0f
+			200000.0f, float(block), gaps ? 1.0f : 0.0f, use_depth ? 1.0f : 0.0f
 		};
 		if (state->layer_buffer.is_null()) {
 			state->layer_buffer = RD::get_singleton()->uniform_buffer_create(sizeof(data), Span<uint8_t>((const uint8_t *)data, sizeof(data)));
@@ -2699,6 +2795,77 @@ void SkyRD::_reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky 
 	state->prev_projection = unjittered;
 	state->prev_luminance = p_luminance_multiplier;
 	state->valid = true;
+}
+
+bool SkyRD::_skip_hidden_enabled() const {
+	static const String env = OS::get_singleton()->get_environment("RD_SKY_SKIP_HIDDEN");
+	const bool on = env.is_empty() ? GLOBAL_GET_CACHED(bool, "rendering/environment/sky/skip_hidden") : env.to_int() != 0;
+	// What is not drawn is marked by a negative alpha, which only a float format holds.
+	return on && (texture_format == RD::DATA_FORMAT_R16G16B16A16_SFLOAT || texture_format == RD::DATA_FORMAT_R32G32B32A32_SFLOAT);
+}
+
+void SkyRD::update_hidden_mask(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_depth) {
+	// Unreal's volumetric cloud and Smolder (Mueller, SIGGRAPH Advances 2026) end each ray at the opaque depth, in a
+	// pass after it. The sky's passes here run beside the opaque pass on the async compute queue, before the frame's
+	// depth is known, and keep their pixels for many frames: so they use last frame's depth, through last frame's
+	// camera, and hidden parts are drawn rarely instead of never (docs/ideas/clouds.md, "Hidden sky").
+	if (p_render_buffers.is_null() || p_depth.is_null() || !p_render_buffers->has_custom_data(RB_REPROJECT_STATE)) {
+		return;
+	}
+	Ref<SkyReprojectState> state = p_render_buffers->get_custom_data(RB_REPROJECT_STATE);
+	if (state->mask_wanted == 0 || state->mask_wanted != state->frame || state->mask_frame == state->frame) {
+		return;
+	}
+	HiddenMaskPushConstant pc = state->mask_view;
+	const Size2i mask_size(Math::division_round_up(pc.size[0], HIDDEN_MASK_BLOCK), Math::division_round_up(pc.size[1], HIDDEN_MASK_BLOCK));
+	const StringName names[2] = { RB_HIDDEN_MASK_0, RB_HIDDEN_MASK_1 };
+	for (const StringName &name : { RB_HIDDEN_FIND, names[0], names[1] }) {
+		if (p_render_buffers->has_texture(RB_SCOPE_SKY, name)) {
+			const RD::TextureFormat tf = p_render_buffers->get_texture_format(RB_SCOPE_SKY, name);
+			if (Size2i(tf.width, tf.height) != mask_size) {
+				p_render_buffers->clear_context(RB_SCOPE_SKY); // resized: the sky's textures start again
+				state->valid = false;
+				return;
+			}
+		} else {
+			state->mask_frame = 0;
+		}
+	}
+	const uint32_t usage = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT;
+	const RID find = p_render_buffers->create_texture(RB_SCOPE_SKY, RB_HIDDEN_FIND, RD::DATA_FORMAT_R8G8B8A8_UNORM, usage, RD::TEXTURE_SAMPLES_1, mask_size);
+	const RID masks[2] = {
+		p_render_buffers->create_texture(RB_SCOPE_SKY, names[0], RD::DATA_FORMAT_R8G8B8A8_UNORM, usage, RD::TEXTURE_SAMPLES_1, mask_size),
+		p_render_buffers->create_texture(RB_SCOPE_SKY, names[1], RD::DATA_FORMAT_R8G8B8A8_UNORM, usage, RD::TEXTURE_SAMPLES_1, mask_size)
+	};
+	const uint32_t next = state->mask_index ^ 1;
+
+	pc.mask_size[0] = mask_size.x;
+	pc.mask_size[1] = mask_size.y;
+	if (state->mask_frame == 0 || state->mask_frame + 1 != state->frame) {
+		pc.history_valid = 0;
+	}
+
+	RENDER_TIMESTAMP("Sky Hidden Mask");
+	RD *rd = RD::get_singleton();
+	rd->draw_command_begin_label("Sky Hidden Mask");
+	const RID nearest = RendererRD::MaterialStorage::get_singleton()->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
+	const RD::Uniform u_prev(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ nearest, masks[state->mask_index] }));
+	UniformSetCacheRD *cache = UniformSetCacheRD::get_singleton();
+	for (uint32_t step = 0; step < 2; step++) {
+		const RD::Uniform u_source(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ nearest, step == 0 ? p_depth : find }));
+		const RD::Uniform u_dest(RD::UNIFORM_TYPE_IMAGE, 2, step == 0 ? find : masks[next]);
+		pc.spread = step;
+		RD::ComputeListID list = rd->compute_list_begin();
+		rd->compute_list_bind_compute_pipeline(list, sky_hidden_mask.pipeline);
+		rd->compute_list_bind_uniform_set(list, cache->get_cache(sky_hidden_mask.shader_rd, 0, u_source, u_prev, u_dest), 0);
+		rd->compute_list_set_push_constant(list, &pc, sizeof(HiddenMaskPushConstant));
+		rd->compute_list_dispatch_threads(list, mask_size.x, mask_size.y, 1);
+		rd->compute_list_end();
+	}
+	rd->draw_command_end_label();
+
+	state->mask_index = next;
+	state->mask_frame = state->frame;
 }
 
 void SkyRD::update_res_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_env, double p_time, float p_luminance_multiplier, float p_brightness_multiplier) {
@@ -2781,32 +2948,12 @@ void SkyRD::update_res_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, RID p
 
 	sky_transform = sky_transform * sky_scene_state.cam_transform.basis;
 
-	if (shader_data->uses_quarter_res) {
-		// Each pass under its own timestamp: the label's one figure could not tell the quarter resolution pass (a
-		// weather sky's air) from the half resolution one (its clouds).
-		RENDER_TIMESTAMP("Sky Quarter Res");
-		PipelineCacheRD *pipeline = &shader_data->pipelines[sky_scene_state.view_count > 1 ? SKY_VERSION_QUARTER_RES_MULTIVIEW : SKY_VERSION_QUARTER_RES];
-
-		// Grab texture and framebuffer from cache, create if needed...
-		Size2i quarter_size = sky->screen_size / 4;
-		RID texture = p_render_buffers->create_texture(RB_SCOPE_SKY, RB_QUARTER_TEXTURE, texture_format, pass_target_usage, RD::TEXTURE_SAMPLES_1, quarter_size);
-
-		if (res_mode != SKY_RES_RASTER) {
-			RID texture_uniform_set = sky->get_textures(SKY_TEXTURE_SET_QUARTER_RES, shader_data->compute_shaders[SKY_COMPUTE_VERSION_QUARTER_RES], p_render_buffers, shader_data->uses_radiance);
-			_compute_sky(shader_data, material, SKY_COMPUTE_VERSION_QUARTER_RES, texture_uniform_set, texture, RID(), quarter_size, p_time, projection, sky_transform, sky_scene_state.cam_transform.origin, p_luminance_multiplier, p_brightness_multiplier);
-		} else {
-			RID framebuffer = FramebufferCacheRD::get_singleton()->get_cache_multiview(sky_scene_state.view_count, texture);
-
-			RID texture_uniform_set = sky->get_textures(SKY_TEXTURE_SET_QUARTER_RES, sky_shader.default_shader_rd, p_render_buffers, shader_data->uses_radiance);
-
-			RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(framebuffer, RD::DRAW_IGNORE_COLOR_ALL);
-			_render_sky(draw_list, p_time, framebuffer, pipeline, material->uniform_set, texture_uniform_set, projection, sky_transform, sky_scene_state.cam_transform.origin, p_luminance_multiplier, p_brightness_multiplier, sky->uv_border_size);
-			RD::get_singleton()->draw_list_end();
-		}
+	if (shader_data->uses_quarter_res && !reproject) {
+		_draw_quarter_res(p_render_buffers, sky, shader_data, material, p_time, projection, sky_transform, p_luminance_multiplier, p_brightness_multiplier, res_mode, false);
 	}
 
 	if (reproject) {
-		RENDER_TIMESTAMP("Sky Half Res (Reprojected)");
+		// The quarter resolution pass too: it leaves out the same hidden parts.
 		_reproject_half_res(p_render_buffers, sky, shader_data, material, p_time, projection, sky_transform, p_luminance_multiplier, p_brightness_multiplier, res_mode);
 	} else if (shader_data->uses_half_res) {
 		RENDER_TIMESTAMP("Sky Half Res");

@@ -3822,6 +3822,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/cull_hidden_casters", true);
 	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/cull_hidden_casters_in_fog", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/directional_shadow/cull_hidden_casters_gpu_first_cascade", PROPERTY_HINT_RANGE, "0,3,1"), 1);
+	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/cull_hidden_casters_kept_cascades", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/lights_and_shadows/directional_shadow/cull_hidden_casters_transmittance_reach", PROPERTY_HINT_RANGE, "0,10,0.01,suffix:m"), 1.0);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/directional_shadow/soft_shadow_filter_quality", PROPERTY_HINT_ENUM, "Hard (Fastest),Soft Very Low (Faster),Soft Low (Fast),Soft Medium (Average),Soft High (Slow),Soft Ultra (Slowest)"), 2);
 	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/soft_shadow_filter_quality.mobile", 0);
@@ -3913,6 +3914,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/sky/reprojection_resolution", PROPERTY_HINT_ENUM, "Full,Half"), 0);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/sky/reprojection_block", PROPERTY_HINT_ENUM, "4x4,8x8,16x16 Settled"), 1);
 	GLOBAL_DEF("rendering/environment/sky/far_panorama", false);
+	GLOBAL_DEF("rendering/environment/sky/skip_hidden", true);
 	GLOBAL_DEF("rendering/environment/sky/specialized_compute", true);
 	GLOBAL_DEF(PropertyInfo(Variant::VECTOR2I, "rendering/environment/sky/far_panorama_size", PROPERTY_HINT_NONE, "suffix:px"), Vector2i(4096, 640));
 	GLOBAL_DEF(PropertyInfo(Variant::VECTOR2, "rendering/environment/sky/far_panorama_elevation", PROPERTY_HINT_NONE, "suffix:°"), Vector2(-10.0, 35.0));
@@ -4130,7 +4132,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/cull_max_distance", PROPERTY_HINT_RANGE, "0,100000,1,or_greater,suffix:m"), 0.0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/cull_min_size", PROPERTY_HINT_RANGE, "0,5,0.01,suffix:°"), 0.0);
 	GLOBAL_DEF("rendering/pathtracing/offscreen_record_cull", true);
-	GLOBAL_DEF("rendering/pathtracing/tiny_far_cull", false);
+	GLOBAL_DEF("rendering/pathtracing/tiny_far_cull", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/path_core", PROPERTY_HINT_ENUM, "Megakernel,One Dispatch Per Bounce,Wavefront"), 0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/tiny_far_cull_pixels", PROPERTY_HINT_RANGE, "0.25,32,0.25"), 4.0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/relative_origin_grid", PROPERTY_HINT_RANGE, "0,65536,1,suffix:m"), 64.0);

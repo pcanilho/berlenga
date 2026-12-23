@@ -1644,7 +1644,7 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 		// part records.
 		// Dice meshes and the ranges of copies round them are drawn whole, by record: no cull list, pages or clusters.
 		const bool diced = raster_diced || surface->has_raster_dice_copies();
-		const bool paged = !diced && !inst->is_mesh_part() && _pages_wanted(surface);
+		const bool paged = !diced && !(inst->assembly & ASSEMBLY_PART_COUNT_MASK) && _pages_wanted(surface);
 		uint32_t cull_command = diced ? 0 : _mm_cull_element(surface, surface->sort.lod_index, cull_list_offset, cull_bands, cull_job, cull_band_skip, paged);
 		bool multi_view = cull_command && mm_cull.element_multi_view;
 		mm_cull.element_multi_view = false;
@@ -4326,7 +4326,7 @@ bool RenderForwardClustered::_pages_wanted(GeometryInstanceSurfaceDataCache *p_s
 	const GeometryInstanceForwardClustered *inst = p_surface->owner;
 	// Static triangle surfaces, of one instance or of a MultiMesh's copies (skinned and particle surfaces, indirect
 	// MultiMeshes and point sizes keep the vertex path).
-	if (p_surface->primitive != RSE::PRIMITIVE_TRIANGLES || inst->mesh_instance.is_valid() || inst->is_mesh_part() || (inst->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) ||
+	if (p_surface->primitive != RSE::PRIMITIVE_TRIANGLES || inst->mesh_instance.is_valid() || (inst->assembly & ASSEMBLY_PART_COUNT_MASK) || (inst->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) ||
 			(p_surface->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) || (p_surface->shader && p_surface->shader->uses_point_size)) {
 		return false;
 	}
@@ -4517,7 +4517,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 	uint32_t band_skip = 0;
 	float band_edge[MM_CULL_MAX_BANDS - 1] = {};
 	// A mesh with a cluster LOD hierarchy (step 5c) keeps every record in band 0: its cluster job picks the detail.
-	const bool dag = c.cluster_supported && _mm_clusters_allowed(p_surface) && !inst->is_mesh_part() && mesh_storage->mesh_surface_has_cluster_dag(p_surface->surface) && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_culling") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_lod");
+	const bool dag = c.cluster_supported && _mm_clusters_allowed(p_surface) && !(inst->assembly & ASSEMBLY_PART_COUNT_MASK) && mesh_storage->mesh_surface_has_cluster_dag(p_surface->surface) && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_culling") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_lod");
 	if (!forced && !p_paged && c.view_lod && !dag && mesh_storage->mesh_surface_has_lod(lod_surface)) {
 		const AABB &box = inst->transformed_aabb;
 		Vector3 far_point;
@@ -4779,7 +4779,7 @@ uint32_t RenderForwardClustered::_mm_cull_multi_view_job(GeometryInstanceSurface
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	// Every view is a shadow view: as _mm_cull_element(), the shadow-only levels first, then the shadow mesh.
 	void *lod_surface = p_surface->surface_shadow_only ? p_surface->surface_shadow_only : (p_surface->surface_shadow ? p_surface->surface_shadow : p_surface->surface);
-	const bool dag = c.cluster_supported && !inst->is_mesh_part() && mesh_storage->mesh_surface_has_cluster_dag(p_surface->surface) && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_culling") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_lod");
+	const bool dag = c.cluster_supported && mesh_storage->mesh_surface_has_cluster_dag(p_surface->surface) && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_culling") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_lod");
 	if (dag) {
 		return none; // Its cluster job picks the detail, per view.
 	}
@@ -4960,8 +4960,8 @@ uint32_t RenderForwardClustered::_mm_cluster_element(GeometryInstanceSurfaceData
 	if (multimesh && p_instance_job == 0xFFFFFFFF) {
 		return 0;
 	}
-	if (inst->is_mesh_part()) {
-		return 0; // A mesh's part draws by its discrete levels (_mm_cull_element()).
+	if (p_surface->owner->assembly & ASSEMBLY_PART_COUNT_MASK) {
+		return 0; // A mesh part under the records draws by its records x part records (_mm_cull_element()).
 	}
 	if ((p_surface->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) && inst->trail_steps > 1) {
 		return 0; // Instance bones skin the vertices past their clusters' rest bounds and cones: the records draw whole.
@@ -5716,11 +5716,12 @@ void RenderForwardClustered::_mm_receiver_masks_build(const RenderDataRD *p_rend
 		// either way (the filter, the normal offset and the caster's rounding to texels).
 		m[12] = half_x;
 		m[13] = half_y;
-		m[14] = rsd.soft_expand + half_x * 2.0 / 64.0;
-		m[15] = rsd.soft_expand + half_y * 2.0 / 64.0;
+		m[14] = rsd.soft_expand + rsd.receiver_grow + half_x * 2.0 / 64.0;
+		m[15] = rsd.soft_expand + rsd.receiver_grow + half_y * 2.0 / 64.0;
 		m[16] = rsd.receiver_near;
 		m[17] = rsd.receiver_far;
 		m[18] = transmittance_reach;
+		m[19] = rsd.receiver_move;
 		c.receiver_mask_owner.push_back(&rsd);
 	}
 	if (c.receiver_mask_owner.is_empty()) {
@@ -6884,6 +6885,11 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		}
 	}
 
+	if (draw_sky && !is_reflection_probe && rb.is_valid() && (!use_msaa || scene_state.used_depth_texture || scene_state.used_normal_texture || using_separate_specular || ce_needs_normal_roughness || ce_pre_transparent_resolved_depth)) {
+		// Where no sky shows, for the next frame's sky passes (with MSAA, when the depth was resolved above).
+		sky.update_hidden_mask(rb, rb->get_depth_texture());
+	}
+
 	{
 		RENDER_TIMESTAMP("Process Post Sky Compositor Effects");
 		// Don't need to check for depth or color resolve here, we've already triggered it.
@@ -6950,6 +6956,15 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			// Copy depth texture to backbuffer so we can read from it
 			_render_buffers_copy_depth_texture(p_render_data);
 		}
+	}
+
+	if (visible_draws->has_requests(render_scenario)) {
+		// Textures the transparent surfaces read, drawn when this view sees them. Several views, a probe or a
+		// multisampled depth that nothing resolved: what is in the view counts as seen.
+		const bool depth_resolved = !use_msaa || scene_state.used_depth_texture || scene_state.used_normal_texture || using_separate_specular || ce_needs_normal_roughness || ce_pre_transparent_resolved_depth;
+		const bool test_depth = depth_resolved && !is_reflection_probe && rb_data.is_valid() && rb->get_view_count() == 1;
+		const RenderSceneDataRD *sd = p_render_data->scene_data;
+		visible_draws->process(render_scenario, sd->cam_transform, sd->cam_projection, sd->get_cam_projection(), test_depth ? rb->get_depth_texture() : RID(), p_render_data->render_region != Rect2i() ? p_render_data->render_region : Rect2i(Point2i(), rb->get_internal_size()));
 	}
 
 	{
@@ -11120,6 +11135,7 @@ RenderForwardClustered::RenderForwardClustered() {
 	fsr2_effect = memnew(RendererRD::FSR2Effect);
 	dlss_effect = memnew(RendererRD::DLSSEffect);
 	ss_effects = memnew(RendererRD::SSEffects);
+	visible_draws = memnew(RendererRD::VisibleDraws);
 	motion_vectors_store = memnew(RendererRD::MotionVectorsStore);
 #ifdef METAL_MFXTEMPORAL_ENABLED
 	mfx_temporal_effect = memnew(RendererRD::MFXTemporalEffect);
@@ -11187,6 +11203,11 @@ RenderForwardClustered::~RenderForwardClustered() {
 	if (cloud_sky_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(cloud_sky_buffer);
 		cloud_sky_buffer = RID();
+	}
+
+	if (visible_draws != nullptr) {
+		memdelete(visible_draws);
+		visible_draws = nullptr;
 	}
 
 	if (ss_effects != nullptr) {

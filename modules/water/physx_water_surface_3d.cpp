@@ -45,6 +45,7 @@
 #include "core/object/class_db.h"
 #include "core/object/worker_thread_pool.h"
 #include "core/os/os.h"
+
 #include "modules/modules_enabled.gen.h" // MODULE_TERRAIN_DEFORM_ENABLED
 #ifdef MODULE_TERRAIN_DEFORM_ENABLED
 #include "modules/terrain_deform/world_cache.h"
@@ -8646,6 +8647,7 @@ Ref<Texture2D> PhysXWaterSurface3D::get_caustics_texture() const {
 	if (!caustics_enabled || !solver.is_available() || caustics_texture.is_null()) {
 		return Ref<Texture2D>();
 	}
+	caustics_texture_shared = true; // others read it now, so it is drawn whether or not the water shows
 	return caustics_texture;
 }
 
@@ -9462,6 +9464,21 @@ void PhysXWaterSurface3D::_frame_update() {
 	_after_step();
 }
 
+// Where a view has to see into for the caustics map to show in it: over the water the map covers, down to where the
+// pattern has faded (the material's 8 reference depths), and to the sides as far as the light and the view can shift
+// between the surface and such a bed (tan 48.6 degrees = 1.13 each in still water; 1.5 each leaves room for the waves).
+AABB PhysXWaterSurface3D::_caustics_seen_box() const {
+	const float fade_depth = 8.0f * caustics_reference_depth;
+	const float waves = MAX(wave_amplitude * 4.0f, 2.0f) * wave_cascades + cull_margin; // as _update_cull_box()
+	Vector2 half = solver.get_caustics_tile_size() * (0.5f * WaterSolverGPU::CAUSTICS_TILE_MARGIN);
+	if (!_open_beyond()) {
+		half = half.min(domain_size * 0.5f); // the map is even light past the grid (water_caustics_map.glsl, depth_at())
+	}
+	half += Vector2(3.0f, 3.0f) * fade_depth + Vector2(waves, waves);
+	const float level = get_global_position().y + _level();
+	return AABB(Vector3(grid_center.x - half.x, level - fade_depth - waves, grid_center.y - half.y), Vector3(half.x * 2.0f, fade_depth + 2.0f * waves, half.y * 2.0f));
+}
+
 void PhysXWaterSurface3D::_render_caustics() {
 	if (solver.is_available() && caustics_enabled) {
 		// The scene's sun when there is one up (the light the water is drawn with), else caustics_sun_direction.
@@ -9469,7 +9486,7 @@ void PhysXWaterSurface3D::_render_caustics() {
 		const Vector3 origin(grid_center.x, get_global_position().y, grid_center.y);
 		solver.set_caustics_foam_shade(foam_shade);
 		const Ref<World3D> world = is_inside_tree() ? get_world_3d() : Ref<World3D>();
-		solver.render_caustics(origin, sun_travel, caustics_reference_depth, 1.333f, _open_beyond(), world.is_valid() ? world->get_scenario() : RID());
+		solver.render_caustics(origin, sun_travel, caustics_reference_depth, 1.333f, _open_beyond(), world.is_valid() ? world->get_scenario() : RID(), caustics_texture_shared ? AABB() : _caustics_seen_box());
 		if (water_material.is_valid() && caustics_texture.is_valid()) {
 			water_material->set_shader_parameter("caustics_on", true);
 			water_material->set_shader_parameter("caustics_tex", caustics_texture);

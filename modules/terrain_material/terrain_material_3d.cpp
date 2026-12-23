@@ -1012,12 +1012,19 @@ float tm_vn_hash(vec3 p) {
 	h ^= h >> 16u;
 	return float(h >> 8u) * (1.0 / 16777216.0);
 }
+// The eight corners from one copy of the hash, in a kept loop: this noise is called from about a hundred places, and
+// drivers inline every call, so its size is paid each time (docs/ideas/pt-code-size.md).
 float tm_vn(vec3 p) {
 	vec3 i = floor(p);
 	vec3 f = fract(p);
 	f = f * f * (3.0 - 2.0 * f);
-	return mix(mix(mix(tm_vn_hash(i), tm_vn_hash(i + vec3(1, 0, 0)), f.x), mix(tm_vn_hash(i + vec3(0, 1, 0)), tm_vn_hash(i + vec3(1, 1, 0)), f.x), f.y),
-			mix(mix(tm_vn_hash(i + vec3(0, 0, 1)), tm_vn_hash(i + vec3(1, 0, 1)), f.x), mix(tm_vn_hash(i + vec3(0, 1, 1)), tm_vn_hash(i + vec3(1, 1, 1)), f.x), f.y), f.z);
+	float r = 0.0;
+	[[dont_unroll]] for (int k = 0; k < 8; k++) {
+		vec3 o = vec3(ivec3(k, k >> 1, k >> 2) & ivec3(1));
+		vec3 w = mix(1.0 - f, f, o);
+		r += tm_vn_hash(i + o) * (w.x * w.y * w.z);
+	}
+	return r;
 }
 // Crisp drip stripes (ink streaks and varnish run down a face as sharp-edged stripes of their own width, not as a
 // blur): one stripe or none in each cell of width C along the face's horizontal u, at its own place and width
@@ -1748,10 +1755,14 @@ float tm_cl_noise(vec3 p) {
 	vec3 i = floor(p);
 	vec3 f = p - i;
 	f = f * f * (3.0 - 2.0 * f);
-	ivec3 q = ivec3(i);
-	float a = mix(mix(tm_cl_hash(q.x, q.y, q.z + 7919), tm_cl_hash(q.x + 1, q.y, q.z + 7919), f.x), mix(tm_cl_hash(q.x, q.y + 1, q.z + 7919), tm_cl_hash(q.x + 1, q.y + 1, q.z + 7919), f.x), f.y);
-	float b = mix(mix(tm_cl_hash(q.x, q.y, q.z + 7920), tm_cl_hash(q.x + 1, q.y, q.z + 7920), f.x), mix(tm_cl_hash(q.x, q.y + 1, q.z + 7920), tm_cl_hash(q.x + 1, q.y + 1, q.z + 7920), f.x), f.y);
-	return mix(a, b, f.z);
+	ivec3 q = ivec3(i) + ivec3(0, 0, 7919);
+	float r = 0.0;
+	[[dont_unroll]] for (int k = 0; k < 8; k++) { // one copy of the hash, as tm_vn
+		ivec3 o = ivec3(k, k >> 1, k >> 2) & ivec3(1);
+		vec3 w = mix(1.0 - f, f, vec3(o));
+		r += tm_cl_hash(q.x + o.x, q.y + o.y, q.z + o.z) * (w.x * w.y * w.z);
+	}
+	return r;
 }
 // The beds (Landscape3D::_cliff_offset): 12 m units of 1 to 5 beds of log-normal thickness, about one in four hard
 // and proud, each bed's ledge swelling and breaking along the face. Returns the beds' offset; r_bed the bed's index.
@@ -2067,14 +2078,17 @@ vec3 tm_cl_normal(vec3 p, vec3 nb, vec3 k, float e) {
 		// the relief when its distance out along m (from the base plane through p) exceeds the offset at its
 		// foot. The finest noise term is left out of the march: its shadows are smaller than the steps.
 		c += R"(
-float tm_cl_offset_coarse(vec3 p, float steep, float k) {
-	int bed;
-	float o = tm_cl_beds(p, steep, k, bed);
-	o += mix(0.5 * (tm_cl_noise(p * 0.7) - 0.5), 0.5 * (tm_cl_noise(vec3(p.x, p.y * 0.25, p.z) * 0.7) - 0.5), smoothstep(0.25, 0.7, min(steep, 6.0 * max(k, 0.0))));
-	return o;
-}
-float tm_cl_disp_coarse(vec3 p, vec3 k, float tn) {
-	return (k.x > 0.0 ? k.x * tm_cl_offset_coarse(p, terrain_cliff_relief.x * tn, terrain_cliff_relief.x) : 0.0) + (k.y > 0.0 ? k.y * tm_bk_offset(p) : 0.0) + (k.z > 0.0 ? k.z * tm_cl_joints(p, terrain_cliff_relief.x * tn) : 0.0); // the joints' ledges cast shadows
+// The coarse relief without its beds: the first noise, the banks and the joint steps (their ledges cast shadows).
+float tm_cl_rest_coarse(vec3 p, vec3 k, float tn) {
+	float o = 0.0;
+	if (k.x > 0.0) {
+		// Each noise only where it counts: the steepest faces, most of the marched ones, take the second alone.
+		float fl = smoothstep(0.25, 0.7, min(terrain_cliff_relief.x * tn, 6.0 * max(terrain_cliff_relief.x, 0.0)));
+		float even = fl < 1.0 ? 0.5 * (tm_cl_noise(p * 0.7) - 0.5) : 0.0;
+		float drawn = fl > 0.0 ? 0.5 * (tm_cl_noise(vec3(p.x, p.y * 0.25, p.z) * 0.7) - 0.5) : 0.0;
+		o = k.x * mix(even, drawn, fl);
+	}
+	return o + (k.y > 0.0 ? k.y * tm_bk_offset(p) : 0.0) + (k.z > 0.0 ? k.z * tm_cl_joints(p, terrain_cliff_relief.x * tn) : 0.0);
 }
 // The sun's visibility over the relief at the undisplaced point p (landscape space): l toward the sun, e the pixel's
 // footprint, j a 0-1 jitter for the steps.
@@ -2088,18 +2102,36 @@ float tm_cl_shadow(vec3 p, vec3 nb, vec3 k, vec3 l, float e, float j) {
 	float tn = length(nb.xz) / max(nb.y, 1e-3);
 	// Long enough to clear the relief's whole range (about 4 k) at that rise.
 	float t_max = clamp(4.0 * (k.x + k.y + k.z) / rise, 1.0, 16.0);
+	// The most the relief without its beds can stand out (the noise 0.25; a bank 0.9, 0.175 and 0.075; half a joint
+	// step's 0.85), and with them (a bed 2.8, tm_cl_proud, and its joint block 0.6).
+	float rest = 0.25 * k.x + 1.15 * k.y + 0.425 * k.z;
+	float top = rest + 3.4 * k.x;
 	float vis = 1.0;
 	const int STEPS = 12;
-	vec3 s0 = p + m * tm_cl_disp_coarse(p, k, tn);
-	[[dont_unroll]] for (int i = 0; i < STEPS; i++) {
+	vec3 s0 = p;
+	// The first pass finds the ray's start on the relief: one copy of the relief's code for it and the march.
+	[[dont_unroll]] for (int i = -1; i < STEPS; i++) {
 		float u = (float(i) + j) / float(STEPS);
-		float t = max(t_max * u * u, 2.0 * e);
+		float t = i < 0 ? 0.0 : max(t_max * u * u, 2.0 * e);
 		vec3 q = s0 + l * t;
 		float s = dot(q - p, nb) / mn;
-		float d = s - tm_cl_disp_coarse(q - m * s, k, tn);
 		// Soft over the sun's disc (0.53 degrees) or the pixel, whichever is wider.
 		float w = max(t * 0.0093, e);
-		vis = min(vis, smoothstep(-w, w, d + 0.5 * w));
+		if (i >= 0 && (vis <= 0.0 || s - top >= 0.5 * w)) {
+			break; // wholly shaded already, or clear of all the relief from here on (the ray rises faster than w widens)
+		}
+		vec3 a = q - m * s;
+		int bed;
+		float o = k.x > 0.0 ? k.x * tm_cl_beds(a, terrain_cliff_relief.x * tn, terrain_cliff_relief.x, bed) : 0.0;
+		// Past the beds by more than the rest of the relief can reach: this step is lit without working it out.
+		if (i < 0 || s - o - rest < 0.5 * w) {
+			o += tm_cl_rest_coarse(a, k, tn);
+			if (i < 0) {
+				s0 = p + m * o;
+			} else {
+				vis = min(vis, smoothstep(-w, w, s - o + 0.5 * w));
+			}
+		}
 	}
 	return vis;
 }
@@ -2247,9 +2279,13 @@ float tm_rd_noise(vec3 p) {
 	vec3 i = floor(p);
 	vec3 f = fract(p);
 	f = f * f * (3.0 - 2.0 * f);
-	float a = tm_rd_hash3(i).x, b = tm_rd_hash3(i + vec3(1, 0, 0)).x, c = tm_rd_hash3(i + vec3(0, 1, 0)).x, d = tm_rd_hash3(i + vec3(1, 1, 0)).x;
-	float e = tm_rd_hash3(i + vec3(0, 0, 1)).x, g = tm_rd_hash3(i + vec3(1, 0, 1)).x, h = tm_rd_hash3(i + vec3(0, 1, 1)).x, k = tm_rd_hash3(i + vec3(1, 1, 1)).x;
-	return mix(mix(mix(a, b, f.x), mix(c, d, f.x), f.y), mix(mix(e, g, f.x), mix(h, k, f.x), f.y), f.z);
+	float r = 0.0;
+	[[dont_unroll]] for (int k = 0; k < 8; k++) {
+		vec3 o = vec3(ivec3(k, k >> 1, k >> 2) & ivec3(1));
+		vec3 w = mix(1.0 - f, f, o);
+		r += tm_rd_hash3(i + o).x * (w.x * w.y * w.z);
+	}
+	return r;
 }
 // Box-filtered pulse train (Apodaca and Gritz 2000, Advanced RenderMan ch. 11): the share of [x - w/2, x + w/2]
 // inside cracks of width c (in periods) centred on every integer, so a pixel sees the cracks' area, never a line.
@@ -2617,7 +2653,7 @@ global uniform sampler2D terrain_vt_atlas7 : filter_linear_mipmap, repeat_disabl
 global uniform sampler2D terrain_vt_side_hash : filter_nearest, repeat_disable;
 global uniform sampler2D terrain_vt_indirection : filter_nearest, repeat_disable;
 global uniform sampler2D terrain_vt_levels : filter_nearest, repeat_disable;
-global uniform vec4 terrain_vt_params; // x level 0's texel (m), y levels, z the atlas's size (texels), w 1 when ready
+global uniform vec4 terrain_vt_params; // x level 0's texel (m) over the 3D resolution scale, y levels, z the atlas's size (texels), w 1 when ready
 global uniform vec4 terrain_vt_params2; // x the anisotropy the pages' borders allow, y the cosine of the steepest face read from pages, z 1 when the pages are BC3 / BC5, w 1 with side pages + 2 with page feedback
 
 // A side page's slot from the hash table (open addressing, 8 linear probes, as TerrainVirtualTexture builds it);
@@ -2738,6 +2774,8 @@ void tm_vt_axes(int p_side, vec3 p_dx, vec3 p_dy, out vec2 r_dx, out vec2 r_dy) 
 	}
 }
 
+const int TM_VT_TAPS = 5;
+
 // p_side as tm_vt_find; p_dx and p_dy the footprint's world axes. r_key: the page wanted (tm_vt_key), resident or not.
 // p_coarser (path-traced diffuse bounces only): a page not resident at the footprint's level gives way to the next
 // coarser one, a side page's to the pages from above, down to the coarsest level (always resident), instead of the
@@ -2755,113 +2793,113 @@ bool tm_vt_sample(int p_side, bool p_depth, bool p_coarser, bool p_any, vec3 p_w
 	float la = length(dx);
 	float lb = length(dy);
 	// Footprints more anisotropic than the pages' borders allow (terrain_vt_params2.x, at most 7.5 for 8-texel
-	// borders: the hardware filter would reach into the next slot's page, thin dark seams) keep the blend per pixel,
-	// which filters them at the full anisotropy; at a coarser level they would blur across the short axis.
-	if (!p_any && max(la, lb) > terrain_vt_params2.x * min(la, lb)) {
-		r0 = r1 = r2 = vec4(0.0);
-		r3 = vec4(0.0, 0.0, 0.0, 4.0); // a: 4 too anisotropic for the borders
-		return false;
-	}
-	float fp = max(min(la, lb), max(la, lb) / max(terrain_vt_params2.x, 1.0));
+	// borders: the hardware filter would reach into the next slot's page, thin dark seams) take several reads along
+	// the long axis, each within the borders (footprint assembly: Schilling et al. 1996, McCormack et al. 1999), so
+	// the level still follows the short axis. TM_VT_TAPS reads cover the footprint's own limit (20:1, tm_dpy).
+	float an = max(terrain_vt_params2.x, 1.0);
+	int taps = p_any || p_coarser ? 1 : int(clamp(ceil(max(la, lb) / max(an * min(la, lb), 1e-12)), 1.0, float(TM_VT_TAPS)));
+	float fp = max(min(la, lb), max(la, lb) / (an * float(taps)));
 	float lf = max(log2(max(fp, 1e-9) / terrain_vt_params.x), 0.0);
 	r_key = tm_vt_key(p_side, int(floor(lf)), p_wp);
 	// The footprint's own level not resident (still baking, or more pages wanted than the atlas holds): the blend
-	// per pixel, never a coarser page's blur (bounces: the coarser pages, above). One tm_vt_find call site.
-	// p_any reads in up to two passes: a side page whose texels here hold no face that picks its side (the side bake
-	// discards the others and leaves them cleared to zero) gives way to the pages from above, which hold every point
-	// of the ground. Taking those empty texels made pages-only bounces read black ground (PC, 9 Dec: shaded ground
-	// 17% darker than with the blend).
+	// per pixel, never a coarser page's blur (bounces: the coarser pages, above).
+	// p_any: a side page whose texels here hold no face that picks its side (the side bake discards the others and
+	// leaves them cleared to zero) gives way to the pages from above, which hold every point of the ground. Taking
+	// those empty texels made pages-only bounces read black ground (PC, 9 Dec: shaded ground 17% darker than with the
+	// blend).
 	// A footprint wider than the coarsest level's texel (a bounce's: RAY_PATH_FOOTPRINT is the hit's distance after a
 	// diffuse scatter, so most bounce hits) reads the coarsest level, always resident, through its second mip: past
 	// it there is no level to find, and pages-only bounces, with no blend to fall back on, read black ground (PC,
 	// 9 Dec: shaded ground 17% darker than with the blend). Primary pixels keep their blend there.
-	int lv0 = p_coarser || p_any ? min(int(floor(lf)), int(terrain_vt_params.y) - 1) : int(floor(lf));
+	bool coarser = p_coarser || p_any;
+	int levels = int(terrain_vt_params.y);
+	int lv0 = coarser ? min(int(floor(lf)), levels - 1) : int(floor(lf));
+	int lv = lv0;
 	int side = p_side;
-	bool found = false;
-	vec2 uv, gx, gy;
-	float sc, dep;
-	for (int pass = 0; pass < 2; pass++) {
-		int lv = lv0;
-		found = false;
-		for (int it = 0; it < 2 * 16; it++) {
-			if (tm_vt_find(side, lv, p_wp, uv, sc, dep)) {
-				found = true;
-				break;
-			}
-			if (!p_coarser && !p_any) {
-				break;
-			}
-			lv++;
-			if (lv >= int(terrain_vt_params.y)) {
-				if (side < 0) {
-					break;
-				}
+	float bc = terrain_vt_params2.z;
+	float inv_taps = 1.0 / float(taps);
+	vec3 rx = la > lb ? p_dx * inv_taps : p_dx; // one read's share of the footprint
+	vec3 ry = la > lb ? p_dy : p_dy * inv_taps;
+	vec3 along = la > lb ? p_dx : p_dy;
+	r0 = r1 = r2 = r3 = vec4(0.0);
+	float why = 3.0;
+	float held = 0.0;
+	int tap = 0;
+	// One loop and one copy of the page's lookup and reads (each copy is inlined): a step finds and reads one of the
+	// footprint's reads, or moves on to a coarser level or the pages from above.
+	[[dont_unroll]] for (int it = 0; it < 2 * 16 + TM_VT_TAPS && tap < taps; it++) {
+		vec2 uv;
+		float sc, dep;
+		if (!tm_vt_find(side, lv, p_wp + along * ((float(tap) + 0.5) * inv_taps - 0.5), uv, sc, dep)) {
+			why = 1.0;
+			if (!coarser) {
+				tap++; // over a page not resident: this read is left out
+			} else if (lv + 1 < levels) {
+				lv++;
+			} else if (side >= 0) {
 				side = -1;
 				lv = lv0;
+			} else {
+				break;
 			}
+			continue;
 		}
-		if (!found) {
-			break;
+		tm_vt_axes(side, rx, ry, dx, dy);
+		vec2 gx = dx * sc;
+		vec2 gy = dy * sc;
+		// Texels with no ground under them (the page's edge past the landscape, a side page's empty sky or faces of
+		// another side) are not baked: every layer was cleared to zero there, so the filtered values are the baked
+		// ones times the baked share (as premultiplied alpha), divided back out below. A read mostly off the baked
+		// texels is left out.
+		vec4 a1 = textureGrad(terrain_vt_atlas1, uv, gx, gy);
+		vec2 a2 = textureGrad(terrain_vt_atlas2, uv, gx, gy).rg;
+		float cov = mix(a1.a, a2.g, bc);
+		if (cov < (p_any && side < 0 ? 1e-3 : 0.5)) {
+			if (p_any && side >= 0) {
+				side = -1;
+				lv = lv0;
+			} else {
+				tap++;
+			}
+			continue;
 		}
-		tm_vt_axes(side, p_dx, p_dy, dx, dy);
-		gx = dx * sc;
-		gy = dy * sc;
-		if (!p_any || side < 0) {
-			break;
+		tap++;
+		float down = 0.0;
+		if (side >= 0 || p_depth) {
+			// A side page holds the first face its camera met in the slab: another face of the slab (behind it, or a
+			// ridge in front) reads a depth that is not its own and keeps the blend per pixel. From above (the relief's
+			// ledges only) the height, wrapped over the slot's width. 4 texels' tolerance (8-bit depth, BC error, the
+			// filter's footprint on a tilted face).
+			vec4 d0 = textureGrad(terrain_vt_atlas6, uv, gx, gy);
+			float off = abs(mix(d0.b, d0.r, bc) / cov - dep);
+			off = (side < 0 ? min(off, 1.0 - off) : off) * 272.0;
+			if (off > 4.0 && !p_any) {
+				why = 2.0;
+				continue;
+			}
+			down = mix(d0.a, d0.g, bc);
 		}
-		float cov = mix(textureGrad(terrain_vt_atlas1, uv, gx, gy).a, textureGrad(terrain_vt_atlas2, uv, gx, gy).g, terrain_vt_params2.z);
-		if (cov >= 0.5) {
-			break;
-		}
-		side = -1;
+		vec4 a3 = textureGrad(terrain_vt_atlas3, uv, gx, gy);
+		vec2 a4 = textureGrad(terrain_vt_atlas4, uv, gx, gy).rg;
+		r0 += textureGrad(terrain_vt_atlas0, uv, gx, gy);
+		r1 += vec4(a1.rg, mix(a1.b, a2.r, bc), cov);
+		r2 += vec4(a3.rg, mix(a3.ba, a4, bc));
+		r3 += vec4(textureGrad(terrain_vt_atlas5, uv, gx, gy).rg, down, 0.0);
+		held += 1.0;
 	}
 	r_side = side;
-	if (!found) {
-		r0 = r1 = r2 = vec4(0.0);
-		r3 = vec4(0.0, 0.0, 0.0, 1.0); // a: why not (the debug view): 1 the level not resident
+	// Fewer than half the reads: the blend per pixel. a: why not (the debug view): 1 the level not resident, 2 another
+	// face's depth, 3 not baked there.
+	if (held < 0.5 * float(taps)) {
+		r3 = vec4(0.0, 0.0, 0.0, why);
 		return false;
 	}
-	float bc = terrain_vt_params2.z;
-	float down = 0.0;
-	if (side >= 0 || p_depth) {
-		// A side page holds the first face its camera met in the slab: another face of the slab (behind it, or a
-		// ridge in front) reads a depth that is not its own and keeps the blend per pixel. From above (the relief's
-		// ledges only) the height, wrapped over the slot's width. 4 texels' tolerance (8-bit depth, BC error, the
-		// filter's footprint on a tilted face).
-		vec4 d0 = textureGrad(terrain_vt_atlas6, uv, gx, gy);
-		float got = mix(d0.b, d0.r, bc);
-		float off = abs(got - dep);
-		off = (side < 0 ? min(off, 1.0 - off) : off) * 272.0;
-		if (off > 4.0 && !p_any) {
-			r0 = r1 = r2 = vec4(0.0);
-			float baked = mix(textureGrad(terrain_vt_atlas1, uv, gx, gy).a, textureGrad(terrain_vt_atlas2, uv, gx, gy).g, bc);
-			r3 = vec4(got, dep, 0.0, baked > 0.999 ? 2.0 : 3.0); // 2 another face's depth, 3 not baked there (rg: the page's and the pixel's depth, for the debug view)
-			return false;
-		}
-		down = mix(d0.a, d0.g, bc);
-	}
-	r0 = textureGrad(terrain_vt_atlas0, uv, gx, gy);
-	vec4 a1 = textureGrad(terrain_vt_atlas1, uv, gx, gy);
-	vec2 a2 = textureGrad(terrain_vt_atlas2, uv, gx, gy).rg;
-	vec4 a3 = textureGrad(terrain_vt_atlas3, uv, gx, gy);
-	vec2 a4 = textureGrad(terrain_vt_atlas4, uv, gx, gy).rg;
-	vec2 a5 = textureGrad(terrain_vt_atlas5, uv, gx, gy).rg;
-	r1 = vec4(a1.rg, mix(a1.ba, a2, bc));
-	r2 = vec4(a3.rg, mix(a3.ba, a4, bc));
-	r3 = vec4(a5, down, r1.a > 0.999 ? 0.0 : 3.0); // b: over 0.5 where the normal looks down; a: 3 not baked there
-	if (p_any && r1.a > 1e-3 && r1.a < 0.999) {
-		// The filter's footprint over a page's edge (baked texels beside cleared ones): every layer was cleared to zero,
-		// so the filtered values are the baked ones times the baked share; divide it back out (as premultiplied alpha).
-		float k = 1.0 / r1.a;
-		r0 *= k;
-		r1.rgb *= k;
-		r1.a = 1.0;
-		r2 *= k;
-		r3.rgb *= k;
-	}
-	// Texels with no ground under them (the page's edge past the landscape, a side page's empty sky) are not baked:
-	// the blend per pixel.
-	return r1.a > 0.999 || p_any;
+	float k = 1.0 / r1.a;
+	r0 *= k;
+	r1 *= k;
+	r2 *= k;
+	r3 *= k; // b: over 0.5 where the normal looks down
+	return true;
 }
 
 // The layer blend's relief at p_wp in metres off the undisplaced ground (the bake's BAKE_OUTPUT4, atlas 7), filtered
@@ -3025,8 +3063,10 @@ void fragment() {
 	// of every face, so without this the camera's first face in the slab was as often a back face, the far wall of a
 	// gully or another fold, and the faces that read the page found another face's depth.
 	if (IN_BAKE_PASS && mod(terrain_vt_params2.w, 2.0) > 0.5 && INV_VIEW_MATRIX[2].y < 0.5) {
-		vec3 bk_side = abs(tm_pn.x) >= abs(tm_pn.z) ? vec3(sign(tm_pn.x), 0.0, 0.0) : vec3(0.0, 0.0, sign(tm_pn.z));
-		if (tm_pn.y >= max(abs(tm_pn.x), abs(tm_pn.z)) || dot(bk_side, INV_VIEW_MATRIX[2].xyz) < 0.5) {
+		// A guard band of faces that look nearly as much along it (an atlas's gutter): the filter's footprint of a pixel
+		// at the edge of its side's faces finds them baked.
+		float bk_along = dot(tm_pn, INV_VIEW_MATRIX[2].xyz);
+		if (bk_along < 0.8 * max(max(abs(tm_pn.x), abs(tm_pn.z)), tm_pn.y)) {
 			discard;
 		}
 	}
@@ -3751,9 +3791,12 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		vec3 gc_hid = smoothstep(tm_gc_reach - 0.25 * tm_gc_band, tm_gc_reach + 0.75 * tm_gc_band, vec3(gc_d));
 		if (max(gc_hid.x, max(gc_hid.y, gc_hid.z)) > 0.0) {
 			vec3 gc_type_col;
+			vec3 gc_cov = tm_gc_cover(wp.xz, gc_type_col) * gc_hid;
+			// No noise where no deposit lies: it only shapes the cover.
+			if (max(gc_cov.x, max(gc_cov.y, gc_cov.z)) > 0.0) {
 			// Patchy below the map's metre (two octaves): a deposit is never an even smear.
 			float gc_patch = 0.7 + 0.45 * tm_gc_noise(wp.xz * 0.9) + 0.2 * (tm_gc_noise(wp.xz * 3.1 + 7.0) - 0.5);
-			vec3 gc_cov = tm_gc_cover(wp.xz, gc_type_col) * gc_hid * gc_patch;
+			gc_cov *= gc_patch;
 			// Where a deposit thins out its edge is ragged, not a smooth fade: the thin cover is cut by the same patch
 			// noise (with a finer octave), so the aggregate's edge breaks up as the stones' own does.
 			float gc_rag = tm_gc_noise(wp.xz * 0.6 + 3.0) - 0.5 + 0.6 * (tm_gc_noise(wp.xz * 1.7 + 11.0) - 0.5);
@@ -3815,6 +3858,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 				// (their roughness goes on after the wet sand's gloss, below).
 				tm_gc_spec = 1.0 - gc_any;
 				tm_gc_any = gc_any;
+			}
 			}
 		}
 	}
@@ -4033,6 +4077,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		vec2 kuv = (wp.xz - rock_contact_rect.xy) / rock_contact_rect.zw;
 		if (all(greaterThanEqual(kuv, vec2(0.0))) && all(lessThanEqual(kuv, vec2(1.0)))) {
 			vec2 k = textureLod(rock_contact_map, kuv, 0.0).rg;
+			if (max(k.r, k.g) > 0.0) { // no noise away from the stones
 			float kn = tm_vn(wp * 3.1 + 17.0);
 			float soft = smoothstep(0.5, 0.85, wn.y); // ground, not rock faces
 			float damp = smoothstep(0.0, 0.8, k.r * (0.8 + 0.4 * kn)) * soft;
@@ -4042,6 +4087,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 			albedo = mix(albedo, fcol, fines);
 			albedo *= mix(1.0, 0.42, damp);
 			rough = mix(rough, rough * 0.75, damp);
+			}
 		}
 	}
 )";
@@ -4058,9 +4104,11 @@ TM_SC_TINT	sn = normalize(wn + dn);
 			float far_k = smoothstep(fr.x, max(fr.y, fr.x + 1.0), length(wp - CAMERA_POSITION_WORLD));
 			vec2 edge = min(fuv, 1.0 - fuv);
 			far_k *= smoothstep(0.0, 0.05, min(edge.x, edge.y));
-			float k = fc.a * far_k * 0.8 * (0.8 + 0.4 * tm_vn(wp * 0.03 + 41.0));
-			albedo = mix(albedo, fc.rgb, k);
-			rough = mix(rough, max(rough, 0.85), k);
+			if (fc.a * far_k > 0.0) {
+				float k = fc.a * far_k * 0.8 * (0.8 + 0.4 * tm_vn(wp * 0.03 + 41.0));
+				albedo = mix(albedo, fc.rgb, k);
+				rough = mix(rough, max(rough, 0.85), k);
+			}
 		}
 	}
 )";
@@ -4069,8 +4117,11 @@ TM_SC_TINT	sn = normalize(wn + dn);
 	// bar just awash reads as the sea's wet floor and not a pale dry plate laid on the water. Over the live sea level:
 	// the mean one plus the tide now (sea_tide), so the band rises and falls with it.
 	c += R"(	{
-		float runup = mix(0.4, 0.9, tm_vn(vec3(wp.x / 23.0, 0.0, wp.z / 23.0)));
-		float soaked = w[4] * (1.0 - smoothstep(runup * 0.6, runup, wp.y - tm_sea_level - sea_tide));
+		float soaked = 0.0;
+		if (w[4] > 0.0 && wp.y - tm_sea_level - sea_tide < 0.9) { // no noise off the sand or above the highest runup
+			float runup = mix(0.4, 0.9, tm_vn(vec3(wp.x / 23.0, 0.0, wp.z / 23.0)));
+			soaked = w[4] * (1.0 - smoothstep(runup * 0.6, runup, wp.y - tm_sea_level - sea_tide));
+		}
 		albedo *= mix(1.0, 0.55, soaked);
 		rough = mix(rough, rough * 0.45, soaked);
 		tm_sand_dry = 1.0 - soaked;
@@ -4198,7 +4249,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 			// Salt bloom on the sea cliffs' rock and scree (weather_salt_bloom_apply, as the rocks' shader): kept on steep
 			// and overhanging faces, washed off the tops, patchy over 2.5 m, 0.9 m and 0.35 m (octaves turned against each other so the value noise's grid does not
 			// show; the finest fades as the pixel nears it); a 4 cm crystal grain.
-			c += "\tweather_salt_bloom_apply(weather_salt_at(wp) * tm_stone_b, max(tm_wetness * tm_wwet, tm_gwet), (1.0 - 0.75 * smoothstep(0.25, 0.8, wn.y)), 0.5 * tm_vn(wp / 2.5 + 37.0) + 0.3 * tm_vn(wp.zyx / 0.9 + 53.0) + 0.2 * mix(0.5, tm_vn(wp.yxz / 0.35 + 71.0), 1.0 - smoothstep(0.08, 0.3, tm_fp0)), mix(0.5, tm_vn(wp / 0.04 + 89.0), 1.0 - smoothstep(0.01, 0.04, tm_fp0)), albedo, rough);\n";
+			c += "\tfloat tm_salt = weather_salt_at(wp) * tm_stone_b;\n\tif (tm_salt > 0.0) { // its noise only where there is salt\n\t\tweather_salt_bloom_apply(tm_salt, max(tm_wetness * tm_wwet, tm_gwet), (1.0 - 0.75 * smoothstep(0.25, 0.8, wn.y)), 0.5 * tm_vn(wp / 2.5 + 37.0) + 0.3 * tm_vn(wp.zyx / 0.9 + 53.0) + 0.2 * mix(0.5, tm_vn(wp.yxz / 0.35 + 71.0), 1.0 - smoothstep(0.08, 0.3, tm_fp0)), mix(0.5, tm_vn(wp / 0.04 + 89.0), 1.0 - smoothstep(0.01, 0.04, tm_fp0)), albedo, rough);\n\t}\n";
 		}
 		c += "\tweather_wetness_apply(max(tm_wetness * tm_wwet, tm_gwet), wn.y, metallic, porosity, albedo, rough);\n";
 		// A film of rain water drowns the grains' facets.
@@ -4220,6 +4271,9 @@ TM_SC_TINT	sn = normalize(wn + dn);
 	float snow_wet = 0.0;
 	{
 		vec4 snow_s = snow_cover_at(wp);
+		if (snow_s.x * tm_snow <= 0.0) { // no pack here: nothing below changes anything
+			sn = normalize(sn);
+		} else {
 		// Held or shed by the projection's normal (tm_pn): on a wall one cell across the vertex normal is flat at
 		// both rows and held snow down the wall's height in white smears.
 		vec3 snow_face = tm_pn.y < tm_cn.y ? tm_pn : tm_cn;
@@ -4286,7 +4340,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		} else {
 			c += "\t\tsn = normalize(mix(sn, wn, snow));\n";
 		}
-		c += "\t}\n";
+		c += "\t\t}\n\t}\n";
 	}
 	if (canopy_far_enabled) {
 		// Far forest band: past the trees' own forms the crowns are the ground's cover, by closure, over the snow too
@@ -4519,11 +4573,11 @@ TM_SC_TINT	sn = normalize(wn + dn);
 	// 70, cyan to 80, orange past 80.
 	const int vt_debug = int(ProjectSettings::get_singleton()->get_setting("rendering/terrain/virtual_texture/debug_view", 0));
 	const String vt_steep = vt_debug == 2 ? "(tm_pn.y > 0.5 ? vec3(0.7, 0.1, 0.1) : (tm_pn.y > 0.342 ? vec3(0.1, 0.1, 0.7) : (tm_pn.y > 0.174 ? vec3(0.1, 0.6, 0.6) : vec3(0.8, 0.4, 0.0))))" : "vec3(0.7, 0.1, 0.1)";
-	// Side: pixels that look along x or z by why they read no side page: teal read, orange the level not resident,
-	// blue another face's depth, red not baked there, purple too anisotropic for the page borders, yellow kept per
-	// pixel after the read (scree, till), grey not tried.
+	// Side: every pixel by why it reads no page: teal read from a side page, green from one above, orange the level not
+	// resident, blue another face's depth, red not baked there, yellow kept per pixel after the read (scree, till),
+	// grey not tried.
 	if (vt_debug == 3) {
-		c = c.replace("TM_VT_DEBUG", "if (tm_vt_side >= 0) { ALBEDO = mix(vec3(dot(albedo, vec3(0.3, 0.59, 0.11))), tm_vt ? vec3(0.1, 0.5, 0.6) : (tm_vt_why < -0.5 ? vec3(0.4) : (tm_vt_why < 0.5 ? vec3(0.7, 0.7, 0.1) : (tm_vt_why < 1.5 ? vec3(0.8, 0.4, 0.0) : (tm_vt_why < 2.5 ? vec3(0.1, 0.1, 0.7) : (tm_vt_why < 3.5 ? vec3(0.7, 0.1, 0.1) : vec3(0.6, 0.1, 0.6)))))), 0.85); }");
+		c = c.replace("TM_VT_DEBUG", "{ ALBEDO = mix(vec3(dot(albedo, vec3(0.3, 0.59, 0.11))), tm_vt ? (tm_vt_side >= 0 ? vec3(0.1, 0.5, 0.6) : vec3(0.1, 0.6, 0.1)) : (tm_vt_why < -0.5 ? vec3(0.4) : (tm_vt_why < 0.5 ? vec3(0.7, 0.7, 0.1) : (tm_vt_why < 1.5 ? vec3(0.8, 0.4, 0.0) : (tm_vt_why < 2.5 ? vec3(0.1, 0.1, 0.7) : vec3(0.7, 0.1, 0.1))))), 0.85); }");
 	}
 	c = c.replace("TM_VT_DEBUG", vt_debug > 0 ? "ALBEDO = mix(vec3(dot(albedo, vec3(0.3, 0.59, 0.11))), tm_vt ? (tm_vt_side >= 0 ? vec3(0.1, 0.5, 0.6) : vec3(0.1, 0.6, 0.1)) : (tm_pn.y <= terrain_vt_params2.y ? " + vt_steep + " : (tm_cl_p.w > 0.0 || tm_cl_n.w > 0.0 || tm_cl_kj > 0.0 ? vec3(0.7, 0.1, 0.7) : vec3(0.7, 0.7, 0.1))), 0.85);" : "");
 	// Path-traced diffuse bounces read coarser pages rather than the blend per pixel (tm_vt_sample).

@@ -181,3 +181,11 @@ bank tops was found.
   those over two (at least the old pool; at most 4096). When the patch moves a full range onto ground that needs a
   quarter more it regrows the pool once (never shrinks, since each resize restarts the grid). That slope: about
   1100 blocks.
+
+## No mist, no simulation (23 Dec)
+The cells' emitters stayed on at a trace (0.0005) so that old mist cleared, and one emitter keeps a Flow grid
+simulating. So the patch ran in every scene, in a July noon too: 7 to 10 ms of GPU time without a name in the valley's
+raster profile on the 4090, and 1.7 to 4.7 ms a frame on the main thread. Now the trace runs for 15 s after the last
+cell over 0.002 (0.6% of the light across the whole patch), which couples a dense layer down to it at 0.5 a second,
+and then the emitters go off: Flow frees the blocks and the grid idles. Check: mist bench `--test`. The GPU time after
+the change is not measured yet.

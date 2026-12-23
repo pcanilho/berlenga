@@ -52,7 +52,12 @@ private:
 	Vector2 conifer_window = Vector2(130, 170); // day of year: flowering (northern temperate pines and spruces; estimate)
 	Vector2 grass_window = Vector2(145, 205); // day of year: grass anthesis when the weather gives no season (estimate)
 	float smoke_per_source = 1.2f; // Flow emitter smoke at a full release
+	// A source whose puff takes less than this share of the light through its middle is counted but not simulated: at 0.05
+	// it moves an 8-bit picture by 3 levels of 255 at most, and its grid costs as much as a thick cloud's. The open
+	// sward is under it (0.04 at a full release), a crown in flower far over it.
+	float min_optical_depth = 0.05f;
 	Color color = Color(0.95, 0.84, 0.38); // sulphur yellow (pine pollen)
+	float smoke_density = 0.35f; // extinction per metre and unit of smoke
 	float cell_size = 0.5f;
 	int max_blocks = 2048;
 	NodePath terrain_path;
@@ -68,6 +73,7 @@ private:
 
 	void _build();
 	void _feed();
+	bool _shows(const Source &p_source) const { return p_source.rate * smoke_per_source * smoke_density * 2.0f * p_source.radius >= min_optical_depth; }
 	Vector3 _camera_position() const;
 
 protected:
@@ -104,6 +110,8 @@ public:
 	Vector2 get_grass_window() const { return grass_window; }
 	void set_smoke_per_source(float p_value) { smoke_per_source = MAX(p_value, 0.0f); }
 	float get_smoke_per_source() const { return smoke_per_source; }
+	void set_min_optical_depth(float p_value) { min_optical_depth = MAX(p_value, 0.0f); }
+	float get_min_optical_depth() const { return min_optical_depth; }
 	void set_color(const Color &p_color);
 	Color get_color() const { return color; }
 	void set_terrain_path(const NodePath &p_path);

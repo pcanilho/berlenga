@@ -36,12 +36,12 @@
 #include "water_fft.glsl.gen.h"
 #include "water_fft_rows.glsl.gen.h"
 #include "water_flow_offset.glsl.gen.h"
-#include "water_surface_waves.glsl.gen.h"
 #include "water_foam.glsl.gen.h"
 #include "water_ripple.glsl.gen.h"
 #include "water_shore_foam.glsl.gen.h"
 #include "water_spectrum_evolve.glsl.gen.h"
 #include "water_spectrum_init.glsl.gen.h"
+#include "water_surface_waves.glsl.gen.h"
 #include "water_swash.glsl.gen.h"
 
 #include "core/config/project_settings.h"
@@ -49,9 +49,10 @@
 #include "core/object/callable_mp.h"
 #include "core/os/memory.h"
 #include "servers/display/display_server.h"
+#include "servers/rendering/renderer_rd/effects/visible_draws.h"
+#include "servers/rendering/renderer_viewport.h"
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_device_binds.h"
-#include "servers/rendering/renderer_viewport.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_globals.h"
 
@@ -183,6 +184,13 @@ void WaterSolverGPU::rt_compile(Ref<WaterSolverGPU> p_self) {
 		pipeline_caustics = rd->render_pipeline_create(shader_caustics, fb_format, caustics_vertex_format, RD::RENDER_PRIMITIVE_TRIANGLES, RD::PipelineRasterizationState(), RD::PipelineMultisampleState(), RD::PipelineDepthStencilState(), blend_state, 0);
 		ERR_FAIL_COND(pipeline_caustics.is_null());
 
+		RD::PipelineSpecializationConstant clear_constant;
+		clear_constant.constant_id = 0;
+		clear_constant.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_BOOL;
+		clear_constant.bool_value = true;
+		pipeline_caustics_clear = rd->render_pipeline_create(shader_caustics, fb_format, caustics_vertex_format, RD::RENDER_PRIMITIVE_TRIANGLES, RD::PipelineRasterizationState(), RD::PipelineMultisampleState(), RD::PipelineDepthStencilState(), RD::PipelineColorBlendState::create_disabled(), 0, 0, { clear_constant });
+		ERR_FAIL_COND(pipeline_caustics_clear.is_null());
+
 		RD::SamplerState ss;
 		ss.min_filter = RD::SAMPLER_FILTER_LINEAR;
 		ss.mag_filter = RD::SAMPLER_FILTER_LINEAR;
@@ -199,6 +207,9 @@ void WaterSolverGPU::rt_compile(Ref<WaterSolverGPU> p_self) {
 }
 
 void WaterSolverGPU::_rt_free_buffers() {
+	if (RendererRD::VisibleDraws::get_singleton() != nullptr) {
+		RendererRD::VisibleDraws::get_singleton()->remove(this);
+	}
 	_rt_free_surface_waves();
 	RID *usets[] = { &uset_atob, &uset_btoa, &uset_spectrum_init, &uset_spectrum_evolve,
 		&uset_fft_spec_to_a, &uset_fft_atob, &uset_fft_btoa, &uset_fft_dz_to_c, &uset_fft_ctod, &uset_fft_dtoc,
@@ -1643,11 +1654,13 @@ void WaterSolverGPU::rt_on_ocean_dz(const PackedByteArray &p_data, Ref<WaterSolv
 	}
 }
 
-void WaterSolverGPU::rt_render_caustics(Ref<WaterSolverGPU> p_self, Vector3 p_sun_direction, Vector3 p_light_right, Vector3 p_light_up, Vector3 p_origin, float p_half_extent, float p_reference_depth, float p_ior, bool p_open_beyond, RID p_scenario) {
+void WaterSolverGPU::rt_render_caustics(Ref<WaterSolverGPU> p_self, Vector3 p_sun_direction, Vector3 p_light_right, Vector3 p_light_up, Vector3 p_origin, float p_half_extent, float p_reference_depth, float p_ior, bool p_open_beyond, RID p_scenario, AABB p_seen_box) {
 	if (rd == nullptr || !shaders_ok || uset_caustics.is_null() || caustics_framebuffer.is_null()) {
 		return;
 	}
-	if (!local && !RSG::viewport->has_3d_viewport(p_scenario)) {
+	// Forward+ draws the map while it draws a view that sees water the map lights, after the depth test for that.
+	RendererRD::VisibleDraws *visible_draws = local || !p_seen_box.has_volume() ? nullptr : RendererRD::VisibleDraws::get_singleton();
+	if (!local && visible_draws == nullptr && !RSG::viewport->has_3d_viewport(p_scenario)) {
 		// No viewport draws the surface's world in 3D this frame, so nothing shows the map: it waits for the first
 		// frame that draws it.
 		caustics_deferred.set();
@@ -1682,6 +1695,13 @@ void WaterSolverGPU::rt_render_caustics(Ref<WaterSolverGPU> p_self, Vector3 p_su
 	put_v3(96, p_origin, 0.0f);
 	rd->buffer_update(buf_caustics_params, 0, CAUSTICS_PARAMS_BYTES, params.ptr());
 
+	if (visible_draws != nullptr && visible_draws->request(this, callable_mp(this, &WaterSolverGPU::rt_draw_caustics_indirect), p_scenario, p_seen_box, caustics_index_count, 2)) {
+		return;
+	}
+	if (!local && RendererRD::VisibleDraws::get_singleton() != nullptr) {
+		RendererRD::VisibleDraws::get_singleton()->remove(this); // from here on drawn every step
+	}
+
 	Vector<Color> clear_colors;
 	clear_colors.push_back(Color(0, 0, 0, 1));
 	if (!local) {
@@ -1699,6 +1719,23 @@ void WaterSolverGPU::rt_render_caustics(Ref<WaterSolverGPU> p_self, Vector3 p_su
 	if (!local) {
 		rd->capture_timestamp("< Water caustics");
 	}
+}
+
+void WaterSolverGPU::rt_draw_caustics_indirect(RID p_args, uint32_t p_clear_offset, uint32_t p_draw_offset) {
+	ERR_FAIL_COND(uset_caustics.is_null() || caustics_framebuffer.is_null());
+	rd->capture_timestamp("Water caustics");
+	RD::DrawListID draw_list = rd->draw_list_begin(caustics_framebuffer);
+	rd->draw_list_set_viewport(draw_list, Rect2(0, 0, CAUSTICS_MAP_SIZE, CAUSTICS_MAP_SIZE));
+	rd->draw_list_bind_render_pipeline(draw_list, pipeline_caustics_clear);
+	rd->draw_list_bind_uniform_set(draw_list, uset_caustics, 0);
+	rd->draw_list_bind_vertex_array(draw_list, caustics_vertex_array);
+	rd->draw_list_draw_indirect(draw_list, false, p_args, p_clear_offset);
+	rd->draw_list_bind_render_pipeline(draw_list, pipeline_caustics);
+	rd->draw_list_bind_uniform_set(draw_list, uset_caustics, 0);
+	rd->draw_list_bind_index_array(draw_list, caustics_index_array);
+	rd->draw_list_draw_indirect(draw_list, true, p_args, p_draw_offset);
+	rd->draw_list_end();
+	rd->capture_timestamp(">Water caustics end");
 }
 
 void WaterSolverGPU::rt_on_ripple_height(const PackedByteArray &p_data, double p_time, Ref<WaterSolverGPU> p_self, int64_t p_serial) {
@@ -1833,7 +1870,7 @@ void WaterSolverGPU::rt_free(Ref<WaterSolverGPU> p_self) {
 		rd->sync();
 	}
 	_rt_free_buffers();
-	RID *pipelines[] = { &pipeline_ripple, &pipeline_spectrum_init, &pipeline_spectrum_evolve, &pipeline_fft, &pipeline_fft_rows, &pipeline_blit_ripple, &pipeline_blit_ocean, &pipeline_foam, &pipeline_shore_foam, &pipeline_swash, &pipeline_flow_offset, &pipeline_surface_waves, &pipeline_caustics };
+	RID *pipelines[] = { &pipeline_caustics_clear, &pipeline_ripple, &pipeline_spectrum_init, &pipeline_spectrum_evolve, &pipeline_fft, &pipeline_fft_rows, &pipeline_blit_ripple, &pipeline_blit_ocean, &pipeline_foam, &pipeline_shore_foam, &pipeline_swash, &pipeline_flow_offset, &pipeline_surface_waves, &pipeline_caustics };
 	for (RID *pipeline : pipelines) {
 		if (pipeline->is_valid()) {
 			rd->free_rid(*pipeline);
@@ -2225,7 +2262,7 @@ bool WaterSolver::submit_wave(const Vector3 &p_world_pos, const Vector2 &p_direc
 	return true;
 }
 
-void WaterSolver::render_caustics(const Vector3 &p_origin, const Vector3 &p_sun_direction, float p_reference_depth, float p_ior, bool p_open_beyond, RID p_scenario) {
+void WaterSolver::render_caustics(const Vector3 &p_origin, const Vector3 &p_sun_direction, float p_reference_depth, float p_ior, bool p_open_beyond, RID p_scenario, const AABB &p_seen_box) {
 	if (!settings.caustics_enabled || !is_available()) {
 		return;
 	}
@@ -2240,7 +2277,7 @@ void WaterSolver::render_caustics(const Vector3 &p_origin, const Vector3 &p_sun_
 	p_reference_depth = MAX(p_reference_depth, 0.1f);
 	p_ior = MAX(p_ior, 1.001f);
 	caustics_half_extent = MAX(settings.ocean_domain_size.x, settings.ocean_domain_size.y) * 0.5f * WaterSolverGPU::CAUSTICS_TILE_MARGIN + p_reference_depth * 0.75f;
-	_dispatch(callable_mp(gpu.ptr(), &WaterSolverGPU::rt_render_caustics).bind(gpu, sun_direction, caustics_light_right, caustics_light_up, caustics_origin, caustics_half_extent, p_reference_depth, p_ior, p_open_beyond, p_scenario));
+	_dispatch(callable_mp(gpu.ptr(), &WaterSolverGPU::rt_render_caustics).bind(gpu, sun_direction, caustics_light_right, caustics_light_up, caustics_origin, caustics_half_extent, p_reference_depth, p_ior, p_open_beyond, p_scenario, p_seen_box));
 }
 
 RID WaterSolver::get_ripple_height_texture_rd_rid() const {

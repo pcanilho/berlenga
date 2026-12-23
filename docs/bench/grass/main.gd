@@ -3624,6 +3624,7 @@ func _pollen_cloud_view() -> void:
 	WorldContracts.set_weather(w)
 	var pc := PollenCloud3D.new()
 	pc.name = "PollenCloud"
+	pc.min_optical_depth = 0.0 # the sward alone is too thin to see: run its grid all the same
 	add_child(pc)
 	pc.update_sources()
 	print("GRASS_POLLEN release %.2f grass sources %d conifer %d flow %s" % [pc.get_release(), pc.get_grass_sources(), pc.get_conifer_sources(), str(pc.has_flow())])
@@ -3862,7 +3863,18 @@ func _region_mean() -> Color:
 	print("GRASS_FAR_ROWS ", rows)
 	return sum / maxf(cnt, 1)
 
+var _prims_last: Array[Vector3i] = [] # The last four frames' shadow primitives, shadow draws and camera primitives.
+
+
+func _count_prims() -> void:
+	var svp := get_viewport()
+	_prims_last.append(Vector3i(svp.get_render_info(Viewport.RENDER_INFO_TYPE_SHADOW, Viewport.RENDER_INFO_PRIMITIVES_IN_FRAME), svp.get_render_info(Viewport.RENDER_INFO_TYPE_SHADOW, Viewport.RENDER_INFO_DRAW_CALLS_IN_FRAME), svp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_PRIMITIVES_IN_FRAME)))
+	if _prims_last.size() > 4:
+		_prims_last.pop_front()
+
+
 func _process(dt: float) -> void:
+	_count_prims()
 	n += 1
 	if _t_phase == 0 and (n <= 3 or n % 10 == 0):
 		_t("frame")
@@ -4627,9 +4639,12 @@ func _process(dt: float) -> void:
 		for kv in [["tlas_instances", Viewport.RENDER_INFO_RT_TLAS_INSTANCES], ["blas_builds", Viewport.RENDER_INFO_RT_BLAS_BUILDS], ["blas_refits", Viewport.RENDER_INFO_RT_BLAS_REFITS], ["tris_built", Viewport.RENDER_INFO_RT_TRIANGLES_BUILT], ["tris_refit", Viewport.RENDER_INFO_RT_TRIANGLES_REFIT], ["captured_meshes", Viewport.RENDER_INFO_RT_CAPTURED_MESHES], ["captured_vertices", Viewport.RENDER_INFO_RT_CAPTURED_VERTICES], ["dynamic_updated", Viewport.RENDER_INFO_RT_DYNAMIC_UPDATED], ["dynamic_held", Viewport.RENDER_INFO_RT_DYNAMIC_HELD], ["budget_limited", Viewport.RENDER_INFO_RT_DYNAMIC_BUDGET_LIMITED]]:
 			rti.append("%s=%d" % [kv[0], vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, kv[1])])
 		print("GRASS_RT ", " ".join(rti))
-	# Shadow pass primitives and draws of the last frame (all cascades), beside the camera's.
-	var svp := get_viewport()
-	print("GRASS_SHADOW_PRIMS shadow=%d draws=%d visible=%d" % [svp.get_render_info(Viewport.RENDER_INFO_TYPE_SHADOW, Viewport.RENDER_INFO_PRIMITIVES_IN_FRAME), svp.get_render_info(Viewport.RENDER_INFO_TYPE_SHADOW, Viewport.RENDER_INFO_DRAW_CALLS_IN_FRAME), svp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_PRIMITIVES_IN_FRAME)])
+	# Shadow pass primitives and draws (all cascades), beside the camera's: the fullest of the last four frames, since the
+	# far cascades are drawn every other frame and one frame alone reads high or low by chance.
+	var prims := Vector3i()
+	for counted in _prims_last:
+		prims = prims.max(counted)
+	print("GRASS_SHADOW_PRIMS shadow=%d draws=%d visible=%d" % [prims.x, prims.y, prims.z])
 	set_process(false)
 	if t_frames > 0:
 		var blades := grass.get_blade_count() + (under.get_blade_count() if under else 0)
@@ -5271,8 +5286,8 @@ static func _frame_gen_report(frame_gen: bool, mean_ms: float, start: Vector2i =
 	if Engine.has_singleton("Streamline"):
 		var sl = Engine.get_singleton("Streamline")
 		var st: Dictionary = sl.get_frame_generation_state()
-		driver = " driver_profile=%s driver_blocks=%s smooth_motion=%s smooth_motion_loaded=%s" % [
-				st.get("driver_profile", "?"), st.get("driver_blocks", "?"), st.get("smooth_motion", "?"), st.get("smooth_motion_loaded", "?")]
+		driver = " driver_profile=%s driver_blocks=%s smooth_motion=%s smooth_motion_loaded=%s in_front=%s" % [
+				st.get("driver_profile", "?"), st.get("driver_blocks", "?"), st.get("smooth_motion", "?"), st.get("smooth_motion_loaded", "?"), st.get("window_in_front", "?")]
 		if st.get("active", false):
 			multiplier = int(st.get("multiplier", 2))
 			status = int(st.get("status", -1))

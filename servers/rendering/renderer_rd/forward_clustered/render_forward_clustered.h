@@ -39,6 +39,7 @@
 #include "servers/rendering/renderer_rd/effects/screen_space_shadows.h"
 #include "servers/rendering/renderer_rd/effects/ss_effects.h"
 #include "servers/rendering/renderer_rd/effects/taa.h"
+#include "servers/rendering/renderer_rd/effects/visible_draws.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing.h"
 #include "servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.h"
@@ -887,10 +888,6 @@ protected:
 		uint32_t assembly = 0;
 		bool assembly_single_owner = false; // set_assembly_single_owner()
 		RID assembly_owner_mesh; // set_assembly_owner_mesh()
-		// A mesh's part (mesh_set_parts()), under its records or beside a single instance: many copies of a small mesh. It
-		// draws by its discrete levels, never by a cluster hierarchy: that one's error bounds hold per copy, and a leaf
-		// shoot a few pixels wide may lose all its area inside them (a spruce past about 250 m lost every needle).
-		_FORCE_INLINE_ bool is_mesh_part() const { return (assembly & ASSEMBLY_PART_COUNT_MASK) != 0 || assembly_single_owner; }
 		bool ray_only = false; // set_ray_only(): the path tracer's only, never in a raster list
 		uint32_t assembly_group = 0; // set_assembly_group()
 		bool dither_fade = false; // fading this frame and drawn opaque, dithered (_fill_render_list)
@@ -1127,6 +1124,7 @@ protected:
 	RendererRD::FSR2Effect *fsr2_effect = nullptr;
 	RendererRD::DLSSEffect *dlss_effect = nullptr;
 	RendererRD::SSEffects *ss_effects = nullptr;
+	RendererRD::VisibleDraws *visible_draws = nullptr;
 	// Screen-space sun shadows (Bend Studio): made on first use; the frame they were last written for this viewport.
 	RendererRD::ScreenSpaceShadows *screen_space_shadows = nullptr;
 	static bool _screen_space_shadows_enabled();

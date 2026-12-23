@@ -308,10 +308,45 @@ TEST_CASE("[RTDynamicScheduler] Rebuild-only items never refit") {
 		RTSchedulerBudgets budgets;
 		budgets.build_triangles = 100;
 		h.scheduler.set_budgets(budgets);
-		const LocalVector<RTSchedulerItem> items = make_items_with(1, RSE::RT_BLAS_UPDATE_REBUILD, 1000);
+		LocalVector<RTSchedulerItem> items = make_items_with(1, RSE::RT_BLAS_UPDATE_REBUILD, 1000);
 		for (uint32_t f = 0; f < 3; f++) {
+			items[0].aabb.position.x += 0.1f;
 			CHECK(h.frame(items)[0] == RT_SCHEDULER_REBUILD);
 		}
+	}
+	SUBCASE("one alone over the build budget rebuilds as often as the budget pays for while its bounds are still") {
+		Harness h;
+		RTSchedulerBudgets budgets;
+		budgets.build_triangles = 100;
+		h.scheduler.set_budgets(budgets);
+		LocalVector<RTSchedulerItem> items = make_items_with(1, RSE::RT_BLAS_UPDATE_REBUILD, 1000);
+		CHECK(h.frame(items)[0] == RT_SCHEDULER_REBUILD);
+		for (uint32_t f = 1; f < 10; f++) {
+			CHECK(h.frame(items)[0] == RT_SCHEDULER_HOLD);
+			CHECK(h.scheduler.get_stats().budget_limited == 0);
+			CHECK(h.scheduler.get_stats().overdue == 0);
+		}
+		CHECK(h.frame(items)[0] == RT_SCHEDULER_REBUILD);
+		// Too small a move to see waits, small moves add up, and growing in place counts too.
+		items[0].aabb.position.x += 0.004f;
+		CHECK(h.frame(items)[0] == RT_SCHEDULER_HOLD);
+		items[0].aabb.position.x += 0.006f;
+		CHECK(h.frame(items)[0] == RT_SCHEDULER_REBUILD);
+		items[0].aabb.size.y += 0.1f;
+		CHECK(h.frame(items)[0] == RT_SCHEDULER_REBUILD);
+		CHECK(h.frame(items)[0] == RT_SCHEDULER_HOLD);
+	}
+	SUBCASE("a huge one still updates within the staleness bound") {
+		Harness h;
+		RTSchedulerBudgets budgets;
+		budgets.build_triangles = 100;
+		h.scheduler.set_budgets(budgets);
+		const LocalVector<RTSchedulerItem> items = make_items_with(1, RSE::RT_BLAS_UPDATE_REBUILD, 100000);
+		h.frame(items);
+		for (uint32_t f = 1; f < budgets.max_stale_frames; f++) {
+			CHECK(h.frame(items)[0] == RT_SCHEDULER_HOLD);
+		}
+		CHECK(h.frame(items)[0] == RT_SCHEDULER_REBUILD);
 	}
 }
 

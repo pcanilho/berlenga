@@ -3,7 +3,7 @@
 # Prints the VT pages baked over 120 frames with nothing changing and over the 120 after the edit (--edit-off=150 puts
 # the crater off the view's own pages: only the pages over it rebake).
 # xvfb-run -a godot --path docs/bench/landscape_edits --rendering-driver vulkan --script view.gd -- --out=DIR
-#     [--raster | --both] [--snow=MM] [--spp=4] [--radius=5] [--plain] [--uplift=0.3] [--up=2.5 --back=3] [--lset=prop:value,...] [--mset=prop:value,...] [--edit-off=DX] [--scans=DIR] [--sea=y] [--only-after] [--vt-frames=300] [--exposure=1] [--grass]
+#     [--raster | --both] [--snow=MM] [--spp=4] [--radius=5] [--plain] [--uplift=0.3] [--up=2.5 --back=3] [--lset=prop:value,...] [--mset=prop:value,...] [--edit-off=DX] [--scans=DIR] [--sea=y] [--only-after] [--vt-frames=300] [--exposure=1] [--grass] [--scale=0.75] [--mirror] [--time=20]
 # (size: the engine's --resolution 960x540 before --script)
 extends SceneTree
 
@@ -33,7 +33,8 @@ func _settle(what: String) -> void:
 		if vt:
 			baked += vt.get_baked_last_frame()
 		# The VT keeps asking for pages while its feedback moves; past --vt-frames it counts as settled.
-		var vt_done := vt == null or (vt.is_ready() and (vt.get_wanted_count() == 0 or n >= int(args.get("vt-frames", "300"))))
+		# Reads off (rendering/terrain/virtual_texture/reads): nothing bakes, so it never gets ready.
+		var vt_done: bool = vt == null or not ProjectSettings.get_setting_with_override("rendering/terrain/virtual_texture/reads") or (vt.is_ready() and (vt.get_wanted_count() == 0 or n >= int(args.get("vt-frames", "300"))))
 		# Every blade tile built (they come in a few a frame, those an edit cleared too).
 		var grown := grasses.all(func(g: GrassField3D) -> bool: return g.is_still_frozen())
 		if n >= (4 if raster else 12) and vt_done and grown and (raster or _pt_ready()):
@@ -43,6 +44,10 @@ func _settle(what: String) -> void:
 		vt = land.get_virtual_texture()
 		if vt:
 			baked += vt.get_baked_last_frame()
+	# The ground page cache: the share of the pixels asking for a page that found it held, and the pages asked for.
+	var share := vt.get_feedback_held_share() if vt else -1.0
+	if share >= 0.0:
+		print("%s: PAGE_CACHE hit=%.1f%% asked=%d held=%d size=%d" % [what, share * 100.0, vt.get_feedback_count(), vt.get_resident_count(), vt.get_capacity()])
 	print("%s: settled after %d frames, %.1f s; VT %s, %d pages baked" % [what, n, (Time.get_ticks_msec() - start) / 1000.0, "on" if vt else "OFF", baked])
 
 
@@ -52,6 +57,7 @@ func _initialize() -> void:
 		args[kv[0]] = kv[1] if kv.size() > 1 else "1"
 	# --both: the raster still, then path tracing switched on in the same settled scene for its own.
 	raster = args.has("raster") or args.has("both")
+	get_root().scaling_3d_scale = float(args.get("scale", "1"))
 	var world := Node3D.new()
 	get_root().add_child(world)
 	await process_frame
@@ -162,6 +168,19 @@ func _initialize() -> void:
 		snow.height_source = snow.get_path_to(land)
 		await process_frame
 		snow.add_snow(float(args["snow"]), 100.0, false)
+	# --mirror: a mirror before the camera, showing the ground behind it (the path tracer's page requests).
+	if args.has("mirror"):
+		var glass := MeshInstance3D.new()
+		var quad := QuadMesh.new()
+		quad.size = Vector2(6, 3)
+		glass.mesh = quad
+		var mm := StandardMaterial3D.new()
+		mm.metallic = 1.0
+		mm.roughness = 0.0
+		mm.albedo_color = Color.WHITE
+		glass.material_override = mm
+		world.add_child(glass)
+		glass.global_transform = cam.global_transform * Transform3D(Basis(Vector3.RIGHT, deg_to_rad(12.0)), Vector3(0, 0, -4))
 	# --grass: a short sward round the crater (it clears the ground the edit moves), a tall layer over a dense one.
 	if args.has("grass"):
 		for layer in [[Vector2(0.12, 0.3), 260.0, 40.0], [Vector2(0.05, 0.14), 900.0, 24.0]]:
@@ -200,6 +219,17 @@ func _initialize() -> void:
 		print("VT pages baked in 120 frames: %d with nothing changing, %d after the edit" % [idle, after])
 	await _settle("after")
 	get_root().get_texture().get_image().save_png("%s/crater_after_%s.png" % [out, tag])
+	# --time=N: the still view's GPU time over N frames, for A/Bs of the ground's shader (--mset).
+	if args.has("time"):
+		var vp := get_root().get_viewport_rid()
+		RenderingServer.viewport_set_measure_render_time(vp, true)
+		var ms: Array[float] = []
+		for i in int(args["time"]) + 4:
+			await RenderingServer.frame_post_draw
+			if i >= 4:
+				ms.append(RenderingServer.viewport_get_measured_render_time_gpu(vp))
+		ms.sort()
+		print("GPU_TIME median=%.2f min=%.2f ms over %d frames" % [ms[ms.size() / 2], ms[0], ms.size()])
 	if args.has("both"):
 		raster = false
 		env.pathtracing_enabled = true

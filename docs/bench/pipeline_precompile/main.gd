@@ -20,6 +20,14 @@
 #   --max-frames=N    give up waiting after this many frames (default 3000)
 #   --load-frames=N   draw N frames raster first, as a loading screen would, then turn path tracing on (default 0):
 #                     recorded variants precompile during them
+#   --fog-off=N       distance fog and volumetric fog on until everything is traced, then off; after N more frames
+#                     saves <out>_after.png and prints PRECOMPILE_FOG_OFF with the frames not ready since the switch. The
+#                     picture has to be path traced (the variant without fog may still be building, the one with fog
+#                     stands in) and match a run with --no-fog but for the noise
+#   --fog-off-snow    with --fog-off: a snowy box comes in with the switch, a feature the traced pipeline leaves out. Only
+#                     the standby pipeline that leaves nothing out holds it, and that one was built with fog. The bench
+#                     waits for the standby first (none is built on a CPU device)
+#   --no-fog          with --fog-off: no fog from the start, the reference for its picture
 #   --out=path.png    save the last frame
 #   --raster          raster only, with the passes the fork adds over Godot's: blended OIT surfaces, two refracting
 #                     (screen-reading) surfaces for the refraction second layer, plain alpha. Run on lavapipe with
@@ -38,6 +46,9 @@ var max_frames := 3000
 var material_count := 12
 var load_frames := 0
 var stagger := 0
+var fog_off := 0
+var no_fog := false
+var fog_off_snow := false
 var snow := false
 var pending_nodes: Array = [] # Nodes, or "snow": its material is made on arrival (a material counts once it exists).
 var raster := false
@@ -74,6 +85,12 @@ func _ready() -> void:
 			frames = int(a.substr(9))
 		elif a.begins_with("--max-frames="):
 			max_frames = int(a.substr(13))
+		elif a.begins_with("--fog-off="):
+			fog_off = int(a.substr(10))
+		elif a == "--fog-off-snow":
+			fog_off_snow = true
+		elif a == "--no-fog":
+			no_fog = true
 		elif a.begins_with("--load-frames="):
 			load_frames = int(a.substr(14))
 		elif a == "--raster":
@@ -171,12 +188,29 @@ func _build() -> void:
 	env.pathtracing_enabled = load_frames == 0 and not raster
 	env.pathtracing_samples_per_pixel = spp
 	env.pathtracing_max_bounces = 2
+	if fog_off > 0:
+		# Strong enough that a frame still fogged shows at a glance.
+		env.fog_light_color = Color(0.9, 0.5, 0.2)
+		env.fog_density = 0.08
+		env.fog_height_density = 0.3
+		env.fog_height = 1.0
+		env.fog_sun_scatter = 0.5
+		env.fog_aerial_perspective = 0.3
+		env.fog_sky_affect = 1.0
+		env.volumetric_fog_density = 0.08
+		env.volumetric_fog_sky_affect = 1.0
+		_set_fog(not no_fog)
 	var we := WorldEnvironment.new()
 	we.environment = env
 	add_child(we)
 	var cam := Camera3D.new()
 	add_child(cam)
 	cam.look_at_from_position(Vector3(0, 3.0, 5.0), Vector3(0, 0.3, -1.5))
+
+
+func _set_fog(on: bool) -> void:
+	env.fog_enabled = on
+	env.volumetric_fog_enabled = on
 
 
 func _raster_shader(code: String) -> ShaderMaterial:
@@ -345,4 +379,19 @@ func _run() -> void:
 	if out != "":
 		get_viewport().get_texture().get_image().save_png(out)
 		print("saved ", out)
+	if fog_off > 0:
+		if fog_off_snow:
+			for i in max_frames:
+				await RenderingServer.frame_post_draw
+				if i >= 2 and (_reasons() & waiting) == 0:
+					break
+			add_child(_snow_box())
+		_set_fog(false)
+		var unready := 0
+		for i in fog_off:
+			await RenderingServer.frame_post_draw
+			unready += 1 if (_reasons() & waiting) != 0 else 0
+		print("PRECOMPILE_FOG_OFF frames=%d not_ready=%d" % [fog_off, unready])
+		if out != "":
+			get_viewport().get_texture().get_image().save_png(out.get_basename() + "_after.png")
 	get_tree().quit()

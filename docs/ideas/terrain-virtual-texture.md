@@ -209,7 +209,8 @@ per-pixel blend everywhere at once. Ground edits and rebuilds drop the pages und
 
 ### Cache size by quality
 
-Memory at 6 bytes a texel (BC3 + 5 x BC5), 264-texel slots:
+The sizes and memory in use since 23 Dec: "Cache size, footprint and refused reads" below (8-texel borders, a second
+mip and two more atlases since this table). Memory at 6 bytes a texel (BC3 + 5 x BC5), 264-texel slots:
 
 | Pages a side | Slots | VRAM | Note |
 |---|---|---|---|
@@ -222,7 +223,7 @@ Memory at 6 bytes a texel (BC3 + 5 x BC5), 264-texel slots:
 - The river valley view at 960 x 540 wanted 319 pages over 11 levels. Each level's distance band and its page
   both double per octave, so the count per level stays near 30 whatever the level; a higher resolution shifts the
   bands toward finer levels more than it adds pages.
-- A full atlas degrades gracefully: wanted pages that find no slot are read from coarser levels.
+- A full atlas does not blur: pixels whose page finds no slot run the blend per pixel, at its full cost.
 - Proposal for the quality ladder: Low 13, Medium 18, High 24, Ultra 32. The PC runs should log the resident count
   at S1 and in the bamboo view before the ladder is fixed (Low may sit below a view's need: blurrier, not wrong).
 
@@ -406,6 +407,55 @@ Built, on wherever rendering/terrain/virtual_texture/feedback is (its default):
   materials that do not write PAGE_FEEDBACK compile none of it. No any-hit shader or shadow ray writes, so no ray
   loses its early exit, and the store runs after the reorder, inside the hit.
 - The distance rule stays for what is out of view, as in raster.
+
+### Cache size, footprint and refused reads (23 Dec)
+
+Snag: the 4090's raster valley (2560 x 1440 output, DLSS at 0.75) drew its ground in 51 ms of a 77 ms frame. The cache
+was meant to replace the layer blend there, and for much of the picture it did not.
+
+Research (latest first): SIGGRAPH Advances 2024 to 2026 and GDC 2025 and 2026 hold no new scheme for the residency of a
+runtime virtual texture. In use: Call of Duty's terrain (Etienne, Advances 2023: requests sorted by how many pixels
+asked, a page's asks added to its parents', 13 to 42 pages a side by quality), Unreal's virtual textures (the view's
+mip bias is part of the requested level) and, for grazing footprints, footprint assembly (Schilling, Knittel and Strasser
+1996; McCormack et al. 1999: several reads along the footprint's long axis).
+
+What was wrong, and what is there now:
+
+- Footprint under an upscaler. The shader took the drawn pixel's footprint and the distance rule the output pixel's, so
+  at 0.75 about 41% of the pixels named another level than the one baked for them. Both now use the output pixel's,
+  the density the layer scans are already sampled at (the upscaler's mip bias).
+- Size. Asked for at 1920 x 1080 with room for all: 563 pages; half the asking pixels are served by 42 of them, 90% by
+  184, 99% by 366. 576 slots were full of these, the coarsest level and what had just left the view, and kept baking
+  under a still camera (1.3 ms a frame on the 4090). A 1440p output should ask for up to 1.8 times as many (the ratio
+  of the pixel counts; not measured).
+
+| Quality | Pages a side | Slots | Memory |
+|---|---|---|---|
+| Low | 16 | 256 | 190 MB |
+| Medium | 22 | 484 | 360 MB |
+| High (default) | 30 | 900 | 670 MB |
+| Ultra | 36 | 1296 | 960 MB |
+
+- Refused reads: 17% of the picture had its page held and ran the blend anyway.
+  - 8.4%: footprints more than 8:1 anisotropic, past what a page's 8-texel border holds. Up to 5 reads along the long
+    axis now, each within 8:1; the level still follows the short axis.
+  - 6.2%: a filtered read that touched texels not baked (the edge of a side page's faces). Those texels are zero, so
+    the read is divided by its baked share, as with premultiplied alpha; under half baked it is still refused. Side
+    bakes also draw a band of faces past the 45 degree switch, so the border between two sides is held by both.
+  - 2.7%: another face's depth. It was compared after a filter over texels not baked; it is divided by the same share.
+- Relief (`relief_displacement` with tessellation) reads one or more levels above the pixel's page. The pages over an
+  asked-for page are wanted with its asks added; out of view, where the dicing is up to 5 times wider, the two levels
+  over each page as well.
+- Reflections. The path tracer's camera hits ask for pages, but ground seen in a mirror or through water asked for
+  nothing and read the coarsest level. A specular path's hit now asks where its pixel's cell is still empty, so ground
+  seen directly keeps the first claim. Diffuse bounces still ask for nothing: their footprint is as wide as the bounce is
+  long, mostly past the coarsest level's texel.
+
+Picture (landscape_edits, `--uplift=4 --up=0.5 --back=8`, 640 x 360, ground only) against the blend drawn at 1920 x 1080 and
+box filtered (9 samples a pixel): pages 34.2 dB, pages with the old refusals 34.1 dB, the blend per pixel 33.3 dB.
+
+The bench prints the hit rate: `PAGE_CACHE hit=... asked=... held=... size=...` (`get_feedback_held_share()`);
+`debug_view` = Side tints every pixel by why it reads no page.
 
 ### Cheaper terrain hits for path-traced bounces (8 Dec)
 

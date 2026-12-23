@@ -143,10 +143,13 @@ private:
 		uint64_t seen = 0; // the frame of the last readback that had it
 	};
 	bool feedback = true;
+	bool relief = false; // the material displaces by the pages' relief: the coarser pages it reads are wanted too
+	static constexpr int RELIEF_PARENTS = 3; // levels above an asked-for page (a rate of 2 to 16 pixels)
 	bool feedback_active = false; // a readback with terrain requests is recent: the feedback leads
 	uint64_t feedback_serial = 0;
 	uint64_t feedback_data_frame = 0; // the frame the last readback with requests arrived
 	int feedback_cells = 0; // requests in the last readback
+	int feedback_cells_held = 0; // of those, the ones whose page was resident
 	HashMap<uint64_t, FeedbackEntry> feedback_keys;
 	void _feedback_take(int p_base);
 	bool side_dirty = true;
@@ -271,13 +274,15 @@ public:
 	void set_paused(bool p_paused) { paused = p_paused; }
 	bool is_paused() const { return paused; }
 	void set_feedback(bool p_feedback) { feedback = p_feedback; }
+	void set_relief(bool p_relief) { relief = p_relief; }
 	bool is_feedback() const { return feedback; }
 	int get_feedback_count() const { return feedback_active ? int(feedback_keys.size()) : 0; }
 	void set_max_slope(float p_degrees) { max_slope_cos = Math::cos(Math::deg_to_rad(CLAMP(p_degrees, 0.0f, 89.0f))); }
 
 	// Picks the pages the view wants, bakes the most wanted that are missing (within the budget) and publishes the
-	// globals terrain_vt_*. p_projection and p_viewport_height give the pixel's angle.
-	void update(RID p_scenario, RID p_material, const AABB &p_world, const Transform3D &p_camera, const Projection &p_projection, real_t p_viewport_height);
+	// globals terrain_vt_*. p_projection and p_viewport_height (output pixels) give the pixel's angle;
+	// p_render_scale is the 3D resolution scale (drawn over output).
+	void update(RID p_scenario, RID p_material, const AABB &p_world, const Transform3D &p_camera, const Projection &p_projection, real_t p_viewport_height, real_t p_render_scale = 1.0);
 	// Pages under p_rect (world xz) are baked again (terrain edits, the stand map, cover and season changes).
 	void invalidate(const Rect2 &p_rect);
 	void invalidate_geometry(const Rect2 &p_rect, real_t p_change);
@@ -290,10 +295,14 @@ public:
 	bool is_ready() const { return ready; }
 	int get_baked_last_frame() const { return baked_last_frame; }
 	int get_wanted_count() const { return wanted_last_frame; }
+	int get_capacity() const { return atlas_pages * atlas_pages; }
+	// Of the pixels that asked for a page in the last readback, the share whose page was held (0..1); -1 while no
+	// view asks.
+	float get_feedback_held_share() const { return feedback_active && feedback_cells > 0 ? float(feedback_cells_held) / float(feedback_cells) : -1.0f; }
 
 	int baked_last_frame = 0;
-	int wanted_last_frame = 0;
-	int side_hash_dropped = 0; // resident side pages with no free entry within the probes // pages the view wanted (more than the atlas holds: the rest read coarser levels)
+	int wanted_last_frame = 0; // pages the view wanted (more than the atlas holds: the rest keep the blend per pixel)
+	int side_hash_dropped = 0; // resident side pages with no free entry within the probes
 	uint64_t baked_total = 0;
 	uint64_t stale_total = 0; // bakes of a held page in place (stale, or held unbaked)
 	uint64_t stats_baked_mark = 0;

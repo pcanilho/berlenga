@@ -528,10 +528,39 @@ void StreamlineContext::apply_driver_profile(bool p_d3d12) {
 #endif
 }
 
+bool StreamlineContext::window_in_front() {
+#ifdef _WIN32
+	const HWND front = GetForegroundWindow();
+	DWORD process = 0;
+	return front != nullptr && GetWindowThreadProcessId(front, &process) != 0 && process == GetCurrentProcessId();
+#else
+	return true;
+#endif
+}
+
 void StreamlineContext::dlssg_check_frames_shown(uint32_t p_presented) {
-	// The present count reaches the engine a few frames late, and a window that is not in front may drop generated
-	// frames: judge a window of frames, and keep judging.
 	static constexpr uint32_t WINDOW = 240;
+	// sl.dlss_g stops interpolating while the presenting window is not the foreground window, and still reports the
+	// status eOk ("DLSS-G disabled: window not focused" in its own log, 2.14). That is no fault: judge only frames
+	// drawn in front.
+	const bool in_front = window_in_front();
+	if (in_front != dlssg_in_front) {
+		dlssg_in_front = in_front;
+		dlssg_window_presented = 0;
+		dlssg_window_rendered = 0;
+		dlssg_behind_frames = 0;
+	}
+	if (!in_front) {
+		dlssg_frames_missing = false;
+		dlssg_behind_presented = dlssg_behind_frames == 0 ? 0 : dlssg_behind_presented + p_presented;
+		if (++dlssg_behind_frames == WINDOW && !dlssg_behind_told && dlssg_behind_presented * 10 < WINDOW * 11) {
+			dlssg_behind_told = true;
+			print_line("DLSS Frame Generation is on, but this window is not in front: NVIDIA Streamline shows generated frames only in the window in front. They come back when it is.");
+		}
+		return;
+	}
+
+	// The present count reaches the engine a few frames late: judge a window of frames, and keep judging.
 	dlssg_window_presented += p_presented;
 	if (++dlssg_window_rendered < WINDOW) {
 		return;
@@ -555,7 +584,7 @@ void StreamlineContext::dlssg_check_frames_shown(uint32_t p_presented) {
 	} else if (smooth_motion_loaded()) {
 		reason = "NVIDIA's Smooth Motion library (NvPresent64.dll) is loaded in this process, though no driver setting read here turns it on.";
 	} else {
-		reason = "No driver setting read here explains it. Another overlay or present hook, or a window that is not in front, can.";
+		reason = "No driver setting read here explains it. The window is in front. Another overlay or present hook can.";
 	}
 	WARN_PRINT("DLSS Frame Generation is on, but its generated frames are not shown (one present per rendered frame). " + reason);
 }

@@ -207,19 +207,48 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// them as the setting turns off), and tracing a variant that still reads them crashed the device. A feature
 		// switched on may wait (its resources are made and simply not read), as may a left-out scene feature
 		// (elision bits, set = left out) that the scene still lacks. The sample mode and bounce fields are counts.
-		const uint32_t feature_mask = ((1u << SceneShaderRaytracing::RT_SAMPLE_MODE_SHIFT) - 1u) & ~elision_mask;
+		// Fog switched off is the exception: the scene data then holds a fog of zero density and a froxel length of 0,
+		// so a variant with fog compiled in reads no froxels and draws the frame without fog. Without it, a cut from
+		// a foggy street to a room was drawn raster until the room's variant was built.
+		const uint32_t fog_mask = SceneShaderRaytracing::RT_FLAG_FOG_ENABLED | SceneShaderRaytracing::RT_FLAG_VOLUMETRIC_FOG_ENABLED;
+		const uint32_t feature_mask = ((1u << SceneShaderRaytracing::RT_SAMPLE_MODE_SHIFT) - 1u) & ~elision_mask & ~fog_mask;
 		const bool last_fits = last_traced_rt_flags != UINT32_MAX && last_traced_rt_flags != rt_flags && rt_shader->is_pipeline_bundle_ready(last_traced_rt_flags) &&
 				(last_traced_rt_flags & feature_mask & ~rt_flags) == 0 &&
 				(last_traced_rt_flags & elision_mask & ~rt_flags) == 0;
+		// The variant to trace with while this frame's is not there: the one that leaves nothing out, then the last one.
+		// The one that leaves nothing out stands by with the fog of the frames before, so when a cut changes the fog and
+		// brings in a feature the last variant left out, only that one holds the feature: it comes last, first with any
+		// fog compiled in that covers this frame's (it draws the frame exactly), then with fog left out for now.
+		// UINT32_MAX when nothing fits.
+		const auto find_stand_in = [&](bool p_complete) -> uint32_t {
+			const auto usable = [&](uint32_t p_variant) {
+				return p_complete ? rt_shader->is_pipeline_bundle_complete(p_variant) : rt_shader->is_pipeline_bundle_ready(p_variant);
+			};
+			if (full_rt_flags != rt_flags && usable(full_rt_flags)) {
+				return full_rt_flags;
+			}
+			if (last_fits && usable(last_traced_rt_flags)) {
+				return last_traced_rt_flags;
+			}
+			const uint32_t fogs[4] = { fog_mask, SceneShaderRaytracing::RT_FLAG_FOG_ENABLED, SceneShaderRaytracing::RT_FLAG_VOLUMETRIC_FOG_ENABLED, 0 };
+			for (const bool covers : { true, false }) {
+				for (const uint32_t fog : fogs) {
+					const uint32_t variant = (full_rt_flags & ~fog_mask) | fog;
+					if (((full_rt_flags & fog_mask & ~fog) == 0) == covers && variant != rt_flags && usable(variant)) {
+						return variant;
+					}
+				}
+			}
+			return UINT32_MAX;
+		};
 		if (rt_shader->request_pipeline_bundle(rt_flags)) {
 			// A variant that has just been built holds no material's hit group yet: its surfaces would stay out of
 			// the scene until its rebuild lands (seconds to minutes). Until then trace with a variant that holds
 			// them all, when one fits.
 			if (!rt_shader->is_pipeline_bundle_complete(rt_flags)) {
-				if (full_rt_flags != rt_flags && rt_shader->is_pipeline_bundle_complete(full_rt_flags)) {
-					rt_flags = full_rt_flags;
-				} else if (last_fits && rt_shader->is_pipeline_bundle_complete(last_traced_rt_flags)) {
-					rt_flags = last_traced_rt_flags;
+				const uint32_t stand_in = find_stand_in(true);
+				if (stand_in != UINT32_MAX) {
+					rt_flags = stand_in;
 				}
 			}
 			// Keep the variant that leaves nothing out built, so a material that brings a left-out feature back (a
@@ -237,10 +266,9 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 				rt_shader->request_pipeline_bundle(full_rt_flags);
 			}
 		} else {
-			if (full_rt_flags != rt_flags && rt_shader->is_pipeline_bundle_ready(full_rt_flags)) {
-				rt_flags = full_rt_flags;
-			} else if (last_fits) {
-				rt_flags = last_traced_rt_flags;
+			const uint32_t stand_in = find_stand_in(false);
+			if (stand_in != UINT32_MAX) {
+				rt_flags = stand_in;
 			} else {
 				use_rt = false;
 			}
@@ -1015,6 +1043,8 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 				sky.draw_sky(sky_draw_list, rb, p_render_data->environment, sky_fb, time, sky_luminance_multiplier, sky_brightness_multiplier);
 				RD::get_singleton()->draw_list_end();
 				RD::get_singleton()->draw_command_end_label();
+				// Where no camera ray reached the sky, for the next frame's sky passes.
+				sky.update_hidden_mask(rb, raytracing->rt_get_sky_mask_source(rb.ptr()));
 			}
 			RENDER_TIMESTAMP("PT Sky Composite");
 			raytracing->sky_after_trace_composite(rb.ptr());
