@@ -84,6 +84,8 @@ void vertex_shader(vec3 vertex_input,
 	// instance times the MultiMesh record it is drawn under. Any other draw is its own assembly: MODEL_MATRIX (the
 	// record's transform included), INSTANCE_CUSTOM.
 	mat4 assembly_matrix = model_matrix;
+	// ASSEMBLY_PART_MATRIX: a part record's own transform, in its owner's space. Identity for any other draw.
+	mat4 assembly_part_matrix = mat4(1.0);
 	vec4 assembly_custom = vec4(0.0);
 
 	if (sc_multimesh()) {
@@ -168,7 +170,9 @@ void vertex_shader(vec3 vertex_input,
 		if (ASSEMBLY_PART_COUNT != 0u) {
 			// Under the record: owner space to the record's, then the part record's own colour and custom data.
 			assembly_matrix = model_matrix * transpose(matrix);
-			matrix = assembly_part_rows() * matrix;
+			mat4 part_rows = assembly_part_rows();
+			assembly_part_matrix = transpose(part_rows);
+			matrix = part_rows * matrix;
 			uint o = vertex_assembly_part * ASSEMBLY_PART_STRIDE + 3u;
 			if (ASSEMBLY_PART_HAS_COLOR) {
 #ifdef COLOR_USED
@@ -178,6 +182,7 @@ void vertex_shader(vec3 vertex_input,
 			}
 			instance_custom = ASSEMBLY_PART_HAS_CUSTOM ? assembly_parts.data[o] : vec4(0.0);
 		} else if (ASSEMBLY_OWNER_SINGLE) {
+			assembly_part_matrix = transpose(matrix);
 			assembly_custom = vec4(0.0);
 		} else {
 			assembly_matrix = model_matrix * transpose(matrix);
