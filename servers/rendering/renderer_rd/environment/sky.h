@@ -343,7 +343,7 @@ public:
 		int32_t mask_size[2];
 		uint32_t spread;
 		uint32_t history_valid;
-		uint32_t pad[2];
+		int32_t source_size[2];
 	};
 	static_assert(sizeof(HiddenMaskPushConstant) == 112);
 

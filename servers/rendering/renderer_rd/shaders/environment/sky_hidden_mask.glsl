@@ -25,7 +25,7 @@ layout(push_constant, std430) uniform Params {
 	ivec2 mask_size;
 	uint spread; // 0: find, 1: spread
 	uint history_valid;
-	uint pad[2];
+	ivec2 source_size; // the part of the source the frame was drawn in: the screen's size, less under dynamic resolution
 }
 params;
 
@@ -38,11 +38,14 @@ void main() {
 		return;
 	}
 	if (params.spread == 0u) {
+		// The source's pixels under the block, every one it touches: BLOCK a side at the screen's size.
+		vec2 scale = vec2(params.source_size) / vec2(params.size);
+		ivec2 from = min(ivec2(floor(vec2(b * BLOCK) * scale)), params.source_size - 1);
+		ivec2 to = clamp(ivec2(ceil(vec2((b + 1) * BLOCK) * scale)), from + 1, params.source_size);
 		float sky = 0.0;
-		for (int y = 0; y < BLOCK && sky == 0.0; y++) {
-			for (int x = 0; x < BLOCK; x++) {
-				ivec2 px = min(b * BLOCK + ivec2(x, y), params.size - 1);
-				if (texelFetch(source, px, 0).r <= 0.0) {
+		for (int y = from.y; y < to.y && sky == 0.0; y++) {
+			for (int x = from.x; x < to.x; x++) {
+				if (texelFetch(source, ivec2(x, y), 0).r <= 0.0) {
 					sky = 1.0;
 					break;
 				}

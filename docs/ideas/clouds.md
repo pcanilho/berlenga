@@ -2353,6 +2353,8 @@ and a pixel that is never drawn has no history to show when what hid it moves as
 Built (rendering/environment/sky/skip_hidden, on; RD_SKY_SKIP_HIDDEN=0 off):
 - After the sky draw, sky_hidden_mask.glsl marks each 8 x 8 block of the screen that has sky within 32 pixels of it, and
   carries how long the block's direction has been on screen. The path tracer hands it the mask of its after-trace sky.
+  The mask is laid over the screen as the sky's own passes are; under dynamic resolution the frame fills only the top left
+  of the depth, and each block reads its share of that part.
 - Next frame's half resolution pass looks its pixels up there through last frame's camera, and keeps the history where no
   sky is near and the direction has been on screen for 192 frames (all the samples a pixel's mean holds).
 - Every 21st frame draws the hidden part as well, so its history stays complete, only older. All of it in one frame:
