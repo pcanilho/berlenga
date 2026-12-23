@@ -1460,9 +1460,9 @@ public:
 
 			} cascades[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES]; //max 4 cascades
 			uint32_t cascade_count;
-			// The cascades culled and drawn this frame: those past it keep last frame's (the
-			// far cascades on every other frame, `far_cascades_every_other_frame`).
-			uint32_t drawn_cascade_count;
+			// The cascades culled and drawn this frame, a bit each: the others keep last frame's (the far cascades take
+			// turns, `far_cascades_every_other_frame`).
+			uint32_t drawn_cascades;
 
 		} shadows[RendererSceneRender::MAX_DIRECTIONAL_LIGHTS];
 
