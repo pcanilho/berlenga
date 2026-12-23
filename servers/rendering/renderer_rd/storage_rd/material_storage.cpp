@@ -2468,6 +2468,8 @@ void MaterialStorage::shader_set_code_rt(RID p_shader, const String &p_code_rt) 
 	Shader *shader = shader_owner.get_or_null(p_shader);
 	ERR_FAIL_NULL(shader);
 
+	MutexLock lock(*shader->mutex); // Loading threads add their materials to the owners meanwhile.
+
 	const bool changed = shader->code_rt != p_code_rt;
 	shader->code_rt = p_code_rt;
 	shader->update_rt_hashes();
@@ -2727,6 +2729,12 @@ void MaterialStorage::material_free(RID p_rid) {
 	_material_set_rt_state_bits(material, 0);
 	material_set_shader(p_rid, RID()); //clean up shader
 	material->dependency.deleted_notify(p_rid);
+
+	{
+		// Loading threads queue their materials' updates meanwhile.
+		MutexLock lock(material_update_list_mutex);
+		material->update_element.remove_from_list();
+	}
 
 	material_owner.free(p_rid);
 }

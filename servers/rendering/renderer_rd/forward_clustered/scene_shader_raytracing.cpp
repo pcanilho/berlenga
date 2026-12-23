@@ -492,6 +492,11 @@ SceneShaderRaytracing::ShaderData::ShaderData() :
 
 SceneShaderRaytracing::ShaderData::~ShaderData() {
 	pipeline_hash_map.clear_pipelines();
+	{
+		// Loading threads add their shaders to the list meanwhile.
+		MutexLock lock(SceneShaderRaytracing::singleton_mutex);
+		shader_list_element.remove_from_list();
+	}
 
 	// Tear down raygen only (no raster shader RID).
 	if (raygen_version.is_valid()) {
