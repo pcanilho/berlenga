@@ -9644,6 +9644,9 @@ Error RenderRaytracing::build_acceleration_structures(RTViewportState *p_state, 
 	if (!_write_cage_transforms(p_state, partitioned ? tlas_builds[0].instances.size() : 0, tlas_builds[0].tlas)) {
 		// Their entries index records that won't be there.
 		cage_record_count = 0;
+		if (persistent) {
+			p_state->tiny_lane.restore(persistent->tlas);
+		}
 		return ERR_CANT_CREATE;
 	}
 	if (cage_record_count > 0) {
@@ -9669,6 +9672,7 @@ Error RenderRaytracing::build_acceleration_structures(RTViewportState *p_state, 
 	// NVIDIA pairs acceleration structure builds with graphics-pipe work for overlap.
 	const Error err = RD::get_singleton()->acceleration_structure_build_batch(p_dirty_blas_list, p_dirty_blas_update_list, tlas_builds, true);
 	if (persistent) {
+		p_state->tiny_lane.restore(persistent->tlas);
 		persistent->changed_tlas.clear();
 		persistent->changed_transparent.clear();
 		persistent->changed_all = false;
@@ -14668,70 +14672,42 @@ void RenderRaytracing::_update_tiny_cull(RTViewportState *p_state, const RenderD
 
 void RenderRaytracing::_apply_tiny_far_cull(RTViewportState *p_state, RTPersistentInstances *p_persistent) {
 	LocalVector<RD::AccelerationStructureInstance> &entries = p_persistent ? p_persistent->tlas : tlas_instance_scratch;
-	LocalVector<uint8_t> &base = p_state->tiny_base_masks;
+	RTTinyLane &lane = p_state->tiny_lane;
 	const uint8_t tiny = p_state->shadow_groups.tiny_bit;
 	const uint32_t count = entries.size();
 	const uint32_t persistent_end = p_persistent ? MIN(p_persistent->tlas_end, count) : 0;
 	p_state->tiny_culled = 0;
-	// Without slots every entry is written each frame with its own mask, and so is every slot after a reset (switching
-	// the setting resets them: RenderRaytracing::_persistent_open() keys on it).
-	if (!p_persistent || p_persistent->changed_all || tiny == 0) {
-		base.clear();
-	} else {
-		// Entries written this frame carry their own mask again.
-		for (uint32_t i : p_persistent->changed_tlas) {
-			if (i < base.size()) {
-				base[i] = 0;
-			}
-		}
+	// Entries hold their own masks here (RTTinyLane). Per-frame ones follow the slots and are new each frame.
+	if (lane.own_masks.size() > persistent_end) {
+		lane.own_masks.resize(persistent_end);
 	}
-	if (base.size() > persistent_end) {
-		base.resize(persistent_end); // Per-frame entries follow the slots and are new each frame.
-	}
-	if (tiny != 0 && !p_state->tiny_cull_valid) {
-		// No size to measure against this frame (orthogonal or stereo view): the slots on the lane get their masks back.
-		for (uint32_t i = 0; i < base.size(); i++) {
-			if (base[i] != 0) {
-				entries[i].mask = base[i];
+	if (tiny == 0 || !p_state->tiny_cull_valid) {
+		// The casters' groups took the lane's bit, or there is no size to measure against (orthogonal or stereo view).
+		for (uint32_t i = 0; i < lane.own_masks.size(); i++) {
+			if (lane.has(i)) {
 				p_persistent->changed_tlas.push_back(i);
 			}
 		}
-		base.clear();
-	}
-	if (tiny == 0 || !p_state->tiny_cull_valid) {
+		lane.own_masks.clear();
 		return;
-	}
-	const uint32_t kept = base.size();
-	base.resize(count);
-	for (uint32_t i = kept; i < count; i++) {
-		base[i] = 0;
 	}
 	const Vector3 eye = p_state->tiny_cull_eye + trace_origin;
 	const float tan_cull = p_state->tiny_cull_tan;
 	const float stretch = p_state->tiny_cull_stretch;
 	for (uint32_t i = 0; i < count; i++) {
 		RD::AccelerationStructureInstance &e = entries[i];
-		const bool on_lane = base[i] != 0;
-		const uint8_t own = on_lane ? base[i] : e.mask;
+		bool want = false;
 		// Opaque camera-visible entries only: shadow-only casters and transparent lanes keep their masks.
-		if (!e.blas.is_valid() || (own & RT_VIS_BIT) == 0 || (own & RT_MASK_TRANSPARENT) != 0) {
-			continue;
-		}
-		// Of the entry's whole BLAS: a merged MultiMesh is as large as all its copies, not one.
-		const RTInstanceBounds &bounds = i < persistent_end ? p_persistent->tlas_bounds[i] : tlas_instances.bounds[i - persistent_end];
-		if (!(bounds.radius > 0.0f) || !Math::is_finite(bounds.radius)) {
-			continue;
-		}
-		const float radius = bounds.radius * stretch;
-		const float distance = bounds.center.distance_to(eye);
-		// Hysteresis on slots that persist: an entry leaves the lane only past 1.25 times the threshold.
-		const bool want = radius < tan_cull * (on_lane && i < persistent_end ? 1.25f : 1.0f) * distance;
-		if (want != on_lane) {
-			e.mask = want ? tiny : own;
-			base[i] = want ? own : 0;
-			if (p_persistent && i < persistent_end) {
-				p_persistent->changed_tlas.push_back(i);
+		if (e.blas.is_valid() && (e.mask & RT_VIS_BIT) != 0 && (e.mask & RT_MASK_TRANSPARENT) == 0) {
+			// Of the entry's whole BLAS: a merged MultiMesh is as large as all its copies, not one.
+			const RTInstanceBounds &bounds = i < persistent_end ? p_persistent->tlas_bounds[i] : tlas_instances.bounds[i - persistent_end];
+			if (bounds.radius > 0.0f && Math::is_finite(bounds.radius)) {
+				// Hysteresis on slots that persist: an entry leaves the lane only past 1.25 times the threshold.
+				want = bounds.radius * stretch < tan_cull * (lane.has(i) ? 1.25f : 1.0f) * float(bounds.center.distance_to(eye));
 			}
+		}
+		if (lane.move(i, e.mask, want, tiny) && i < persistent_end) {
+			p_persistent->changed_tlas.push_back(i);
 		}
 		p_state->tiny_culled += want ? 1 : 0;
 	}

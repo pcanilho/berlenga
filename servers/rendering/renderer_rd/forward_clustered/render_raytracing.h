@@ -1521,7 +1521,7 @@ struct RTShadowGroupTable {
 	uint8_t self_shadow_bit = 0; // Group bit of SELF_SHADOWING casters; 0 when none this frame.
 	// rendering/pathtracing/tiny_far_cull: the last group's bit becomes a camera-only lane. Tiny far instances move to it,
 	// so camera rays still meet them while shadow and bounce rays do not (RenderRaytracing::_apply_tiny_far_cull()).
-	// Set before reset(); world groups then share five bits.
+	// Set before reset(). A frame that needs the bit for its own casters takes it back: right shadows before cheaper ones.
 	bool tiny_enabled = false;
 	uint8_t tiny_bit = 0;
 
@@ -1570,7 +1570,7 @@ struct RTShadowGroupTable {
 		return sig;
 	}
 
-	// Lazily allocates a group per signature; past 6 groups, merges into the
+	// Lazily allocates a group per signature, the tiny lane's bit last; past 6 groups, merges into the
 	// last one (conservative: shadows may over-cast, never go missing).
 	uint8_t group_bits_for_layers(uint32_t p_layers) {
 		uint32_t sig = signature_for_layers(p_layers);
@@ -1578,13 +1578,16 @@ struct RTShadowGroupTable {
 		uint32_t group;
 		if (found) {
 			group = *found;
-		} else if (group_signatures.size() < group_capacity()) {
+		} else if (group_signatures.size() < 6u) {
+			if (group_signatures.size() == group_capacity()) {
+				tiny_bit = 0;
+			}
 			group = group_signatures.size();
 			group_signatures.push_back(sig);
 			signature_to_group.insert(sig, group);
 		} else {
 			WARN_PRINT_ONCE("Raytracing: more shadow-caster layer groups in a frame than the TLAS mask holds; merging (shadows may over-cast).");
-			group = group_capacity() - 1;
+			group = 5;
 			group_signatures[group] |= sig;
 			signature_to_group.insert(sig, group);
 		}
@@ -1603,6 +1606,43 @@ struct RTShadowGroupTable {
 			}
 		}
 		return mask;
+	}
+};
+
+// The entries of the main TLAS on the tiny lane (RTShadowGroupTable::tiny_bit). Only the build sees the lane's mask: every
+// entry has its own mask back after it, so whatever writes an entry between two builds, wholly or in part, needs to know
+// nothing of the lane.
+struct RTTinyLane {
+	LocalVector<uint8_t> own_masks; // By entry: its own mask when the last build had it on the lane, else 0.
+
+	bool has(uint32_t p_entry) const { return p_entry < own_masks.size() && own_masks[p_entry] != 0; }
+
+	// Returns true when the entry's mask is not the one the last build had.
+	bool move(uint32_t p_entry, uint8_t &r_mask, bool p_onto, uint8_t p_tiny_bit) {
+		const bool was_on = has(p_entry);
+		if (p_onto) {
+			if (p_entry >= own_masks.size()) {
+				const uint32_t old_size = own_masks.size();
+				own_masks.resize(p_entry + 1);
+				for (uint32_t i = old_size; i <= p_entry; i++) {
+					own_masks[i] = 0;
+				}
+			}
+			own_masks[p_entry] = r_mask;
+			r_mask = p_tiny_bit;
+		} else if (was_on) {
+			own_masks[p_entry] = 0;
+		}
+		return p_onto != was_on;
+	}
+
+	// After the build.
+	void restore(LocalVector<RD::AccelerationStructureInstance> &r_entries) const {
+		for (uint32_t i = 0; i < MIN(own_masks.size(), r_entries.size()); i++) {
+			if (own_masks[i] != 0) {
+				r_entries[i].mask = own_masks[i];
+			}
+		}
 	}
 };
 
@@ -1772,8 +1812,7 @@ struct RTViewportState {
 	Vector3 tiny_cull_eye;
 	float tiny_cull_tan = 0.0f;
 	float tiny_cull_stretch = 1.0f;
-	// By main TLAS entry: the mask the entry had before it moved to the tiny lane, 0 while it has its own mask.
-	LocalVector<uint8_t> tiny_base_masks;
+	RTTinyLane tiny_lane;
 	uint32_t tiny_culled = 0; // Entries on the tiny lane after the last build (render info).
 	Plane cull_band_planes[4];
 
