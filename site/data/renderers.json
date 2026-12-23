@@ -431,6 +431,7 @@
 "open-worlds#persistent-instances": "YNNN",
 "open-worlds#off-screen-culling": "YNNN",
 "open-worlds#opacity-micromaps": "YNNN",
+"open-worlds#two-state-micromaps-for-sky-rays": "YNNN",
 "open-worlds#mesh-lod-in-the-path-tracer": "YNNN",
 "open-worlds#far-planes-for-placed-trees": "YNNN",
 "open-worlds#compacted-ray-tracing-structures": "YNNN",
@@ -3543,6 +3544,13 @@
 "title": "Open worlds",
 "name": "Opacity micromaps",
 "id": "opacity-micromaps",
+"r": "YNNN"
+},
+{
+"page": "open-worlds",
+"title": "Open worlds",
+"name": "Two-state micromaps for sky rays",
+"id": "two-state-micromaps-for-sky-rays",
 "r": "YNNN"
 },
 {
