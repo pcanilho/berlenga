@@ -17,6 +17,7 @@
 /**************************************************************************/
 
 #include "physx_hair_3d.h"
+
 #include "physx_skinned_cloth_3d.h"
 
 #include "core/config/engine.h"
@@ -43,6 +44,7 @@
 #include "scene/resources/texture_rd.h"
 #include "servers/display/display_server.h"
 #include "servers/physics_3d/physics_server_3d.h"
+#include "servers/rendering/rendering_server.h"
 
 #include "modules/modules_enabled.gen.h" // For weather.
 #include "modules/world/world_contracts.h"
@@ -2177,6 +2179,9 @@ void PhysXHair3D::_step(double p_delta) {
 	}
 	_sync_shadow_copy();
 	solver->step(xform, p_delta, substeps, s);
+	if (render_instance) {
+		RenderingServer::get_singleton()->instance_geometry_set_rt_travel(render_instance->get_instance(), solver->get_travel());
+	}
 }
 
 // The smallest render mesh with p_slots slots. A larger one at once, a smaller one only with a fifth to

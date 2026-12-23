@@ -20,6 +20,7 @@
 
 #include "core/templates/local_vector.h"
 #include "core/templates/rid.h"
+#include "core/variant/callable.h"
 
 class RenderingDevice;
 
@@ -49,6 +50,10 @@ public:
 		RID uniform_set;
 		uint32_t push_constant_size = 0;
 		LocalVector<Pass> passes;
+		// Read back once the chain has run (set in the solver's step, it would read the frame before).
+		RID read_buffer;
+		uint32_t read_size = 0;
+		Callable on_read;
 
 		template <typename T>
 		void add(const T &p_push_constant, uint32_t p_groups) {
