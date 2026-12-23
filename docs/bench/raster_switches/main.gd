@@ -651,5 +651,5 @@ func _process(_delta: float) -> void:
 				print("RASTER_SWITCHES shadow draws of the last frame: ", drawn)
 				if drawn > 0 and ProjectSettings.get_setting("rendering/lights_and_shadows/directional_shadow/near_cascades_cached", true):
 					push_error("The camera cut-out redraws kept shadows")
-			print("RASTER_SWITCHES done ", RenderingServer.get_perf_feature_counters())
+			print("RASTER_SWITCHES done")
 			get_tree().quit()

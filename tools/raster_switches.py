@@ -15,6 +15,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 
 import numpy as np
 from PIL import Image
@@ -67,12 +68,17 @@ def launch(name, settings, args):
     with open(log_path, "wb") as f:
         # A session of its own: past the time limit the bench goes too, not only the xvfb-run around it.
         run = subprocess.Popen(command, env=env, stdout=f, stderr=subprocess.STDOUT, start_new_session=True)
-        try:
-            code = run.wait(args.timeout)
-        except subprocess.TimeoutExpired:
-            os.killpg(run.pid, signal.SIGKILL)
-            run.wait()
-            code = "a timeout"
+        code, end = None, time.monotonic() + args.timeout
+        while code is None:
+            try:
+                code = run.wait(2)
+            except subprocess.TimeoutExpired:
+                with open(log_path, encoding="utf-8", errors="replace") as so_far:
+                    unloaded = "Failed to load script" in so_far.read()  # The window would stay open to the time limit.
+                if unloaded or time.monotonic() > end:
+                    os.killpg(run.pid, signal.SIGKILL)
+                    run.wait()
+                    code = "a script that does not load" if unloaded else "a timeout"
     with open(log_path, encoding="utf-8", errors="replace") as f:
         log = f.read()
     errors = [line for line in log.splitlines() if "ERROR" in line and not NOISE.search(line)]
