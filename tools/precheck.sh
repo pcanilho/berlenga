@@ -593,7 +593,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	echo "== smoke: two materials sharing an instance's pixels, and region gates (lavapipe)"
 	BAD_CS='SCRIPT ERROR|SHADER ERROR|Shader compilation failed|Program crashed|Segmentation fault|Aborted'
 	cs_fail=""
-	for extra in "" "--stencil"; do
+	for extra in "" "--stencil" "--diced"; do
 		log="$OUT/smoke_color_split$extra.log"
 		launch_watched 300 200 "$log" "$BAD_CS" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/color_split --rendering-driver vulkan --resolution 160x80 -- $extra
 		rc=$?
