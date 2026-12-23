@@ -119,3 +119,36 @@ Proposed fix:
    saves up to about 200 MB and brings pt_state under 0.2 GB with the radiance cache and material pool unchanged.
 3. Before building step 2, count the rows by path on the next meadow run (which loop pushed them), so the saving is
    measured rather than assumed.
+
+### Built (22 Dec, one PR, all three)
+
+- **Rest records are geometry.** "RT grass rest records" now count as rt_geometry (`RenderingDevice` prefix list).
+- **Written straight into their tiles.** The rest record pass wrote into the shared capture arena, then a copy moved
+  each tile's records into its own buffer. The pass now writes into the tile's `next_records` buffer (the capture
+  request's `output`), so the arena no longer has to hold every tile's records for a frame, and a tile that has not
+  been recorded for `RT_REST_TILE_KEEP_FRAMES` frees its spare buffer (half of each tile's double buffer sat idle).
+  Same bytes in the same buffers as before.
+- **Shared cage rows.** A row census (`BERLENGA_TLAS_CPU_STATS`, new `RT_TLAS_ROWS` lines) on the lavapipe grass bench
+  found the per-copy rows were not the CPU MultiMesh loop (every copy there took the GPU record path) but tet cage
+  entries: 187,563 of 190,057 rows were `RT_GEOM_FLAG_CAGE_RECORD` rows, one full set of every cage tet per grass
+  MultiMesh tile, identical but for the tile's record address (17,885 distinct rows). The shared entries are now keyed
+  by the cage and every word the copy gives the row (material, layers, facing, record layout), not by the tile, and
+  hold no record address: each cage job names its tile's record buffer (`CageJob::mm_source`), the cage pass writes
+  it beside the record in the cage record table, and `raytracing_custom_fragment_inc.glsl` reads it from there
+  (`rt_cage_records.w`). Lavapipe grass: 190,057 rows to 21,846. The record table grows by 4 bytes per cage record.
+- **What it saves** (lavapipe grass, frame 120, cages at full detail, image byte-identical):
+
+  | MB | Before | After | |
+  |---|---|---|---|
+  | RT Geometry Buffer | 25.5 | 3.4 | shared cage rows |
+  | RT cage record table | 5.2 | 10.4 | the source slot per record |
+  | RT grass rest records | 51.2 | 51.2 | moved from pt_state to rt_geometry; no tile was idle |
+  | RT vertex capture arena | 86.6 | 86.6 | other captures set its size here |
+  | pt_state | 151.4 | 77.6 | 51.2 of the 73.8 is the move, 22.1 the rows |
+  | rt_geometry | 661.2 | 717.6 | the move and the table |
+
+  So the real saving there is about 17 MB; the rest is accounting. Writing into the tiles directly saved nothing in
+  this scene. On the meadow the move alone would take rt_geometry from 938 to about 1084 MB, past its 1 GB bar, unless
+  the arena shrinks there: not shown yet.
+- The meadow check is `pc-jobs/next-batch-meadow-memory.md`: rt_geometry against its 1 GB bar on the 4090, and the
+  meadow's own row census.
