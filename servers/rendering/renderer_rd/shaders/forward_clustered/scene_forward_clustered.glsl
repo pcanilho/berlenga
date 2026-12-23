@@ -143,24 +143,25 @@ bool vs_front_facing;
 
 /* Varyings */
 
-#if defined(TEXTURE_STREAMING) && !defined(MODE_RENDER_DEPTH) && (defined(UV_USED) || defined(STREAMING_UV_USED))
-// Since material feedback writes to a ssbo buffer, early fragment tests likely get disabled by the
-// driver so unless we want really bad performance, we need to force enable it again.
+#if !defined(MODE_RENDER_DEPTH) && (defined(PAGE_FEEDBACK_USED) || (defined(TEXTURE_STREAMING) && (defined(UV_USED) || defined(STREAMING_UV_USED))))
+// Since material and page feedback write to a ssbo buffer, early fragment tests get disabled by the
+// driver, and every hidden layer of the surface is shaded in full, so we need to force enable it again.
 //
 // To Early-Z, or Not To Early-Z
 //  - https://therealmjp.github.io/posts/to-earlyz-or-not-to-earlyz/#uavsstorage-texturesstorage-buffers
-#if defined(ALPHA_SCISSOR_USED) || defined(ALPHA_HASH_USED) || defined(ENABLE_CLIP_ALPHA) || defined(UBERSHADER) || defined(DISCARD_USED)
-#define TEXTURE_STREAMING_MAY_DISCARD
+// SCREEN_TEXTURE_USED: the two-layer refraction passes discard by layer (SCENE_DATA_FLAGS_PEEL_*).
+#if defined(ALPHA_SCISSOR_USED) || defined(ALPHA_HASH_USED) || defined(ENABLE_CLIP_ALPHA) || defined(UBERSHADER) || defined(DISCARD_USED) || defined(SCREEN_TEXTURE_USED)
+#define FEEDBACK_MAY_DISCARD
 #endif
 
-#if defined(DEPTH_TEST_DISABLED_USED) || defined(DEPTH_DRAW_NEVER_USED) || (defined(TEXTURE_STREAMING_DEPTH_PREPASS) && !defined(DEPTH_DRAW_ALWAYS_USED))
-#define TEXTURE_STREAMING_NO_DEPTH_WRITE
+#if defined(DEPTH_TEST_DISABLED_USED) || defined(DEPTH_DRAW_NEVER_USED) || (defined(OPAQUE_DEPTH_PREPASS) && !defined(DEPTH_DRAW_ALWAYS_USED))
+#define FEEDBACK_NO_DEPTH_WRITE
 #endif
 
-#if !defined(DEPTH_USED) && (!defined(TEXTURE_STREAMING_MAY_DISCARD) || (defined(TEXTURE_STREAMING_NO_DEPTH_WRITE) && !defined(STENCIL_WRITE_USED)))
+#if !defined(FEEDBACK_LATE_DEPTH_TESTS) && !defined(DEPTH_USED) && (!defined(FEEDBACK_MAY_DISCARD) || (defined(FEEDBACK_NO_DEPTH_WRITE) && !defined(STENCIL_WRITE_USED)))
 layout(early_fragment_tests) in;
 #endif
-#endif // TEXTURE_STREAMING
+#endif // PAGE_FEEDBACK_USED || TEXTURE_STREAMING
 
 FS_IN(0, vec3, vertex_interp)
 
