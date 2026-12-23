@@ -492,6 +492,11 @@ SceneShaderRaytracing::ShaderData::ShaderData() :
 
 SceneShaderRaytracing::ShaderData::~ShaderData() {
 	pipeline_hash_map.clear_pipelines();
+	{
+		// Loading threads add their shaders to the list meanwhile.
+		MutexLock lock(SceneShaderRaytracing::singleton_mutex);
+		shader_list_element.remove_from_list();
+	}
 
 	// Tear down raygen only (no raster shader RID).
 	if (raygen_version.is_valid()) {
@@ -4026,8 +4031,17 @@ void SceneShaderRaytracing::init(const String p_defines) {
 void SceneShaderRaytracing::set_default_specialization(const ShaderSpecialization &p_specialization) {
 	default_specialization = p_specialization;
 
-	for (SelfList<ShaderData> *E = shader_list.first(); E; E = E->next()) {
-		E->self()->pipeline_hash_map.clear_pipelines();
+	// Loading threads add shaders meanwhile. Cleared outside the lock, as clearing waits for pipeline compiles that take
+	// it; shaders are freed on this thread, but for one whose code changes its type.
+	LocalVector<ShaderData *> shaders;
+	{
+		MutexLock lock(singleton_mutex);
+		for (SelfList<ShaderData> *E = shader_list.first(); E; E = E->next()) {
+			shaders.push_back(E->self());
+		}
+	}
+	for (ShaderData *shader_data : shaders) {
+		shader_data->pipeline_hash_map.clear_pipelines();
 	}
 }
 

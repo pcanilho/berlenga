@@ -543,6 +543,11 @@ SceneShaderForwardMobile::ShaderData::ShaderData() :
 
 SceneShaderForwardMobile::ShaderData::~ShaderData() {
 	pipeline_hash_map.clear_pipelines();
+	{
+		// Loading threads add their shaders to the list meanwhile.
+		MutexLock lock(SceneShaderForwardMobile::singleton_mutex);
+		shader_list_element.remove_from_list();
+	}
 
 	if (version.is_valid()) {
 		MutexLock lock(SceneShaderForwardMobile::singleton_mutex);
@@ -1067,8 +1072,17 @@ void fragment() {
 void SceneShaderForwardMobile::set_default_specialization(const ShaderSpecialization &p_specialization) {
 	default_specialization = p_specialization;
 
-	for (SelfList<ShaderData> *E = shader_list.first(); E; E = E->next()) {
-		E->self()->pipeline_hash_map.clear_pipelines();
+	// Loading threads add shaders meanwhile. Cleared outside the lock, as clearing waits for pipeline compiles that take
+	// it; shaders are freed on this thread, but for one whose code changes its type.
+	LocalVector<ShaderData *> shaders;
+	{
+		MutexLock lock(singleton_mutex);
+		for (SelfList<ShaderData> *E = shader_list.first(); E; E = E->next()) {
+			shaders.push_back(E->self());
+		}
+	}
+	for (ShaderData *shader_data : shaders) {
+		shader_data->pipeline_hash_map.clear_pipelines();
 	}
 }
 

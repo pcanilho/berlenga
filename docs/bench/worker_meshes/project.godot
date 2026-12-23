@@ -1,0 +1,22 @@
+config_version=5
+
+[application]
+
+config/name="Meshes made on worker threads"
+run/main_scene="res://main.tscn"
+
+[display]
+
+window/size/viewport_width=320
+window/size/viewport_height=180
+window/vsync/vsync_mode=0
+
+[rendering]
+
+mesh_shading/meshlets=true
+mesh_shading/cpu_devices=true
+gpu_driven/cluster_culling_min_triangles=1
+
+[threading]
+
+worker_pool/max_threads=32

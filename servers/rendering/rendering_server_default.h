@@ -45,6 +45,8 @@
 #include "servers/rendering/rendering_server_types.h"
 #include "servers/server_wrap_mt_common.h"
 
+#include <atomic>
+
 class RenderingServerDefault : public RenderingServer {
 	GDSOFTCLASS(RenderingServerDefault, RenderingServer);
 
@@ -60,7 +62,7 @@ class RenderingServerDefault : public RenderingServer {
 
 	};
 
-	static int changes;
+	static inline std::atomic<bool> changes = false; // Set from any thread.
 	RID test_cube;
 
 	List<Callable> frame_drawn_callbacks;
@@ -109,13 +111,13 @@ public:
 
 #ifdef DEBUG_CHANGES
 	_FORCE_INLINE_ static void redraw_request() {
-		changes++;
+		changes.store(true, std::memory_order_relaxed);
 		_changes_changed();
 	}
 
 #else
 	_FORCE_INLINE_ static void redraw_request() {
-		changes++;
+		changes.store(true, std::memory_order_relaxed);
 	}
 #endif
 
@@ -446,6 +448,9 @@ public:
 				RSG::mesh_storage->mesh_add_surface(mesh, p_surfaces[i]);
 			}
 			RSG::scene->mesh_generate_pipelines(mesh, using_server_thread);
+			if (!using_server_thread) {
+				command_queue.push(RSG::mesh_storage, &RendererMeshStorage::mesh_start_builds, mesh);
+			}
 		} else {
 			command_queue.push(RSG::mesh_storage, &RendererMeshStorage::mesh_initialize, mesh);
 			command_queue.push(RSG::mesh_storage, &RendererMeshStorage::mesh_set_blend_shape_count, mesh, p_blend_shape_count);
