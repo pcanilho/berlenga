@@ -3211,7 +3211,8 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 	// The far cascades on every other frame: last frame's kept, its matrices with it, while the
 	// light has not turned, the camera is near where they were drawn from and nothing else (another
 	// viewport) drew this light since.
-	const uint64_t frame = Engine::get_singleton()->get_frames_drawn();
+	// (The renderer's own counter, as the sky's alternate_frames: the engine's stands still over an extra draw.)
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
 	const Vector3 direction = light_transform.basis.get_column(2);
 	if (GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/directional_shadow/far_cascades_every_other_frame") && from > 0 && from < splits && (frame & 1)) {
 		bool keep = true;

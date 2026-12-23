@@ -2112,7 +2112,7 @@ void SkyRD::update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, 
 				Rect2i band(Point2i(), half_size);
 				bool band_drawn = true;
 				const uint32_t frame_number = sky_scene_state.ubo.frame_number;
-				const bool band_follows = frame_number == sky->octmap_last_frame + 1;
+				const bool band_follows = frame_number - sky->octmap_last_frame <= 1; // 0: another view of the same frame
 				sky->octmap_last_frame = frame_number;
 				if (whole) {
 					sky->octmap_half_filled = true;
@@ -2122,17 +2122,17 @@ void SkyRD::update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, 
 					sky->octmap_full_sun = sun;
 					sky->octmap_slice = 0;
 				} else {
-					// rendering/environment/sky/alternate_frames: two bands every odd frame, none in the even ones, which
+					// rendering/environment/sky/alternate_frames: two bands every even frame, none in the odd ones, which
 					// draw the screen's clouds (_reproject_half_res()). A sky not drawn last frame does not wait for its turn.
 					const bool alternate = _alternate_frames_enabled();
-					band_drawn = !alternate || (frame_number & 1) != 0 || !band_follows;
+					band_drawn = !alternate || (frame_number & 1) == 0 || !band_follows;
 					const int k = sky->octmap_slice % realtime_time_slices;
 					const int k_end = band_drawn ? MIN(k + (alternate ? 2 : 1), realtime_time_slices) : k;
 					const int y0 = half_size.y * k / realtime_time_slices;
 					const int y1 = half_size.y * k_end / realtime_time_slices;
 					band = Rect2i(0, y0, half_size.x, y1 - y0);
 					sky->octmap_slice = k_end % realtime_time_slices;
-					compose_radiance = !realtime_filter_per_cycle || (band_drawn && sky->octmap_slice == 0);
+					compose_radiance = band_drawn && (!realtime_filter_per_cycle || sky->octmap_slice == 0);
 				}
 				if (!band_drawn) {
 					// Not this frame's turn.
@@ -2592,8 +2592,16 @@ void SkyRD::_reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky 
 	// How far the view turned since last frame, in screen pixels.
 	real_t turned = 0.0;
 	real_t turned_edge = 0.0; // at the screen's edge, which moves the fastest
+	real_t moved = 0.0; // and how far the layer at its nearest, straight up or down, by the camera's move and the drift
 	bool same_projection = false;
 	if (state->valid) {
+		const Vector3 move = (sky_scene_state.cam_transform.origin - state->prev_origin) - (p_sky->reprojection_drift - state->prev_drift);
+		if (p_sky->reprojection_height != 0.0f) {
+			const real_t layer_distance = MAX(Math::abs(p_sky->reprojection_height - sky_scene_state.cam_transform.origin.y), real_t(1.0));
+			moved = move.length() / layer_distance * Math::abs(unjittered.columns[1][1]) * 0.5 * size.y;
+		} else if (move.length() > 50.0) {
+			moved = size.x; // no layer to measure by: a jump, as for the radiance map
+		}
 		const Basis turn = state->prev_orientation.inverse() * p_orientation;
 		const real_t pixels = turn.get_column(2).distance_to(Vector3(0, 0, 1)) * p_projection.columns[1][1] * 0.5 * size.y;
 		const real_t roll = turn.get_column(0).distance_to(Vector3(1, 0, 0)) * 0.5 * size.x;
@@ -2611,11 +2619,12 @@ void SkyRD::_reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky 
 	// bands in the frames between (update_radiance_buffers()). The pass lasts as long as its longest ray (docs/ideas/
 	// clouds.md, "what bounds the 4090 passes"), so two frames' rays cost little more than one's. The two pixels of a
 	// block lie four rows apart, which makes one regular grid of 8 x 4 blocks; each pixel is still drawn every 64 frames.
-	// A view that turns by more than a block a frame reveals a strip of sky that needs samples at once: it draws every
-	// frame, as does a new projection.
+	// A view that turns, or moves under the layer, by more than a block a frame reveals sky that needs samples at once: it
+	// draws every frame, as does a new projection. The odd frames, as the even ones draw the first far shadow cascade
+	// (far_cascades_every_other_frame, by the same counter).
 	const uint32_t frame_number = sky_scene_state.ubo.frame_number;
-	const bool alternate = mode == 1 && _alternate_frames_enabled() && (!state->valid || (same_projection && turned_edge <= block));
-	const bool draws = !alternate || !state->valid || (frame_number & 1) == 0 || frame_number != state->last_frame_number + 1;
+	const bool alternate = mode == 1 && _alternate_frames_enabled() && (!state->valid || (same_projection && turned_edge + moved <= block));
+	const bool draws = !alternate || !state->valid || (frame_number & 1) != 0 || frame_number != state->last_frame_number + 1;
 	state->last_frame_number = frame_number;
 	Vector2i grid(block, block);
 	if (alternate) {

@@ -2392,13 +2392,15 @@ The pass lasts as long as its longest ray ("what bounds the 4090 passes"), with 
 times the groups cost 1.85 times as much, four times the radiance map's rows 1.5 times. So rays are cheaper by the batch.
 
 Built (rendering/environment/sky/alternate_frames, on; RD_SKY_ALTERNATE=0 off; 8x8 blocks only):
-- Even frames draw two pixels of each 8x8 block, four rows apart. That is one regular grid of 8x4 blocks, so the pass stays one
+- Odd frames draw two pixels of each 8x8 block, four rows apart. That is one regular grid of 8x4 blocks, so the pass stays one
   dispatch. Each pixel keeps its 64 frame period, its jitter and its place in the running mean. A sky shader reads the rows'
   spacing as REPROJECTION_BLOCK_HEIGHT.
-- Odd frames draw no rays for the screen. The resolve moves the history along; the few pixels a slow turn reveals show the history's
+- Even frames draw no rays for the screen. The resolve moves the history along; the few pixels a slow turn reveals show the history's
   edge for that frame, marked by a negative distance so that the next samples replace them.
-- Odd frames draw two bands of the time-sliced radiance map, so the two batches do not meet in one frame.
-- A view whose edge moves by more than a block (8 pixels) a frame draws every frame, as before, as does a new projection. A view not drawn
+- Even frames draw two bands of the time-sliced radiance map, so the two batches do not meet in one frame. The first far shadow
+  cascade is drawn in even frames too, by the same counter (the renderer's; the engine's stands still over an extra draw).
+- A view whose edge moves by more than a block (8 pixels) a frame draws every frame, as before, as does a new projection or a camera
+  that moves the layer that far (a cut, a flight close to it). A view not drawn
   in the last frame does not wait for its turn.
 - The resolve's clamp takes five rows instead of three, so its box is as tall as before.
 
