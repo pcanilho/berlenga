@@ -458,6 +458,7 @@ private:
 	void _shed_branch();
 	PackedFloat32Array _collider_data() const;
 	void _skin_stem(Builder &r_b, const Vector4i &p_part, int p_axis, const LocalVector<Vector3> &p_points, int p_sides) const;
+	bool _stem_wood(const RigBone &p_bone) const;
 	PackedFloat32Array _rig_data() const;
 	Dictionary _bark_lods(const Builder &p_bark) const;
 	Dictionary _leaf_lods(Builder &r_leaves, bool p_twins = true) const;
