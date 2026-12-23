@@ -41,6 +41,24 @@ counters:
 So 40 ms is a ceiling for the shader steps and 50 needs everything to work. Neither is a forecast until the launch above
 has run.
 
+## What the 4090 showed (23 Dec, `--plant-shader`, medians in ms)
+
+| Shot | Depth and motion prepass | Sun shadows | GPU total |
+| --- | --- | --- | --- |
+| base | 33.0 | 12.7 | 55.6 |
+| rest (no plant motion) | 19.2 | 5.3 | 32.8 |
+| lean (few vertex outputs) | 31.1 | 12.8 | 53.6 |
+| rest, lean | 17.6 | 5.5 | 31.2 |
+| fallback code left in | 36.7 | 12.6 | 60.1 |
+
+- The motion worked out per vertex costs about 21 ms of the 55, the largest share. Vertex output space costs about 2.
+- About 23 ms stay with no plant motion at all: triangles and what every vertex does. Only steps 4 to 6 reach them.
+
+**Correction.** The instruction counts under steps 1 to 3 are for a pass without motion vectors. Counted with its fragment
+stage (a vertex shader compiled alone loses the outputs nobody reads, last frame's position among them), the motion
+prepass has 4,226 instructions for bamboo twigs and 3,862 for grown leaves: two poses, and both again in the second
+`vertex()` call kept for draws that changed.
+
 ## What shipped engines do (newest first)
 
 - **Unreal 5.7 to 5.9, Nanite Foliage** (docs, experimental): wind moves a hierarchy of bones, not vertices, so cluster
@@ -66,6 +84,9 @@ Each step ships alone, on by default, with the same picture, and is kept only if
    - Work, built: a part's own transform comes from its record (`ASSEMBLY_PART_MATRIX`), not from an inverse per vertex.
      A leaf's flutter phase is a hash of its pivot, which turns the last bit of a matrix into another phase, so only
      rounding kept copies of a plant out of step. The phases of leaves and branches now carry the plant's own number.
+   - Work, built: the CPU knows per draw whether a MultiMesh changed since last frame, so an unchanged one draws with a
+     pipeline that has no test and no second call (`rendering/gpu_driven/motion_specialization`): twigs 4,226 to 2,739
+     instructions, grown leaves 3,862 to 2,530, memory reads per vertex 53 to 29 and 55 to 30.
    - Outputs: clip distances only in the shadow cascades' version (built: the others also lose a second copy of the
      vertex function, half the leaf depth shader's SPIR-V); tangent and binormal packed; per-plant values read by
      instance in the fragment stage, not interpolated.

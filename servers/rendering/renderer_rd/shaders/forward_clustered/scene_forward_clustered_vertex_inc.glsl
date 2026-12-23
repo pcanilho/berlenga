@@ -746,11 +746,12 @@ bool previous_vertex_same_instance(uint p_instance_index) {
 // (last frame's instance transform, MultiMesh record and camera), in the same order, so a PREVIOUS_VERTEX equal to
 // that call's VERTEX gives the same bits.
 vec4 previous_vertex_clip(vec3 p_vertex, uint p_instance_index) {
-	mat3x4 pt = instances.data[p_instance_index].prev_transform;
+	// One call for the whole draw: this frame's transforms are last frame's, and vertex_shader() has read them already.
+	mat3x4 pt = sc_motion_one_call() ? instances.data[p_instance_index].transform : instances.data[p_instance_index].prev_transform;
 	mat4 model_matrix = transpose(mat4(pt[0], pt[1], pt[2], vec4(0.0, 0.0, 0.0, 1.0)));
 	mat4 matrix = mat4(1.0);
 	if (sc_multimesh()) {
-		uint offset = multimesh_stride() * (INSTANCE_INDEX + draw_call.multimesh_motion_vectors_previous_offset);
+		uint offset = multimesh_stride() * (INSTANCE_INDEX + (sc_motion_one_call() ? draw_call.multimesh_motion_vectors_current_offset : draw_call.multimesh_motion_vectors_previous_offset));
 		if (sc_multimesh_format_2d()) {
 			matrix = mat4(transforms.data[offset + 0], transforms.data[offset + 1], vec4(0.0, 0.0, 1.0, 0.0), vec4(0.0, 0.0, 0.0, 1.0));
 		} else {
@@ -905,7 +906,8 @@ void vertex_stage_main() {
 	// rewritten), the material's PREVIOUS_VERTEX gives last frame's position and the previous-frame call is skipped.
 	// vertex() then sees this frame's MODEL_MATRIX and INSTANCE_CUSTOM, which are last frame's too. Anything else
 	// takes the two calls, as before.
-	global_previous_vertex_wanted = bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_MOTION_PREVIOUS_VERTEX) && prev_vertex == vertex && previous_vertex_same_instance(instance_index);
+	// sc_motion_one_call(): the CPU found all of that for the whole draw.
+	global_previous_vertex_wanted = sc_motion_one_call() || (bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_MOTION_PREVIOUS_VERTEX) && prev_vertex == vertex && previous_vertex_same_instance(instance_index));
 	if (!global_previous_vertex_wanted)
 #endif
 	{
