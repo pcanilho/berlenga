@@ -27,6 +27,7 @@
 #include "servers/rendering/renderer_rd/page_feedback_rd.h"
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_device_binds.h"
+#include "servers/rendering/rendering_method.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_globals.h"
 
@@ -654,6 +655,8 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 		stats_baked_mark = baked_total;
 		stats_stale_mark = stale_total;
 	}
+	_sun_update(p_scenario);
+	stale_wanted = 0;
 	// Wanted pages already held stay; the rest queue for a bake.
 	LocalVector<Vector2> missing;
 	for (uint32_t i = 0; i < wants.size(); i++) {
@@ -667,6 +670,7 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 			} else if (slots[*s].stale) {
 				// After every page that is missing, coarse to fine as the rest: the old page reads meanwhile.
 				missing.push_back(Vector2(wants[i].x + 1e8f, wants[i].y));
+				stale_wanted++;
 			}
 		} else {
 			missing.push_back(wants[i]);
@@ -697,7 +701,9 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 	} else if (!rd_created) {
 		bake_wait_from = frame;
 	}
-	const int budget = !(rd_created && bake_ready) ? 0 : ready ? bake_budget
+	// The first pages wait the few frames until the sun is known and with the shader, not baked twice.
+	const bool sun_wait = ledge_shadow && resident.is_empty() && (frame < sun_start + 4 || !sun_marked);
+	const int budget = !(rd_created && bake_ready) || sun_wait ? 0 : ready ? bake_budget
 															   : MAX(bake_budget, int(missing.size()));
 	int baked = 0;
 	bool full = false; // no slot for a missing page: none for any worth less either (the list is by worth)
@@ -1070,7 +1076,7 @@ void TerrainVirtualTexture::_render_frame(const PackedInt32Array &p_bakes, const
 }
 
 // What each compressed atlas holds, from the bake's layers (0: sqrt albedo, roughness; 1: normal x, z, porosity,
-// baked; 2: rock, scree, sand, bare; 3: gully, till): atlas 0 is BC3 of layer 0, the others BC5 of two channels.
+// baked; 2: rock, scree, sand, bare; 3: gully, till, depth, ledge horizon): atlas 0 is BC3 of layer 0, the others BC5 of two channels.
 static const int BC_TABLE[TerrainVirtualTexture::ATLASES][3] = {
 	{ 0, 0, 3 }, // BC3: colour (BC1) of layer 0, alpha (BC4) its channel 3
 	{ 1, 0, 1 }, // BC5: layer, first channel, second channel
@@ -1449,6 +1455,68 @@ void TerrainVirtualTexture::invalidate_all() {
 	}
 }
 
+void TerrainVirtualTexture::_sun_read(RID p_scenario) {
+	const Vector3 s = RSG::scene->scenario_get_sun_direction(p_scenario);
+	MutexLock lock(sun_mutex);
+	sun_seen = s;
+}
+
+// The sun the pages' ledge horizons are baked for (terrain_vt_sun): once it has turned half a degree the pages with steep
+// ground bake again within the budget, read as they were until then, and the next step waits for them. A still sun
+// costs nothing. The pixels march the relief themselves until every page they read has a horizon.
+void TerrainVirtualTexture::_sun_update(RID p_scenario) {
+	Vector3 s;
+	if (ledge_shadow) {
+		RS::get_singleton()->call_on_render_thread(callable_mp(this, &TerrainVirtualTexture::_sun_read).bind(p_scenario));
+		MutexLock lock(sun_mutex);
+		s = sun_seen;
+	}
+	if (s.is_zero_approx()) {
+		sun_baked = Vector3();
+		sun_marked = true;
+		sun_ready = false;
+	} else if (!sun_marked) {
+		if (frame >= sun_frame + 2) { // the shader has it by the bakes from now on
+			sun_marked = true;
+			LocalVector<uint64_t> gone;
+			for (const KeyValue<uint64_t, int> &kv : resident) {
+				Slot &slot = slots[kv.value];
+				const float steep = _key_side(kv.key) >= 0 ? 1.0f : _max_tan(_page_plan(kv.key));
+				if (steep >= 0.0f && steep < 0.7f) {
+					continue; // no bank or cliff relief under 35 degrees
+				}
+				slot.stale = true;
+				if (!sun_ready && slot.used + 1 < frame) {
+					gone.push_back(kv.key); // baked without any horizon and not wanted now: not kept for later
+				}
+			}
+			for (uint64_t k : gone) {
+				const int i = resident[k];
+				if (_key_side(k) >= 0) {
+					side_dirty = true;
+				} else {
+					level_dirty[_key_level(k)] = true;
+				}
+				levels_dirty = true;
+				resident.erase(k);
+				slots[i] = Slot();
+				free_slots.push_back(i);
+			}
+		}
+	} else if (sun_baked.is_zero_approx() || (stale_wanted == 0 && sun_baked.cross(s).length() > SUN_STEP)) {
+		sun_baked = s;
+		sun_frame = frame;
+		sun_marked = false;
+	} else if (stale_wanted == 0 && frame > sun_frame + 3) {
+		sun_ready = true;
+	}
+	const Vector4 sun(sun_baked.x, sun_baked.y, sun_baked.z, sun_ready ? 1.0 : 0.0);
+	if (sun != published_sun) {
+		published_sun = sun;
+		RS::get_singleton()->global_shader_parameter_set("terrain_vt_sun", sun);
+	}
+}
+
 void TerrainVirtualTexture::_render_free() {
 	RenderingDevice *rd = RenderingDevice::get_singleton();
 	RenderingServer *rs = RenderingServer::get_singleton();
@@ -1511,6 +1579,11 @@ void TerrainVirtualTexture::clear() {
 	side_dirty = true;
 	published_ready = false;
 	published_params2 = Vector4();
+	sun_baked = Vector3();
+	sun_marked = true;
+	sun_ready = false;
+	sun_start = frame;
+	stale_wanted = 0;
 	if (RenderingServer::get_singleton()) {
 		RenderingServer::get_singleton()->call_on_render_thread(callable_mp(this, &TerrainVirtualTexture::_render_free));
 	}

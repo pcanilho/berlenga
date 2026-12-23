@@ -77,6 +77,8 @@ public:
 	virtual void scenario_bake_material(RID p_scenario, RID p_material, const AABB &p_aabb, const Transform3D &p_camera, const Projection &p_projection, RID p_framebuffer, const Rect2i &p_region) = 0;
 	virtual void scenario_bake_material_prepare(RID p_framebuffer) = 0;
 	virtual bool scenario_bake_material_is_ready(RID p_scenario, RID p_material, const AABB &p_aabb) = 0;
+	// Toward the first directional light the scene draws (what sun_direction() gives a shader), world space; zero without.
+	virtual Vector3 scenario_get_sun_direction(RID p_scenario) = 0;
 	virtual void scenario_set_reflection_atlas_size(RID p_scenario, int p_reflection_size, int p_reflection_count) = 0;
 	virtual bool is_scenario(RID p_scenario) const = 0;
 	virtual RID scenario_get_environment(RID p_scenario) = 0;

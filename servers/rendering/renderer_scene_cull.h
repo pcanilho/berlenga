@@ -395,6 +395,7 @@ public:
 	virtual void scenario_bake_material(RID p_scenario, RID p_material, const AABB &p_aabb, const Transform3D &p_camera, const Projection &p_projection, RID p_framebuffer, const Rect2i &p_region);
 	virtual void scenario_bake_material_prepare(RID p_framebuffer);
 	virtual bool scenario_bake_material_is_ready(RID p_scenario, RID p_material, const AABB &p_aabb);
+	virtual Vector3 scenario_get_sun_direction(RID p_scenario);
 	virtual void scenario_set_reflection_atlas_size(RID p_scenario, int p_reflection_size, int p_reflection_count);
 	virtual bool is_scenario(RID p_scenario) const;
 	virtual RID scenario_get_environment(RID p_scenario);

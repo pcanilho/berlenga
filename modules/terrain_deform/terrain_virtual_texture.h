@@ -22,6 +22,7 @@
 #include "core/math/projection.h"
 #include "core/math/transform_3d.h"
 #include "core/object/ref_counted.h"
+#include "core/os/mutex.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
 
@@ -144,6 +145,21 @@ private:
 	};
 	bool feedback = true;
 	bool relief = false; // the material displaces by the pages' relief: the coarser pages it reads are wanted too
+	// The ledges' horizons toward the sun in the pages (TerrainMaterial3D cliff_self_shadow): the pages with steep
+	// ground bake again once the sun has turned SUN_STEP, a round at a time.
+	static constexpr float SUN_STEP = 0.00873f; // half a degree, about the sun's disc
+	bool ledge_shadow = false;
+	Mutex sun_mutex;
+	Vector3 sun_seen; // the render thread's, a frame or two old
+	Vector3 sun_baked; // what the pages bake for; zero before the first
+	uint64_t sun_frame = 0; // when it was handed to the shader
+	uint64_t sun_start = 0; // when the pages were last empty from the start
+	bool sun_marked = true; // the pages were marked for it
+	bool sun_ready = false; // every page held was baked with a horizon
+	int stale_wanted = 0; // wanted pages waiting for a new bake, before this frame's
+	Vector4 published_sun;
+	void _sun_read(RID p_scenario);
+	void _sun_update(RID p_scenario);
 	static constexpr int RELIEF_PARENTS = 3; // levels above an asked-for page (a rate of 2 to 16 pixels)
 	bool feedback_active = false; // a readback with terrain requests is recent: the feedback leads
 	uint64_t feedback_serial = 0;
@@ -275,6 +291,7 @@ public:
 	bool is_paused() const { return paused; }
 	void set_feedback(bool p_feedback) { feedback = p_feedback; }
 	void set_relief(bool p_relief) { relief = p_relief; }
+	void set_ledge_shadow(bool p_ledge_shadow) { ledge_shadow = p_ledge_shadow; }
 	bool is_feedback() const { return feedback; }
 	int get_feedback_count() const { return feedback_active ? int(feedback_keys.size()) : 0; }
 	void set_max_slope(float p_degrees) { max_slope_cos = Math::cos(Math::deg_to_rad(CLAMP(p_degrees, 0.0f, 89.0f))); }
