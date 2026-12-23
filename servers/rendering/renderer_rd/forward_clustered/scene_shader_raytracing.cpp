@@ -2222,11 +2222,6 @@ bool SceneShaderRaytracing::_prepare_variant_sources(uint32_t p_rt_flags, Varian
 	if (shadow_single_site) {
 		inject_define(sources, "#define RT_SHADOW_SINGLE_SITE\n");
 	}
-	// Env BERLENGA_RT_COHERENT_TABLES=1: the tables hits read are coherent again (raytracing_inc.glsl), for A/B launches.
-	static const bool coherent_tables = OS::get_singleton()->get_environment("BERLENGA_RT_COHERENT_TABLES") == "1";
-	if (coherent_tables) {
-		inject_define(sources, "#define RT_COHERENT_TABLES\n");
-	}
 	if (emissive_pool_enabled()) {
 		inject_define(sources, "#define RT_EMISSIVE_POOL\n");
 	}
