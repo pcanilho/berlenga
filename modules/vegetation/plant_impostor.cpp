@@ -569,17 +569,18 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 	gather_bake_surfaces(p_mesh, surfaces);
 	ERR_FAIL_COND_V(surfaces.is_empty(), Ref<ArrayMesh>());
 	// Coverage raised by half only for the plant shader, whose leaf cards grow with distance to keep their area; a
-	// mesh drawn as it is (a tree's far mesh, a rock) keeps its true coverage, or its far crowns read fuller and darker,
-	// and its cut is hashed (Wyman and McGuire 2017): a pixel stays with the chance of its coverage. At a 0.5 cut a
-	// thin crown, a spruce a pixel or two wide, has no texel over it at any mip and the whole tree went.
+	// mesh drawn as it is (a tree's far mesh, a rock) keeps its true coverage, or its far crowns read fuller and darker.
 	float coverage_boost = 1.0f;
-	bool hashed_cut = true;
 	for (int i = 0; i < p_mesh->get_surface_count(); i++) {
 		const Ref<ShaderMaterial> sm = p_mesh->surface_get_material(i);
 		if (shader_declares(sm, "base_color") && shader_declares(sm, "dead_color")) {
 			coverage_boost = 2.0f; // the plant shader
-			hashed_cut = false;
 		}
+	}
+	if (!p_filtered_light) {
+		// The vegetation fields' impostors (plants, far-tree crown hulls) keep the look they were tuned with: the
+		// boost for every mesh, and back light capped at twice the albedo.
+		coverage_boost = 2.0f;
 	}
 
 	const AABB box = p_mesh->get_aabb();
@@ -820,14 +821,11 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 			filter_normal_mips(albedo_img, normal_img, shade_img);
 		}
 	}
-	if (!hashed_cut) {
-		keep_coverage(albedo_img, 0.5f); // The hash keeps the mean of the alpha, which the mips are.
-	}
+	keep_coverage(albedo_img, 0.5f);
 
 	Ref<ShaderMaterial> mat;
 	mat.instantiate();
 	mat->set_shader(_impostor_shader(p_filtered_light));
-	mat->set_shader_parameter("hashed_cut", hashed_cut);
 	mat->set_shader_parameter("impostor_albedo", ImageTexture::create_from_image(albedo_img));
 	mat->set_shader_parameter("impostor_normal", ImageTexture::create_from_image(normal_img));
 	if (has_shade) {
@@ -992,9 +990,7 @@ uniform bool depth_offset = true; // Off: the quad's own depth (cheaper, but it 
 // crown tone the texel takes (leaves, not bark).
 uniform sampler2D impostor_shade : hint_default_white, filter_linear_mipmap, repeat_disable;
 uniform bool has_shade = false;
-uniform bool hashed_cut = false; // cut by a stable hash, each pixel kept with the chance of its coverage, not at half
 
-varying vec2 v_quad; // metres on the quad, in the plant's space
 varying vec2 v_uv0;
 varying vec2 v_uv1;
 varying vec2 v_uv2;
@@ -1071,7 +1067,6 @@ void vertex() {
 	vec3 u;
 	vec3 view_d = normalize(vec3(to_view.x, max(to_view.y, 0.0), to_view.z) + vec3(0.0, 1e-4, 0.0));
 	frame_basis(view_d, r, u);
-	v_quad = VERTEX.xy * radius;
 	vec3 p = centre + (VERTEX.x * r + VERTEX.y * u) * radius;
 	vec3 ray = ortho ? -to_view : normalize(p - cam_local);
 
@@ -1135,36 +1130,6 @@ vec4 frame_tex(sampler2D tex, vec2 f, vec2 uv, vec2 dx, vec2 dy) {
 		return vec4(0.0);
 	}
 	return textureGrad(tex, (f + uv) / frames, dx / frames, dy / frames);
-}
-
-float hash_unit(uvec3 q) {
-	uint h = q.x * 1597334677u ^ q.y * 3812015801u ^ q.z * 2798796415u;
-	h = (h ^ (h >> 15u)) * 2246822519u;
-	h = (h ^ (h >> 13u)) * 3266489917u;
-	return float((h ^ (h >> 16u)) >> 8u) / 16777216.0;
-}
-
-// Hashed alpha testing (Wyman and McGuire 2017): a threshold uniform in (0, 1), fixed to the quad (and so to the plant)
-// in cells about a pixel wide, blended between the two octaves around that so it does not flicker as the plant nears.
-// The blend's own distribution is flattened again (their equation for the sum of two uniforms). p_size: a pixel's
-// width on the quad; p_seed: the plant's.
-float hashed_threshold(vec2 q, float p_size, uint p_seed) {
-	float octave = log2(max(p_size, 1e-6));
-	float lo = floor(octave);
-	float f = octave - lo;
-	float a = hash_unit(uvec3(uvec2(ivec2(floor(q / exp2(lo)))), p_seed));
-	float b = hash_unit(uvec3(uvec2(ivec2(floor(q / exp2(lo + 1.0)))), p_seed + 1u));
-	float x = mix(a, b, f);
-	float m = min(f, 1.0 - f);
-	float t;
-	if (x < m) {
-		t = x * x / max(2.0 * m * (1.0 - m), 1e-6);
-	} else if (x < 1.0 - m) {
-		t = (x - 0.5 * m) / (1.0 - m);
-	} else {
-		t = 1.0 - (1.0 - x) * (1.0 - x) / max(2.0 * m * (1.0 - m), 1e-6);
-	}
-	return clamp(t, 1.0 / 512.0, 1.0);
 }
 
 void fragment() {
@@ -1240,20 +1205,8 @@ void fragment() {
 	float snow = snow_cover_weight(snow_s.x, 60.0, n_world, n_world);
 	snow_cover_apply(snow, snow_s.y, snow_s.z, albedo, rough, metallic, specular);
 	// The card's cut-out by discard, not ALPHA: an ALPHA write makes the material transparent, and the path tracer then
-	// drops its sky light (the trees' finding, 218cc4bcb7); a cut in the shader is the same edge.
-	float cut = 0.5;
-	if (hashed_cut) {
-		// Hit shaders have no derivatives: a pixel there is the path's footprint, at least a texel.
-		vec2 qx = dFdx(v_quad);
-		vec2 qy = dFdy(v_quad);
-		float px = max(length(qx), length(qy));
-		if (px <= 0.0) {
-			px = max(RAY_PATH_FOOTPRINT / max(length(MODEL_MATRIX[0].xyz), 1e-6), 2.0 * radius * frames / float(textureSize(impostor_albedo, 0).x));
-		}
-		uvec2 seed = uvec2(ivec2(floor(MODEL_MATRIX[3].xz * 16.0)));
-		cut = hashed_threshold(v_quad, px, (seed.x * 1597334677u) ^ (seed.y * 3812015801u));
-	}
-	if (cover < cut) {
+	// drops its sky light (the trees' finding, 218cc4bcb7); a scissor at 0.5 is the same edge.
+	if (cover < 0.5) {
 		discard;
 	}
 	ALBEDO = albedo;
