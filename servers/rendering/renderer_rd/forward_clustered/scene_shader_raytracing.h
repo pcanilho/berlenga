@@ -409,6 +409,8 @@ public:
 	static uint32_t compute_rt_flags(RID p_environment, bool p_fog_enabled, bool p_volumetric_fog_enabled);
 	// RT_FLAG_SCENE_NO_* for the BaseMaterial3D features no material holds; 0 with scene_feature_elision off.
 	static uint32_t compute_scene_elision_flags();
+	// Whether no caster needs the traced shadow ray behind the inline ones.
+	static bool _shadow_fallback_unused();
 	// Procedural (intersection shader) instances alive, for RT_FLAG_SCENE_NO_SHADOW_FALLBACK.
 	static inline SafeNumeric<uint32_t> procedural_instance_count{ 0u };
 	// Custom materials traced last frame whose shadow runs their own any-hit (RenderRaytracing::_refresh_custom_shader_slots),
@@ -787,7 +789,7 @@ public:
 	// re-read fresh the moment the lane has capacity — never a stale pre-built snapshot waiting in line.
 	struct PipelineBuildTask;
 	struct CompileLane {
-		Mutex mutex;
+		mutable Mutex mutex;
 		PipelineBuildTask *to_be_built = nullptr; // In flight; owned by the worker until done.
 	};
 
@@ -812,7 +814,7 @@ public:
 	// on its first frame (a loading screen), not on the first traced frame.
 	static bool wants_startup_precompile();
 	// Built, and no rebuild waits or runs for it: every material that has arrived is in its pipeline.
-	bool is_pipeline_bundle_complete(uint32_t p_rt_flags);
+	bool is_pipeline_bundle_complete(uint32_t p_rt_flags) const;
 	// The variant this frame is traced with: its rebuild goes first.
 	void set_traced_variant(uint32_t p_rt_flags);
 	// While the scene loads, keeps compiled in the features the last launch's scene used, so the variant it ends with
@@ -829,6 +831,13 @@ public:
 	// to a synchronous build when async compilation is off or the worker failed.
 	bool request_pipeline_bundle(uint32_t p_rt_flags);
 	bool is_pipeline_bundle_ready(uint32_t p_rt_flags) const;
+
+	// The variant to trace a frame that asks for p_rt_flags with: its own once that holds every material (p_own_ready: it
+	// is built), else another that draws the same picture, or as last time (p_last_flags). UINT32_MAX: none is built.
+	uint32_t find_variant_to_trace(uint32_t p_rt_flags, uint32_t p_last_flags, bool p_own_ready) const;
+	// The variant to keep built beside the traced one, that leaves no scene feature out: p_full_flags, or a built one
+	// that does the same.
+	uint32_t find_standby_variant(uint32_t p_full_flags) const;
 
 	RID get_raytracing_pipeline(uint32_t p_rt_flags) { return ensure_pipeline_bundle(p_rt_flags).pipeline; }
 	RID get_hit_sbt(uint32_t p_rt_flags) { return ensure_pipeline_bundle(p_rt_flags).hit_sbt; }
@@ -895,6 +904,11 @@ private:
 	bool _preprocess_shader(RID p_material, bool p_is_procedural, CustomShaderEntry &r_entry);
 	void _strip_texture_globals(String &r_globals, const String &p_tex_name);
 	void _finalize_uniforms_with_textures(CustomShaderEntry &r_entry, const ShaderCompiler::GeneratedCode &p_gen_code, const HashMap<StringName, ShaderLanguage::ShaderNode::Uniform> &p_uniforms, bool p_strip_intersection_globals);
+
+	// What tracing with p_flags in place of p_rt_flags costs, or UINT32_MAX when it would not draw the same picture.
+	// p_last: the variant traced last, which may go on without what has just been switched on. p_this_frame: in the scene
+	// as it is now, not in any that asks for p_rt_flags.
+	static uint32_t _stand_in_cost(uint32_t p_flags, uint32_t p_rt_flags, bool p_last, bool p_this_frame);
 
 	// Bundle build / rebuild.
 	void _bundle_resize_for_slots(PipelineBundle &r_bundle);

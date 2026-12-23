@@ -195,82 +195,36 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// step of the loading.
 		rt_flags = raytracing->get_shader()->predict_loading_variant(rt_flags);
 
-		// A variant's first build runs on a worker thread instead of stalling this
-		// frame (seconds on a desktop GPU). Meanwhile trace with the variant that
-		// leaves nothing out when it is ready, else with the last variant when it
-		// still fits this view (and leaves out no feature the scene now holds),
-		// otherwise draw this frame raster.
+		// A variant's first build runs on a worker thread instead of stalling this frame (seconds on a desktop GPU), and
+		// what it has just built holds no material's hit group yet: its surfaces would stay out of the scene until its
+		// rebuild lands (seconds to minutes). Meanwhile trace with another variant that draws this frame the same, or
+		// the last one while it still fits, otherwise draw this frame raster.
 		SceneShaderRaytracing *rt_shader = raytracing->get_shader();
-		const uint32_t elision_mask = SceneShaderRaytracing::RT_FLAG_SCENE_ELISION_MASK;
-		// The last variant stands in only for a subset of this frame's features: one switched off since has had its
-		// resources released this frame (light reuse's reservoirs, the timing image, ...; render_raytracing.cpp frees
-		// them as the setting turns off), and tracing a variant that still reads them crashed the device. A feature
-		// switched on may wait (its resources are made and simply not read), as may a left-out scene feature
-		// (elision bits, set = left out) that the scene still lacks. The sample mode and bounce fields are counts.
-		// Fog switched off is the exception: the scene data then holds a fog of zero density and a froxel length of 0,
-		// so a variant with fog compiled in reads no froxels and draws the frame without fog. Without it, a cut from
-		// a foggy street to a room was drawn raster until the room's variant was built.
-		const uint32_t fog_mask = SceneShaderRaytracing::RT_FLAG_FOG_ENABLED | SceneShaderRaytracing::RT_FLAG_VOLUMETRIC_FOG_ENABLED;
-		const uint32_t feature_mask = ((1u << SceneShaderRaytracing::RT_SAMPLE_MODE_SHIFT) - 1u) & ~elision_mask & ~fog_mask;
-		const bool last_fits = last_traced_rt_flags != UINT32_MAX && last_traced_rt_flags != rt_flags && rt_shader->is_pipeline_bundle_ready(last_traced_rt_flags) &&
-				(last_traced_rt_flags & feature_mask & ~rt_flags) == 0 &&
-				(last_traced_rt_flags & elision_mask & ~rt_flags) == 0;
-		// The variant to trace with while this frame's is not there: the one that leaves nothing out, then the last one.
-		// The one that leaves nothing out stands by with the fog of the frames before, so when a cut changes the fog and
-		// brings in a feature the last variant left out, only that one holds the feature: it comes last, first with any
-		// fog compiled in that covers this frame's (it draws the frame exactly), then with fog left out for now.
-		// UINT32_MAX when nothing fits.
-		const auto find_stand_in = [&](bool p_complete) -> uint32_t {
-			const auto usable = [&](uint32_t p_variant) {
-				return p_complete ? rt_shader->is_pipeline_bundle_complete(p_variant) : rt_shader->is_pipeline_bundle_ready(p_variant);
-			};
-			if (full_rt_flags != rt_flags && usable(full_rt_flags)) {
-				return full_rt_flags;
-			}
-			if (last_fits && usable(last_traced_rt_flags)) {
-				return last_traced_rt_flags;
-			}
-			const uint32_t fogs[4] = { fog_mask, SceneShaderRaytracing::RT_FLAG_FOG_ENABLED, SceneShaderRaytracing::RT_FLAG_VOLUMETRIC_FOG_ENABLED, 0 };
-			for (const bool covers : { true, false }) {
-				for (const uint32_t fog : fogs) {
-					const uint32_t variant = (full_rt_flags & ~fog_mask) | fog;
-					if (((full_rt_flags & fog_mask & ~fog) == 0) == covers && variant != rt_flags && usable(variant)) {
-						return variant;
-					}
-				}
-			}
-			return UINT32_MAX;
-		};
-		if (rt_shader->request_pipeline_bundle(rt_flags)) {
-			// A variant that has just been built holds no material's hit group yet: its surfaces would stay out of
-			// the scene until its rebuild lands (seconds to minutes). Until then trace with a variant that holds
-			// them all, when one fits.
-			if (!rt_shader->is_pipeline_bundle_complete(rt_flags)) {
-				const uint32_t stand_in = find_stand_in(true);
-				if (stand_in != UINT32_MAX) {
-					rt_flags = stand_in;
-				}
-			}
+		const uint32_t own_rt_flags = rt_flags;
+		const bool own_ready = rt_shader->request_pipeline_bundle(own_rt_flags);
+		// With indirect light reuse the passes' variant too (below): one without the other would drop the reuse, or trace nothing.
+		const bool own_passes_ready = !(own_rt_flags & SceneShaderRaytracing::RT_FLAG_INDIRECT_REUSE_ENABLED) || rt_shader->request_pipeline_bundle(SceneShaderRaytracing::ir_pass_flags(own_rt_flags));
+		const uint32_t trace_rt_flags = rt_shader->find_variant_to_trace(own_rt_flags, last_traced_rt_flags, own_ready && own_passes_ready);
+		if (trace_rt_flags != UINT32_MAX) {
+			rt_flags = trace_rt_flags;
+		} else if (!own_ready) {
+			use_rt = false;
+		}
+		if (own_ready) {
 			// Keep the variant that leaves nothing out built, so a material that brings a left-out feature back (a
 			// snowy area streamed in) is traced with it at once, not drawn raster while it builds. Not on a CPU device:
 			// its driver keeps every hit group's compiled code in system memory and links the whole pipeline into one
 			// program, so this standby set doubles the memory and its link alone needs gigabytes; a variant takes it
 			// minutes to build in any case. The frames traced are the same (this variant only stands by). Only once the
 			// traced variant holds every material that has arrived: built beside it while the scene loads, it doubled
-			// each rebuild and kept the traced one waiting for the single build lane.
+			// each rebuild and kept the traced one waiting for the single build lane. One that leaves nothing out and has
+			// more fog than this scene does as well.
 			static const bool cpu_device = RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU;
 			// Not without async compilation either: there each build holds the frame (the standby alone held one
 			// 25 s on the 4090), and a returning feature builds its variant then.
 			static const bool async_builds = GLOBAL_GET("rendering/pathtracing/async_shader_compilation");
-			if (rt_flags != full_rt_flags && !cpu_device && async_builds && rt_shader->is_pipeline_bundle_complete(rt_flags)) {
-				rt_shader->request_pipeline_bundle(full_rt_flags);
-			}
-		} else {
-			const uint32_t stand_in = find_stand_in(false);
-			if (stand_in != UINT32_MAX) {
-				rt_flags = stand_in;
-			} else {
-				use_rt = false;
+			if (own_rt_flags != full_rt_flags && !cpu_device && async_builds && rt_shader->is_pipeline_bundle_complete(own_rt_flags)) {
+				rt_shader->request_pipeline_bundle(rt_shader->find_standby_variant(full_rt_flags));
 			}
 		}
 		// Indirect light reuse's passes run in a variant of their own (RT_FLAG_IR_PASSES), so the trace's raygen holds
