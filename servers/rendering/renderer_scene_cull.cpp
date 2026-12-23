@@ -35,6 +35,8 @@
 #include "core/math/geometry_3d.h"
 #include "core/object/callable_mp.h"
 #include "core/object/worker_thread_pool.h"
+#include "core/os/frame_cpu_stats.h"
+#include "core/os/os.h"
 #include "servers/rendering/rendering_light_culler.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_default.h"
@@ -1300,8 +1302,10 @@ void RendererSceneCull::instance_set_transform(RID p_instance, const Transform3D
 	}
 
 	if (instance->transform == p_transform) {
+		FrameCpuStats::count(FrameCpuStats::DIRTY_SET_TRANSFORM_SAME);
 		return; // Must be checked to avoid worst evil.
 	}
+	FrameCpuStats::count(FrameCpuStats::DIRTY_SET_TRANSFORM);
 
 #ifdef DEBUG_ENABLED
 
@@ -6295,7 +6299,35 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance) const {
 	p_instance->update_pose_only = false;
 }
 
+static const char *_frame_cpu_instance_type_name(int p_type) {
+	static const char *names[RSE::INSTANCE_MAX] = { "none", "mesh", "multimesh", "particles", "particles_collision", "light", "reflection_probe", "decal", "voxel_gi", "lightmap", "occluder", "visibility_notifier", "fog_volume" };
+	return p_type >= 0 && p_type < RSE::INSTANCE_MAX ? names[p_type] : "other";
+}
+
 void RendererSceneCull::update_dirty_instances() const {
+	if (unlikely(FrameCpuStats::enabled())) {
+		FrameCpuStats::base_type_name = &_frame_cpu_instance_type_name;
+		// Frame CPU split (BERLENGA_FRAME_CPU_STATS): each instance's cost, by base type and owner node.
+		const uint64_t begin = OS::get_singleton()->get_ticks_usec();
+		uint64_t t = begin;
+		while (_instance_update_list.first()) {
+			Instance *instance = _instance_update_list.first()->self();
+			FrameCpuStats::count(FrameCpuStats::DIRTY_INSTANCES);
+			if (instance->update_aabb) {
+				FrameCpuStats::count(FrameCpuStats::DIRTY_AABB);
+			}
+			if (instance->update_dependencies) {
+				FrameCpuStats::count(FrameCpuStats::DIRTY_DEPENDENCIES);
+			}
+			const int base_type = instance->base_type;
+			const ObjectID owner = instance->object_id;
+			_update_dirty_instance(instance);
+			const uint64_t now = OS::get_singleton()->get_ticks_usec();
+			FrameCpuStats::dirty_instance(base_type, now - t, owner);
+			t = now;
+		}
+		FrameCpuStats::add(FrameCpuStats::SETUP_DIRTY_INSTANCES, t - begin);
+	}
 	while (_instance_update_list.first()) {
 		_update_dirty_instance(_instance_update_list.first()->self());
 	}
@@ -6307,17 +6339,24 @@ void RendererSceneCull::update_dirty_instances() const {
 void RendererSceneCull::update() {
 	//optimize bvhs
 
-	uint32_t rid_count = scenario_owner.get_rid_count();
-	RID *rids = (RID *)alloca(sizeof(RID) * rid_count);
-	scenario_owner.fill_owned_buffer(rids);
-	for (uint32_t i = 0; i < rid_count; i++) {
-		Scenario *s = scenario_owner.get_or_null(rids[i]);
-		s->indexers[Scenario::INDEXER_GEOMETRY].optimize_incremental(indexer_update_iterations);
-		s->indexers[Scenario::INDEXER_VOLUMES].optimize_incremental(indexer_update_iterations);
+	{
+		FRAME_CPU_SCOPE(SETUP_INDEXERS);
+		uint32_t rid_count = scenario_owner.get_rid_count();
+		RID *rids = (RID *)alloca(sizeof(RID) * rid_count);
+		scenario_owner.fill_owned_buffer(rids);
+		for (uint32_t i = 0; i < rid_count; i++) {
+			Scenario *s = scenario_owner.get_or_null(rids[i]);
+			s->indexers[Scenario::INDEXER_GEOMETRY].optimize_incremental(indexer_update_iterations);
+			s->indexers[Scenario::INDEXER_VOLUMES].optimize_incremental(indexer_update_iterations);
+		}
 	}
-	scene_render->update();
+	{
+		FRAME_CPU_SCOPE(SETUP_SCENE_RENDER);
+		scene_render->update();
+	}
 	update_dirty_instances();
 	if (!parts_refresh.is_empty()) {
+		FRAME_CPU_SCOPE(SETUP_PARTS_REFRESH);
 		LocalVector<RID> refresh;
 		refresh.resize(parts_refresh.size());
 		for (uint32_t i = 0; i < parts_refresh.size(); i++) {
@@ -6332,6 +6371,7 @@ void RendererSceneCull::update() {
 		}
 		update_dirty_instances();
 	}
+	FRAME_CPU_SCOPE(SETUP_PARTICLE_COLLIDERS);
 	render_particle_colliders();
 }
 
