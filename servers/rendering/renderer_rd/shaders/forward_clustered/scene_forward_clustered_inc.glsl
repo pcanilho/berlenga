@@ -194,6 +194,16 @@ bool sc_material_feedback() {
 	return ((sc_packed_1() >> 13) & 1U) != 0;
 }
 
+// None of a region gate's regions reaches this draw (shader_set_region_gate): REGION_REACHn is false and the code behind
+// it compiles out.
+bool sc_region_off(uint p_gate) {
+#ifdef REGION_GATES
+	return ((sc_packed_1() >> (19U + p_gate)) & 1U) != 0;
+#else
+	return false;
+#endif
+}
+
 // The camera cut-out cannot reach this draw: CAMERA_CUTOUT_REACH is false and its discard compiles out.
 bool sc_camera_cutout_off() {
 	return ((sc_packed_1() >> 14) & 1U) != 0;

@@ -38,7 +38,9 @@
 #                       docs/bench/leaf_cover: the depth prepass and the colour passes cover the same leaves; then
 #                       docs/bench/material_switches on the three renderers: every StandardMaterial3D switch flipped,
 #                       failing on any shader error; then docs/bench/grass headless with --render-thread separate:
-#                       tools/server_sync_check.py fails when a settled frame waits for the rendering server
+#                       tools/server_sync_check.py fails when a settled frame waits for the rendering server; then
+#                       docs/bench/color_split: two materials sharing an instance's pixels and region gates each draw
+#                       the pixels they should
 #   memory   (~12 min)  one lavapipe launch of docs/bench/grass path traced (wind, 160x90, 120 frames) with
 #                       RD_MEMORY_REPORT; tools/vram_gate.py fails when any memory category grows in 3 samples in a row
 #                       (a cache with no bound) and warns on the per-category meadow budget (docs/ideas/vram-budget.md).
@@ -576,13 +578,32 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	# 21 Dec: tm_ov_snow's call missed the scans' new relief argument; any terrain with a snow scan failed to compile, and
 	# only the 4090 prep found it. Every overlay's function is now generated and called here.
 	BAD_TM='SCRIPT ERROR|SHADER ERROR|Shader compilation failed|Program crashed|Segmentation fault|Aborted'
-	launch_watched 600 300 "$OUT/smoke_terrain_shader.log" "$BAD_TM" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/terrain_shader_smoke --rendering-driver vulkan --resolution 64x64 -- --frames=5
+	launch_watched 600 300 "$OUT/smoke_terrain_shader.log" "$BAD_TM" "" env GALLIVM_PERF=nopt VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/terrain_shader_smoke --rendering-driver vulkan --resolution 64x64 -- --frames=5
 	rc=$?
 	hits=$(grep -E "$BAD_TM" "$OUT/smoke_terrain_shader.log" | sort | uniq -c | sort -rn | head -8)
 	if [ $rc -ne 0 ] || [ -n "$hits" ] || ! grep -q '^TERRAIN_SHADER_SMOKE done' "$OUT/smoke_terrain_shader.log"; then
 		echo "$hits"; result FAIL "smoke terrain shader overlays (rc=$rc; see $OUT/smoke_terrain_shader.log)"
 	else
 		result PASS "smoke terrain shader overlays (every overlay scan compiles)"
+	fi
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/color_split/project.godot ]; then
+	echo "== smoke: two materials sharing an instance's pixels, and region gates (lavapipe)"
+	BAD_CS='SCRIPT ERROR|SHADER ERROR|Shader compilation failed|Program crashed|Segmentation fault|Aborted'
+	cs_fail=""
+	for extra in "" "--stencil"; do
+		log="$OUT/smoke_color_split$extra.log"
+		launch_watched 300 200 "$log" "$BAD_CS" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/color_split --rendering-driver vulkan --resolution 160x80 -- $extra
+		rc=$?
+		if [ $rc -ne 0 ] || grep -qE "$BAD_CS" "$log" || ! grep -q '^COLOR_SPLIT done wrong=0' "$log"; then
+			grep -E "$BAD_CS|WRONG" "$log" | head -8; cs_fail="$cs_fail color_split$extra(rc=$rc)"
+		fi
+	done
+	if [ -n "$cs_fail" ]; then
+		result FAIL "smoke color split and region gates:$cs_fail (see $OUT/smoke_color_split*.log)"
+	else
+		result PASS "smoke color split and region gates (each pixel drawn by its own material)"
 	fi
 fi
 

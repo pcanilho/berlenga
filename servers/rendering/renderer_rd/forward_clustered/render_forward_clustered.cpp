@@ -562,6 +562,20 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 			continue;
 		}
 
+		// The colour pass draws the surface with its colour material, or with the one that picks its pixels, or its own.
+		bool color_own = false;
+		if constexpr (p_pass_mode == PASS_MODE_COLOR) {
+			if (surf->is_color_split()) {
+				if (p_params->split_colors && p_params->color_split == SceneShaderForwardClustered::ShaderData::COLOR_SPLIT_NONE) {
+					continue; // in the rounds after this one
+				}
+				color_own = !p_params->split_colors || p_params->color_split == SceneShaderForwardClustered::ShaderData::COLOR_SPLIT_REST;
+			} else if (p_params->color_split != SceneShaderForwardClustered::ShaderData::COLOR_SPLIT_NONE) {
+				continue;
+			}
+		}
+		const bool color_pick = p_pass_mode == PASS_MODE_COLOR && p_params->color_split == SceneShaderForwardClustered::ShaderData::COLOR_SPLIT_PICK;
+
 		if constexpr (p_pass_mode == PASS_MODE_DEPTH || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI) {
 			// Phase 2 of the camera's two-phase prepass (step 5e) draws only what phase 1 left to it: the opaque list's
 			// GPU-culled MultiMeshes (flag 8) and cluster draws (flag 4), and the mesh shading draws phase 1 listed
@@ -616,9 +630,16 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 				shader = scene_shader.debug_shadow_splits_material_shader_ptr;
 			} else {
 #endif
-				material_uniform_set = surf->material_uniform_set;
-				shader = surf->shader;
-				surf->material->set_as_used();
+				if constexpr (p_pass_mode == PASS_MODE_COLOR) {
+					SceneShaderForwardClustered::MaterialData *color_material = color_own ? surf->material : (color_pick ? surf->pick_material : surf->get_color_material());
+					material_uniform_set = color_own ? surf->material_uniform_set : (color_pick ? surf->pick_material->uniform_set : surf->get_color_uniform_set());
+					shader = color_own ? surf->shader : (color_pick ? surf->pick_material->shader_data : surf->get_color_shader());
+					color_material->set_as_used();
+				} else {
+					material_uniform_set = surf->material_uniform_set;
+					shader = surf->shader;
+					surf->material->set_as_used();
+				}
 #ifdef DEBUG_ENABLED
 			}
 #endif
@@ -668,7 +689,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 		pipeline_specialization.multimesh_format_2d = bool(surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH_FORMAT_2D);
 		pipeline_specialization.multimesh_has_color = bool(surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH_HAS_COLOR);
 		pipeline_specialization.multimesh_has_custom_data = bool(surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH_HAS_CUSTOM_DATA);
-		pipeline_specialization.material_feedback = p_params->use_material_feedback && surf->material->material_feedback_rid.is_valid();
+		pipeline_specialization.material_feedback = p_params->use_material_feedback && (p_pass_mode == PASS_MODE_COLOR && !color_own ? surf->get_color_material() : surf->material)->material_feedback_rid.is_valid();
 		// Out of the camera cut-out's reach (_fill_render_list): its discard compiles out, early depth tests stay. Shadow
 		// passes never cut (every camera_cutout_discard() call is guarded by !IN_SHADOW_PASS), so they always take the
 		// cut-free variant: one shadow pipeline per material instead of two (in_camera_cutout is only refreshed for the
@@ -678,6 +699,14 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 			pipeline_specialization.camera_cutout_off = shader->has_camera_cutout;
 		} else {
 			pipeline_specialization.camera_cutout_off = shader->has_camera_cutout && !surf->owner->in_camera_cutout;
+		}
+		// Effects none of whose regions reaches the draw compile out (shader_set_region_gate()).
+		if constexpr (p_pass_mode == PASS_MODE_COLOR) {
+			// The pixels left over from a split are few, and their shader the longest to compile: one pipeline for them all.
+			const bool gated = !color_pick && p_params->color_split != SceneShaderForwardClustered::ShaderData::COLOR_SPLIT_REST;
+			pipeline_specialization.region_off = gated ? (color_own ? surf->region_off : surf->color_region_off) : 0;
+		} else if constexpr (p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI) {
+			pipeline_specialization.region_off = surf->region_off;
 		}
 		// Shadows of a fading draw stay whole (its stand-in or original casts the same shape).
 		if constexpr (p_pass_mode != PASS_MODE_SHADOW && p_pass_mode != PASS_MODE_SHADOW_DP && p_pass_mode != PASS_MODE_SDF && p_pass_mode != PASS_MODE_DEPTH_MATERIAL) {
@@ -690,7 +719,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 			}
 		}
 
-		if constexpr (p_pass_mode == PASS_MODE_COLOR) {
+		if (p_pass_mode == PASS_MODE_COLOR && !color_pick) {
 			pipeline_specialization.use_light_soft_shadows = element_info.uses_softshadow;
 			pipeline_specialization.use_light_projector = element_info.uses_projector;
 			pipeline_specialization.use_directional_soft_shadows = p_params->use_directional_soft_shadow;
@@ -739,6 +768,11 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 				}
 
 				pipeline_key.version = SceneShaderForwardClustered::PIPELINE_VERSION_COLOR_PASS;
+				if (color_pick) {
+					pipeline_key.version = p_params->view_count > 1 ? SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS_MULTIVIEW : SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS;
+					pipeline_key.color_pass_flags = 0;
+				}
+				pipeline_key.color_split = p_params->color_split;
 			} break;
 			case PASS_MODE_SHADOW:
 			case PASS_MODE_DEPTH: {
@@ -1241,6 +1275,15 @@ void RenderForwardClustered::_render_list_with_draw_list(RenderListParameters *p
 
 	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(p_framebuffer, p_draw_flags, p_clear_color_values, p_clear_depth_value, p_clear_stencil_value, p_region);
 	_render_list(draw_list, fb_format, p_params, 0, p_params->element_count);
+	if (p_params->split_colors) {
+		// Each round one material's draws: the pick first, so the pixels each of the others gets are known to the early
+		// stencil test (pixels put into bins by material before any is shaded, as Nanite's shading bins, GDC 2024).
+		for (const SceneShaderForwardClustered::ShaderData::ColorSplit split : { SceneShaderForwardClustered::ShaderData::COLOR_SPLIT_PICK, SceneShaderForwardClustered::ShaderData::COLOR_SPLIT_PICKED, SceneShaderForwardClustered::ShaderData::COLOR_SPLIT_REST }) {
+			p_params->color_split = split;
+			_render_list(draw_list, fb_format, p_params, 0, p_params->element_count);
+		}
+		p_params->color_split = SceneShaderForwardClustered::ShaderData::COLOR_SPLIT_NONE;
+	}
 	if (p_params->visibility_resolve_keys) {
 		_visibility_resolve_draw(draw_list, fb_format, p_params);
 	}
@@ -1719,7 +1762,7 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 
 		const bool cant_repeat = instance_data.flags & INSTANCE_DATA_FLAG_MULTIMESH || inst->mesh_instance.is_valid() || cluster_job != 0 || page_job != 0 || raster_diced;
 
-		if (prev_surface != nullptr && !cant_repeat && prev_surface->sort.sort_key1 == surface->sort.sort_key1 && prev_surface->sort.sort_key2 == surface->sort.sort_key2 && inst->mirror == prev_surface->owner->mirror && repeats < RenderElementInfo::MAX_REPEATS) {
+		if (prev_surface != nullptr && !cant_repeat && prev_surface->sort.sort_key1 == surface->sort.sort_key1 && prev_surface->sort.sort_key2 == surface->sort.sort_key2 && prev_surface->material == surface->material && prev_surface->region_off == surface->region_off && prev_surface->color_region_off == surface->color_region_off && prev_surface->is_color_split() == surface->is_color_split() && inst->mirror == prev_surface->owner->mirror && repeats < RenderElementInfo::MAX_REPEATS) {
 			//this element is the same as the previous one, count repeats to draw it using instancing
 			repeats++;
 		} else {
@@ -1787,6 +1830,8 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 		scene_state.used_lightmap = false;
 		scene_state.used_opaque_stencil = false;
 		scene_state.used_depth_first = false;
+		scene_state.used_stencil = false;
+		scene_state.color_splits = 0;
 	}
 	uint32_t lightmap_captures_used = 0;
 
@@ -1845,6 +1890,7 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 	const bool cutout_fill = p_render_list == RENDER_LIST_OPAQUE && !p_append;
 	const bool cutout_test = cutout_fill && p_render_data->scene_data->view_count == 1;
 	uint32_t cutout_out_of_reach = 0;
+	const bool region_gates = GLOBAL_GET_CACHED(bool, "rendering/shading/region_gates");
 	const bool dithered_fade = GLOBAL_GET_CACHED(bool, "rendering/visibility_range/dithered_fade");
 
 	//fill list
@@ -2058,6 +2104,13 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 		// which covers both raster-only and RT-only instances before this loop runs.
 
 		while (surf) {
+			if (surf->color_material && !surf->color_ready && p_render_list == RENDER_LIST_OPAQUE) {
+				surf->color_ready = !surf->color_material->shader_data->pipeline_hash_map.has_compilations_pending() && (!surf->pick_material || (!surf->pick_material->shader_data->pipeline_hash_map.has_compilations_pending() && !surf->shader->pipeline_hash_map.has_compilations_pending()));
+			}
+			if (p_render_list == RENDER_LIST_OPAQUE) {
+				surf->region_off = region_gates && surf->shader ? surf->shader->region_off(inst->transformed_aabb) : 0;
+				surf->color_region_off = surf->get_color_shader() == surf->shader ? surf->region_off : (region_gates ? surf->get_color_shader()->region_off(inst->transformed_aabb) : 0);
+			}
 			surf->sort.uses_forward_gi = 0;
 			surf->sort.uses_lightmap = 0;
 
@@ -2176,6 +2229,10 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 				if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_DEPTH_TEXTURE) {
 					scene_state.used_depth_texture = true;
 				}
+				if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_STENCIL) {
+					scene_state.used_stencil = true;
+				}
+				scene_state.color_splits += surf->is_color_split() ? 1 : 0;
 				if ((surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_STENCIL) && !force_alpha && (surf->flags & (GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH | GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE))) {
 					scene_state.used_opaque_stencil = true;
 				}
@@ -3323,8 +3380,8 @@ static uint32_t _visibility_resolve_format(RD::DataFormat p_format) {
 // mesh's whose draws carry their first triangle (cluster job flag 8).
 bool RenderForwardClustered::_visibility_resolve_element_ok(const GeometryInstanceSurfaceDataCache *p_surface, bool p_uses_lightmap) {
 	const GeometryInstanceForwardClustered *inst = p_surface->owner;
-	SceneShaderForwardClustered::ShaderData *shader = p_surface->shader;
-	if (!shader || !p_surface->surface || !(p_surface->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH)) {
+	SceneShaderForwardClustered::ShaderData *shader = p_surface->get_color_shader();
+	if (!shader || !p_surface->surface || !(p_surface->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH) || p_surface->is_color_split()) {
 		return false;
 	}
 	if ((inst->base_flags & (INSTANCE_DATA_FLAG_MULTIMESH | INSTANCE_DATA_FLAG_PARTICLES)) || inst->mesh_instance.is_valid() || inst->mirror || inst->dither_fade) {
@@ -3343,8 +3400,8 @@ bool RenderForwardClustered::_visibility_resolve_element_ok(const GeometryInstan
 		return false;
 	}
 	// The material's set made against the resolve version: its stage visibility differs from the forward version's.
-	const RID material_set = p_surface->material ? p_surface->material->get_visibility_resolve_uniform_set() : RID();
-	if (material_set.is_null() && p_surface->material_uniform_set.is_valid()) {
+	const RID material_set = p_surface->get_color_material() ? p_surface->get_color_material()->get_visibility_resolve_uniform_set() : RID();
+	if (material_set.is_null() && p_surface->get_color_uniform_set().is_valid()) {
 		return false;
 	}
 	return true;
@@ -3416,7 +3473,7 @@ void RenderForwardClustered::_visibility_resolve_prepare(const RenderDataRD *p_r
 		const GeometryInstanceSurfaceDataCache *surf = opaque.elements[i];
 		const RenderElementInfo &info = opaque.element_info[i];
 		const GeometryInstanceForwardClustered *inst = surf->owner;
-		SceneShaderForwardClustered::ShaderData *shader = surf->shader;
+		SceneShaderForwardClustered::ShaderData *shader = surf->get_color_shader();
 		// GPU-culled draws are drawn forward; cluster draws too, unless a lone mesh's carry their first triangle
 		// (cluster job flag 8, _software_raster_element()).
 		const bool cluster_ids = info.cluster_job != 0 && info.cluster_bands == 1 && (mm_cull.cluster_jobs[info.cluster_job - 1].flags & 8);
@@ -3430,11 +3487,11 @@ void RenderForwardClustered::_visibility_resolve_prepare(const RenderDataRD *p_r
 		if (!_visibility_resolve_element_fill(surf, info.lod_index, cluster_ids, e)) {
 			continue;
 		}
-		const RID material_set = surf->material ? surf->material->get_visibility_resolve_uniform_set() : RID();
+		const RID material_set = surf->get_color_material() ? surf->get_color_material()->get_visibility_resolve_uniform_set() : RID();
 
 		const bool camera_cutout_off = shader->has_camera_cutout && !inst->in_camera_cutout;
-		const uint64_t bits = uint64_t(info.uses_softshadow) | (uint64_t(info.uses_projector) << 1) | (uint64_t(info.uses_forward_gi) << 2) | (uint64_t(camera_cutout_off) << 3);
-		const uint64_t key = hash_murmur3_one_64(surf->material_uniform_set.get_id(), hash_murmur3_one_64(uint64_t(uintptr_t(shader)), bits));
+		const uint64_t bits = uint64_t(info.uses_softshadow) | (uint64_t(info.uses_projector) << 1) | (uint64_t(info.uses_forward_gi) << 2) | (uint64_t(camera_cutout_off) << 3) | (uint64_t(surf->color_region_off) << 4);
+		const uint64_t key = hash_murmur3_one_64(surf->get_color_uniform_set().get_id(), hash_murmur3_one_64(uint64_t(uintptr_t(shader)), bits));
 		uint32_t batch;
 		if (const uint32_t *b = batch_of.getptr(key)) {
 			batch = *b;
@@ -6917,6 +6974,9 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 					render_list_params.visibility_resolve_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_OPAQUE, p_render_data, radiance_texture, samplers, opaque_pass_uniform_buffer_index, true, true);
 				}
 			}
+			// Pixels shared between two materials need the depth they are picked at, and the stencil's highest bit to
+			// themselves; else each surface's own material draws all of it.
+			render_list_params.split_colors = scene_state.color_splits > 0 && depth_pre_pass && scene_shader.depth_prepass_enabled && !scene_state.used_stencil && !render_list_params.force_wireframe && get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_DISABLED;
 			_render_list_with_draw_list(&render_list_params, opaque_framebuffer, RD::DrawFlags(load_color ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_COLOR_ALL) | (depth_pre_pass ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_DEPTH), c, 0.0f, 0u, p_render_data->render_region);
 		}
 
@@ -8360,7 +8420,7 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 			rl.element_info[render_list_from + i] = infos[i];
 			gpu[render_list_from + i] = capture[keys[i].index];
 			scene_state.secondary_mirror[render_list_from + i] = capture[keys[i].index];
-			const bool same = i > 0 && keys[i].mergeable && keys[i - 1].mergeable && keys[i].key1 == keys[i - 1].key1 && keys[i].key2 == keys[i - 1].key2 && keys[i].mirror == keys[i - 1].mirror && i - run_from < RenderElementInfo::MAX_REPEATS;
+			const bool same = i > 0 && keys[i].mergeable && keys[i - 1].mergeable && keys[i].key1 == keys[i - 1].key1 && keys[i].key2 == keys[i - 1].key2 && elements[i]->material == elements[i - 1]->material && keys[i].mirror == keys[i - 1].mirror && i - run_from < RenderElementInfo::MAX_REPEATS;
 			if (!same) {
 				for (uint32_t j = run_from; j < i; j++) {
 					rl.element_info[render_list_from + j].repeat = i - j;
@@ -10436,6 +10496,36 @@ void RenderForwardClustered::_geometry_instance_add_surface_with_material_chain(
 	ginstance->surface_caches->rt_base_pass = p_rt_base_pass && !(material->shader_data && material->shader_data->is_screen_overlay());
 	ginstance->surface_caches->rt_material = p_mat_src;
 
+	// The colour pass's own material: an opaque one in place of an opaque one.
+	if (p_rt_base_pass && ginstance->data->color_material.is_valid()) {
+		const RID color_src = ginstance->data->color_material;
+		GeometryInstanceSurfaceDataCache *sdcache = ginstance->surface_caches;
+		SceneShaderForwardClustered::MaterialData *color = static_cast<SceneShaderForwardClustered::MaterialData *>(material_storage->material_get_data(color_src, RendererRD::MaterialStorage::SHADER_TYPE_3D));
+		if (ginstance->data->dirty_dependencies) {
+			material_storage->material_update_dependency(color_src, &ginstance->data->dependency_tracker);
+		}
+		if (color && color->shader_data->is_valid() && !(sdcache->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_ALPHA) && !color->shader_data->uses_alpha_pass()) {
+			sdcache->color_material = color;
+			if (ginstance->data->pick_material.is_valid()) {
+				const RID pick_src = ginstance->data->pick_material;
+				SceneShaderForwardClustered::MaterialData *pick = static_cast<SceneShaderForwardClustered::MaterialData *>(material_storage->material_get_data(pick_src, RendererRD::MaterialStorage::SHADER_TYPE_3D));
+				if (ginstance->data->dirty_dependencies) {
+					material_storage->material_update_dependency(pick_src, &ginstance->data->dependency_tracker);
+				}
+				if (pick && pick->shader_data->is_valid()) {
+					sdcache->pick_material = pick;
+				} else {
+					sdcache->color_material = nullptr; // not known which pixels it may draw
+				}
+			}
+			// Sorted and grouped (instanced repeats) by what it draws with.
+			const uint32_t color_id = color_src.get_local_index();
+			sdcache->sort.material_id_hi = (color_id & 0xFF000000) >> 24;
+			sdcache->sort.material_id_lo = (color_id & 0x00FFFFFF);
+			sdcache->sort.shader_id = material_storage->material_get_shader_id(color_src);
+		}
+	}
+
 	while (material->next_pass.is_valid()) {
 		RID next_pass = material->next_pass;
 		material = static_cast<SceneShaderForwardClustered::MaterialData *>(material_storage->material_get_data(next_pass, RendererRD::MaterialStorage::SHADER_TYPE_3D));
@@ -10875,6 +10965,9 @@ static RD::FramebufferFormatID _get_reflection_probe_depth_framebuffer_format_fo
 
 void RenderForwardClustered::_mesh_compile_pipeline_for_surface(SceneShaderForwardClustered::ShaderData *p_shader, void *p_mesh_surface, bool p_ubershader, bool p_instanced_surface, RSE::PipelineSource p_source, SceneShaderForwardClustered::ShaderData::PipelineKey &r_pipeline_key, Vector<ShaderPipelinePair> *r_pipeline_pairs) {
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	if (r_pipeline_key.color_split == SceneShaderForwardClustered::ShaderData::COLOR_SPLIT_PICK) {
+		r_pipeline_key.color_pass_flags = 0; // a depth-only version, whatever the pass's outputs
+	}
 	uint64_t input_mask = p_shader->get_vertex_input_mask(r_pipeline_key.version, r_pipeline_key.color_pass_flags, p_ubershader);
 	bool pipeline_motion_vectors = r_pipeline_key.color_pass_flags & SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS;
 	bool emulate_point_size = p_shader->uses_point_size && scene_shader.emulate_point_size;
@@ -10905,6 +10998,7 @@ void RenderForwardClustered::_mesh_compile_pipelines_for_surface(const SurfacePi
 	pipeline_key.cull_mode = RD::POLYGON_CULL_DISABLED;
 	pipeline_key.primitive_type = mesh_storage->mesh_surface_get_primitive(p_surface.mesh_surface);
 	pipeline_key.wireframe = false;
+	pipeline_key.color_split = p_surface.color_split;
 
 	// Grab the shader and surface used for most passes.
 	const uint32_t multiview_iterations = multiview_enabled ? 2 : 1;
@@ -10925,9 +11019,13 @@ void RenderForwardClustered::_mesh_compile_pipelines_for_surface(const SurfacePi
 					pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_TRANSPARENT;
 				}
 
+				if (p_surface.color_split == SceneShaderForwardClustered::ShaderData::COLOR_SPLIT_PICK) {
+					pipeline_key.version = multiview ? SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS_MULTIVIEW : SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS;
+				}
+
 				if (multiview) {
 					pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MULTIVIEW;
-				} else if (p_global.use_reflection_probes) {
+				} else if (p_global.use_reflection_probes && p_surface.color_split == SceneShaderForwardClustered::ShaderData::COLOR_SPLIT_NONE) {
 					// Reflection probe can't be rendered in multiview.
 					pipeline_key.framebuffer_format_id = _get_reflection_probe_color_framebuffer_format_for_pipeline(octmap_use_storage);
 					_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, true, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
@@ -11014,7 +11112,7 @@ void RenderForwardClustered::_mesh_compile_pipelines_for_surface(const SurfacePi
 		}
 	}
 
-	if (p_global.use_material_bake && p_surface.shader->uses_bake_output && material_bake_framebuffer_format != RD::INVALID_ID && !multiview_enabled) {
+	if (p_global.use_material_bake && !p_surface.color_only && p_surface.shader->uses_bake_output && material_bake_framebuffer_format != RD::INVALID_ID && !multiview_enabled) {
 		// scenario_bake_material's bake pass (material_bake_prepare()): drawn with the surface's own shader and mesh.
 		pipeline_key.version = SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS_WITH_MATERIAL;
 		pipeline_key.color_pass_flags = 0;
@@ -11117,6 +11215,24 @@ void RenderForwardClustered::_mesh_generate_all_pipelines_for_surface_cache(Geom
 	surface.uses_screen_texture = (p_surface_cache->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_SCREEN_TEXTURE) != 0;
 	_mesh_compile_pipelines_for_surface(surface, p_global, RSE::PIPELINE_SOURCE_SURFACE);
 	_mesh_generate_extra_pipelines_for_surface_cache(p_surface_cache);
+	if (p_surface_cache->color_material) {
+		surface.shader = p_surface_cache->color_material->shader_data;
+		surface.color_only = true;
+		surface.uses_depth = false;
+		surface.uses_oit = false;
+		surface.uses_screen_texture = false;
+		_mesh_compile_pipelines_for_surface(surface, p_global, RSE::PIPELINE_SOURCE_SURFACE);
+		if (p_surface_cache->pick_material) {
+			surface.color_split = SceneShaderForwardClustered::ShaderData::COLOR_SPLIT_PICKED;
+			_mesh_compile_pipelines_for_surface(surface, p_global, RSE::PIPELINE_SOURCE_SURFACE);
+			surface.shader = p_surface_cache->pick_material->shader_data;
+			surface.color_split = SceneShaderForwardClustered::ShaderData::COLOR_SPLIT_PICK;
+			_mesh_compile_pipelines_for_surface(surface, p_global, RSE::PIPELINE_SOURCE_SURFACE);
+			surface.shader = p_surface_cache->shader;
+			surface.color_split = SceneShaderForwardClustered::ShaderData::COLOR_SPLIT_REST;
+			_mesh_compile_pipelines_for_surface(surface, p_global, RSE::PIPELINE_SOURCE_SURFACE);
+		}
+	}
 }
 
 void RenderForwardClustered::_update_dirty_geometry_instances() {

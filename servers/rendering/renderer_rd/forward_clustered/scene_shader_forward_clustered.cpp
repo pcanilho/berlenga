@@ -826,6 +826,21 @@ void SceneShaderForwardClustered::ShaderData::_create_pipeline(PipelineKey p_pip
 		depth_stencil_state.back_op = op;
 	}
 
+	if (p_pipeline_key.color_split != COLOR_SPLIT_NONE) {
+		// Kept out of the views whose materials use the stencil (_color_split_allowed()).
+		RD::PipelineDepthStencilState::StencilOperationState op;
+		op.fail = RD::STENCIL_OP_KEEP;
+		op.depth_fail = RD::STENCIL_OP_KEEP;
+		op.pass = p_pipeline_key.color_split == COLOR_SPLIT_PICK ? RD::STENCIL_OP_REPLACE : RD::STENCIL_OP_KEEP;
+		op.compare = p_pipeline_key.color_split == COLOR_SPLIT_PICK ? RD::COMPARE_OP_ALWAYS : (p_pipeline_key.color_split == COLOR_SPLIT_PICKED ? RD::COMPARE_OP_EQUAL : RD::COMPARE_OP_NOT_EQUAL);
+		op.compare_mask = COLOR_SPLIT_STENCIL;
+		op.write_mask = p_pipeline_key.color_split == COLOR_SPLIT_PICK ? COLOR_SPLIT_STENCIL : 0;
+		op.reference = COLOR_SPLIT_STENCIL;
+		depth_stencil_state.enable_stencil = true;
+		depth_stencil_state.front_op = op;
+		depth_stencil_state.back_op = op;
+	}
+
 	const bool depth_pre_pass_enabled = SceneShaderForwardClustered::singleton->depth_prepass_enabled;
 
 	RD::RenderPrimitive primitive_rd_table[RSE::PRIMITIVE_MAX] = {
@@ -974,6 +989,13 @@ void SceneShaderForwardClustered::ShaderData::_create_pipeline(PipelineKey p_pip
 			default:
 				break;
 		}
+	}
+
+	if (p_pipeline_key.color_split == COLOR_SPLIT_PICK) {
+		// A depth-only version in the colour pass's framebuffer: after the prepass, no colour written.
+		blend_state = blend_state_color_opaque;
+		depth_stencil_state.depth_compare_operator = RD::COMPARE_OP_EQUAL;
+		depth_stencil_state.enable_depth_write = false;
 	}
 
 	// Convert the specialization from the key to pipeline specialization constants.
@@ -1665,6 +1687,9 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["BAKE_OUTPUT4"] = "bake_output4";
 		actions.renames["PAGE_FEEDBACK"] = "page_feedback";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "(!sc_camera_cutout_off())";
+		for (int i = 0; i < RSE::SHADER_REGION_GATE_MAX; i++) {
+			actions.renames["REGION_REACH" + itos(i)] = "(!sc_region_off(" + itos(i) + "u))";
+		}
 		actions.renames["IN_ANY_HIT"] = "false";
 		actions.renames["STOCHASTIC_FILTERING"] = "bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_STOCHASTIC_FILTERING)";
 		actions.renames["STOCHASTIC_RANDOM"] = "stochastic_random()";
@@ -1927,6 +1952,9 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["SHADOW_TEXEL"] = "0.0";
 		actions.renames["IN_PATH_TRACER"] = "false";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "false";
+		for (int i = 0; i < RSE::SHADER_REGION_GATE_MAX; i++) {
+			actions.renames["REGION_REACH" + itos(i)] = "true";
+		}
 		actions.renames["IN_ANY_HIT"] = "false";
 		actions.renames["IN_RT_REST"] = "false"; // The path tracer's rest capture runs vertex() only, never this pass.
 		actions.renames["STOCHASTIC_FILTERING"] = "false"; // No temporal resolve averages this pass.

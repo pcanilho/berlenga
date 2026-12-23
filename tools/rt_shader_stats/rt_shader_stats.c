@@ -3,6 +3,8 @@
 // with RADV_DEBUG=shaderstats the driver prints per-stage registers and spills (tools/rt_shader_stats/run.sh).
 // usage: rt_shader_stats rgen RGEN.spv miss MISS.spv hit CHIT.spv AHIT.spv|- [hit ...] [call CALL.spv ...]
 //    or: rt_shader_stats comp COMP.spv (one compute pipeline)
+//    or: rt_shader_stats vert VERT.spv frag FRAG.spv (one graphics pipeline; the fragment stage's figures are the last)
+// RT_SPEC="ID=VALUE" sets one 32-bit specialization constant in every stage (Forward+: 1 is sc_packed_1).
 // RT_DEPTH sets maxPipelineRayRecursionDepth (default 2, as the engine).
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
@@ -71,6 +73,10 @@ int main(int argc, char **argv) {
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "comp")) {
 			mods[nm++] = load(argv[++i], VK_SHADER_STAGE_COMPUTE_BIT);
+		} else if (!strcmp(argv[i], "vert")) {
+			mods[nm++] = load(argv[++i], VK_SHADER_STAGE_VERTEX_BIT);
+		} else if (!strcmp(argv[i], "frag")) {
+			mods[nm++] = load(argv[++i], VK_SHADER_STAGE_FRAGMENT_BIT);
 		} else if (!strcmp(argv[i], "rgen") || !strcmp(argv[i], "miss") || !strcmp(argv[i], "call")) {
 			VkShaderStageFlagBits st = !strcmp(argv[i], "rgen") ? VK_SHADER_STAGE_RAYGEN_BIT_KHR : !strcmp(argv[i], "miss") ? VK_SHADER_STAGE_MISS_BIT_KHR : VK_SHADER_STAGE_CALLABLE_BIT_KHR;
 			mods[nm] = load(argv[++i], st);
@@ -87,7 +93,7 @@ int main(int argc, char **argv) {
 	(void)mode;
 	// Union of descriptor bindings and push constants.
 	B sets[8][MAXB]; memset(sets, 0, sizeof(sets)); uint32_t pc = 0;
-	VkShaderStageFlags all = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_RAYGEN_BIT_KHR | VK_SHADER_STAGE_MISS_BIT_KHR | VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR | VK_SHADER_STAGE_ANY_HIT_BIT_KHR | VK_SHADER_STAGE_CALLABLE_BIT_KHR | VK_SHADER_STAGE_INTERSECTION_BIT_KHR;
+	VkShaderStageFlags all = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_RAYGEN_BIT_KHR | VK_SHADER_STAGE_MISS_BIT_KHR | VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR | VK_SHADER_STAGE_ANY_HIT_BIT_KHR | VK_SHADER_STAGE_CALLABLE_BIT_KHR | VK_SHADER_STAGE_INTERSECTION_BIT_KHR;
 	int maxset = -1;
 	for (int m = 0; m < nm; m++) {
 		uint32_t c = 0; spvReflectEnumerateDescriptorBindings(&mods[m].refl, &c, NULL);
@@ -113,11 +119,16 @@ int main(int argc, char **argv) {
 	VkPushConstantRange pcr = { all, 0, pc };
 	VkPipelineLayoutCreateInfo plci = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, 0, 0, maxset + 1, dsl, pc ? 1 : 0, &pcr };
 	VkPipelineLayout pl; if (vkCreatePipelineLayout(dev, &plci, 0, &pl)) { fprintf(stderr, "layout\n"); return 1; }
+	uint32_t spec_value = 0;
+	VkSpecializationMapEntry spec_entry = { 0, 0, 4 };
+	VkSpecializationInfo spec = { 1, &spec_entry, 4, &spec_value };
+	const int specialized = getenv("RT_SPEC") && sscanf(getenv("RT_SPEC"), "%u=%u", &spec_entry.constantID, &spec_value) == 2;
 	VkPipelineShaderStageCreateInfo st[64];
 	for (int m = 0; m < nm; m++) {
 		VkShaderModuleCreateInfo smci = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, 0, 0, mods[m].size, mods[m].code };
 		VkShaderModule sm; if (vkCreateShaderModule(dev, &smci, 0, &sm)) { fprintf(stderr, "module %d\n", m); return 1; }
 		VkPipelineShaderStageCreateInfo s = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, 0, 0, mods[m].stage, sm, mods[m].refl.entry_point_name, 0 };
+		s.pSpecializationInfo = specialized ? &spec : NULL;
 		st[m] = s;
 	}
 	if (nm == 1 && mods[0].stage == VK_SHADER_STAGE_COMPUTE_BIT) {
@@ -126,6 +137,55 @@ int main(int argc, char **argv) {
 		VkPipeline cp;
 		VkResult cr = vkCreateComputePipelines(dev, 0, 1, &cci, 0, &cp);
 		if (cr) { fprintf(stderr, "compute pipeline %d\n", cr); return 1; }
+		return 0;
+	}
+	if (nm == 2 && mods[1].stage == VK_SHADER_STAGE_FRAGMENT_BIT) {
+		DF(vkCreateGraphicsPipelines);
+		// Vertices pulled by the shader or read from attributes: formats do not change the fragment stage.
+		VkVertexInputBindingDescription vb = { 0, 16, VK_VERTEX_INPUT_RATE_VERTEX };
+		VkVertexInputAttributeDescription va[16];
+		uint32_t nin = 0, na = 0;
+		spvReflectEnumerateInputVariables(&mods[0].refl, &nin, NULL);
+		SpvReflectInterfaceVariable **in = malloc(sizeof(void *) * (nin + 1));
+		spvReflectEnumerateInputVariables(&mods[0].refl, &nin, in);
+		for (uint32_t k = 0; k < nin; k++) {
+			if (in[k]->location < 16 && in[k]->built_in == (SpvBuiltIn)-1) {
+				va[na++] = (VkVertexInputAttributeDescription){ in[k]->location, 0, (VkFormat)in[k]->format, 0 };
+			}
+		}
+		VkPipelineVertexInputStateCreateInfo vi = { VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO, 0, 0, na ? 1 : 0, &vb, na, va };
+		VkPipelineInputAssemblyStateCreateInfo ia = { VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, 0, 0, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0 };
+		VkPipelineViewportStateCreateInfo vp = { VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, 0, 0, 1, 0, 1, 0 };
+		VkPipelineRasterizationStateCreateInfo rs = { VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO };
+		rs.lineWidth = 1.0f;
+		VkPipelineMultisampleStateCreateInfo ms = { VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
+		ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+		VkPipelineDepthStencilStateCreateInfo ds = { VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
+		ds.depthTestEnable = 1;
+		ds.depthCompareOp = VK_COMPARE_OP_EQUAL;
+		VkPipelineColorBlendAttachmentState ba[8] = {};
+		VkFormat cf[8];
+		uint32_t nc = 0, nout = 0;
+		spvReflectEnumerateOutputVariables(&mods[1].refl, &nout, NULL);
+		SpvReflectInterfaceVariable **ov = malloc(sizeof(void *) * (nout + 1));
+		spvReflectEnumerateOutputVariables(&mods[1].refl, &nout, ov);
+		for (uint32_t k = 0; k < nout; k++) {
+			if (ov[k]->built_in == (SpvBuiltIn)-1 && ov[k]->location < 8 && ov[k]->location + 1 > nc) {
+				nc = ov[k]->location + 1;
+			}
+		}
+		for (uint32_t k = 0; k < nc; k++) {
+			ba[k].colorWriteMask = 0xF;
+			cf[k] = VK_FORMAT_R16G16B16A16_SFLOAT;
+		}
+		VkPipelineColorBlendStateCreateInfo cb = { VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, 0, 0, 0, 0, nc, ba };
+		VkDynamicState dyn[] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+		VkPipelineDynamicStateCreateInfo dy = { VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, 0, 0, 2, dyn };
+		VkPipelineRenderingCreateInfo ri = { VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, 0, 0, nc, cf, VK_FORMAT_D32_SFLOAT };
+		VkGraphicsPipelineCreateInfo gci = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &ri, 0, 2, st, &vi, &ia, 0, &vp, &rs, &ms, &ds, &cb, &dy, pl, 0, 0, 0, -1 };
+		VkPipeline gp;
+		VkResult gr = vkCreateGraphicsPipelines(dev, 0, 1, &gci, 0, &gp);
+		if (gr) { fprintf(stderr, "graphics pipeline %d\n", gr); return 1; }
 		return 0;
 	}
 	uint32_t depth = getenv("RT_DEPTH") ? atoi(getenv("RT_DEPTH")) : 2;

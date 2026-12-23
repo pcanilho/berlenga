@@ -11652,6 +11652,17 @@ static func _timing_settled(p_ms: PackedFloat64Array, p_tol: float) -> bool:
 	return (hi - lo) * 0.5 < p_tol * m and absf(a[a.size() / 2] - b[b.size() / 2]) < 2.0 * p_tol * m
 
 
+# The ground page cache: of the pixels that asked for a page, the share that found it held (the rest run the whole
+# layer blend), and the pages asked for, wanted (with the prefetch), held and the cache's size.
+func _log_page_cache() -> void:
+	var vt: TerrainVirtualTexture = landscape.get_virtual_texture() if landscape else null
+	if vt == null or not vt.is_ready():
+		_log("PAGE_CACHE off")
+		return
+	var share := vt.get_feedback_held_share()
+	_log("PAGE_CACHE hit=%s asked=%d wanted=%d held=%d size=%d baked_last_frame=%d" % ["%.1f%%" % (share * 100.0) if share >= 0.0 else "no requests", vt.get_feedback_count(), vt.get_wanted_count(), vt.get_resident_count(), vt.get_capacity(), vt.get_baked_last_frame()])
+
+
 # --realtime: wall time of live frames (wind, water and weather keep running, as in a game).
 func _time_realtime() -> void:
 	var fg_start := _frame_gen_totals()
@@ -11734,6 +11745,7 @@ func _time_realtime() -> void:
 	mean /= maxf(1.0, ms.size())
 	var size := get_viewport().get_visible_rect().size
 	var vp := get_viewport()
+	_log_page_cache()
 	_log("REALTIME frames=%d scale=%.2f out=%dx%d fg=%s raster=%s mean_ms=%.2f median_ms=%.2f p95_ms=%.2f dynamic_updated=%d dynamic_held=%d budget_limited=%d" % [ms.size(), vp.scaling_3d_scale, size.x, size.y, args.has("fg"), args.has("raster"), mean, sorted[sorted.size() / 2], sorted[mini(sorted.size() - 1, int(sorted.size() * 0.95))],
 			vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_UPDATED), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_HELD), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_BUDGET_LIMITED)])
 	_log(_frame_gen_report(args.has("fg"), mean, fg_start))
