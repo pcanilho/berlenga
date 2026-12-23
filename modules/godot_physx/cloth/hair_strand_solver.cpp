@@ -38,7 +38,7 @@ namespace {
 constexpr int PARAMS_BYTES = 7 * 16 + 4 * 64 + HairStrandSolverGPU::MAX_SPHERES * 16 + (8 + HairStrandSolverGPU::DOM_SLOTS * 4) * 16 + 16 + 64 + 16;
 constexpr int SDF_PARAMS = (7 * 16 + 4 * 64 + HairStrandSolverGPU::MAX_SPHERES * 16) / 4; // float index
 constexpr uint32_t GROUP = 64; // local_size_x
-constexpr int SORT_BLOCK = 512; // strands a thread group sorts in shared memory (hair_strands.glsl)
+constexpr int SORT_BLOCK = 1024; // strands a thread group sorts in shared memory (hair_strands.glsl)
 
 uint32_t groups_for(int p_count) {
 	return (uint32_t)((MAX(p_count, 1) + (int)GROUP - 1) / (int)GROUP);
@@ -717,74 +717,82 @@ void HairStrandSolverGPU::rt_step(Ref<HairStrandSolverGPU> p_self, PackedByteArr
 	SolverPassBatch::Chain chain;
 	chain.pipeline = pipeline;
 	chain.uniform_set = uniform_set;
-	auto run = [&](int p_mode, float p_frac, float p_frac_prev, int p_threads, int p_k = 0, int p_first = 0) {
+	// Adds a pass to a stage, beside what else is in it, and returns the stage after it.
+	auto run = [&](uint32_t p_stage, int p_mode, float p_frac, float p_frac_prev, int p_threads, int p_k = 0, int p_first = 0) -> uint32_t {
 		pc.mode = p_mode;
 		pc.frac = p_frac;
 		pc.frac_prev = p_frac_prev;
 		pc.pad1 = p_k;
 		pc.count = p_threads;
 		pc.first = p_first;
-		chain.add(pc, groups_for(p_threads));
+		return chain.add_at(pc, groups_for(p_threads), p_stage);
 	};
+	uint32_t moved = 0; // the stage that may read the positions the last pass left
 	if (needs_reset) {
-		run(MODE_RESET, 1.0f, 1.0f, strand_count);
+		moved = run(0, MODE_RESET, 1.0f, 1.0f, strand_count);
 		needs_reset = false;
 		history = false; // teleported: no motion this frame
 	}
 	if (fl[VOL_PARAMS + 7] > 0.5f) {
-		run(MODE_VOL_CLEAR, 1.0f, 1.0f, vol_cells * vol_cells * vol_cells * 4);
-		run(MODE_VOL_SPLAT, 1.0f, 1.0f, guide_count, 0, card_count);
+		const uint32_t cleared = run(0, MODE_VOL_CLEAR, 1.0f, 1.0f, vol_cells * vol_cells * vol_cells * 4);
+		moved = run(MAX(moved, cleared), MODE_VOL_SPLAT, 1.0f, 1.0f, guide_count, 0, card_count);
 	}
 	const int substeps = MAX(p_substeps, 1);
 	for (int s = 0; s < substeps; s++) {
-		run(MODE_STEP, (float)(s + 1) / (float)substeps, (float)s / (float)substeps, guide_count, 0, card_count);
+		moved = run(moved, MODE_STEP, (float)(s + 1) / (float)substeps, (float)s / (float)substeps, guide_count, 0, card_count);
 	}
 	if (fl[COLL_PARAMS] > 0.0f && coll_buckets > 0) {
 		// Strand-strand collision between the guides, once a frame, before the followers take
 		// their places from them.
-		run(MODE_COLL_CLEAR, 1.0f, 1.0f, coll_buckets);
-		run(MODE_COLL_INSERT, 1.0f, 1.0f, guide_point_count);
-		run(MODE_COLL_SOLVE, 1.0f, 1.0f, guide_point_count);
-		run(MODE_COLL_APPLY, 1.0f, 1.0f, guide_point_count);
+		const uint32_t cleared = run(0, MODE_COLL_CLEAR, 1.0f, 1.0f, coll_buckets);
+		moved = run(MAX(moved, cleared), MODE_COLL_INSERT, 1.0f, 1.0f, guide_point_count);
+		moved = run(moved, MODE_COLL_SOLVE, 1.0f, 1.0f, guide_point_count);
+		moved = run(moved, MODE_COLL_APPLY, 1.0f, 1.0f, guide_point_count);
 	}
+	// The followers read the guides alone: the cards' strands and the rest side by side.
+	const uint32_t guides_moved = moved;
 	if (card_count > 0) {
-		run(MODE_FOLLOW, 1.0f, 1.0f, card_count);
+		moved = run(guides_moved, MODE_FOLLOW, 1.0f, 1.0f, card_count);
 	}
 	if (placed > simulated) {
-		run(MODE_FOLLOW, 1.0f, 1.0f, placed - simulated, 0, simulated);
+		moved = run(guides_moved, MODE_FOLLOW, 1.0f, 1.0f, placed - simulated, 0, simulated);
 	}
+	uint32_t tris_ready = 0;
 	if (tri_count > 0) {
+		// The body's distance field reads no strand: built beside the steps.
 		if (cloth_count > 0) {
-			run(MODE_SDF_CLOTH, 1.0f, 1.0f, cloth_count);
+			tris_ready = run(0, MODE_SDF_CLOTH, 1.0f, 1.0f, cloth_count);
 		}
 		const int32_t *sd = (const int32_t *)params.ptr() + SDF_PARAMS + 4;
 		const int cells = sd[0] * sd[1] * sd[2];
-		run(MODE_SDF_CLEAR, 1.0f, 1.0f, cells);
-		run(MODE_SDF_BUILD, 1.0f, 1.0f, tri_count);
-		run(MODE_SDF_SEED, 1.0f, 1.0f, tri_count);
+		const uint32_t cleared = run(0, MODE_SDF_CLEAR, 1.0f, 1.0f, cells);
+		uint32_t field = run(MAX(tris_ready, cleared), MODE_SDF_BUILD, 1.0f, 1.0f, tri_count);
+		field = run(field, MODE_SDF_SEED, 1.0f, 1.0f, tri_count);
 		int k = 1;
 		while (k * 2 < MAX(sd[0], MAX(sd[1], sd[2]))) {
 			k *= 2;
 		}
 		for (; k >= 1; k /= 2) {
-			run(MODE_SDF_JUMP, 1.0f, 1.0f, cells, k);
+			field = run(field, MODE_SDF_JUMP, 1.0f, 1.0f, cells, k);
 		}
-		run(MODE_SDF_JUMP, 1.0f, 1.0f, cells, 1); // JFA+1: fixes most of its misses
-		run(MODE_SDF_FINAL, 1.0f, 1.0f, cells);
-		run(MODE_SDF_COLLIDE, 1.0f, 1.0f, placed);
+		field = run(field, MODE_SDF_JUMP, 1.0f, 1.0f, cells, 1); // JFA+1: fixes most of its misses
+		field = run(field, MODE_SDF_FINAL, 1.0f, 1.0f, cells);
+		moved = run(MAX(moved, field), MODE_SDF_COLLIDE, 1.0f, 1.0f, placed);
 	}
 	const int dom_maps = CLAMP((int)fl[DOM_PARAMS + 3], 0, (int)DOM_SLOTS);
 	for (int m = 0; m < dom_maps; m++) {
-		// The deep opacity maps, one per light, from the final positions of the drawn strands.
+		// The deep opacity maps, one per light, from the final positions of the drawn strands. Each has its
+		// own part of the buffers, so they are made side by side, beside the sort; what is opaque in them
+		// beside the steps.
 		const int dom_cells = (int)fl[DOM_PARAMS] * (int)fl[DOM_PARAMS];
-		run(MODE_DOM_CLEAR, 1.0f, 1.0f, dom_cells, m);
-		run(MODE_DOM_OPAQUE, 1.0f, 1.0f, dom_cells, m);
+		const uint32_t cleared = run(0, MODE_DOM_CLEAR, 1.0f, 1.0f, dom_cells, m);
+		uint32_t opaque = run(cleared, MODE_DOM_OPAQUE, 1.0f, 1.0f, dom_cells, m);
 		if (tri_count > 0) {
-			run(MODE_DOM_OPAQUE_TRIS, 1.0f, 1.0f, tri_count, m);
+			opaque = run(MAX(opaque, tris_ready), MODE_DOM_OPAQUE_TRIS, 1.0f, 1.0f, tri_count, m);
 		}
-		run(MODE_DOM_FRONT, 1.0f, 1.0f, drawn, m);
-		run(MODE_DOM_ACCUM, 1.0f, 1.0f, drawn, m);
-		run(MODE_DOM_RESOLVE, 1.0f, 1.0f, dom_cells, m);
+		uint32_t map = run(MAX(moved, cleared), MODE_DOM_FRONT, 1.0f, 1.0f, drawn, m);
+		map = run(map, MODE_DOM_ACCUM, 1.0f, 1.0f, drawn, m);
+		run(MAX(map, opaque), MODE_DOM_RESOLVE, 1.0f, 1.0f, dom_cells, m);
 	}
 	if (slot_points > 0) {
 		// Draw order, far to near: bitonic sort of the strands by depth.
@@ -793,20 +801,27 @@ void HairStrandSolverGPU::rt_step(Ref<HairStrandSolverGPU> p_self, PackedByteArr
 		while (n < sorted) {
 			n <<= 1;
 		}
-		run(MODE_SORT_KEYS, 1.0f, 1.0f, n, cards_only ? n : 0);
+		uint32_t order = run(moved, MODE_SORT_KEYS, 1.0f, 1.0f, n, cards_only ? n : 0);
 		// Not sorted: the ranked order, the same every frame, and the hair cards' strands still first.
 		if (n > 1 && (p_sorted || cards_only)) {
 			const auto blocks = [&](int p_merge) {
-				// 64 threads a group, 8 strands each.
+				// 64 threads a group, 16 strands each.
 				pc.mode = MODE_SORT_BLOCK;
 				pc.pad1 = p_merge;
 				pc.count = n;
-				chain.add(pc, (n + SORT_BLOCK - 1) / SORT_BLOCK);
+				order = chain.add_at(pc, (n + SORT_BLOCK - 1) / SORT_BLOCK, order);
 			};
 			blocks(0);
 			for (int k = SORT_BLOCK * 2; k <= n; k <<= 1) {
-				for (int j = k >> 1; j >= SORT_BLOCK; j >>= 1) {
-					run(MODE_SORT_STEP, (float)j, 0.0f, n, k);
+				// The strides too long for a block, up to three a pass (a thread sorts the 2, 4 or 8
+				// strands they tie together: a higher radix, as FFTs use).
+				for (int j = k >> 1; j >= SORT_BLOCK;) {
+					int strides = 1;
+					while (strides < 3 && (j >> strides) >= SORT_BLOCK) {
+						strides++;
+					}
+					order = run(order, MODE_SORT_STEP, (float)j, (float)strides, n >> strides, k);
+					j >>= strides;
 				}
 				blocks(k);
 			}
@@ -817,10 +832,10 @@ void HairStrandSolverGPU::rt_step(Ref<HairStrandSolverGPU> p_self, PackedByteArr
 		pc.mode = MODE_OUTPUT;
 		pc.pad1 = history ? 1 : 0;
 		pc.count = slots;
-		chain.add(pc, groups_for(slots * slot_points));
+		chain.add_at(pc, groups_for(slots * slot_points), order);
 		slots_live = cards_only ? MAX(slots_live, card_count) : active;
 	} else {
-		run(MODE_OUTPUT, 1.0f, 1.0f, point_count, history ? 1 : 0);
+		run(moved, MODE_OUTPUT, 1.0f, 1.0f, point_count, history ? 1 : 0);
 	}
 	active_last = active;
 	history = true;
