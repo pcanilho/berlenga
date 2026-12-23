@@ -4624,6 +4624,8 @@ func _process(dt: float) -> void:
 		for kv in [["tlas_instances", Viewport.RENDER_INFO_RT_TLAS_INSTANCES], ["blas_builds", Viewport.RENDER_INFO_RT_BLAS_BUILDS], ["blas_refits", Viewport.RENDER_INFO_RT_BLAS_REFITS], ["tris_built", Viewport.RENDER_INFO_RT_TRIANGLES_BUILT], ["tris_refit", Viewport.RENDER_INFO_RT_TRIANGLES_REFIT], ["captured_meshes", Viewport.RENDER_INFO_RT_CAPTURED_MESHES], ["captured_vertices", Viewport.RENDER_INFO_RT_CAPTURED_VERTICES], ["dynamic_updated", Viewport.RENDER_INFO_RT_DYNAMIC_UPDATED], ["dynamic_held", Viewport.RENDER_INFO_RT_DYNAMIC_HELD], ["budget_limited", Viewport.RENDER_INFO_RT_DYNAMIC_BUDGET_LIMITED]]:
 			rti.append("%s=%d" % [kv[0], vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, kv[1])])
 		print("GRASS_RT ", " ".join(rti))
+		if t_frames == 0: # The timed frames print their own.
+			print(_perf_features_report(RenderingServer.get_perf_feature_counters(), 1))
 	# Shadow pass primitives and draws of the last frame (all cascades), beside the camera's.
 	var svp := get_viewport()
 	print("GRASS_SHADOW_PRIMS shadow=%d draws=%d visible=%d" % [svp.get_render_info(Viewport.RENDER_INFO_TYPE_SHADOW, Viewport.RENDER_INFO_PRIMITIVES_IN_FRAME), svp.get_render_info(Viewport.RENDER_INFO_TYPE_SHADOW, Viewport.RENDER_INFO_DRAW_CALLS_IN_FRAME), svp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_PRIMITIVES_IN_FRAME)])
