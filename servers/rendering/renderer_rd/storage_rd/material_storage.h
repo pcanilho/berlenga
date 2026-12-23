@@ -96,7 +96,8 @@ public:
 		HashSet<StringName> shadow_inputs;
 		// A caster shaped by where the main camera stands (thinned or grown with distance) moves with it.
 		bool shadow_follows_main_camera() const { return shadow_inputs.has(SNAME("MAIN_CAM_INV_VIEW_MATRIX")); }
-		void set_shadow_inputs(const ShaderCompiler::GeneratedCode &p_code, bool p_moves_vertices, bool p_cuts_out);
+		// p_cuts_out: in the shadow passes too, so not BaseMaterial3D's camera cut-out (shader_discards_only_for_camera_cutout()).
+		void set_shadow_inputs(const ShaderCompiler::GeneratedCode &p_code, const String &p_source, bool p_moves_vertices, bool p_cuts_out);
 		virtual RenderingServerTypes::ShaderNativeSourceCode get_native_source_code() const = 0;
 		virtual Pair<ShaderRD *, RID> get_native_shader_and_version() const = 0;
 
@@ -694,6 +695,25 @@ public:
 			}
 		}
 		return discards <= calls;
+	}
+
+	// Whether the camera cut-out leaves this shader's shadow alone, whatever else it cuts: every call of
+	// camera_cutout_discard() stands behind a !IN_SHADOW_PASS on its own line.
+	static bool shader_camera_cutout_skips_shadows(const String &p_code) {
+		static const char *call = "camera_cutout_discard(";
+		bool any = false;
+		for (int i = p_code.find(call); i >= 0; i = p_code.find(call, i + 1)) {
+			const int line = p_code.rfind_char('\n', i) + 1;
+			const String before = p_code.substr(line, i - line);
+			if (before.strip_edges() == "bool") {
+				continue; // Its definition.
+			}
+			if (!before.contains("if (!IN_SHADOW_PASS && ")) {
+				return false;
+			}
+			any = true;
+		}
+		return any;
 	}
 
 	// Whether the material's shader cuts itself round the player (BaseMaterial3D camera_cutout, or a shader that

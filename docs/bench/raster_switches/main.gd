@@ -13,6 +13,8 @@
 #   --changes        still boxes whose shadow changes through their material, mesh or a global parameter, one every 8
 #                    frames from frame 110 on (kept shadow layers hold them by then), beside some TIME animates
 #                    (two shrink as the camera nears, and the camera steps forward last)
+#   --cutout         still boxes cut round a player who walks behind them (the camera_cutout global moves every frame):
+#                    the cut-out leaves shadows whole, so once kept, no shadow is drawn again (the bench fails otherwise)
 #   --bare           open sunlit ground under an orthographic camera: no contact shadow falls anywhere
 #   --blades         patches of thin blades whose shadow the cull thins and their material widens to match: small patches
 #                    (never culled) in front, one large patch behind (--blades=small: without it)
@@ -67,6 +69,8 @@ func _ready() -> void:
 		_cases()
 	elif _args.has("changes"):
 		_changing()
+	elif _args.has("cutout"):
+		_cut_out()
 	elif _args.has("lifted"):
 		_lifted()
 	elif _args.has("bare"):
@@ -385,6 +389,20 @@ func _changing() -> void:
 	# The same with a sway it declares: kept, but for the camera's distance.
 	var swaying := _shader("void vertex() { VERTEX *= clamp((distance(MODEL_MATRIX[3].xyz, MAIN_CAM_INV_VIEW_MATRIX[3].xyz) - 5.0) * 0.6, 0.2, 1.4); VERTEX.x += 0.0005 * sin(TIME); }")
 	_add(box, swaying, Vector3(-2.5, 0.8, 4)).vertex_motion_bound = 0.0005
+	# A row of posts in one MultiMesh the camera walks along: how far its box is does not change, how far each post is does.
+	var row := MultiMesh.new()
+	row.transform_format = MultiMesh.TRANSFORM_3D
+	row.mesh = box
+	row.instance_count = 24
+	for i in 24:
+		row.set_instance_transform(i, Transform3D(Basis.from_scale(Vector3(0.12, 1, 0.12)), Vector3(-5.75 + 0.5 * i, 0.5, 3.0)))
+	var posts := MultiMeshInstance3D.new()
+	posts.multimesh = row
+	posts.material_override = _shader("void vertex() { VERTEX.y *= clamp((distance(MODEL_MATRIX[3].xz, MAIN_CAM_INV_VIEW_MATRIX[3].xz) - 2.0) * 0.4, 0.2, 1.4); VERTEX.x += 0.0005 * sin(TIME); }")
+	posts.vertex_motion_bound = 0.0005
+	add_child(posts)
+	var bounded: ArrayMesh = box.duplicate()
+	_add(bounded, _material(Color.WHITE), Vector3(2.5, 0.8, 4)).vertex_motion_bound = 0.01
 	_changes = [
 		func() -> void: moved.set_shader_parameter("grow", 0.7),
 		func() -> void: dissolved.set_shader_parameter("gone", 0.6),
@@ -393,13 +411,44 @@ func _changing() -> void:
 		func() -> void: grown.grow_amount = 0.3,
 		func() -> void: recoded.shader.code = "shader_type spatial; void vertex() { VERTEX *= 1.7; }",
 		func() -> void:
-			var at: PackedVector3Array = edited.surface_get_arrays(0)[Mesh.ARRAY_VERTEX]
-			for i in at.size():
-				at[i] *= 1.6
-			edited.surface_update_vertex_region(0, 0, at.to_byte_array()),
+			for m: ArrayMesh in [edited, bounded]:
+				var at: PackedVector3Array = m.surface_get_arrays(0)[Mesh.ARRAY_VERTEX]
+				for i in at.size():
+					at[i] *= 1.6
+				m.surface_update_vertex_region(0, 0, at.to_byte_array()),
 		func() -> void: boxes[7].visible = false,
-		func() -> void: _cam.position += Vector3(0, -1.0, -0.5),
+		func() -> void: _cam.position += Vector3(0, -2.0, -0.5),
+		func() -> void: _cam.position.x += 2.5,
 	]
+
+
+func _cut_out() -> void:
+	RenderingServer.global_shader_parameter_set("camera_cutout_floor", 0.0)
+	_sun.directional_shadow_max_distance = 60.0
+	var ground := PlaneMesh.new()
+	ground.size = Vector2(30, 30)
+	_add(ground, _material(Color(0.7, 0.7, 0.7)), Vector3.ZERO)
+	var cut := _material(Color(0.8, 0.5, 0.4))
+	cut.camera_cutout = true
+	var holed := cut.duplicate() as StandardMaterial3D
+	var half := Image.create_empty(16, 16, false, Image.FORMAT_RGBA8)
+	half.fill(Color.WHITE)
+	half.fill_rect(Rect2i(0, 0, 8, 16), Color(1, 1, 1, 0.2))
+	holed.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
+	holed.albedo_texture = ImageTexture.create_from_image(half)
+	var leaning := ShaderMaterial.new() # moves its vertices, and is cut round the player like the rest
+	leaning.shader = Shader.new()
+	leaning.shader.code = "shader_type spatial;\n" + BaseMaterial3D.get_camera_cutout_shader_code() + """
+void vertex() { VERTEX.x += 0.3 * VERTEX.y; }
+void fragment() {
+	if (!IN_SHADOW_PASS && camera_cutout.w > 0.0 && camera_cutout_discard((INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz, INV_VIEW_MATRIX, PROJECTION_MATRIX, FRAGCOORD.xy)) {
+		discard;
+	}
+	ALBEDO = vec3(0.4, 0.6, 0.8);
+}"""
+	var materials: Array[Material] = [cut, holed, leaning]
+	for i in 6:
+		_add(BoxMesh.new(), materials[i % 3], Vector3(-3.75 + 1.5 * i, 0.5, 0))
 
 
 func _lifted() -> void:
@@ -480,6 +529,11 @@ void fragment() { ALBEDO = vec3(0.3, 0.5, 0.2); }""" % [WIDTH, KEEP_MIN])
 
 
 func _place() -> void:
+	if _args.has("cutout"):
+		_cam.position = Vector3(0, 7, 6)
+		_cam.rotation_degrees = Vector3(-52, 0, 0)
+		RenderingServer.global_shader_parameter_set("camera_cutout", Vector4(4.0 * sin(_frame * 0.05), 0.5, -1.5, 1.2))
+		return
 	if _args.has("changes"):
 		if _frame == 0:
 			_cam.position = Vector3(0, 7, 6)
@@ -525,5 +579,10 @@ func _process(_delta: float) -> void:
 		await RenderingServer.frame_post_draw
 		get_viewport().get_texture().get_image().save_png("%s_%d.png" % [_args.get("out", "user://switch"), f])
 		if f == _shots[-1]:
+			if _args.has("cutout"):
+				var drawn := RenderingServer.viewport_get_render_info(get_viewport().get_viewport_rid(), RenderingServer.VIEWPORT_RENDER_INFO_TYPE_SHADOW, RenderingServer.VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME)
+				print("RASTER_SWITCHES shadow draws of the last frame: ", drawn)
+				if drawn > 0 and ProjectSettings.get_setting("rendering/lights_and_shadows/directional_shadow/near_cascades_cached", true):
+					push_error("The camera cut-out redraws kept shadows")
 			print("RASTER_SWITCHES done ", RenderingServer.get_perf_feature_counters())
 			get_tree().quit()

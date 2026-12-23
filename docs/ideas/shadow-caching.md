@@ -303,16 +303,20 @@ old shadow standing until the sun moved, and count now:
 
 - A material parameter, or a global one, that the caster's shape reads. The shader compiler lists what `vertex()` reads
   when it moves vertices, and what `fragment()` reads when it cuts pixels out (`ShaderData::shadow_inputs`, through the
-  functions they call); setting one of those redraws its casters (`DEPENDENCY_CHANGED_SHADOW_SHAPE`). An animated
+  functions they call); setting one of those redraws its casters (`DEPENDENCY_CHANGED_SHADOW_SHAPE`). The camera
+  cut-out's globals do not count: a game sets them every frame, and the cut-out leaves shadows whole. An animated
   material is left out: it redraws every frame, or its instance declares a bound and calls `bump_motion_version`.
-- Vertices written in place (`mesh_surface_update_vertex_region`), new shader code, and `TIME` read by `vertex()` only
+- Vertices written in place (`mesh_surface_update_vertex_region`; `DEPENDENCY_CHANGED_MESH_VERTICES`, whatever motion
+  bound the instance declares), new shader code, and `TIME` read by `vertex()` only
   to cut pixels out in `fragment()`.
 - The main camera's distance. Far plants shrink, drop out and grow by it, which their declared sway does not say: a
   shrub kept at 200 m, where most copies are thinned out, still had that shadow once the camera stood beside it. A
-  caster whose shape reads `MAIN_CAM_INV_VIEW_MATRIX` counts its distance in steps of a tenth
-  (`_shadow_camera_signature()`). Landscape3D's ground reads it for relief under a pixel and declares a bound of 0.
+  caster whose shape reads `MAIN_CAM_INV_VIEW_MATRIX` counts where the camera stands, in steps of 2 m near it and of up
+  to a tenth of the distance beyond 20 m (`_shadow_camera_signature()`): the position, not the distance, for the plants
+  of a block the camera stands in or walks along each have a distance of their own. Landscape3D's ground reads it for relief under a pixel and declares a bound of 0.
 - Fire. PhysXFireSpread3D redraws the plants over the cells whose burnt state moved
   (`VegetationMotionBound::shape_changed_in()`).
 
 Not seen: a texture rewritten in place under a still material (`bump_motion_version` is for that).
-Test: `tools/raster_switches.py --only sun_cache -- --changes --shots=116,124,132,140,148,156,164,172,180`.
+Test: `tools/raster_switches.py --only sun_cache -- --changes --shots=116,124,132,140,148,156,164,172,180,188`,
+and `--cutout --shots=100,130`, which fails when a kept shadow is drawn again while only the cut-out moves.
