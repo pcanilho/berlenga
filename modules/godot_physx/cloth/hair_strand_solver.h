@@ -53,6 +53,7 @@ public:
 	RID buf_vol, buf_vol_rest; // the hair volume grid (density, momentum) and the groom's own density
 	RID buf_render_points; // per strand the points drawn: (first, count), then the indices
 	RID buf_coll_cells, buf_coll_delta, buf_point_strand; // strand-strand collision: spatial hash, corrections, each point's strand
+	RID buf_ranked; // the strands in the order the draw drops them, last first; their places in it; the guides' points
 	RID tex_cloth; // a cloth's simulated positions (not owned), or tex_cloth_dummy
 	RID tex_cloth_dummy, buf_cloth_tris; // the cloth's triangles (three particles each)
 	// The skinning binding: per strand its root triangle's slots and barycentrics, per slot its
@@ -71,11 +72,17 @@ public:
 	int tex_height = 0;
 	int slot_points = 0; // > 0: the output is in draw order, this many texels per strand
 	int sort_size = 1;
+	int card_count = 0; // the hair cards' strands, buf_ranked's first
+	int guide_count = 0; // then the guides
+	int guide_point_count = 0;
+	int active_last = 0; // strands drawn last frame
+	int slots_live = 0; // slots of the output that hold a strand
+	bool cards_only_last = false;
 	bool needs_reset = true;
 
 	void rt_compile(Ref<HairStrandSolverGPU> p_self);
-	void rt_build(Ref<HairStrandSolverGPU> p_self, PackedFloat32Array p_rest, PackedInt32Array p_strands, PackedFloat32Array p_follow, int p_slot_points, PackedInt32Array p_render_points, PackedFloat32Array p_vol_rest, int p_vol_cells);
-	void rt_step(Ref<HairStrandSolverGPU> p_self, PackedByteArray p_params, int p_substeps, PackedFloat32Array p_tris, PackedFloat32Array p_bind_pose);
+	void rt_build(Ref<HairStrandSolverGPU> p_self, PackedFloat32Array p_rest, PackedInt32Array p_strands, PackedFloat32Array p_follow, int p_slot_points, PackedInt32Array p_render_points, PackedFloat32Array p_vol_rest, int p_vol_cells, int p_card_first);
+	void rt_step(Ref<HairStrandSolverGPU> p_self, PackedByteArray p_params, int p_substeps, PackedFloat32Array p_tris, PackedFloat32Array p_bind_pose, int p_active, bool p_sorted);
 	void rt_make_uniform_set();
 	void rt_reset(Ref<HairStrandSolverGPU> p_self);
 	void rt_hold(Ref<HairStrandSolverGPU> p_self);
@@ -123,6 +130,10 @@ public:
 		float turbulence = 0.35f; // 0..1, eddies in the wind as a share of its speed
 		float turbulence_size = 0.08f; // m, eddy size
 		float lod_keep = 1.0f; // share of the strands the rasterizer draws (distance LOD), 0..1
+		// Strands drawn (screen LOD), the hair cards' own included: this many of them, an even random
+		// subset, are placed, shadowed, sorted and written; the guides always simulate, so the movement is the same. 0: all.
+		int active_strands = 0;
+		bool sorted = true; // far to near from the camera, for blending; not needed by the path tracer
 		float margin = 0.002f; // kept between strands and the collision spheres (m)
 		Vector<Vector4> spheres; // world centre, radius
 		Transform3D output_xform; // world -> the render copy's space
@@ -155,6 +166,7 @@ public:
 			bool local = false; // an omni or spot light
 		};
 		LocalVector<DeepShadowLight> dom_lights;
+		int dom_cells = HairStrandSolverGPU::DOM_CELLS; // the maps' cells a side, at most DOM_CELLS (the material's dom_cells)
 		float root_width = 0.0004f; // m, the strands' width, for their coverage
 		float tip_width = 0.0001f;
 		// The skinning binding's vertices this frame (world, morphed and skinned), in set_binding's
@@ -172,7 +184,8 @@ public:
 	// the share of the strand's points). 0: one texel per point, in groom order.
 	// p_render_points (sorted output only): per strand (first, count) into the list that follows
 	// them, the strand's points drawn (local indices, root to tip); empty: every point.
-	void build(const PackedFloat32Array &p_rest, const PackedInt32Array &p_strands, const PackedFloat32Array &p_follow, int p_slot_points = 0, const PackedInt32Array &p_render_points = PackedInt32Array());
+	// p_card_first: the first hair cards' strand (Settings::card_first); 0: none.
+	void build(const PackedFloat32Array &p_rest, const PackedInt32Array &p_strands, const PackedFloat32Array &p_follow, int p_slot_points = 0, const PackedInt32Array &p_render_points = PackedInt32Array(), int p_card_first = 0);
 	// p_xform: groom space -> world this frame.
 	void step(const Transform3D &p_xform, double p_delta, int p_substeps, const Settings &p_settings);
 	void reset();

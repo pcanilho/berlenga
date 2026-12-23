@@ -55,6 +55,23 @@ class PhysXHair3D : public Node3D {
 	float lod_end_distance = 12.0f;
 	float lod_strand_ratio = 0.25f;
 	float lod_width_scale = 1.0f; // last set on the material
+	static constexpr int LOD_STRANDS_MIN = 1024; // the screen LOD's floor
+	float lod_strands_per_pixel = 16.0f;
+	float screen_width_scale = 1.0f; // last set on the material
+	int lod_strands_drawn = 0;
+	// The render mesh for all the slots, then for a quarter of them, a sixteenth, and so on: the strands
+	// drawn fill the first slots, so far hair runs no vertices, and rebuilds no ray tracing structure,
+	// for slots that draw nothing.
+	struct StrandMesh {
+		Ref<ArrayMesh> mesh;
+		int slots = 0;
+	};
+	LocalVector<StrandMesh> strand_meshes;
+	uint32_t strand_mesh_level = 0;
+	void _pick_strand_mesh(int p_slots);
+	int deep_shadow_cells = HairStrandSolverGPU::DOM_CELLS; // the deep opacity maps' cells a side
+	int strand_total = 0; // the solver's strands
+	float strand_mean_length = 0.0f; // m
 	Ref<ShaderMaterial> render_material;
 
 	bool simulating = true;
@@ -253,6 +270,9 @@ public:
 	float get_lod_end_distance() const;
 	void set_lod_strand_ratio(float p_ratio);
 	float get_lod_strand_ratio() const;
+	void set_lod_strands_per_pixel(float p_strands);
+	float get_lod_strands_per_pixel() const;
+	int get_drawn_strand_count() const;
 	void set_render_material(const Ref<ShaderMaterial> &p_material);
 	Ref<ShaderMaterial> get_render_material() const;
 

@@ -1,0 +1,194 @@
+extends Node3D
+# PhysXHair3D's screen LOD (lod_strands_per_pixel) against every strand: the same groom in one world per
+# variant, all stepped and drawn in the same frames, so the pictures differ by the LOD alone. Raster.
+#
+# godot --path docs/bench/hair_lod --rendering-driver vulkan --fixed-fps 30 -- [options]
+#   --groom=FILE.hair  a groom (metres, Y up; default: one grown on a sphere)
+#   --width=ROOT,TIP   strand widths in metres (default 0.00008,0.00002, a MetaHuman groom's)
+#   --lod=0,8,16       lod_strands_per_pixel of each variant; the first is the reference (0: every
+#                      strand, no LOD at all; -1: only the distance LOD)
+#   --px=12,24,48,96,192  sizes the hair is shown at, in pixels (its bounds' diagonal), through a long lens
+#   --size=N           each variant's picture, N x N pixels (default 256)
+#   --warm=N           frames the hair moves for first (default 20)
+#   --out=PREFIX       saves PREFIX_<px>.png, the variants side by side
+#   --nodeep, --nocast  no deep opacity maps, no shadows cast: which of them a difference comes from
+#   --sweep            the hair grows from the first to the last --px over 60 frames: the change from frame to
+#                      frame of each variant, whose peaks would be a pop
+#   --back             back to full detail after half a second at the smallest size: must match the variant that never left it
+# Prints HAIR_LOD px, variant, strands drawn, dB against the reference, and the mean colour of both.
+var args := {}
+var views: Array[SubViewport] = []
+var cams: Array[Camera3D] = []
+var hairs: Array[PhysXHair3D] = []
+var lods := PackedFloat32Array()
+var centre := Vector3()
+var diag := 1.0
+const FOV := 2.0 # a long lens, as a game seen from high above
+
+
+func _ready() -> void:
+	for a in OS.get_cmdline_user_args():
+		var kv := a.trim_prefix("--").split("=", true, 1)
+		args[kv[0]] = kv[1] if kv.size() > 1 else ""
+	lods = PackedFloat32Array(Array(args.get("lod", "0,8,16").split_floats(",")))
+	var g := HairGroom.new()
+	if args.has("groom"):
+		if g.load_hair_file(args["groom"], 1.0, false) != OK:
+			push_error("cannot load " + args["groom"])
+			get_tree().quit(1)
+			return
+	else:
+		var head := SphereMesh.new()
+		head.radius = 0.1
+		head.height = 0.22
+		g.grow_on_mesh(head, 0, 60000, 0.12, 16, null, Vector3(0, 0.11, -0.03), 0.8, 0.8, 0.01, 9.0, 0.02, 11)
+	var box := AABB(g.points[0], Vector3())
+	for p in g.points:
+		box = box.expand(p)
+	centre = box.get_center()
+	diag = box.size.length()
+	var n := int(args.get("size", "256"))
+	for l in lods:
+		_world(g, box, l, n)
+	_run()
+
+
+func _world(g: HairGroom, box: AABB, lod: float, n: int) -> void:
+	var v := SubViewport.new()
+	v.own_world_3d = true
+	v.size = Vector2i(n, n)
+	v.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	add_child(v)
+	var e := Environment.new()
+	e.background_mode = Environment.BG_COLOR
+	e.background_color = Color(0.35, 0.4, 0.45)
+	e.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	e.ambient_light_color = Color(0.6, 0.7, 0.8)
+	e.ambient_light_energy = 0.5
+	var we := WorldEnvironment.new()
+	we.environment = e
+	v.add_child(we)
+	var sun := DirectionalLight3D.new()
+	sun.rotation_degrees = Vector3(-35, -40, 0)
+	sun.shadow_enabled = true
+	v.add_child(sun)
+	# The head under it, a little inside the roots.
+	var m := MeshInstance3D.new()
+	var s := SphereMesh.new()
+	s.radius = 0.5
+	s.height = 1.0
+	m.mesh = s
+	m.scale = box.size * 0.86
+	m.position = centre - Vector3(0, box.size.y * 0.06, 0)
+	var skin := StandardMaterial3D.new()
+	skin.albedo_color = Color(0.8, 0.6, 0.5)
+	m.material_override = skin
+	v.add_child(m)
+	var h := PhysXHair3D.new()
+	h.groom = g
+	var w: PackedFloat64Array = args.get("width", "0.00008,0.00002").split_floats(",")
+	h.root_width = w[0]
+	h.tip_width = w[1]
+	h.melanin = float(args.get("melanin", "0.9"))
+	h.deep_shadows = not args.has("nodeep")
+	h.cast_hair_shadows = not args.has("nocast")
+	h.lod_enabled = lod != 0.0
+	h.lod_strands_per_pixel = maxf(lod, 0.0)
+	h.wind = Vector3(4.0, 0.3, 1.0)
+	h.collision_spheres = PackedVector4Array([Vector4(centre.x, centre.y, centre.z, 0.4 * minf(box.size.x, box.size.z))])
+	v.add_child(h)
+	var c := Camera3D.new()
+	c.far = 2000.0
+	c.fov = FOV
+	v.add_child(c)
+	c.look_at_from_position(centre + Vector3(0.5, 0.45, 0.8).normalized(), centre)
+	views.append(v)
+	cams.append(c)
+	hairs.append(h)
+
+
+func _zoom(px: float) -> void:
+	# The hair's diagonal covers px pixels of the picture.
+	for i in cams.size():
+		var back := cams[i].global_transform.basis.z
+		cams[i].position = centre + back * (0.5 * diag * views[i].size.y / px / tan(deg_to_rad(0.5 * FOV)))
+
+
+func _frames(n: int) -> void:
+	for i in n:
+		await RenderingServer.frame_post_draw
+
+
+func _shots() -> Array[Image]:
+	var out: Array[Image] = []
+	for v in views:
+		var im := v.get_texture().get_image()
+		im.convert(Image.FORMAT_RGB8)
+		out.append(im)
+	return out
+
+
+func _mse(a: Image, b: Image) -> float:
+	return float(a.compute_image_metrics(b, false)["mean_squared"])
+
+
+func _db(a: Image, b: Image) -> float:
+	var e := _mse(a, b)
+	return 99.0 if e <= 0.0 else 10.0 * log(65025.0 / e) / log(10.0)
+
+
+func _mean(im: Image) -> Color:
+	var d := im.get_data()
+	var sum := Vector3()
+	for i in range(0, d.size(), 3):
+		sum += Vector3(d[i], d[i + 1], d[i + 2])
+	sum /= d.size() / 3.0
+	return Color(sum.x, sum.y, sum.z)
+
+
+func _run() -> void:
+	var sizes: PackedFloat64Array = args.get("px", "12,24,48,96,192").split_floats(",")
+	_zoom(sizes[0])
+	await _frames(int(args.get("warm", "20")))
+	if args.has("sweep"):
+		var last := _shots()
+		for f in 61:
+			_zoom(sizes[0] * pow(sizes[sizes.size() - 1] / sizes[0], f / 60.0))
+			await _frames(1)
+			var now := _shots()
+			var line := "HAIR_SWEEP %d" % f
+			for i in views.size():
+				line += " | %s: %d strands, step %.2f, off the reference %.2f" % [lods[i], hairs[i].get_drawn_strand_count(), sqrt(_mse(now[i], last[i])), sqrt(_mse(now[i], now[0]))]
+			print(line)
+			last = now
+	elif args.has("back"):
+		_zoom(sizes[0])
+		await _frames(15)
+		for i in views.size():
+			hairs[i].lod_enabled = false
+		_zoom(sizes[sizes.size() - 1])
+		for f in 4:
+			await _frames(1)
+			var im := _shots()
+			for i in range(1, views.size()):
+				print("HAIR_BACK frame %d, %s: %.1f dB against the hair that kept every strand" % [f, lods[i], _db(im[0], im[i])])
+	else:
+		for px in sizes:
+			_zoom(px)
+			await _frames(2)
+			var im := _shots()
+			var n := im[0].get_width()
+			var sheet := Image.create(n * im.size(), n, false, Image.FORMAT_RGB8)
+			for i in im.size():
+				sheet.blit_rect(im[i], Rect2i(0, 0, n, n), Vector2i(n * i, 0))
+				# The hair's own square, so the size on screen doesn't thin the difference out.
+				var q := mini(n, int(ceil(px)) + 4)
+				var r := Rect2i((n - q) / 2, (n - q) / 2, q, q)
+				var a := im[0].get_region(r)
+				var b := im[i].get_region(r)
+				var ma := _mean(a)
+				var mb := _mean(b)
+				print("HAIR_LOD %d px, %s: %d strands%s, %.1f dB, mean %.1f %.1f %.1f against %.1f %.1f %.1f" % [px, lods[i], hairs[i].get_drawn_strand_count(), " (clumps alone)" if hairs[i].is_drawing_cards() else "", _db(a, b), mb.r, mb.g, mb.b, ma.r, ma.g, ma.b])
+			if args.has("out"):
+				sheet.save_png("%s_%d.png" % [args["out"], px])
+	get_tree().quit()

@@ -407,8 +407,66 @@ ribbons at any distance, and that much wider ribbon hid the LOD's drop in strand
 the strands are sharp, a near frame renders about 3x faster on lavapipe, and LOD at 8 m matches
 drawing every strand (mean colour within 0.3/255) while the frame takes about a third less.
 
-Not done: dropping the vertex work too (the index buffer still covers every slot; a draw range
-over the sorted slots could do it), screen-size rather than distance, and cards at range.
+Cards at range came with stage 3, the vertex work and screen size with stage 2k.
+
+## Stage 2k: strands by size on screen, and fewer waits on the GPU
+
+An Nsight capture of the game's metro (4090, raster, 23 Dec 2026) put one character's five grooms at
+8.1 ms and his garments at 4.0 ms, with his head about 16 pixels across. Two causes:
+
+- Everything ran for every strand. The thick strands of stage 3 take over only once the widest clump is
+  2 pixels across, and one wide clump kept all 119,290 scalp strands going just short of it. Passes
+  that only touch guides were also dispatched over every strand and point.
+- 515 hair and 845 garment dispatches ran one after another, each with a barrier, most with a few
+  microseconds of work. The GPU waited more than it worked.
+
+What engines do:
+
+- Indiana Jones and the Great Circle ([SIGGRAPH 2025, Advances](https://www.advances.realtimerendering.com/s2025/content/Strand%20Hair%20in%20IJGC%20-%20Final%20Slides%20(Post-Conference).pdf)):
+  the strands are in random order, a level of detail is the first part of the buffer with the thickness
+  scaled up, and the budget is about half a segment a pixel.
+- Unreal's grooms ([docs](https://dev.epicgames.com/documentation/en-us/unreal-engine/setting-up-level-of-detail-for-grooms-in-unreal-engine)):
+  Auto mode sets the curve count from the size on screen.
+- Dragon Age: The Veilguard ([EA](https://www.ea.com/technology/news/strand-hair-dragon-age-the-veilguard)):
+  strands thinned out for shadows, hair not simulated off screen.
+- Unreal's Niagara runs the same simulation stage of many emitters side by side between barriers.
+
+Ours:
+
+- **Strands** (`lod_strands_per_pixel` 16): the strands kept cross each pixel of the hair 16 times on
+  average, 1024 at least. One fixed random order (hair cards' strands, guides, followers) makes the
+  first N an even subset; only those are placed, kept off the body, put in the opacity maps, sorted and
+  written. The guides always solve in full and a follower's place comes from its guides alone, so the
+  motion is the same at any count and a returning strand is where it would have been. A returning
+  strand has no motion vector for one frame.
+- **Opacity maps**: no more cells across than the hair has pixels (32 to 256).
+- **Render mesh**: also made with a quarter of the slots, a sixteenth and so on, and the smallest that
+  holds the strands is drawn. The path tracer takes its strand count from these meshes, so its
+  acceleration structure is remade only at those steps, with a fifth of hysteresis.
+- **Sort**: 512 strands at a time in one thread group's shared memory (`MODE_SORT_BLOCK`), so 131,072
+  slots take 45 dispatches instead of 153. The path tracer doesn't blend, so there it isn't sorted.
+- **Waits** (`SolverPassBatch`): every cloth's and hair's passes are collected and run just before the
+  frame is drawn: the first pass of each side by side, one barrier, the second of each, and so on. Cloth
+  runs before hair, so hair resting on a cloth now meets this frame's cloth, not last frame's.
+  `BERLENGA_SOLVERS_ONE_BY_ONE=1` runs them apart, for timing.
+
+Measured on lavapipe with a real groom (119,290 strands) beside every strand drawn, in the same
+frames (`docs/bench/hair_lod`), raster:
+
+| hair on screen | strands drawn | against every strand | average colour |
+|---|---|---|---|
+| 18 px | 1,955 | 47.9 dB | within 0.1 levels |
+| 24 px | 2,606 | 43.2 dB | within 0.1 |
+| 48 px | 5,213 | 37.2 dB (distance LOD alone, 30,000 strands: 38.4) | within 0.2 |
+| back at 96 px after being 20 px | all | 42.3 dB | |
+
+Two copies that both draw every strand differ by 42.4 dB in the same scene: strand collision is not
+repeatable from run to run. Three times the strands (48 a pixel) at 48 px gave the same 37.2 dB, so 16 is
+where more strands stop helping. Growing from 10 to 96 px over 60 frames, no frame changed the picture more than
+0.9 levels RMS beyond what the hair with every strand changed.
+
+Bench: `docs/bench/hair_lod` (`--sweep` for pops, `--back` for the return to full detail),
+`docs/bench/solver_batch`. The 4090's times are still to come.
 
 Bench: `--scene=strands_sim --raster --hair=wind_wavy_far[_nolod]`.
 
