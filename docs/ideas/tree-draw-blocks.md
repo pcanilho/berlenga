@@ -66,6 +66,10 @@ MultiMesh from the node's scale alone. From 64 records the GPU picks per record 
 a block with a biggest scale of 1.15 drew everything 1.15 times finer than asked, on top of each tree's scale. The new
 `MultiMeshInstance3D.lod_record_scale` holds that number and is used only where one level is picked for the whole node.
 
+`RockField3D` had the same habit and uses the new property too. Its shapes are built a unit across, so a group of
+stones under a metre has a biggest scale below 1: counted twice, those drew coarser levels than asked, and groups of
+boulders finer ones.
+
 ## Numbers
 
 Lavapipe (software renderer), 160 m oak stand, one mesh per species, near meshes settled:
@@ -97,5 +101,4 @@ path tracer and go back after. `docs/bench/trees --stands --raster --draws=N` pr
 
 ## Left
 
-- The same scale habit in the rock fields (`RockField3D` sets `lod_bias` to the biggest rock).
 - Shared acceleration structures would let blocks stay whole under the path tracer.

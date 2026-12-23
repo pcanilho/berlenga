@@ -5885,7 +5885,7 @@ void RockField3D::_detail_commit(DetailJob &r_job) {
 		}
 		cell.groups.push_back(grp);
 		cell.instances.push_back(_add_group_instance(mm, dg.library, vis, cs * 0.5, true));
-		cell.instances[cell.instances.size() - 1]->set_lod_bias(MAX(lod_scale, real_t(0.001)));
+		cell.instances[cell.instances.size() - 1]->set_lod_record_scale(MAX(lod_scale, real_t(0.001)));
 	}
 	for (uint32_t ti : single) {
 		_split_tile(cell, ti, true, vis, cs * 0.5);
@@ -6408,8 +6408,8 @@ void RockField3D::_coarse_commit(const Vector3i &p_key, LocalVector<Stone> &ston
 			where[cg.members[k]] = Vector2i(int(cell.groups.size()), k);
 		}
 		// The LOD by each stone's own size: the shapes are built a unit across and each stone's scale lives in its
-		// instance record, which the renderer's LOD choice does not see (it judges the mesh at its built size). The
-		// group's biggest stone as the model scale: it gets exactly the LOD its true size calls for, and no stone a
+		// instance record, which a pick for the whole MultiMesh does not see (it judges the mesh at its built size). The
+		// group's biggest stone as the record scale: it gets exactly the LOD its true size calls for, and no stone a
 		// coarser one than that (the smaller ones in the group stay at least as fine as they need).
 		real_t lod_scale = 0.0;
 		for (const Transform3D &xf : grp.xforms) {
@@ -6417,7 +6417,7 @@ void RockField3D::_coarse_commit(const Vector3i &p_key, LocalVector<Stone> &ston
 		}
 		cell.groups.push_back(grp);
 		MultiMeshInstance3D *gi = _add_group_instance(mm, cg.library, vis, cs * 0.5);
-		gi->set_lod_bias(MAX(lod_scale, real_t(0.001)));
+		gi->set_lod_record_scale(MAX(lod_scale, real_t(0.001)));
 		cell.instances.push_back(gi);
 	}
 	// Collision for the stones big enough to stand on or trip over, near the target.
@@ -7499,7 +7499,7 @@ void RockField3D::_update_close_up(bool p_wait) {
 			mm->set_instance_custom_data(int(k), cd[k]);
 			lod_scale = MAX(lod_scale, kv.value[k].basis.get_scale_abs().x);
 		}
-		mmi->set_lod_bias(MAX(lod_scale, real_t(0.001))); // the LOD by the biggest stone's true size, as the cells
+		mmi->set_lod_record_scale(MAX(lod_scale, real_t(0.001))); // the LOD by the biggest stone's true size, as the cells
 	}
 	if (moss_cushions) {
 		_update_moss(near_xf, near_cd, p_wait);
