@@ -8925,23 +8925,22 @@ static bool _rt_shader_opaque_everywhere(const SceneShaderForwardClustered::Shad
 			!p_shader->uses_discard && !p_shader->uses_alpha && !p_shader->uses_alpha_clip && !p_shader->uses_alpha_antialiasing && !p_shader->uses_depth_prepass_alpha;
 }
 
-// How well a uniform's name fits a surface's own colour: 2 names it outright, 1 may, 0 says nothing, -1 names another.
-static int _rt_albedo_name_score(const StringName &p_name) {
-	const String n = String(p_name).to_lower();
-	for (const char *other : { "emi", "glow", "subsurface", "sss", "backlight", "transmission", "specular", "rim", "detail", "mask", "wet", "dirt", "mud", "snow" }) {
-		if (n.contains(other)) {
+// How well a uniform's name fits the surface itself: 2 names its albedo outright, 1 may, 0 says nothing, -1 names
+// another thing's. By whole words: "primary_color" is no "rim" light's.
+static int _rt_stand_in_name_score(const StringName &p_name) {
+	const PackedStringArray words = String(p_name).to_snake_case().split("_", false);
+	for (const char *other : { "emission", "emissive", "emit", "glow", "subsurface", "sss", "backlight", "transmission", "specular", "rim", "detail", "mask", "wet", "wetness", "dirt", "mud", "snow" }) {
+		if (words.has(other)) {
 			return -1;
 		}
 	}
-	for (const char *own : { "albedo", "diffuse", "base_col", "basecol", "main_tex" }) {
-		if (n.contains(own)) {
-			return 2;
-		}
-	}
-	if (n == "color" || n == "colour" || n == "tint") {
+	const bool color = words.has("color") || words.has("colour") || words.has("col");
+	const bool base = words.has("base") || words.has("main");
+	if (words.has("albedo") || words.has("diffuse") || words.has("basecolor") || (base && (color || words.has("tex") || words.has("texture"))) ||
+			(words.size() == 1 && (color || words[0] == "tint"))) {
 		return 2;
 	}
-	return n.contains("color") || n.contains("colour") || n.contains("base") ? 1 : 0;
+	return color || base ? 1 : 0;
 }
 
 // The look of a custom shader's surface while the default hit group stands in for its own (RTTlasBuilder::_hit_group_fallback_ok()).
@@ -8956,11 +8955,17 @@ static void _rt_infer_stand_in(RID p_material, const SceneShaderRaytracing::Cust
 
 	uint32_t albedo_index = 0;
 	int albedo_score = -1;
+	int normal_score = -2;
+	int roughness_score = -2;
 	for (const SceneShaderRaytracing::TextureUniformInfo &t : p_entry.texture_uniforms) {
 		const bool roughness = t.hint >= Uniform::HINT_ROUGHNESS_R && t.hint <= Uniform::HINT_ROUGHNESS_GRAY;
 		const bool normal = t.hint == Uniform::HINT_NORMAL || t.hint == Uniform::HINT_ROUGHNESS_NORMAL;
-		const int score = t.use_color ? _rt_albedo_name_score(t.name) : -1;
-		if (t.is_global || !(score > albedo_score || (normal && r_mat.normal_texture.index == 0) || (roughness && r_mat.roughness_texture.index == 0))) {
+		if (t.is_global || !(t.use_color || normal || roughness)) {
+			continue;
+		}
+		const int score = _rt_stand_in_name_score(t.name);
+		int &best = normal ? normal_score : (roughness ? roughness_score : albedo_score);
+		if (score <= best) {
 			continue;
 		}
 		const Variant value = material_storage->material_get_param(p_material, t.name);
@@ -8976,6 +8981,7 @@ static void _rt_infer_stand_in(RID p_material, const SceneShaderRaytracing::Cust
 		if (!rd_texture.is_valid()) {
 			continue;
 		}
+		best = score;
 		const uint32_t index = p_bindless->add_texture(rd_texture);
 		if (normal) {
 			r_mat.normal_texture.index = index;
@@ -8985,7 +8991,6 @@ static void _rt_infer_stand_in(RID p_material, const SceneShaderRaytracing::Cust
 			r_mat.roughness_texture.channel = uint32_t(RT_TEXTURE_CHANNEL_RED) + uint32_t(t.hint - Uniform::HINT_ROUGHNESS_R);
 		} else {
 			albedo_index = index;
-			albedo_score = score;
 		}
 	}
 	r_mat.albedo_texture.index = albedo_index;
@@ -9000,7 +9005,7 @@ static void _rt_infer_stand_in(RID p_material, const SceneShaderRaytracing::Cust
 				(u.type != ShaderLanguage::TYPE_VEC3 && u.type != ShaderLanguage::TYPE_VEC4)) {
 			continue;
 		}
-		const int score = _rt_albedo_name_score(kv.key);
+		const int score = _rt_stand_in_name_score(kv.key);
 		if (score > tint_score || (tint && score == tint_score && u.order < tint->order)) {
 			tint = &u;
 			tint_name = kv.key;

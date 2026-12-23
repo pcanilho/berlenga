@@ -724,21 +724,24 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	BAD_P="^ERROR:|SCRIPT ERROR|SHADER ERROR|$FATAL_RE"
 	bench_snapshot docs/bench/pending_hit_groups
 	h_fail=""
-	for skip in "" all; do
-		log="$OUT/smoke_pending_hit_groups_${skip:-own}.log"
-		args="--out=$OUT/smoke_pending_hit_groups.png"; [ -n "$skip" ] && args="--compare=$OUT/smoke_pending_hit_groups.png"
+	# Then: fog switched off asks for another pipeline, and the frames until it is built were drawn raster (54 s there).
+	for run in own all fog; do
+		log="$OUT/smoke_pending_hit_groups_$run.log"
+		skip=""; args="--out=$OUT/smoke_pending_hit_groups.png"
+		[ $run = all ] && skip=all && args="--compare=$OUT/smoke_pending_hit_groups.png"
+		[ $run = fog ] && args="--fog"
 		launch_watched 900 600 "$log" "$BAD_P" "" env VK_ICD_FILENAMES=$ICD BERLENGA_RT_SKIP_HIT_GROUPS=$skip xvfb-run -a "$GODOT" --path docs/bench/pending_hit_groups \
 			--audio-driver Dummy --rendering-driver vulkan --fixed-fps 30 --resolution 320x64 -- "$args"
 		rc=$?
 		grep '^pending_hit_groups' "$log"
-		{ [ $rc -eq 0 ] && grep -q '^PENDING_HIT_GROUPS done PASS' "$log"; } || h_fail="$h_fail ${skip:-own}(rc=$rc)"
+		{ [ $rc -eq 0 ] && grep -q '^PENDING_HIT_GROUPS done PASS' "$log"; } || h_fail="$h_fail $run(rc=$rc)"
+		[ $run = own ] || grep -q '^pending_hit_groups' "$log" || h_fail="$h_fail $run:nothing_compared"
 	done
-	grep -q '^pending_hit_groups' "$log" || h_fail="$h_fail nothing_compared"
 	bench_restore docs/bench/pending_hit_groups
 	if [ -n "$h_fail" ]; then
 		result FAIL "smoke pending hit groups:$h_fail (see $OUT/smoke_pending_hit_groups_*.log)"
 	else
-		result PASS "smoke pending hit groups (the stand-in keeps each surface's texture and colour)"
+		result PASS "smoke pending hit groups (the stand-in keeps each surface's look, and tracing goes on when fog goes)"
 	fi
 fi
 
