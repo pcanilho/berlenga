@@ -1482,6 +1482,10 @@ bool SceneShaderRaytracing::emissive_pool_enabled() {
 	return enabled;
 }
 
+uint32_t SceneShaderRaytracing::light_grid_flags(uint32_t p_rt_flags) {
+	return path_camera_flags(p_rt_flags) | (3u << RT_SAMPLE_MODE_SHIFT);
+}
+
 // Scene-feature prediction (docs/ideas/pipeline-precompilation.md, "Cold start: link once").
 
 static void _pt_pipeline_log(const char *p_what, uint32_t p_rt_flags, const String &p_rest);
