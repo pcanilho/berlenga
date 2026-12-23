@@ -314,6 +314,10 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	uses_vertex_time = gen_code.uses_vertex_time;
 	uses_fragment_time = gen_code.uses_fragment_time;
 	set_shadow_inputs(gen_code, code, !mesh_cull_safe, (uses_discard && !discard_only_camera_cutout) || uses_alpha_clip || uses_alpha);
+	if (declares_displacement_max) {
+		// The vertex template lowers the relief near the main camera (displacement_fade()), whatever vertex() reads.
+		shadow_inputs.insert(SNAME("MAIN_CAM_INV_VIEW_MATRIX"));
+	}
 	uses_normal |= uses_normal_map;
 	uses_normal |= uses_bent_normal_map;
 	uses_tangent |= uses_normal_map;
