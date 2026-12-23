@@ -14,9 +14,10 @@ extends Node3D
 #   --look=E,N,H   the point it looks at
 #   --fov=DEG      vertical field of view (default 50)
 #   --variants=N   shapes grown per tree species and form (default 3; 1 for software-renderer previews)
-#   --tree-range=M draw the surveyed trees whole out to M (the far trees know nothing of the survey)
+#   --tree-range=M draw range of whole trees (default: each species' own)
+#   --stream=M     radius trees are placed whole in (default 300; 0 places them all); far trees stand past it
 #   --buildings=0  leave out the buildings (swisstopo_buildings.py)
-#   --backdrop=0   leave out the far ground (swisstopo_backdrop.py); --far-trees=0 its trees; --far-tree-range=M
+#   --backdrop=0   leave out the far ground (swisstopo_backdrop.py); --far-trees=0 its trees
 #   --trees=0      leave the surveyed trees out; --lines=0 the breaklines; --paint=0 the road paint (for timing)
 
 var kv := {}
@@ -224,8 +225,6 @@ func _trees(trees: Array, area: Rect2, ground: Landscape3D, tree_range: float, t
 		g.seed = 7 + k
 		g.set_preset(PRESETS[parts[0]])
 		var sp: PlantSpecies = g.make_species(parts[1] == "stand", int(kv.get("variants", "3")))
-		# The far trees are drawn from the field's own canopy rules, which know nothing of the survey: a view across
-		# the lake draws the surveyed trees whole out to this range instead.
 		if tree_range > 0.0:
 			sp.visibility_range = tree_range
 		species.append(sp)
@@ -239,16 +238,22 @@ func _trees(trees: Array, area: Rect2, ground: Landscape3D, tree_range: float, t
 	var names := keys
 	print("REAL_PLACE trees: %d placed as %s" % [survey.get_count(), names])
 	survey.complete = true
-	survey.area = area
+	# The plant map is square: the survey is complete over all of it, or the site rules would grow trees past the box.
+	var side := maxf(area.size.x, area.size.y)
+	survey.area = Rect2(area.get_center() - Vector2(side, side) * 0.5, Vector2(side, side))
 	var vf := VegetationField3D.new()
 	vf.populate_on_ready = false
 	vf.far_volume = false
 	vf.tile_size = tile
+	# Whole trees round the camera; past them the far trees stand at the surveyed places, out to the skyline.
+	vf.stream_radius = float(kv.get("stream", "300"))
+	vf.far_trees_range = 9000.0
 	var b := Biome.new()
 	b.species = species
 	vf.biome = b
 	vf.plant_survey = survey
 	add_child(vf)
+	vf.stream_target = vf.get_path_to(cam)
 	var dm := TerrainDataMap3D.new()
 	dm.size = maxf(area.size.x, area.size.y)
 	dm.resolution = 512
@@ -290,7 +295,7 @@ func _backdrop(dir: String) -> void:
 	far_land.camera = far_land.get_path_to(cam)
 	far_land.rebuild()
 	if kv.get("trees", "1") != "0" and kv.get("far-trees", "1") != "0":
-		far_field = _trees(bd["trees"], area, far_land, float(kv.get("far-tree-range", "9000")), 128.0)
+		far_field = _trees(bd["trees"], area, far_land, float(kv.get("tree-range", "0")), 128.0)
 		maps[far_field].publish_shader_globals = false  # the place's own map serves the scene's shaders
 
 # The buildings (tools/survey/swisstopo_buildings.py), when the data has them: surveyed shapes with roof colours from the
@@ -369,7 +374,22 @@ func _shots(out: String) -> void:
 	await get_tree().physics_frame
 	for vf in maps:
 		maps[vf].bake()
-		vf.populate()
+		if kv.get("stream", "300") == "0":
+			vf.populate()
+			continue
+		vf.streaming = true
+		vf.stream_budget_msec = 500.0
+	# Nothing drawn while the trees are placed: a software renderer spends most of its time on frames nobody sees.
+	get_viewport().disable_3d = true
+	var t0 := Time.get_ticks_msec()
+	var idle := 0
+	while idle < 20 and Time.get_ticks_msec() - t0 < 900000:
+		await get_tree().process_frame
+		idle = idle + 1 if maps.keys().all(func(vf): return not vf.streaming or vf.is_stream_idle()) else 0
+	get_viewport().disable_3d = false
+	for vf in maps:
+		vf.stream_budget_msec = 2.0
+		print("REAL_PLACE far trees %d, placed in %d s" % [vf.get_far_tree_count(), (Time.get_ticks_msec() - t0) / 1000])
 	for mode in String(kv.get("modes", "raster,pt")).split(","):
 		env.pathtracing_enabled = mode == "pt"
 		env.pathtracing_samples_per_pixel = spp if mode == "pt" else 1
