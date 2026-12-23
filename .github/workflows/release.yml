@@ -23,6 +23,10 @@ on:
         description: Leave the macOS build out (for when hosted macOS runners are unavailable)
         type: boolean
         default: false
+      windows_editor_only:
+        description: Build-only runs build the Windows editor and nothing else (for a quick test on a PC)
+        type: boolean
+        default: false
       mac_runner:
         description: "Machine for the macOS and iOS jobs: hosted (GitHub's macOS runners) or self-hosted (a registered runner labelled self-hosted + macOS, to unblock when hosted Macs are unavailable)"
         type: choice
@@ -275,7 +279,7 @@ jobs:
     permissions:
       contents: read
     needs: [check, phone-sdk]
-    if: ${{ !inputs.skip_macos }}
+    if: ${{ !inputs.skip_macos && !inputs.windows_editor_only }}
     name: PhysX SDKs (${{ matrix.platform }})
     # Without it the Apple builds make the SDKs themselves.
     continue-on-error: true
@@ -330,7 +334,7 @@ jobs:
     permissions:
       contents: read
     needs: [check, phone-sdk, apple-sdk]
-    if: ${{ !inputs.skip_macos }}
+    if: ${{ !inputs.skip_macos && !inputs.windows_editor_only }}
     # GitHub's Intel Macs: its Apple Silicon ones (macos-26) are short of capacity and often never start a job.
     # Xcode builds arm64 there as well, so the binaries stay universal.
     runs-on: ${{ needs.check.outputs.mac_runner == 'self-hosted' && fromJSON('["self-hosted", "macOS"]') || 'macos-26-intel' }}
@@ -440,6 +444,7 @@ jobs:
     permissions:
       contents: read
     needs: check
+    if: ${{ !inputs.windows_editor_only }}
     name: linux (${{ matrix.arch }}${{ matrix.precision == 'double' && ', double' || '' }})
     strategy:
       fail-fast: false
@@ -540,6 +545,7 @@ jobs:
     permissions:
       contents: read
     needs: check
+    if: ${{ !inputs.windows_editor_only }}
     name: template (${{ matrix.b.platform }} ${{ matrix.b.arch }} ${{ matrix.b.target }}${{ matrix.precision == 'double' && ' double' || '' }})
     strategy:
       fail-fast: false
@@ -729,7 +735,7 @@ jobs:
     permissions:
       contents: read
     needs: check
-    if: (!inputs.build_only || inputs.platform_templates || inputs.apple_check || !inputs.skip_macos)
+    if: (!inputs.windows_editor_only && (!inputs.build_only || inputs.platform_templates || inputs.apple_check || !inputs.skip_macos))
     name: PhysX SDKs (Android) and Flow shader headers
     # Without it the Android legs build the SDKs themselves and macOS and iOS ship without Flow.
     continue-on-error: true
@@ -905,7 +911,7 @@ jobs:
     permissions:
       contents: read
     needs: [check, phone-sdk, apple-sdk]
-    if: ${{ !inputs.skip_macos && (!inputs.build_only || inputs.platform_templates || inputs.apple_check) }}
+    if: ${{ !inputs.skip_macos && !inputs.windows_editor_only && (!inputs.build_only || inputs.platform_templates || inputs.apple_check) }}
     name: template (${{ matrix.platform }})
     strategy:
       fail-fast: false
