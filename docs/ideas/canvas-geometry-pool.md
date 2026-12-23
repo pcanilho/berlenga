@@ -23,8 +23,9 @@ street scene, this was about 40% of the time spent on queued server calls, befor
 
 `CanvasGeometryPool` (`renderer_rd/storage_rd/canvas_geometry_pool.h`): pages of 256 KB of vertices and 128 KB of
 indices, first-fit ranges in each (`DeferredRangeAllocator`), and a copy in memory. Making a polygon takes a range and
-writes to the copy; the bytes written since the last frame go to the GPU in one update per page, before the first canvas
-of the frame. Freed ranges are reused at once, with no wait for the frames in flight: the update is a command on the
+writes to the copy; the ranges written since the last frame go to the GPU in one command per page
+(`RenderingDevice::buffer_update_ranges()`), before the first canvas of the frame. Ranges within 1 KB of each other are
+one copy; what lies between others is not sent, so a few shapes redrawn among many still ones cost their own bytes. Freed ranges are reused at once, with no wait for the frames in flight: the update is a command on the
 GPU's timeline, ordered by the render graph after the draws that read the old bytes.
 
 A polygon binds its range with `draw_list_bind_vertex_buffers_format()` and `draw_list_bind_index_buffer()` (new, a range
