@@ -597,7 +597,40 @@ Simulated (1,181 pages, 900 slots, 16,200 asking cells a readback spread log-nor
 | 0.9 | 0.02 | 91.1%, 95.6%, 97.2% |
 | 0.9, and 0.5 once unseen for five readbacks | 0.03 | 96.9%, 98.3%, 98.3% |
 
-Built: the last. The bake pass is then free with a still camera, whatever the pool's size.
+Built: the last. It holds for asks spread that way only: a hard case (4090, still camera, relief on, the eye a hand's
+width from a cliff) kept baking ten pages a frame, 13 ms. Its asks have a far longer tail: 594 pages serve 99% of the asking cells, 700 more the
+last hundredth, each seen by a cell now and then. No average ranks those, and every time one shows up it is worth more
+than one that has not for a while.
+
+What others do with a pool too small for the view: a current engine's docs (its 5.9 manual, "Virtual Texture Memory
+Pools") lower the detail of every page at once (a residency mip bias) or grow the pool, up to a cap. Both are for a cache
+whose miss shows a blurry page. Here a miss shows the exact picture and costs the blend's time, so a page is worth its
+place when that time comes to more than its bake: rent or buy (ski rental), the rule that costs at most twice the best
+choice made knowing the future. Baking a texel and blending a pixel cost about the same (17.6 and 13.5 ns on the 4090).
+
+Built: with every place taken by a page that is asked for, another one gets in once the pixels it missed come to a slot's
+texels (272 x 272), or come fast enough to do so within the 90 frames an ask is remembered. Places nobody asks for are
+taken at once, as before. Simulated with that log's spread (1,300 pages asked for, 819 places, 6,700 asking cells):
+
+| Rule | Bakes a frame, still | Pixels held, still | Held 0, 4, 40, 80 readbacks after 30% of the view changes | Bakes for that change |
+| --- | --- | --- | --- | --- |
+| Rank, fade 0.75 (the 4090's log: about 10) | 13.2 | 99.6% | 89%, 99%, 99.6%, 99.6% | 5,071 |
+| Rank, fade 0.9 and 0.5 | 11.2 | 99.6% | 89%, 99%, 99.6%, 99.6% | 4,485 |
+| The same, and a place must pay for its bake | 0.06 | 99.7% | 89%, 92%, 93%, 99.7% | 289 |
+
+The same close-up path traced, relief off (same day's log: 1,650 pages asked for, 391 of them serving 99% of
+20,660 asking cells) baked its whole budget of 16 pages every frame, 15 ms. Simulated with that spread, and with some of
+the pages leaving the view at every readback:
+
+| View | Bakes a frame, rank (the log: 16) | Bakes a frame, paying | Pixels held, rank and paying |
+| --- | --- | --- | --- |
+| Still | 15.9 | 0.01 | 99.8%, 99.8% |
+| 0.2% of the pages leave a readback | 15.8 | 0.8 | 99.8%, 99.7% |
+| 1% | 15.4 | 2.9 | 99.7%, 99.4% |
+| 3% | 16.0 | 5.3 | 99.5%, 97.7% |
+
+So the rule holds where the asks are far more than the places, without a larger pool: 900 places hold what 99.8% of the
+pixels read, the rest take the blend. How many pages a view from standing height asks for is not measured yet.
 
 ### Cheaper terrain hits for path-traced bounces (8 Dec)
 

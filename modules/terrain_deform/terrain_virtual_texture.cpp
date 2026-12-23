@@ -276,7 +276,6 @@ void TerrainVirtualTexture::_side_range(const Rect2 &p_rect, float *r_lo, float 
 // bits, 0 no request) and kept while asked for within the last FEEDBACK_KEEP frames: each readback samples one
 // pixel in 64, so a page seen by a few cells may miss a readback or two.
 void TerrainVirtualTexture::_feedback_take(int p_base) {
-	static constexpr uint64_t FEEDBACK_KEEP = 90;
 	PageFeedbackRD *pf = PageFeedbackRD::get_singleton();
 	if (!pf) {
 		feedback_active = false;
@@ -337,6 +336,21 @@ void TerrainVirtualTexture::_feedback_take(int p_base) {
 			e.seen = frame;
 		}
 		if (cells > 0) {
+			// What the pages not held cost since the readback before this one.
+			const uint64_t frames = CLAMP(frame - feedback_data_frame, uint64_t(1), uint64_t(4));
+			for (const KeyValue<uint64_t, int> &kv : hits) {
+				const uint64_t pixels = uint64_t(kv.value) * FEEDBACK_CELL_PIXELS * frames;
+				_missed_add(kv.key, pixels, frames);
+				if (relief && _key_side(kv.key) < 0) {
+					Vector2i p = _key_page(kv.key);
+					for (int l = _key_level(kv.key) + 1; l < MIN(_key_level(kv.key) + 1 + RELIEF_PARENTS, p_base); l++) {
+						p = Vector2i(p.x >> 1, p.y >> 1);
+						_missed_add(_key(l, p), pixels, frames);
+					}
+				}
+			}
+		}
+		if (cells > 0) {
 			feedback_cells = cells;
 			feedback_cells_held = cells_held;
 			feedback_data_frame = frame;
@@ -351,8 +365,43 @@ void TerrainVirtualTexture::_feedback_take(int p_base) {
 	for (uint64_t k : gone) {
 		feedback_keys.erase(k);
 	}
+	gone.clear();
+	for (const KeyValue<uint64_t, MissedEntry> &kv : missed) {
+		if (resident.has(kv.key) || frame - kv.value.seen > FEEDBACK_KEEP) {
+			gone.push_back(kv.key);
+		}
+	}
+	for (uint64_t k : gone) {
+		missed.erase(k);
+	}
 	// No terrain requests lately (the path tracer draws no colour pass, or no ground in view): the distance rule.
 	feedback_active = feedback_data_frame > 0 && frame - feedback_data_frame <= FEEDBACK_KEEP && !feedback_keys.is_empty();
+}
+
+void TerrainVirtualTexture::_missed_add(uint64_t p_key, uint64_t p_pixels, uint64_t p_frames) {
+	if (resident.has(p_key)) {
+		return;
+	}
+	MissedEntry &e = missed[p_key];
+	if (e.since == 0) {
+		e.since = frame - MIN(p_frames, frame - 1);
+	}
+	e.pixels += p_pixels;
+	e.seen = frame;
+}
+
+// Whether a page not held has earned a bake that costs another asked-for page its place. The bake shades each texel of
+// the slot with the same blend a pixel without the page runs (4090, 23 Dec 2026: 1.3 ms a page, 17.6 ns a texel, against
+// 13.5 ns a pixel of the ground pass). It pays once the pixels it missed come to as many (rent or buy, which never costs
+// more than twice the best choice made knowing what comes), or when they come so fast that they will within the time an
+// ask is remembered.
+bool TerrainVirtualTexture::_missed_pays(uint64_t p_key) const {
+	const MissedEntry *e = missed.getptr(p_key);
+	if (!e) {
+		return false;
+	}
+	const uint64_t bake = uint64_t(SLOT) * SLOT;
+	return e->pixels >= bake || e->pixels * FEEDBACK_KEEP >= bake * MAX(frame - e->since, uint64_t(1));
 }
 
 void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p_world, const Transform3D &p_camera, const Projection &p_projection, real_t p_viewport_height, real_t p_render_scale) {
@@ -365,6 +414,7 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 	if (paused) {
 		feedback_active = false;
 		feedback_keys.clear();
+		missed.clear();
 		if (published_ready) {
 			published_ready = false;
 			RS::get_singleton()->call_on_render_thread(callable_mp(gpu.ptr(), &TerrainVirtualTextureGPU::frame).bind(gpu, PackedInt32Array(), PackedFloat64Array(), PackedByteArray(), 0, PackedFloat32Array(), PackedFloat32Array(), p_scenario, p_material, Vector3i(atlas_pages, levels, compress), false, published_params2));
@@ -731,6 +781,10 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 	const int budget = !(gpu->is_created() && bake_ready) || sun_wait ? 0 : ready ? bake_budget
 																				  : MAX(bake_budget, int(missing.size()));
 	int baked = 0;
+	// Every held page is asked for: from here on a page takes a place only if it pays for its bake. The tail of the asks
+	// is long (300 pages for the last hundredth of the pixels), seen by a pixel in 64 now and then: ranked by such counts
+	// alone, those pages traded places without end, ten bakes a frame with the camera still.
+	bool all_asked = false;
 	bool full = false; // no slot for a missing page: none for any worth less either (the list is by worth)
 	for (uint32_t i = 0; i < missing.size() && baked < budget; i++) {
 		const uint64_t k = want_keys[uint32_t(missing[i].y)];
@@ -745,6 +799,8 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 		} else if (!free_slots.is_empty()) {
 			slot = free_slots[free_slots.size() - 1];
 			free_slots.resize(free_slots.size() - 1);
+		} else if (all_asked && missing[i].x >= 0.0f && !_missed_pays(k)) {
+			continue;
 		} else {
 			// The least recently wanted page not wanted now (never the coarsest level's).
 			uint64_t oldest = frame;
@@ -771,6 +827,12 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 				// holds, a break here left every page baked while the ground streamed in coarse never rebaked.
 				full = true;
 				continue;
+			}
+			if (feedback_active && slots[slot].used == frame && slots[slot].priority <= 1.0f) {
+				all_asked = true;
+				if (missing[i].x >= 0.0f && !_missed_pays(k)) { // the coarsest level's always come
+					continue;
+				}
 			}
 			const int ol = _key_level(slots[slot].key);
 			if (_key_side(slots[slot].key) >= 0) {
