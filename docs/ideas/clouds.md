@@ -2295,10 +2295,12 @@ Two techniques, both leaving the image as it is:
   same instructions in the same turn instead of waiting for each other.
 - **A second version of the shader for the usual sky** (`rendering/environment/sky/specialized_compute` and the shading
   language's `hint_specialize`). Two thirds of the density's code serves storms, lake-effect bands, density effectors
-  and scud, which a fair sky does not have; branches skip it, but it sits between the parts that run. The engine compiles
+  and scud, which most skies do not have; branches skip it, but it sits between the parts that run. The engine compiles
   the compute passes again with the hinted uniforms as constants at their defaults, so the driver drops it, and uses that
   version while a material has them all there. A storm switches back to the general version by itself, with no
-  compilation to wait for. Specialising shaders on the uniform values they mostly run with: Crawford and O'Boyle,
+  compilation to wait for. A passing shower stays in the small version: it has no tower, anvil or shelf, so what only
+  deep storms have is gated by its own uniform (`cloud_storm_deep_count`). With that, clear air between the clouds is also
+  passed before the shape noise under a shower, as it already was without one. Specialising shaders on the uniform values they mostly run with: Crawford and O'Boyle,
   "Specialization Opportunities in Graphical Workloads", PACT 2019; the general version standing in until the small one
   has compiled is how ubershaders are used (Godot 4.4's own, Dolphin 2017).
 

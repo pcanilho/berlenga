@@ -3109,6 +3109,11 @@ void WeatherSkyMaterial::set_cloud_state(const WeatherClouds::State &p_state) {
 	rs->material_set_param(m, "cloud_evolve", p_state.evolve);
 	rs->material_set_param(m, "cloud_churn", Vector3(p_state.shift.x, p_state.shift.y, p_state.rise_detail));
 	rs->material_set_param(m, "cloud_storm_count", p_state.storm_count);
+	bool deep_storms = false; // cloud_storm_deep_count: more than showers (WeatherClouds' GLSL)
+	for (int i = 0; i < p_state.storm_count; i++) {
+		deep_storms = deep_storms || p_state.storm_deep[i] > 0.0f || p_state.storm_outflow[i] > 0.0f;
+	}
+	rs->material_set_param(m, "cloud_storm_deep_count", deep_storms ? p_state.storm_count : 0);
 	PackedVector4Array storms;
 	storms.resize(WeatherClouds::MAX_STORMS);
 	for (int i = 0; i < WeatherClouds::MAX_STORMS; i++) {
