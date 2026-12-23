@@ -205,7 +205,7 @@ void PlantGenerator::_add_leaf(Surface p_surface, const Transform3D &p_base, con
 		}
 		const Vector3 x = f.get_column(0);
 		const Vector3 y = f.get_column(1);
-		const float wind = MIN(1.0f, p_wind_base + (1.0f - p_wind_base) * t);
+		const float wind = _wind_weight(p_wind_base, t);
 		const float ao = p_ao * (0.75f + 0.25f * t);
 		Vector3 row[3] = { p - x * side_hw[0] + y * (p_leaf.fold * side_hw[0]), p, p + x * side_hw[1] + y * (p_leaf.fold * side_hw[1]) };
 		float dead_tip = dieback > 0.0f ? Math::smoothstep(1.0f - dieback, 1.0f - dieback * 0.6f, t) : 0.0f;
@@ -264,7 +264,7 @@ Transform3D PlantGenerator::_add_stem(const Transform3D &p_base, float p_length,
 	for (int i = 0; i <= n; i++) {
 		const float t = float(i) / n;
 		const float r = Math::lerp(p_r0, p_r1, t);
-		const float wind = MIN(1.0f, p_wind_base + (1.0f - p_wind_base) * t);
+		const float wind = _wind_weight(p_wind_base, t);
 		for (int s = 0; s < sides; s++) {
 			const float a = s * Math::TAU / sides;
 			b.verts.push_back(p + (f.get_column(0) * Math::cos(a) + f.get_column(1) * Math::sin(a)) * r);
@@ -308,7 +308,7 @@ void PlantGenerator::_add_head(Surface p_surface, const Transform3D &p_base, flo
 			const float a = s * Math::TAU / sectors;
 			b.verts.push_back(p_base.origin + (f.get_column(0) * Math::cos(a) + f.get_column(1) * Math::sin(a)) * rad + f.get_column(2) * h);
 			b.uvs.push_back(Vector2(float(s) / sectors, u));
-			b.uv2s.push_back(Vector2(1.0f, 0.0f));
+			b.uv2s.push_back(Vector2(_wind_weight(1.0f, u), 0.0f));
 			b.colors.push_back(p_tint);
 		}
 	}
@@ -1748,7 +1748,7 @@ void PlantGenerator::_add_stem_along(const LocalVector<Transform3D> &p_frames, f
 	for (int i = 0; i <= n; i++) {
 		const float t = float(i) / n;
 		const float r = Math::lerp(p_r0, p_r1, t);
-		const float wind = MIN(1.0f, p_wind_base + (1.0f - p_wind_base) * t);
+		const float wind = _wind_weight(p_wind_base, t);
 		const Basis f = p_frames[i].basis.orthonormalized();
 		for (int s = 0; s < sides; s++) {
 			const float a = s * Math::TAU / sides;
@@ -8286,11 +8286,11 @@ struct MakeSetJob {
 // a later launch loads the same meshes, textures and species instead of growing them again. A set is stored as a
 // binary resource file (the engine's own .res: shared sub-resources once, images and mesh arrays as raw bytes), its
 // bytes kept by the cache, compressed. Bump the stage name when what a set holds changes shape without a rebuild.
-const char *SET_STAGE = "plant_sets_v27"; // v27: tree meshes draw by their own levels, not a cluster hierarchy (ArrayMesh.cluster_lod); v26: far trees and shrubs carry shadow levels (far-plant-shadow-levels.md; v25 on another branch); v24: leaf card levels carry the distance their cards are shrunk away by; v23: impostors with coverage-weighted colour mips and a hashed cut; v22: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v21 on its own branch); v20: six evergreens to measured crowns (trees.md 8o); v19: tree crowns by measured light and outline (trees.md 8n; v18 on main); v18: bamboo twig parts read their owner record's instance state (v17 on main); v17: plant levels keep their cover (width-keeping stems, forest-followups-dx12-hpg-mlas.md proposal 1); v16: ray cards between the shoots and the planes (mega-geometry-forest.md step 5d); v15: ray planes two-sided with the crown's own shade, crown tone from shader defaults (v13 on that branch); v14: tree rigs carry RIG_ATTACH (branches ride their parent's bend as far as the fork); v13 taken by a branch; v12: rigged trees carry tree_bone_reach (TreeWind3D motion bounds); v11: bamboo twigs as instanced parts by default; v10: part MultiMeshes keep rt_merged (MultiMesh.rt_merged); v9: tree far meshes as instanced shoots, thinned with distance; v8: part shaders read ASSEMBLY_MATRIX (mesh parts under MultiMesh records); v7: tree far meshes carry the shoots' part materials (trees.md 9j); v6: tree shaders keyed for sharing, TreeGenerator stands (v5: mesh stats metadata; v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
+const char *SET_STAGE = "plant_sets_v28"; // v28: impostors carry the crown's shade again, and every part of a plant the wind weight of its stem where it hangs; v27: tree meshes draw by their own levels, not a cluster hierarchy (ArrayMesh.cluster_lod); v26: far trees and shrubs carry shadow levels (far-plant-shadow-levels.md; v25 on another branch); v24: leaf card levels carry the distance their cards are shrunk away by; v23: impostors with coverage-weighted colour mips and a hashed cut; v22: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v21 on its own branch); v20: six evergreens to measured crowns (trees.md 8o); v19: tree crowns by measured light and outline (trees.md 8n; v18 on main); v18: bamboo twig parts read their owner record's instance state (v17 on main); v17: plant levels keep their cover (width-keeping stems, forest-followups-dx12-hpg-mlas.md proposal 1); v16: ray cards between the shoots and the planes (mega-geometry-forest.md step 5d); v15: ray planes two-sided with the crown's own shade, crown tone from shader defaults (v13 on that branch); v14: tree rigs carry RIG_ATTACH (branches ride their parent's bend as far as the fork); v13 taken by a branch; v12: rigged trees carry tree_bone_reach (TreeWind3D motion bounds); v11: bamboo twigs as instanced parts by default; v10: part MultiMeshes keep rt_merged (MultiMesh.rt_merged); v9: tree far meshes as instanced shoots, thinned with distance; v8: part shaders read ASSEMBLY_MATRIX (mesh parts under MultiMesh records); v7: tree far meshes carry the shoots' part materials (trees.md 9j); v6: tree shaders keyed for sharing, TreeGenerator stands (v5: mesh stats metadata; v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
 // One generator's variants (generate_variants called on its own, as scenes and benches build their species), keyed by
 // the generator's stored properties and the count (docs/ideas/scene-cache.md). Not inside a set job: the set is the
 // piece there.
-const char *VARIANTS_STAGE = "plant_variants_v24"; // v24: tree meshes draw by their own levels, not a cluster hierarchy; v23: far trees and shrubs carry shadow levels (v22 on another branch); v21: leaf card levels carry the distance their cards are shrunk away by; v20: impostors with coverage-weighted colour mips and a hashed cut; v19: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v18 on its own branch); v17: six evergreens to measured crowns (trees.md 8o); v16: tree crowns by measured light and outline (trees.md 8n; v15 on main); v15: bamboo twig parts read their owner record's instance state (v14 on main); v14: plant levels keep their cover; v13: ray cards; v12: ray planes two-sided with the crown's own shade (v10 on that branch); v11: tree rigs carry RIG_ATTACH; v10 taken by a branch; v9: rigged trees carry tree_bone_reach; v8: bamboo twigs as instanced parts by default; v7: part MultiMeshes keep rt_merged; v6: tree far meshes as instanced shoots; v5: part shaders read ASSEMBLY_MATRIX; v4: mesh stats metadata (v3: stored tree sources; v2: shadow texel levels).
+const char *VARIANTS_STAGE = "plant_variants_v25"; // v25: as sets v28; v24: tree meshes draw by their own levels, not a cluster hierarchy; v23: far trees and shrubs carry shadow levels (v22 on another branch); v21: leaf card levels carry the distance their cards are shrunk away by; v20: impostors with coverage-weighted colour mips and a hashed cut; v19: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v18 on its own branch); v17: six evergreens to measured crowns (trees.md 8o); v16: tree crowns by measured light and outline (trees.md 8n; v15 on main); v15: bamboo twig parts read their owner record's instance state (v14 on main); v14: plant levels keep their cover; v13: ray cards; v12: ray planes two-sided with the crown's own shade (v10 on that branch); v11: tree rigs carry RIG_ATTACH; v10 taken by a branch; v9: rigged trees carry tree_bone_reach; v8: bamboo twigs as instanced parts by default; v7: part MultiMeshes keep rt_merged; v6: tree far meshes as instanced shoots; v5: part shaders read ASSEMBLY_MATRIX; v4: mesh stats metadata (v3: stored tree sources; v2: shadow texel levels).
 thread_local bool in_set_job = false;
 BinaryMutex set_save_mutex; // The saver names shared sub-resources (the plant shaders) as it writes: one at a time.
 
@@ -9111,12 +9111,15 @@ void vertex() {
 	bool prev_st = INSTANCE_STATE_PREVIOUS_VALID;
 	vec3 rest_v = (part_m * vec4(VERTEX, 1.0)).xyz;
 	vec3 rest_n = normalize(mat3(part_m) * NORMAL);
+	// The part moves as its stem does where it hangs: the record's weight (PlantGenerator::wind_joint).
+	vec2 PLANT_UV2 = vec2(UV2.x * INSTANCE_CUSTOM.x, UV2.y);
 #else
 	// Per-plant values from instance_state() when this frame's pass wrote them, else worked out here.
 	bool st = INSTANCE_STATE_VALID;
 	bool prev_st = INSTANCE_STATE_PREVIOUS_VALID;
 	vec3 rest_v = VERTEX;
 	vec3 rest_n = NORMAL;
+	vec2 PLANT_UV2 = UV2;
 #endif
 	// The path tracer's any-hit (IN_ANY_HIT: a shadow ray through the leaves, which it lets through by their colour and
 	// back light) needs only the plant's tone and light here: the hit is already where raster draws it, so none of the
@@ -9142,7 +9145,7 @@ void vertex() {
 	}
 	if (!IN_ANY_HIT) {
 		vec3 n = rest_n;
-		vec3 pose = plant_pose(rest_v, n, TIME, st, INSTANCE_STATE_0, INSTANCE_STATE_1, INSTANCE_STATE_2, MAIN_CAM_INV_VIEW_MATRIX[3].xyz, PLANT_M, PLANT_CUSTOM0, UV2, PLANT_C);
+		vec3 pose = plant_pose(rest_v, n, TIME, st, INSTANCE_STATE_0, INSTANCE_STATE_1, INSTANCE_STATE_2, MAIN_CAM_INV_VIEW_MATRIX[3].xyz, PLANT_M, PLANT_CUSTOM0, PLANT_UV2, PLANT_C);
 		v_world = (PLANT_M * vec4(pose, 1.0)).xyz;
 		v_geo_n = normalize(mat3(PLANT_M) * n);
 #ifdef PLANT_PARTS
@@ -9159,7 +9162,7 @@ void vertex() {
 		// Last frame's position in this one call (step 3g), from last frame's half of the state and camera.
 		if (PREVIOUS_VERTEX_WANTED) {
 			vec3 prev_n = rest_n;
-			vec3 prev = plant_pose(rest_v, prev_n, PREV_TIME, prev_st, INSTANCE_STATE_PREVIOUS_0, INSTANCE_STATE_PREVIOUS_1, INSTANCE_STATE_PREVIOUS_2, PREVIOUS_MAIN_CAM_INV_VIEW_MATRIX[3].xyz, PLANT_M, PLANT_CUSTOM0, UV2, PLANT_C);
+			vec3 prev = plant_pose(rest_v, prev_n, PREV_TIME, prev_st, INSTANCE_STATE_PREVIOUS_0, INSTANCE_STATE_PREVIOUS_1, INSTANCE_STATE_PREVIOUS_2, PREVIOUS_MAIN_CAM_INV_VIEW_MATRIX[3].xyz, PLANT_M, PLANT_CUSTOM0, PLANT_UV2, PLANT_C);
 #ifdef PLANT_PARTS
 			prev = (part_inv * vec4(prev, 1.0)).xyz;
 #endif
@@ -10350,6 +10353,233 @@ static Color _cured_leaf_color(const Color &p_leaf, float p_dead) {
 	return c;
 }
 
+// The main bend turns every vertex about its organ's foot by lean times weight (plant_pose()), so a part stays on its
+// stem only with the stem's own weight at the joint, and keeps its shape only with one weight all along. The builders
+// give each part a weight of its own (_add_stem()'s and _add_leaf()'s base weights), which opened joints by centimetres
+// in a breeze; here each part takes its parent's motion at the joint, as Pivot Painter 2 and SpeedTree hang a leaf on
+// its twig and a twig on its branch. Parents are found from the geometry: parts are grown on their stem's axis.
+void PlantGenerator::_join_wind() {
+	if (preset == PRESET_BAMBOO || is_silk(preset)) {
+		return; // Bamboo sets them as it grows (wind_joint); a web's threads are tied at both ends.
+	}
+	struct Stem {
+		int surface = 0;
+		int organ = 0;
+		int first_vertex = 0, sides = 0;
+		float r_max = 0.0f, w_max = 0.0f;
+		LocalVector<Vector3> axis;
+		LocalVector<float> radius, was, now;
+		int state = 0; // 0 untouched, 1 being worked out, 2 done.
+	};
+	LocalVector<Stem> stems;
+	for (int sf = 0; sf < SURFACE_MAX; sf++) {
+		Builder &b = builders[sf];
+		_tag_organ(b);
+		if (b.uv2s.size() != b.verts.size()) {
+			return;
+		}
+		for (const Builder::Tube &t : b.tubes) {
+			if (t.first_vertex + t.rings * t.sides > b.verts.size() || t.rings < 2) {
+				continue;
+			}
+			Stem st;
+			st.surface = sf;
+			st.organ = b.organs[t.first_vertex];
+			st.first_vertex = t.first_vertex;
+			st.sides = t.sides;
+			for (int i = 0; i < t.rings; i++) {
+				Vector3 c;
+				for (int k = 0; k < t.sides; k++) {
+					c += b.verts[t.first_vertex + i * t.sides + k];
+				}
+				c /= float(t.sides);
+				st.axis.push_back(c);
+				st.radius.push_back(c.distance_to(b.verts[t.first_vertex + i * t.sides]));
+				st.was.push_back(b.uv2s[t.first_vertex + i * t.sides].x);
+				st.r_max = MAX(st.r_max, st.radius[i]);
+				st.w_max = MAX(st.w_max, st.was[i]);
+			}
+			st.now = st.was;
+			stems.push_back(st);
+		}
+	}
+	if (stems.is_empty()) {
+		return;
+	}
+	// The stems' segments in a grid, so thousands of leaves find their stem fast.
+	const float cell = MAX(plant_height / 24.0f, 0.01f);
+	struct Seg {
+		int stem = 0, ring = 0;
+	};
+	HashMap<Vector3i, LocalVector<Seg>> grid;
+	auto cell_of = [&](const Vector3 &p_p) {
+		return Vector3i(int(Math::floor(p_p.x / cell)), int(Math::floor(p_p.y / cell)), int(Math::floor(p_p.z / cell)));
+	};
+	for (int s = 0; s < int(stems.size()); s++) {
+		const Stem &st = stems[s];
+		for (int i = 0; i + 1 < int(st.axis.size()); i++) {
+			AABB box(st.axis[i], Vector3());
+			box.expand_to(st.axis[i + 1]);
+			box.grow_by(st.r_max + 0.001f);
+			const Vector3i lo = cell_of(box.position), hi = cell_of(box.position + box.size);
+			for (int x = lo.x; x <= hi.x; x++) {
+				for (int y = lo.y; y <= hi.y; y++) {
+					for (int z = lo.z; z <= hi.z; z++) {
+						Seg sg;
+						sg.stem = s;
+						sg.ring = i;
+						grid[Vector3i(x, y, z)].push_back(sg);
+					}
+				}
+			}
+		}
+	}
+	struct Joint {
+		int stem = -1, ring = 0;
+		float t = 0.0f, gap = 1e9f, radius = 0.0f;
+	};
+	// The stem p_at hangs on: on or in its bark within p_slack, the thickest there (p_nearest: the nearest); p_self is not its own parent, and
+	// stems that start at the same point are siblings.
+	auto find = [&](const Vector3 &p_at, int p_organ, float p_slack, int p_self, bool p_nearest) {
+		Joint best;
+		const Vector3i at = cell_of(p_at);
+		const int reach = p_nearest ? 1 : 0; // The nearest may lie a cell away; bark is in its own.
+		for (int c = 0; c < (p_nearest ? 27 : 1); c++) {
+			const LocalVector<Seg> *in = grid.getptr(at + Vector3i(c % 3 * reach - reach, c / 3 % 3 * reach - reach, c / 9 * reach - reach));
+			if (!in) {
+				continue;
+			}
+			for (const Seg &sg : *in) {
+				const Stem &st = stems[sg.stem];
+				if (sg.stem == p_self || st.organ != p_organ) {
+					continue;
+				}
+				const Vector3 a = st.axis[sg.ring], d = st.axis[sg.ring + 1] - a;
+				const float t = d.length_squared() > 1e-14f ? CLAMP((p_at - a).dot(d) / d.length_squared(), 0.0f, 1.0f) : 0.0f;
+				const float r = Math::lerp(st.radius[sg.ring], st.radius[sg.ring + 1], t);
+				const float gap = (a + d * t).distance_to(p_at) - r;
+				if (gap > p_slack || (p_self >= 0 && sg.ring == 0 && t < 1e-3f)) {
+					continue;
+				}
+				if (best.stem < 0 || (p_nearest ? gap < best.gap : (r > best.radius * 1.001f || (r > best.radius * 0.999f && gap < best.gap)))) {
+					best.stem = sg.stem;
+					best.ring = sg.ring;
+					best.t = t;
+					best.gap = gap;
+					best.radius = r;
+				}
+			}
+		}
+		return best;
+	};
+	auto weight = [&](const Joint &p_j) {
+		const LocalVector<float> &w = stems[p_j.stem].now;
+		return Math::lerp(w[p_j.ring], w[p_j.ring + 1], p_j.t);
+	};
+	// Parents first. Depth is a plant's branching order, a few levels.
+	auto settle = [&](auto &&p_settle, int p_s) -> void {
+		Stem &st = stems[p_s];
+		if (st.state != 0) {
+			return;
+		}
+		st.state = 1;
+		if (st.axis[0].y >= 0.03f && st.w_max > 0.0f) { // Lower ones stand on their own foot (_begin_organ); 0 is out of the wind.
+			Joint j = find(st.axis[0], st.organ, 0.0005f, p_s, false);
+			if (j.stem < 0) {
+				j = find(st.axis[0], st.organ, 0.003f + 2.0f * st.radius[0], p_s, true); // Set a little off its stem's bark.
+			}
+			if (j.stem >= 0 && stems[j.stem].state != 1) {
+				p_settle(p_settle, j.stem);
+				const float w = weight(j);
+				// A stem that goes on from another's tip bends on with it; one from its side moves as the joint does.
+				const Stem &up = stems[j.stem];
+				const int n = int(up.axis.size());
+				const bool on = j.ring == n - 2 && j.t > 0.99f && (up.axis[n - 1] - up.axis[n - 2]).normalized().dot((st.axis[1] - st.axis[0]).normalized()) > 0.8f && st.radius[0] > 0.5f * j.radius;
+				const float span = MAX(1.0f - st.was[0], 1e-4f);
+				for (float &v : st.now) {
+					v = on ? w + (1.0f - w) * CLAMP((v - st.was[0]) / span, 0.0f, 1.0f) : w;
+				}
+			}
+		}
+		st.state = 2;
+	};
+	for (int s = 0; s < int(stems.size()); s++) {
+		settle(settle, s);
+	}
+	// The other parts, each connected piece as one: its first row lies on its stem.
+	for (int sf = 0; sf < SURFACE_MAX; sf++) {
+		Builder &b = builders[sf];
+		const int nv = b.verts.size();
+		LocalVector<int> parent;
+		parent.resize(nv);
+		for (int i = 0; i < nv; i++) {
+			parent[i] = i;
+		}
+		auto root = [&](int p_i) {
+			while (parent[p_i] != p_i) {
+				parent[p_i] = parent[parent[p_i]];
+				p_i = parent[p_i];
+			}
+			return p_i;
+		};
+		for (int q = 0; q + 2 < b.indices.size(); q += 3) {
+			const int r0 = root(b.indices[q]), r1 = root(b.indices[q + 1]), r2 = root(b.indices[q + 2]);
+			const int lo = MIN(r0, MIN(r1, r2)); // The lowest vertex stands for the piece: its first.
+			parent[r0] = lo;
+			parent[r1] = lo;
+			parent[r2] = lo;
+		}
+		LocalVector<uint8_t> is_stem;
+		is_stem.resize(nv);
+		memset(is_stem.ptr(), 0, nv);
+		Vector2 *uw = b.uv2s.ptrw();
+		for (const Stem &st : stems) {
+			if (st.surface != sf) {
+				continue;
+			}
+			for (int i = 0; i < int(st.axis.size()); i++) {
+				for (int k = 0; k < st.sides; k++) {
+					uw[st.first_vertex + i * st.sides + k].x = st.now[i];
+					is_stem[st.first_vertex + i * st.sides + k] = 1;
+				}
+			}
+		}
+		HashMap<int, float> moves; // Per piece: its stem's weight, -1 for a piece on its own foot.
+		for (int i = 0; i < nv; i++) {
+			if (is_stem[i]) {
+				continue;
+			}
+			const int r = root(i);
+			const float *m = moves.getptr(r);
+			if (!m) {
+				float mv = -1.0f;
+				Vector3 at = b.verts[r];
+				float slack = 0.001f;
+				if (r + 2 < nv && root(r + 1) == r && root(r + 2) == r) {
+					at = (b.verts[r] + b.verts[r + 1] + b.verts[r + 2]) / 3.0f;
+					slack += 0.5f * b.verts[r].distance_to(b.verts[r + 2]);
+				}
+				if (at.y >= 0.03f) {
+					const Joint j = find(at, b.organs[r], slack, -1, false);
+					if (j.stem >= 0) {
+						mv = weight(j);
+					} else {
+						// Not on a stem's bark (a petal on its flower's disc, a disc round its stalk's tip): with the nearest stem.
+						const Joint near = find(at, b.organs[r], cell, -1, true);
+						if (near.stem >= 0) {
+							mv = weight(near);
+						}
+					}
+				}
+				m = &moves.insert(r, mv)->value;
+			}
+			if (*m >= 0.0f && uw[i].x > 0.0f) { // 0 stays out of the wind altogether.
+				uw[i].x = MAX(*m, 1e-3f);
+			}
+		}
+	}
+}
+
 void PlantGenerator::_drought_cure() {
 	const float cure = get_drought_cure(preset, season);
 	if (cure <= 0.0f) {
@@ -10794,6 +11024,7 @@ Ref<ArrayMesh> PlantGenerator::generate() {
 		case PRESET_MAX:
 			break;
 	}
+	_join_wind();
 	_drought_cure();
 	if (part_protos.is_empty()) {
 		return _assemble_mesh(nullptr);
@@ -11784,14 +12015,17 @@ Ref<ArrayMesh> PlantGenerator::_assemble_with_parts() {
 				mn.push_back(t.basis.xform(pn[v]));
 			}
 			muv.append_array(puv);
-			muv2.append_array(puv2);
+			const float wind = r < pp.customs.size() ? pp.customs[r].r : 1.0f;
+			for (const Vector2 &w : puv2) {
+				muv2.push_back(Vector2(w.x * wind, w.y));
+			}
 			mc.append_array(pc);
 			for (int q = 0; q < pi.size(); q++) {
 				mi.push_back(pi[q] + first);
 			}
 		}
 		// One buffer (kept by a headless server too), traced as one merged structure every culm of the variant shares.
-		const Ref<MultiMesh> mm = PlantParts::make_part(pm, placed);
+		const Ref<MultiMesh> mm = PlantParts::make_part(pm, placed, &pp.customs);
 		if (mm.is_null()) {
 			continue;
 		}
@@ -11877,6 +12111,9 @@ Ref<ArrayMesh> PlantGenerator::flatten_parts_sampled(const Ref<Mesh> &p_mesh, in
 			const PackedInt32Array pi = a[Mesh::ARRAY_INDEX];
 			const PackedFloat32Array pc0 = a[Mesh::ARRAY_CUSTOM0]; // Card pivots, placed with their cards.
 			const bool has_c0 = pc0.size() == pv.size() * 4;
+			const Ref<ShaderMaterial> part_mat = pm->surface_get_material(si);
+			const int part_key = part_mat.is_valid() && part_mat->get_shader().is_valid() ? int(part_mat->get_shader()->get_meta(SNAME("_plant_shader_key"), -1)) : -1;
+			const bool plant = part_key == 3 || part_key == 4; // the plant shader's parts variant
 			PackedFloat32Array c0;
 			PackedVector3Array v, n;
 			PackedVector2Array uv, uv2;
@@ -11899,7 +12136,15 @@ Ref<ArrayMesh> PlantGenerator::flatten_parts_sampled(const Ref<Mesh> &p_mesh, in
 					c0.push_back(pc0[q * 4 + 3]);
 				}
 				uv.append_array(a[Mesh::ARRAY_TEX_UV]);
-				uv2.append_array(a[Mesh::ARRAY_TEX_UV2]);
+				if (plant && mm->is_using_custom_data()) {
+					// A plant's part moves as its stem where it hangs: the record's weight (wind_joint).
+					const float wind = b[stride - 4];
+					for (const Vector2 &w : PackedVector2Array(a[Mesh::ARRAY_TEX_UV2])) {
+						uv2.push_back(Vector2(w.x * wind, w.y));
+					}
+				} else {
+					uv2.append_array(a[Mesh::ARRAY_TEX_UV2]);
+				}
 				c.append_array(a[Mesh::ARRAY_COLOR]);
 				for (int q = 0; q < pi.size(); q++) {
 					ix.push_back(pi[q] + first);

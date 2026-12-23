@@ -349,6 +349,14 @@ private:
 	Transform3D _frame_at(const LocalVector<Transform3D> &p_frames, float p_s) const;
 	void _add_stem_along(const LocalVector<Transform3D> &p_frames, float p_r0, float p_r1, float p_wind_base, Surface p_surface = SURFACE_STEM);
 	void _add_grass_tuft(int p_blades, float p_length_min, float p_length_max, float p_width_min, float p_width_max, float p_spread);
+	// A part hung on a stem takes the stem's weight where it attaches, all of it (-1: its own, from its base weight to 1
+	// at its tip): the main bend turns every vertex about the organ's foot by lean times weight, so a part whose
+	// weight differs from its stem's at the joint comes off it, and one whose weight rises along it is drawn out. A
+	// child takes its parent's motion at the joint (Pivot Painter 2, SpeedTree); its own flutter comes on top.
+	float wind_joint = -1.0f;
+	float _wind_weight(float p_base, float p_t) const {
+		return wind_joint >= 0.0f ? wind_joint : MIN(1.0f, p_base + (1.0f - p_base) * p_t);
+	}
 	Transform3D _add_stem(const Transform3D &p_base, float p_length, float p_r0, float p_r1, float p_bend, int p_segments, float p_wind_base, Surface p_surface = SURFACE_STEM);
 	void _add_head(Surface p_surface, const Transform3D &p_base, float p_radius, float p_height, const Color &p_tint = Color(1, 1, 1), int p_rings = 4, int p_sectors = 10);
 	void _add_ray_flower(const Transform3D &p_top, float p_radius, int p_rays, const Leaf &p_petal);
@@ -610,6 +618,7 @@ private:
 		float old_share = 0.0f; // Last year's dead fronds still lying there, as a share of the fronds.
 		float old_lodge = 1.0f;
 	};
+	void _join_wind(); // Every part takes the wind weight of the stem it hangs on, where it hangs (wind_joint).
 	void _drought_cure(); // Summer drought: the open-ground herbs cure (vertex alpha) by the season's soil water.
 	// Instanced parts (docs/ideas/instanced-parts-grass-bamboo.md): a plant's repeated leafy sub-parts grown once as
 	// prototypes (leaves, plant space unscaled) and placed by transform, set by a builder (_build_bamboo) and assembled
@@ -617,6 +626,7 @@ private:
 	struct PartProto {
 		Builder leaves;
 		LocalVector<Transform3D> xforms;
+		LocalVector<Color> customs; // r: the wind weight of the stem where the record's twig hangs (wind_joint).
 	};
 	LocalVector<PartProto> part_protos;
 	bool bamboo_parts = true;
@@ -624,6 +634,7 @@ private:
 		Transform3D tb; // Its base frame (z along it).
 		Vector3 side, branch_y;
 		float tl = 0.0f, u = 0.0f;
+		float wind = 0.0f; // The culm's wind weight at the node its branch leaves (wind_joint).
 		float area = 0.0f; // Its grown leaves' area (plant space, unscaled).
 	};
 	void _bamboo_parts(const LocalVector<BambooTwig> &p_twigs);
