@@ -17,6 +17,7 @@ import tifffile, laspy
 from PIL import Image
 from scipy import ndimage as ndi
 from skimage.morphology import skeletonize
+from scipy.spatial import cKDTree
 from skimage.measure import label, regionprops
 
 STAC = "https://data.geo.admin.ch/api/stac/v0.9/collections/"
@@ -252,6 +253,21 @@ def simplify(pts, tol):
     return simplify(pts[:k + 1], tol)[:-1] + simplify(pts[k:], tol)
 
 
+def crown_radii(chm, tops, h):
+    """Crown radius (m) of each tree top (row, col) in a canopy height model at SP, by Silva et al. 2016 (Can. J. Remote
+    Sens. 42:554, lidR's silva2016 with its defaults): each canopy cell goes to its nearest top, no farther than 0.6 of
+    that tree's height and no lower than 0.3 of it; the radius is that of a circle of the crown's area. In a closed
+    stand a crown therefore ends where its neighbour's begins."""
+    if len(tops) == 0:
+        return np.zeros(0)
+    cells = np.argwhere(chm > 0.6)  # 0.3 of the 2 m detection floor
+    d, i = cKDTree(tops).query(cells, distance_upper_bound=0.6 * float(h.max()) / SP, workers=2)
+    ok = np.isfinite(d)
+    cells, d, i = cells[ok], d[ok], i[ok]
+    ok = (d * SP <= 0.6 * h[i]) & (chm[cells[:, 0], cells[:, 1]] >= 0.3 * h[i])
+    return np.sqrt(np.maximum(np.bincount(i[ok], minlength=len(tops)), 1) * SP * SP / math.pi)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bbox", required=True)
@@ -474,19 +490,10 @@ def main():
         yy_, xx_ = np.ogrid[y0 - iy:y1 - iy, x0 - ix:x1 - ix]
         if sm[iy, ix] < sm[y0:y1, x0:x1][yy_ * yy_ + xx_ * xx_ <= r * r].max():
             continue
-        # Crown radius: mean distance, over 8 directions, to where the canopy falls below half the top.
-        rads = []
-        for ang in range(8):
-            dx, dy = math.cos(ang * math.pi / 4), math.sin(ang * math.pi / 4)
-            d = 0.0
-            while d < 15.0:
-                px, py = int(ix + dx * d / SP), int(iy + dy * d / SP)
-                if not (0 <= px < W and 0 <= py < H) or chm[py, px] < 0.5 * h:
-                    break
-                d += SP
-            rads.append(d)
-        trees.append({"x": float(b[0] + (ix + 0.5) * SP), "y": float(b[3] - (iy + 0.5) * SP), "height": round(h, 2),
-                      "crown": round(float(np.mean(rads)), 2)})
+        trees.append({"x": float(b[0] + (ix + 0.5) * SP), "y": float(b[3] - (iy + 0.5) * SP), "height": round(h, 2)})
+    tops = np.array([[(b[3] - t["y"]) / SP - 0.5, (t["x"] - b[0]) / SP - 0.5] for t in trees])
+    for t, r in zip(trees, crown_radii(chm, tops, np.array([t["height"] for t in trees]))):
+        t["crown"] = round(float(r), 2)
     # Leaf type per tree, from two signals:
     # - the summer photo (SWISSIMAGE is flown leaf-on): the sunlit half of the inner crown, as excess green
     #   (2G - R - B, Woebbecke et al. 1995). Broadleaf crowns read bright yellow-green, conifers dark blue-green

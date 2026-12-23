@@ -27,7 +27,7 @@ from PIL import Image
 import swisstopo_import as si
 
 R = 2.0  # the backdrop's spacing, m
-PAD = 40  # half-metre cells read past a tile's edge, so crowns on it are found once and whole
+PAD = 80  # half-metre cells read past a tile's edge, so crowns on it are found once and whole
 SINK = 2.0  # how far the backdrop lies under the place's own ground, m
 RAMP = 40.0  # the band inside the box's edge over which it sinks, m
 
@@ -73,10 +73,11 @@ def crowns(chm, n):
     same rule as swisstopo_import.py (a local maximum in Popescu and Wynne's 2004 height-dependent window)."""
     sm = ndi.gaussian_filter(chm, 1.0)
     cand = np.argwhere((sm > 2.0) & (sm == ndi.maximum_filter(sm, size=5)))
-    cand = cand[((cand >= PAD) & (cand < PAD + n)).all(axis=1)]
+    # The pad's tops too, away from its rim: a crown at the tile's edge ends where its neighbour's begins.
+    cand = cand[((cand >= PAD // 2) & (cand < 3 * PAD // 2 + n)).all(axis=1)]
     h = chm[cand[:, 0], cand[:, 1]]
     rad = np.maximum(1, ((3.09632 + 0.00895 * h * h) * 0.5 / si.SP).astype(int))
-    rad = np.minimum(rad, PAD - 1)
+    rad = np.minimum(rad, PAD // 2 - 1)
     keep = np.zeros(len(cand), bool)
     for r in np.unique(rad):
         yy, xx = np.mgrid[-r:r + 1, -r:r + 1]
@@ -89,19 +90,9 @@ def crowns(chm, n):
             np.maximum(top, sm[p[:, 0] + dy, p[:, 1] + dx], out=top)
         keep[m] = sm[p[:, 0], p[:, 1]] >= top
     cand, h = cand[keep], h[keep]
-    # Crown radius: the mean distance, over 8 directions, to where the canopy falls below half the top.
-    total = np.zeros(len(cand))
-    for ang in range(8):
-        dx, dy = math.cos(ang * math.pi / 4), math.sin(ang * math.pi / 4)
-        d = np.zeros(len(cand))
-        run = np.ones(len(cand), bool)
-        for k in range(int(15.0 / si.SP)):
-            py = np.clip((cand[:, 0] + dy * k).astype(int), 0, chm.shape[0] - 1)
-            px = np.clip((cand[:, 1] + dx * k).astype(int), 0, chm.shape[1] - 1)
-            run &= chm[py, px] >= 0.5 * h
-            d[run] += si.SP
-        total += d
-    return cand - PAD, h, total / 8.0
+    inner = ((cand >= PAD) & (cand < PAD + n)).all(axis=1)
+    cr = si.crown_radii(chm, cand, h)
+    return cand[inner] - PAD, h[inner], cr[inner]
 
 
 def main():

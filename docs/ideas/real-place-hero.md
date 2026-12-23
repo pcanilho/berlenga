@@ -120,6 +120,10 @@ Risoud ridge. A 2 km box ends just behind the far shore, which then reads as an 
   swissSURFACE3D Raster minus swissALTI3D, both 0.5 m, instead of the point cloud. That raster has no classes, so
   outside FOEN's mapped forest only crowns the photo shows green are kept. Leaf type is a draw per tree from the stand's
   deciduous share. 348,358 trees over 72 km2, less 18% with no data beyond the French border.
+- Crown radius (both importers): Silva et al. 2016 (Can. J. Remote Sens. 42:554; lidR's silva2016 defaults). Each canopy
+  cell goes to its nearest top within 0.6 of that tree's height and above 0.3 of it. The first version walked out from
+  each top until the canopy fell to half its height, which in a closed stand runs on into the neighbours. On a wooded
+  test tile the crowns now cover 0.23 km2 of 0.25 km2 of canopy.
 - Skyline: on 15 bearings across the frame the highest sight line meets Swiss ground 1.7 to 5.5 km away. Ground past the
   border would have to stand 1,261 to 1,535 m high, depending on the bearing, to show over it. French heights were not
   checked.
@@ -130,7 +134,9 @@ Open:
   whole trees drawn at that distance (`--tree-range`) thin to specks, conifers most of all.
 - Black ticks on bare far ground, from the screen-space sun shadows (gone with that pass off).
 - Buildings are not drawn; villages stay out of frame.
-- Not yet compared with ground-level photos of the shore.
+- Against ground-level photos of the shore (torpille.ch, Les Bioux and L'Abbaye, August 2023; comparison only): the beach
+  is pale limestone shingle, not sand; houses and a clearing stand on the far shore; birch and spruce grow in the shore
+  wood, where the importer has willow, alder and ash only.
 
 On the software Vulkan driver a scene with thousands of trees reaches Linux's limit on memory mappings and dies inside
 the driver (signal 11). `sysctl -w vm.max_map_count=1048576` lets it run.
