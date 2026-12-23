@@ -310,6 +310,7 @@ public:
 	virtual void multimesh_set_animation_time(RID p_multimesh, double p_time) = 0;
 	virtual double multimesh_get_animation_time(RID p_multimesh) const = 0;
 	virtual void multimesh_set_animation_speed(RID p_multimesh, float p_speed) = 0;
+	virtual int multimesh_get_animation_posed_count(RID p_multimesh) const = 0;
 	virtual void multimesh_set_bones_per_instance(RID p_multimesh, int p_bones) = 0;
 	virtual int multimesh_get_bones_per_instance(RID p_multimesh) const = 0;
 	virtual void multimesh_set_rt_instanced(RID p_multimesh, bool p_instanced) = 0;

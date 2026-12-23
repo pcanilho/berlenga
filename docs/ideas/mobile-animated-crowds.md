@@ -88,7 +88,7 @@ So the only new GPU code is the provider pass; everything downstream is shared a
 
 ## Not in this step
 
-- Skipping off-screen instances in the provider pass (it needs the cull first; per bone it is a handful of loads).
+- Skipping off-screen instances in the provider pass (done since: "Posed only when it shows").
 - More than 4 weights per vertex (the instance-bone shader path reads 4).
 
 ## Built (22 Dec)
@@ -241,6 +241,73 @@ So the pose stays on the GPU and the placement on the CPU, where the game needs 
 Check: placement by root motion times the in-place matrices equals the bake with the motion left in, within 1e-6 over
 every frame of looping, ping-pong and held clips, with the track on a bone and on a node; 40 small steps equal one large
 one within 5e-6 (`tests/scene/test_baked_bone_animation.cpp`). 1,024 blended instances take 1.5 ms on the cloud CPU.
+
+## Posed only when it shows (23 Dec)
+
+The pass wrote every bone of every figure every frame: 1,024 figures of 60 bones are 4.9 MB a frame on Mobile, far and
+hidden ones included.
+
+What others do (checked 23 Dec 2026):
+
+- Unreal's [update rate optimisation](https://dev.epicgames.com/documentation/unreal-engine/API/Runtime/Engine/FAnimUpdateRateParameters?lang=en-US)
+  skips frames by screen size bands or per LOD, with a separate rate for meshes not rendered, and can interpolate the
+  skipped ones. Its [budget allocator](https://dev.epicgames.com/documentation/en-us/unreal-engine/animation-budget-allocator-in-unreal-engine)
+  fits updates into a time budget (1 ms by default), the nearest first, and no slower than every tenth frame.
+- [GPU Animation Entities Pro](https://sniveler-code.gitbook.io/dots/gpu-animation-entities-pro/8.-lods-and-performance-optimization)
+  (Unity) halves the rate past one distance and quarters it past another, and stops updating what is out of the frustum.
+
+A distance band knows neither the resolution nor how fast the figure moves: an idle one near the camera could skip more
+than a runner far away. Here the test is what shows, as the mesh LOD's is:
+
+- **How far a figure has moved since its last pose, in pixels.** The bake's frames and the box each bone skins give every
+  clip's fastest point. That speed x rate x the clock since, plus how far its placement moved, over its distance, is the
+  most any point of it is off by. Over `rendering/mesh_lod/lod_change/crowd_pose_threshold_pixels` (0.25) in any view, it is
+  posed. 0 poses every figure every frame, and so does the quality ladder's Ultra (mesh LOD quality scale 0).
+- **Out of sight** (its bounding sphere outside the view): every fourth frame at most. It is posed in the frame it comes
+  into sight. If a shadow light could throw its shadow into the view it counts as in sight: a sun that shines away from a
+  plane the figure is behind can't, nor can a lamp nearer to that plane than the figure. A path traced view sees
+  everything: its rays leave the frustum.
+- A change of clip, blend, rate, offset, color or custom data poses the figure when next in sight.
+- XR views pose every figure: the headset places the eyes after the poses are written.
+
+`MultiMeshPoseSchedule` (servers/rendering/storage) decides on the CPU, on the render thread, for every renderer:
+`RendererSceneCull` gives it this frame's cameras before the pass runs. Forward+ and Mobile upload the list of figures and
+dispatch only those. With motion vectors the records have two halves that take turns, so a figure posed in one frame is
+copied to the other half in the next, unless it is posed again. Compatibility has no storage buffers to scatter to: its
+bones texture is a ring of twice as many poses as there are figures, a frame's poses go in next to each other in up to six
+copies, and the draw's list of visible figures says where each one's are. A figure whose old pose the ring comes round to is
+posed again.
+
+Figures posed a frame, mean over 20 frames of a clock at 60 a second (a third of them walk, run and stand; Mobile and
+Compatibility, `--tick=0.01667`), and the bone data written with 60 bones:
+
+| 1,024 figures | Mobile | bytes | Compatibility | bytes |
+|---|---|---|---|---|
+| before | 1,024 | 4.92 MB | 1,024 | 2.95 MB |
+| from the front, 1920x1080 | 757 | 3.64 MB | 806 | 2.32 MB |
+| inside the crowd, 1920x1080 | 560 | 2.69 MB | 656 | 1.89 MB |
+| from the front, 640x360 | 709 | 3.40 MB | 802 | 2.31 MB |
+| inside the crowd, 640x360 | 491 | 2.36 MB | 610 | 1.76 MB |
+
+(The 640x360 bytes are worked out from nine-bone runs, which pose the same figures.) Forward+ with TAA writes more, 735 from
+the front at 640x360, for the copies.
+
+The picture against every figure posed every frame, at the same moment, 640x360:
+
+| | Mobile | Compatibility | Forward+ with TAA |
+|---|---|---|---|
+| from the front | 43.88 dB | 43.70 dB | 54.20 dB |
+| inside the crowd | 55.92 dB | 50.01 dB | 56.17 dB, camera turning 5 degrees a frame |
+| two more crowds, half of the figures moving, a lamp, inside | 49.66 dB | 45.05 dB | |
+| the same from the front | 40.50 dB | 37.49 dB | 39.75 dB, without TAA |
+
+Path traced, 256 figures from inside: 47.03 dB, 200 posed a frame. The threshold was picked on these: half a pixel posed
+5 to 9% fewer at 1080p and dropped the last row to 36.22 and 33.48 dB. What differs there is single pixels on the
+outlines of figures that are a few pixels wide, with no antialiasing.
+
+Time, Mobile, 60 bones, 640x360 on the CPU (lavapipe), two runs each: 122-129 ms of GPU work before and 118-127 ms after from
+the front, 225-232 and 204-223 ms inside. That is within the spread of the runs. Picking the figures adds 0.02 to 0.04 ms
+to the render thread's time. What it saves on a real GPU, and on a phone, is not measured yet.
 
 ## Import option (23 Dec)
 

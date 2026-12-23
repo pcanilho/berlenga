@@ -184,7 +184,7 @@ layout(location = 21) in highp uvec4 prev_instance_color_custom_data;
 
 #ifdef USE_INSTANCE_BONES
 // Animated crowds (docs/ideas/mobile-animated-crowds.md): the placed skin matrices of every instance's bones, three texels
-// (rows) each, written by multimesh_animation.glsl. The renderer sets the texture units, past the fragment stage's.
+// (rows) each, written by multimesh_animation.glsl; instance_index is the place of the instance's. The renderer sets the texture units, past the fragment stage's.
 uniform highp sampler2D instance_bones_texture;
 #ifdef RENDER_MOTION_VECTORS
 uniform highp sampler2D prev_instance_bones_texture;

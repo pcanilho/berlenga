@@ -684,6 +684,11 @@ public:
 	};
 
 	mutable SelfList<Instance>::List _instance_update_list;
+
+	// Where each MultiMesh is drawn, for the poses of animated ones (_update_crowd_views()).
+	HashMap<RID, HashSet<Instance *>> multimesh_instances;
+	void _update_crowd_views() const;
+	static Projection _get_camera_projection(const Camera *p_camera, const Size2 &p_viewport_size);
 	void _instance_queue_update(Instance *p_instance, bool p_update_aabb, bool p_update_dependencies = false, bool p_pose = false) const;
 	_FORCE_INLINE_ static bool _pose_sway(const Instance *p_instance) { return p_instance->pose_records && p_instance->vertex_motion_bound >= 0.0f; }
 

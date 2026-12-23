@@ -1111,6 +1111,14 @@ bool RendererViewport::has_3d_viewport(RID p_scenario) const {
 	return false;
 }
 
+void RendererViewport::get_3d_views(LocalVector<View3D> &r_views) const {
+	for (const Viewport *vp : active_viewports) {
+		if (vp->update_mode != RSE::VIEWPORT_UPDATE_DISABLED && vp->render_target.is_valid() && !vp->disable_3d && vp->scenario.is_valid() && RSG::scene->is_camera(vp->camera)) {
+			r_views.push_back({ vp->camera, vp->scenario, vp->size, vp->use_xr });
+		}
+	}
+}
+
 void RendererViewport::draw_viewports(bool p_swap_buffers) {
 	GodotProfileZoneGroupedFirst(_profile_zone, "prepare viewports");
 	timestamp_vp_map.clear();

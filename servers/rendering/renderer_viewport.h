@@ -346,6 +346,15 @@ public:
 	// shows it.
 	bool has_3d_viewport(RID p_scenario = RID()) const;
 
+	// The active viewports that draw a 3D world, for work that depends on what this frame's views show.
+	struct View3D {
+		RID camera;
+		RID scenario;
+		Size2i size;
+		bool use_xr = false; // The headset places the cameras.
+	};
+	void get_3d_views(LocalVector<View3D> &r_views) const;
+
 	bool free(RID p_rid);
 
 	int get_total_objects_drawn() const;

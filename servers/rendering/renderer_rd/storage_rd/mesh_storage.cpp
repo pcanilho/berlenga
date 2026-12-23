@@ -3831,6 +3831,9 @@ void MeshStorage::_multimesh_free_animation(MultiMesh *multimesh) {
 	if (a->instances.is_valid()) {
 		RD::get_singleton()->free_rid(a->instances);
 	}
+	if (a->pose_list.is_valid()) {
+		RD::get_singleton()->free_rid(a->pose_list);
+	}
 	memdelete(a);
 	multimesh->animation = nullptr;
 }
@@ -3883,6 +3886,7 @@ void MeshStorage::multimesh_set_baked_animation(RID p_multimesh, int p_bone_coun
 		t.basis.rows[2] = Vector3(r[8], r[9], r[10]);
 		t.origin = Vector3(r[3], r[7], r[11]);
 	}
+	a->schedule.set_animation(p_bone_count, p_frames, p_clips, p_bounds);
 	a->cull_margin = -1.0f;
 	a->uniform_set = RID();
 	a->written = false;
@@ -3930,6 +3934,7 @@ void MeshStorage::multimesh_set_animated_instances(RID p_multimesh, const Vector
 		}
 	}
 	a->aabb = aabb;
+	a->schedule.set_instances(p_instances);
 	if (multimesh->custom_aabb == AABB()) {
 		multimesh->aabb = aabb;
 		multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
@@ -3958,6 +3963,36 @@ void MeshStorage::multimesh_set_animation_speed(RID p_multimesh, float p_speed) 
 	multimesh->animation->speed = p_speed;
 }
 
+int MeshStorage::multimesh_get_animation_posed_count(RID p_multimesh) const {
+	const MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	ERR_FAIL_NULL_V(multimesh, 0);
+	return multimesh->animation ? multimesh->animation->posed_count : 0;
+}
+
+void MeshStorage::multimesh_set_animation_views(RID p_multimesh, const LocalVector<MultiMeshPoseSchedule::View> &p_views, float p_threshold) {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	if (multimesh && multimesh->animation) {
+		multimesh->animation->schedule.set_views(p_views, p_threshold);
+	}
+}
+
+// The box each bone skins in the mesh's space, over the surfaces. A negative size: none. Empty when no surface has them.
+LocalVector<AABB> MeshStorage::_mesh_get_bone_aabbs(const Mesh *p_mesh) {
+	LocalVector<AABB> boxes;
+	for (uint32_t i = 0; p_mesh && i < p_mesh->surface_count; i++) {
+		const Vector<AABB> &surface_boxes = p_mesh->surfaces[i]->bone_aabbs;
+		while (boxes.size() < uint32_t(surface_boxes.size())) {
+			boxes.push_back(AABB(Vector3(), Vector3(-1, -1, -1)));
+		}
+		for (int b = 0; b < surface_boxes.size(); b++) {
+			if (surface_boxes[b].size.x >= 0.0f) {
+				boxes[b] = boxes[b].size.x >= 0.0f ? boxes[b].merge(surface_boxes[b]) : surface_boxes[b];
+			}
+		}
+	}
+	return boxes;
+}
+
 void MeshStorage::_update_animated_multimeshes() {
 	if (animated_multimeshes.is_empty()) {
 		return;
@@ -3971,8 +4006,11 @@ void MeshStorage::_update_animated_multimeshes() {
 	const bool uses_motion_vectors = (RSG::viewport->get_num_viewports_with_motion_vectors() > 0) || (RendererCompositorStorage::get_singleton()->get_num_compositor_effects_with_motion_vectors() > 0);
 
 	RD *rd = RD::get_singleton();
-	RD::ComputeListID compute_list = 0;
-	bool list_open = false;
+	struct Pass {
+		RID uniform_set;
+		MultiMeshAnimationShader::PushConstant push_constant;
+	};
+	LocalVector<Pass> passes; // Buffers are made and written before the compute list opens.
 	for (const RID &rid : animated_multimeshes) {
 		MultiMesh *multimesh = multimesh_owner.get_or_null(rid);
 		if (multimesh == nullptr || multimesh->animation == nullptr) {
@@ -3999,9 +4037,13 @@ void MeshStorage::_update_animated_multimeshes() {
 				}
 				a->cull_margin = margin;
 				a->margin_mesh_aabb = mesh_aabb;
+				a->schedule.measure(_mesh_get_bone_aabbs(mesh_owner.get_or_null(multimesh->mesh)));
 			}
 		}
-		if ((a->written && a->uniform_set_records == multimesh->buffer) || a->instance_count == 0 || a->clip_count == 0 || multimesh->buffer.is_null()) {
+		a->posed_count = 0;
+		const bool new_records = a->uniform_set_records != multimesh->buffer;
+		const uint32_t figures = multimesh->visible_instances >= 0 ? MIN(a->instance_count, Math::division_round_up(uint32_t(multimesh->visible_instances), a->bone_count)) : a->instance_count;
+		if ((a->written && !new_records && a->figure_count == figures) || a->instance_count == 0 || a->clip_count == 0 || multimesh->buffer.is_null()) {
 			continue;
 		}
 		if (multimesh->xform_format != RSE::MULTIMESH_TRANSFORM_3D || !multimesh->uses_colors || !multimesh->uses_custom_data || multimesh->bones_per_instance != a->bone_count || uint64_t(multimesh->instances) < uint64_t(a->instance_count) * a->bone_count) {
@@ -4014,6 +4056,28 @@ void MeshStorage::_update_animated_multimeshes() {
 		if (uses_motion_vectors) {
 			_multimesh_enable_motion_vectors(multimesh);
 		}
+		if (new_records || a->uniform_set_records != multimesh->buffer) {
+			a->schedule.invalidate();
+		}
+		// With two halves, a figure not posed again has its pose copied once to the half that is a frame behind.
+		a->written = a->schedule.select(a->time, frame, multimesh->motion_vectors_enabled, figures, a->poses);
+		a->figure_count = figures;
+		a->frame = frame;
+		if (multimesh->custom_aabb == AABB() && multimesh->aabb != a->aabb) {
+			multimesh->aabb = a->aabb; // multimesh_allocate_data() after the instances were set.
+			multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
+		}
+		if (a->poses.is_empty()) {
+			continue; // Both halves hold every figure's pose.
+		}
+		a->posed_count = a->poses.size();
+		bool in_order = a->poses.size() == figures;
+		bool new_poses = false;
+		for (uint32_t i = 0; i < a->poses.size(); i++) {
+			const bool copy = a->poses[i] & MultiMeshPoseSchedule::COPY_FLAG;
+			new_poses = new_poses || !copy;
+			in_order = in_order && !copy;
+		}
 		if (multimesh->motion_vectors_enabled && multimesh->motion_vectors_last_change != frame) {
 			// The half written last becomes the previous frame, whenever that was (a paused crowd kept its pose there).
 			multimesh->motion_vectors_previous_offset = multimesh->motion_vectors_current_offset;
@@ -4021,10 +4085,22 @@ void MeshStorage::_update_animated_multimeshes() {
 			multimesh->motion_vectors_last_change = frame;
 		}
 
+		if (a->pose_list_capacity < a->instance_count) {
+			if (a->pose_list.is_valid()) {
+				rd->free_rid(a->pose_list); // Frees uniform_set with it.
+			}
+			a->pose_list = rd->storage_buffer_create(a->instance_count * sizeof(uint32_t));
+			rd->set_resource_name(a->pose_list, "MultiMesh figures to pose");
+			a->pose_list_capacity = a->instance_count;
+			a->uniform_set = RID();
+		}
+		if (!in_order) {
+			rd->buffer_update(a->pose_list, 0, a->poses.size() * sizeof(uint32_t), a->poses.ptr());
+		}
 		if (a->uniform_set.is_null() || a->uniform_set_records != multimesh->buffer || !rd->uniform_set_is_valid(a->uniform_set)) {
 			Vector<RD::Uniform> uniforms;
-			const RID ids[4] = { multimesh->buffer, a->frames, a->clips, a->instances };
-			for (uint32_t i = 0; i < 4; i++) {
+			const RID ids[5] = { multimesh->buffer, a->frames, a->clips, a->instances, a->pose_list };
+			for (uint32_t i = 0; i < 5; i++) {
 				RD::Uniform u;
 				u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
 				u.binding = i;
@@ -4035,34 +4111,35 @@ void MeshStorage::_update_animated_multimeshes() {
 			a->uniform_set_records = multimesh->buffer;
 		}
 
-		if (!list_open) {
-			compute_list = rd->compute_list_begin();
-			rd->compute_list_bind_compute_pipeline(compute_list, multimesh_animation_shader.pipeline);
-			list_open = true;
-		}
-		MultiMeshAnimationShader::PushConstant push_constant = {};
-		push_constant.instance_count = a->instance_count;
-		push_constant.bone_count = a->bone_count;
-		push_constant.clip_count = a->clip_count;
-		push_constant.record_base = multimesh->motion_vectors_current_offset;
-		push_constant.time = float(a->time);
-		rd->compute_list_bind_uniform_set(compute_list, a->uniform_set, 0);
-		rd->compute_list_set_push_constant(compute_list, &push_constant, sizeof(push_constant));
-		rd->compute_list_dispatch_threads(compute_list, threads, 1, 1);
+		Pass pass;
+		pass.uniform_set = a->uniform_set;
+		pass.push_constant.instance_count = a->instance_count;
+		pass.push_constant.bone_count = a->bone_count;
+		pass.push_constant.clip_count = a->clip_count;
+		pass.push_constant.record_base = multimesh->motion_vectors_current_offset;
+		pass.push_constant.time = float(a->time);
+		pass.push_constant.previous_base = multimesh->motion_vectors_previous_offset;
+		pass.push_constant.pose_count = a->poses.size();
+		pass.push_constant.use_list = in_order ? 0 : 1;
+		passes.push_back(pass);
 
-		a->written = true;
-		a->frame = frame;
 		multimesh->buffer_set = true;
-		if (multimesh->custom_aabb == AABB() && multimesh->aabb != a->aabb) {
-			multimesh->aabb = a->aabb; // multimesh_allocate_data() after the instances were set.
-			multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
+		if (new_poses) {
+			multimesh->records_version++;
+			multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MULTIMESH_DATA);
 		}
-		multimesh->records_version++;
-		multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MULTIMESH_DATA);
 	}
-	if (list_open) {
-		rd->compute_list_end();
+	if (passes.is_empty()) {
+		return;
 	}
+	RD::ComputeListID compute_list = rd->compute_list_begin();
+	rd->compute_list_bind_compute_pipeline(compute_list, multimesh_animation_shader.pipeline);
+	for (const Pass &pass : passes) {
+		rd->compute_list_bind_uniform_set(compute_list, pass.uniform_set, 0);
+		rd->compute_list_set_push_constant(compute_list, &pass.push_constant, sizeof(pass.push_constant));
+		rd->compute_list_dispatch_threads(compute_list, pass.push_constant.pose_count * pass.push_constant.bone_count, 1, 1);
+	}
+	rd->compute_list_end();
 }
 
 RID MeshStorage::multimesh_get_cull_compute_set(RID p_multimesh, RID p_shader, uint32_t p_set) {
