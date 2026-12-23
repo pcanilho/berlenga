@@ -729,10 +729,10 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		static double ns_per_sample = 0.0;
 		// The cost is measured a few frames late, so it cannot see geometry that joins the trace now (a surface leaving
 		// its pending state, hair coming into a close-up): a cost per sample past the cap's 20x margin under the
-		// watchdog makes dispatches sized at the old cost run past 2 s. A sharp rise in
-		// the TLAS's primitives counts as a new, unmeasured cost (the small first cap) until a trace made since has
-		// been timed (the timestamp's name says which content it timed, so the first of the new one counts), as Cycles'
-		// scheduler restarts small after a scene change.
+		// watchdog makes dispatches sized at the old cost run past 2 s. A sharp change in what the TLAS holds, either
+		// way, or a camera cut (rt_trace_content_changed()) counts as a new, unmeasured cost (the small first cap)
+		// until a trace made since has been timed (the timestamp's name says which content it timed, so the first of
+		// the new one counts), as Cycles' scheduler restarts small after a scene change.
 		// A new pipeline counts the same: a variant swap (flags) or a background rebuild that brings custom hit
 		// groups in (water, terrain: several times the standard group's cost a hit) changes the cost a sample at
 		// once, and a cap sized on the standard group ran a valley trace past the watchdog the frame the custom
@@ -740,18 +740,21 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// reset (scene or shader change) the same way.
 		static uint64_t traces = 0;
 		static uint64_t content_change_trace = 0;
-		static uint64_t content_primitives = 0;
 		static RID content_pipeline;
 		static uint32_t content_flags = 0;
 		traces++;
 		{
-			const uint64_t primitives = raytracing->get_trace_primitives();
+			RTTraceContent content;
+			content.primitives = raytracing->get_trace_primitives();
+			content.instances = raytracing->get_trace_instances();
+			content.camera = p_render_data->scene_data->cam_transform;
+			content.valid = true;
 			const bool pipeline_changed = rt_pipeline != content_pipeline || rt_flags != content_flags;
-			if (pipeline_changed || primitives > content_primitives + content_primitives / 4 + 1024) {
+			if (pipeline_changed || rt_trace_content_changed(rt_state->trace_content, content)) {
 				content_change_trace = traces;
 				ns_per_sample = 0.0;
 			}
-			content_primitives = primitives;
+			rt_state->trace_content = content;
 			content_pipeline = rt_pipeline;
 			content_flags = rt_flags;
 		}
@@ -803,7 +806,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			const uint64_t bands = (height + band_rows - 1) / band_rows;
 			print_line(vformat("PT_DISPATCH trace %d: %dx%d, %d spp, cap %d samples (max %d, %.1f ms), cost %.2f ns/sample%s, %d runs of %d samples x %d bands of %d rows = %d dispatches of up to %d samples, flags 0x%x, primitives %d, pipeline %d, changed at trace %d",
 					(int64_t)traces, (int64_t)width, (int64_t)height, (int64_t)spp, (int64_t)cap, (int64_t)max_samples, max_dispatch_ns * 1.0e-6, ns_per_sample, ns_per_sample > 0.0 ? "" : " (unmeasured)",
-					(int64_t)runs, (int64_t)run_samples, (int64_t)bands, (int64_t)band_rows, (int64_t)(runs * bands), (int64_t)(width * band_rows * run_samples), (int64_t)rt_flags, (int64_t)content_primitives, (int64_t)rt_pipeline.get_id(), (int64_t)content_change_trace));
+					(int64_t)runs, (int64_t)run_samples, (int64_t)bands, (int64_t)band_rows, (int64_t)(runs * bands), (int64_t)(width * band_rows * run_samples), (int64_t)rt_flags, (int64_t)rt_state->trace_content.primitives, (int64_t)rt_pipeline.get_id(), (int64_t)content_change_trace));
 		}
 
 		// The radiance cache's resolve (raytracing_radiance_cache_inc.glsl) in its own dispatch before the trace, as

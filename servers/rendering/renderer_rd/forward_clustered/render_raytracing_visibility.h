@@ -78,6 +78,32 @@ constexpr RSE::RTBlasUpdate rt_resolve_blas_update(RSE::RTBlasUpdate p_instance,
 	return p_instance != RSE::RT_BLAS_UPDATE_AUTO ? p_instance : p_shader;
 }
 
+// What a view's trace costs a sample depends on: the scene in its TLAS and where the camera looks from.
+struct RTTraceContent {
+	uint64_t primitives = 0;
+	uint32_t instances = 0;
+	Transform3D camera;
+	bool valid = false;
+};
+
+// Whether a view's traced content changed so much since its last trace that a cost measured before says nothing about
+// the next one: a scene swapped for another (instances or primitives by a quarter, either way: the new scene can be
+// smaller and dearer), or a camera cut (a jump no moving camera makes in one frame, or a turn past 45 degrees).
+inline bool rt_trace_content_changed(const RTTraceContent &p_last, const RTTraceContent &p_now) {
+	if (!p_last.valid) {
+		return true;
+	}
+	const auto differs = [](uint64_t p_a, uint64_t p_b, uint64_t p_slack) {
+		const uint64_t low = MIN(p_a, p_b);
+		return MAX(p_a, p_b) > low + low / 4 + p_slack;
+	};
+	constexpr real_t CUT_DISTANCE = 5.0; // Metres in one frame: 300 m/s at 60 fps.
+	constexpr real_t CUT_COS = 0.7071;
+	return differs(p_last.primitives, p_now.primitives, 1024) || differs(p_last.instances, p_now.instances, 64) ||
+			p_last.camera.origin.distance_squared_to(p_now.camera.origin) > CUT_DISTANCE * CUT_DISTANCE ||
+			p_last.camera.basis.get_column(2).normalized().dot(p_now.camera.basis.get_column(2).normalized()) < CUT_COS;
+}
+
 // Items are keyed by (slot, gen); estimators keep no per-item registration.
 class RTVisibilityEstimator {
 public:

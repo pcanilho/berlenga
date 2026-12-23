@@ -1592,6 +1592,7 @@ struct RTPersistentInstances; // render_raytracing_persistent.h
 // from `RenderBufferDataForwardClustered::free_data()`.
 struct RTViewportState {
 	RenderSceneBuffersRD *render_buffers = nullptr;
+	RTTraceContent trace_content; // Of its last trace, for the trace's dispatch sizing.
 	RID tlas;
 	uint32_t tlas_max_instances = 0;
 	// This frame's cage block (RenderRaytracing::CageJob): TLAS index of its first record, and the device address of
@@ -2372,13 +2373,18 @@ private:
 	void _print_mem_stats(uint32_t p_frame);
 	void _evict_merged_mm_over_budget(uint32_t p_frame);
 	uint32_t mem_stats_pending_surfaces = 0; // Summed over the frame's views for RT_MEM_STATS.
-	uint64_t trace_primitives = 0; // Primitives in this frame's TLAS (largest view), for the trace's dispatch sizing.
+	uint64_t trace_primitives = 0; // Primitives and instances in this frame's TLAS (largest view), for the trace's dispatch sizing.
+	uint32_t trace_instances = 0;
 
 public:
-	// Primitives the last TLAS build put in the trace: the path tracer's dispatch sizing treats a sharp rise (hair or a
-	// dense mesh joining the trace) as a new, unmeasured cost.
+	// What the last TLAS build put in the trace: the path tracer's dispatch sizing treats a sharp change (hair or a
+	// dense mesh joining the trace, one scene swapped for another) as a new, unmeasured cost.
 	uint64_t get_trace_primitives() const { return trace_primitives; }
-	void note_trace_primitives(uint64_t p_count) { trace_primitives = p_count; }
+	uint32_t get_trace_instances() const { return trace_instances; }
+	void note_trace_content(uint64_t p_primitives, uint32_t p_instances) {
+		trace_primitives = p_primitives;
+		trace_instances = p_instances;
+	}
 
 private:
 	RID &_shared_merged_mm_handle(const RTInstanceSource &p_source, uint32_t p_surface_key);
