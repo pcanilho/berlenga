@@ -9177,7 +9177,9 @@ void GroundSurface3D::_world_puddles_update(double p_delta) {
 			uint32_t hsh = hash_murmur3_one_32(uint32_t(gx) * 73856093u ^ uint32_t(gz) * 19349663u);
 			RandomPCG rng(hsh);
 			const float u = rng.randf();
-			const Vector3 p((gx + 0.2f + 0.6f * rng.randf()) * G, 0.0f, (gz + 0.2f + 0.6f * rng.randf()) * G);
+			const float draw_1 = rng.randf();
+			const float draw_2 = rng.randf();
+			const Vector3 p((gx + 0.2f + 0.6f * draw_2) * G, 0.0f, (gz + 0.2f + 0.6f * draw_1) * G);
 			const float radius = 0.6f + 1.0f * rng.randf();
 			const float depth = 0.05f + 0.07f * rng.randf();
 			if (u >= world_puddle_density * (G * G / 100.0f) * _world_puddle_suit(p)) {

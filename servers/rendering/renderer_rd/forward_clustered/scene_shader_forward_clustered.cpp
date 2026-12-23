@@ -42,6 +42,12 @@
 
 using namespace RendererSceneRenderImplementation;
 
+void SceneShaderForwardClustered::ShaderData::_add_displacement_defines(Vector<String> &r_defines) const {
+	if (declares_displacement_max) {
+		r_defines.push_back("#define DISPLACEMENT_MAX_USED\n");
+	}
+}
+
 void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	//compile
 
@@ -216,6 +222,9 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	actions.write_flag_pointers["MODELVIEW_MATRIX"] = &writes_modelview;
 	actions.write_flag_pointers["PROJECTION_MATRIX"] = &writes_projection;
 	actions.write_flag_pointers["VERTEX"] = &uses_vertex;
+	// A displacement moves the traced point as VERTEX does: the path tracer captures it.
+	bool writes_displacement = false;
+	actions.write_flag_pointers["DISPLACEMENT"] = &writes_displacement;
 	actions.write_flag_pointers["POSITION"] = &uses_position;
 	actions.write_flag_pointers["TANGENT"] = &writes_tangent;
 	actions.write_flag_pointers["BINORMAL"] = &writes_tangent;
@@ -272,7 +281,14 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	billboard.mode = RenderingBillboard::Mode(billboard_modei);
 	rt_capture.override_mode = RTVertexCapture::ShaderOverride(rt_vertexi);
 	rt_blas_update = RSE::RTBlasUpdate(rt_blasi);
+	// A displacing shader moves vertices: depth and shadow passes must run it too.
+	uses_vertex = uses_vertex || writes_displacement;
 	rt_capture.writes_vertex = uses_vertex;
+	rt_capture.displaces = writes_displacement;
+	// A plain float uniform displacement_max: the material's bound on its DISPLACEMENT (fades and stops the dicing).
+	const ShaderLanguage::ShaderNode::Uniform *displacement_bound = uniforms.getptr(SNAME("displacement_max"));
+	declares_displacement_max = writes_displacement && displacement_bound && displacement_bound->type == ShaderLanguage::TYPE_FLOAT &&
+			displacement_bound->array_size == 0 && displacement_bound->scope == ShaderLanguage::ShaderNode::Uniform::SCOPE_LOCAL;
 	writes_modelview_or_projection = writes_modelview || writes_projection;
 	mesh_bound_cull_safe = !uses_position && !writes_modelview_or_projection && !uses_particle_trails && !billboard.is_camera_dependent() && !uses_z_clip_scale;
 	mesh_cull_safe = mesh_bound_cull_safe && !uses_vertex;
@@ -330,6 +346,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 		// The two-layer peel passes keep only screen-reading surfaces (see SCENE_DATA_FLAGS_PEEL_*).
 		gen_code.defines.push_back("#define SCREEN_TEXTURE_USED\n");
 	}
+	_add_displacement_defines(gen_code.defines);
 	SceneShaderForwardClustered::singleton->shader.version_set_code(version, gen_code.code, gen_code.uniforms, gen_code.stage_globals[ShaderCompiler::STAGE_VERTEX], gen_code.stage_globals[ShaderCompiler::STAGE_FRAGMENT], gen_code.defines);
 
 	ubo_size = gen_code.uniform_total_size;
@@ -408,6 +425,7 @@ void SceneShaderForwardClustered::ShaderData::_compile_instance_state() {
 	HashMap<String, String> code_map;
 	code_map["INSTANCE_STATE"] = gen.code["instance_state"];
 	instance_state.version = ss->instance_state_shader.version_create();
+	_add_displacement_defines(gen.defines);
 	ss->instance_state_shader.version_set_compute_code(instance_state.version, code_map, gen.uniforms, gen.stage_globals[ShaderCompiler::STAGE_COMPUTE], gen.defines);
 	if (!ss->instance_state_shader.version_is_valid(instance_state.version)) {
 		_free_instance_state();
@@ -1158,6 +1176,7 @@ bool SceneShaderForwardClustered::ShaderData::visibility_resolve_compile() {
 		gen.defines.push_back("#define SCREEN_TEXTURE_USED\n");
 	}
 	visibility_resolve.version = ss->visibility_resolve_shader.version_create(false);
+	_add_displacement_defines(gen.defines);
 	ss->visibility_resolve_shader.version_set_code(visibility_resolve.version, gen.code, gen.uniforms, gen.stage_globals[ShaderCompiler::STAGE_VERTEX], gen.stage_globals[ShaderCompiler::STAGE_FRAGMENT], gen.defines);
 	if (!ss->visibility_resolve_shader.version_is_valid(visibility_resolve.version)) {
 		ss->visibility_resolve_shader.version_free(visibility_resolve.version);
@@ -1308,6 +1327,11 @@ void SceneShaderForwardClustered::MaterialData::set_next_pass(RID p_pass) {
 }
 
 bool SceneShaderForwardClustered::MaterialData::update_parameters(const HashMap<StringName, Variant> &p_parameters, bool p_uniform_dirty, bool p_textures_dirty) {
+	displacement_max = -1.0f;
+	if (shader_data->declares_displacement_max) {
+		const Variant *bound = p_parameters.getptr(SNAME("displacement_max"));
+		displacement_max = MAX(float(bound && bound->get_type() != Variant::NIL ? *bound : shader_data->get_default_parameter(SNAME("displacement_max"))), 0.0f);
+	}
 	if (shader_data->version.is_valid()) {
 		RID shader_rid = SceneShaderForwardClustered::singleton->shader.version_get_shader(shader_data->version, 0);
 
@@ -1594,6 +1618,8 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["UV2"] = "uv2_interp";
 		actions.renames["COLOR"] = "color_interp";
 		actions.renames["POINT_SIZE"] = "point_size";
+		actions.renames["DISPLACEMENT"] = "displacement";
+		actions.renames["DISPLACEMENT_SPACING"] = "displacement_spacing";
 		actions.renames["INSTANCE_ID"] = "INSTANCE_INDEX";
 		actions.renames["VERTEX_ID"] = "VERTEX_INDEX";
 		actions.renames["Z_CLIP_SCALE"] = "z_clip_scale";
@@ -1643,6 +1669,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["BAKE_OUTPUT1"] = "bake_output1";
 		actions.renames["BAKE_OUTPUT2"] = "bake_output2";
 		actions.renames["BAKE_OUTPUT3"] = "bake_output3";
+		actions.renames["BAKE_OUTPUT4"] = "bake_output4";
 		actions.renames["PAGE_FEEDBACK"] = "page_feedback";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "(!sc_camera_cutout_off())";
 		actions.renames["IN_ANY_HIT"] = "false";
@@ -1797,6 +1824,8 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.usage_defines["MODEL_MATRIX"] = "#define MODEL_MATRIX_USED\n";
 
 		actions.usage_defines["POINT_SIZE"] = "#define POINT_SIZE_USED\n";
+		actions.usage_defines["DISPLACEMENT_SPACING"] = "#define DISPLACEMENT_SPACING_USED\n";
+		actions.usage_defines["DISPLACEMENT"] = "#define DISPLACEMENT_USED\n#ifndef NORMAL_USED\n#define NORMAL_USED\n#endif\n"; // It moves the point along NORMAL.
 		actions.usage_defines["POINT_COORD"] = "#define POINT_COORD_USED\n";
 
 		actions.usage_defines["DISCARD"] = "#define DISCARD_USED\n";

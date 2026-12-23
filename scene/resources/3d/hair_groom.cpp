@@ -193,7 +193,10 @@ bool HairGroom::grow_on_mesh(const Ref<Mesh> &p_mesh, int p_surface, int p_count
 			const Vector3 prev_d = d;
 			d = (d + down * (p_droop * seg_len * 20.0f)).normalized();
 			if (p_frizz > 0.0f) {
-				const Vector3 jitter(rng.randf() * 2.0f - 1.0f, rng.randf() * 2.0f - 1.0f, rng.randf() * 2.0f - 1.0f);
+				const float draw_1 = rng.randf();
+				const float draw_2 = rng.randf();
+				const float draw_3 = rng.randf();
+				const Vector3 jitter(draw_3 * 2.0f - 1.0f, draw_2 * 2.0f - 1.0f, draw_1 * 2.0f - 1.0f);
 				d = (d + jitter * (p_frizz * 0.3f)).normalized();
 			}
 			Vector3 next = path + d * seg_len;

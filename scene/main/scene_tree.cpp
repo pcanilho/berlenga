@@ -44,6 +44,7 @@ STATIC_ASSERT_INCOMPLETE_TYPE(class, RenderingServer);
 #include "core/object/class_db.h"
 #include "core/object/worker_thread_pool.h"
 #include "core/os/os.h"
+#include "core/os/server_sync_stats.h"
 #include "core/profiling/profiling.h"
 #include "scene/animation/tween.h"
 #include "scene/debugger/scene_debugger.h"
@@ -2256,6 +2257,7 @@ SceneTree::SceneTree() {
 		SlowCallTrace::enable_from_environment();
 		SlowCallTrace::owner_name = &_slow_tick_owner_name;
 	}
+	ServerSyncStats::init_from_environment();
 	if (OS::get_singleton()->has_environment("BERLENGA_FRAME_CPU_STATS")) {
 		FrameCpuStats::init_from_environment();
 		FrameCpuStats::owner_name = &_frame_cpu_owner_name;

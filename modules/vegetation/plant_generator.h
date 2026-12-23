@@ -50,11 +50,19 @@ public:
 	// Bakes the mesh's parts onto three crossed opacity-micromap planes, the path tracer's last level of the plant, and
 	// sets them on the mesh (ArrayMesh.ray_planes, ray_planes_error). False when it has no parts or they can't be read.
 	static bool add_ray_planes(const Ref<ArrayMesh> &p_mesh, int p_size = 256);
+	// The level before the planes (step 5d of docs/ideas/mega-geometry-forest.md): the parts split into an OBB tree
+	// (NVIDIA ommlod, as the RTX Mega Geometry forest demo cuts its plants) whose leaves, about five times p_error
+	// across, are each baked onto three crossed planes; sets ArrayMesh.ray_cards and ray_cards_error. False when it has
+	// no parts, they can't be read, or the cards would not trace under half of the parts' triangles.
+	static bool add_ray_cards(const Ref<ArrayMesh> &p_mesh, float p_error, int p_atlas_size = 0);
 	static Dictionary get_bend_bounds(const Ref<Mesh> &p_mesh, float p_wind_speed = 0.0f);
 	static float get_displacement_bound(const Ref<Mesh> &p_mesh);
 	// Streamed pages for a plant mesh (geometry streaming on): its foliage hierarchy, with the leaf cards kept out of
 	// the simplification and dropped by the card reduction's own rule while the material runs it.
 	static void set_cluster_foliage(const Ref<Mesh> &p_mesh);
+	// Tells the renderer from which distance the card reduction has shrunk away the cards each level of the mesh, its
+	// shadow mesh and its parts drops, so those levels draw from there on (RenderingServer.mesh_surface_set_lod_drop_distances()).
+	static void set_card_lod_distances(const Ref<Mesh> &p_mesh);
 	static void add_impostors(const Ref<Resource> &p_species, float p_range, int p_frames = 8, int p_frame_size = 64);
 	// Single leaves of climbers for TreeGenerator's vines (CLIMBER_* or PRESET_IVY): each lies in
 	// local XZ, its base at the origin, pointing +Z, 1 m long, with the plant ShaderMaterial.
@@ -279,17 +287,28 @@ private:
 		PackedInt32Array organs; // Per vertex: the basal organ it belongs to (0: the plant as a whole).
 		PackedColorArray colors; // Ambient occlusion guess, multiplies the albedo.
 		PackedInt32Array indices;
+		// The stems _add_stem() and _add_stem_along() built: their rings, for the stems' own distance levels (_feature_lods()).
+		struct Tube {
+			int first_vertex = 0;
+			int rings = 0;
+			int sides = 0;
+			int first_index = 0;
+			int index_count = 0;
+		};
+		LocalVector<Tube> tubes;
 	};
 	struct CardSurface {
 		int surface = -1; // Index in the ImporterMesh.
 		Array arrays;
 		PackedFloat32Array custom; // Per vertex: card pivot xyz; w: length in mm + rank.
 		Dictionary lods; // Error (mesh units) to the kept triangles.
+		PackedVector3Array drops; // Per level that drops cards: its error, the distance the shader has shrunk them all by, the kept cards' error.
 		float last_card_error = 0.0f; // The last level that drops cards, and its index count.
 		int last_card_indices = 0;
 	};
 	bool _card_lods(const Builder &p_builder, CardSurface &r_cards) const;
 	static Ref<ArrayMesh> _ray_proxy(const Ref<ImporterMesh> &p_mesh, float &r_feature_size);
+	static Dictionary _feature_lods(Array &r_arrays, const LocalVector<Builder::Tube> &p_tubes);
 	// Shadow-only levels for the mesh's shadow mesh (leaves and stems merged sideways to the shadow texel).
 	static Ref<ArrayMesh> _shadow_texel_mesh(const Ref<ImporterMesh> &p_im, const Ref<ArrayMesh> &p_mesh);
 		enum Surface {
@@ -551,6 +570,7 @@ private:
 	static Ref<Shader> impostor_shader_filtered; // plant_impostor.cpp: with filtered light.
 	static Ref<Shader> ray_planes_shader; // plant_impostor.cpp: add_ray_planes()' material.
 	static Ref<Shader> _ray_planes_shader();
+	static Ref<ShaderMaterial> _ray_proxy_material(const Ref<Mesh> &p_leaves, float p_tint, bool p_back, int p_width, int p_height, const Vector<uint8_t> &p_albedo, const Vector<uint8_t> &p_normal, const Vector<uint8_t> &p_back_data);
 	static Ref<Shader> _impostor_shader(bool p_filtered_light = false);
 	static Ref<Shader> _plant_shader(bool p_textured, bool p_silk = false, bool p_parts = false);
 	Ref<ShaderMaterial> _silk_material() const;

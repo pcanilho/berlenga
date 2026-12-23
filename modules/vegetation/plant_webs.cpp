@@ -89,7 +89,9 @@ void PlantGenerator::_build_sheet_web() {
 	const float height = hammock ? _rand(0.05f, 0.14f) : _rand(0.01f, 0.04f);
 	const float sag = hammock ? radius * _rand(-0.35f, 0.3f) : radius * _rand(-0.05f, 0.1f); // > 0: a hammock, < 0: a dome.
 	const float spin = _rand(0.0f, Math::TAU); // The sheet's own threads run every way: rotate the shader's families.
-	const Vector2 shift(_rand(-1.0f, 1.0f), _rand(-1.0f, 1.0f));
+	const float draw_1 = _rand(-1.0f, 1.0f);
+	const float draw_2 = _rand(-1.0f, 1.0f);
+	const Vector2 shift(draw_2, draw_1);
 	const float lobe_a = _rand(0.0f, Math::TAU), lobe_b = _rand(0.0f, Math::TAU);
 	const float stretch = _rand(0.7f, 1.0f);
 	const int rings = 5, sectors = 14;
@@ -211,8 +213,12 @@ void PlantGenerator::_build_orb_web() {
 	// The stems' feet and leans first, so the anchors meet them.
 	Vector3 feet[2], leans[2];
 	for (int k = 0; k < 2; k++) {
-		feet[k] = Vector3((k == 0 ? -1.0f : 1.0f) * half_gap + _rand(-0.02f, 0.02f), 0.0f, _rand(-0.02f, 0.02f));
-		leans[k] = Vector3(_rand(-0.05f, 0.05f), 1.0f, _rand(-0.05f, 0.05f)).normalized();
+		const float draw_1 = _rand(-0.02f, 0.02f);
+		const float draw_2 = _rand(-0.02f, 0.02f);
+		feet[k] = Vector3((k == 0 ? -1.0f : 1.0f) * half_gap + draw_2, 0.0f, draw_1);
+		const float draw_3 = _rand(-0.05f, 0.05f);
+		const float draw_4 = _rand(-0.05f, 0.05f);
+		leans[k] = Vector3(draw_4, 1.0f, draw_3).normalized();
 	}
 	auto on_stem = [&](int k, float y) { return feet[k] + leans[k] * (y / leans[k].y); };
 	// The frame and its anchors: each corner tied out to the nearer stem (or down to the ground from the low ones).
@@ -226,7 +232,9 @@ void PlantGenerator::_build_orb_web() {
 		const Vector3 &n = corners[(k + 1) % ORB_FRAME];
 		_add_silk_line(c, n, wind_at(c), wind_at(n));
 		if (c.y < hub - frame_r * 0.5f && rng.randf() < 0.6f) {
-			const Vector3 g(c.x * 1.4f + _rand(-0.05f, 0.05f), 0.0f, c.z + _rand(-0.05f, 0.05f));
+			const float draw_5 = _rand(-0.05f, 0.05f);
+			const float draw_6 = _rand(-0.05f, 0.05f);
+			const Vector3 g(c.x * 1.4f + draw_6, 0.0f, c.z + draw_5);
 			_add_silk_line(c, g, wind_at(c), 0.0f);
 		} else {
 			const Vector3 s = on_stem(c.x >= 0.0f ? 1 : 0, CLAMP(c.y + _rand(-0.05f, 0.08f), 0.05f, stem_h - 0.05f));
@@ -248,7 +256,9 @@ void PlantGenerator::_build_orb_web() {
 			const float a = _rand(0.0f, Math::TAU);
 			const float at = _rand(0.45f, 0.8f);
 			Transform3D br(web_frame(Vector3(Math::cos(a), 1.6f, Math::sin(a))), foot + base_t.basis.get_column(2) * stem_h * at);
-			const Transform3D bt = _add_stem(br, _rand(0.06f, 0.15f), 0.0008f, 0.0006f, _rand(-0.2f, 0.2f), 3, at);
+			const float draw_7 = _rand(-0.2f, 0.2f);
+			const float draw_8 = _rand(0.06f, 0.15f);
+			const Transform3D bt = _add_stem(br, draw_8, 0.0008f, 0.0006f, draw_7, 3, at);
 			_add_head(SURFACE_STEM, bt, 0.0045f, 0.009f, Color(0.55f, 0.42f, 0.32f), 3, 6);
 		}
 	}

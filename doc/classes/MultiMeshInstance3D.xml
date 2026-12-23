@@ -13,6 +13,9 @@
 		<link title="Animating thousands of fish with MultiMeshInstance">$DOCS_URL/tutorials/performance/vertex_animation/animating_thousands_of_fish.html</link>
 	</tutorials>
 	<members>
+		<member name="lod_record_scale" type="float" setter="set_lod_record_scale" getter="get_lod_record_scale" default="1.0">
+			The largest scale among the [MultiMesh]'s instances. Where one level of detail is picked for all of them, it is picked for an instance of this size, so the largest is not drawn too coarse. Where the GPU picks a level per instance ([member ProjectSettings.rendering/gpu_driven/multimesh_lod]), each goes by its own scale instead. Unlike [member GeometryInstance3D.lod_bias], which raises the detail of every instance.
+		</member>
 		<member name="multimesh" type="MultiMesh" setter="set_multimesh" getter="get_multimesh">
 			The [MultiMesh] resource that will be used and shared among all instances of the [MultiMeshInstance3D].
 		</member>

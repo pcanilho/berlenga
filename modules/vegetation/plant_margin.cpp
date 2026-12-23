@@ -92,7 +92,9 @@ void PlantGenerator::_build_corn_poppy() {
 		}
 		const Wither wither(this, dead);
 		const float h = _rand(0.25f, 0.65f);
-		const LocalVector<Transform3D> frames = _stem_frames(mg_stem_base(spin + s * 2.3f, _rand(0.05f, 0.25f)), h, _rand(-0.15f, 0.15f), 8);
+		const float draw_1 = _rand(-0.15f, 0.15f);
+		const float draw_2 = _rand(0.05f, 0.25f);
+		const LocalVector<Transform3D> frames = _stem_frames(mg_stem_base(spin + s * 2.3f, draw_2), h, draw_1, 8);
 		_add_stem_along(frames, 0.0025f, 0.0016f, 0.0f);
 		// A few smaller lobed leaves up the stem, clasping.
 		for (int k = 0; k < 3; k++) {
@@ -222,7 +224,9 @@ void PlantGenerator::_build_cornflower() {
 		}
 		const Wither wither(this, dead);
 		const float h = _rand(0.3f, 0.75f);
-		const LocalVector<Transform3D> frames = _stem_frames(mg_stem_base(spin + s * 2.1f, _rand(0.05f, 0.2f)), h, _rand(-0.15f, 0.15f), 9);
+		const float draw_1 = _rand(-0.15f, 0.15f);
+		const float draw_2 = _rand(0.05f, 0.2f);
+		const LocalVector<Transform3D> frames = _stem_frames(mg_stem_base(spin + s * 2.1f, draw_2), h, draw_1, 9);
 		_add_stem_along(frames, 0.002f, 0.0012f, 0.0f);
 		const int leaves = int(_rand(5.0f, 9.0f));
 		for (int k = 0; k < leaves; k++) {
@@ -363,7 +367,9 @@ void PlantGenerator::_build_cow_parsley() {
 	const int basal = int(_rand(4.0f, 8.0f));
 	for (int i = 0; i < basal; i++) {
 		const float u = float(i) / basal;
-		frond(Transform3D(mg_frame(mg_dir(spin + i * MG_GOLDEN, Math::lerp(0.5f, 0.95f, u)), Vector3(0, 1, 0)), Vector3(0, 0.003f, 0)), _rand(0.14f, 0.3f), 0.0f, _rand(0.5f, 0.9f));
+		const float draw_1 = _rand(0.5f, 0.9f);
+		const float draw_2 = _rand(0.14f, 0.3f);
+		frond(Transform3D(mg_frame(mg_dir(spin + i * MG_GOLDEN, Math::lerp(0.5f, 0.95f, u)), Vector3(0, 1, 0)), Vector3(0, 0.003f, 0)), draw_2, 0.0f, draw_1);
 	}
 	plant_height = MAX(plant_height, 0.15f);
 	const Color fruit(0.55f, 0.6f, 0.35f);
@@ -419,7 +425,9 @@ void PlantGenerator::_build_cow_parsley() {
 		}
 		const Wither wither(this, dead);
 		const float h = _rand(0.6f, 1.3f);
-		const LocalVector<Transform3D> frames = _stem_frames(mg_stem_base(spin + s * 2.4f, _rand(0.03f, 0.12f)), h, _rand(-0.1f, 0.1f), 12);
+		const float draw_3 = _rand(-0.1f, 0.1f);
+		const float draw_4 = _rand(0.03f, 0.12f);
+		const LocalVector<Transform3D> frames = _stem_frames(mg_stem_base(spin + s * 2.4f, draw_4), h, draw_3, 12);
 		_add_stem_along(frames, 0.0045f, 0.0022f, 0.0f);
 		for (int k = 0; k < 3; k++) {
 			const Transform3D at = _frame_at(frames, 0.25f + 0.18f * k);
@@ -437,7 +445,9 @@ void PlantGenerator::_build_cow_parsley() {
 			const Vector3 radial = at.basis.get_column(0) * Math::cos(a) + at.basis.get_column(1) * Math::sin(a);
 			at.basis = mg_frame(at.basis.get_column(2) + radial * 0.6f, Vector3(0, 1, 0));
 			const Transform3D t2 = _add_stem(at, _rand(0.1f, 0.25f), 0.0022f, 0.0015f, -0.25f, 5, 0.6f);
-			umbel(t2, _rand(0.018f, 0.03f), seed || _rand(0.0f, 1.0f) < progress * 0.6f, dead);
+			const bool draw_5 = seed || _rand(0.0f, 1.0f) < progress * 0.6f;
+			const float draw_6 = _rand(0.018f, 0.03f);
+			umbel(t2, draw_6, draw_5, dead);
 		}
 		plant_height = MAX(plant_height, frames[frames.size() - 1].origin.y + 0.03f);
 	}

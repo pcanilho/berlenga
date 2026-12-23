@@ -59,7 +59,9 @@ void PlantGenerator::_add_culm(const LocalVector<Transform3D> &p_rings, const Lo
 	// The culm's age, 1 to 10 years, as the moso foresters' key (Zhang et al. 2018, PLoS ONE 13:e0193024): 1-2 dark
 	// green with white powder under the sheath, 3-4 green with grey powder, 5-6 yellowish green, 7-8 greenish yellow
 	// with wax, 9-10 bronze. Stands are cut at 6 to 8 years, so few reach bronze.
-	const float age = _rand(0.0f, 1.0f) * _rand(0.6f, 1.0f);
+	const float draw_1 = _rand(0.0f, 1.0f);
+	const float draw_2 = _rand(0.6f, 1.0f);
+	const float age = draw_1 * draw_2;
 	static const Color age_key[5] = { Color(0.42f, 0.56f, 0.36f), Color(0.5f, 0.62f, 0.38f), Color(0.6f, 0.66f, 0.36f), Color(0.68f, 0.68f, 0.34f), Color(0.7f, 0.58f, 0.32f) };
 	const float ak = CLAMP(age, 0.0f, 0.999f) * 4.0f;
 	const Color tint = age_key[int(ak)].lerp(age_key[MIN(int(ak) + 1, 4)], ak - int(ak));
@@ -150,7 +152,9 @@ void PlantGenerator::_bamboo_twig(const Transform3D &tb, const Vector3 &td, cons
 	if (tl > 0.08f && rng.randf() < 0.75f) {
 		// A fork half way along with its own fan.
 		const Transform3D mid(tb.basis, tb.origin + td * tl * 0.5f);
-		const Vector3 fd = (td + p_branch_y * _rand(-0.8f, 0.8f) + Vector3(0, _rand(-0.3f, 0.2f), 0)).normalized();
+		const float draw_1 = _rand(-0.3f, 0.2f);
+		const float draw_2 = _rand(-0.8f, 0.8f);
+		const Vector3 fd = (td + p_branch_y * draw_2 + Vector3(0, draw_1, 0)).normalized();
 		const Transform3D ftip = _add_stem(Transform3D(bam_frame(fd, Vector3(0, 1, 0)), mid.origin), tl * 0.5f, 0.0008f, 0.0005f, 0.3f, 1, 0.7f);
 		Vector3 ffo = fd;
 		ffo.y *= 0.3f;
@@ -270,7 +274,11 @@ void PlantGenerator::_build_bamboo() {
 		const float az = bud0 + (i + 1) * Math::PI + _rand(-0.2f, 0.2f);
 		const Vector3 cx = nf.basis.get_column(0), cy = nf.basis.get_column(1), cz = nf.basis.get_column(2);
 		for (int bi = 0; bi < 2; bi++) {
-			const float baz = az + (bi == 0 ? 0.0f : _rand(0.35f, 0.6f) * (rng.randf() < 0.5f ? -1.0f : 1.0f));
+			float baz = az;
+			if (bi > 0) {
+				const float apart = _rand(0.35f, 0.6f);
+				baz += apart * (rng.randf() < 0.5f ? -1.0f : 1.0f);
+			}
 			const Vector3 out = (cx * Math::cos(baz) + cy * Math::sin(baz)).normalized();
 			const float ang = Math::deg_to_rad(_rand(35.0f, 55.0f)) + 0.25f * u;
 			const Vector3 d = (cz * Math::cos(ang) + out * Math::sin(ang)).normalized();
