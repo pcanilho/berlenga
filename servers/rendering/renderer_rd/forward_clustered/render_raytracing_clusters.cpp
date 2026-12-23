@@ -190,6 +190,9 @@ RTClusterPartition rt_partition_clusters(const uint8_t *p_indices, bool p_32_bit
 	return partition;
 }
 
+bool (*RTClusters::persistent_blas_referenced)(RID p_blas) = nullptr;
+void (*RTClusters::persistent_blas_freed)(RID p_blas) = nullptr;
+
 bool RTClusters::is_supported() {
 	// The driver enables the extension wherever the device has it; the setting only switches its use.
 	return RD::get_singleton()->get_cluster_acceleration_structure_capabilities().supported;
@@ -208,8 +211,8 @@ bool RTClusters::_active() {
 }
 
 String RTClusters::shader_defines() {
-	if (!is_supported()) {
-		return String();
+	if (!is_supported() || RD::get_singleton()->get_cluster_acceleration_structure_capabilities().dry_run) {
+		return String(); // A dry run traces no cluster, on a device that can't compile the hit shaders' cluster ID.
 	}
 	String defines = "\n#define RT_CLUSTERS\n";
 	if (hit_streaming_supported()) {
@@ -1638,7 +1641,7 @@ RID RTClusters::use_static_level(void *p_mesh_surface, RID p_vertices, uint32_t 
 	r_lod.level_triangles = 0;
 	r_lod.streamed = false;
 	const bool leaves = p_level == STATIC_LEAF_LEVEL;
-	if (!_active() || p_mesh_surface == nullptr || !p_vertices.is_valid() || p_level > STATIC_LEAF_LEVEL || (leaves ? p_threshold != 0.0f : !(p_threshold > 0.0f)) || p_vertex_stride < 12) {
+	if (!_active() || p_mesh_surface == nullptr || !p_vertices.is_valid() || p_level > STATIC_LEAF_LEVEL || (leaves ? p_threshold != 0.0f : !(p_threshold > 0.0f)) || p_vertex_stride == 0) {
 		return RID();
 	}
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
@@ -1727,7 +1730,10 @@ RID RTClusters::use_static_level(void *p_mesh_surface, RID p_vertices, uint32_t 
 				}
 			}
 		}
-		if (s->streaming == 0xFFFFFFFFu) {
+		if (s->streaming == 0xFFFFFFFFu && p_vertex_stride < 12) {
+			s->group_first_cluster.clear(); // Compressed positions: only pages hold the float3 a CLAS needs.
+			fits = false;
+		} else if (s->streaming == 0xFFFFFFFFu) {
 			mesh_storage->mesh_buffer_hold(p_vertices); // Its levels' CLAS instantiations read it, frames later.
 			s->vertex_held = true;
 		}
@@ -1822,6 +1828,9 @@ void RTClusters::_static_free_level(StaticSurface &r_surface, StaticLevel &r_lev
 	r_level.built = false;
 	// The view first: it reads the storage.
 	if (r_level.blas.is_valid()) {
+		if (persistent_blas_freed) {
+			persistent_blas_freed(r_level.blas); // Slots tracing it are written again next frame.
+		}
 		rd->free_rid(r_level.blas);
 	}
 	r_level.blas = RID();
@@ -1928,8 +1937,25 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 	RD *rd = RD::get_singleton();
 	const RDD::ClusterAccelerationStructureCapabilities &caps = rd->get_cluster_acceleration_structure_capabilities();
 	LocalVector<uint64_t> gone;
+	stats.static_levels_held = 0;
 	for (KeyValue<uint64_t, StaticSurface *> &kv : static_surfaces) {
 		StaticSurface *s = kv.value;
+		// Levels persistent slots trace: in use although no copy asked for them this frame, and so are their pages.
+		for (StaticLevel &level : s->levels) {
+			if (!level.built || !persistent_blas_referenced || !persistent_blas_referenced(level.blas)) {
+				continue;
+			}
+			stats.static_levels_held++;
+			if (level.used_frame == p_frame) {
+				continue; // use_static_level() touched its pages.
+			}
+			level.used_frame = p_frame;
+			s->used_frame = p_frame;
+			GeometryStreaming *streaming = s->streaming != 0xFFFFFFFFu ? RendererRD::MeshStorage::get_singleton()->get_geometry_streaming() : nullptr;
+			for (uint32_t i = 0; streaming && i < level.groups.size(); i++) {
+				streaming->touch_group(s->streaming, level.groups[i]);
+			}
+		}
 		if (p_frame - s->used_frame > RT_STATIC_LEVEL_TTL || s->source->state != RTClusterTemplate::STATE_BUILT) {
 			gone.push_back(kv.key);
 			_static_free_surface(s);
@@ -2330,7 +2356,7 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 				built += (kv.value->streaming != 0xFFFFFFFFu && level.built) ? 1 : 0;
 			}
 		}
-		print_line(vformat("RT_STATIC_PAGES frame=%d surfaces=%d streamed=%d built_levels=%d page_clusters=%d level_pool_mb=%.1f level_pool_used_mb=%.1f level_pool_fallbacks=%d level_pool_evictions=%d", p_frame, static_surfaces.size(), streamed, built, stats.static_page_loads, level_pool_size / 1048576.0, level_ranges.get_used() / 1048576.0, int64_t(level_pool_fallbacks), int64_t(level_pool_evictions)));
+		print_line(vformat("RT_STATIC_PAGES frame=%d surfaces=%d streamed=%d built_levels=%d held_levels=%d page_clusters=%d level_pool_mb=%.1f level_pool_used_mb=%.1f level_pool_fallbacks=%d level_pool_evictions=%d", p_frame, static_surfaces.size(), streamed, built, stats.static_levels_held, stats.static_page_loads, level_pool_size / 1048576.0, level_ranges.get_used() / 1048576.0, int64_t(level_pool_fallbacks), int64_t(level_pool_evictions)));
 	}
 	if (!loads.is_empty() || !unloads.is_empty()) {
 		static_pool.update(unloads, loads, loads.is_empty() ? RID() : static_built_sizes, loads.is_empty() ? RID() : static_built_addresses);
