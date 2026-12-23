@@ -3,7 +3,7 @@
 # Prints the VT pages baked over 120 frames with nothing changing and over the 120 after the edit (--edit-off=150 puts
 # the crater off the view's own pages: only the pages over it rebake).
 # xvfb-run -a godot --path docs/bench/landscape_edits --rendering-driver vulkan --script view.gd -- --out=DIR
-#     [--raster | --both] [--snow=MM] [--spp=4] [--radius=5] [--plain] [--uplift=0.3] [--up=2.5 --back=3] [--lset=prop:value,...] [--mset=prop:value,...] [--edit-off=DX] [--scans=DIR] [--sea=y] [--only-after] [--vt-frames=300] [--exposure=1] [--grass] [--scale=0.75] [--mirror] [--sun=X:Y:Z] [--time=20] [--sun-turn=6 --sun-step=0.2] [--move=8] [--leave] [--page-shader-ab]
+#     [--raster | --both] [--snow=MM] [--spp=4] [--radius=5] [--plain] [--uplift=0.3] [--up=2.5 --back=3] [--lset=prop:value,...] [--mset=prop:value,...] [--edit-off=DX] [--scans=DIR] [--sea=y] [--only-after] [--vt-frames=300] [--exposure=1] [--grass] [--scale=0.75] [--mirror] [--sun=X:Y:Z] [--time=20] [--sun-turn=6 --sun-step=0.2] [--move=8] [--leave] [--ab=shading/region_gates,...] [--vt-truth]
 # (size: the engine's --resolution 960x540 before --script)
 extends SceneTree
 
@@ -235,20 +235,42 @@ func _initialize() -> void:
 		get_root().get_texture().get_image().save_png("%s/sun_moving_%s.png" % [out, tag])
 		await _settle("sun still")
 		get_root().get_texture().get_image().save_png("%s/sun_still_%s.png" % [out, tag])
-	# --page-shader-ab: the still view's GPU time with the page shader on and off by turns, in one launch.
-	if args.has("page-shader-ab"):
+	# --ab=setting,...: per setting under rendering/, the still view's GPU time with it on and off by turns, in one launch,
+	# and the pictures of the first two turns (ab_<setting>_<on|off>.png).
+	if args.has("ab"):
 		var rid := get_root().get_viewport_rid()
 		RenderingServer.viewport_set_measure_render_time(rid, true)
-		for turn in 6:
-			ProjectSettings.set_setting("rendering/terrain/virtual_texture/page_shader", turn % 2 == 0)
-			for i in 24: # reports settle, then the timings are the new shader's
+		for name in String(args["ab"]).split(","):
+			var setting := "rendering/" + name
+			for turn in 4:
+				var on := turn % 2 == 0
+				ProjectSettings.set_setting(setting, on)
+				for i in 24: # reports settle, then the timings are the new shader's
+					await RenderingServer.frame_post_draw
+				var times: Array[float] = []
+				for i in 10:
+					await RenderingServer.frame_post_draw
+					times.append(RenderingServer.viewport_get_measured_render_time_gpu(rid))
+				times.sort()
+				var stats := land.get_stats()
+				print("AB %s %s page=%d split=%d reports=%s median=%.1f min=%.1f ms" % [name, "on" if on else "off", stats["page_shader_draws"], stats["page_split_draws"], stats["page_reports"], times[5], times[0]])
+				if turn < 2:
+					get_root().get_texture().get_image().save_png("%s/ab_%s_%s.png" % [out, name.get_file(), "on" if on else "off"])
+			ProjectSettings.set_setting(setting, true)
+	# --vt-truth: what the pages do to the picture. The view with the pages read (vt_pages.png), with the blend per pixel
+	# (vt_blend.png), both through TAA, and the blend at 4 x 4 the pixels (vt_truth.png, to be averaged down).
+	if args.has("vt-truth"):
+		var reads := "rendering/terrain/virtual_texture/reads"
+		var base := get_root().size
+		for shot in [["vt_pages", true, 1], ["vt_blend", false, 1], ["vt_truth", false, 4]]:
+			ProjectSettings.set_setting(reads, shot[1])
+			get_root().size = base * int(shot[2])
+			get_root().use_taa = int(shot[2]) == 1
+			for i in 40 if int(shot[2]) == 1 else 12:
 				await RenderingServer.frame_post_draw
-			var times: Array[float] = []
-			for i in 10:
-				await RenderingServer.frame_post_draw
-				times.append(RenderingServer.viewport_get_measured_render_time_gpu(rid))
-			times.sort()
-			print("PAGE_SHADER_AB %s draws=%d median=%.1f min=%.1f ms" % ["on" if turn % 2 == 0 else "off", land.get_stats()["page_shader_draws"], times[5], times[0]])
+			get_root().get_texture().get_image().save_png("%s/%s.png" % [out, shot[0]])
+			print("VT_TRUTH %s %s" % [shot[0], get_root().get_texture().get_size()])
+		ProjectSettings.set_setting(reads, true)
 	# --time=N: the still view's GPU time over N frames, for A/Bs of the ground's shader (--mset).
 	if args.has("time"):
 		var vp := get_root().get_viewport_rid()

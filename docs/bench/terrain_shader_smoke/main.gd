@@ -47,6 +47,11 @@ func _ready() -> void:
 	page_plane.position.x = 2.0
 	add_child(page_plane)
 	RenderingServer.instance_geometry_set_color_material(page_plane.get_instance(), m.get_page_material())
+	# A third one shares its pixels between the two, as the pick shader says.
+	var split_plane: MeshInstance3D = mi.duplicate()
+	split_plane.position.x = -2.0
+	add_child(split_plane)
+	RenderingServer.instance_geometry_set_color_material(split_plane.get_instance(), m.get_page_material(), m.get_page_pick_material())
 	var cam := Camera3D.new()
 	add_child(cam)
 	cam.look_at_from_position(Vector3(0, 2, 2), Vector3.ZERO)

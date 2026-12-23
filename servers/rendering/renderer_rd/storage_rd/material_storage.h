@@ -76,6 +76,29 @@ public:
 		HashMap<StringName, ShaderLanguage::ShaderNode::Uniform> uniforms;
 		HashMap<StringName, HashMap<int, RID>> default_texture_params;
 
+		// Region gates (RenderingServer.shader_set_region_gate()): an effect whose regions, global shader parameters, do
+		// not reach a draw is compiled out of its pipeline (REGION_REACHn false).
+		enum RegionMode : uint8_t {
+			REGION_RECT, // vec4: corner x and z, size x and z in metres; none at size 0
+			REGION_SQUARE, // vec4: corner x and z, size in metres; none at size 0
+			REGION_SET, // everywhere while the parameter is set: a vec4 with z above 0, a texture, a number other than 0
+		};
+		struct Region {
+			StringName global;
+			RegionMode mode = REGION_RECT;
+			uint8_t gate = 0;
+		};
+		LocalVector<Region> regions;
+		uint32_t region_gates = 0; // bit n: gate n has regions
+		// This frame's: the gates open everywhere, and the rects of the others (region_off()).
+		uint64_t regions_frame = UINT64_MAX;
+		uint32_t regions_everywhere = 0;
+		LocalVector<Pair<uint32_t, Rect2>> region_rects;
+
+		void set_region_gate(int p_gate, const PackedStringArray &p_regions);
+		// Bit n: no region of gate n reaches the box (world space). Render thread only.
+		uint32_t region_off(const AABB &p_world_aabb);
+
 		virtual void set_path_hint(const String &p_hint);
 		virtual void set_default_texture_parameter(const StringName &p_name, RID p_texture, int p_index);
 		virtual Variant get_default_parameter(const StringName &p_parameter) const;
@@ -309,6 +332,7 @@ private:
 		String path_hint;
 		ShaderType type;
 		HashMap<StringName, HashMap<int, RID>> default_texture_parameter;
+		HashMap<int, PackedStringArray> region_gates;
 		HashSet<Material *> owners;
 		bool embedded = false;
 
@@ -528,6 +552,7 @@ public:
 	virtual void shader_set_code_rt(RID p_shader, const String &p_code_rt) override;
 	virtual void shader_set_builtin_standard_3d(RID p_shader, bool p_enabled) override;
 	virtual void shader_set_path_hint(RID p_shader, const String &p_path) override;
+	virtual void shader_set_region_gate(RID p_shader, int p_gate, const PackedStringArray &p_regions) override;
 	virtual String shader_get_code(RID p_shader) const override;
 	virtual void get_shader_parameter_list(RID p_shader, List<PropertyInfo> *p_param_list) const override;
 

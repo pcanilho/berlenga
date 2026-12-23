@@ -104,6 +104,8 @@ void main() {
 
 /* Include half precision types. */
 #include "../half_inc.glsl"
+
+#define REGION_GATES // Not in the vertex stage: it must place vertices as every other pass does, whatever the gates.
 #include "scene_forward_clustered_inc.glsl"
 #include "../six_way_inc.glsl"
 

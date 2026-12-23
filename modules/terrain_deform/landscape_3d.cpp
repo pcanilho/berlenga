@@ -3406,7 +3406,7 @@ void Landscape3D::_apply_material() {
 		if (c.instance.is_valid()) {
 			rs->instance_geometry_set_material_override(c.instance, mat);
 			rs->instance_geometry_set_color_material(c.instance, RID());
-			c.shade.on = false;
+			c.shade.on = 0;
 			rs->instance_geometry_set_cast_shadows_setting(c.instance, cast_shadows ? RSE::SHADOW_CASTING_SETTING_ON : RSE::SHADOW_CASTING_SETTING_OFF);
 		}
 		if (c.wall_instance.is_valid()) {
@@ -3417,7 +3417,7 @@ void Landscape3D::_apply_material() {
 		if (kv.value.instance.is_valid()) {
 			rs->instance_geometry_set_material_override(kv.value.instance, mat);
 			rs->instance_geometry_set_color_material(kv.value.instance, RID());
-			kv.value.shade.on = false;
+			kv.value.shade.on = 0;
 			rs->instance_geometry_set_cast_shadows_setting(kv.value.instance, cast_shadows ? RSE::SHADOW_CASTING_SETTING_ON : RSE::SHADOW_CASTING_SETTING_OFF);
 		}
 	}
@@ -6387,8 +6387,8 @@ void Landscape3D::_update_virtual_texture(Camera3D *p_camera) {
 // get_page_material): its pixels run faster without the blend's code and registers, though they never took that branch.
 // The raster's pixels report, through the page feedback, whether they need the blend (tm_vt_report). A chunk, tile or
 // batch takes the page shader once reports have come for a few frames and none asked for the blend, and gives it up at the
-// first that does; until then such a pixel reads a coarser page. Ground out of view has no reports and goes back to the
-// full shader. Only the colour pass changes (instance_geometry_set_color_material): the pages bake, the shadows and the
+// first that does; until then such a pixel reads a coarser page. All other ground shares its pixels between the two shaders
+// (page_shader_split): a depth-only draw picks those the page shader serves. Only the colour pass changes (instance_geometry_set_color_material): the pages bake, the shadows and the
 // path tracer draw with the ground's own material.
 void Landscape3D::_update_page_shader(bool p_path_traced) {
 	static constexpr uint64_t SETTLE = 16; // frames of reports before a switch
@@ -6408,7 +6408,9 @@ void Landscape3D::_update_page_shader(bool p_path_traced) {
 	if (allowed) {
 		HashMap<Vector2i, int> need; // each chunk's most lasting need in this readback
 		const real_t cs = chunk_quads * spacing;
+		Vector3i reports;
 		for (uint64_t r : virtual_texture->get_ground_reports()) {
+			reports[CLAMP(TerrainVirtualTexture::report_need(r), 0, 2)]++;
 			const Vector2 at = Vector2(TerrainVirtualTexture::report_cell(r)) * TerrainVirtualTexture::REPORT_CELL - Vector2(vt_grid_origin.x, vt_grid_origin.z);
 			const Vector2i a = Vector2i((at / cs).floor());
 			const Vector2i b = Vector2i(((at + Vector2(TerrainVirtualTexture::REPORT_CELL, TerrainVirtualTexture::REPORT_CELL) * 0.999) / cs).floor());
@@ -6419,6 +6421,9 @@ void Landscape3D::_update_page_shader(bool p_path_traced) {
 					v = MAX(v, n);
 				}
 			}
+		}
+		if (reports != Vector3i()) {
+			page_reports = reports; // every other readback has none
 		}
 		for (const KeyValue<Vector2i, int> &kv : need) {
 			const int x = kv.key.x, z = kv.key.y;
@@ -6438,19 +6443,26 @@ void Landscape3D::_update_page_shader(bool p_path_traced) {
 			}
 		}
 	}
-	const RID page = allowed ? RID(material->call("get_page_material")) : RID();
-	const bool force = GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/raster_pages_only_test");
+	const bool flat = GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/raster_flat_test");
+	const RID page = allowed ? RID(material->call("get_page_material", flat)) : RID();
+	const bool force = flat || GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/raster_pages_only_test");
+	const bool changed = page != page_drawn;
+	page_drawn = page;
+	const RID pick_mat = page.is_valid() && !force && GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/page_shader_split") ? RID(material->call("get_page_pick_material")) : RID();
 	page_shader_draws = 0;
+	page_split_draws = 0;
 	auto pick = [&](RID p_instance, PageShade &r_s) {
 		if (p_instance.is_null()) {
 			return;
 		}
-		const bool on = page.is_valid() && r_s.seen > 0 && frame - r_s.seen <= UNSEEN && (force || (frame >= r_s.since + SETTLE && frame >= r_s.blend_until));
-		if (on != r_s.on) {
+		const bool whole = page.is_valid() && r_s.seen > 0 && frame - r_s.seen <= UNSEEN && (force || (frame >= r_s.since + SETTLE && frame >= r_s.blend_until));
+		const uint8_t on = whole ? 1 : (pick_mat.is_valid() ? 2 : 0);
+		if (on != r_s.on || (on && changed)) {
 			r_s.on = on;
-			RS::get_singleton()->instance_geometry_set_color_material(p_instance, on ? page : RID());
+			RS::get_singleton()->instance_geometry_set_color_material(p_instance, on ? page : RID(), on == 2 ? pick_mat : RID());
 		}
-		page_shader_draws += on ? 1 : 0;
+		page_shader_draws += on == 1 ? 1 : 0;
+		page_split_draws += on == 2 ? 1 : 0;
 	};
 	for (int i : prev_drawn_chunks) {
 		pick(chunks[i].instance, chunks[i].shade);
@@ -6565,6 +6577,8 @@ Dictionary Landscape3D::get_stats() const {
 	d["height_mb"] = (double(heights.size() + coarse.size()) + double(pages) * (chunk_quads + 1) * (chunk_quads + 1)) * sizeof(float) / (1024.0 * 1024.0);
 	d["tree_depth"] = tree_depth;
 	d["page_shader_draws"] = page_shader_draws;
+	d["page_split_draws"] = page_split_draws;
+	d["page_reports"] = page_reports;
 	d["instances"] = chunk_instances + int(tile_draws.size());
 	d["chunks"] = int(chunks.size());
 	d["triangles"] = tris;
