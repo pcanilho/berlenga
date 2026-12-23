@@ -5335,7 +5335,7 @@ void GroundSurface3D::_water_update(double p_delta) {
 				at[gz * gn + gx] = Vector3((ground_origin.x + lx) * ground_spacing, ground[lz * n + lx], (ground_origin.y + lz) * ground_spacing);
 			}
 		}
-		ww->heights_at(at.ptr(), gn * gn, g_top.ptr(), true);
+		ww->heights_at(at.ptr(), gn * gn, g_top.ptr(), false); // On the main thread: no wait behind long jobs of the pool.
 	}
 	for (int gz = 0; gz < gn; gz++) {
 		for (int gx = 0; gx < gn; gx++) {

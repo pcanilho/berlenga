@@ -5816,7 +5816,11 @@ void WeatherMap3D::LightGridBake::build_sky() {
 
 void WeatherMap3D::_apply_near_ground(float p_dt) {
 	near_ground_timer += p_dt;
-	if ((near_ground_point < 0 && near_ground_timer < 1.0f) || active != this) {
+	if (active != this) {
+		near_ground_point = -1; // A reading left half way starts again round the camera of then.
+		return;
+	}
+	if (near_ground_point < 0 && near_ground_timer < 1.0f) {
 		return;
 	}
 	const WorldGround *wg = WorldContracts::ground();

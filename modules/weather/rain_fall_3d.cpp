@@ -978,6 +978,8 @@ void RainFall3D::_update(double p_delta) {
 	}
 	if (shelter_live > 0.0) {
 		_update_bodies(center); // Only drops read them, and the search costs a physics query a frame.
+	} else {
+		body_count = 0;
 	}
 	if (shelter && shelter_live > 0.0) {
 		RS::get_singleton()->particles_collision_height_field_update(shelter->get_base());
