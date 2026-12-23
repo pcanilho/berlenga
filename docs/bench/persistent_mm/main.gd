@@ -11,6 +11,9 @@ extends Node3D
 # RT_PERSISTENT_MISMATCH.
 
 const EDITED := Color(0.1, 0.8, 0.1)
+# Clear frames in a row before path tracing counts as ready: a frame can start another variant once the first is built.
+const READY_CLEAR_FRAMES := 8
+const READY_LIMIT_MS := 600000
 
 var scene := "mixed"
 var out := ""
@@ -18,7 +21,9 @@ var compare := ""
 var mats: Array[Material] = []
 var last: Node3D # The MultiMesh that is hidden and shown again.
 var camera := Camera3D.new()
-var n := 0
+var world := WorldEnvironment.new()
+var clear := 0
+var n := -1 # The scene's frame; -1 until path tracing is ready.
 
 
 func _init() -> void:
@@ -29,6 +34,10 @@ func _init() -> void:
 		elif a.begins_with("--compare="): compare = a.substr(10)
 	ProjectSettings.set_setting("rendering/pathtracing/tet_cages", scene == "cages")
 	ProjectSettings.set_setting("rendering/pathtracing/tet_cage_async_build", false)
+	ProjectSettings.set_setting("rendering/pathtracing/radiance_cache", false) # Not repeatable to the bit.
+	# The automatic choice switches to inline shadow rays, a new pipeline variant, some frames in: when depends on how long
+	# that variant takes to compile.
+	ProjectSettings.set_setting("rendering/pathtracing/inline_shadow_rays_auto", false)
 	if scene == "cages":
 		ProjectSettings.set_setting("rendering/pathtracing/vertex_capture_rest_distance", 1.0)
 
@@ -56,7 +65,6 @@ func _grid(p_count: int, p_x: float, p_y: float) -> Array[Transform3D]:
 
 
 func _ready() -> void:
-	RenderingServer.set_shader_time(0.0) # TIME starts here, not with the engine's boot frames.
 	var env := Environment.new()
 	env.background_mode = Environment.BG_COLOR
 	env.background_color = Color(0.4, 0.5, 0.7)
@@ -64,9 +72,8 @@ func _ready() -> void:
 	env.ambient_light_color = Color.WHITE
 	env.pathtracing_enabled = true
 	env.pathtracing_samples_per_pixel = 2
-	var we := WorldEnvironment.new()
-	we.environment = env
-	add_child(we)
+	world.environment = env
+	add_child(world)
 	var sun := DirectionalLight3D.new()
 	sun.shadow_enabled = true
 	add_child(sun)
@@ -130,7 +137,27 @@ void fragment() { ALBEDO = col; }"""
 	_add(column, list, mat)
 
 
+# How many frames shader compiles take depends on the shader cache. The scene starts once they are done, from the same
+# state in every launch: TIME at 0, and an environment of its own, for which the path tracer starts a new viewport state
+# (its noise sequence and slots).
+func _start_when_ready() -> void:
+	const MASK := RenderingServer.RENDERING_NOT_READY_PIPELINE_COMPILATION | RenderingServer.RENDERING_NOT_READY_RT_SHADER_COMPILATION | RenderingServer.RENDERING_NOT_READY_RT_PENDING_SURFACES
+	clear = clear + 1 if Engine.get_frames_drawn() > 2 and (int(RenderingServer.get_rendering_not_ready_reasons()) & MASK) == 0 else 0
+	if clear < READY_CLEAR_FRAMES:
+		if Time.get_ticks_msec() > READY_LIMIT_MS:
+			push_error("PERSISTENT_MM path tracing not ready")
+			get_tree().quit(1)
+		return
+	print("PERSISTENT_MM ready after %d frames" % Engine.get_frames_drawn())
+	world.environment = world.environment.duplicate()
+	RenderingServer.set_shader_time(0.0)
+	n = 0
+
+
 func _process(_delta: float) -> void:
+	if n < 0:
+		_start_when_ready()
+		return
 	n += 1
 	if scene == "mixed":
 		if n == 25:
