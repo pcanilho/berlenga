@@ -183,7 +183,12 @@ ivec3 multiview_uv(ivec2 uv) {
 }
 #else // USE_MULTIVIEW
 #define ViewIndex 0
+// As the fragment stage's: a screen or depth texture read in vertex() too, with dynamic resolution.
 vec2 multiview_uv(vec2 uv) {
+	const vec2 share = vec2(scene_data_block.data.buffer_uv_scale_x, scene_data_block.data.buffer_uv_scale_y);
+	if (any(lessThan(share, vec2(1.0)))) {
+		return min(uv, 1.0 - 0.5 * scene_data_block.data.screen_pixel_size) * share;
+	}
 	return uv;
 }
 ivec2 multiview_uv(ivec2 uv) {

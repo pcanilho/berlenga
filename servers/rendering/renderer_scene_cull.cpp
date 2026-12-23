@@ -3282,7 +3282,7 @@ bool RendererSceneCull::_shadow_caster_moving(const Instance *p_instance, uint64
 	return !(p_instance->vertex_motion_bound >= 0.0f && p_texel_size > 0.0 && 4.0 * p_instance->vertex_motion_bound < p_texel_size);
 }
 
-void RendererSceneCull::_shadow_caster_push(RendererSceneRender::RenderShadowData &p_shadow_data, Instance *p_instance, uint64_t &r_moving_signature, RigidShadowPass *p_rigid) {
+void RendererSceneCull::_shadow_caster_push(RendererSceneRender::RenderShadowData &p_shadow_data, Instance *p_instance, InstanceLightData *r_light, uint64_t &r_moving_signature, RigidShadowPass *p_rigid) {
 	const InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(p_instance->base_data);
 	// A renderer that draws no cached shadow gets every caster as one set.
 	if (!scene_render->supports_cached_shadows()) {
@@ -3299,6 +3299,12 @@ void RendererSceneCull::_shadow_caster_push(RendererSceneRender::RenderShadowDat
 		}
 	} else {
 		p_shadow_data.instances.push_back(geom->geometry_instance);
+		if (p_instance->visibility_index >= 0 && p_instance->scenario) {
+			const InstanceVisibilityData &vd = p_instance->scenario->instance_visibility[p_instance->visibility_index];
+			if (vd.record_slack > 0.0f) {
+				r_light->record_casters.insert(p_instance, vd);
+			}
+		}
 		// Once per update: which of a cube's faces a still caster falls in can flicker with rounding where its box
 		// touches a face's edge (where it adds nothing to that face), so the set of still casters is the light's.
 		if (p_rigid && first_in_pass) {
@@ -3423,8 +3429,11 @@ void RendererSceneCull::_rigid_shadow_pass_end(RigidShadowPass &p_pass, bool p_s
 
 // Whether a cached positional shadow's still casters' part must be drawn again. With rigid reuse, by the set of still
 // casters itself (a moving caster entering or leaving the light leaves it as it was); else by the set of moving ones.
-bool RendererSceneCull::_static_shadow_changed(InstanceLightData *p_light, uint64_t p_moving_signature, const RigidShadowPass *p_rigid) {
-	bool changed = p_light->static_shadow_dirty;
+bool RendererSceneCull::_static_shadow_changed(InstanceLightData *p_light, uint64_t p_moving_signature, const RigidShadowPass *p_rigid) const {
+	// The light keeps one still part for every viewport: another's eye may have picked other forms for it.
+	const uint32_t record_signature = _lamp_record_signature(p_light);
+	bool changed = p_light->static_shadow_dirty || record_signature != p_light->record_signature;
+	p_light->record_signature = record_signature;
 	if (p_rigid) {
 		changed = changed || p_rigid->still_signature != p_light->still_signature;
 		p_light->still_signature = p_rigid->still_signature;
@@ -3819,6 +3828,7 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 	small_caster_cull.orthogonal = p_cam_orthogonal;
 
 	bool animated_material_found = false;
+	light->record_casters.clear();
 
 	switch (RSG::light_storage->light_get_type(p_instance->base)) {
 		case RSE::LIGHT_DIRECTIONAL: {
@@ -3972,7 +3982,7 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 							}
 						}
 
-						_shadow_caster_push(shadow_data, instance, moving_signature, rigid);
+						_shadow_caster_push(shadow_data, instance, light, moving_signature, rigid);
 					}
 
 					RSG::mesh_storage->update_mesh_instances();
@@ -4054,7 +4064,7 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 						RSG::mesh_storage->mesh_instance_check_for_update(instance->mesh_instance);
 					}
 				}
-				_shadow_caster_push(shadow_data, instance, moving_signature, rigid);
+				_shadow_caster_push(shadow_data, instance, light, moving_signature, rigid);
 			}
 
 			RSG::mesh_storage->update_mesh_instances();
@@ -4347,6 +4357,61 @@ uint32_t RendererSceneCull::_shadow_record_signature(const InstanceVisibilityDat
 	uint32_t h = hash_murmur3_one_real(shadow_record_eye.x, 1);
 	h = hash_murmur3_one_real(shadow_record_eye.y, h);
 	return hash_murmur3_one_real(shadow_record_eye.z, h);
+}
+
+// What a lamp's still casters' part holds of its MultiMeshes whose records pick their own form: each all in range, all
+// out, or, with a range's edge among its records, the eye they are measured from. A lamp's casters are not range tested
+// (as a sun's are), so in and out count here.
+uint32_t RendererSceneCull::_lamp_record_signature(const InstanceLightData *p_light) const {
+	if (!visibility_record_ranges) {
+		return 0;
+	}
+	uint32_t signature = 0;
+	for (const KeyValue<const Instance *, InstanceVisibilityData> &E : p_light->record_casters) {
+		const InstanceVisibilityData &vd = E.value;
+		uint32_t state = _shadow_record_signature(vd);
+		if (state == 0) {
+			const float d = shadow_record_eye.distance_to(vd.position);
+			state = (vd.range_begin > 0.0f && d < vd.range_begin) || (vd.range_end > 0.0f && d > vd.range_end) ? 1 : 2;
+		}
+		signature += hash_murmur3_one_32(state, hash_murmur3_one_64((uint64_t)E.key)); // A sum: in any order.
+	}
+	return signature;
+}
+
+bool RendererSceneCull::_lamp_records_changed(const InstanceLightData *p_light, RID p_viewport) const {
+	if (p_light->record_casters.is_empty()) {
+		return false;
+	}
+	const InstanceLightData::RecordView *view = p_light->record_views.getptr(p_viewport);
+	if (!view) {
+		return true;
+	}
+	if (view->eye == shadow_record_eye && view->ranges == visibility_record_ranges) {
+		return false;
+	}
+	return view->signature != _lamp_record_signature(p_light);
+}
+
+void RendererSceneCull::_lamp_records_drawn(InstanceLightData *p_light, RID p_viewport) const {
+	if (p_light->record_casters.is_empty()) {
+		p_light->record_views.clear();
+		return;
+	}
+	const uint64_t frame = Engine::get_singleton()->get_frames_drawn();
+	if (!p_light->record_views.has(p_viewport)) {
+		// A new viewport: forget those that are gone.
+		LocalVector<RID> gone;
+		for (const KeyValue<RID, InstanceLightData::RecordView> &E : p_light->record_views) {
+			if (frame - E.value.frame > 600) {
+				gone.push_back(E.key);
+			}
+		}
+		for (const RID &rid : gone) {
+			p_light->record_views.erase(rid);
+		}
+	}
+	p_light->record_views[p_viewport] = { shadow_record_eye, visibility_record_ranges, _lamp_record_signature(p_light), frame };
 }
 
 template <bool p_fade_check>
@@ -5496,6 +5561,11 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 			// so that we can turn off tighter caster culling.
 			light->detect_light_intersects_multiple_cameras(Engine::get_singleton()->get_frames_drawn());
 
+			// Its kept part holds the forms (near, far, hull) in range from an eye this camera has left.
+			if (_lamp_records_changed(light, p_viewport)) {
+				light->make_shadow_dirty();
+			}
+
 			if (light->is_shadow_dirty()) {
 				// Dirty shadows have no need to be drawn if
 				// the light volume doesn't intersect the camera frustum.
@@ -5550,6 +5620,7 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 				if (_light_instance_update_shadow(ins, p_camera_data->main_transform, p_camera_data->main_projection, p_camera_data->is_orthogonal, p_camera_data->vaspect, p_shadow_atlas, scenario, p_screen_mesh_lod_threshold, p_visible_layers)) {
 					light->make_shadow_dirty_moving();
 				}
+				_lamp_records_drawn(light, p_viewport);
 				RENDER_TIMESTAMP("< Render Light3D " + itos(i));
 			} else {
 				if (redraw) {

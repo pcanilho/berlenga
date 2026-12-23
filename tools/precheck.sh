@@ -415,7 +415,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	bench_snapshot docs/bench/mobile_smoke
 	m_fail=""
 	# SDFGI in its own launch: llvmpipe's optimiser darkens the Mobile SDFGI sun shadow, GALLIVM_PERF=nopt draws it right.
-	for run in "mobile|lit,far,fog,mist,msaa,ssao,glass,cutout,wire,ranges,smoke,smokelocal|" "mobile|sdfgi|nopt" "forward_plus|lit,far,fog,mist,msaa,ssao,glass,cutout,wire,ranges,smoke,smokelocal|" "forward_plus|sdfgi|nopt" "gl_compatibility|lit|"; do
+	for run in "mobile|lit,far,fog,mist,msaa,ssao,glass,cutout,wire,ranges,near,formsnear,farform,formsfar,smoke,smokelocal|" "mobile|sdfgi|nopt" "forward_plus|lit,far,fog,mist,msaa,ssao,glass,cutout,wire,ranges,near,formsnear,farform,formsfar,smoke,smokelocal|" "forward_plus|sdfgi|nopt" "gl_compatibility|lit|"; do
 		IFS='|' read -r method shots perf <<<"$run"
 		name=smoke_mobile_${method}_${shots%%,*}
 		driver=vulkan; [ "$method" = gl_compatibility ] && driver=opengl3
@@ -444,10 +444,13 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	bench_restore docs/bench/mobile_smoke
 	cmp_out=$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_forward_plus" lit fog mist msaa ssao glass sdfgi --min-psnr 26)
 	# Shots where the two agree closely (42 dB and up). Before their fixes: far shadows gone 32 dB, lamps' kept shadows
-	# without the boxes that had been out of range 30, a stencil written by the depth prepass 27, smoke shadows moved 22.
+	# without the boxes that had been out of range 30, a stencil written by the depth prepass 27, smoke shadows moved 22,
+	# lamps' kept shadows of a plant's near and far forms together 23.
 	cmp_out="$cmp_out
 $(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_forward_plus" far cutout ranges --min-psnr 38)
 $(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_mobile" smoke=smokelocal --min-psnr 30)
+$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_mobile" formsnear=near formsfar=farform --min-psnr 36)
+$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_forward_plus" "$OUT/smoke_mobile_forward_plus" formsnear=near formsfar=farform --min-psnr 36)
 $(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_forward_plus" wire smoke --min-psnr 28)
 $(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_dynres_part" "$OUT/smoke_mobile_dynres_native" msaa ssao cutout glow screen fxaa --min-psnr 38)"
 	echo "$cmp_out"
@@ -455,7 +458,7 @@ $(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_dynres_part" "$OUT/sm
 	if [ -n "$m_fail" ]; then
 		result FAIL "smoke Mobile renderer:$m_fail (see $OUT/smoke_mobile_*.log)"
 	else
-		result PASS "smoke Mobile renderer (12 stills against Forward+, 6 at dynamic resolution, Compatibility drew, no shader or graph errors)"
+		result PASS "smoke Mobile renderer (16 stills against Forward+ or their own reference, 6 at dynamic resolution, Compatibility drew, no shader or graph errors)"
 	fi
 fi
 

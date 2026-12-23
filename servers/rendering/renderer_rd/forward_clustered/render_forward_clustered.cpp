@@ -4408,13 +4408,12 @@ void RenderForwardClustered::_mm_cull_set_view(const Projection &p_projection, c
 	// A cached shadow layer (multiplier 0): the LOD bands and the cluster LOD above already fall to the cascade's
 	// texel floor alone (distance x 0), as the CPU's shadow_texel_lod. The visibility ranges, which have no such
 	// floor, go by a held eye the casters' page signatures count (RendererSceneCull::_shadow_record_signature()), so
-	// of a plant's near, far and hull forms the layer draws the one in range. A lamp's kept layer outlives the camera
-	// it was drawn for: every record there, but for its moving casters, drawn again each frame.
+	// of a plant's near, far and hull forms the layer draws the one in range. A lamp's kept layer does the same
+	// (_lamp_record_signature()); its moving casters, drawn again each frame, go by the camera.
 	const bool orthogonal = p_projection.is_orthogonal();
 	c.view_camera_free = p_shadow && p_scene_data && (orthogonal ? p_scene_data->lod_distance_multiplier == 0.0f : !c.lamp_moving_casters);
-	c.view_ranges = !c.view_camera_free || orthogonal;
-	if (c.view_camera_free && c.view_ranges) {
-		c.view_eye = c.shadow_record_eye; // The LODs go by the floor alone, wherever it is.
+	if (c.view_camera_free) {
+		c.view_eye = c.shadow_record_eye; // A cascade's LODs go by the floor alone, wherever it is.
 	}
 	c.view_origin = p_transform.origin;
 	c.view_id++;
@@ -4461,7 +4460,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		return 0;
 	}
 	GeometryInstanceForwardClustered *inst = p_surface->owner;
-	const bool ranges = _mm_cull_record_ranges(inst) && c.view_ranges;
+	const bool ranges = _mm_cull_record_ranges(inst);
 	// A paged MultiMesh needs a job whatever its size: the page traversal walks the job's list.
 	if (!(inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) || (inst->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) || inst->mesh_instance.is_valid()) {
 		return 0;
@@ -4714,7 +4713,6 @@ void RenderForwardClustered::_mm_cull_view_snapshot(MultiMeshViewCull &r_view) c
 	r_view.lod_threshold = c.view_lod ? c.view_lod_threshold : 0.0f;
 	r_view.lod_floor = c.view_lod ? c.view_lod_floor : 0.0f;
 	r_view.camera_free = c.view_camera_free;
-	r_view.ranges = c.view_ranges;
 	r_view.receiver_mask = c.view_receiver_mask;
 	r_view.shadow_texel = c.view_shadow_texel;
 }
@@ -4754,7 +4752,7 @@ uint32_t RenderForwardClustered::_mm_cull_multi_view_job(GeometryInstanceSurface
 			continue;
 		}
 		// What the job holds once for every view: the camera-free choice and the LOD distance multiplier.
-		if (p_views[v].camera_free != v0.camera_free || p_views[v].ranges != v0.ranges || p_views[v].lod != v0.lod || p_views[v].lod_multiplier != v0.lod_multiplier || p_views[v].eye != v0.eye) {
+		if (p_views[v].camera_free != v0.camera_free || p_views[v].lod != v0.lod || p_views[v].lod_multiplier != v0.lod_multiplier || p_views[v].eye != v0.eye) {
 			return none;
 		}
 	}
@@ -4765,7 +4763,7 @@ uint32_t RenderForwardClustered::_mm_cull_multi_view_job(GeometryInstanceSurface
 	if (dag) {
 		return none; // Its cluster job picks the detail, per view.
 	}
-	const bool ranges = _mm_cull_record_ranges(inst) && v0.ranges;
+	const bool ranges = _mm_cull_record_ranges(inst);
 	const float scale = inst->lod_model_scale * inst->lod_bias;
 	const bool has_lod = v0.lod && mesh_storage->mesh_surface_has_lod(lod_surface);
 

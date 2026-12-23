@@ -813,6 +813,18 @@ public:
 		void make_shadow_dirty_moving() { shadow_dirty_count = light_intersects_multiple_cameras ? 1 : 2; }
 		// The still casters' part must be drawn again (they or the light changed).
 		bool static_shadow_dirty = true;
+		// The still casters whose records pick their own form by distance (MultiMesh visibility ranges), as last drawn;
+		// what the still part holds of them (_lamp_record_signature()); and what each viewport's shadow map does, which is
+		// drawn again when its camera changes that.
+		AHashMap<const Instance *, InstanceVisibilityData> record_casters;
+		uint32_t record_signature = 0;
+		struct RecordView {
+			Vector3 eye;
+			bool ranges = false;
+			uint32_t signature = 0;
+			uint64_t frame = 0;
+		};
+		HashMap<RID, RecordView> record_views;
 		// The set of moving casters last drawn: when one stops (or starts), the still part changes.
 		uint64_t moving_signature = 0;
 		// The set of still casters last drawn (rigid reuse): a still part is kept while it is the same.
@@ -1261,8 +1273,8 @@ public:
 	bool _rigid_shadow_pass_begin(RigidShadowPass &r_pass, Instance *p_light_instance, const Transform3D &p_light_transform, RID p_shadow_atlas, real_t p_texel_per_uv, real_t p_z_near);
 	static bool _rigid_caster_moving(RigidShadowPass &p_pass, Instance *p_instance, bool &r_first_in_pass);
 	static void _rigid_shadow_pass_end(RigidShadowPass &p_pass, bool p_static_redraw);
-	void _shadow_caster_push(RendererSceneRender::RenderShadowData &p_shadow_data, Instance *p_instance, uint64_t &r_moving_signature, RigidShadowPass *p_rigid = nullptr);
-	static bool _static_shadow_changed(InstanceLightData *p_light, uint64_t p_moving_signature, const RigidShadowPass *p_rigid);
+	void _shadow_caster_push(RendererSceneRender::RenderShadowData &p_shadow_data, Instance *p_instance, InstanceLightData *r_light, uint64_t &r_moving_signature, RigidShadowPass *p_rigid = nullptr);
+	bool _static_shadow_changed(InstanceLightData *p_light, uint64_t p_moving_signature, const RigidShadowPass *p_rigid) const;
 	uint32_t max_shadows_used = 0;
 
 	RendererSceneRender::RenderSDFGIData render_sdfgi_data[SDFGI_MAX_CASCADES * SDFGI_MAX_REGIONS_PER_CASCADE];
@@ -1498,6 +1510,9 @@ public:
 	static constexpr float SHADOW_RECORD_EYE_STEP = 2.0f;
 	Vector3 shadow_record_eye;
 	uint32_t _shadow_record_signature(const InstanceVisibilityData &p_vis_data) const;
+	uint32_t _lamp_record_signature(const InstanceLightData *p_light) const;
+	bool _lamp_records_changed(const InstanceLightData *p_light, RID p_viewport) const;
+	void _lamp_records_drawn(InstanceLightData *p_light, RID p_viewport) const;
 
 	struct CullData {
 		Cull *cull = nullptr;

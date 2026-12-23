@@ -842,8 +842,7 @@ public:
 		Vector3 view_eye; // the main camera: LOD and ranges go by it, in shadow views too
 		// A shadow layer drawn for a cache (lod_distance_multiplier 0): what it draws must not depend on the camera.
 		bool view_camera_free = false;
-		bool view_ranges = true; // the records' visibility ranges, from view_eye
-		Vector3 shadow_record_eye; // view_eye in a directional light's kept shadow layers
+		Vector3 shadow_record_eye; // view_eye in kept shadow layers
 		bool lamp_moving_casters = false; // the shadow view being filled is drawn every frame, not kept (_mm_cull_set_view())
 		float view_lod_multiplier = 1.0f;
 		float view_lod_threshold = 0.0f;

@@ -191,13 +191,12 @@ void RenderForwardMobile::_mm_cull_set_view(const Projection &p_projection, cons
 	c.view_eye = p_scene_data ? p_scene_data->main_cam_transform.origin : p_transform.origin;
 	// A cached shadow layer, as in Forward+ (_mm_cull_view()): the ranges go by the held eye the casters' page
 	// signatures count (RendererSceneCull::_shadow_record_signature()), not by the camera of the frame that drew it. A
-	// lamp's kept layer outlives the camera it was drawn for: every record there, but for its moving casters, drawn
-	// again each frame.
+	// lamp's kept layer does the same (_lamp_record_signature()); its moving casters, drawn again each frame, go by the
+	// camera.
 	const bool orthogonal = p_projection.is_orthogonal();
 	c.view_camera_free = p_shadow && p_scene_data && (orthogonal ? p_scene_data->lod_distance_multiplier == 0.0f : !c.lamp_moving_casters);
-	c.view_ranges = !c.view_camera_free || orthogonal;
-	if (c.view_camera_free && c.view_ranges) {
-		c.view_eye = c.shadow_record_eye; // The LODs go by the floor alone, wherever it is.
+	if (c.view_camera_free) {
+		c.view_eye = c.shadow_record_eye; // A cascade's LODs go by the floor alone, wherever it is.
 	}
 	c.view_lod_threshold = 0.0f;
 	if (GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_lod") && p_scene_data && !p_scene_data->cam_orthogonal && p_scene_data->screen_mesh_lod_threshold > 0.0f) {
@@ -241,7 +240,7 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 	if ((p_surface->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) && inst->trail_steps < 2) {
 		return 0;
 	}
-	const bool ranges = _mm_cull_record_ranges(inst) && c.view_ranges;
+	const bool ranges = _mm_cull_record_ranges(inst);
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	// A shadow view draws the shadow mesh (_render_list_template()).
 	void *draw_surface = c.view_shadow && p_surface->surface_shadow ? p_surface->surface_shadow : p_surface->surface;

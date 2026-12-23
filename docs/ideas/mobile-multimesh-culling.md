@@ -52,7 +52,10 @@ renderers cull, band and fade a record identically:
   off, and the verbose log says so.
 - **Lamps** (23 Dec, both renderers): a lamp's shadow map outlives the camera it was drawn for, but its records were cut
   by the visibility ranges from that camera, so plants out of range then cast no lamp shadow once the camera came to
-  them. A lamp's map now holds every record; only its moving casters, drawn again each frame, are cut by range.
+  them. A lamp's map is now measured
+  from an eye held until the camera has gone 2 m, as the sun's kept layers are, and drawn again when a MultiMesh of its
+  comes into range, leaves it or has the range's edge among its records: of a plant's near, far and hull forms only the
+  one in range casts. Its moving casters, drawn again each frame, go by the camera.
 - Bands need `drawIndirectFirstInstance` (new `RD::SUPPORTS_DRAW_INDIRECT_FIRST_INSTANCE`: Vulkan feature, Metal
   always, D3D12 off): without it every record takes the instance's LOD. WebGPU's survey of Android browsers: 100% on
   Arm, Apple, Imagination, Samsung and Adreno 6xx and later, 0% on Adreno 5xx.
