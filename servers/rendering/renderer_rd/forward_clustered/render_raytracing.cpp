@@ -5553,9 +5553,11 @@ void RenderRaytracing::_collect_rest_records(const RenderDataRD *p_render_data, 
 		rest_views.push_back({ view_key, frame, main_camera, main_camera });
 		rest_cut_frame = frame;
 	} else {
-		if (main_camera.distance_squared_to(view->camera) > RT_REST_CUT_DISTANCE * RT_REST_CUT_DISTANCE) {
+		const bool jumped = main_camera.distance_squared_to(view->camera) > RT_REST_CUT_DISTANCE * RT_REST_CUT_DISTANCE;
+		if (jumped && !view->jumped) {
 			rest_cut_frame = frame;
 		}
+		view->jumped = jumped;
 		if (main_camera.distance_squared_to(view->still_camera) > RT_REST_STILL_DISTANCE * RT_REST_STILL_DISTANCE) {
 			view->still_camera = main_camera;
 			rest_moved_frame = frame;
