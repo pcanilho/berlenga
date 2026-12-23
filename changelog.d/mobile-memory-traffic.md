@@ -1,0 +1,7 @@
+### Fixed
+- Mobile renderer: less memory traffic on tile based GPUs, with the same picture. The tonemap, glow, depth of field, auto exposure, screen copy and MSAA resolve no longer load the targets they overwrite; the depth buffer is only stored in frames where a later pass reads it.
+- Mobile renderer: with MSAA, the depth prepass of screen-space ambient occlusion draws one sample instead of storing and loading them all.
+- GPU markers: passes drawn after an inner label ended lost the label around them.
+
+### Added
+- `RD_PASS_CENSUS` also prints the bytes each pass's attachments load and store, and its compute threads: the memory traffic a phone pays for, counted on any machine.
