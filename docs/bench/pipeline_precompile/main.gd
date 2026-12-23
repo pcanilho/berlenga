@@ -108,6 +108,9 @@ func _ready() -> void:
 			load_frames = int(a.substr(14))
 		elif a == "--list-check":
 			list_check = true
+			# Off, or some 20 frames after the materials came in the shadow rays go inline and the exact variant builds behind
+			# the one that draws the same: not ready by its reasons, which are all this check has to go by.
+			ProjectSettings.set_setting("rendering/pathtracing/inline_shadow_rays_auto", false)
 		elif a == "--list-age":
 			_age_list.call_deferred()
 			return
