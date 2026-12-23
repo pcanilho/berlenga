@@ -39,6 +39,7 @@
 #include "core/io/file_access.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "core/os/frame_cpu_stats.h"
 #include "core/os/os.h"
 #include "core/profiling/profiling.h"
 #include "core/templates/fixed_vector.h"
@@ -10208,7 +10209,14 @@ uint32_t RenderingDevice::_dispose_count(int p_frame) const {
 void RenderingDevice::_begin_frame(bool p_presented) {
 	GodotProfileZoneGroupedFirst(_profile_zone, "_stall_for_frame");
 	// Before writing to this frame, wait for it to be finished.
-	_stall_for_frame(frame);
+	if (unlikely(FrameCpuStats::enabled()) && p_presented && is_main_instance) {
+		// Frame CPU split: the frame pacing wait (the GPU is still on the frame this one reuses).
+		const uint64_t wait_begin = OS::get_singleton()->get_ticks_usec();
+		_stall_for_frame(frame);
+		FrameCpuStats::add(FrameCpuStats::DRAW_END_FRAME_WAIT, OS::get_singleton()->get_ticks_usec() - wait_begin);
+	} else {
+		_stall_for_frame(frame);
+	}
 
 	if (recording_settings_dirty.is_set()) {
 		recording_settings_dirty.clear();
