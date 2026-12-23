@@ -4,4 +4,4 @@
 
 ### Changed
 
-- Generated trees and shrubs: their far meshes carry shadow-only detail levels, so near sun shadows draw their wood and leaves only as finely as the shadow map can hold. The plant cache is rebuilt once.
+- Generated trees and shrubs: their far meshes, near leaves and buds carry shadow-only detail levels, so sun shadows draw them only as finely as the shadow map can hold. The plant cache is rebuilt once.
