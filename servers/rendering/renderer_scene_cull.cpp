@@ -3284,15 +3284,18 @@ bool RendererSceneCull::_shadow_caster_moving(const Instance *p_instance, uint64
 
 void RendererSceneCull::_shadow_caster_push(RendererSceneRender::RenderShadowData &p_shadow_data, Instance *p_instance, InstanceLightData *r_light, uint64_t &r_moving_signature, RigidShadowPass *p_rigid) {
 	const InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(p_instance->base_data);
+	// A MultiMesh whose records pick their own form by range: what the lamp's kept shadow holds of it follows the camera.
+	const InstanceVisibilityData *records = nullptr;
 	if (p_instance->visibility_index >= 0 && p_instance->scenario) {
 		const InstanceVisibilityData &vd = p_instance->scenario->instance_visibility[p_instance->visibility_index];
-		if (vd.record_slack > 0.0f) {
-			r_light->record_casters.insert(p_instance, vd);
-		}
+		records = vd.record_slack > 0.0f ? &vd : nullptr;
 	}
 	// A renderer that draws no cached shadow gets every caster as one set.
 	if (!scene_render->supports_cached_shadows()) {
 		p_shadow_data.instances.push_back(geom->geometry_instance);
+		if (records) {
+			r_light->record_casters.insert(p_instance, *records);
+		}
 		return;
 	}
 	bool first_in_pass = true;
@@ -3305,6 +3308,9 @@ void RendererSceneCull::_shadow_caster_push(RendererSceneRender::RenderShadowDat
 		}
 	} else {
 		p_shadow_data.instances.push_back(geom->geometry_instance);
+		if (records) {
+			r_light->record_casters.insert(p_instance, *records);
+		}
 		// Once per update: which of a cube's faces a still caster falls in can flicker with rounding where its box
 		// touches a face's edge (where it adds nothing to that face), so the set of still casters is the light's.
 		if (p_rigid && first_in_pass) {
