@@ -1332,6 +1332,9 @@ public:
 	void _shadow_caster_push(RendererSceneRender::RenderShadowData &p_shadow_data, Instance *p_instance, InstanceLightData *r_light, uint64_t &r_moving_signature, RigidShadowPass *p_rigid = nullptr);
 	bool _static_shadow_changed(InstanceLightData *p_light, uint64_t p_moving_signature, const RigidShadowPass *p_rigid) const;
 	uint32_t max_shadows_used = 0;
+	// Whether the renderer keeps the still casters' part of a positional shadow: read once a frame, before the lamps are
+	// looked through (on Mobile a project setting, behind a lock every caster would take).
+	bool positional_shadows_cached = false;
 	// A lamp drawn this frame: its casters are looked for on any thread, the rest is done in the lamps' order.
 	struct LampShadowJob {
 		Instance *instance = nullptr;
