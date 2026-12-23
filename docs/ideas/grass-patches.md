@@ -58,7 +58,7 @@ instance a blade for as long as the player moved.
 - **No compaction on the way**: a patch that replaces another isn't compacted, as every compaction moves a BLAS and every
   move writes the whole TLAS input again. Once the view stood still for 120 frames it is baked once more and compacted. While
   walking the patches take their uncompacted size.
-- **A camera cut** (more than 5 m in a frame, or a new view) is no walk: for 16 frames the tiles whose records are of the old camera
+- **A camera cut** (more than 5 m in one frame but not in the frame before, which would be speed; or a new view) is no walk: for 16 frames the tiles whose records are of the old camera
   are redone on the first patches' budget, and none waits its turn. Until its own bake a tile shows the old camera's blades.
 - **Several views**: a tile's records follow the nearest view that lists it, and another takes over only when clearly nearer.
   Following each view in turn would redo every tile every 8 frames.

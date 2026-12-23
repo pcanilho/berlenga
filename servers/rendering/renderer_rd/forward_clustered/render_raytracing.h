@@ -2582,6 +2582,7 @@ private:
 		uint32_t frame = 0; // Last frame it was drawn.
 		Vector3 camera; // Its main camera then.
 		Vector3 still_camera; // Where it last stood still.
+		bool jumped = false; // It moved RT_REST_CUT_DISTANCE in that frame: again in the next one is speed, not a cut.
 	};
 	LocalVector<RestViewState> rest_views;
 	// Frames since any view moved (RT_REST_PATCH_STILL_FRAMES), and since one appeared or jumped (RT_REST_CUT_FRAMES).
