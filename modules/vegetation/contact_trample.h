@@ -144,6 +144,7 @@ class ContactTrample {
 		const float texel = size / res;
 		rs->global_shader_parameter_set("grass_trample_map", texture->get_rid());
 		rs->global_shader_parameter_set("grass_trample_rect", Vector4(origin.x * texel, origin.y * texel, size, size));
+		rs->global_shader_parameter_set("grass_trample_live", VegetationMotionBound::bend_map_live_rect(bend, origin, res, texel));
 		published = true;
 	}
 
@@ -217,6 +218,7 @@ public:
 			RenderingServer *rs = RenderingServer::get_singleton();
 			if (rs) {
 				rs->global_shader_parameter_set("grass_trample_rect", Vector4());
+				rs->global_shader_parameter_set("grass_trample_live", Vector4());
 			}
 			published = false;
 		}
