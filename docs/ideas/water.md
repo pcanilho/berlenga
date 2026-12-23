@@ -2375,17 +2375,22 @@ plunging breakers, which the plume shading covers.
 Check (22 Dec, submerged bench, flat white bubbles so only coverage differs): raster at 960x540 and at 2x
 downsampled agree (column excess 107k and 85k). The path tracer first drew 27k with the upper column missing:
 with dynamic compaction on, the bubbles' BLAS was only refitted, and a bubble born after the last build (a
-collapsed triangle at build time) was never hit. The draw shader sets `rt_blas_rebuild`; the path tracer then
-draws the full column (86k). Particles in general under Auto: issue 642. Lit, raster's bubbles first read about four times the path
-tracer's: raster's mirror reflected the radiance map of the sky above the water. Raster now reflects the water's own
-light field in closed form, from the light and medium the underwater pass uses (uw_inscatter): single scattering
-along the reflected ray, then at the surface Snell's window (the sky through the surface, Fresnel from below,
-radiance raised n^2) or past it the surface's total internal reflection of the water below. Without the sun that
-gives 7.9k on the column against the path tracer's 10.4k (32 spp, noise about 3k). The sun is added as a glint: a
-normalised spherical Gaussian around the refracted sun, widened by the normal's spread over the pixel (Kaplanyan et
-al. 2016), weighted by the Fresnel at the half vector, so a sub-pixel bubble shows a mirror sphere's average E F(h)
-/ 4 pi. With it the column reads 34k: sunlit bubbles sparkle. The path tracer shows no sun on the bubbles at all,
-also at roughness 0.06 where it samples the sun directly (issue 648), so on this point raster is ahead of it.
+collapsed triangle at build time) was never hit. A `rt_blas_rebuild` switch on the draw shader drew the full
+column (86k). The engine now rebuilds every particle system's BLAS each frame with dead particles left out as
+inactive (NaN) triangles (issue 642), so the switch was dropped. Checked without it (23 Dec, lavapipe with
+#705): a minimal scene's 4 m column covers the same as with dead particles collapsed, and on this bench, with
+the bubbles flat red in clear water, the path traced column runs unbroken to the surface as it did with the
+switch. Compare colour, not brightness, across builds: flat bubbles and their background changed brightness in
+between. Lit, raster's bubbles first read about four times the path tracer's: raster's mirror reflected the
+radiance map of the sky above the water. Raster now reflects the water's own light field in closed form, from
+the light and medium the underwater pass uses (uw_inscatter): single scattering along the reflected ray, then at
+the surface Snell's window (the sky through the surface, Fresnel from below, radiance raised n^2) or past it the
+surface's total internal reflection of the water below. Without the sun that gives 7.9k on the column against
+the path tracer's 10.4k (32 spp, noise about 3k). The sun is added as a glint: a normalised spherical Gaussian
+around the refracted sun, widened by the normal's spread over the pixel (Kaplanyan et al. 2016), weighted by the
+Fresnel at the half vector, so a sub-pixel bubble shows a mirror sphere's average E F(h) / 4 pi. With it the
+column reads 34k: sunlit bubbles sparkle. The path tracer shows no sun on the bubbles at all, also at roughness
+0.06 where it samples the sun directly (issue 648), so on this point raster is ahead of it.
 
 ## Clear water you can see into, shadowed (15 Nov, research for Paulo)
 

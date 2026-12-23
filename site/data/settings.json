@@ -7328,6 +7328,19 @@
    "topic": ""
   },
   {
+   "name": "Animated crowds",
+   "settings": [
+    "MultiMesh.baked_animation",
+    "set_animated_instance()",
+    "BakedBoneAnimation.bake()"
+   ],
+   "note": "",
+   "what": "a skinned mesh's animations are baked once, and one MultiMesh plays them on hundreds of figures, each with its own clip, rate, offset and blend to a second clip; figures are culled and change level of detail one by one.",
+   "page": "characters",
+   "title": "Characters",
+   "topic": ""
+  },
+  {
    "name": "Spring followers",
    "settings": [
     "SecondOrderDynamics"
