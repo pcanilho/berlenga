@@ -5315,6 +5315,12 @@ static constexpr uint32_t RT_REST_REFRESH_FRAMES = 8;
 // frames they are baked once more, to be compacted.
 static constexpr uint32_t RT_REST_PATCH_STILL_FRAMES = 120;
 static constexpr float RT_REST_STILL_DISTANCE = 0.25f;
+// A camera that moves this far (m) in a frame was cut, not moved: for this many frames (a record pass, its count's way
+// back and the bakes) the tiles whose records are of the old camera are redone on the first patches' budget.
+static constexpr float RT_REST_CUT_DISTANCE = 5.0f;
+static constexpr uint32_t RT_REST_CUT_FRAMES = 16;
+// Another view takes over a tile's records only from this much nearer (squared), so two views don't trade it.
+static constexpr float RT_REST_VIEW_TAKEOVER = 0.7f;
 // Copies the shared index buffer of a blade mesh starts with: a tile's cap, so it never grows under its BLASes.
 static constexpr uint32_t RT_REST_PATCH_INDEX_COPIES = 65536;
 // Diced record sets of surfaces not planned for this long are dropped (well past their captures' own lifetime).
@@ -5355,10 +5361,33 @@ void RenderRaytracing::_collect_rest_records(const RenderDataRD *p_render_data, 
 	const PagedArray<RenderGeometryInstance *> &instances = *p_render_data->rt_instances;
 	const Transform3D &camera = p_render_data->scene_data->cam_transform;
 	const Vector3 main_camera = p_render_data->scene_data->main_cam_transform.origin;
-	if (main_camera.distance_squared_to(rest_still_camera) > RT_REST_STILL_DISTANCE * RT_REST_STILL_DISTANCE) {
-		rest_still_camera = main_camera;
-		rest_still_frame = frame;
+	const void *view_key = p_render_data->render_buffers.ptr();
+	RestViewState *view = nullptr;
+	for (uint32_t i = 0; i < rest_views.size();) {
+		if (rest_views[i].key != view_key && frame - rest_views[i].frame > RT_REST_TILE_KEEP_FRAMES) {
+			rest_views.remove_at_unordered(i);
+			continue;
+		}
+		if (rest_views[i].key == view_key) {
+			view = &rest_views[i];
+		}
+		i++;
 	}
+	if (!view) {
+		rest_views.push_back({ view_key, frame, main_camera, main_camera });
+		rest_cut_frame = frame;
+	} else {
+		if (main_camera.distance_squared_to(view->camera) > RT_REST_CUT_DISTANCE * RT_REST_CUT_DISTANCE) {
+			rest_cut_frame = frame;
+		}
+		if (main_camera.distance_squared_to(view->still_camera) > RT_REST_STILL_DISTANCE * RT_REST_STILL_DISTANCE) {
+			view->still_camera = main_camera;
+			rest_moved_frame = frame;
+		}
+		view->camera = main_camera;
+		view->frame = frame;
+	}
+	const bool cut = frame - rest_cut_frame < RT_REST_CUT_FRAMES;
 	struct Candidate {
 		const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf = nullptr;
 		RTVertexCapture::Layout layout;
@@ -5435,14 +5464,20 @@ void RenderRaytracing::_collect_rest_records(const RenderDataRD *p_render_data, 
 			const AABB &aabb = inst->transformed_aabb;
 			const Vector3 nearest = rest_view.camera.clamp(aabb.position, aabb.position + aabb.size);
 			const float distance_squared = nearest.distance_squared_to(rest_view.camera);
-			// The view moved far enough to make the records anew from it; until then they keep the camera they have.
-			const bool view_moved = !tile.ready || ((all_dependencies & RTVertexCapture::DEP_CAMERA) && tile.record_camera.distance_squared_to(main_camera) > RT_REST_VIEW_ERROR * RT_REST_VIEW_ERROR * distance_squared);
+			// The records follow one view: the nearest of those that list the tile.
+			if (tile.view == view_key || frame - tile.view_frame > 1 || distance_squared < tile.view_distance_squared * RT_REST_VIEW_TAKEOVER) {
+				tile.view = view_key;
+				tile.view_frame = frame;
+				tile.view_distance_squared = distance_squared;
+			}
+			// That view moved far enough to make the records anew from it; until then they keep the camera they have.
+			const bool view_moved = !tile.ready || (tile.view == view_key && (all_dependencies & RTVertexCapture::DEP_CAMERA) && tile.record_camera.distance_squared_to(main_camera) > RT_REST_VIEW_ERROR * RT_REST_VIEW_ERROR * distance_squared);
 			// One record pass at a time: the next waits for this one's count. Its vertex() reads the world's maps through
 			// global uniforms, which can change every frame; the tile traces its current records meanwhile.
 			if (tile.counting || (tile.ready && !view_moved && RTVertexCapture::needs_recapture(true, tile.inputs, inputs, dependencies) == RTVertexCapture::RECAPTURE_NONE)) {
 				continue;
 			}
-			if (tile.ready && tile.patch_current && tile.mm_change == source.last_change && (rest_patches_waited > 0 || frame - tile.recorded_frame < RT_REST_REFRESH_FRAMES)) {
+			if (tile.ready && tile.patch_current && tile.mm_change == source.last_change && !(cut && view_moved) && (rest_patches_waited > 0 || frame - tile.recorded_frame < RT_REST_REFRESH_FRAMES)) {
 				continue; // Its patch holds the same copies: its turn comes.
 			}
 			candidates.push_back({ surf, layout, inputs, inst->transform, distance_squared, tile.set, variant_count, tile.ready, tile.recorded_frame, view_moved ? main_camera : tile.record_camera,
@@ -5685,21 +5720,24 @@ bool RenderRaytracing::_rest_tile_patch(RestTile &r_tile, const RTInstanceSource
 		return false;
 	}
 	const uint32_t frame = RSG::rasterizer->get_frame_number();
+	const bool views_still = frame - rest_moved_frame >= RT_REST_PATCH_STILL_FRAMES;
+	const uint64_t replace_budget = frame - rest_cut_frame < RT_REST_CUT_FRAMES ? RT_REST_FIRST_PATCH_TRIANGLES_PER_FRAME : RT_REST_PATCH_TRIANGLES_PER_FRAME;
 	const bool patch_traceable = r_tile.patch_current && r_tile.mm_change == p_source.last_change && r_tile.patch_variants == set->version && RD::get_singleton()->acceleration_structure_is_valid(r_tile.patch_blas);
 	bool replaces = false; // A patch still traced until this one is baked.
 	if (patch_traceable) {
-		const bool still = frame - rest_still_frame >= RT_REST_PATCH_STILL_FRAMES && frame - r_tile.changed_frame >= RT_REST_PATCH_STILL_FRAMES;
+		const bool still = views_still && frame - r_tile.changed_frame >= RT_REST_PATCH_STILL_FRAMES;
 		if (!r_tile.next_ready && !(r_tile.patch_transient && still)) {
 			return true;
 		}
 		const uint64_t next_triangles = uint64_t(r_tile.next_ready ? r_tile.next_live : r_tile.live) * set->primitive_count;
-		if (!set->settled || (rest_patch_triangles > 0 && rest_patch_triangles + next_triangles > RT_REST_PATCH_TRIANGLES_PER_FRAME)) {
+		if (!set->settled || (rest_patch_triangles > 0 && rest_patch_triangles + next_triangles > replace_budget)) {
 			rest_patches_waiting++;
 			return true;
 		}
 		replaces = true;
 	}
-	const bool transient = replaces && r_tile.next_ready;
+	// New tiles come into view as it moves, so their first patches count too.
+	const bool transient = !views_still || (replaces && r_tile.next_ready);
 	if (r_tile.next_ready) {
 		_take_next_rest_records(r_tile);
 	}
@@ -5707,7 +5745,7 @@ bool RenderRaytracing::_rest_tile_patch(RestTile &r_tile, const RTInstanceSource
 		return false; // The records are of other copies than the MultiMesh now holds: until the next live count.
 	}
 	const uint64_t triangles = uint64_t(r_tile.live) * set->primitive_count;
-	if (!replaces && (!set->settled || (rest_patch_triangles > 0 && rest_patch_triangles + triangles > (r_tile.patch_blas.is_valid() ? RT_REST_PATCH_TRIANGLES_PER_FRAME : RT_REST_FIRST_PATCH_TRIANGLES_PER_FRAME)))) {
+	if (!replaces && (!set->settled || (rest_patch_triangles > 0 && rest_patch_triangles + triangles > (r_tile.patch_blas.is_valid() ? replace_budget : RT_REST_FIRST_PATCH_TRIANGLES_PER_FRAME)))) {
 		return false;
 	}
 

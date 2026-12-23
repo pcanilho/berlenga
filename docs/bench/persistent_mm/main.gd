@@ -16,7 +16,11 @@ extends Node3D
 #                   the distance from it, as a grass field's are. The camera walks past them, leaves and comes back: two
 #                   stills, before and after. Between "walking" and "walked" every tile must stay one BLAS
 #                   (BERLENGA_TLAS_CPU_STATS, RT_GRASS_PATCHES).
-#   --patches=on|off  rest, walk: rendering/pathtracing/grass_patches
+#                   cut: walk's tiles, the camera jumping from one end of them to the other in one frame: a still before, one
+#                   16 frames after.
+#                   views: walk's tiles seen by two path traced viewports from both ends, both still. Between "watching" and
+#                   "watched" a tile is baked at most once more, to be compacted: each keeps the records of its nearest view. A still of each.
+#   --patches=on|off  rest, walk, cut, views: rendering/pathtracing/grass_patches
 #   --tiles=N       parts: tiles of each kind (default 6); hundreds, with BERLENGA_FRAME_CPU_STATS, to time them
 #   --lod=off       parts: no levels of detail and no far planes, as rendering/pathtracing/mesh_lod is by default
 #   --slots=on|off  rendering/pathtracing/persistent_instances
@@ -40,7 +44,11 @@ const WALK_FROM := 21
 const WALK_TO := 100
 const WALK_STEP := 0.05
 const WALK_OFFSET := Vector3(5000, 0, 0)
+const CUT_AT := 60
+const CUT_SHOTS := [60, 76]
+const VIEWS_SHOT := 150
 const REST_FAR := Vector3(0, 1.6, 7.5)
+const REST_OPPOSITE := Vector3(0, 1.6, -13.5) # As far from the tiles, on their other side.
 const REST_NEAR := Vector3(0.4, 0.9, 1.0)
 
 var scene := "mixed"
@@ -49,6 +57,7 @@ var compare := ""
 var mats: Array[Material] = []
 var last: Node3D # The MultiMesh that is hidden and shown again.
 var camera := Camera3D.new()
+var second: SubViewport # views: the second one.
 var world := WorldEnvironment.new()
 var tiles := 6
 var lod := true
@@ -56,6 +65,11 @@ var edited_mesh := ArrayMesh.new()
 var shots: Array[Image] = []
 var rest_tiles: Array[MultiMeshInstance3D] = []
 var clear := 0
+
+
+# The scenes on the rest tiles whose blades follow the camera.
+func _follows_camera() -> bool:
+	return scene in ["walk", "cut", "views"]
 var n := -1 # The scene's frame; -1 until path tracing is ready.
 
 
@@ -79,9 +93,9 @@ func _init() -> void:
 	if scene == "parts" and lod:
 		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod", true)
 		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod_per_record", true)
-	if scene == "cages" or scene == "rest" or scene == "walk":
+	if scene == "cages" or scene == "rest" or _follows_camera():
 		ProjectSettings.set_setting("rendering/pathtracing/vertex_capture_rest_distance", 1.0)
-	if scene == "rest" or scene == "walk":
+	if scene == "rest" or _follows_camera():
 		ProjectSettings.set_setting("rendering/pathtracing/vertex_capture_memory_budget_mb", 1) # Rests tiles in view.
 
 
@@ -132,11 +146,20 @@ func _ready() -> void:
 		camera.position = Vector3(0, 1.5, PARTS_FAR)
 		_add_parts()
 		return
-	if scene == "rest" or scene == "walk":
+	if scene == "rest" or _follows_camera():
 		sun.rotation_degrees = Vector3(-35, 40, 0)
 		camera.fov = 40.0
 		camera.look_at_from_position(REST_FAR, Vector3(0, 0, -1))
 		_add_rest_tiles()
+		if scene == "views":
+			second = SubViewport.new()
+			second.size = get_window().size
+			second.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+			add_child(second)
+			var eye := Camera3D.new()
+			eye.fov = camera.fov
+			second.add_child(eye)
+			eye.look_at_from_position(REST_OPPOSITE, Vector3(0, 0, -5))
 		return
 	sun.rotation_degrees = Vector3(-40, 30, 0)
 	camera.position = Vector3(0, 1, 5)
@@ -344,7 +367,7 @@ void fragment() { ALBEDO = col * (0.4 + tint); }"""
 	mat.shader = sh
 	mats.push_back(mat)
 	var offset := Vector3()
-	if scene == "walk":
+	if _follows_camera():
 		mat.set_shader_parameter("facing", 0.6)
 		offset = WALK_OFFSET
 	var strip := PlaneMesh.new()
@@ -481,6 +504,24 @@ func _process(_delta: float) -> void:
 			shots.push_back(get_viewport().get_texture().get_image())
 			shots[-1].convert(Image.FORMAT_RGB8)
 		_walk_step()
+	if scene == "cut":
+		mats[0].set_shader_parameter("band", Vector4(camera.position.x, camera.position.z, 13.0, 5.0))
+		if n in CUT_SHOTS:
+			await RenderingServer.frame_post_draw
+			shots.push_back(get_viewport().get_texture().get_image())
+			shots[-1].convert(Image.FORMAT_RGB8)
+		if n == CUT_AT:
+			camera.look_at_from_position(REST_OPPOSITE, Vector3(0, 0, -5))
+			mats[0].set_shader_parameter("band", Vector4(camera.position.x, camera.position.z, 13.0, 5.0))
+	if scene == "views":
+		if n == VIEWS_SHOT - 60:
+			print("PERSISTENT_MM watching")
+		elif n == VIEWS_SHOT:
+			print("PERSISTENT_MM watched")
+			await RenderingServer.frame_post_draw
+			for v: Viewport in [get_viewport(), second]:
+				shots.push_back(v.get_texture().get_image())
+				shots[-1].convert(Image.FORMAT_RGB8)
 	if scene == "parts":
 		if n in PARTS_SHOTS:
 			await RenderingServer.frame_post_draw
@@ -493,7 +534,7 @@ func _process(_delta: float) -> void:
 			elif shots.size() == 3:
 				camera.position.z = PARTS_NEAR
 				mats[0].set_shader_parameter("col", EDITED)
-	if n == ({"rest": REST_SHOTS[-1] + 1, "walk": WALK_SHOTS[-1] + 1}.get(scene, 65)):
+	if n == ({"rest": REST_SHOTS[-1] + 1, "walk": WALK_SHOTS[-1] + 1, "cut": CUT_SHOTS[-1] + 1, "views": VIEWS_SHOT + 1}.get(scene, 65)):
 		await RenderingServer.frame_post_draw
 		var image := get_viewport().get_texture().get_image()
 		image.convert(Image.FORMAT_RGB8)

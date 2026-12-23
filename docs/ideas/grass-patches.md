@@ -58,6 +58,10 @@ instance a blade for as long as the player moved.
 - **No compaction on the way**: a patch that replaces another isn't compacted, as every compaction moves a BLAS and every
   move writes the whole TLAS input again. Once the view stood still for 120 frames it is baked once more and compacted. While
   walking the patches take their uncompacted size.
+- **A camera cut** (more than 5 m in a frame, or a new view) is no walk: for 16 frames the tiles whose records are of the old camera
+  are redone on the first patches' budget, and none waits its turn. Until its own bake a tile shows the old camera's blades.
+- **Several views**: a tile's records follow the nearest view that lists it, and another takes over only when clearly nearer.
+  Following each view in turn would redo every tile every 8 frames.
 - **Precision**: a field's tiles share one node, so a tile can lie 8 km from its origin, where a float steps by 0.5 mm, an
   eighth of a blade's width. A patch's vertices are relative to a whole-metre point in the tile, which its TLAS instance
   carries.
@@ -73,6 +77,8 @@ instance a blade for as long as the player moved.
 - docs/bench/persistent_mm `--scene=walk` (in tools/precheck.sh): tiles 5 km from their node's origin, blades that turn to the
   camera and thin with distance, the camera walking past. No tile may be traced blade by blade from the first step to the
   last; before the fix all eight were. The still after the walk differs in 2 of 14,400 pixels from the blades one by one.
+- docs/bench/persistent_mm `--scene=cut`, `--scene=views` (in tools/precheck.sh): 0 pixels differ 16 frames after the camera jumps to
+  the tiles' other side, and with two viewports looking from both sides at once.
 - `docs/bench/grass --dolly=M` with `BERLENGA_TLAS_CPU_STATS=10` shows the same in a whole field.
 - Grass bench (320x180, lavapipe): 351,000 traced instances to 18,400; 96 of 57,600 pixels differ, 50 brighter and 46 darker:
   the blades' vertices are rounded in the tile's space instead of the instance's, which moves an edge under a ray now and then.

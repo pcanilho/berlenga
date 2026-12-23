@@ -2444,6 +2444,11 @@ private:
 		uint32_t frame = 0; // Last frame it was listed.
 		uint32_t recorded_frame = 0; // Frame of the latest record pass: refreshes go oldest first.
 		Vector3 record_camera; // The main camera's position vertex() read in it (RT_REST_VIEW_ERROR).
+		// The view whose camera its records follow (RestViewState::key), the last frame that view listed it, and its squared
+		// distance then: of several views in a frame, the nearest.
+		const void *view = nullptr;
+		uint32_t view_frame = 0;
+		float view_distance_squared = 0.0f;
 		bool ready = false; // It has records with their live count.
 		bool counting = false; // The latest record pass's live count is on its way back.
 		// What places the live copies (rest_records_compact.glsl's hash) and the MultiMesh's last_change they were
@@ -2571,8 +2576,18 @@ private:
 	// are refreshed again, so every tile gets its turn.
 	uint32_t rest_patches_waiting = 0;
 	uint32_t rest_patches_waited = 0;
-	Vector3 rest_still_camera; // Where the view last stood still, and since which frame (RT_REST_PATCH_STILL_FRAMES).
-	uint32_t rest_still_frame = 0;
+	// The path traced views that list rest tiles, by render buffers.
+	struct RestViewState {
+		const void *key = nullptr;
+		uint32_t frame = 0; // Last frame it was drawn.
+		Vector3 camera; // Its main camera then.
+		Vector3 still_camera; // Where it last stood still.
+	};
+	LocalVector<RestViewState> rest_views;
+	// Frames since any view moved (RT_REST_PATCH_STILL_FRAMES), and since one appeared or jumped (RT_REST_CUT_FRAMES).
+	// Both start out long ago.
+	uint32_t rest_moved_frame = UINT32_MAX / 2;
+	uint32_t rest_cut_frame = UINT32_MAX / 2;
 	struct RestPatchShader {
 		enum Mode {
 			MODE_VERTICES,
