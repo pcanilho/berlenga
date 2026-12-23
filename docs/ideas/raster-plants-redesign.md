@@ -63,7 +63,8 @@ Each step ships alone, on by default, with the same picture, and is kept only if
 3. **Leaner vertices.** Which half first depends on the launch.
    - Work: matrix inverses, the per-plant powers and sway terms and the plant's tone move into the instance state; the two
      poses (this frame, last frame) share what does not change.
-   - Outputs: clip distances only in the shadow cascade variant; tangent and binormal packed; per-plant values read by
+   - Outputs: clip distances only in the shadow cascades' version (built: the others also lose a second copy of the
+     vertex function, half the leaf depth shader's SPIR-V); tangent and binormal packed; per-plant values read by
      instance in the fragment stage, not interpolated.
 4. **Rigid parts.** A leaf shoot moves as one body: its wind is worked out once per part record in compute (the instance
    state, one level down), and the vertex shader is a transform, as for any static mesh. Leaf flutter stays per vertex
@@ -74,6 +75,42 @@ Each step ships alone, on by default, with the same picture, and is kept only if
 6. **Far plants.** Merged parts, then bricks or the present impostors, by error.
 
 Steps 5 and 6 are the large part. They start once the launch shows what remains after `rest,lean`.
+
+## Preparing the rigid parts (step 4)
+
+**Which plants have parts.** Tree and shrub leaf shoots (18 prototypes a tree) and bamboo twigs (24). Herbs, ferns and
+grass-like plants have none; their weight runs along every stem and leaf, so only `rigid_sway` makes them one body.
+
+| Part | Moves today | Rigid? |
+| --- | --- | --- |
+| Tree and shrub shoots | leaf flutter along the normal, from 1.4 m/s | yes, but for the flutter |
+| Bamboo twigs | the culm's bend, by a weight that rises along each twig and leaf; each card swings and twists | not yet |
+
+**Bamboo's weights are wrong at the joints, with or without this step.** The culm's weight is its height over the
+culm's; branches start at 0.3, twigs at 0.6 and leaves at 0.85, wherever they attach. At 7 m/s (mean lean, no sway, one
+culm of 10.8 m) a branch's base stands a median 49 cm off its culm, a twig's base some 15 cm off its branch, and a twig
+is drawn 32 cm longer. The usual hierarchy has a child inherit its parent's motion at the joint (Pivot Painter 2, the
+bone parts of Nanite Foliage): branch, twigs and leaves all take the culm's weight at their node. That closes the joints
+and makes each twig rigid, one weight a record.
+
+**How far rigid motion is from today's.** Once the joints are closed, not at all for the bend: a twig has one weight, so
+one rotation. What stays per vertex is the card flutter, and the cards' shrinking with distance, which only moves
+vertices towards their pivots, so a part's bounds still hold.
+
+**Memory.** A culm has 945 twig records (403,000 vertices, against 36,000 of its own). A posed transform per record would
+take 48 bytes a frame, two frames: 91 KB a culm, 91 MB for a thousand. It is not needed: every twig's motion is the
+culm's one rotation by its own weight. The instance state already holds that rotation's terms, so a part needs only its
+weight, 4 bytes a record, stored once per mesh variant. Culling and the vertex shader work the transform out from the
+two, as Nanite's assemblies apply theirs during culling. Trees with bones read the bone's transform instead, from the
+MultiMesh's own records (`bones_per_instance`), which the tracer's bone parts also use.
+
+**Shared with the tracer.** Its switch to rigid parts compares the joints' opening with half a pixel
+(`bone_parts_take()`), which holds for raster too, but it keeps near plants as skinned captures. Raster has to switch at
+the same distance, or the two differ up close. Merged bone levels live on the CPU only and would need uploading.
+
+**Cover far away.** Plain edge collapse stripped a lone spruce of its needles by 300 m (3,028 covered pixels against
+7,692), so trees opt out of cluster LOD today. Step 5 turns it back on per mesh only once the cover-keeping option passes
+on spruce and birch at 300 and 700 m.
 
 ## Shared with other work
 

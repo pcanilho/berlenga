@@ -929,9 +929,7 @@ void vertex_stage_main() {
 	global_time = scene_data_block.data.time;
 	global_prev_time = scene_data_block.prev_data.time;
 	global_previous_frame = false;
-#if defined(MODE_RENDER_DEPTH) && !defined(MODE_DUAL_PARABOLOID)
-	// The visibility resolve's normal-roughness version (VS_IN_FRAGMENT) only runs camera views: no cascades.
-#ifndef VS_IN_FRAGMENT
+#ifdef SHADOW_VIEWS_USED
 	if (sc_shadow_views()) {
 		// The cascade: from the culled record's slot for a GPU-culled MultiMesh, else from the instance's flags. Its
 		// scene data already maps the cascade onto its rectangle of the atlas; the clip planes keep it there.
@@ -968,14 +966,11 @@ void vertex_stage_main() {
 		gl_ClipDistance[3] = r.w * VS_POSITION.w - VS_POSITION.y;
 		return;
 	}
-#endif
 	shadow_view_interp = 0u;
-#ifndef VS_IN_FRAGMENT
 	gl_ClipDistance[0] = 1.0;
 	gl_ClipDistance[1] = 1.0;
 	gl_ClipDistance[2] = 1.0;
 	gl_ClipDistance[3] = 1.0;
-#endif
 #endif
 	vertex_shader(vertex,
 #ifdef NORMAL_USED
