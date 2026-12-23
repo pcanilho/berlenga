@@ -291,6 +291,14 @@ private:
 			LocalVector<MeshletRange> meshlet_lods;
 			struct MeshletJob *meshlet_job = nullptr;
 
+			// What the background builds need, from mesh_add_surface() until the render thread starts them.
+			struct BuildRequest {
+				RenderingServerTypes::SurfaceData data;
+				BitField<RD::BufferCreationBits> storage_flags = 0;
+				BitField<RD::BufferCreationBits> other_flags = 0;
+			};
+			BuildRequest *build_request = nullptr;
+
 			uint32_t render_index = 0;
 			uint64_t render_pass = 0;
 
@@ -348,7 +356,7 @@ private:
 
 	mutable RID_Owner<Mesh, true> mesh_owner;
 
-	uint64_t rt_invalidation_version = 0;
+	SafeNumeric<uint64_t> rt_invalidation_version; // Meshes are created on loading threads too.
 
 	/* MESH BUFFER RESIDENCY (docs/ideas/geometry-streaming-pool.md "Step 5c") */
 
@@ -397,7 +405,7 @@ private:
 	void _meshlets_free_all();
 	static void _meshlets_build_job(void *p_job);
 
-	uint32_t _next_rt_invalidation_counter() { return uint32_t(++rt_invalidation_version); }
+	uint32_t _next_rt_invalidation_counter() { return uint32_t(rt_invalidation_version.increment()); }
 
 	/* Mesh Instance API */
 
@@ -672,6 +680,7 @@ public:
 
 	/// Return stride
 	virtual void mesh_add_surface(RID p_mesh, const RenderingServerTypes::SurfaceData &p_surface) override;
+	virtual void mesh_start_builds(RID p_mesh) override;
 
 	virtual int mesh_get_blend_shape_count(RID p_mesh) const override;
 
@@ -1174,7 +1183,7 @@ public:
 	}
 
 	// Advances whenever any mesh surface's rt_invalidation_counter is assigned.
-	uint64_t mesh_get_rt_invalidation_version() const { return rt_invalidation_version; }
+	uint64_t mesh_get_rt_invalidation_version() const { return rt_invalidation_version.get(); }
 
 	_FORCE_INLINE_ void mesh_surface_get_vertex_arrays_and_format(void *p_surface, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, RID &r_vertex_array_rd, RD::VertexFormatID &r_vertex_format) {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
@@ -1384,6 +1393,7 @@ public:
 	void _cluster_builds_submit();
 	// p_keep_foliage_pages: the resident hierarchy goes, a foliage one built for pages stays (its mesh's opt-out).
 	void _surface_free_clusters(Mesh::Surface &r_surface, bool p_keep_foliage_pages = false);
+	void _surface_start_builds(Mesh *p_mesh, RID p_mesh_rid, uint32_t p_surface);
 	void _surface_start_cluster_build(Mesh *p_mesh, Mesh::Surface *p_surface_data, RID p_mesh_rid, uint32_t p_surface, const RenderingServerTypes::SurfaceData &p_data, bool p_pages_only);
 	// Whether the renderer has a cluster path and collects builds with process_cluster_builds() (Forward+ turns it on at
 	// start). Off, no surface queues a cluster build: Mobile would keep each build's copy of the arrays for the life of

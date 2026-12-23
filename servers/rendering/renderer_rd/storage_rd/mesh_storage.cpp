@@ -1717,7 +1717,7 @@ void MeshStorage::_surface_start_cluster_build(Mesh *p_mesh, Mesh::Surface *p_su
 	}
 	static const int cluster_min = GLOBAL_GET("rendering/gpu_driven/cluster_culling_min_triangles");
 	static const bool cluster_lod = GLOBAL_GET("rendering/gpu_driven/cluster_lod");
-	Mesh::Surface *s = p_surface_data; // Not in p_mesh->surfaces yet while mesh_add_surface() fills it.
+	Mesh::Surface *s = p_surface_data;
 	ClusterBuild *build = memnew(ClusterBuild);
 	build->mesh = p_mesh_rid;
 	build->surface = p_surface;
@@ -1954,22 +1954,6 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 				s->lods[i].matches_base = new_surface.lods[i].index_data == new_surface.index_data;
 			}
 		}
-		// Clusters for big meshes (step 5), for the full mesh and each LOD while they keep enough triangles; read
-		// when the surface is made, so a change applies to new meshes. Built on a worker (a scanned cliff takes
-		// seconds); the surface draws as before until process_cluster_builds() attaches them. Low priority: these
-		// builds can run for minutes on a small CPU, and as high-priority tasks they took every worker while a
-		// pipeline compile the frame waits on sat behind them (the frame stalled until the last build ended).
-		static const bool clusters = GLOBAL_GET("rendering/gpu_driven/cluster_culling");
-		static const int cluster_min = GLOBAL_GET("rendering/gpu_driven/cluster_culling_min_triangles");
-		const bool cluster_mesh = new_surface.primitive == RSE::PRIMITIVE_TRIANGLES && new_surface.index_count / 3 >= uint32_t(MAX(cluster_min, 1));
-		if (clusters && !mesh->clusters_off && !use_as_storage && cluster_mesh) {
-			_surface_start_cluster_build(mesh, s, p_mesh, mesh->surface_count, new_surface, false);
-		}
-		// A foliage hierarchy is only for the geometry pages: without streaming nothing reads it.
-		static const bool geometry_streaming_on = GLOBAL_GET("rendering/streaming/geometry_streaming");
-		if (mesh->cluster_foliage && !mesh->clusters_off && cluster_mesh && geometry_streaming_on) {
-			_surface_start_cluster_build(mesh, s, p_mesh, mesh->surface_count, new_surface, true);
-		}
 	}
 
 	ERR_FAIL_COND_MSG(!new_surface.index_count && !new_surface.vertex_count, "Meshes must contain a vertex array, an index array, or both");
@@ -2038,10 +2022,16 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 	mesh->surface_count++;
 	_mesh_name_buffers(mesh, mesh->surface_count - 1);
 
-	_meshlets_request(s, new_surface);
-	// Only surfaces on their way to geometry pages (a hierarchy build started): the rest never release, so keep no copy.
-	if (release_mesh_buffers && (s->cluster_build || s->cluster_pages_build || s->streaming_surface != 0xFFFFFFFFu) && new_surface.primitive == RSE::PRIMITIVE_TRIANGLES && !use_as_storage && mesh->blend_shape_count == 0 && !(new_surface.format & RSE::ARRAY_FLAG_USE_2D_VERTICES) && s->vertex_buffer.is_valid() && s->index_buffer.is_valid()) {
-		_buffers_keep_host(s, new_surface.vertex_data, new_surface.attribute_data, new_surface.index_data, new_surface, as_storage_flag, requested_storage_flag);
+	// The background builds of the surface (clusters, meshlets, the host copy that streaming releases to) go through
+	// lists all meshes share, which only the render thread touches. RenderingServer::mesh_create_from_surfaces() runs
+	// this on the caller's thread, a loading worker among them: the surface then keeps its request until the render
+	// thread takes it (mesh_start_builds(), queued behind the mesh).
+	s->build_request = memnew(Mesh::Surface::BuildRequest);
+	s->build_request->data = new_surface;
+	s->build_request->storage_flags = as_storage_flag;
+	s->build_request->other_flags = requested_storage_flag;
+	if (RS::get_singleton()->is_on_render_thread()) {
+		mesh_start_builds(p_mesh);
 	}
 
 	for (MeshInstance *mi : mesh->instances) {
@@ -2059,9 +2049,58 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 	mesh->material_cache.clear();
 }
 
+void MeshStorage::mesh_start_builds(RID p_mesh) {
+	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	if (!mesh) {
+		return; // Freed since it was queued.
+	}
+	for (uint32_t i = 0; i < mesh->surface_count; i++) {
+		if (mesh->surfaces[i]->build_request) {
+			_surface_start_builds(mesh, p_mesh, i);
+		}
+	}
+}
+
+void MeshStorage::_surface_start_builds(Mesh *p_mesh, RID p_mesh_rid, uint32_t p_surface) {
+	Mesh::Surface *s = p_mesh->surfaces[p_surface];
+	Mesh::Surface::BuildRequest *request = s->build_request;
+	s->build_request = nullptr;
+	const RenderingServerTypes::SurfaceData &data = request->data;
+	const bool use_as_storage = data.skin_data.size() || p_mesh->blend_shape_count > 0;
+
+	if (data.index_count) {
+		// Clusters for big meshes (step 5), for the full mesh and each LOD while they keep enough triangles; read
+		// when the surface is made, so a change applies to new meshes. Built on a worker (a scanned cliff takes
+		// seconds); the surface draws as before until process_cluster_builds() attaches them. Low priority: these
+		// builds can run for minutes on a small CPU, and as high-priority tasks they took every worker while a
+		// pipeline compile the frame waits on sat behind them (the frame stalled until the last build ended).
+		static const bool clusters = GLOBAL_GET("rendering/gpu_driven/cluster_culling");
+		static const int cluster_min = GLOBAL_GET("rendering/gpu_driven/cluster_culling_min_triangles");
+		const bool cluster_mesh = data.primitive == RSE::PRIMITIVE_TRIANGLES && data.index_count / 3 >= uint32_t(MAX(cluster_min, 1));
+		if (clusters && !p_mesh->clusters_off && !use_as_storage && cluster_mesh) {
+			_surface_start_cluster_build(p_mesh, s, p_mesh_rid, p_surface, data, false);
+		}
+		// A foliage hierarchy is only for the geometry pages: without streaming nothing reads it.
+		static const bool geometry_streaming_on = GLOBAL_GET("rendering/streaming/geometry_streaming");
+		if (p_mesh->cluster_foliage && !p_mesh->clusters_off && cluster_mesh && geometry_streaming_on) {
+			_surface_start_cluster_build(p_mesh, s, p_mesh_rid, p_surface, data, true);
+		}
+	}
+
+	_meshlets_request(s, data);
+	// Only surfaces on their way to geometry pages (a hierarchy build started): the rest never release, so keep no copy.
+	if (release_mesh_buffers && (s->cluster_build || s->cluster_pages_build || s->streaming_surface != 0xFFFFFFFFu) && data.primitive == RSE::PRIMITIVE_TRIANGLES && !use_as_storage && p_mesh->blend_shape_count == 0 && !(data.format & RSE::ARRAY_FLAG_USE_2D_VERTICES) && s->vertex_buffer.is_valid() && s->index_buffer.is_valid()) {
+		_buffers_keep_host(s, data.vertex_data, data.attribute_data, data.index_data, data, request->storage_flags, request->other_flags);
+	}
+	memdelete(request);
+}
+
 void MeshStorage::_mesh_surface_clear(Mesh *p_mesh, int p_surface) {
 	Mesh::Surface &s = *p_mesh->surfaces[p_surface];
 	_buffers_free_host(&s);
+	if (s.build_request) {
+		memdelete(s.build_request);
+	}
 
 	if (s.vertex_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(s.vertex_buffer); // Clears arrays as dependency automatically, including all versions.

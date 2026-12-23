@@ -8699,6 +8699,8 @@ Array PlantGenerator::make_sets(const Array &p_calls) {
 
 Ref<Shader> PlantGenerator::_plant_shader(bool p_textured, bool p_silk, bool p_parts) {
 	const int key = p_silk ? 2 : (p_parts ? 3 : 0) + (p_textured ? 1 : 0);
+	static Mutex mutex; // Asked for on the workers that make plant sets.
+	MutexLock lock(mutex);
 	Ref<Shader> &sh = shaders[key];
 	if (sh.is_valid()) {
 		return sh;
