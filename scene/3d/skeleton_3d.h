@@ -224,6 +224,10 @@ private:
 
 	// Global bone pose calculation.
 	mutable LocalVector<int> nested_set_offset_to_bone_index; // Map from Bone::nested_set_offset to bone index.
+#ifndef DISABLE_DEPRECATED
+	// set_bone_global_pose_override() was ever called: until then a bone's pose without overrides is its global pose.
+	bool global_pose_overridden = false;
+#endif // DISABLE_DEPRECATED
 	mutable LocalVector<bool> bone_global_pose_dirty; // Indexable with Bone::nested_set_offset.
 	void _update_bones_nested_set() const;
 	int _update_bone_nested_set(int p_bone, int p_offset) const;

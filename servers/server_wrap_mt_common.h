@@ -49,6 +49,11 @@
 #define MAIN_THREAD_SYNC_CHECK
 #endif
 
+// How the calls below without a return value are queued. A server that forwards state nobody waits for (transforms,
+// colors, draw lists) defines it as push_lazy around those calls, and back: see CommandQueueMT::push_lazy(). Work worth
+// starting early (uploads, compiles) stays with push.
+#define SERVER_COMMAND_PUSH push
+
 #define FUNC0R(m_r, m_type) \
 	virtual m_r m_type() override { \
 		SERVER_CALL_TRACE(#m_type) \
@@ -69,7 +74,7 @@
 		SERVER_CALL_TRACE(#m_type "_create") \
 		RID ret = server_name->m_type##_allocate(); \
 		if (ASYNC_COND_PUSH) { \
-			command_queue.push(server_name, &ServerName::m_type##_initialize, ret); \
+			command_queue.SERVER_COMMAND_PUSH(server_name, &ServerName::m_type##_initialize, ret); \
 		} else { \
 			server_name->m_type##_initialize(ret); \
 		} \
@@ -104,7 +109,7 @@
 		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH) { \
-			command_queue.push(server_name, &ServerName::m_type); \
+			command_queue.SERVER_COMMAND_PUSH(server_name, &ServerName::m_type); \
 		} else { \
 			command_queue.flush_if_pending(); \
 			server_name->m_type(); \
@@ -115,7 +120,7 @@
 	virtual void m_type() const override { \
 		SERVER_CALL_TRACE(#m_type) \
 		if (ASYNC_COND_PUSH) { \
-			command_queue.push(server_name, &ServerName::m_type); \
+			command_queue.SERVER_COMMAND_PUSH(server_name, &ServerName::m_type); \
 		} else { \
 			command_queue.flush_if_pending(); \
 			server_name->m_type(); \
@@ -214,7 +219,7 @@
 		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH) { \
-			command_queue.push(server_name, &ServerName::m_type, p1); \
+			command_queue.SERVER_COMMAND_PUSH(server_name, &ServerName::m_type, p1); \
 		} else { \
 			command_queue.flush_if_pending(); \
 			server_name->m_type(p1); \
@@ -225,7 +230,7 @@
 	virtual void m_type(m_arg1 p1) const override { \
 		SERVER_CALL_TRACE(#m_type) \
 		if (ASYNC_COND_PUSH) { \
-			command_queue.push(server_name, &ServerName::m_type, p1); \
+			command_queue.SERVER_COMMAND_PUSH(server_name, &ServerName::m_type, p1); \
 		} else { \
 			command_queue.flush_if_pending(); \
 			server_name->m_type(p1); \
@@ -295,20 +300,7 @@
 		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH) { \
-			command_queue.push(server_name, &ServerName::m_type, p1, p2); \
-		} else { \
-			command_queue.flush_if_pending(); \
-			server_name->m_type(p1, p2); \
-		} \
-	}
-
-// See CommandQueueMT::push_lazy().
-#define FUNC2_LAZY(m_type, m_arg1, m_arg2) \
-	virtual void m_type(m_arg1 p1, m_arg2 p2) override { \
-		SERVER_CALL_TRACE(#m_type) \
-		WRITE_ACTION \
-		if (ASYNC_COND_PUSH) { \
-			command_queue.push_lazy(server_name, &ServerName::m_type, p1, p2); \
+			command_queue.SERVER_COMMAND_PUSH(server_name, &ServerName::m_type, p1, p2); \
 		} else { \
 			command_queue.flush_if_pending(); \
 			server_name->m_type(p1, p2); \
@@ -319,7 +311,7 @@
 	virtual void m_type(m_arg1 p1, m_arg2 p2) const override { \
 		SERVER_CALL_TRACE(#m_type) \
 		if (ASYNC_COND_PUSH) { \
-			command_queue.push(server_name, &ServerName::m_type, p1, p2); \
+			command_queue.SERVER_COMMAND_PUSH(server_name, &ServerName::m_type, p1, p2); \
 		} else { \
 			command_queue.flush_if_pending(); \
 			server_name->m_type(p1, p2); \
@@ -389,19 +381,7 @@
 		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH) { \
-			command_queue.push(server_name, &ServerName::m_type, p1, p2, p3); \
-		} else { \
-			command_queue.flush_if_pending(); \
-			server_name->m_type(p1, p2, p3); \
-		} \
-	}
-
-#define FUNC3_LAZY(m_type, m_arg1, m_arg2, m_arg3) \
-	virtual void m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3) override { \
-		SERVER_CALL_TRACE(#m_type) \
-		WRITE_ACTION \
-		if (ASYNC_COND_PUSH) { \
-			command_queue.push_lazy(server_name, &ServerName::m_type, p1, p2, p3); \
+			command_queue.SERVER_COMMAND_PUSH(server_name, &ServerName::m_type, p1, p2, p3); \
 		} else { \
 			command_queue.flush_if_pending(); \
 			server_name->m_type(p1, p2, p3); \
@@ -412,7 +392,7 @@
 	virtual void m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3) const override { \
 		SERVER_CALL_TRACE(#m_type) \
 		if (ASYNC_COND_PUSH) { \
-			command_queue.push(server_name, &ServerName::m_type, p1, p2, p3); \
+			command_queue.SERVER_COMMAND_PUSH(server_name, &ServerName::m_type, p1, p2, p3); \
 		} else { \
 			command_queue.flush_if_pending(); \
 			server_name->m_type(p1, p2, p3); \
@@ -482,7 +462,7 @@
 		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH) { \
-			command_queue.push(server_name, &ServerName::m_type, p1, p2, p3, p4); \
+			command_queue.SERVER_COMMAND_PUSH(server_name, &ServerName::m_type, p1, p2, p3, p4); \
 		} else { \
 			command_queue.flush_if_pending(); \
 			server_name->m_type(p1, p2, p3, p4); \
@@ -493,7 +473,7 @@
 	virtual void m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4) const override { \
 		SERVER_CALL_TRACE(#m_type) \
 		if (ASYNC_COND_PUSH) { \
-			command_queue.push(server_name, &ServerName::m_type, p1, p2, p3, p4); \
+			command_queue.SERVER_COMMAND_PUSH(server_name, &ServerName::m_type, p1, p2, p3, p4); \
 		} else { \
 			command_queue.flush_if_pending(); \
 			server_name->m_type(p1, p2, p3, p4); \
@@ -563,7 +543,7 @@
 		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH) { \
-			command_queue.push(server_name, &ServerName::m_type, p1, p2, p3, p4, p5); \
+			command_queue.SERVER_COMMAND_PUSH(server_name, &ServerName::m_type, p1, p2, p3, p4, p5); \
 		} else { \
 			command_queue.flush_if_pending(); \
 			server_name->m_type(p1, p2, p3, p4, p5); \
@@ -574,7 +554,7 @@
 	virtual void m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4, m_arg5 p5) const override { \
 		SERVER_CALL_TRACE(#m_type) \
 		if (ASYNC_COND_PUSH) { \
-			command_queue.push(server_name, &ServerName::m_type, p1, p2, p3, p4, p5); \
+			command_queue.SERVER_COMMAND_PUSH(server_name, &ServerName::m_type, p1, p2, p3, p4, p5); \
 		} else { \
 			command_queue.flush_if_pending(); \
 			server_name->m_type(p1, p2, p3, p4, p5); \
@@ -643,7 +623,7 @@
 		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH) { \
-			command_queue.push(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6); \
+			command_queue.SERVER_COMMAND_PUSH(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6); \
 		} else { \
 			command_queue.flush_if_pending(); \
 			server_name->m_type(p1, p2, p3, p4, p5, p6); \
@@ -654,7 +634,7 @@
 	virtual void m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4, m_arg5 p5, m_arg6 p6) const override { \
 		SERVER_CALL_TRACE(#m_type) \
 		if (ASYNC_COND_PUSH) { \
-			command_queue.push(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6); \
+			command_queue.SERVER_COMMAND_PUSH(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6); \
 		} else { \
 			command_queue.flush_if_pending(); \
 			server_name->m_type(p1, p2, p3, p4, p5, p6); \
@@ -724,7 +704,7 @@
 		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH) { \
-			command_queue.push(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6, p7); \
+			command_queue.SERVER_COMMAND_PUSH(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6, p7); \
 		} else { \
 			command_queue.flush_if_pending(); \
 			server_name->m_type(p1, p2, p3, p4, p5, p6, p7); \
@@ -735,7 +715,7 @@
 	virtual void m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4, m_arg5 p5, m_arg6 p6, m_arg7 p7) const override { \
 		SERVER_CALL_TRACE(#m_type) \
 		if (ASYNC_COND_PUSH) { \
-			command_queue.push(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6, p7); \
+			command_queue.SERVER_COMMAND_PUSH(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6, p7); \
 		} else { \
 			command_queue.flush_if_pending(); \
 			server_name->m_type(p1, p2, p3, p4, p5, p6, p7); \
@@ -805,7 +785,7 @@
 		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH) { \
-			command_queue.push(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6, p7, p8); \
+			command_queue.SERVER_COMMAND_PUSH(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6, p7, p8); \
 		} else { \
 			command_queue.flush_if_pending(); \
 			server_name->m_type(p1, p2, p3, p4, p5, p6, p7, p8); \
@@ -816,7 +796,7 @@
 	virtual void m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3, m_arg4 p4, m_arg5 p5, m_arg6 p6, m_arg7 p7, m_arg8 p8) const override { \
 		SERVER_CALL_TRACE(#m_type) \
 		if (ASYNC_COND_PUSH) { \
-			command_queue.push(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6, p7, p8); \
+			command_queue.SERVER_COMMAND_PUSH(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6, p7, p8); \
 		} else { \
 			command_queue.flush_if_pending(); \
 			server_name->m_type(p1, p2, p3, p4, p5, p6, p7, p8); \
@@ -828,7 +808,7 @@
 		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH) { \
-			command_queue.push(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6, p7, p8, p9); \
+			command_queue.SERVER_COMMAND_PUSH(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6, p7, p8, p9); \
 		} else { \
 			command_queue.flush_if_pending(); \
 			server_name->m_type(p1, p2, p3, p4, p5, p6, p7, p8, p9); \
@@ -840,7 +820,7 @@
 		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH) { \
-			command_queue.push(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10); \
+			command_queue.SERVER_COMMAND_PUSH(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10); \
 		} else { \
 			command_queue.flush_if_pending(); \
 			server_name->m_type(p1, p2, p3, p4, p5, p6, p7, p8, p9, p10); \
@@ -852,7 +832,7 @@
 		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH) { \
-			command_queue.push(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11); \
+			command_queue.SERVER_COMMAND_PUSH(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11); \
 		} else { \
 			command_queue.flush_if_pending(); \
 			server_name->m_type(p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11); \
@@ -864,7 +844,7 @@
 		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH) { \
-			command_queue.push(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12); \
+			command_queue.SERVER_COMMAND_PUSH(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12); \
 		} else { \
 			command_queue.flush_if_pending(); \
 			server_name->m_type(p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12); \
@@ -876,7 +856,7 @@
 		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH) { \
-			command_queue.push(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13); \
+			command_queue.SERVER_COMMAND_PUSH(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13); \
 		} else { \
 			command_queue.flush_if_pending(); \
 			server_name->m_type(p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13); \
@@ -888,7 +868,7 @@
 		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH) { \
-			command_queue.push(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14); \
+			command_queue.SERVER_COMMAND_PUSH(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14); \
 		} else { \
 			command_queue.flush_if_pending(); \
 			server_name->m_type(p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14); \
@@ -900,7 +880,7 @@
 		SERVER_CALL_TRACE(#m_type) \
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH) { \
-			command_queue.push(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14, p15); \
+			command_queue.SERVER_COMMAND_PUSH(server_name, &ServerName::m_type, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14, p15); \
 		} else { \
 			command_queue.flush_if_pending(); \
 			server_name->m_type(p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14, p15); \
