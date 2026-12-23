@@ -15,4 +15,4 @@ summary: "DLSS 4.5 Ray Reconstruction; pixel antialiasing when it is off."
 
 - **Curved mirror motion** (`rendering/pathtracing/curved_mirror_motion`): reflections in curved chrome, car bodies and panels move at the right speed instead of smearing.
 - **Steadier far canopy** (`rendering/pathtracing/rr_albedo_guide_flatten`, 0 = off by default): the colour guide fades toward grey where one pixel covers more than a leaf, so distant leaves don't flicker into soft blotches.
-- **Frame generation driver profile** (`rendering/streamline/frame_generation_driver_profile`): the game gets a driver profile of its own on Windows, so settings made for all programs don't keep generated frames from showing; a warning says when they aren't shown.
+- **Frame generation driver profile** (`rendering/streamline/frame_generation_driver_profile`): on Windows, the executable gets a driver profile of its own, so driver settings made for all programs, such as Smooth Motion, don't apply to it; the global settings stay as they are. A warning says when generated frames aren't shown.
