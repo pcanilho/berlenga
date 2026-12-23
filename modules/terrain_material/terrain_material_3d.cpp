@@ -503,6 +503,26 @@ uniform vec4 tm_tundra_cover_color : source_color = vec4(0.33, 0.31, 0.22, 1.0);
 	}
 	if (snow_enabled) {
 		c += BaseMaterial3D::get_snow_shader_code();
+		// Whether snow_cover_at() may give this ground any cover: the same reads, without the noise that draws it. True
+		// wherever the cover is above zero (it is a product with the depth read here, or a crown's load).
+		c += R"(
+bool tm_snow_here(vec3 p) {
+	if (snow_world_rect.z > 0.0) {
+		vec2 wuv = (p.xz - snow_world_rect.xy) / snow_world_rect.zw;
+		if (all(greaterThanEqual(wuv, vec2(0.0))) && all(lessThanEqual(wuv, vec2(1.0))) && snow_map_bspline(snow_world_map, wuv).r > 0.0) {
+			return true;
+		}
+	}
+	if (snow_map_rect.z > 0.0) {
+		vec2 nuv = (p.xz - snow_map_rect.xy) / snow_map_rect.zw;
+		if (all(greaterThanEqual(nuv, vec2(0.0))) && all(lessThanEqual(nuv, vec2(1.0)))) {
+			vec4 held = textureLod(snow_catch_map, nuv, 0.0); // g a crown's load, b its closure
+			return (held.g > 0.0 && held.b > 0.0) || snow_map_bspline(snow_map, nuv).r > 0.0;
+		}
+	}
+	return false;
+}
+)";
 	}
 	if (ground_deform_enabled) {
 		c += BaseMaterial3D::get_ground_deform_shader_code();
@@ -4047,6 +4067,8 @@ TM_SC_TINT	sn = normalize(wn + dn);
 	// and fine relief worn off), darker and browner, smoother, its clods pressed flat; the tread's edge broken by noise. Rooting: boar turn the topsoil over in patches (Bueno 2013; Welander 2000),
 	// dark moist humus in loose clods, the cover gone, fading as it dries and the field layer closes over it (1 to 2
 	// years). Neither on bare rock faces or sand. Ground detail lays the stones and vegetation the litter on both.
+	// The cheap camera hit (TM_VT_CHEAP) only asks whether there is any here: the whole shader draws them. So do the salt
+	// bloom, the rime and the snow below. Wetness and frost stay: a map read and a few sums, and rain covers all ground.
 	c += R"(	if (terrain_stand_rect.z > 0.0) {
 		vec2 suv = (wp.xz - terrain_stand_rect.xy) / terrain_stand_rect.zw;
 		if (all(greaterThan(suv, vec2(0.0))) && all(lessThan(suv, vec2(1.0)))) {
@@ -4054,7 +4076,10 @@ TM_SC_TINT	sn = normalize(wn + dn);
 			vec2 sedge = min(suv, 1.0 - suv);
 			float sfade = smoothstep(0.0, 0.06, min(sedge.x, sedge.y));
 			float sground = (1.0 - w[0]) * (1.0 - w[4]) * TM_SC_SGROUND smoothstep(0.55, 0.8, tm_macro_n.y) * sfade;
-			if (st.r > 0.0 && sground > 0.0) {
+			if (TM_VT_CHEAP && ((st.r > 0.0 && sground > 0.0) || st.g > 0.0)) {
+				NEEDS_FULL_HIT = true;
+			}
+			if (!TM_VT_CHEAP && st.r > 0.0 && sground > 0.0) {
 				float tn = tm_vn(wp * vec3(2.2, 0.0, 2.2) + 31.0);
 				// A tread's edge is fairly sharp (the sward stands right up to it), ragged at two scales.
 				float tr = smoothstep(0.28, 0.48, st.r + (tn - 0.5) * 0.4 + (tm_vn(wp * 9.0 + 5.0) - 0.5) * 0.15) * sground;
@@ -4092,10 +4117,10 @@ TM_SC_TINT	sn = normalize(wn + dn);
 			}
 			// Soil a height edit turned over (a crater, a trench's spoil): all of it, not in patches, on its walls too
 			// whatever lay there before, thinning to scattered clods at its edge.
-			float turned = tm_turned_cover(wp, st.a, suv, tm_macro_n.y);
+			float turned = TM_VT_CHEAP ? 0.0 : tm_turned_cover(wp, st.a, suv, tm_macro_n.y);
 			// The share of it the turned soil's scan is already on (soil and alluvium, not rock or scree).
 			float tscan = TM_MUD_SCAN * smoothstep(0.0, 0.3, st.a) * clamp((w[2] + w[3]) / max(w[0] + w[1] + w[2] + w[3] + w[4], 1e-3), 0.0, 1.0);
-			if (st.g > 0.0 && max(sground, turned) > 0.0) {
+			if (!TM_VT_CHEAP && st.g > 0.0 && max(sground, turned) > 0.0) {
 				// Rooted in patches (a sounder works the ground in strips and pits), the patch's edge ragged.
 				float rp = tm_vn(wp * 0.6 + 23.0) * 0.6 + tm_vn(wp * 2.1 + 3.0) * 0.4;
 				float rt = smoothstep(0.32, 0.5, rp * (0.6 + 0.5 * st.g)) * smoothstep(0.0, 0.25, st.g) * sground;
@@ -4345,14 +4370,22 @@ TM_SC_TINT	sn = normalize(wn + dn);
 			// Salt bloom on the sea cliffs' rock and scree (weather_salt_bloom_apply, as the rocks' shader): kept on steep
 			// and overhanging faces, washed off the tops, patchy over 2.5 m, 0.9 m and 0.35 m (octaves turned against each other so the value noise's grid does not
 			// show; the finest fades as the pixel nears it); a 4 cm crystal grain.
-			c += "\tfloat tm_salt = weather_salt_at(wp) * tm_stone_b;\n\tif (tm_salt > 0.0) { // its noise only where there is salt\n\t\tweather_salt_bloom_apply(tm_salt, max(tm_wetness * tm_wwet, tm_gwet), (1.0 - 0.75 * smoothstep(0.25, 0.8, wn.y)), 0.5 * tm_vn(wp / 2.5 + 37.0) + 0.3 * tm_vn(wp.zyx / 0.9 + 53.0) + 0.2 * mix(0.5, tm_vn(wp.yxz / 0.35 + 71.0), 1.0 - smoothstep(0.08, 0.3, tm_fp0)), mix(0.5, tm_vn(wp / 0.04 + 89.0), 1.0 - smoothstep(0.01, 0.04, tm_fp0)), albedo, rough);\n\t}\n";
+			c += "\tfloat tm_salt = weather_salt_at(wp) * tm_stone_b;\n\tif (TM_VT_CHEAP && tm_salt > 0.0) {\n\t\tNEEDS_FULL_HIT = true;\n\t}\n\tif (!TM_VT_CHEAP && tm_salt > 0.0) { // its noise only where there is salt\n\t\tweather_salt_bloom_apply(tm_salt, max(tm_wetness * tm_wwet, tm_gwet), (1.0 - 0.75 * smoothstep(0.25, 0.8, wn.y)), 0.5 * tm_vn(wp / 2.5 + 37.0) + 0.3 * tm_vn(wp.zyx / 0.9 + 53.0) + 0.2 * mix(0.5, tm_vn(wp.yxz / 0.35 + 71.0), 1.0 - smoothstep(0.08, 0.3, tm_fp0)), mix(0.5, tm_vn(wp / 0.04 + 89.0), 1.0 - smoothstep(0.01, 0.04, tm_fp0)), albedo, rough);\n\t}\n";
 		}
 		c += "\tweather_wetness_apply(max(tm_wetness * tm_wwet, tm_gwet), wn.y, metallic, porosity, albedo, rough);\n";
 		// A film of rain water drowns the grains' facets.
 		c += "\ttm_sand_dry *= 1.0 - smoothstep(0.05, 0.3, tm_wetness * tm_wwet);\n";
 		// Hoarfrost on clear cold nights (WeatherMap3D dew_and_frost).
 		c += "\tweather_frost_apply(weather_frost_at(wp), wn.y, albedo, rough);\n";
-		c += "\tweather_rime_apply(weather_rime_at(wp) * (1.0 - smoothstep(0.5, 0.85, wn.y)), wn, wp, albedo, rough);\n";
+		c += R"(	vec2 tm_rime = weather_rime_at(wp) * (1.0 - smoothstep(0.5, 0.85, wn.y));
+	if (TM_VT_CHEAP) {
+		if (length(tm_rime) > 0.05) { // as weather_rime_apply()
+			NEEDS_FULL_HIT = true;
+		}
+	} else {
+		weather_rime_apply(tm_rime, wn, wp, albedo, rough);
+	}
+)";
 	} else if (ground_deform_enabled) {
 		c += "\t{\n\t\tfloat gw_f = mix(1.0, 0.2, porosity);\n\t\talbedo = mix(albedo, albedo * 0.525 / (1.0 - 0.475 * albedo), tm_gwet * smoothstep(0.0, 0.5, porosity)); // Lekner and Dorf 1988\n\t\trough *= mix(1.0, gw_f, 0.5 * tm_gwet);\n\t}\n";
 	}
@@ -4365,7 +4398,12 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		// detail normal, then buries it; on steep faces (the heightfield's slope, tm_cn) in broken patches.
 		c += R"(	float snow = 0.0;
 	float snow_wet = 0.0;
-	{
+	if (TM_VT_CHEAP) {
+		sn = normalize(sn);
+		if (tm_snow > 0.0 && tm_snow_here(wp)) {
+			NEEDS_FULL_HIT = true;
+		}
+	} else {
 		vec4 snow_s = snow_cover_at(wp);
 		if (snow_s.x * tm_snow <= 0.0) { // no pack here: nothing below changes anything
 			sn = normalize(sn);
@@ -4636,7 +4674,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 )";
 	if (snow_enabled) {
 		// Sparkle on dry snow. The ground has no mesh tangents, so the frame is built around the normal.
-		c += R"(	{
+		c += R"(	if (!TM_VT_CHEAP) {
 		vec3 snow_t = normalize(cross(abs(sn.z) < 0.99 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0), sn));
 		TANGENT = normalize((VIEW_MATRIX * vec4(snow_t, 0.0)).xyz);
 		BINORMAL = normalize((VIEW_MATRIX * vec4(cross(sn, snow_t), 0.0)).xyz);

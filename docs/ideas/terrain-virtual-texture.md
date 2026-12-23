@@ -684,9 +684,17 @@ tile once no pixel of it needs the blend, switched 1 tile of 64. So the choice i
 
 Measured in the cloud: on against off differs as much as on against on (29.6 to 29.7 dB at the bench's noise, block
 means within 0.5 of 255). RADV, offline, the frame's variant: the ground's closest hit is 189,500 instructions, the cheap
-one 148,000 (bounces: 138,400). What is left is the overlays after the blend (wetness, snow, trails, frost, stones, ...)
-and the hit's own set-up and lights (48,400 on a plain material). If the 4090 shows the smaller code to be worth it, the
-overlays are next: each keeps its test in the cheap build and asks for the whole shader where it is active.
+one 148,000 (bounces: 138,400). What is left is the overlays after the blend and the
+hit's own set-up and lights (48,400 on a plain material).
+
+Overlays: snow, trails and turned soil, salt bloom and rime keep only their test in the cheap build, and a hit that has any
+asks for the whole shader. 126,000 instructions, and 9,700 spilled registers against the whole shader's 16,300 (13,900 with
+the overlays in). Rain's wetness and frost stay in: a map read and a few sums, and rain covers all ground. With 60 mm of
+snow on the same view on against off again differs as on against on.
+
+Where most hits would be refused (a snowfield, a cliff its pages do not hold, pages not ready) they would each be traced
+twice. So one pixel of every 8 x 8 cell tries the cheap group each frame and leaves its answer in a buffer (set 0, binding
+64); the others of a refused cell start with the whole shader.
 
 `rendering/pathtracing/cheap_camera_hits` (on), switchable at run time. `view.gd --page-ab=N` draws on, off, on, off in
 one launch.
