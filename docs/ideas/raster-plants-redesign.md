@@ -63,6 +63,9 @@ Each step ships alone, on by default, with the same picture, and is kept only if
 3. **Leaner vertices.** Which half first depends on the launch.
    - Work: matrix inverses, the per-plant powers and sway terms and the plant's tone move into the instance state; the two
      poses (this frame, last frame) share what does not change.
+   - Work, built: a part's own transform comes from its record (`ASSEMBLY_PART_MATRIX`), not from an inverse per vertex.
+     A leaf's flutter phase is a hash of its pivot, which turns the last bit of a matrix into another phase, so only
+     rounding kept copies of a plant out of step. The phases of leaves and branches now carry the plant's own number.
    - Outputs: clip distances only in the shadow cascades' version (built: the others also lose a second copy of the
      vertex function, half the leaf depth shader's SPIR-V); tangent and binormal packed; per-plant values read by
      instance in the fragment stage, not interpolated.
@@ -91,7 +94,7 @@ culm's; branches start at 0.3, twigs at 0.6 and leaves at 0.85, wherever they at
 culm of 10.8 m) a branch's base stands a median 49 cm off its culm, a twig's base some 15 cm off its branch, and a twig
 is drawn 32 cm longer. The usual hierarchy has a child inherit its parent's motion at the joint (Pivot Painter 2, the
 bone parts of Nanite Foliage): branch, twigs and leaves all take the culm's weight at their node. That closes the joints
-and makes each twig rigid, one weight a record.
+and makes each twig rigid, one weight a record (its custom data's red channel). Built on a branch of its own.
 
 **How far rigid motion is from today's.** Once the joints are closed, not at all for the bend: a twig has one weight, so
 one rotation. What stays per vertex is the card flutter, and the cards' shrinking with distance, which only moves
