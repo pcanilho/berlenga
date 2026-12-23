@@ -3714,6 +3714,7 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		// A part's TLAS entry is its owner (or the owner's record) over the part's merged records
 		// (RenderingServer.mesh_set_parts): its object-to-world, before a merged record's own transform is folded in.
 		actions.renames["ASSEMBLY_MATRIX"] = "assembly_matrix";
+		actions.renames["ASSEMBLY_PART_MATRIX"] = "assembly_part_matrix";
 		actions.renames["ASSEMBLY_CUSTOM"] = "assembly_custom";
 		actions.renames["VIEW_MATRIX"] = "read_view_matrix";
 		actions.renames["INV_VIEW_MATRIX"] = "inv_view_matrix";
