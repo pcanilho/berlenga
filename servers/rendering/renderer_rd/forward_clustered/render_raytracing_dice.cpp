@@ -202,6 +202,7 @@ void RTDisplacementDicer::_dice_free_job(DiceJob &r_job) {
 	_dice_free_rid(r_job.params);
 	_dice_free_rid(r_job.counters);
 	_dice_free_rid(r_job.records);
+	_dice_free_rid(r_job.triangle_bases);
 	_dice_free_clusters(r_job);
 	_dice_free_rid(r_job.cluster_list);
 	r_job.cluster_capacity = 0;
@@ -435,6 +436,8 @@ void *RTDisplacementDicer::_dice_prepare(const void *p_surf, const Transform3D &
 	// One record a sub-triangle; every sub-triangle takes at least one of the budget's triangles.
 	job.records = rd->storage_buffer_create(MAX(job.extra_triangles, 1u) * 16);
 	rd->set_resource_name(job.records, "RT dice records");
+	job.triangle_bases = rd->storage_buffer_create(uint32_t(triangle_capacity * 4));
+	rd->set_resource_name(job.triangle_bases, "RT dice triangle bases");
 	// One cluster per whole base triangle at most, and one per sub-triangle record.
 	const uint64_t cluster_capacity = uint64_t(base) + extra_triangles;
 	if ((clusters_wanted || cluster_check) && !templates_failed && cluster_capacity * DICE_CLUSTER_RECORD_SIZE + DICE_CLUSTER_RECORDS_OFFSET <= UINT32_MAX) {
@@ -472,6 +475,7 @@ Vector<RD::Uniform> RTDisplacementDicer::_dice_uniforms(const DiceJob &p_job) co
 	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 3, p_job.params));
 	// Without cluster templates the list is never written (cluster_capacity 0): any buffer.
 	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 9, p_job.cluster_list.is_valid() ? p_job.cluster_list : p_job.records));
+	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 11, p_job.triangle_bases));
 	return uniforms;
 }
 
@@ -1091,6 +1095,15 @@ bool RTDisplacementDicer::_dice_job_clusters(DiceJob &r_job) {
 		return false;
 	}
 	return true;
+}
+
+RID RTDisplacementDicer::get_triangle_bases(const void *p_dice_surface) const {
+	for (const KeyValue<DiceKey, DiceJob> &kv : dice_jobs) {
+		if (kv.value.surface == p_dice_surface) {
+			return kv.value.triangle_bases;
+		}
+	}
+	return RID();
 }
 
 RID RTDisplacementDicer::get_cluster_blas(const void *p_dice_surface, RID p_positions) {
