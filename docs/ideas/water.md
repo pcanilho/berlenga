@@ -2600,6 +2600,9 @@ shipped game on it was found.
   draws it every step.
 - Bench `docs/bench/water_visible`: a pool behind a wall draws nothing, and the first frame past the wall is the same,
   bit for bit, as with the map drawn every step (also with 4x MSAA and at scale 0.67).
+- A path traced view whose trace peels no transparency layers draws the water in the transparent pass after it, so the
+  same test runs there, against the traced depth (bench `--pt`). So it does for what the camera is under water in. Until
+  the first draw the map holds even light.
 
 ## Live water on terrain (15 Nov, FluidNinja parity step 3, research)
 

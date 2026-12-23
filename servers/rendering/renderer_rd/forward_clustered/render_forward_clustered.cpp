@@ -5923,6 +5923,15 @@ void RenderForwardClustered::_dynamic_render_size_hold(Ref<RenderSceneBuffersRD>
 	p_render_buffers->set_dynamic_render_size_blocked(reason != nullptr);
 }
 
+// Textures the transparent surfaces read, drawn when this view sees them: called before the transparent pass, raster or
+// after the trace. Several views, a probe or no depth to test: what is in the view counts as seen.
+void RenderForwardClustered::_process_visible_draws(const RenderDataRD *p_render_data, bool p_test_depth, const Rect2i &p_region) {
+	const Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
+	const RenderSceneDataRD *sd = p_render_data->scene_data;
+	const RID depth = p_test_depth && rb->get_view_count() == 1 ? rb->get_depth_texture() : RID();
+	visible_draws->process(render_scenario, sd->cam_transform, sd->cam_projection, sd->get_cam_projection(), depth, p_region != Rect2i() ? p_region : Rect2i(Point2i(), rb->get_internal_size()));
+}
+
 void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Color &p_default_bg_color) {
 	{
 		static const int64_t mesh_stats = OS::get_singleton()->get_environment("BERLENGA_MESH_STATS").to_int(); // Frames between lines.
@@ -6929,13 +6938,11 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	}
 
 	if (visible_draws->has_requests(render_scenario)) {
-		// Textures the transparent surfaces read, drawn when this view sees them. Several views, a probe or a
-		// multisampled depth that nothing resolved: what is in the view counts as seen.
+		// A multisampled depth that nothing resolved can't be tested.
 		const bool depth_resolved = !use_msaa || scene_state.used_depth_texture || scene_state.used_normal_texture || using_separate_specular || ce_needs_normal_roughness || ce_pre_transparent_resolved_depth;
-		const bool test_depth = depth_resolved && !is_reflection_probe && rb_data.is_valid() && rb->get_view_count() == 1;
-		const RenderSceneDataRD *sd = p_render_data->scene_data;
-		visible_draws->process(render_scenario, sd->cam_transform, sd->cam_projection, sd->get_cam_projection(), test_depth ? rb->get_depth_texture() : RID(), p_render_data->render_region != Rect2i() ? p_render_data->render_region : Rect2i(Point2i(), rb->get_internal_size()));
+		_process_visible_draws(p_render_data, depth_resolved && !is_reflection_probe && rb_data.is_valid(), p_render_data->render_region);
 	}
+
 
 	{
 		if (using_separate_specular) {
