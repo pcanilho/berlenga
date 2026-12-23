@@ -1134,6 +1134,7 @@ protected:
 	RendererRD::DLSSEffect *dlss_effect = nullptr;
 	RendererRD::SSEffects *ss_effects = nullptr;
 	RendererRD::VisibleDraws *visible_draws = nullptr;
+	void _process_visible_draws(const RenderDataRD *p_render_data, bool p_test_depth, const Rect2i &p_region);
 	// Screen-space sun shadows (Bend Studio): made on first use; the frame they were last written for this viewport.
 	RendererRD::ScreenSpaceShadows *screen_space_shadows = nullptr;
 	static bool _screen_space_shadows_enabled();
