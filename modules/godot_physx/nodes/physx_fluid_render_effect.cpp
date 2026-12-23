@@ -763,6 +763,11 @@ void PhysXFluidRenderEffect::free_shared() {
 	shared_effect.unref();
 }
 
+bool PhysXFluidRenderEffect::is_supported() {
+	RenderingDevice *rd = RenderingServer::get_singleton() ? RenderingServer::get_singleton()->get_rendering_device() : nullptr;
+	return rd == nullptr || rd->has_feature(RD::SUPPORTS_IMAGE_ATOMIC_32_BIT); // without a device the solver says so itself
+}
+
 PhysXFluidRenderEffect::PhysXFluidRenderEffect() {
 	// Before the transparent pass, so transparent geometry sorts against the
 	// liquid (see WRITE_SHADER).

@@ -14,7 +14,12 @@ Android and iOS run the Mobile renderer, with PhysX on the CPU or Jolt Physics. 
 - **Ambient occlusion on Mobile** (`Environment.ssao_enabled`): the Mobile renderer draws Forward+'s screen-space ambient occlusion. More on [Lighting](../features/lighting/#ambient-occlusion-on-mobile).
 - **Upscaling and dynamic resolution** (`Viewport.SCALING_3D_MODE_GSR`, `SCALING_3D_MODE_FSR`; `rendering/scaling_3d/dynamic_resolution`): GSR 1 and FSR 1 upscale the Mobile renderer, and its render size follows a frame-rate target. More on [Quality and performance](../features/quality-and-performance/#dynamic-resolution-on-mobile).
 - **Water on phones**: water surfaces, rivers, waterfalls and wakes build without PhysX and render with their reflections on the Mobile renderer. More on [Water](../features/water/#water-on-phones).
+- **Caustics on phones** (`physics/physx_3d/water/caustics_map_size.mobile`): water draws its caustics from a smaller map on phones.
 - **Animated crowds** (`MultiMesh.baked_animation`): hundreds of animated figures draw as one MultiMesh. More on [Characters](../features/characters/#animated-crowds).
+
+## Physics
+
+- **PhysX on phones**: rigid bodies, joints, vehicles, Blast destruction, cloth and soft bodies run on the CPU; garments, strand hair, liquids and sand run in compute shaders, and warn when the GPU can't bind them. More on [Physics](../features/physics/).
 
 ## Display and device
 

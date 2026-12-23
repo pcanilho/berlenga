@@ -93,6 +93,7 @@ public:
 
 class SkinnedClothSolver {
 	Ref<SkinnedClothSolverGPU> gpu;
+	String missing; // what the device lacks, see get_missing()
 	void _dispatch(const Callable &p_call) const;
 
 public:
@@ -117,6 +118,8 @@ public:
 	};
 
 	bool is_available() const { return gpu.is_valid() && gpu->rd != nullptr; }
+	// Why not, for the user ("" while it can run).
+	const String &get_missing() const { return missing; }
 
 	// Particle data, flattened: rest xyz + max distance per particle (4
 	// floats), skin indices/weights (4 per particle), constraints (a, b as

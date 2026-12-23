@@ -1060,9 +1060,10 @@ void PhysXSkinnedCloth3D::_try_build() {
 
 	solver = memnew(SkinnedClothSolver);
 	if (!solver->is_available()) {
+		WARN_PRINT_ONCE(vformat("PhysXSkinnedCloth3D is off, garments follow their bones without being simulated: this device lacks %s.", solver->get_missing()));
 		memdelete(solver);
 		solver = nullptr;
-		ERR_FAIL_MSG("PhysXSkinnedCloth3D: no RenderingDevice -- compute cloth needs a GPU renderer.");
+		return;
 	}
 	solver->build(rest, rest_normals, skin_idx, skin_w, con_data, batch_offsets, tethers, adj_offsets, adj_pairs, bind_bones.size());
 	particle_count = n;
