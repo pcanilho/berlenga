@@ -771,6 +771,7 @@ enum {
 	RT_MAT_BLEND_CLASS_OIT = 3u,
 	RT_MAT_BLEND_CLASS_MUL = 4u,
 	RT_MAT_BLEND_CLASS_PREMULT = 5u,
+	RT_MAT_BLEND_CLASS_THIN = 6u, // An opaque surface that passes little light (render_mode rt_thin_caster).
 	// Diffuse mode (bits 28-29) and specular mode (bits 30-31), matching GODOT_DIFFUSE_* / GODOT_SPECULAR_* in brdf_inc.glsl.
 	RT_MAT_DIFFUSE_MODE_SHIFT = 28u,
 	RT_MAT_SPECULAR_MODE_SHIFT = 30u,
@@ -1088,6 +1089,7 @@ struct RTMaterialData {
 	uint32_t global_buffer_index = UINT32_MAX;
 	uint32_t rt_sbt_offset = 0;
 	bool is_custom_shader = false;
+	bool thin_caster = false; // A BaseMaterial3D whose back light passes at most RT_THIN_CASTER_MAX of the light.
 	float alpha_scissor_threshold = 0.5f; // A custom shader's alpha_scissor_threshold uniform (opacity micromaps).
 	RID uniform_buffer; // Buffer pointer for mats > 512 bytes.
 	uint32_t uniform_pool_slot = UINT32_MAX; // Index into the material UBO pool, or UINT32_MAX (unused)

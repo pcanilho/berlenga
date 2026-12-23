@@ -8962,7 +8962,7 @@ Ref<Shader> PlantGenerator::_plant_shader(bool p_textured, bool p_silk, bool p_p
 		return sh;
 	}
 	// rt_vertex_far_rest: vertex() sways a real plant mesh, so off-screen plants far away may be path traced from it.
-	String code = "shader_type spatial;\nrender_mode cull_disabled, rt_vertex_far_rest;\n\n";
+	String code = "shader_type spatial;\nrender_mode cull_disabled, rt_vertex_far_rest, rt_thin_caster;\n\n";
 	if (p_textured) {
 		code += "#define PLANT_TEXTURED\n";
 	}

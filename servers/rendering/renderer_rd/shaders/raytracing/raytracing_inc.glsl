@@ -371,6 +371,7 @@ bool rt_debug_keeps_transparency(int p_vis_mode) {
 #define RT_PARAM_GROUND_BEACH_HEIGHT 121
 #define RT_PARAM_GROUND_SAND_SCAN_HEIGHT 122 // the sand and beach scans' height maps
 #define RT_PARAM_GROUND_BEACH_SCAN_HEIGHT 123
+#define RT_PARAM_THIN_SHADOW_SHARE 124 // thin_shadow_ray_share: the light shadow rays that filter through thin casters; the rest take them as solid (0 = off)
 #define RT_PARAM_TEXTURE_MIPMAP_BIAS 125 // the render buffers' sampler mipmap bias (bindings 16-27)
 #define RT_PARAM_DLSS_RR_CURVED_MIRRORS 126 // 1: specular motion and surface replacement follow mirror curvature
 #define RT_PARAM_SHADOW_ROULETTE 127 // shadow_transmittance_roulette: light share below which shadow rays play roulette (0 = off)
@@ -619,6 +620,9 @@ const uint SHADOW_RAY_FLAG = (1u << 25);
 // similar medium (scene_raytracing_raygen.glsl rt_medium_similar()), so a scattering medium it leaves dims it by
 // sigma_a + sigma_s (1 - g), the similar medium's extinction, not by the medium's own.
 const uint SHADOW_SIMILAR_MEDIUM_FLAG = (1u << 30);
+// Shadow ray output (on camera and guide rays the bit is GUIDE_LAST_FLAG): the ray filtered through a thin caster
+// (RT_BLEND_CLASS_THIN), so its light is divided by RT_PARAM_THIN_SHADOW_SHARE (rt_thin_shadow_weight()).
+const uint SHADOW_THIN_PASSED_FLAG = (1u << 10);
 // The input flags the shadow rays a shader traces start with (SHADOW_SIMILAR_MEDIUM_FLAG); set around a light sample.
 uint rt_shadow_input_flags = 0u;
 uint set_shadow_ray(uint packed) {

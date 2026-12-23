@@ -24,6 +24,14 @@
 #endif
 #endif
 
+// This file's own query filters through every caster: thin ones (RT_BLEND_CLASS_THIN) carry the opaque flag while a
+// share of the shadow rays filters through them, so it takes every candidate then.
+#ifdef RT_OPAQUE_SHADOW_TRAVERSAL
+#define RT_SHADOW_QUERY_OPACITY_RAY_FLAGS (get_rt_param(RT_PARAM_THIN_SHADOW_SHARE) > 0.0 ? gl_RayFlagsNoOpaqueEXT : gl_RayFlagsNoneEXT)
+#else
+#define RT_SHADOW_QUERY_OPACITY_RAY_FLAGS RT_SHADOW_OPACITY_RAY_FLAGS
+#endif
+
 // UV1 of a candidate hit with the material's scale and offset.
 vec2 ray_query_uv(uint geometry_idx, uint primitive_id, vec2 candidate_bary, MaterialData mat) {
 	vec3 bary = vec3(1.0 - candidate_bary.x - candidate_bary.y, candidate_bary.x, candidate_bary.y);
@@ -66,7 +74,7 @@ bool ray_query_alpha_test(uint geometry_idx, uint primitive_id, vec2 candidate_b
 vec3 ray_query_shadow_transmittance(vec3 origin, vec3 direction, float t_min, float t_max, uint mask, float lod, inout uint rng_state) {
 	vec3 transmittance = vec3(1.0);
 	rayQueryEXT shadow_rq;
-	rayQueryInitializeEXT(shadow_rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT | RT_SHADOW_OPACITY_RAY_FLAGS, mask, origin, t_min, direction, t_max);
+	rayQueryInitializeEXT(shadow_rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT | RT_SHADOW_QUERY_OPACITY_RAY_FLAGS, mask, origin, t_min, direction, t_max);
 
 	while (rayQueryProceedEXT(shadow_rq)) {
 		if (!RT_RQ_IS_TRIANGLE(shadow_rq)) {

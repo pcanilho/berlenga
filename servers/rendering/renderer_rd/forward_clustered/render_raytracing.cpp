@@ -705,16 +705,26 @@ static RD::AccelerationStructureInstance _rt_rd_instance(const Transform3D &p_tr
 	return inst;
 }
 
+// The most light a BaseMaterial3D may pass to count as a thin caster: at a share of a quarter, one filtered ray then
+// never weighs more than the light itself.
+constexpr float RT_THIN_CASTER_MAX = 0.25f;
+
 // Whether a surface gets the opaque geometry flag. Every ray accepts such a candidate without its any-hit, so with
 // opaque shadow traversal (SceneShaderRaytracing::opaque_shadow_traversal()) shadow rays drop gl_RayFlagsNoOpaqueEXT
 // and only a surface that lets no light through is flagged: not one cut by alpha scissor, blended or faded, nor glass,
 // back-lit or a custom shader's transmitted shadow. Without it, shadow rays force every candidate through the
 // any-hit, and only alpha scissor clears the flag, as before.
+// A thin caster (RT_MAT_BLEND_CLASS_THIN on an opaque surface) is flagged too: the few shadow rays that filter through
+// it force its any-hit (rt_thin_shadow_filters(), raytracing_common_inc.glsl).
 static bool _rt_geometry_opaque(bool p_alpha_scissor, uint32_t p_entry_flags) {
 	if (p_alpha_scissor) {
 		return false;
 	}
 	if (!SceneShaderRaytracing::opaque_shadow_traversal()) {
+		return true;
+	}
+	if ((p_entry_flags & (RT_MAT_FLAG_TRANSPARENT | RT_MAT_FLAG_INSTANCE_FADE | RT_MAT_FLAG_TRANSMISSIVE)) == 0 &&
+			((p_entry_flags >> RT_MAT_BLEND_CLASS_SHIFT) & 7u) == RT_MAT_BLEND_CLASS_THIN) {
 		return true;
 	}
 	return (p_entry_flags & (RT_MAT_FLAG_TRANSPARENT | RT_MAT_FLAG_INSTANCE_FADE | RT_MAT_FLAG_TRANSMISSIVE | RT_MAT_FLAG_BACKLIT | RT_MAT_FLAG_CUSTOM_TRANSMITTANCE)) == 0;
@@ -9644,6 +9654,7 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 	// ORMMaterial3D uses the texture values directly, without the scalar multipliers.
 	rt_material_set_surface_params(mat, rt_state.orm ? 1.0f : get_float("roughness", 1.0f),
 			rt_state.orm ? 1.0f : get_float("metallic", 0.0f), get_float("specular", 0.5f));
+	mat_data->thin_caster = false;
 	if (rt_state.backlight) {
 		// Raster adds texture_backlight (default black) to the colour.
 		mat.backlight_texture.index = get_texture_idx("texture_backlight");
@@ -9653,6 +9664,9 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 			rt_material_set_backlight(mat, c.r, c.g, c.b);
 			if (c.r > 0.0f || c.g > 0.0f || c.b > 0.0f) {
 				mat.flags |= RT_MAT_FLAG_BACKLIT;
+				// What rt_shadow_transmittance() passes at most: the textures only dim it, but texture_backlight adds.
+				mat_data->thin_caster = mat.backlight_texture.index == 0u &&
+						MAX(mat.albedo_color[0] * c.r, MAX(mat.albedo_color[1] * c.g, mat.albedo_color[2] * c.b)) <= RT_THIN_CASTER_MAX;
 			}
 		}
 		if (mat.backlight_texture.index != 0u) {
@@ -15174,6 +15188,10 @@ void RTTlasBuilder::_fill_surface_key(const ShaderData *p_shader, const RTMateri
 	if (p_blend_class != ShaderData::RT_BLEND_OPAQUE && _shader_blend_class(p_shader) == ShaderData::RT_BLEND_OPAQUE) {
 		r_material_flags |= RT_MAT_FLAG_INSTANCE_FADE;
 	}
+	if (p_blend_class == ShaderData::RT_BLEND_OPAQUE && !alpha_scissor && !medium && SceneShaderRaytracing::thin_casters_opaque() &&
+			(entry ? entry->casts_transmitted_shadow && p_shader && p_shader->rt_thin_caster : p_mat_data->thin_caster)) {
+		r_material_flags |= RT_MAT_BLEND_CLASS_THIN << RT_MAT_BLEND_CLASS_SHIFT;
+	}
 	// The flags the any-hit reads (rt_entry_material_flags()): the surface's and its material's.
 	r_key.opaque = _rt_geometry_opaque(alpha_scissor, r_material_flags | p_mat_data->data.flags);
 }
@@ -16864,6 +16882,8 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		}
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_DLSS_RR_CURVED_MIRRORS] = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/curved_mirror_motion") ? 1.0f : 0.0f;
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SHADOW_ROULETTE] = CLAMP(GLOBAL_GET_CACHED(float, "rendering/pathtracing/shadow_transmittance_roulette"), 0.0f, 1.0f);
+		// Thin casters flagged opaque at start-up stay so: a share of 0 would then black out the light through them.
+		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_THIN_SHADOW_SHARE] = SceneShaderRaytracing::thin_casters_opaque() ? CLAMP(GLOBAL_GET_CACHED(float, "rendering/pathtracing/thin_shadow_ray_share"), 0.05f, 1.0f) : 0.0f;
 
 		// rt_params layout (see RaytracingParamIndex enum):
 		// [0] = VIS_MODE, [1] = SAMPLE_COUNT, [2] = MAX_BOUNCES,
