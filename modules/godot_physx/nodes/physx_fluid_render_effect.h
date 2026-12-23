@@ -87,6 +87,8 @@ public:
 	static void set_foam(const ObjectID &p_fluid, const PackedFloat32Array &p_foam);
 	static void remove_fluid(const ObjectID &p_fluid);
 
+	// Splatting needs 32-bit image atomics, which some phones and older Apple systems lack.
+	static bool is_supported();
 	static void attach_world(World3D *p_world);
 	static void detach_world(const ObjectID &p_world);
 	static void install(World3D *p_world, Camera3D *p_camera);

@@ -2907,6 +2907,12 @@
 		<member name="physics/physx_3d/water/breakers_thread" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], a [PhysXWaterSurface3D] builds its plunging lips on a thread of their own while the frame goes on, and applies them on the next frame. If [code]false[/code], they are built on the main thread. The same lips either way. Takes effect on the next frame.
 		</member>
+		<member name="physics/physx_3d/water/caustics_map_size" type="int" setter="" getter="" default="2048">
+			The width and height, in pixels, of the caustics map each [PhysXWaterSurface3D] with [member PhysXWaterSurface3D.caustics_enabled] draws as its waves move. A smaller map costs less GPU time and memory bandwidth and softens the caustics' finest lines. Read when the water is built.
+		</member>
+		<member name="physics/physx_3d/water/caustics_map_size.mobile" type="int" setter="" getter="" default="512">
+			Lower-end override for [member physics/physx_3d/water/caustics_map_size] on mobile devices, where drawing the full map every frame costs too much memory bandwidth.
+		</member>
 		<member name="physics/physx_3d/water/live_water_gpu" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], [PhysXLiveWater3D] solves its water on the GPU as a compute shader and reads the water back a few ticks behind for queries and the surface. If [code]false[/code], it solves on the CPU. The same water either way. Streaming areas, the editor and runs with no rendering device stay on the CPU.
 		</member>

@@ -382,6 +382,11 @@ void initialize_physics() {
 	if (!physics_server_3d) {
 		// Physics server not found, Use the default physics
 		physics_server_3d = PhysicsServer3DManager::get_singleton()->new_default_server();
+		const String wanted = GLOBAL_GET(PhysicsServer3DManager::setting_property_name);
+		if (physics_server_3d && wanted != "DEFAULT") {
+			// A module or extension this build was made without (PhysX on a 32-bit phone).
+			WARN_PRINT(vformat("The 3D physics engine \"%s\" (%s) is not in this build for %s: running %s instead.", wanted, PhysicsServer3DManager::setting_property_name, Engine::get_singleton()->get_architecture_name(), physics_server_3d->get_class()));
+		}
 	}
 
 	// Fall back to dummy if no default server has been registered.

@@ -212,7 +212,8 @@ public:
 	RID caustics_framebuffer;
 	RID uset_caustics;
 	int caustics_index_count = 0;
-	static constexpr int CAUSTICS_MAP_SIZE = 2048;
+	static constexpr int CAUSTICS_MAP_SIZE = 2048; // what CAUSTICS_GRID_MIN_RESOLUTION and the grid's 4 cells an ocean texel are for
+	int caustics_map_size = CAUSTICS_MAP_SIZE; // physics/physx_3d/water/caustics_map_size, read as the water is built
 	static constexpr int CAUSTICS_GRID_MIN_RESOLUTION = 256;
 	// The caustics grid spans this much more than one ocean tile, so light
 	// refracted in from beyond the tile's edge is in the map too and a

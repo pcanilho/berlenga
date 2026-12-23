@@ -32,6 +32,7 @@
 
 #include "../cloth/xpbd_cloth_solver.h"
 
+#include "core/object/worker_thread_pool.h"
 #include "scene/3d/visual_instance_3d.h"
 #include "servers/rendering/rendering_server_types.h"
 
@@ -129,6 +130,19 @@ private:
 	bool simulating = true;
 
 	XPBDClothSolver solver; // CPU fallback
+	// The CPU solver steps on a worker thread, every cloth's beside the others', as Unreal's Chaos Cloth and NvCloth's
+	// sample scheduler do: _step() hands it over during the physics tick, _gather() takes the result in before the
+	// tick ends (or as soon as something needs the cloth), so a still or a script sees no lag.
+	struct SolverTask {
+		WorkerThreadPool::TaskID id = WorkerThreadPool::INVALID_TASK_ID;
+		float delta = 0.0f;
+		Vector3 gravity;
+		Vector3 wind;
+		int torn = 0;
+	} task;
+	static void _solver_task(void *p_cloth);
+	void _await_solver(); // the solver is at rest after this; its result may still be waiting for _gather()
+	void _gather();
 	RID gpu_cloth; // GodotPhysXCloth3D RID when the GPU (PxDeformableSurface) path is in use
 	uint32_t gpu_mesh_version = 0;
 	bool built = false;
@@ -147,6 +161,7 @@ private:
 	RenderingServerTypes::SurfaceData drawn; // what the mesh holds
 
 	RID collision_sphere; // PhysicsServer sphere shape reused for the collision pass
+	RID collision_box; // round the whole cloth: is anything near it?
 
 	void _rebuild();
 	void _destroy();
@@ -231,14 +246,14 @@ public:
 	float get_tear_factor() const { return tear_factor; }
 	// Strain tearing is on for this node and the project (physics/physx_3d/cloth/tearing).
 	bool is_tearing() const;
-	float get_max_strain() const { return solver.get_max_strain(); }
+	float get_max_strain() const;
 
 	void set_simulating(bool p_v);
 	bool is_simulating() const { return simulating; }
 
 	// Drop the cloth back to its rest shape (in the node's current transform).
 	void reset();
-	int get_vertex_count() const { return solver.vertex_count(); }
+	int get_vertex_count() const;
 	// Local-space positions of the currently pinned vertices (for the editor gizmo).
 	PackedVector3Array get_pinned_positions() const;
 	int release_pins(const PackedInt32Array &p_vertices);

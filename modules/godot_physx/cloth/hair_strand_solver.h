@@ -103,6 +103,7 @@ public:
 
 class HairStrandSolver {
 	Ref<HairStrandSolverGPU> gpu;
+	String missing; // what the device lacks, see get_missing()
 	void _dispatch(const Callable &p_call) const;
 	Transform3D last_xform;
 	bool has_last = false;
@@ -184,6 +185,8 @@ public:
 	};
 
 	bool is_available() const { return gpu.is_valid() && gpu->rd != nullptr; }
+	// Why not, for the user ("" while it can run).
+	const String &get_missing() const { return missing; }
 
 	// p_rest: 4 floats per point (groom-space position, length of the segment from the previous
 	// point). p_strands: 2 ints per strand (first point, point count). p_follow: 8 floats per strand:

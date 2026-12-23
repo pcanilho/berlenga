@@ -810,7 +810,10 @@ void WaterSolverGPU::rt_reinit_spectrum(Ref<WaterSolverGPU> p_self, float p_wind
 }
 
 void WaterSolverGPU::_rt_build_caustics_grid() {
-	const int n = MAX(ocean_grid_resolution * 4, CAUSTICS_GRID_MIN_RESOLUTION);
+	caustics_map_size = CLAMP(int(GLOBAL_GET("physics/physx_3d/water/caustics_map_size")), 128, 4096);
+	// A smaller map takes a coarser grid too: at the full one, its triangles would be smaller than its texels.
+	const int full = MAX(ocean_grid_resolution * 4, CAUSTICS_GRID_MIN_RESOLUTION);
+	const int n = caustics_map_size >= CAUSTICS_MAP_SIZE ? full : MAX(full * caustics_map_size / CAUSTICS_MAP_SIZE, CAUSTICS_GRID_MIN_RESOLUTION / 2);
 	const int vertex_count = n * n;
 	Vector<float> vertices;
 	vertices.resize(vertex_count * 2);
@@ -849,8 +852,8 @@ void WaterSolverGPU::_rt_build_caustics_grid() {
 
 	RD::TextureFormat texture_format;
 	texture_format.format = RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
-	texture_format.width = CAUSTICS_MAP_SIZE;
-	texture_format.height = CAUSTICS_MAP_SIZE;
+	texture_format.width = caustics_map_size;
+	texture_format.height = caustics_map_size;
 	texture_format.usage_bits = RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
 	tex_caustics = rd->texture_create(texture_format, RD::TextureView());
 
@@ -1759,8 +1762,8 @@ void WaterSolverGPU::rt_render_caustics(Ref<WaterSolverGPU> p_self, Vector3 p_su
 	put_f(68, ocean_domain_size.y);
 	put_f(72, ocean_grid_resolution);
 	put_f(76, ocean_grid_resolution);
-	put_f(80, CAUSTICS_MAP_SIZE);
-	put_f(84, CAUSTICS_MAP_SIZE);
+	put_f(80, caustics_map_size);
+	put_f(84, caustics_map_size);
 	put_f(88, caustics_foam_shade);
 	put_v3(96, p_origin, 0.0f);
 	rd->buffer_update(buf_caustics_params, 0, CAUSTICS_PARAMS_BYTES, params.ptr());
@@ -1778,7 +1781,7 @@ void WaterSolverGPU::rt_render_caustics(Ref<WaterSolverGPU> p_self, Vector3 p_su
 		RENDER_TIMESTAMP("Water caustics");
 	}
 	RD::DrawListID draw_list = rd->draw_list_begin(caustics_framebuffer, RD::DRAW_CLEAR_COLOR_0, clear_colors);
-	rd->draw_list_set_viewport(draw_list, Rect2(0, 0, CAUSTICS_MAP_SIZE, CAUSTICS_MAP_SIZE));
+	rd->draw_list_set_viewport(draw_list, Rect2(0, 0, caustics_map_size, caustics_map_size));
 	rd->draw_list_bind_render_pipeline(draw_list, pipeline_caustics);
 	rd->draw_list_bind_uniform_set(draw_list, uset_caustics, 0);
 	rd->draw_list_bind_vertex_array(draw_list, caustics_vertex_array);

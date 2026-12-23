@@ -286,7 +286,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: ${{ fromJSON((!inputs.build_only || inputs.platform_templates || inputs.apple_check) && '["macos", "ios"]' || '["macos"]') }}
+        platform: ${{ fromJSON((!inputs.build_only || inputs.platform_templates || inputs.apple_check) && ((needs.check.outputs.mac_runner == 'self-hosted' || inputs.apple_check) && '["macos", "ios"]' || '["macos", "ios", "ios-simulator"]') || '["macos"]') }}
     runs-on: ${{ needs.check.outputs.mac_runner == 'self-hosted' && fromJSON('["self-hosted", "macOS"]') || 'macos-26-intel' }}
     timeout-minutes: 180
     steps:
@@ -748,7 +748,7 @@ jobs:
           persist-credentials: false
           ref: ${{ needs.check.outputs.sha }}
 
-      - name: PhysX, Blast and Flow SDKs (Android arm64, CPU only)
+      - name: PhysX, Blast and Flow SDKs (Android arm64 + x86_64, CPU only)
         uses: ./.github/actions/physx-sdk
         with:
           platform: android
@@ -807,7 +807,7 @@ jobs:
           ls "$ANDROID_HOME/ndk"
           echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$ndk" >> "$GITHUB_ENV"
 
-      - name: PhysX, Blast and Flow SDKs (Android arm64, CPU only)
+      - name: PhysX, Blast and Flow SDKs (Android arm64 + x86_64, CPU only)
         uses: ./.github/actions/physx-sdk
         with:
           platform: android
@@ -815,7 +815,7 @@ jobs:
       - name: Build
         run: |
           # The libraries land in platform/android/java/lib/libs/<debug|release>/<abi>/.
-          # The PhysX module builds into arm64 only (modules/godot_physx/config.py skips the others).
+          # The PhysX module builds into arm64 and x86_64 (PhysX 5 has no 32-bit build: modules/godot_physx/config.py).
           # The ASTC and EAC encoders: scanned textures loaded at run time are compressed on the phone (scan_texture_bc7.h).
           for arch in arm32 arm64 x86_64; do
             scons platform=android arch=$arch target=${{ matrix.target }} precision=${{ matrix.precision }} optimize=speed lto=none debug_symbols=no generate_android_binaries=no astcenc_export_templates=yes etcpak_export_templates=yes cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
@@ -980,11 +980,19 @@ jobs:
           platform: ${{ matrix.platform }}
           flow-generated: ${{ steps.flow_generated.outcome == 'success' && format('{0}/flow-generated', runner.temp) || '' }}
 
+      - name: PhysX, Blast and Flow SDKs (CPU only; iOS simulators)
+        if: matrix.platform == 'ios' && !inputs.apple_check && needs.check.outputs.mac_runner != 'self-hosted'
+        uses: ./.github/actions/physx-sdk
+        with:
+          platform: ios-simulator
+          flow-generated: ${{ steps.flow_generated.outcome == 'success' && format('{0}/flow-generated', runner.temp) || '' }}
+
       - name: Build
         run: |
-          # The module builds into both macOS arches and the iOS arm64 device library, not
-          # the iOS simulators (modules/godot_physx/config.py).
-          common="optimize=speed lto=none debug_symbols=no cache_path=$SCONS_CACHE cache_limit=7 ${PHYSX_SCONS_ARGS:-}"
+          # The simulators link their own PhysX (the archives carry the platform they are for).
+          engine="optimize=speed lto=none debug_symbols=no cache_path=$SCONS_CACHE cache_limit=7"
+          common="$engine ${PHYSX_SCONS_ARGS:-}"
+          simulator="$engine ${PHYSX_SIMULATOR_SCONS_ARGS:-}"
           # iOS: the ASTC and EAC encoders, for scanned textures compressed on the device (scan_texture_bc7.h).
           mobile_enc="astcenc_export_templates=yes etcpak_export_templates=yes"
           if [ "${{ inputs.apple_check }}" = true ]; then
@@ -1009,8 +1017,8 @@ jobs:
               # 2 h) and only matter for running an export in Xcode's simulator. The bundle step copies the slices
               # it finds, so device exports work without them.
               if [ "${{ needs.check.outputs.mac_runner }}" != self-hosted ]; then
-                scons platform=ios arch=arm64 ios_simulator=yes target=$t $common $mobile_enc
-                scons platform=ios arch=x86_64 ios_simulator=yes target=$t $common $mobile_enc
+                scons platform=ios arch=arm64 ios_simulator=yes target=$t $simulator $mobile_enc
+                scons platform=ios arch=x86_64 ios_simulator=yes target=$t $simulator $mobile_enc
               fi
             done
             scons platform=ios arch=arm64 target=template_debug generate_bundle=yes $common $mobile_enc
