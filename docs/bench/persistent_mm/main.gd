@@ -2,13 +2,15 @@ extends Node3D
 # Persistent path tracing slots of MultiMeshes: the still must be the same with the slots on and off.
 #   godot --path docs/bench/persistent_mm --rendering-driver vulkan --fixed-fps 30 --resolution 160x90 -- [options]
 #   --scene=S       mixed (default): a MultiMesh that merges, one that expands and two with captured vertices; their
-#                   materials are edited, one is hidden and shown again and the camera moves. cages: the only copies are
-#                   tet-caged (a grove behind the camera, its shadows in view), so the slots hold cage jobs alone
+#                   materials are edited, one is hidden and shown again, the camera moves and a mesh joins at the end.
+#                   cages: the only copies are tet-caged (a grove behind the camera, its shadows in view), so the slots
+#                   hold cage jobs alone
 #   --slots=on|off  rendering/pathtracing/persistent_instances
 #   --out=FILE      save the still
 #   --compare=FILE  print how many pixels differ from an earlier still
 # tools/precheck.sh runs each scene with the slots on and off. BERLENGA_PERSISTENT_VALIDATE=1 must print no
-# RT_PERSISTENT_MISMATCH.
+# RT_PERSISTENT_MISMATCH. Run with RD_BLAS_COMPACTION_MOVE_ALL=1 on a software renderer: its BLASes never get smaller when
+# compacted, so without it none moves, and the slots' addresses are never encoded again as they are on a GPU.
 
 const EDITED := Color(0.1, 0.8, 0.1)
 # Clear frames in a row before path tracing counts as ready: a frame can start another variant once the first is built.
@@ -173,7 +175,16 @@ func _process(_delta: float) -> void:
 		elif n == 40:
 			last.visible = true
 			camera.position.x = 0.3
-	if n == 50:
+		elif n == 45:
+			# After every edit: once this mesh's BLAS is compacted and moves, every kept slot encodes its addresses again,
+			# and nothing writes the slots anew before the still.
+			var late := MeshInstance3D.new()
+			late.mesh = PrismMesh.new()
+			late.mesh.size = Vector3.ONE * 0.4
+			late.material_override = mats[0]
+			late.position = Vector3(0, 0.6, 0)
+			add_child(late)
+	if n == 65:
 		await RenderingServer.frame_post_draw
 		var image := get_viewport().get_texture().get_image()
 		image.convert(Image.FORMAT_RGB8)

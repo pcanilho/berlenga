@@ -119,7 +119,7 @@ bench_restore() {
 # fail on, and after SILENCE s with no new log output (a hang), instead of idling to its hard limit.
 # launch_watched LIMIT SILENCE LOG KILL_RE EXCLUDE_RE cmd... ; rc 124 = hard limit, 125 = a KILL_RE line, 126 = silent.
 # A path tracing hit group that fails to compile (A12 22 Dec: recorded hit groups from another build) fails a launch too.
-FATAL_RE='Program crashed|Segmentation fault|Aborted|double free|Parse Error|Failed to load script|Failed parse script|Could not find type|Could not find base class|compiled, [1-9][0-9]* failed\)'
+FATAL_RE='Program crashed|Segmentation fault|Aborted|double free|Parse Error|Failed to load script|Failed parse script|Could not find type|Could not find base class|compiled, [1-9][0-9]* failed\)|invalid hit shader binding table range|references a BLAS that is not valid'
 launch_watched() {
 	local limit=$1 silence=$2 log=$3 kill_re=$4 excl=$5; shift 5
 	timeout -k 10 "$limit" "$@" >"$log" 2>&1 & local pid=$!
@@ -427,8 +427,10 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	echo "== smoke: persistent MultiMesh slots, on against off (lavapipe)"
 	# 23 Dec: slots that held tet cage jobs alone never queued them again, so every caged copy left the path tracer after
 	# the first frame; and an edited material never reached a kept slot. Each scene's still must match slots off exactly.
+	# 23 Dec (4090): kept GPU record jobs lost their BLAS addresses when compaction moved a BLAS, with an error a job.
+	# Lavapipe moves none by itself (no BLAS gets smaller): RD_BLAS_COMPACTION_MOVE_ALL forces it. Any error fails.
 	# A launch each, both scenes at once.
-	BAD_PMM="SCRIPT ERROR|SHADER ERROR|RT_PERSISTENT_MISMATCH|$FATAL_RE"
+	BAD_PMM="^ERROR:|SCRIPT ERROR|SHADER ERROR|RT_PERSISTENT_MISMATCH|$FATAL_RE"
 	bench_snapshot docs/bench/persistent_mm
 	timeout 600 xvfb-run -a "$GODOT" --headless --path docs/bench/persistent_mm --import > "$OUT/smoke_persistent_import.log" 2>&1
 	p_fail=""
@@ -436,7 +438,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 		pids=""
 		for scene in mixed cages; do
 			compare=""; [ $slots = on ] && compare="--compare=$OUT/smoke_persistent_${scene}_off.png"
-			timeout 900 env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/persistent_mm --rendering-driver vulkan --fixed-fps 30 --resolution 160x90 -- \
+			timeout 900 env VK_ICD_FILENAMES=$ICD RD_BLAS_COMPACTION_MOVE_ALL=1 xvfb-run -a "$GODOT" --path docs/bench/persistent_mm --audio-driver Dummy --rendering-driver vulkan --fixed-fps 30 --resolution 160x90 -- \
 				--scene=$scene --slots=$slots --out="$OUT/smoke_persistent_${scene}_$slots.png" $compare > "$OUT/smoke_persistent_${scene}_$slots.log" 2>&1 &
 			pids="$pids $!"
 		done
@@ -452,7 +454,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	if [ -n "$p_fail" ]; then
 		result FAIL "smoke persistent MultiMesh slots:$p_fail (see $OUT/smoke_persistent_*.log)"
 	else
-		result PASS "smoke persistent MultiMesh slots (merged, expanded, captured and tet-caged copies: slots on = off, 0 px)"
+		result PASS "smoke persistent MultiMesh slots (merged, expanded, captured and tet-caged copies, moved BLASes: slots on = off, 0 px, no errors)"
 	fi
 fi
 
