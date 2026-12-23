@@ -17,8 +17,9 @@ extends Node3D
 #                      change from frame to frame of each variant, whose peaks would be a pop. --out saves
 #                      PREFIX_change_<frame>.png where a strand count changed: the frame before above, that one below
 #   --back             back to full detail after half a second at the smallest size: must match the variant that never left it
-#   --cut[=N]          a camera cut from the first --px to the last and back, N frames (default 8) after each: no frame may
-#                      differ from the reference more than the settled ones do. --out saves PREFIX_cut_<frame>.png
+#   --cut[=N]          a camera cut from the first --px to the last and back, N frames (default 8) after each, and
+#                      one that turns away: no frame may differ from the reference more than the settled ones do, and
+#                      the turn may not change a count. --out saves PREFIX_cut_<frame>.png
 #   --heads=N          N heads in each picture (default 1), to see them change count one after the other
 #   --strands=N        strands of the grown groom (default 60000)
 # Prints HAIR_LOD px, variant, strands drawn, dB against the reference, and the mean colour of both.
@@ -211,12 +212,16 @@ func _run() -> void:
 	elif args.has("cut"):
 		var after := int(args["cut"]) if args["cut"] != "" else 8
 		await _frames(after - 1)
-		for leg in 3:
-			_zoom(sizes[sizes.size() - 1] if leg == 1 else sizes[0])
+		for leg in 4:
+			if leg == 3:
+				for c in cams:
+					c.rotate_y(PI)
+			else:
+				_zoom(sizes[sizes.size() - 1] if leg == 1 else sizes[0])
 			for f in 1 if leg == 0 else after:
 				await _frames(1)
 				var im := _shots()
-				var line := "HAIR_CUT %s %d" % [["before", "closer", "away"][leg], f]
+				var line := "HAIR_CUT %s %d" % [["before", "closer", "away", "turned"][leg], f]
 				for i in views.size():
 					line += " | %s: %s strands, %.1f dB" % [lods[i], heads[i].map(func(h): return h.get_drawn_strand_count()), _db(im[0], im[i])]
 				print(line)

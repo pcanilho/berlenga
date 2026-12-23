@@ -1400,6 +1400,7 @@ void PhysXHair3D::_clear() {
 	strand_meshes.clear();
 	strand_mesh_level = 0;
 	strand_mesh_picked = false;
+	strand_mesh_shrink_waits = false;
 	if (render_instance) {
 		render_instance->queue_free();
 		render_instance = nullptr;
@@ -1693,6 +1694,7 @@ void PhysXHair3D::_build() {
 	strand_meshes.clear();
 	strand_mesh_level = 0;
 	strand_mesh_picked = false;
+	strand_mesh_shrink_waits = false;
 	const int slots_min = LOD_STRANDS_MIN + strand_count - groom_strands;
 	for (int slots = strand_count; slots == strand_count || slots >= slots_min; slots /= 4) {
 		const int vertex_count = slots * drawn_points * 4;
@@ -2132,7 +2134,7 @@ void PhysXHair3D::_step(double p_delta) {
 	float strand_scale = 1.0f;
 	if (lod_enabled && lod_strands_per_pixel > 0.0f && camera && render_instance && snow_look <= 0.0f && own_shader && groom_total > 0) {
 		const Transform3D to_world = render_instance->get_global_transform();
-		const float hair_px = _screen_size(camera) * MAX(get_viewport()->get_visible_rect().size.y, 1.0f); // its sphere's diameter
+		const float hair_px = _screen_size(camera, path_traced) * MAX(get_viewport()->get_visible_rect().size.y, 1.0f); // its sphere's diameter
 		const float diameter = MAX(to_world.xform(hair_bounds).size.length(), 1e-6f);
 		const float length_px = MAX(strand_mean_length * xform.basis.get_scale().x * hair_px / diameter, 1.0f);
 		const double wanted = lod_strands_per_pixel * 0.25 * Math::PI * hair_px * hair_px / length_px;
@@ -2282,8 +2284,9 @@ void PhysXHair3D::_step(double p_delta) {
 // The smallest render mesh with p_slots slots. A larger one at once, a smaller one only with a fifth to
 // spare, so hair at the edge of two doesn't change back and forth. p_in_turn: path traced, where the new
 // mesh's acceleration structure is built in the same frame, outside the build budgets, so one hair in the
-// scene changes a frame and the others keep the mesh they have (and its strands) until their turn. The
-// first mesh waits for nobody: its structure is new at any size, and smallest at the right one.
+// scene changes a frame and the others keep the mesh they have (and its strands) until their turn. Hair
+// that needs more strands goes first, as too few show and too many don't. The first mesh waits for nobody:
+// its structure is new at any size, and smallest at the right one.
 void PhysXHair3D::_pick_strand_mesh(int p_slots, bool p_in_turn) {
 	uint32_t level = 0;
 	while (level + 1 < strand_meshes.size()) {
@@ -2295,17 +2298,28 @@ void PhysXHair3D::_pick_strand_mesh(int p_slots, bool p_in_turn) {
 	}
 	const bool first = !strand_mesh_picked;
 	strand_mesh_picked = true;
+	const bool shrinks = level > strand_mesh_level;
+	const bool shrink_waited = strand_mesh_shrink_waits;
+	strand_mesh_shrink_waits = shrinks;
 	if (level == strand_mesh_level || strand_meshes.is_empty()) {
 		return;
 	}
 	if (p_in_turn && !first) {
-		static std::atomic<uint64_t> turn = UINT64_MAX; // the last frame a hair changed in
-		const uint64_t frame = Engine::get_singleton()->get_process_frames();
+		static std::atomic<uint64_t> turn = 0; // the last frame a hair changed in
+		static std::atomic<uint64_t> growth = 0; // and the last one in which a hair asked for a larger mesh
+		const uint64_t frame = Engine::get_singleton()->get_process_frames() + 2; // clear of the 0 both start at
+		if (!shrinks) {
+			growth.store(frame);
+		} else if (!shrink_waited || growth.load() + 1 >= frame) {
+			// A frame's wait shows whether another hair wants to grow: this one may be asked first.
+			return;
+		}
 		uint64_t last = turn.load();
 		if (last == frame || !turn.compare_exchange_strong(last, frame)) {
 			return;
 		}
 	}
+	strand_mesh_shrink_waits = false;
 	strand_mesh_level = level;
 	render_instance->set_mesh(strand_meshes[level].mesh);
 	if (shadow_instance) {
@@ -3537,15 +3551,17 @@ int PhysXHair3D::get_card_count() const {
 	return card_count;
 }
 
-// The hair's bounding sphere's diameter over the camera's view height (Unreal's screen size).
-float PhysXHair3D::_screen_size(const Camera3D *p_camera) const {
+// The hair's bounding sphere's diameter over the camera's view height (Unreal's screen size). By its depth in the
+// view, or p_by_distance: the same whichever way the camera looks, for hair that rays also meet out of view.
+float PhysXHair3D::_screen_size(const Camera3D *p_camera, bool p_by_distance) const {
 	const AABB box = render_instance->get_global_transform().xform(hair_bounds);
 	const float diameter = box.size.length();
 	const Projection proj = p_camera->get_camera_projection();
 	if (p_camera->get_projection() == Camera3D::PROJECTION_ORTHOGONAL) {
 		return diameter * 0.5f * proj.columns[1][1];
 	}
-	const float z = MAX(-p_camera->get_global_transform().affine_inverse().xform(box.get_center()).z, 1e-3f);
+	const Vector3 to_hair = p_camera->get_global_transform().affine_inverse().xform(box.get_center());
+	const float z = MAX(p_by_distance ? to_hair.length() : -to_hair.z, 1e-3f);
 	return diameter * 0.5f * proj.columns[1][1] / z;
 }
 
