@@ -200,7 +200,7 @@ class PhysXHair3D : public Node3D {
 	} pose_captures[POSED_MAX];
 	void _watch_pose(int p_which, const NodePath &p_mesh);
 	void _unwatch_pose(int p_which);
-	void _capture_pose(int p_which);
+	void _capture_poses(ObjectID p_skeleton);
 	void _skin_transforms(int p_which, const Skeleton3D *p_skeleton, LocalVector<Transform3D> &r_bones) const;
 	struct ClothCache {
 		ObjectID cloth;

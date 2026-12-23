@@ -201,7 +201,7 @@
 			How much each point takes up its neighbours' mean velocity, per 1/60 s. Higher makes the hair move more as one mass.
 		</member>
 		<member name="volume_stiffness" type="float" setter="set_volume_stiffness" getter="get_volume_stiffness" default="1.0">
-			How hard hair packed denser than the groom pushes apart, in m²/s² per unit of excess density. Higher keeps more volume, up to a bound that keeps the simulation stable: small grooms and few [member substeps] lower it.
+			How hard hair packed denser than the groom pushes apart, in m²/s² per unit of excess density. Higher keeps more volume, up to a bound that keeps the simulation stable: small grooms, few [member substeps] and a low frame rate lower it.
 		</member>
 		<member name="vsp_accel_threshold" type="float" setter="set_vsp_accel_threshold" getter="get_vsp_accel_threshold" default="50.0">
 			The root acceleration, in m/s², above which the hair is carried with the head entirely ([member vsp_coeff] taken as [code]1[/code]), so a very fast turn doesn't overstretch it.

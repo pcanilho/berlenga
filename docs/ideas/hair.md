@@ -552,6 +552,8 @@ and Teschner 2007). On a head's grid of 6 mm cells the default 1.0 was 40 times 
 hair at rest jumped 4 mm a frame (the median point) and never settled. The grid is now made anew each substep, and the
 strength nears the bound smoothly, by the density at each point (0.28 for 1.0 on that head at the mean density): 0.04 mm
 a frame at rest, and the hair as full as before.
+The bound goes by the square of the substep, so under a low frame rate the same `volume_stiffness` pushes less (about 0.09
+at 30 fps with the same substeps) and the hair settles a little flatter; more `substeps` give it back.
 
 Bench: `--scene=strands_sim --raster --hair=wavy` against `--hair=wavy_novolume`.
 

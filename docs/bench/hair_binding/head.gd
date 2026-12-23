@@ -13,6 +13,7 @@ extends Node3D
 #   --check           numbers, no image (each pose held 1.5 s, --settle=S): roots and second points read back at rest, talk, blink, a
 #                     turned head bone and one turned further by a skeleton modifier (as a look-at does), against the deformed triangles computed on the CPU; prints BIND lines
 #   --shape           no gravity, volume or strand collision: second points show the binding alone
+#   --body            the head is the body the hair collides with too (one skeleton, two skins read from it)
 #   --nobind          the control: the hair follows its node only
 #   --pose=NAME       rest (default), talk (jaw open, smile), blink (eyes shut, brows up)
 #   --view=NAME       face (default), mouth, brows: close-ups; --res=WxH (default 1920x1080)
@@ -304,6 +305,8 @@ func _attach() -> void:
 		if not args.has("nobind"):
 			h.binding_mesh = h.get_path_to(head)
 			h.binding_surface = surface
+		if args.has("body"):
+			h.collision_body = h.get_path_to(head)
 		hairs.append(h)
 		grooms.append(g)
 		names.append(nm)

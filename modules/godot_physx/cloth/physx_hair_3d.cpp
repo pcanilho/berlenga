@@ -1306,29 +1306,45 @@ void PhysXHair3D::_watch_pose(int p_which, const NodePath &p_mesh) {
 		c.mesh_instance = mi_id;
 		c.skeleton = id;
 		c.skin = skin;
-		skeleton->connect(SceneStringName(skeleton_updated), callable_mp(this, &PhysXHair3D::_capture_pose).bind(p_which));
+		// One connection per skeleton: the body and the binding are mostly skinned to the same one, and a signal takes a
+		// method once, whatever is bound to it.
+		const Callable capture = callable_mp(this, &PhysXHair3D::_capture_poses);
+		if (!skeleton->is_connected(SceneStringName(skeleton_updated), capture)) {
+			skeleton->connect(SceneStringName(skeleton_updated), capture.bind(skeleton->get_instance_id()));
+		}
 	}
 }
 
 void PhysXHair3D::_unwatch_pose(int p_which) {
 	PoseCapture &c = pose_captures[p_which];
 	Skeleton3D *skeleton = ObjectDB::get_instance<Skeleton3D>(c.skeleton);
-	if (skeleton) {
-		skeleton->disconnect(SceneStringName(skeleton_updated), callable_mp(this, &PhysXHair3D::_capture_pose).bind(p_which));
-	}
 	c = PoseCapture();
-}
-
-// Called while the skeleton sends skeleton_updated.
-void PhysXHair3D::_capture_pose(int p_which) {
-	PoseCapture &c = pose_captures[p_which];
-	const Skeleton3D *skeleton = ObjectDB::get_instance<Skeleton3D>(c.skeleton);
-	if (skeleton == nullptr || c.skin.is_null()) {
+	if (skeleton == nullptr) {
 		return;
 	}
-	c.live = false; // read the bones, not the last capture
-	_skin_transforms(p_which, skeleton, c.bones);
-	c.live = true;
+	for (const PoseCapture &other : pose_captures) {
+		if (other.skeleton == skeleton->get_instance_id()) {
+			return; // still read
+		}
+	}
+	skeleton->disconnect(SceneStringName(skeleton_updated), callable_mp(this, &PhysXHair3D::_capture_poses));
+}
+
+// Called while a skeleton sends skeleton_updated: takes the pose of every skin on it.
+void PhysXHair3D::_capture_poses(ObjectID p_skeleton) {
+	const Skeleton3D *skeleton = ObjectDB::get_instance<Skeleton3D>(p_skeleton);
+	if (skeleton == nullptr) {
+		return;
+	}
+	for (int i = 0; i < POSED_MAX; i++) {
+		PoseCapture &c = pose_captures[i];
+		if (c.skeleton != p_skeleton || c.skin.is_null()) {
+			continue;
+		}
+		c.live = false; // read the bones, not the last capture
+		_skin_transforms(i, skeleton, c.bones);
+		c.live = true;
+	}
 }
 
 // A skin's bones, as it was last drawn; until its skeleton has updated once, as the skeleton's pose reads now.
@@ -2501,7 +2517,8 @@ void PhysXHair3D::_notification(int p_what) {
 				_watch_pose(POSED_BINDING, binding_mesh);
 				if (!step_pending) {
 					// The skeletons are posed from the queue this goes to, some of them after it. So the step queues
-					// itself once more from there, behind them all, and meets the poses drawn this frame.
+					// itself once more from there, behind them, and meets the poses drawn this frame. A skeleton that only
+					// another one's signal moves may still come later: its pose is then the last frame's.
 					step_pending = true;
 					callable_mp(this, &PhysXHair3D::_queue_step).call_deferred(false);
 				}
