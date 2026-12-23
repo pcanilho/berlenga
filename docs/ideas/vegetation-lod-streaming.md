@@ -425,6 +425,10 @@ Triangles over all 405 plant surfaces, one of each, by the level's error:
 Ten flowering species at 1.5 to 60 m, raster: the mean colour of each distance band is within 0.5% of the full flowers'; one
 species' lane (background included) is off by up to 2.3%.
 
+The meadow bench's view, on top of section 8, same frame: camera plant triangles 9.93 to 9.30 M, the sun's cascades 2 and
+3 33.5 to 31.0 M, 4 to 6 43.1 to 37.7 M. The full meshes, which the path tracer draws, are the same triangle by triangle
+for all 405 surfaces. No GPU time measured yet.
+
 ## References
 
 - Epic Games, "Instanced Static Mesh Component", Unreal Engine documentation (hierarchical instanced static meshes).
