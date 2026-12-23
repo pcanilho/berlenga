@@ -672,6 +672,9 @@ void RTDisplacementDicer::_dice_select_records(const void *p_surf, const RTInsta
 		return;
 	}
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	if (mesh_storage->multimesh_bones_per_instance(p_source.base) > 1 || mesh_storage->multimesh_is_animated(p_source.base)) {
+		return; // Its records are its copies' bones, not the copies: they draw and trace undiced, posed by their bones.
+	}
 	const float *mm_data = mesh_storage->multimesh_get_local_data_ptr(p_source.base);
 	if (!mm_data || p_source.count == 0) {
 		return;
