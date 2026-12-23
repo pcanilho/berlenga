@@ -2030,6 +2030,18 @@ void MaterialStorage::global_shader_parameter_set_override(const StringName &p_n
 	}
 }
 
+void MaterialStorage::global_shader_parameter_set_region(const StringName &p_name, const Rect2 &p_region) {
+	GlobalShaderUniforms::Variable *gv = global_shader_uniforms.variables.getptr(p_name);
+	ERR_FAIL_NULL(gv);
+	gv->has_region = true;
+	gv->region = p_region.abs();
+}
+
+const Rect2 *MaterialStorage::global_shader_uniform_get_region(const StringName &p_name) const {
+	const GlobalShaderUniforms::Variable *gv = global_shader_uniforms.variables.getptr(p_name);
+	return gv && gv->has_region ? &gv->region : nullptr;
+}
+
 Variant MaterialStorage::global_shader_parameter_get(const StringName &p_name) const {
 	if (!Engine::get_singleton()->is_editor_hint()) {
 		ERR_FAIL_V_MSG(Variant(), "This function should never be used outside the editor, it can severely damage performance.");

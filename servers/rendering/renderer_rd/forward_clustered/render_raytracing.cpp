@@ -3510,30 +3510,57 @@ static uint64_t _rt_hash_bytes(const void *p_data, size_t p_size) {
 	return _rt_fmix64(h);
 }
 
-// Stamps of the inputs p_dependencies name; the others stay 0. p_view holds the per-view fields, p_kept the inputs of the
-// entry's kept capture, p_instances the change stamp of the instance records vertex() reads (0 for meshes).
-// global_uniforms_stamp of p_traits this frame, computed once per shader and scratch.
-static uint64_t _rt_capture_global_uniforms(RTPlanScratch &r_scratch, const RTVertexCapture::ShaderTraits &p_traits, uint64_t p_frame) {
+static RTVertexCapture::GlobalUniformValue _rt_global_uniform_value(const StringName &p_name) {
+	const RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
+	// The texture and its content version: a global sampler rewritten in place recaptures as one swapped.
+	const RID texture = material_storage->global_shader_uniform_get_texture(p_name);
+	const uint64_t version = RendererRD::TextureStorage::get_singleton()->texture_get_content_version(texture);
+	return RTVertexCapture::GlobalUniformValue{ material_storage->global_shader_uniform_get_values(p_name), texture.get_id() ^ (version * 0x9E3779B97F4A7C15ull) };
+}
+
+// global_uniforms_stamp of p_traits this frame for a surface within p_bounds (world space). The stamps are computed
+// once per shader and scratch.
+static uint64_t _rt_capture_global_uniforms(RTPlanScratch &r_scratch, const RTVertexCapture::ShaderTraits &p_traits, uint64_t p_frame, const AABB &p_bounds) {
 	if (r_scratch.global_uniform_stamps_frame != p_frame) {
 		r_scratch.global_uniform_stamps_frame = p_frame;
 		r_scratch.global_uniform_stamps.clear();
 	}
-	for (const Pair<const void *, uint64_t> &stamp : r_scratch.global_uniform_stamps) {
-		if (stamp.first == &p_traits) {
-			return stamp.second;
+	for (const RTPlanScratch::GlobalUniformStamps &stamps : r_scratch.global_uniform_stamps) {
+		if (stamps.traits == &p_traits) {
+			return RTVertexCapture::global_region_stamp(stamps.stamp, stamps.regions, p_bounds);
 		}
 	}
 	const RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
-	const uint64_t stamp = RTVertexCapture::global_uniforms_stamp(p_traits.dependencies.global_uniforms, [material_storage](const StringName &p_name) {
-		// The texture and its content version: a global sampler rewritten in place recaptures as one swapped.
-		const RID texture = material_storage->global_shader_uniform_get_texture(p_name);
-		const uint64_t version = RendererRD::TextureStorage::get_singleton()->texture_get_content_version(texture);
-		return RTVertexCapture::GlobalUniformValue{ material_storage->global_shader_uniform_get_values(p_name), texture.get_id() ^ (version * 0x9E3779B97F4A7C15ull) };
-	});
-	r_scratch.global_uniform_stamps.push_back({ &p_traits, stamp });
-	return stamp;
+	RTPlanScratch::GlobalUniformStamps stamps;
+	stamps.traits = &p_traits;
+	Vector<StringName> everywhere;
+	LocalVector<Vector<StringName>> regional; // As stamps.regions.
+	for (const StringName &name : p_traits.dependencies.global_uniforms) {
+		const Rect2 *region = material_storage->global_shader_uniform_get_region(name);
+		if (!region) {
+			everywhere.push_back(name);
+			continue;
+		}
+		uint32_t at = 0;
+		while (at < stamps.regions.size() && stamps.regions[at].region != *region) {
+			at++;
+		}
+		if (at == stamps.regions.size()) {
+			stamps.regions.push_back({ *region, 0 });
+			regional.push_back(Vector<StringName>());
+		}
+		regional[at].push_back(name);
+	}
+	stamps.stamp = RTVertexCapture::global_uniforms_stamp(everywhere, _rt_global_uniform_value);
+	for (uint32_t i = 0; i < regional.size(); i++) {
+		stamps.regions[i].stamp = RTVertexCapture::global_uniforms_stamp(regional[i], _rt_global_uniform_value);
+	}
+	r_scratch.global_uniform_stamps.push_back(stamps);
+	return RTVertexCapture::global_region_stamp(stamps.stamp, stamps.regions, p_bounds);
 }
 
+// Stamps of the inputs p_dependencies name; the others stay 0. p_view holds the per-view fields, p_kept the inputs of the
+// entry's kept capture, p_instances the change stamp of the instance records vertex() reads (0 for meshes).
 RTVertexCapture::Stamps RenderRaytracing::_capture_inputs(RTPlanScratch &r_scratch, const void *p_surface_cache, uint32_t p_dependencies, const RTVertexCapture::Stamps &p_view, const RTVertexCapture::Stamps &p_kept, const RTVertexCapture::Layout &p_layout, uint64_t p_instances) {
 	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf =
 			static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surface_cache);
@@ -3546,7 +3573,7 @@ RTVertexCapture::Stamps RenderRaytracing::_capture_inputs(RTPlanScratch &r_scrat
 	stamps.instances = p_instances;
 	stamps.instance_uniforms_version = p_view.instance_uniforms_version;
 	if (p_dependencies & RTVertexCapture::DEP_GLOBAL_UNIFORMS) {
-		stamps.global_uniforms = _rt_capture_global_uniforms(r_scratch, surf->shader->rt_capture, p_view.frame);
+		stamps.global_uniforms = _rt_capture_global_uniforms(r_scratch, surf->shader->rt_capture, p_view.frame, inst->transformed_aabb);
 	}
 	if (p_dependencies & RTVertexCapture::DEP_CAMERA) {
 		stamps.camera = p_view.camera;
@@ -3599,6 +3626,47 @@ RTVertexCapture::Stamps RenderRaytracing::_capture_inputs(RTPlanScratch &r_scrat
 	stamps.source = _rt_hash_bytes(source, sizeof(source));
 	stamps.records = p_layout.records_hash;
 	return stamps;
+}
+
+// BERLENGA_PT_RECAPTURE_STATS=N: every N frames, what made the captured surfaces ask for a new capture.
+void RenderRaytracing::_count_recapture(const void *p_surface_cache, const RTVertexCapture::Stamps &p_kept, const RTVertexCapture::Stamps &p_inputs, uint32_t p_dependencies, bool p_rebuild) {
+	recapture_stats.asked++;
+	if (p_rebuild) {
+		recapture_stats.rebuilds++;
+		return;
+	}
+	const uint32_t changed = RTVertexCapture::changed_dependencies(p_kept, p_inputs) & p_dependencies;
+	for (uint32_t i = 0; i < RecaptureStats::CAUSES; i++) {
+		recapture_stats.causes[i] += (changed >> i) & 1u;
+	}
+	recapture_stats.other += changed == 0;
+	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf = static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surface_cache);
+	recapture_stats.shaders[surf->shader]++;
+}
+
+void RenderRaytracing::_print_recapture_stats() {
+	if (++recapture_stats.frames < recapture_stats.interval) {
+		return;
+	}
+	const double frames = recapture_stats.frames;
+	print_line(vformat("RT recaptures asked per frame: %.1f (rebuilds %.1f; changed: time %.1f, camera %.1f, transform %.1f, instance uniforms %.1f, material %.1f, globals %.1f, other %.1f)",
+			recapture_stats.asked / frames, recapture_stats.rebuilds / frames, recapture_stats.causes[0] / frames, recapture_stats.causes[1] / frames, recapture_stats.causes[2] / frames,
+			recapture_stats.causes[3] / frames, recapture_stats.causes[4] / frames, recapture_stats.causes[5] / frames, recapture_stats.other / frames));
+	for (const KeyValue<const void *, uint32_t> &kv : recapture_stats.shaders) {
+		const SceneShaderForwardClustered::ShaderData *shader = static_cast<const SceneShaderForwardClustered::ShaderData *>(kv.key);
+		String names;
+		for (const StringName &name : shader->rt_capture.dependencies.global_uniforms) {
+			const uint64_t value = RTVertexCapture::global_uniforms_stamp({ name }, _rt_global_uniform_value);
+			uint64_t &last = recapture_stats.globals[name];
+			names += (last != value ? " *" : " ") + String(name);
+			last = value;
+		}
+		print_line(vformat("RT recaptures: shader %s, %.1f a frame, vertex() reads%s", shader->path, kv.value / frames, names));
+	}
+	recapture_stats.frames = 0;
+	recapture_stats.asked = recapture_stats.rebuilds = recapture_stats.other = 0;
+	memset(recapture_stats.causes, 0, sizeof(recapture_stats.causes));
+	recapture_stats.shaders.clear();
 }
 
 RTVertexCapture::Mode RenderRaytracing::read_capture_mode() {
@@ -7059,6 +7127,9 @@ void RenderRaytracing::_apply_capture_instance(const RTPlanContext &p_ctx, RTVie
 		}
 		// New topology: the BLAS is rebuilt in place over the entry's kept buffers, never refitted.
 		binding.rebuild = binding.rebuild || dice_surface;
+		if (recapture_stats.interval > 0) {
+			_count_recapture(capture.surf, _capture_state(binding)->inputs, binding.inputs, capture.dependencies, binding.rebuild);
+		}
 
 		RTSchedulerItem item;
 		item.slot = _rt_scheduler_slot(handle, merged ? RT_SCHEDULER_POOL_CAPTURED_MM : RT_SCHEDULER_POOL_CAPTURE);
@@ -7213,6 +7284,8 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 		return _plan_captures(p_ctx, r_scratch, *state, rt_instances[p_index], arena, p_index);
 	});
 
+	static const int recapture_interval = OS::get_singleton()->get_environment("BERLENGA_PT_RECAPTURE_STATS").to_int();
+	recapture_stats.interval = recapture_interval;
 	// Bind surfaces whose capture is current; queue the others for the scheduler.
 	dynamic_items.clear();
 	for (uint32_t i = 0; i < arena.instances.size(); i++) {
@@ -7220,6 +7293,10 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 			continue;
 		}
 		_apply_capture_instance(ctx, state, rt_instances[i], arena, i);
+	}
+
+	if (recapture_interval > 0) {
+		_print_recapture_stats();
 	}
 
 	// Held captures keep their last capture; a held first capture leaves the surface unbound (static fallback), and so
@@ -9667,6 +9744,7 @@ Error RenderRaytracing::build_acceleration_structures(RTViewportState *p_state, 
 	// Async compute: the builds run on the compute queue beside the work _render_scene() records between the full
 	// barriers around them (sky setup, lights, clusters), which by the phase contract touches nothing they use.
 	// NVIDIA pairs acceleration structure builds with graphics-pipe work for overlap.
+	RENDER_TIMESTAMP("RT Acceleration Structure Builds");
 	const Error err = RD::get_singleton()->acceleration_structure_build_batch(p_dirty_blas_list, p_dirty_blas_update_list, tlas_builds, true);
 	if (persistent) {
 		persistent->changed_tlas.clear();
