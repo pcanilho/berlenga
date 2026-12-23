@@ -2642,6 +2642,13 @@ void MeshStorage::mesh_set_parts_bounds(RID p_mesh, const Vector<RID> &p_multime
 		mesh->parts.push_back(part);
 	}
 	mesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
+	mesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MESH); // Its MultiMeshes' instance state may come from a part.
+}
+
+const LocalVector<RID> &MeshStorage::mesh_get_parts(RID p_mesh) const {
+	static const LocalVector<RID> none;
+	const Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	return mesh ? mesh->parts : none;
 }
 
 AABB MeshStorage::multimesh_get_thinned_aabb(RID p_multimesh, uint32_t p_step, int p_level) {
