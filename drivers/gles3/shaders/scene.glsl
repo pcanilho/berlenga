@@ -1136,6 +1136,7 @@ void main() {
 // BAKE_OUTPUT0..3 have no bake pass here (render_material()'s, Forward+ only): written and dropped.
 vec4 bake_output_unused;
 uvec2 page_feedback_unused; // PAGE_FEEDBACK: Forward+ only
+bool needs_full_hit_unused; // NEEDS_FULL_HIT: path tracing only
 
 #define FLAGS_NON_UNIFORM_SCALE (1 << 4)
 

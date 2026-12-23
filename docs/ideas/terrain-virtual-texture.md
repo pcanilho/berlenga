@@ -661,6 +661,30 @@ minutes on one pipeline, so the start keeps its own call. main's TM_COMPACT_LOOP
 no longer matched these loops and warned; the table is gone and its setting,
 rendering/terrain/material/compact_shader_loops, now drops the [[dont_unroll]] marks.
 
+## The path tracer's camera hits (23 Dec)
+
+Valley, path traced, 4090 (A22): the camera's rays cost 60 of 78 ms, and leaving the blend out of every hit shader took
+that to 24, but reading the pages saved only 1.5. A hit whose page serves it still runs in the shader that holds the
+blend: 226,800 instructions and 252 registers against 45,000 and 144 without it (RADV).
+
+Others: Unreal's Ray Tracing Quality Switch gives ray traced hits a cheaper material by hand and accepts the
+difference (5.x docs); RTX Remix bakes a terrain's layers into one material for its rays (docs, current); id's advice for
+DOOM: The Dark Ages is few, small hit shaders, sorted (SER). All choose per material.
+
+Measured first (landscape_edits view.gd, steep ground, TERRAIN_VT_STATS=1): pages serve 98.8% of the camera's ground hits
+exactly; the other 1.2% (a page that holds another face) lie in nearly every tile. The raster's way, a small shader per
+tile once no pixel of it needs the blend, switched 1 tile of 64. So the choice is per hit:
+
+- A material that reads `RAY_CHEAP_HIT` gets a third hit group (record 3 of its slot) with it true at compile time. The
+  ground leaves the blend out there and reads its page with the same tests as the whole shader.
+- Where the page does not serve the hit the shader writes `NEEDS_FULL_HIT`; the closest hit answers with its distance and
+  touches nothing else of the payload, and the raygen traces that ray again from just short of the hit with the material's
+  own hit group. With SER the second trace has its own reorder, so those few rays run together.
+- Bounces, peels, probes and shadow rays never see the cheap group.
+
+`rendering/pathtracing/cheap_camera_hits` (on), switchable at run time. `view.gd --page-ab=N` draws on, off, on, off in
+one launch.
+
 ## Mobile renderer (22 Dec)
 
 Found by the Mobile outdoor work: Landscape3D baked and kept the whole cache on Mobile (160 pages in a 257 x 257 test
