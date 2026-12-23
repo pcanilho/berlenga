@@ -456,7 +456,8 @@ Ours:
   ([O'Donnell, GDC 2017](https://www.gdcvault.com/play/1024612/FrameGraph-Extensible-Rendering-Architecture-in)).
   In one groom the body's distance field is built beside the steps, the opacity maps beside each other and
   beside the sort. With 131,072 slots, 4 maps and 4 substeps that is 32 rounds instead of 78, 13 instead of 36 for a
-  distant head, and other grooms fit in the same rounds. The picture is the same to the last bit
+  distant head (counted
+  with the volume grid made once a frame; made each substep, up to two more for every substep past the first), and other grooms fit in the same rounds. The picture is the same to the last bit
   (`docs/bench/solver_batch --apart`, 900 to 70,000 strands a head). Cloth
   runs before hair, so hair resting on a cloth now meets this frame's cloth, not last frame's.
   `BERLENGA_SOLVERS_ONE_BY_ONE=1` runs them apart, for timing.
@@ -539,11 +540,18 @@ costs O(n^2) and is noisy; production and engines use a grid instead:
 Ours (PhysXHair3D `volume_enabled`, on; `volume_friction` 0.2, `volume_stiffness` 1.0):
 Petrovic's scheme. The grid is 32 cells a side in groom space (it moves with the head), covering
 the groom grown by half its longest strand. At build the CPU splats the groom's own guide points
-into it (the rest density); each frame MODE_VOL_SPLAT splats the guide points' density and
+into it (the rest density); each substep MODE_VOL_SPLAT splats the guide points' density and
 velocity (trilinear, fixed point atomics) and in MODE_STEP every point takes `volume_friction` of
 the gap to its neighbours' mean velocity and is pushed down the gradient of the density above
 the rest one (never below half the groom's mean, so blown hair can gather a little before it
 pushes). Only guides take part (follow strands ride them). Off: as before.
+
+The pressure is explicit, so its strength has a bound: a pressure wave (its speed squared is `volume_stiffness` times the
+density in means of the groom's) may cross 0.4 of a cell in a step, as in weakly compressible SPH (Monaghan 1992; Becker
+and Teschner 2007). On a head's grid of 6 mm cells the default 1.0 was 40 times past it at 60 fps, with one grid a frame:
+hair at rest jumped 4 mm a frame (the median point) and never settled. The grid is now made anew each substep, and the
+strength nears the bound smoothly, by the density at each point (0.28 for 1.0 on that head at the mean density): 0.04 mm
+a frame at rest, and the hair as full as before.
 
 Bench: `--scene=strands_sim --raster --hair=wavy` against `--hair=wavy_novolume`.
 
@@ -655,13 +663,19 @@ rebuild, and a few rays visit a large part of the groom.
 
 What the fork does: `PhysXHair3D` sets `rt_blas_update` to rebuild on grooms with strands over 2 cm; shorter ones (brows,
 lashes, stubble) move with the skin and are refitted. A rebuild-only BLAS is made without ALLOW_UPDATE and is not
-compacted. A groom larger than the build triangle budget is rebuilt, one a frame, as soon as it could be a pixel behind
-on screen: by the motion of its bounds since the last rebuild, plus a head turning in place at 180 degrees a second,
-which the bounds don't show. In a close or medium shot that is every frame. Too small on screen for that, or out of
-view, it is rebuilt every (triangles / budget) frames. The pixel, the turn and the 2 cm are chosen here, not published.
+compacted. A groom larger than the build triangle budget is rebuilt as soon as it could be a pixel behind on screen,
+one such groom a frame; with several due, the one farthest behind goes first. How far it is behind comes from the solver
+(`RenderingServer.instance_geometry_set_rt_travel()`, C++ only): the bound roots' motion at once, the simulated points'
+read back two or three frames later, as a histogram of a sample of them. The distance is taken from an anchor pose, set
+anew past 1 mm, so a tremble around one pose doesn't add up, and 1 point in 50 may be farther. Hair at rest is left
+alone; out of view it is rebuilt every (triangles / budget) frames while it moves. A groom with no structure for its mesh
+yet is built in the same frame whatever the budgets hold, as its mesh without the solver's positions is no stand-in.
+Other rebuild-only objects report no travel: they are taken to turn at 180 degrees a second. The pixel, the turn, the
+anchor's reach and the 2 cm are chosen here, not published.
 `BERLENGA_PT_REBUILD_LAG_PIXELS` sets the pixels, for timing (0: every frame; a large value: the budget's pace only).
 
-`teleport_distance` (3 m at 60 fps, up to three times that in longer steps): when the head moves farther than this in one step, the strands start over in their groomed
+`teleport_distance` (3 m at 60 fps, up to three times that in longer steps): when the head moves farther than this in
+one step, the strands start over in their groomed
 pose at the new place, before anything draws or traces them. Dragged along, they would span the whole way for some frames.
 
 Measured on an RTX 4090 (1281x721, 6.26 million triangle points in the largest groom, in-launch A/B): refitted 225 ms of
@@ -1362,6 +1376,9 @@ Built (PhysXHair3D.binding_mesh, binding_surface):
   vertices are deformed on the CPU as the renderer does (skeleton.glsl: relative blend shapes add
   offsets at their weights, normalized ones take what weight is left; then skeleton * bone pose *
   bind pose, weighted) and sent to the solver with last frame's.
+- The bones are taken while the skeleton sends `skeleton_updated`, the only time its modifiers' pose (look at, IK, spring
+  bones) can be read, and the hair steps after every skeleton has. Read in the process step they were the clip's, so the
+  hair of a head that looks at someone stayed where the clip had it. `docs/bench/hair_binding --check`, "looking".
 - On the GPU each strand's groom space -> world is its triangle's frame now (blended through the
   substeps) times the inverse of its frame at rest (origin the root, x the first edge, z the
   normal): the pinned points, the global shape target, the local shape and the follow strands
@@ -1419,6 +1436,8 @@ groom to test with.
 - Huang, Hullin, Hanika. A Microfacet-based Hair Scattering Model. CGF (EGSR) 2022.
 - Zinke, Yuksel, Weber, Keyser. Dual Scattering Approximation for Fast Multiple Scattering in Hair. SIGGRAPH 2008.
 - Karis. Physically Based Hair Shading in Unreal. SIGGRAPH 2016 course.
+- Monaghan. Smoothed Particle Hydrodynamics. Annual Review of Astronomy and Astrophysics 30, 1992.
+- Becker, Teschner. Weakly compressible SPH for free surface flows. SCA 2007.
 - Petrovic, Henne, Anderson. Volumetric Methods for Simulation and Rendering of Hair. Pixar Technical Memo 06-08, 2005.
 - McAdams, Selle, Ward, Sifakis, Teran. Detail Preserving Continuum Simulation of Straight Hair. SIGGRAPH 2009.
 - Muller, Kim, Chentanez. Fast Simulation of Inextensible Hair and Fur. VRIPHYS 2012.

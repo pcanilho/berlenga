@@ -847,6 +847,7 @@ void RendererSceneCull::instance_set_base(RID p_instance, RID p_base) {
 				geom->geometry_instance->set_instance_shader_uniforms_offset(instance->instance_uniforms.location());
 				_geometry_instance_set_shadow_casting(geom->geometry_instance, instance);
 				geom->geometry_instance->set_rt_blas_update(instance->rt_blas_update);
+				geom->geometry_instance->set_rt_travel(instance->rt_travel);
 				geom->geometry_instance->set_rt_rest_variant_set(instance->rt_rest_variant_set);
 				geom->geometry_instance->set_rt_rest_variant_source(instance->rt_rest_variant_source);
 				geom->geometry_instance->set_assembly_part(instance->assembly_part);
@@ -1799,6 +1800,16 @@ void RendererSceneCull::instance_geometry_set_rt_blas_update(RID p_instance, RSE
 	instance->rt_blas_update = p_update;
 	if ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK && instance->base_data) {
 		static_cast<InstanceGeometryData *>(instance->base_data)->geometry_instance->set_rt_blas_update(p_update);
+	}
+}
+
+void RendererSceneCull::instance_geometry_set_rt_travel(RID p_instance, double p_metres) {
+	Instance *instance = instance_owner.get_or_null(p_instance);
+	ERR_FAIL_NULL(instance);
+
+	instance->rt_travel = p_metres;
+	if ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK && instance->base_data) {
+		static_cast<InstanceGeometryData *>(instance->base_data)->geometry_instance->set_rt_travel(p_metres);
 	}
 }
 

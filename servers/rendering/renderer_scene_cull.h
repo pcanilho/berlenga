@@ -467,6 +467,7 @@ public:
 		RSE::ShadowCastingSetting cast_shadows;
 		BitField<RSE::ShadowRenderer> shadow_renderers = RSE::SHADOW_RENDERER_ALL;
 		RSE::RTBlasUpdate rt_blas_update = RSE::RT_BLAS_UPDATE_AUTO;
+		double rt_travel = -1.0;
 		bool rt_rest_variant_source = false; // Linked as another instance's rest variant.
 		uint64_t rt_rest_variant_set = 0; // instance_set_rt_rest_variants(): key of its set in rt_rest_variant_sets.
 
@@ -1347,6 +1348,7 @@ public:
 	virtual void instance_geometry_set_shadow_renderers(RID p_instance, BitField<RSE::ShadowRenderer> p_renderers);
 	void _instance_update_shadow_casting(Instance *p_instance);
 	virtual void instance_geometry_set_rt_blas_update(RID p_instance, RSE::RTBlasUpdate p_update);
+	virtual void instance_geometry_set_rt_travel(RID p_instance, double p_metres);
 	virtual void instance_set_rt_rest_variants(RID p_instance, const TypedArray<RID> &p_variants);
 	// Rest variant sets by key (hash of their RIDs), shared by every instance linked to the same variants.
 	struct RTRestVariantSet {

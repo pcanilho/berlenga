@@ -19,16 +19,18 @@
 #pragma once
 
 #include "hair_cards.h"
-#include "scene/resources/image_texture.h"
 #include "hair_strand_solver.h"
 
 #include "scene/3d/node_3d.h"
 #include "scene/resources/3d/hair_groom.h"
+#include "scene/resources/3d/skin.h"
+#include "scene/resources/image_texture.h"
 
 class Camera3D;
 class MeshInstance3D;
 class Shader;
 class ShaderMaterial;
+class Skeleton3D;
 class Texture2DRD;
 
 // Strand hair that moves: a HairGroom's strands simulated on the GPU (compute, any GPU) and drawn
@@ -182,6 +184,24 @@ class PhysXHair3D : public Node3D {
 		int per_vertex = 0;
 	} body_cache;
 	PackedVector3Array skinned;
+	// The bones of the collision body's and the binding mesh's skin as the skin is drawn. A skeleton's modifiers (look at,
+	// IK, spring bones) pose it only while it sends skeleton_updated: read at any other time, it shows its pose without them.
+	enum PosedSkin {
+		POSED_BODY,
+		POSED_BINDING,
+		POSED_MAX,
+	};
+	struct PoseCapture {
+		ObjectID mesh_instance;
+		ObjectID skeleton;
+		Ref<Skin> skin;
+		LocalVector<Transform3D> bones; // bone pose * bind pose, in the skeleton's space
+		bool live = false; // taken from skeleton_updated
+	} pose_captures[POSED_MAX];
+	void _watch_pose(int p_which, const NodePath &p_mesh);
+	void _unwatch_pose(int p_which);
+	void _capture_pose(int p_which);
+	void _skin_transforms(int p_which, const Skeleton3D *p_skeleton, LocalVector<Transform3D> &r_bones) const;
 	struct ClothCache {
 		ObjectID cloth;
 		RID mesh;
@@ -217,6 +237,10 @@ class PhysXHair3D : public Node3D {
 	void _clear();
 	void _make_material();
 	void _step(double p_delta);
+	double pending_delta = 0.0;
+	bool step_pending = false;
+	bool first_step = false; // built, not placed yet
+	void _queue_step(bool p_last);
 	Vector3 _fibre_absorption() const;
 	Vector3 _fibre_absorption_pheo() const;
 	float _mass_exponent() const;
