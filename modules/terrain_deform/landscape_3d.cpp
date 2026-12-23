@@ -6299,6 +6299,7 @@ void Landscape3D::_update_virtual_texture(Camera3D *p_camera) {
 	virtual_texture->set_side_pages(side_pages);
 	virtual_texture->set_paused(!bool(ps->get_setting_with_override("rendering/terrain/virtual_texture/reads")));
 	virtual_texture->set_feedback(bool(ps->get_setting_with_override("rendering/terrain/virtual_texture/feedback")));
+	virtual_texture->set_ledge_shadow(bool(material->get("cliff_self_shadow")));
 	virtual_texture->set_relief(bool(material->get("relief_displacement")) && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/tessellated_displacement"));
 	// Without side pages a page from above stretches down a cliff: faces past 50 degrees keep the blend per pixel.
 	const float max_slope = float(ps->get_setting_with_override("rendering/terrain/virtual_texture/max_slope"));

@@ -524,6 +524,17 @@ void RendererSceneCull::_bake_material_cull(Scenario *p_scenario, RID p_material
 	p_scenario->indexers[Scenario::INDEXER_GEOMETRY].aabb_query(p_aabb, cull);
 }
 
+Vector3 RendererSceneCull::scenario_get_sun_direction(RID p_scenario) {
+	Scenario *scenario = scenario_owner.get_or_null(p_scenario);
+	ERR_FAIL_NULL_V(scenario, Vector3());
+	for (const Instance *E : scenario->directional_lights) {
+		if (E->visible && RSG::light_storage->light_directional_get_sky_mode(E->base) != RSE::LIGHT_DIRECTIONAL_SKY_MODE_SKY_ONLY) {
+			return E->transform.basis.get_column(Vector3::AXIS_Z).normalized();
+		}
+	}
+	return Vector3();
+}
+
 void RendererSceneCull::scenario_bake_material(RID p_scenario, RID p_material, const AABB &p_aabb, const Transform3D &p_camera, const Projection &p_projection, RID p_framebuffer, const Rect2i &p_region) {
 	Scenario *scenario = scenario_owner.get_or_null(p_scenario);
 	ERR_FAIL_NULL(scenario);

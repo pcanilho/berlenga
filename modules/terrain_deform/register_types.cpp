@@ -67,6 +67,9 @@ void initialize_terrain_deform_module(ModuleInitializationLevel p_level) {
 	// Diagnostic only (frames lose detail): the path tracer's ground hit shader without the blend per pixel, to measure
 	// what its registers cost. Read when the ground shader is built.
 	GLOBAL_DEF("rendering/terrain/virtual_texture/pt_pages_only_test", false);
+	// The same for raster (a page not held gives way to a coarser one): what the blend's code costs the pixels that read
+	// pages, the most a separate small shader could save.
+	GLOBAL_DEF("rendering/terrain/virtual_texture/raster_pages_only_test", false);
 	// Path-traced bounces read pages only (coarser ones down to the coarsest), never the blend per pixel: in the bounce
 	// hit groups (RAY_IS_PRIMARY false at compile time) the blend folds away. Read when the ground shader is built.
 	GLOBAL_DEF("rendering/terrain/virtual_texture/bounce_pages_only", true);
