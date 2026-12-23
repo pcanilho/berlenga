@@ -9479,9 +9479,9 @@ void RenderRaytracing::_persistent_queue_jobs(RTPersistentInstances &p) {
 }
 
 // Queues the live slots' tet cage jobs (stage C4) as add_cage_job() would: this frame's corner words (the cage
-// captures move in the arena every frame), the levels the read-backs picked since, off-view scales again once the
-// rest view moved, and record offsets after this frame's records. A slot whose corners weren't captured is written
-// again next frame (slot_rests_hold() keeps that from happening to a kept slot).
+// captures move in the arena every frame), the cage's place in the level table, the levels the read-backs picked since,
+// off-view scales again once the rest view moved, and record offsets after this frame's records. A slot whose corners
+// weren't captured is written again next frame (slot_rests_hold() keeps that from happening to a kept slot).
 void RenderRaytracing::_persistent_queue_cage_jobs(RTPersistentInstances &p) {
 	// A copy's level as pick_cage_level() gives it: forced, L0, or the read-backs' pick.
 	const auto take_level = [&](uint32_t p_index) {
@@ -9565,6 +9565,7 @@ void RenderRaytracing::_persistent_queue_cage_jobs(RTPersistentInstances &p) {
 		}
 		CageJob job = p.cage_jobs[j];
 		job.corner_word = capture->arena_word + info.drawn * capture->corner_stride * 3;
+		job.level_first = info.cage->level_table_first; // It moves when another cage lands or goes (_update_cage_table()).
 		job.record_first = cage_record_count;
 		job.entry_base -= p.rows_end;
 		if (info.record_address != 0) {
@@ -11420,8 +11421,10 @@ void RTTlasBuilder::_persistent_validate(const Instance &p_inst, const RTPersist
 		} else {
 			fresh.entry_base = row_base + (fresh.entry_base - p_mark.rows);
 		}
-		// Patched at queue: this frame's corners, record offset, partition, and the level the read-backs pick.
+		// Patched at queue: this frame's corners, place in the level table, record offset, partition, and the level the
+		// read-backs pick.
 		fresh.corner_word = kept.corner_word = 0;
+		fresh.level_first = kept.level_first = 0;
 		fresh.record_first = kept.record_first = 0;
 		fresh.partition = kept.partition = 0;
 		if (!p.cage_infos[slot.cage_jobs.begin + i].fixed_level) {

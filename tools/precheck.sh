@@ -444,7 +444,8 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	# 23 Dec (4090): kept GPU record jobs lost their BLAS addresses when compaction moved a BLAS, with an error a job.
 	# Lavapipe moves none by itself (no BLAS gets smaller): RD_BLAS_COMPACTION_MOVE_ALL forces it. Any error fails.
 	# 23 Dec: mesh parts under MultiMesh records keep slots (parts), and a mesh edited in place (mixed) or a cage that lands
-	# (cages) writes only its own slots again. A pause in path tracing (cages) freed the cages of slots just kept: a crash.
+	# (cages) writes only its own slots again. A pause in path tracing (cages) freed the cages of slots just kept, and
+	# a cage that went left the other kept slots reading its place in the shared tables: crashes.
 	# A launch each, the scenes at once.
 	BAD_PMM="^ERROR:|SCRIPT ERROR|SHADER ERROR|RT_PERSISTENT_MISMATCH|$FATAL_RE"
 	bench_snapshot docs/bench/persistent_mm
