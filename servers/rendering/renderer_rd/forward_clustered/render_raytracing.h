@@ -1603,6 +1603,7 @@ struct RTShadowGroupTable {
 };
 
 struct RTPersistentInstances; // render_raytracing_persistent.h
+struct RTTlasScratch;
 
 // Per-viewport raytracing state.
 //
@@ -1785,6 +1786,9 @@ class RenderRaytracing {
 	friend class RenderForwardClusteredPT;
 	friend class RTTlasBuilder;
 	friend struct RTPersistentInstances;
+
+	RTTlasScratch *tlas_scratch = nullptr; // The TLAS builder's lists, kept between builds.
+	void _free_tlas_scratch();
 
 	RenderForwardClustered *owner = nullptr;
 	SceneShaderRaytracing *shader = nullptr;
