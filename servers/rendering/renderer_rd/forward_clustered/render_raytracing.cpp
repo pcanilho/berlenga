@@ -9182,7 +9182,6 @@ void RenderRaytracing::_persistent_queue_jobs(RTPersistentInstances &p) {
 	const uint32_t address_word = rd->acceleration_structure_get_instance_size() / 4 - 2;
 	uint32_t words[32] = {};
 	RD::AccelerationStructureInstance instance;
-	instance.hit_sbt_range = RD::HitShaderBindingTableRange(1ULL << 32); // Only the address words are read, but the encoder refuses an empty range.
 	for (uint32_t j = 0; j < p.jobs_end; j++) {
 		if (!p.job_live[j] || !(p.flags[p.job_owner[j]] & RTPersistentInstances::SLOT_ENABLED)) {
 			continue;
