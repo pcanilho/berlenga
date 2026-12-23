@@ -36,6 +36,12 @@ TEST_FORCE_LINK(test_file_access)
 #include "core/io/file_access.h"
 #include "tests/test_utils.h"
 
+#ifdef __linux__
+#include <sys/resource.h>
+
+#include <csignal>
+#endif
+
 namespace TestFileAccess {
 
 TEST_CASE("[FileAccess] CSV read") {
@@ -344,5 +350,60 @@ TEST_CASE("[FileAccess] READ_WRITE store after reading and seeking lands at the 
 	}
 	DirAccess::remove_absolute(path);
 }
+
+#ifdef __linux__
+// A full disk shows only once the buffer goes out: the writer hears of it, and a safe save keeps the old file.
+TEST_CASE("[FileAccess] A write that does not fit") {
+	const bool backup_save = FileAccess::is_backup_save_enabled();
+	FileAccess::set_backup_save(true);
+	const String path = TestUtils::get_temp_path("disk_full.bin");
+	{
+		Ref<FileAccess> f = FileAccess::open(path, FileAccess::WRITE);
+		REQUIRE(f.is_valid());
+		f->store_32(0xdeadbeef);
+		CHECK(f->finish_write() == OK);
+	}
+	// A file size limit stands for the full disk.
+	struct rlimit limit = {};
+	getrlimit(RLIMIT_FSIZE, &limit);
+	struct rlimit small = limit;
+	small.rlim_cur = 8192;
+	void (*handler)(int) = signal(SIGXFSZ, SIG_IGN);
+	setrlimit(RLIMIT_FSIZE, &small);
+	{
+		Vector<uint8_t> data;
+		data.resize_initialized(100000);
+		Ref<FileAccess> f = FileAccess::open(path, FileAccess::WRITE);
+		REQUIRE(f.is_valid());
+		f->store_buffer(data);
+		CHECK(f->finish_write() == ERR_FILE_CANT_WRITE);
+		ERR_PRINT_OFF;
+		f.unref();
+		ERR_PRINT_ON;
+	}
+	FileAccess::set_backup_save(false);
+	const String small_path = TestUtils::get_temp_path("disk_full_small.bin");
+	small.rlim_cur = 0;
+	setrlimit(RLIMIT_FSIZE, &small);
+	{
+		Ref<FileAccess> f = FileAccess::open(small_path, FileAccess::WRITE);
+		REQUIRE(f.is_valid());
+		f->store_32(1);
+		CHECK(f->get_error() == OK); // Still in the buffer.
+		CHECK(f->finish_write() == ERR_FILE_CANT_WRITE);
+	}
+	setrlimit(RLIMIT_FSIZE, &limit);
+	signal(SIGXFSZ, handler);
+	{
+		Ref<FileAccess> f = FileAccess::open(path, FileAccess::READ);
+		REQUIRE(f.is_valid());
+		CHECK(f->get_length() == 4);
+		CHECK(f->get_32() == 0xdeadbeef);
+	}
+	DirAccess::remove_absolute(path);
+	DirAccess::remove_absolute(small_path);
+	FileAccess::set_backup_save(backup_save);
+}
+#endif
 
 } // namespace TestFileAccess

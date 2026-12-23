@@ -137,7 +137,9 @@ void PlantGenerator::_build_flood_wrack() {
 	// Along the line (+Z), with the line's own wander and some scatter: the water laid them along its edge.
 	auto along_dir = [&](float z, float p_scatter, float p_tilt) {
 		const float slope = (mid_x(z + 0.01f) - mid_x(z - 0.01f)) / 0.02f;
-		const float a = Math::PI * 0.5f - Math::atan(slope) + _rand(-p_scatter, p_scatter) + (rng.randf() < 0.5f ? Math::PI : 0.0f);
+		const float draw_1 = _rand(-p_scatter, p_scatter);
+		const float draw_2 = rng.randf();
+		const float a = Math::PI * 0.5f - Math::atan(slope) + draw_1 + (draw_2 < 0.5f ? Math::PI : 0.0f);
 		return Vector3(Math::cos(a), _rand(-p_tilt, p_tilt), Math::sin(a)).normalized();
 	};
 	const float k = 1.0f - 0.6f * gone;
@@ -155,7 +157,9 @@ void PlantGenerator::_build_flood_wrack() {
 		l.twist = _rand(-0.8f, 0.8f);
 		l.segments = 3;
 		const float s = _rand(0.8f, 1.15f);
-		_add_leaf(SURFACE_LEAF, Transform3D(wrack_frame(along_dir(z, 0.5f, 0.06f), Vector3(0, 1, 0)), at), l, 0.0f, 0.75f, Color(s, s, s * _rand(0.9f, 1.0f)));
+		const float draw_3 = _rand(0.9f, 1.0f);
+		const Vector3 draw_4 = along_dir(z, 0.5f, 0.06f);
+		_add_leaf(SURFACE_LEAF, Transform3D(wrack_frame(draw_4, Vector3(0, 1, 0)), at), l, 0.0f, 0.75f, Color(s, s, s * draw_3));
 	}
 	// Reed and stem pieces, hollow culms 3 to 8 mm thick, broken at the nodes.
 	const int reeds = int(len * _rand(5.0f, 9.0f) * k);
@@ -163,7 +167,11 @@ void PlantGenerator::_build_flood_wrack() {
 		float z;
 		const float r0 = _rand(0.0015f, 0.004f);
 		const Vector3 at = spot(z, r0 * 0.8f);
-		_add_stem(Transform3D(wrack_frame(along_dir(z, 0.3f, 0.05f), Vector3(0, 1, 0)), at), _rand(0.1f, 0.4f), r0, r0 * _rand(0.8f, 1.0f), _rand(-0.08f, 0.08f), 3, 0.0f);
+		const float draw_5 = _rand(-0.08f, 0.08f);
+		const float draw_6 = _rand(0.8f, 1.0f);
+		const float draw_7 = _rand(0.1f, 0.4f);
+		const Vector3 draw_8 = along_dir(z, 0.3f, 0.05f);
+		_add_stem(Transform3D(wrack_frame(draw_8, Vector3(0, 1, 0)), at), draw_7, r0, r0 * draw_6, draw_5, 3, 0.0f);
 	}
 	// Twigs, some forked: the woody share, more of it under trees and hedges upstream.
 	const int twigs = int(len * _rand(3.0f, 6.0f) * k);
@@ -193,7 +201,9 @@ void PlantGenerator::_build_flood_wrack() {
 		l.bend = _rand(-0.3f, 0.3f);
 		l.segments = 4;
 		const float s = _rand(0.7f, 1.2f);
-		_add_leaf(SURFACE_LEAF, Transform3D(wrack_frame(wrack_dir(_rand(0.0f, Math::TAU), _rand(-0.08f, 0.08f)), Vector3(0, 1, 0)), at), l, 0.0f, 0.8f, Color(0.62f * s, 0.5f * s, 0.36f * s)); // Brown against the straw.
+		const float draw_9 = _rand(-0.08f, 0.08f);
+		const float draw_10 = _rand(0.0f, Math::TAU);
+		_add_leaf(SURFACE_LEAF, Transform3D(wrack_frame(wrack_dir(draw_10, draw_9), Vector3(0, 1, 0)), at), l, 0.0f, 0.8f, Color(0.62f * s, 0.5f * s, 0.36f * s)); // Brown against the straw.
 	}
 	plant_height = MAX(plant_height, thick + 0.06f);
 	// Wet and silted fresh (darker, browner), drying to a pale grey crust; long-gone wrack bleaches.

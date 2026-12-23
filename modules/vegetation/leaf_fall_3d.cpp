@@ -258,9 +258,15 @@ int LeafFall3D::_spawn(const Vector3 &p_p, const Vector3 &p_v, int p_kind, bool 
 	l.p = p_p;
 	l.v = p_v;
 	// Any attitude: a detached leaf hangs at whatever angle its petiole held it.
-	const Vector3 axis = Vector3(rng.randf() - 0.5f, rng.randf() - 0.5f, rng.randf() - 0.5f).normalized();
+	const float draw_1 = rng.randf();
+	const float draw_2 = rng.randf();
+	const float draw_3 = rng.randf();
+	const Vector3 axis = Vector3(draw_3 - 0.5f, draw_2 - 0.5f, draw_1 - 0.5f).normalized();
 	l.b = Basis(axis.is_normalized() ? axis : Vector3(0, 1, 0), rng.randf() * float(Math::TAU));
-	l.w = Vector3(rng.randf() - 0.5f, rng.randf() - 0.5f, rng.randf() - 0.5f) * 4.0f;
+	const float draw_4 = rng.randf();
+	const float draw_5 = rng.randf();
+	const float draw_6 = rng.randf();
+	l.w = Vector3(draw_6 - 0.5f, draw_5 - 0.5f, draw_4 - 0.5f) * 4.0f;
 	l.scale = 0.8f + 0.4f * rng.randf();
 	l.lying = p_lying ? 0.0f : -1.0f;
 	if (p_lying) {
@@ -414,7 +420,10 @@ void LeafFall3D::_step_leaf(Leaf &p_leaf, float p_delta, const WorldWeather *p_w
 			if (u > lift_speed && rng.randf() < (u / lift_speed - 1.0f) * 4.0f * p_delta) {
 				p_leaf.lying = -1.0f;
 				p_leaf.v = a * 0.4f + Vector3(0, 0.4f + 0.6f * rng.randf(), 0);
-				p_leaf.w = Vector3(rng.randf() - 0.5f, rng.randf() - 0.5f, rng.randf() - 0.5f) * 10.0f;
+				const float draw_1 = rng.randf();
+				const float draw_2 = rng.randf();
+				const float draw_3 = rng.randf();
+				p_leaf.w = Vector3(draw_3 - 0.5f, draw_2 - 0.5f, draw_1 - 0.5f) * 10.0f;
 				p_leaf.p.y = ground + 0.02f;
 				lifted_count++;
 			}
@@ -553,7 +562,10 @@ void LeafFall3D::_step(float p_delta) {
 			shed_accum[i] -= 1.0f;
 			Vector3 d;
 			do {
-				d = Vector3(rng.randf() * 2.0f - 1.0f, rng.randf() * 2.0f - 1.0f, rng.randf() * 2.0f - 1.0f);
+				const float draw_1 = rng.randf();
+				const float draw_2 = rng.randf();
+				const float draw_3 = rng.randf();
+				d = Vector3(draw_3 * 2.0f - 1.0f, draw_2 * 2.0f - 1.0f, draw_1 * 2.0f - 1.0f);
 			} while (d.length_squared() > 1.0f);
 			const Vector3 p = c.center + d * c.radii;
 			_spawn(p, wm ? wm->wind_at(p) * 0.5f : Vector3(), c.kind, false);
@@ -599,7 +611,9 @@ void LeafFall3D::_step(float p_delta) {
 					continue;
 				}
 				if (u > lift_speed) {
-					_spawn(p + Vector3(0, 0.02f, 0), a * 0.4f + Vector3(0, 0.5f + 0.5f * rng.randf(), 0), int(rng.rand() % kinds.size()), false);
+					const uint32_t draw_4 = rng.rand();
+					const float draw_5 = rng.randf();
+					_spawn(p + Vector3(0, 0.02f, 0), a * 0.4f + Vector3(0, 0.5f + 0.5f * draw_5, 0), int(draw_4 % kinds.size()), false);
 					lifted_count++;
 				} else {
 					const int at = _spawn(p + Vector3(0, 0.005f, 0), Vector3(), int(rng.rand() % kinds.size()), true);
@@ -628,7 +642,9 @@ void LeafFall3D::_step(float p_delta) {
 				const float t = rng.randf() * float(Math::TAU);
 				Vector3 p(cam.x + r * Math::cos(t), 0.0f, cam.z + r * Math::sin(t));
 				p.y = _ground_at(p) + 0.02f;
-				_spawn(p, a * 0.4f + Vector3(0, 0.5f + 0.5f * rng.randf(), 0), int(rng.rand() % kinds.size()), false);
+				const uint32_t draw_6 = rng.rand();
+				const float draw_7 = rng.randf();
+				_spawn(p, a * 0.4f + Vector3(0, 0.5f + 0.5f * draw_7, 0), int(draw_6 % kinds.size()), false);
 				lifted_count++;
 			}
 		}
@@ -715,8 +731,13 @@ void LeafFall3D::_kick_step(float p_delta, const Vector3 &p_cam) {
 					continue; // buried in snow, or floating (the body pushes through it)
 				}
 				l.lying = -1.0f;
-				l.v = sv * Math::lerp(0.4f, 0.9f, rng.randf()) + Vector3(0, (0.3f + 0.15f * MIN(sspeed, 10.0f)) * Math::lerp(0.5f, 1.0f, rng.randf()), 0);
-				l.w = Vector3(rng.randf() - 0.5f, rng.randf() - 0.5f, rng.randf() - 0.5f) * 12.0f;
+				const float draw_1 = rng.randf();
+				const float draw_2 = rng.randf();
+				l.v = sv * Math::lerp(0.4f, 0.9f, draw_2) + Vector3(0, (0.3f + 0.15f * MIN(sspeed, 10.0f)) * Math::lerp(0.5f, 1.0f, draw_1), 0);
+				const float draw_3 = rng.randf();
+				const float draw_4 = rng.randf();
+				const float draw_5 = rng.randf();
+				l.w = Vector3(draw_5 - 0.5f, draw_4 - 0.5f, draw_3 - 0.5f) * 12.0f;
 				l.p.y = MAX(l.p.y, ground + 0.02f);
 				kicked_count++;
 			}
@@ -735,7 +756,10 @@ void LeafFall3D::_kick_step(float p_delta, const Vector3 &p_cam) {
 				const float side = (rng.randf() * 2.0f - 1.0f) * b.radius;
 				Vector3 p(b.center.x - dir.y * side, 0.0f, b.center.z + dir.x * side);
 				p.y = ground + 0.02f;
-				_spawn(p, vel * Math::lerp(0.4f, 0.9f, rng.randf()) + Vector3(0, (0.3f + 0.15f * MIN(speed, 10.0f)) * Math::lerp(0.5f, 1.0f, rng.randf()), 0), int(rng.rand() % kinds.size()), false);
+				const uint32_t draw_6 = rng.rand();
+				const float draw_7 = rng.randf();
+				const float draw_8 = rng.randf();
+				_spawn(p, vel * Math::lerp(0.4f, 0.9f, draw_8) + Vector3(0, (0.3f + 0.15f * MIN(speed, 10.0f)) * Math::lerp(0.5f, 1.0f, draw_7), 0), int(draw_6 % kinds.size()), false);
 				kicked_count++;
 			}
 		}

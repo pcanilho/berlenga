@@ -42,6 +42,7 @@ class MultiMeshInstance3D : public GeometryInstance3D {
 	GDCLASS(MultiMeshInstance3D, GeometryInstance3D);
 
 	Ref<MultiMesh> multimesh;
+	float lod_record_scale = 1.0;
 
 	void _refresh_interpolated();
 
@@ -53,6 +54,9 @@ protected:
 public:
 	void set_multimesh(const Ref<MultiMesh> &p_multimesh);
 	Ref<MultiMesh> get_multimesh() const;
+
+	void set_lod_record_scale(float p_scale);
+	float get_lod_record_scale() const { return lod_record_scale; }
 
 	Array get_meshes() const;
 

@@ -8,7 +8,7 @@ summary: "Sixty-two tree and shrub species grown by light competition, with stan
 ## Growth
 
 - **Tree generator** (`TreeGenerator`: `preset`, `years`, `seed`): trees and woody shrubs grow bud by bud, competing for light, so the same settings always give the same tree. 36 species from Europe and eastern North America, each with its climate, slope and soil habitat (`apply_habitat`); aspen and poplar leaves tremble in the lightest air, hornbeam stems are fluted, sweet chestnut bark spirals round the bole with age, and wild cherry flowers white in April; aspen grows in clones whose stems share bark, form, leaf-out and autumn colour (species meta `clone_scale`), and stands place hornbeam and wild cherry under oaks, black poplar on floodplains and aspen in taiga burns.
-- **Measured crowns** (`TreeGenerator.preset`, `forest_shade`): 31 species grow to the crown width, outline, crown base and leaf height measured on real trees, open-grown or in a stand, under sky light that falls through the crown layer by layer.
+- **Measured crowns** (`TreeGenerator.preset`, `forest_shade`): 37 species grow to the height, crown width, outline, crown base and leaf height measured on real trees, open-grown or in a stand, under sky light that falls through the crown layer by layer.
 
   ![Seven tree species grown in the open, raster](media/trees-species.jpg)
 

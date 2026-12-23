@@ -67,11 +67,13 @@ if ((rt_geom.flags & FLAG_REST_VARIANT) != 0u) {
 GeometryData rt_geom_owner = rt_geom;
 uint rt_owner_record = rt_instance_record;
 float rt_part_scale = 1.0;
+mat4 rt_assembly_owner = mat4(1.0); // The owner record when the copy holds it (assembly_owner_transform()).
 if ((rt_geom.flags & FLAG_ASSEMBLY) != 0u) {
 	GeometryData rt_geom_part;
 	uint rt_part_record;
 	rt_part_scale = assembly_part_scale(rt_geom);
 	assembly_records(rt_geom, rt_instance_record, rt_geom_part, rt_part_record, rt_geom_owner, rt_owner_record);
+	rt_assembly_owner = assembly_owner_transform(rt_geom, rt_geom_owner, rt_owner_record);
 	rt_geom.instance_data_address = rt_geom_part.instance_data_address;
 	rt_geom.instance_data_layout = rt_geom_part.instance_data_layout;
 	rt_instance_record = rt_part_record;
@@ -92,7 +94,7 @@ inv_view_matrix = transpose(mat4(scene_data_block.data.inv_view_matrix[0],
 // The trace runs in world minus rt_origin; user code gets the absolute matrices it expects
 // (view_abs = view_rel * translate(-rt_origin)). Their product, MODELVIEW, is unchanged.
 read_model_matrix[3].xyz += rt_origin.xyz;
-assembly_matrix = read_model_matrix;
+assembly_matrix = read_model_matrix * rt_assembly_owner;
 inv_view_matrix[3].xyz += rt_origin.xyz;
 read_view_matrix[3].xyz -= mat3(read_view_matrix) * rt_origin.xyz;
 projection_matrix = scene_data_block.data.projection_matrix;
@@ -158,11 +160,13 @@ vec3 rt_node_normal = normal;
 vec3 rt_node_tangent = tangent;
 vec3 rt_node_binormal = binormal;
 if ((rt_geom.flags & FLAG_INSTANCE_XFORM) != 0u) {
-	rt_ixf = fetch_instance_transform(rt_geom, uint(RT_HIT_PRIMITIVE_ID));
+	// A part's copy: its part record (in the owner record when the copy holds that too); else the copy's record.
+	rt_ixf = (rt_geom.flags & FLAG_ASSEMBLY) != 0u ? fetch_record_transform(rt_geom, rt_instance_record) : fetch_instance_transform(rt_geom, uint(RT_HIT_PRIMITIVE_ID));
 	// A thinned part record grows about its origin, as raster's part rows do (assembly_part_rows()).
 	rt_ixf[0].xyz *= rt_part_scale;
 	rt_ixf[1].xyz *= rt_part_scale;
 	rt_ixf[2].xyz *= rt_part_scale;
+	rt_ixf = rt_assembly_owner * rt_ixf;
 	rt_ixf_inv3 = inverse(mat3(rt_ixf));
 	vertex = rt_ixf_inv3 * (vertex - rt_ixf[3].xyz);
 	// Normals by the inverse transpose of the instance's 3x3 (its own normal matrix), inverted.
@@ -257,3 +261,20 @@ light_vertex = vertex;
 
 // A call so that `discard` (rewritten to `return`) only exits the fragment code.
 rt_run_fragment_shader();
+
+#if defined(PAGE_FEEDBACK_USED) && defined(RT_STAGE_CLOSEST_HIT)
+// Page feedback, as the raster colour pass writes it (scene_forward_clustered.glsl): one pixel of each 8 x 8 cell, a
+// different one each frame, stores the page its camera ray wanted. The path tracer draws no colour pass, so without
+// this a virtual texture knows nothing of what the view shows. Bounces ask for nothing: they read whatever coarser
+// page is resident. Compiled out of the bounce hit groups (rt_ray_is_primary()).
+if (rt_ray_is_primary(payload.packed_bounces_flags) && is_sample_zero(payload.packed_bounces_flags) && page_feedback != uvec2(0u)) {
+	const uvec2 rt_fb_px = RT_LAUNCH_ID.xy;
+	const uint rt_fb_pick = (uint(get_rt_param(RT_PARAM_FRAME_INDEX)) * 37u) & 63u;
+	if (((rt_fb_px.x & 7u) | ((rt_fb_px.y & 7u) << 3u)) == rt_fb_pick) {
+		const uint rt_fb_i = (rt_fb_px.y >> 3u) * ((RT_LAUNCH_SIZE.x + 7u) >> 3u) + (rt_fb_px.x >> 3u);
+		if (rt_fb_i < RT_PAGE_FEEDBACK_CELLS) {
+			rt_page_feedback.data[rt_fb_i] = page_feedback;
+		}
+	}
+}
+#endif

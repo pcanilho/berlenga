@@ -1,0 +1,62 @@
+--- a/src/ommlod_omm.cpp	2026-12-20 22:06:51.418840423 +0000
++++ b/src/ommlod_omm.cpp	2026-12-20 22:06:51.420133070 +0000
+@@ -61,6 +61,16 @@
+ #include "ommlod_internal.h"
+ #include "ommlod_math.h"
+ 
++/* Built without exceptions (Godot): an allocation failure aborts as the rest
++   of the engine does, and the catch blocks are left out. */
++#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
++#define OMMLOD_TRY try
++#define OMMLOD_CATCH catch(...)
++#else
++#define OMMLOD_TRY if(true)
++#define OMMLOD_CATCH else
++#endif
++
+ 
+ #include <algorithm>
+ #include <cassert>
+@@ -2018,11 +2028,11 @@
+   std::memset(result, 0, sizeof(*result));
+ 
+   int32_t status = -1;
+-  try
++  OMMLOD_TRY
+   {
+     status = createOmmProxiesUnchecked(result, meshes, meshCount, sources, sourceCount, options);
+   }
+-  catch(...)
++  OMMLOD_CATCH
+   {
+     status = -1;
+   }
+@@ -2220,11 +2230,11 @@
+     return -1;
+ 
+   int32_t status = -1;
+-  try
++  OMMLOD_TRY
+   {
+     status = createOmmFromAABBUnchecked(result, aabbMin, aabbMax, baseMaterialIndex, options);
+   }
+-  catch(...)
++  OMMLOD_CATCH
+   {
+     status = -1;
+   }
+@@ -2308,12 +2318,12 @@
+ 
+   std::vector<ommlod_OmmCostNode> nodes;
+   std::vector<int32_t>            roots;
+-  try
++  OMMLOD_TRY
+   {
+     if(buildOmmCostTreeUnchecked(meshes, meshCount, sources, sourceCount, options, minExtentThreshold, nodes, roots) != 0)
+       return -1;
+   }
+-  catch(...)
++  OMMLOD_CATCH
+   {
+     return -1;
+   }

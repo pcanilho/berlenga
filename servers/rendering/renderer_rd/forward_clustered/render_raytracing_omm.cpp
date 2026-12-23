@@ -829,7 +829,8 @@ void RenderRaytracing::_omm_bake(RTOmmEntry *p_entry, const PackedByteArray &p_s
 	p_entry->micromap_bytes = rd->micromap_get_size(p_entry->micromap);
 	p_entry->state = RTOmmEntry::STATE_BUILT;
 	p_entry->built_frame = RD::get_singleton()->get_frames_drawn();
-	omm_version++; // Persistent slots are written again, now with the micromap.
+	omm_version++;
+	_note_mesh_change(p_entry->key.mesh_id); // Its slots are written again, now with the micromap.
 	omm_stats.baked++;
 	omm_stats.micromap_bytes += p_entry->micromap_bytes;
 	omm_live_bytes += p_entry->micromap_bytes;
@@ -847,7 +848,8 @@ void RenderRaytracing::_omm_release_entry(RTOmmEntry *p_entry) {
 	_omm_free_surface_blas(p_entry);
 	clusters.forget_micromap(p_entry->serial);
 	if (p_entry->state == RTOmmEntry::STATE_BUILT) {
-		omm_version++; // Persistent slots are written again, without it.
+		omm_version++;
+		_note_mesh_change(p_entry->key.mesh_id); // Its slots are written again, without it.
 		omm_live_bytes -= MIN(omm_live_bytes, p_entry->micromap_bytes);
 	}
 	if (p_entry->micromap.is_valid()) {

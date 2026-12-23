@@ -113,7 +113,11 @@ void HLOD3D::_collect(Node *p_node, LocalVector<Source> &r_sources, int &r_skipp
 			const int n = mm->get_visible_instance_count() < 0 ? mm->get_instance_count() : mm->get_visible_instance_count();
 			const Transform3D g = mmi->get_global_transform();
 			for (int k = 0; k < n; k++) {
-				s.xforms.push_back(g * mm->get_instance_transform(k));
+				const Transform3D t = mm->get_instance_transform(k);
+				if (t.basis.determinant() == 0) {
+					continue; // No extent: an unused slot of a VegetationField3D draw block.
+				}
+				s.xforms.push_back(g * t);
 			}
 			if (s.xforms.is_empty()) {
 				continue;
@@ -711,7 +715,7 @@ bool HLOD3D::_impostor_candidate(const Source &p_source) const {
 uint64_t HLOD3D::_mesh_hash(const Ref<Mesh> &p_mesh, int p_frames, int p_size) {
 	uint32_t h = hash_murmur3_one_32(uint32_t(p_frames));
 	h = hash_murmur3_one_32(uint32_t(p_size), h);
-	h = hash_murmur3_one_32(Image::_image_compress_bptc_func ? 16 : 15, h); // the impostor baker's version here: bump when its output changes
+	h = hash_murmur3_one_32(Image::_image_compress_bptc_func ? 18 : 17, h); // the impostor baker's version here: bump when its output changes
 	h = hash_murmur3_one_32(bool(GLOBAL_GET("rendering/textures/streaming/enabled")) ? 1 : 0, h); // streamed or resident atlases
 	for (int s = 0; s < p_mesh->get_surface_count(); s++) {
 		const Array a = p_mesh->surface_get_arrays(s);
