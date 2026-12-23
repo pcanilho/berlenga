@@ -7262,6 +7262,10 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 			params.fade_bias = fade[1];
 			params.pixel_per_metre = fade[2];
 			params.pixel = fade[3];
+			float off_view[5];
+			dicer->get_view_off_view(off_view);
+			memcpy(params.view_sides, off_view, sizeof(params.view_sides));
+			params.off_view_scale = off_view[4];
 		}
 		capture_measure_tags.push_back(dynamic_scheduler.get_measure_tag(dynamic_items[i], dynamic_actions[i]));
 		if (request.dice_record != UINT32_MAX) {

@@ -2156,15 +2156,18 @@ void RenderForwardClusteredPT::_prepare_raster_dicing(const RenderDataRD *p_rend
 		p_render_data->scene_data->dice_spacing_per_metre = raster_dice_spacing_per_metre;
 		p_render_data->scene_data->dice_spacing = raster_dice_spacing;
 		memcpy(p_render_data->scene_data->dice_fade, raster_dice_fade, sizeof(raster_dice_fade));
+		memcpy(p_render_data->scene_data->dice_off_view, raster_dice_off_view, sizeof(raster_dice_off_view));
 		return;
 	}
 	raster_dice_spacing_per_metre = 0.0f;
 	raster_dice_spacing = 0.0f;
 	memset(raster_dice_fade, 0, sizeof(raster_dice_fade));
+	memset(raster_dice_off_view, 0, sizeof(raster_dice_off_view));
 	if (p_render_data && p_render_data->scene_data) {
 		p_render_data->scene_data->dice_spacing_per_metre = 0.0f;
 		p_render_data->scene_data->dice_spacing = 0.0f;
 		memset(p_render_data->scene_data->dice_fade, 0, sizeof(p_render_data->scene_data->dice_fade));
+		memset(p_render_data->scene_data->dice_off_view, 0, sizeof(p_render_data->scene_data->dice_off_view));
 	}
 	if (!enabled || !p_render_data || !p_render_data->instances || !p_render_data->scene_data) {
 		return;
@@ -2197,6 +2200,8 @@ void RenderForwardClusteredPT::_prepare_raster_dicing(const RenderDataRD *p_rend
 				// The fade, in every draw of a displacing surface, diced or not.
 				d->get_view_fade(raster_dice_fade);
 				memcpy(p_render_data->scene_data->dice_fade, raster_dice_fade, sizeof(raster_dice_fade));
+				d->get_view_off_view(raster_dice_off_view);
+				memcpy(p_render_data->scene_data->dice_off_view, raster_dice_off_view, sizeof(raster_dice_off_view));
 			}
 			if (surf->raster_dice_frame == frame || surf->raster_dice_copies_frame == frame) {
 				continue; // Diced for an earlier view this frame, whose dice meshes this one draws at its own spacing.

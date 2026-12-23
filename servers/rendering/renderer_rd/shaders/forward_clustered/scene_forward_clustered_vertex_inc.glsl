@@ -337,6 +337,9 @@ void vertex_shader(vec3 vertex_input,
 #ifdef MODE_RT_CAPTURE
 	// The diced capture's point spacing at this point's distance (rt_rest_vertex is in view space).
 	float displacement_spacing = rt_capture_displacement_spacing(length(rt_rest_vertex));
+#ifdef DISPLACEMENT_MAX_USED
+	displacement_spacing *= rt_capture_off_view(rt_rest_vertex); // Only a bounded relief is split coarser off view.
+#endif
 #else
 	// A raster dice draw: the same spacing at the main camera's distance (the dice follows the camera; shadow views
 	// draw the camera's dice). Other draws displace at their own vertices.
@@ -344,6 +347,9 @@ void vertex_shader(vec3 vertex_input,
 	if (bool(instances.data[instance_index].flags & INSTANCE_FLAGS_DICED) || draw_call.assembly_band_base == ASSEMBLY_BAND_BASE_DICED) {
 		vec3 dsp_w = (model_matrix * vec4(vertex, 1.0)).xyz;
 		displacement_spacing = scene_data.dice_spacing_per_metre * distance(dsp_w, scene_data.main_cam_inv_view_matrix[3].xyz) + scene_data.dice_spacing;
+#ifdef DISPLACEMENT_MAX_USED
+		displacement_spacing *= dice_off_view((dsp_w - scene_data.main_cam_inv_view_matrix[3].xyz) * mat3(scene_data.main_cam_inv_view_matrix), scene_data.dice_view_sides, scene_data.dice_off_view_scale);
+#endif
 	}
 #endif
 #endif

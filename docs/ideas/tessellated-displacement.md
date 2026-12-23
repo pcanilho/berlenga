@@ -329,4 +329,7 @@ shaders/terrain/terrain_tessellation.h, `TESS_OFFSCREEN_FACTOR`: that geometry "
 reflections / GI, but doesn't need pixel-density tessellation"). Ours, `displacement_off_view_scale` 5, eases over the
 angle past the view's sides once the whole edge and its relief are outside (`edge_off_view()`: our base edges are a
 metre long and can run from behind the camera into view). Only where the material bounds its relief.
+The camera's back counts as a fifth side: in a 20 degree view the ground straight behind is only 10 degrees past the
+others. `DISPLACEMENT_SPACING` widens by the same factor at the point's own direction (`dice_off_view()`), so relief that
+is sampled five times coarser is also filtered for it, and its shadows don't crawl as the camera turns.
 Its other limit, a smallest edge of 1 to 5 cm, is left out: it would drop near relief the scans hold.

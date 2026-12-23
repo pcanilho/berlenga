@@ -83,6 +83,9 @@ public:
 	// Displacement fade (scene_data_inc.glsl, displacement_fade()): scale, bias, metres a pixel spans per metre of
 	// distance and flat (orthogonal views).
 	float dice_fade[4] = {};
+	// The dicing outside the view (scene_data_inc.glsl, dice_off_view()): the tangents to its left, top, right and
+	// bottom sides, then how much coarser it gets at most.
+	float dice_off_view[5] = {};
 	// The Mobile renderer's froxel fog (docs/ideas/mobile-volumetric-fog.md): the scene shader's lookup into the fog
 	// volume. Forward+ keeps these in its own implementation data and leaves them 0.
 	float volumetric_fog_inv_length = 0.0;
@@ -259,7 +262,9 @@ private:
 		float dice_spacing_per_metre; // DISPLACEMENT_SPACING on raster dice draws (see dice_spacing_per_metre above)
 		float dice_spacing;
 		float dice_fade[4];
-		float dice_pad[2];
+		float dice_off_view_scale;
+		float dice_pad;
+		float dice_view_sides[4];
 	};
 
 	struct UBODATA {
