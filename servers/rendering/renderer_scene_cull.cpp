@@ -3509,7 +3509,7 @@ void RendererSceneCull::_shadow_caster_push(RendererSceneRender::RenderShadowDat
 		records = vd.record_slack > 0.0f ? &vd : nullptr;
 	}
 	// A renderer that draws no cached shadow gets every caster as one set.
-	if (!scene_render->supports_cached_shadows()) {
+	if (!positional_shadows_cached) {
 		p_shadow_data.instances.push_back(geom->geometry_instance);
 		if (records) {
 			r_light->record_casters.insert(p_instance, *records);
@@ -4042,7 +4042,8 @@ void RendererSceneCull::_plan_cached_cascade(InstanceLightData *p_light, int p_c
 // The lamps whose shadow maps are drawn from a cube of faces (omni lights) or from one frustum (spot lights) look for their
 // casters on every core, a lamp a job, as Unreal gathers shadow primitives (r.ParallelGatherShadowPrimitives): this
 // reserves the lamp's shadow passes, on the render thread and in the lamps' order; _find_lamp_casters() fills them.
-// False for the other lights, and for a lamp with no pass left (r_full), which _light_instance_update_shadow() draws.
+// False for the other lights, which _light_instance_update_shadow() looks through, and for a lamp with no pass left
+// (r_full), which is tried again next frame.
 bool RendererSceneCull::_lamp_shadow_begin(Instance *p_instance, RID p_shadow_atlas, bool &r_full) {
 	r_full = false;
 	const RSE::LightType type = RSG::light_storage->light_get_type(p_instance->base);
@@ -5765,7 +5766,8 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 		}
 		if (!positional_shadow_order.is_empty()) {
 			// (Unreal's screen multiple: half the larger projection scale, so a radius is a share of the screen)
-			small_caster_cull.min_radius = scene_render->supports_cached_shadows() ? GLOBAL_GET_CACHED(float, "rendering/lights_and_shadows/positional_shadow/moving_caster_min_screen_radius") : 0.0f;
+			positional_shadows_cached = scene_render->supports_cached_shadows();
+			small_caster_cull.min_radius = positional_shadows_cached ? GLOBAL_GET_CACHED(float, "rendering/lights_and_shadows/positional_shadow/moving_caster_min_screen_radius") : 0.0f;
 			small_caster_cull.eye = p_camera_data->main_transform.origin;
 			small_caster_cull.screen_multiple = 0.5 * MAX(Math::abs(p_camera_data->main_projection.columns[0][0]), Math::abs(p_camera_data->main_projection.columns[1][1]));
 			small_caster_cull.orthogonal = p_camera_data->is_orthogonal;
