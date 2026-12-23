@@ -83,7 +83,9 @@ void PlantGenerator::_build_glasswort() {
 		_add_head(SURFACE_STEM, frames[frames.size() - 1], p_radius * 0.65f, p_radius * 1.6f, Color(1, 1, 1), 3, 8); // The blunt tip.
 		return LocalVector<Transform3D>(frames);
 	};
-	const Transform3D base(sm_frame(Vector3(_rand(-0.15f, 0.15f), 1.0f, _rand(-0.15f, 0.15f)), Vector3(1, 0, 0)), Vector3());
+	const float draw_1 = _rand(-0.15f, 0.15f);
+	const float draw_2 = _rand(-0.15f, 0.15f);
+	const Transform3D base(sm_frame(Vector3(draw_2, 1.0f, draw_1), Vector3(1, 0, 0)), Vector3());
 	const LocalVector<Transform3D> main = jointed(base, h, thick, _rand(-0.1f, 0.1f));
 	// Opposite branches from the lower and middle nodes, each pair at right angles to the last,
 	// curving up so the plant is a candelabra; long ones branch again.
@@ -575,7 +577,9 @@ void PlantGenerator::_build_horned_poppy() {
 			if (pod) {
 				const Wither wp(this, dead * 0.7f);
 				const Vector3 pd = (tip.basis.get_column(2) + Vector3(0, 0.3f, 0)).normalized();
-				(void)_add_stem(Transform3D(sm_frame(pd, Vector3(0, 1, 0)), tip.origin), _rand(0.15f, 0.28f), 0.0028f, 0.0012f, _rand(0.4f, 0.9f), 8, 0.8f, SURFACE_CENTRE);
+				const float draw_1 = _rand(0.4f, 0.9f);
+				const float draw_2 = _rand(0.15f, 0.28f);
+				(void)_add_stem(Transform3D(sm_frame(pd, Vector3(0, 1, 0)), tip.origin), draw_2, 0.0028f, 0.0012f, draw_1, 8, 0.8f, SURFACE_CENTRE);
 				continue;
 			}
 			const Vector3 face = (tip.basis.get_column(2) * 0.4f + Vector3(0, 1, 0)).normalized();

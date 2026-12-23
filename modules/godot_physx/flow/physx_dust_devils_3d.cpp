@@ -315,7 +315,9 @@ void PhysXDustDevils3D::_step(float p_dt) {
 			const Vector3 wv = w->mean_wind_at(d.position); // not its own swirl
 			wind = Vector2(wv.x, wv.z) * 0.7f;
 		}
-		d.drift = d.drift.lerp(Vector2(_rand() - 0.5f, _rand() - 0.5f) * 3.0f, MIN(p_dt * 0.2f, 1.0f));
+		const float draw_1 = _rand();
+		const float draw_2 = _rand();
+		d.drift = d.drift.lerp(Vector2(draw_2 - 0.5f, draw_1 - 0.5f) * 3.0f, MIN(p_dt * 0.2f, 1.0f));
 		const Vector2 v = wind + d.drift;
 		d.position.x += v.x * p_dt;
 		d.position.z += v.y * p_dt;

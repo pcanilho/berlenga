@@ -1160,7 +1160,12 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 			st.library = key;
 			st.variant = pick_variant(lib);
 			st.scale = d * 0.5f;
-			_rest(gen, st, *lib, p, rng.randf() * Math::TAU, 0.15 + 0.15 * rng.randf(), Vector3(rng.randf() - 0.5f, 0, rng.randf() - 0.5f), Math::deg_to_rad(25.0f) * rng.randf(), 0.8);
+			const float draw_1 = rng.randf();
+			const float draw_2 = rng.randf();
+			const float draw_3 = rng.randf();
+			const float draw_4 = rng.randf();
+			const float draw_5 = rng.randf();
+			_rest(gen, st, *lib, p, draw_5 * Math::TAU, 0.15 + 0.15 * draw_4, Vector3(draw_3 - 0.5f, 0, draw_2 - 0.5f), Math::deg_to_rad(25.0f) * draw_1, 0.8);
 			r_stones.push_back(st);
 		}
 	};
@@ -1214,7 +1219,9 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 						count++;
 					}
 					for (int k = 0; k < count; k++) {
-						const Vector3 p(x + rng.randf() * sub, 0, z + rng.randf() * sub);
+						const float draw_6 = rng.randf();
+						const float draw_7 = rng.randf();
+						const Vector3 p(x + draw_7 * sub, 0, z + draw_6 * sub);
 						if (gen->get_water_depth(p) > water_skip || ground_normal(gen, p.x, p.z, 2.0).y < 0.82f) {
 							continue; // in water, or too steep to hold a boulder (about 35 degrees)
 						}
@@ -1319,7 +1326,9 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 						const int nb = int(want_b) + (rng.randf() < want_b - int(want_b) ? 1 : 0);
 						for (int k = 0; k < nb; k++) {
 							Try tr;
-							tr.xz = Vector3(x + rng.randf() * sub, 0, z + rng.randf() * sub);
+							const float draw_8 = rng.randf();
+							const float draw_9 = rng.randf();
+							tr.xz = Vector3(x + draw_9 * sub, 0, z + draw_8 * sub);
 							tr.size = MIN(bmin * Math::pow(1.0f - rng.randf() * 0.999f, -1.0f / 2.2f), 2.0f);
 							tr.t = tb;
 							tr.fall = bslope > 6.0f ? bfall : Vector3();
@@ -1333,7 +1342,9 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 						const int nf = int(want_f) + (rng.randf() < want_f - int(want_f) ? 1 : 0);
 						for (int k = 0; k < nf; k++) {
 							Try tr;
-							tr.xz = Vector3(x + rng.randf() * sub, 0, z + rng.randf() * sub);
+							const float draw_10 = rng.randf();
+							const float draw_11 = rng.randf();
+							tr.xz = Vector3(x + draw_11 * sub, 0, z + draw_10 * sub);
 							tr.size = MAX(float(min_size), 0.12f) + 0.13f * rng.randf();
 							tr.t = tb;
 							tr.fall = Vector3();
@@ -1358,19 +1369,28 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 						count++;
 					}
 					for (int k = 0; k < count; k++) {
-						tries.push_back({ Vector3(x + rng.randf() * sub, 0, z + rng.randf() * sub), MAX(MIN(dmin * Math::pow(1.0f - rng.randf() * 0.999f, -1.0f / 2.5f), 0.9f) * (1.0f + 1.2f * (1.0f - t)) * sort_k, tail_min), t });
+						const float draw_12 = rng.randf();
+						const float draw_13 = rng.randf();
+						const float draw_14 = rng.randf();
+						tries.push_back({ Vector3(x + draw_13 * sub, 0, z + draw_12 * sub), MAX(MIN(dmin * Math::pow(1.0f - draw_14 * 0.999f, -1.0f / 2.5f), 0.9f) * (1.0f + 1.2f * (1.0f - t)) * sort_k, tail_min), t });
 					}
 					// The toe: the largest blocks roll furthest and stop on the thin apron below the cone, car- to
 					// house-sized (2 to 6 m), a few per hundred metres of toe (fall sorting; Kirkby and Statham 1975).
 					const float toe = 1.0f - t;
 					if (toe > 0.4f && rng.randf() < 0.012f * toe * float(density)) {
 						Pending pd;
-						pd.xz = Vector3(x + rng.randf() * sub, 0, z + rng.randf() * sub);
-						pd.size = 2.0f + 4.0f * rng.randf() * rng.randf();
+						const float draw_15 = rng.randf();
+						const float draw_16 = rng.randf();
+						pd.xz = Vector3(x + draw_16 * sub, 0, z + draw_15 * sub);
+						const float draw_17 = rng.randf();
+						const float draw_18 = rng.randf();
+						pd.size = 2.0f + 4.0f * draw_17 * draw_18;
 						pd.key = _library_key(rock_type, RockGenerator::FAMILY_ROCKFALL, 0);
 						pd.yaw = rng.randf() * Math::TAU;
 						pd.tilt = Math::deg_to_rad(12.0f) * rng.randf();
-						pd.tilt_axis = Vector3(rng.randf() - 0.5f, 0, rng.randf() - 0.5f);
+						const float draw_19 = rng.randf();
+						const float draw_20 = rng.randf();
+						pd.tilt_axis = Vector3(draw_20 - 0.5f, 0, draw_19 - 0.5f);
 						pd.sink = 0.12f + 0.12f * rng.randf();
 						pd.follow = 0.5f;
 						pd.film = 0.0f;
@@ -1387,7 +1407,11 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 						const float want_t = 2.0f * 0.06f * t * float(sub * sub) * float(density) / (0.785f * 1.4f * tm * tm);
 						const int nt = int(want_t) + (rng.randf() < want_t - int(want_t) ? 1 : 0);
 						for (int k = 0; k < nt; k++) {
-							tries.push_back({ Vector3(x + rng.randf() * sub, 0, z + rng.randf() * sub), Math::lerp(tail_min, dmin, rng.randf() * rng.randf()), t });
+							const float draw_21 = rng.randf();
+							const float draw_22 = rng.randf();
+							const float draw_23 = rng.randf();
+							const float draw_24 = rng.randf();
+							tries.push_back({ Vector3(x + draw_22 * sub, 0, z + draw_21 * sub), Math::lerp(tail_min, dmin, draw_23 * draw_24), t });
 						}
 					}
 				}
@@ -1420,7 +1444,9 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 				pd.key = key;
 				pd.yaw = rng.randf() * Math::TAU;
 				pd.tilt = Math::deg_to_rad(20.0f) * rng.randf();
-				pd.tilt_axis = Vector3(rng.randf() - 0.5f, 0, rng.randf() - 0.5f);
+				const float draw_25 = rng.randf();
+				const float draw_26 = rng.randf();
+				pd.tilt_axis = Vector3(draw_26 - 0.5f, 0, draw_25 - 0.5f);
 				pd.sink = 0.2f + 0.13f * rng.randf();
 				pd.follow = 0.8f;
 				pd.film = 0.0f;
@@ -1500,7 +1526,9 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 						// The thalweg swings from bank to bank between riffles (alternate bars, twice the riffle
 						// spacing), and the coarse stones gather about it: no straight row along the line.
 						const float swing = 0.3f * Math::sin(float(Math::TAU) * s_at / (2.0f * riffle_len) + 1.7f * phase);
-						const float u = CLAMP(swing + (rng.randf() + rng.randf() - 1.0f) * 0.6f, -0.6f, 0.6f);
+						const float draw_27 = rng.randf();
+						const float draw_28 = rng.randf();
+						const float u = CLAMP(swing + (draw_27 + draw_28 - 1.0f) * 0.6f, -0.6f, 0.6f);
 						const Vector2 p = Vector2(a.x, a.z).lerp(Vector2(b.x, b.z), t) + side * (u * we);
 						if (!p_rect.has_point(p)) {
 							continue;
@@ -1521,7 +1549,9 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 						// is a line, so either end may point to the left bank (half are turned round), and its bearing
 						// spreads some 25 degrees either way (imbricated gravels' a-axis fabrics are broad); neighbours of
 						// one shape no longer lie as twins.
-						pd.yaw = Math::atan2(-f.x, -f.y) + (rng.randf() - 0.5f) * 0.9f + (rng.randf() < 0.5f ? float(Math::PI) : 0.0f);
+						const float draw_29 = rng.randf();
+						const float draw_30 = rng.randf();
+						pd.yaw = Math::atan2(-f.x, -f.y) + (draw_29 - 0.5f) * 0.9f + (draw_30 < 0.5f ? float(Math::PI) : 0.0f);
 						pd.tilt_axis = Vector3(side.x, 0, side.y);
 						pd.tilt = Math::deg_to_rad(15.0f + 15.0f * rng.randf());
 						pd.sink = 0.25f + 0.1f * rng.randf();
@@ -1579,7 +1609,11 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 					for (int k = 0; k < mound; k++) {
 						const float a = float(Math::PI) * (0.3f + 1.4f * (float(k) + trng.randf()) / float(mound));
 						const Vector3 at = sp.position + (-dir * Math::cos(a) + across * Math::sin(a)) * (0.8f + 1.4f * trng.randf());
-						put(at, 0.6f + 0.7f * trng.randf(), 0.15f + 0.1f * trng.randf(), 0.4f, trng.randf() * Math::TAU, Math::deg_to_rad(12.0f) * trng.randf());
+						const float draw_31 = trng.randf();
+						const float draw_32 = trng.randf();
+						const float draw_33 = trng.randf();
+						const float draw_34 = trng.randf();
+						put(at, 0.6f + 0.7f * draw_34, 0.15f + 0.1f * draw_33, 0.4f, draw_32 * Math::TAU, Math::deg_to_rad(12.0f) * draw_31);
 					}
 					// The apron the water spreads over below the mouth (a tufa cascade: Pedley 1990), widening down the
 					// outfall, wet.
@@ -1588,8 +1622,13 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 						const int m = 1 + int(w / 0.5f);
 						for (int i = 0; i < m; i++) {
 							const float t = m > 1 ? (float(i) / float(m - 1)) * 2.0f - 1.0f : 0.0f;
-							const Vector3 at = sp.position + dir * (d + 0.25f * (trng.randf() - 0.5f)) + across * (t * w + 0.2f * (trng.randf() - 0.5f));
-							put(at, 0.35f + 0.3f * trng.randf(), 0.35f, 0.9f, trng.randf() * Math::TAU, Math::deg_to_rad(8.0f) * trng.randf());
+							const float draw_35 = trng.randf();
+							const float draw_36 = trng.randf();
+							const Vector3 at = sp.position + dir * (d + 0.25f * (draw_36 - 0.5f)) + across * (t * w + 0.2f * (draw_35 - 0.5f));
+							const float draw_37 = trng.randf();
+							const float draw_38 = trng.randf();
+							const float draw_39 = trng.randf();
+							put(at, 0.35f + 0.3f * draw_39, 0.35f, 0.9f, draw_38 * Math::TAU, Math::deg_to_rad(8.0f) * draw_37);
 						}
 					}
 					// The barrages across the apron: crescent rims of close-set lumps, convex downstream, each holding a
@@ -1604,7 +1643,10 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 						for (int i = 0; i < m; i++) {
 							const float t = (float(i) + 0.5f) / float(m) * 2.0f - 1.0f;
 							Vector3 at = c + across * (t * half) + dir * (0.35f * half * (1.0f - t * t));
-							put(at, lump * (0.85f + 0.3f * trng.randf()), 0.12f, 0.9f, flow_yaw + (trng.randf() - 0.5f) * 0.6f, Math::deg_to_rad(6.0f) * trng.randf());
+							const float draw_40 = trng.randf();
+							const float draw_41 = trng.randf();
+							const float draw_42 = trng.randf();
+							put(at, lump * (0.85f + 0.3f * draw_42), 0.12f, 0.9f, flow_yaw + (draw_41 - 0.5f) * 0.6f, Math::deg_to_rad(6.0f) * draw_40);
 						}
 						along += 1.3f + 0.08f * along + 0.8f * trng.randf();
 					}
@@ -1713,7 +1755,9 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 						const int cbin = pd.size > 0.6f ? int(rng.rand() % 2) : 1 + int(rng.rand() % 2);
 						pd.key = pd.size < 0.25f ? _library_key(type, RockGenerator::FAMILY_PEBBLE, int(rng.rand() % 4)) : _library_key(type, RockGenerator::FAMILY_COBBLE, cbin);
 						pd.yaw = rng.randf() * Math::TAU;
-						pd.tilt_axis = Vector3(rng.randf() - 0.5f, 0, rng.randf() - 0.5f);
+						const float draw_43 = rng.randf();
+						const float draw_44 = rng.randf();
+						pd.tilt_axis = Vector3(draw_44 - 0.5f, 0, draw_43 - 0.5f);
 						pd.tilt = Math::deg_to_rad(pd.size > 0.4f ? 25.0f : 10.0f) * rng.randf();
 						// Set into the shingle, a quarter to two fifths deep (the swash packs the gaps round them); a
 						// boulder anything from perched to half buried.
@@ -2118,7 +2162,9 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 								// Blended from 50 to 65 degrees: on a face just past 50 a block lies nearly flush (proud, its top shows as a pale
 								// shelf), on a sheer one the beds stand out.
 								const float sheer_t = CLAMP((Math::rad_to_deg(Math::atan(gl)) - 50.0f) / 15.0f, 0.0f, 1.0f);
-								const float set_in = Math::lerp(0.86f + 0.12f * rng.randf(), 0.45f + 0.3f * (1.0f - hard) + 0.3f * rng.randf(), sheer_t); // each block its own setback too
+								const float draw_45 = rng.randf();
+								const float draw_46 = rng.randf();
+								const float set_in = Math::lerp(0.86f + 0.12f * draw_46, 0.45f + 0.3f * (1.0f - hard) + 0.3f * draw_45, sheer_t); // each block its own setback too
 								const Vector3 centre = surface - n * (axes.z * st.scale * set_in);
 								// The centre must lie inside the rock (under the terrain at its own plan position), or the
 								// block stands out of a bend in the face rather than being set into it.
@@ -2170,7 +2216,9 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 			LocalVector<Crest> crests;
 			for (real_t z = p_rect.position.y + sub * 0.5; z < p_rect.get_end().y; z += sub) {
 				for (real_t x = p_rect.position.x + sub * 0.5; x < p_rect.get_end().x; x += sub) {
-					const Vector3 c(x + (rng.randf() - 0.5f) * sub * 0.6f, 0, z + (rng.randf() - 0.5f) * sub * 0.6f);
+					const float draw_47 = rng.randf();
+					const float draw_48 = rng.randf();
+					const Vector3 c(x + (draw_48 - 0.5f) * sub * 0.6f, 0, z + (draw_47 - 0.5f) * sub * 0.6f);
 					if (gen->get_water_depth(c) > 0.0) {
 						continue;
 					}
@@ -2222,7 +2270,10 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 						const real_t offset = (real_t(k) - (count - 1) * 0.5) * ax.x * st.scale * 1.9;
 						const Vector3 xz = centre + along * offset;
 						Basis b(Vector3(0, 1, 0), yaw + (rng.randf() - 0.5f) * 0.25f);
-						b = Basis(Vector3(rng.randf() - 0.5f, 0, rng.randf() - 0.5f).normalized(), Math::deg_to_rad(4.0f) * (rng.randf() - 0.5f)) * b;
+						const float draw_49 = rng.randf();
+						const float draw_50 = rng.randf();
+						const float draw_51 = rng.randf();
+						b = Basis(Vector3(draw_51 - 0.5f, 0, draw_50 - 0.5f).normalized(), Math::deg_to_rad(4.0f) * (draw_49 - 0.5f)) * b;
 						st.basis = b.scaled(Vector3(st.scale, st.scale, st.scale));
 						const real_t bottom = -lib->bottom[st.variant] * st.scale;
 						real_t base_y = y;
@@ -2248,7 +2299,9 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 					// The next tier sits on this one, settled into its rounded top (the rounded edges leave the
 					// joint open as a groove, not a gap).
 					y = tier_top - 0.16 * (tier_top - y);
-					centre += Vector3(rng.randf() - 0.5f, 0, rng.randf() - 0.5f) * w * 0.3f;
+					const float draw_52 = rng.randf();
+					const float draw_53 = rng.randf();
+					centre += Vector3(draw_53 - 0.5f, 0, draw_52 - 0.5f) * w * 0.3f;
 				}
 				return y;
 			};
@@ -2383,7 +2436,9 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 					const Vector3 ax = sl->axes[st.variant];
 					const AABB box = sl->meshes[st.variant]->get_aabb(); // its x: the column's length, foot to top
 					const real_t depth = level - bed;
-					const real_t height = MAX(real_t(15.0 + 15.0 * rng.randf() * rng.randf()), (depth + 0.8) / 0.22);
+					const float draw_54 = rng.randf();
+					const float draw_55 = rng.randf();
+					const real_t height = MAX(real_t(15.0 + 15.0 * draw_54 * draw_55), (depth + 0.8) / 0.22);
 					st.scale = height / MAX(real_t(box.size.x), real_t(0.5));
 					// Stood on end: the column's x up, its notch (a fifth up from its foot) at the sea.
 					Basis b = Basis(Vector3(0, 1, 0), yaw + rng.randf() * Math::TAU) * Basis(Vector3(0, 0, 1), Math::PI * 0.5);
@@ -2397,9 +2452,18 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 						fb.layer = p_layer;
 						fb.library = key;
 						fb.variant = pick_variant(lib);
-						fb.scale = w * (0.06f + 0.12f * rng.randf() * rng.randf());
-						const Vector3 at = sp.p + Vector3(rng.randf() - 0.5f, 0, rng.randf() - 0.5f).normalized() * w * (0.8f + 0.5f * rng.randf());
-						_rest(gen, fb, *lib, at, rng.randf() * Math::TAU, 0.2, Vector3(rng.randf() - 0.5f, 0, rng.randf() - 0.5f), Math::deg_to_rad(20.0f) * rng.randf(), 0.6);
+						const float draw_56 = rng.randf();
+						const float draw_57 = rng.randf();
+						fb.scale = w * (0.06f + 0.12f * draw_56 * draw_57);
+						const float draw_58 = rng.randf();
+						const float draw_59 = rng.randf();
+						const float draw_60 = rng.randf();
+						const Vector3 at = sp.p + Vector3(draw_60 - 0.5f, 0, draw_59 - 0.5f).normalized() * w * (0.8f + 0.5f * draw_58);
+						const float draw_61 = rng.randf();
+						const float draw_62 = rng.randf();
+						const float draw_63 = rng.randf();
+						const float draw_64 = rng.randf();
+						_rest(gen, fb, *lib, at, draw_64 * Math::TAU, 0.2, Vector3(draw_63 - 0.5f, 0, draw_62 - 0.5f), Math::deg_to_rad(20.0f) * draw_61, 0.6);
 						r_stones.push_back(fb);
 					}
 				}
@@ -2451,7 +2515,9 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 			const real_t shore_top = gen->has_sea_result() ? gen->get_sea_level() + 6.0 : -1e9; // beaches and storm ridges are sand and shingle
 			for (real_t z = p_rect.position.y + sub * 0.5; z < p_rect.get_end().y; z += sub) {
 				for (real_t x = p_rect.position.x + sub * 0.5; x < p_rect.get_end().x; x += sub) {
-					const Vector3 c(x + (rng.randf() - 0.5f) * sub * 0.6f, 0, z + (rng.randf() - 0.5f) * sub * 0.6f);
+					const float draw_65 = rng.randf();
+					const float draw_66 = rng.randf();
+					const Vector3 c(x + (draw_66 - 0.5f) * sub * 0.6f, 0, z + (draw_65 - 0.5f) * sub * 0.6f);
 					if (gen->get_water_depth(c) > 0.0 || rf_height(gen, c) < shore_top) {
 						continue;
 					}
@@ -2743,12 +2809,16 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 					Library *blib = _ensure_library(bkey);
 					const int falls = blib ? 3 + int(rng.randf() * 4.99f) : 0;
 					for (int k = 0; k < falls; k++) {
-						const Vector3 at = front + out * real_t(0.5 + 4.0 * rng.randf()) + strike * real_t((rng.randf() - 0.5f) * 0.6f * float(box.size.x) * float(st.scale));
+						const float draw_67 = rng.randf();
+						const float draw_68 = rng.randf();
+						const Vector3 at = front + out * real_t(0.5 + 4.0 * draw_68) + strike * real_t((draw_67 - 0.5f) * 0.6f * float(box.size.x) * float(st.scale));
 						Stone bs;
 						bs.layer = p_layer;
 						bs.library = bkey;
 						bs.variant = pick_variant(blib);
-						const real_t size = 0.5 + 1.2 * rng.randf() * rng.randf();
+						const float draw_69 = rng.randf();
+						const float draw_70 = rng.randf();
+						const real_t size = 0.5 + 1.2 * draw_69 * draw_70;
 						bs.scale = size * 0.5;
 						bs.basis = Basis(up, rng.randf() * Math::TAU).scaled(Vector3(bs.scale, bs.scale, bs.scale));
 						const real_t gb = rf_height(gen, at);
@@ -2777,7 +2847,9 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 						st.library = key;
 						st.variant = pick_variant(lib);
 						const AABB box = lib->meshes[st.variant]->get_aabb();
-						const real_t height = 1.5 + 3.5 * rng.randf() * rng.randf();
+						const float draw_71 = rng.randf();
+						const float draw_72 = rng.randf();
+						const real_t height = 1.5 + 3.5 * draw_71 * draw_72;
 						st.scale = height / MAX(real_t(box.size.x), real_t(0.3));
 						st.basis = (Basis(Vector3(0, 1, 0), rng.randf() * Math::TAU) * Basis(Vector3(0, 0, 1), Math::PI * 0.5)).scaled(Vector3(st.scale, st.scale, st.scale));
 						const real_t r = real_t(box.size.y) * st.scale * 0.5;
@@ -2825,7 +2897,9 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 						st.library = key;
 						st.variant = pick_variant(lib);
 						const AABB box = lib->meshes[st.variant]->get_aabb();
-						const real_t length = 12.0 + 23.0 * rng.randf() * rng.randf();
+						const float draw_73 = rng.randf();
+						const float draw_74 = rng.randf();
+						const real_t length = 12.0 + 23.0 * draw_73 * draw_74;
 						st.scale = length / MAX(real_t(box.size.x), real_t(0.5));
 						const real_t jy = (rng.randf() - 0.5f) * 0.15f; // the joints wander a little from fin to fin
 						const Vector3 al = Basis(up, jy).xform(along), ac = Basis(up, jy).xform(across);
@@ -2892,7 +2966,9 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 						at += along * real_t(2.0 + 6.0 * u * u);
 						drift = CLAMP(drift + (rng.randf() - 0.5f) * 3.0f, real_t(-3.5), real_t(3.5));
 						if (k % 2 == 1 && rng.randf() < 0.6f) {
-							drift += (rng.randf() < 0.5f ? -1.0f : 1.0f) * (4.0f + 3.0f * rng.randf()); // the second row
+							const float draw_75 = rng.randf();
+							const float draw_76 = rng.randf();
+							drift += (draw_75 < 0.5f ? -1.0f : 1.0f) * (4.0f + 3.0f * draw_76); // the second row
 						}
 						const Vector3 p_at = at + across * drift + along * (rng.randf() - 0.5f) * 1.5f;
 						const float hu = rng.randf(), tilt = rng.randf(), tilt_az = rng.randf() * float(Math::TAU), spin = rng.randf();
@@ -3229,7 +3305,9 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 						Pending pd;
 						pd.xz = Vector3(x + fx * sub, 0, z + fz * sub);
 						pd.yaw = rng.randf() * Math::TAU;
-						pd.tilt_axis = Vector3(rng.randf() - 0.5f, 0, rng.randf() - 0.5f);
+						const float draw_77 = rng.randf();
+						const float draw_78 = rng.randf();
+						pd.tilt_axis = Vector3(draw_78 - 0.5f, 0, draw_77 - 0.5f);
 						if (pick >= base + worn + kick + root + sorted + lag + spread + soil) {
 							// Frost-shattered (frost_rubble): a fresh joint block of the coarser part of the class set into
 							// the fines; on a slope most lie with the long axis along the fall line, dipping a little
