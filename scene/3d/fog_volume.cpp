@@ -30,6 +30,7 @@
 
 #include "fog_volume.h"
 
+#include "core/config/project_settings.h"
 #include "core/object/class_db.h"
 #include "core/os/os.h"
 #include "scene/main/viewport.h"
@@ -136,8 +137,13 @@ PackedStringArray FogVolume::get_configuration_warnings() const {
 
 	Ref<Environment> environment = get_viewport()->find_world_3d()->get_environment();
 
-	if (OS::get_singleton()->get_current_rendering_method() != "forward_plus") {
-		warnings.push_back(RTR("Fog Volumes are only visible when using the Forward+ renderer."));
+	const String rendering_method = OS::get_singleton()->get_current_rendering_method();
+	if (rendering_method == "mobile" && !bool(GLOBAL_GET("rendering/environment/volumetric_fog/mobile/enabled"))) {
+		warnings.push_back(RTR("Fog Volumes are only visible in the Mobile renderer when the project setting rendering/environment/volumetric_fog/mobile/enabled is on."));
+		return warnings;
+	}
+	if (rendering_method != "forward_plus" && rendering_method != "mobile") {
+		warnings.push_back(RTR("Fog Volumes are only visible when using the Forward+ or Mobile renderer."));
 		return warnings;
 	}
 

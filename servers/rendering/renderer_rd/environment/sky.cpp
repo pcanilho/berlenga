@@ -2207,6 +2207,7 @@ void SkyRD::update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, 
 		// value, so that IBL_exposure_normalization (current over baked) does not apply it a second time. Without
 		// this, ambient and reflected sky light took the pre-exposure squared (white at night under x4e4).
 		const float bg_energy = RendererSceneRenderRD::get_singleton()->environment_get_bg_energy_multiplier(p_env);
+		sky->radiance_scale = 1.0f / p_luminance_multiplier;
 		sky->baked_exposure = p_luminance_multiplier * (bg_energy > 0.0f ? p_brightness_multiplier / bg_energy : 1.0f);
 		sky->reflection.dirty = false;
 
@@ -3169,6 +3170,13 @@ RID SkyRD::sky_get_material(RID p_sky) const {
 	ERR_FAIL_NULL_V(sky, RID());
 
 	return sky->material;
+}
+
+float SkyRD::sky_get_radiance_scale(RID p_sky) const {
+	Sky *sky = get_sky(p_sky);
+	ERR_FAIL_NULL_V(sky, 1.0);
+
+	return sky->radiance_scale;
 }
 
 float SkyRD::sky_get_baked_exposure(RID p_sky) const {

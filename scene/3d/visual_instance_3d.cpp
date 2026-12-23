@@ -572,7 +572,9 @@ PackedStringArray GeometryInstance3D::get_configuration_warnings() const {
 		warnings.push_back(RTR("GeometryInstance3D transparency is only available when using the Forward+ renderer."));
 	}
 
-	if ((visibility_range_fade_mode == VISIBILITY_RANGE_FADE_SELF || visibility_range_fade_mode == VISIBILITY_RANGE_FADE_DEPENDENCIES) && OS::get_singleton()->get_current_rendering_method() != "forward_plus") {
+	// The Mobile renderer fades a big MultiMesh's instances one by one (rendering/gpu_driven/multimesh_culling_mobile).
+	const bool mobile_record_fade = visibility_range_fade_mode == VISIBILITY_RANGE_FADE_SELF && OS::get_singleton()->get_current_rendering_method() == "mobile" && is_class("MultiMeshInstance3D");
+	if ((visibility_range_fade_mode == VISIBILITY_RANGE_FADE_SELF || visibility_range_fade_mode == VISIBILITY_RANGE_FADE_DEPENDENCIES) && OS::get_singleton()->get_current_rendering_method() != "forward_plus" && !mobile_record_fade) {
 		warnings.push_back(RTR("GeometryInstance3D visibility range transparency fade is only available when using the Forward+ renderer."));
 	}
 

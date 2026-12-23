@@ -55,9 +55,17 @@ by default; Forward+ is unchanged.
    render buffers stay at the internal size; opaque, sky and transparent draws take the render size's part as their
    region, and the scene data's screen size is the render size, so the frame is the one a buffer of that size would
    give. The tonemap draws only that part (render area) and the upscaler reads it. Held at the internal size (log
-   line as Forward+): several views, MSAA, screen or depth texture reads, motion vectors, a depth override, compositor
-   effects, SDFGI, glow, depth of field, FXAA/SMAA, VRS, a canvas background, debug draws. With dynamic resolution on,
+   line as Forward+): several views, motion vectors, a depth override, compositor effects, depth of field, SMAA, VRS,
+   a canvas background, debug draws. The rest works on the part ("Whole-frame features on a part" below). With dynamic resolution on,
    a spatial mode is kept at scale 1 and the upscaler is skipped while the render size is the output size.
+   **Whole-frame features on a part** (23 Dec, after the correctness pass: with glow, MSAA or water in the scene the
+   setting did nothing). MSAA resolves the render area. Screen, depth and AO textures hold the part in their top
+   left; `multiview_uv()` scales the view's UV by the part's share and keeps it half a texel inside, as on Forward+
+   (Binks' viewport in a larger target), and each mip of the screen copy draws one texel past the part, holding its
+   edge, for filtered lookups. SSAO already ran on the part but was read as if it covered the buffer. Glow's first
+   pass spreads the part over the whole blur chain, so the glow keeps its size on screen while the scale moves and
+   the later passes stay as they were; the tonemap reads glow and glow map at the view's UV. FXAA's taps stop at the
+   part's edge. SDFGI needed nothing: its probes are read in world space.
 4. **Upscalers on Mobile**: FSR 1 runs on Mobile (its compute pass writes the render target, which already has
    storage use). GSR 1 is a new mode (`VIEWPORT_SCALING_3D_MODE_GSR`), one fragment pass into the render target, so
    it suits tilers; any Vulkan, Metal or D3D12 device. Inside a part, both read the 2x2 gathers they always read;
@@ -78,6 +86,10 @@ Lavapipe, Mobile renderer, 400x225 test scene (sky, sun shadows, textured ground
   same upscaler: GSR and FSR both differ by at most 1/255, once the native run's texture mip bias is matched. Without
   that match only the textured ground differs (at most 33/255): a native scale lowers the mip bias by `log2(scale)`,
   while dynamic resolution keeps scale 1's bias, as it already does under DLSS on Forward+.
+- **Whole-frame features (23 Dec).** `docs/bench/mobile_smoke --part=0.75` against `--native=0.75`, 400x224: MSAA
+  44.0 dB, SSAO 44.0, screen and depth reads 42.4, FXAA 46.3, SDFGI 44.1, glow on a dark scene 40.9 (and 32.1 against
+  the full size, where the native scale gives 31.8: its glow is wider). What differs is the decal's mip bias. At the
+  full size all stills are byte-identical to the build before. The precheck runs the pair.
 - **Thermal steps.** `BERLENGA_THERMAL_FORCE="nominal@0,serious@12,nominal@15"` with `BERLENGA_DYNRES_LOG=1`: step 0
   to 2, scale 1.0 to 0.7 at once ("thermal ceiling"), then 0.85 and 1.0 one step per `recover_seconds`. A critical
   state caps `Engine.max_fps` at half the target and puts the project's value back on recovery.

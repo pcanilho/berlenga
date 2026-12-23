@@ -27,9 +27,11 @@
 #                       launch of docs/bench/xr_smoke: a stereo multiview frame (Native mobile XR interface), failing
 #                       on any uniform set or texture type error; then docs/bench/mobile_smoke with the Mobile renderer,
 #                       Forward+ and Compatibility (sky, sun/omni/spot shadows, decal, MultiMesh ranges, a PREV_TIME
-#                       shader, fog, MSAA, SSAO, SDFGI), failing on any shader, uniform or render graph error, and on a
+#                       shader, far cascades, fog, a fog volume, MSAA, SSAO, SSAO behind glass, SDFGI), failing on any shader, uniform or render graph error, and on a
 #                       Mobile still that is mostly black or far from the Forward+ one (tools/mobile_smoke_compare.py);
-#                       then docs/bench/displaced_lod: surfaces a material raises keep every triangle under the cluster
+#                       then docs/bench/mobile_parity (hair, strands, impostors), Mobile against Forward+;
+#                       then docs/bench/crowds (states.tscn): animated MultiMeshes changed while on screen, on the three
+#                       renderers; then docs/bench/displaced_lod: surfaces a material raises keep every triangle under the cluster
 #                       LOD and the raster pages; then docs/bench/dice: a displaced MultiMesh diced from coarse copies
 #                       matches dense ones, and far relief is neither drawn nor diced (tools/dice_fade_gate.py); then
 #                       docs/bench/leaf_cover: the depth prepass and the colour passes cover the same leaves; then
@@ -396,17 +398,21 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	# 15 Dec: the multiview path logged uniform set and texture type errors every frame (render pass set validated
 	# against a non-multiview shader, single-layer defaults, the blit's set made for the wrong mode) and nothing ran it.
 	BAD_XR='SCRIPT ERROR|XR_SMOKE FAIL|Error compiling|Failed to compile|Uniform set|is not compatible|was not provided|Validation Error|Program crashed|Segmentation fault|Aborted|needs to have the same|never supplied|ERROR: .*(pipeline|shader|uniform|binding|texture)'
-	bench_snapshot docs/bench/xr_smoke
-	launch_watched 900 300 "$OUT/smoke_xr.log" "$BAD_XR" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/xr_smoke --rendering-driver vulkan --resolution 320x180 -- \
-		--frames=6 --out="$OUT/smoke_xr"
-	rc=$?
-	bench_restore docs/bench/xr_smoke
-	hits=$(grep -E "$BAD_XR" "$OUT/smoke_xr.log" | sort | uniq -c | sort -rn | head -12)
-	if [ $rc -ne 0 ] || [ -n "$hits" ] || ! grep -q '^XR_SMOKE done' "$OUT/smoke_xr.log"; then
-		echo "$hits"; result FAIL "smoke XR multiview (rc=$rc; see $OUT/smoke_xr.log)"
-	else
-		result PASS "smoke XR multiview ($(ls "$OUT"/smoke_xr_*.png 2>/dev/null | wc -l) stills, no uniform/texture errors)"
-	fi
+	# 23 Dec: Mobile's lit shader hadn't compiled under multiview since its volumetric fog; only Forward+ ran here.
+	for method in forward_plus mobile; do
+		log="$OUT/smoke_xr_$method.log"
+		bench_snapshot docs/bench/xr_smoke
+		launch_watched 900 300 "$log" "$BAD_XR" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/xr_smoke \
+			--rendering-driver vulkan --rendering-method $method --resolution 320x180 -- --frames=6 --out="$OUT/smoke_xr_$method"
+		rc=$?
+		bench_restore docs/bench/xr_smoke
+		hits=$(grep -E "$BAD_XR" "$log" | sort | uniq -c | sort -rn | head -12)
+		if [ $rc -ne 0 ] || [ -n "$hits" ] || ! grep -q '^XR_SMOKE done' "$log"; then
+			echo "$hits"; result FAIL "smoke XR multiview $method (rc=$rc; see $log)"
+		else
+			result PASS "smoke XR multiview $method ($(ls "$OUT"/smoke_xr_${method}_*.png 2>/dev/null | wc -l) stills, no uniform/texture errors)"
+		fi
+	done
 fi
 
 if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/mobile_smoke/project.godot ]; then
@@ -417,7 +423,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	bench_snapshot docs/bench/mobile_smoke
 	m_fail=""
 	# SDFGI in its own launch: llvmpipe's optimiser darkens the Mobile SDFGI sun shadow, GALLIVM_PERF=nopt draws it right.
-	for run in "mobile|lit,fog,msaa,ssao|" "mobile|sdfgi|nopt" "forward_plus|lit,fog,msaa,ssao|" "forward_plus|sdfgi|nopt" "gl_compatibility|lit|"; do
+	for run in "mobile|lit,far,fog,mist,msaa,ssao,glass,cutout,wire,ranges,near,formsnear,farform,formsfar,smoke,smokelocal,skyfog|" "mobile|sdfgi,skygi|nopt" "forward_plus|lit,far,fog,mist,msaa,ssao,glass,cutout,wire,ranges,near,formsnear,farform,formsfar,smoke,smokelocal,skyfog|" "forward_plus|sdfgi,skygi|nopt" "gl_compatibility|lit|"; do
 		IFS='|' read -r method shots perf <<<"$run"
 		name=smoke_mobile_${method}_${shots%%,*}
 		driver=vulkan; [ "$method" = gl_compatibility ] && driver=opengl3
@@ -429,14 +435,100 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 			echo "$hits"; m_fail="$m_fail $method:$shots(rc=$rc)"
 		fi
 	done
+	# Dynamic resolution: the render size's part against buffers of that size, with the features that read whole buffers.
+	for part in part native; do
+		launch_watched 900 300 "$OUT/smoke_mobile_dynres_$part.log" "$BAD_M|DYNRES held" "" env VK_ICD_FILENAMES=$ICD $([ $part = part ] && echo BERLENGA_DYNRES_FORCE=0.75) xvfb-run -a "$GODOT" \
+			--path docs/bench/mobile_smoke --rendering-driver vulkan --rendering-method mobile --resolution 400x224 --fixed-fps 30 -- \
+			--shots=msaa,ssao,cutout,glow,screen,fxaa --$part=0.75 --out="$OUT/smoke_mobile_dynres_$part"
+		rc=$?
+		if [ $rc -ne 0 ] || ! grep -q '^MOBILE_SMOKE done' "$OUT/smoke_mobile_dynres_$part.log"; then
+			m_fail="$m_fail dynres_$part(rc=$rc)"
+		fi
+	done
+	# Without kept shadow layers a lamp whose casters are all still must draw them again too when the camera changes forms.
+	launch_watched 900 300 "$OUT/smoke_mobile_uncached.log" "$BAD_M" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/mobile_smoke \
+		--rendering-driver vulkan --rendering-method mobile --resolution 320x180 --fixed-fps 30 -- --shots=near,formsnear,farform,formsfar --uncached --out="$OUT/smoke_mobile_uncached"
+	rc=$?
+	if [ $rc -ne 0 ] || ! grep -q '^MOBILE_SMOKE done' "$OUT/smoke_mobile_uncached.log"; then
+		m_fail="$m_fail uncached(rc=$rc)"
+	fi
+	# A material that arrives while SSAO is on, and the casters of the lights' first kept shadow layers, have their
+	# pipelines compiled ahead, not at their first draw.
+	[ "$(grep -c 'pipelines compiled at draw time: 0$' "$OUT/smoke_mobile_mobile_lit.log")" = 2 ] || m_fail="$m_fail late_pipelines"
+	grep -q 'DYNRES forced scale' "$OUT/smoke_mobile_dynres_part.log" || m_fail="$m_fail dynres_never_scaled"
 	bench_restore docs/bench/mobile_smoke
-	cmp_out=$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_forward_plus" lit fog msaa ssao sdfgi --min-psnr 26)
+	cmp_out=$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_forward_plus" lit fog mist msaa ssao glass sdfgi skygi --min-psnr 26)
+	# Shots where the two agree closely (42 dB and up). Before their fixes: far shadows gone 32 dB, lamps' kept shadows
+	# without the boxes that had been out of range 30, a stencil written by the depth prepass 27, smoke shadows moved 22,
+	# fog with half the sky's light 21, the sky read back twice as bright 15,
+	# lamps' kept shadows of a plant's near and far forms together 23.
+	cmp_out="$cmp_out
+$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_forward_plus" far cutout ranges skyfog skybake --min-psnr 38)
+$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_mobile" smoke=smokelocal --min-psnr 30)
+$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_mobile" formsnear=near formsfar=farform --min-psnr 36)
+$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_forward_plus" "$OUT/smoke_mobile_forward_plus" formsnear=near formsfar=farform --min-psnr 36)
+$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_uncached" "$OUT/smoke_mobile_uncached" formsnear=near formsfar=farform --min-psnr 36)
+$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_forward_plus" wire smoke --min-psnr 28)
+$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_dynres_part" "$OUT/smoke_mobile_dynres_native" msaa ssao cutout glow screen fxaa --min-psnr 38)"
 	echo "$cmp_out"
 	echo "$cmp_out" | grep -q ' FAIL' && m_fail="$m_fail stills"
 	if [ -n "$m_fail" ]; then
 		result FAIL "smoke Mobile renderer:$m_fail (see $OUT/smoke_mobile_*.log)"
 	else
-		result PASS "smoke Mobile renderer (5 stills against Forward+, Compatibility drew, no shader or graph errors)"
+		result PASS "smoke Mobile renderer (21 stills against Forward+ or their own reference, 6 at dynamic resolution, Compatibility drew, no shader or graph errors)"
+	fi
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/mobile_parity/project.godot ]; then
+	echo "== smoke: hair, strands and HLOD impostors, Mobile against Forward+ (lavapipe)"
+	bench_snapshot docs/bench/mobile_parity
+	p_fail=""
+	for subject in hair:38 strands:32 impostor:38; do
+		name=${subject%%:*}
+		for method in mobile forward_plus; do
+			log="$OUT/smoke_parity_${method}_$name.log"
+			launch_watched 600 300 "$log" "$FATAL_RE" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/mobile_parity \
+				--rendering-driver vulkan --rendering-method $method --resolution 320x180 --fixed-fps 30 -- --subject=$name --out="$OUT/smoke_parity_${method}_$name.png"
+			rc=$?
+			if [ $rc -ne 0 ] || grep -qE 'SCRIPT ERROR|failed to compile' "$log" || ! grep -q '^MOBILE_PARITY done err=0' "$log"; then
+				p_fail="$p_fail $method:$name(rc=$rc)"
+			fi
+		done
+		cmp_out=$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_parity_mobile" "$OUT/smoke_parity_forward_plus" $name --min-psnr ${subject##*:})
+		echo "$cmp_out"
+		echo "$cmp_out" | grep -q ' PASS' || p_fail="$p_fail still_$name"
+	done
+	bench_restore docs/bench/mobile_parity
+	if [ -n "$p_fail" ]; then
+		result FAIL "smoke Mobile parity:$p_fail (see $OUT/smoke_parity_*.log)"
+	else
+		result PASS "smoke Mobile parity (hair, strands and impostors as on Forward+)"
+	fi
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/crowds/states.tscn ]; then
+	echo "== smoke: animated crowds changed while on screen, on the three renderers (lavapipe)"
+	# 23 Dec: a figure with eight weights a vertex drew nothing on Forward+ and Mobile, and a playing crowd's lamp shadows
+	# stood still on Compatibility. Each case compares a crowd with its end state built afresh, or with skeletons.
+	BAD_C='SCRIPT ERROR|CROWD_STATE .* FAIL|Error compiling|failed to compile|Uniform set|Validation Error|Program crashed|Segmentation fault|Aborted|^ERROR:'
+	bench_snapshot docs/bench/crowds
+	c_fail=""
+	for method in mobile forward_plus gl_compatibility; do
+		log="$OUT/smoke_crowds_$method.log"
+		driver=vulkan; [ "$method" = gl_compatibility ] && driver=opengl3
+		launch_watched 900 300 "$log" "$BAD_C" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --audio-driver Dummy --path docs/bench/crowds \
+			--rendering-driver $driver --rendering-method $method --resolution 480x270 --fixed-fps 30 states.tscn
+		rc=$?
+		hits=$(grep -E "$BAD_C" "$log" | sort | uniq -c | sort -rn | head -12)
+		if [ $rc -ne 0 ] || [ -n "$hits" ] || ! grep -q '^CROWD_STATES done' "$log"; then
+			echo "$hits"; c_fail="$c_fail $method(rc=$rc)"
+		fi
+	done
+	bench_restore docs/bench/crowds
+	if [ -n "$c_fail" ]; then
+		result FAIL "smoke animated crowds:$c_fail (see $OUT/smoke_crowds_*.log)"
+	else
+		result PASS "smoke animated crowds ($(grep -c 'CROWD_STATE .* PASS' "$OUT/smoke_crowds_mobile.log") cases on each of the three renderers)"
 	fi
 fi
 

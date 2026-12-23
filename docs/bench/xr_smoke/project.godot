@@ -11,3 +11,7 @@ config/features=PackedStringArray("4.8")
 [xr]
 
 shaders/enabled=true
+
+[rendering]
+
+environment/volumetric_fog/mobile/enabled=true

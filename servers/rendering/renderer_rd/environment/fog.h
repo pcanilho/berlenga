@@ -197,6 +197,9 @@ private:
 			uint32_t ground_ambient;
 			float pixel_reach;
 
+			float sky_radiance_scale; // SkyRD::sky_get_radiance_scale()
+			float pad[3];
+
 			float cam_rotation[12];
 			float to_prev_view[16];
 			float radiance_inverse_xform[12];
@@ -393,6 +396,9 @@ public:
 		Vector2i rb_size;
 		// The part of the buffers rendered this frame (dynamic resolution); the per-pixel march covers it. 0: rb_size.
 		Vector2i render_size;
+		// volumetric_fog_pixel_pass() follows this frame: the froxels leave FogVolume.pixel_distance to it. False: they
+		// draw every volume whole.
+		bool pixel_volumes = false;
 		double time;
 		bool is_using_radiance_octmap_array;
 		uint32_t max_cluster_elements;

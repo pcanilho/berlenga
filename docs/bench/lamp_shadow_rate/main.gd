@@ -3,7 +3,7 @@ extends Node3D
 # Lamps with a moving caster each; a camera at --dist m with --fov degrees looks at the first lamp.
 # Prints shadow draw calls per frame over 24 frames: a lamp that skips frames shows as a pattern.
 # Cached lamp shadows on the Mobile renderer (docs/ideas/mobile-shadow-caching.md), with --rendering-method mobile:
-#   --cached=0|1          rendering/lights_and_shadows/mobile/cached_shadows (0)
+#   --cached=0|1          rendering/lights_and_shadows/mobile/cached_shadows (the setting's default, 1)
 #   --mobile-restore=pass|copy  rendering/lights_and_shadows/mobile/cached_shadow_restore (pass)
 #   --spot=1              spot lights looking down instead of omni lights (cube shadows)
 #   --still=N             still boxes round each lamp (0), the casters a cache keeps
