@@ -23,10 +23,9 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 // its BLAS and entries from the variant table, and the record table gets the tile's slot and the copy
 // (RT_GEOM_FLAG_REST_VARIANT entries read both). Dropped blades have no record at all.
 
-layout(set = 0, binding = 0, std430) restrict readonly buffer MultiMeshRecords {
+layout(buffer_reference, std430, buffer_reference_align = 4) restrict readonly buffer MultiMeshRecords {
 	float v[]; // Row-major 3x4 transform first, stride floats per record.
-}
-mm;
+};
 
 #define MAX_LEVELS 8
 
@@ -47,8 +46,10 @@ struct Job {
 	uvec2 blas[MAX_LEVELS]; // Per level, its BLAS as a record holds it.
 	float switches[MAX_LEVELS]; // Level l + 1 from switches[l] * record scale on (mesh space distance per scale).
 	float cull_tan; // Offscreen cull: tangent of the angle, 0 when the copies aren't culled.
+	uint first_group; // Its first workgroup in the pass's dispatch, which runs every job.
+	uvec2 mm_address; // Its MultiMeshRecords.
 	uint ptlas_partition; // Partitioned records: its partition (acceleration_structure_tlas_place_gpu_records()).
-	uint pad[2];
+	uint pad[3];
 };
 
 layout(set = 0, binding = 1, std430) restrict readonly buffer Jobs {
@@ -86,22 +87,37 @@ layout(buffer_reference, std430, buffer_reference_align = 4) restrict readonly b
 };
 
 layout(push_constant, std430) uniform Params {
-	uint job_first;
+	uint job_count;
 	uint key_base; // Partitioned records: instance index of record 0 of the block.
 	uint record_words; // 16, or 26 for partitioned write records.
 	uint row_offset; // Persistent instance rows before this frame's: added to every custom index.
+	uint group_base; // Of this dispatch, when the jobs' workgroups take several.
+	uint pad[3];
 }
 params;
 
 void main() {
-	Job job = jobs[params.job_first + gl_WorkGroupID.y];
-	uint index = gl_GlobalInvocationID.x;
+	// The workgroup's job: the last one that starts at or before it (a job without copies has no workgroup).
+	uint group = params.group_base + gl_WorkGroupID.x;
+	uint lo = 0u;
+	uint hi = params.job_count - 1u;
+	while (lo < hi) {
+		uint mid = (lo + hi + 1u) >> 1u;
+		if (jobs[mid].first_group <= group) {
+			lo = mid;
+		} else {
+			hi = mid - 1u;
+		}
+	}
+	Job job = jobs[lo];
+	uint index = (group - job.first_group) * 64u + gl_LocalInvocationID.x;
 	if (index >= job.count) {
 		return;
 	}
 	bool rest_variant = job.level_count == 0u;
 	RestRecords rest = RestRecords(job.blas[0]);
 	uint copy = rest_variant ? rest.v[job.entries[3] + index] : index;
+	MultiMeshRecords mm = MultiMeshRecords(job.mm_address);
 	uint d = job.mm_first + copy * job.mm_stride;
 	mat4 record = transpose(mat4(vec4(mm.v[d], mm.v[d + 1u], mm.v[d + 2u], mm.v[d + 3u]),
 			vec4(mm.v[d + 4u], mm.v[d + 5u], mm.v[d + 6u], mm.v[d + 7u]),

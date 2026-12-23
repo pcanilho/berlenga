@@ -526,6 +526,7 @@
 "characters#gaze": "YYYY",
 "characters#foot-placement": "YYYY",
 "characters#resting-off-screen": "YYYY",
+"characters#animated-crowds": "?YYN",
 "characters#spring-followers": "YYYY"
 },
 "rows": [
@@ -4210,6 +4211,13 @@
 "name": "Resting off screen",
 "id": "resting-off-screen",
 "r": "YYYY"
+},
+{
+"page": "characters",
+"title": "Characters",
+"name": "Animated crowds",
+"id": "animated-crowds",
+"r": "?YYN"
 },
 {
 "page": "characters",

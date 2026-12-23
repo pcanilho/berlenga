@@ -4866,3 +4866,56 @@ ln h = 0.1910 + 0.8955 ln d0 (cm): 6.9 cm at 6.8 m. That row now caps hazel's th
 bound, d0 is measured at the base), with no crown bound (a shrub's crown rests on all its stems). Now 2.7-7.7 cm,
 stems 0.21-0.49 Hz, top 0.24 m and stem tilt 7.6 deg at 10 m/s. Base area 240 cm2 against about 395 cm2 for a
 mean 6.8 m shrub (Table 2, Sg on height): 7 stems sit at the low end of the measured 6-51.
+
+### 8n. Crowns by measured light, width and outline (23 Dec; faults seen in surveyed stands)
+
+**Faults** (every seed tried, 1-8): open-grown spruce, fir and larch had a tuft at the top, then a bare stem for 18-33%
+of the height, then a crown up to 19 m wide; open-grown broadleaves were 1.2-1.5 times as wide as tall with their leaves
+in a flat canopy over bare limbs; stand-grown beech carried two flat tiers.
+
+**Causes.**
+- The shadow pyramid (section 2, Palubicki 2009) adds a fixed shadow four cells down and none below. A leaf layer
+  1.6 m lower is in full light again, so crowns grew in tiers. In a conifer's crowded young top the sum passed 1, light
+  was clamped to zero and whole branches were shed: the bare band, from about year 28.
+- Nothing held a crown to a measured width: the conifer cone was a radius per depth, and broadleaves had no limit.
+
+**Model** (single-stemmed species with a `_crown_fit()` row; cut, clipped, browsed, mat and grove forms keep the old one).
+- Light: open-sky light in five 45-degree cones per grid cell by Beer-Lambert over the leaf area in them (voxel cone
+  occlusion), summed-area tables per layer. In a stand the cones meet copies of the tree's own crown.
+- Buds die below the light its lowest shade leaves live in, a branch lives on its own light (branch autonomy; Sprugel,
+  Hinckley and Schaap 1991), and no shoot opens where leaves stand at 1.5-2 m2/m3.
+- Shoots stop at the measured outline: widest crown for the bole, times (depth / crown depth)^B.
+
+| Quantity | Measured | Source |
+|---|---|---|
+| Crown radius on diameter, height on diameter | 95% and 5% quantiles, 22 species | Pretzsch et al. 2015, Urban For. Urban Green. 14:466 |
+| Open spruce, ash, maple, cherry, willow, poplar, chestnut width | 8,900 trees | Forests 11:114, 2020 (Austrian inventory), Tables 3 and 5 |
+| North American species, widest crown | 99% quantile, 15 species | Russell and Weiskittel 2011, North. J. Appl. For. 28:84 |
+| Outline exponent B = 0.196 + 0.511 T | 250 species | Purves, Lichstein and Pacala 2007, PLoS ONE 2:e870 |
+| Leaf area by height, spruce and larch | beta distributions, 74 and 120 felled trees | Sterba, Dirnberger and Ritter 2019, Forests 10:570 |
+| Height of most leaves, light at the lowest leaves | beech 0.70, <1%; oak 0.78, 7%; hornbeam 0.80, 2.5%; birch 0.80, 20%; lime 0.88, 3% | Hagemeier and Leuschner 2019, Forests 10:265 |
+| Crown base | 6,331 spruces, 3,963 beeches | Sharma et al. 2017, PLoS ONE 12:e0186394 |
+
+**Result** (seeds 1-3, height share h; before is the same seed and age):
+
+| | Before | Now | Measured |
+|---|---|---|---|
+| Open spruce, bare stretch | 0.23-0.33 h | none | none |
+| Open spruce, leaf area by thirds from the top | 0.01 in the top third | 0.26, 0.40, 0.33 | 0.19, 0.42, 0.38 |
+| Open spruce, width at 34 m | 19 m | 9 m | 9.5 m |
+| Open beech, height x width | 17-18 x 21-23 m | 23-26 x 11-13 m | up to 14 m wide |
+| Stand beech, half its leaves above | two tiers | 0.72-0.75 h | most at 0.70 h |
+| Stand spruce, crown base | bare 0.05-0.13 h | 0.53-0.62 h | 0.52 h |
+
+**Heights.** With light all through the crown, larch's leader never paused: 32 m on a 46 cm bole at 38 years bent 4.5%
+of its height in a 5 m/s breeze, so its yearly growth goes from 0.9 to 0.7 m. Field maple grows 0.6 m a year at most
+(16 m at 40 years), and white oak keeps its leader longer (it stayed at 13-15 m).
+
+**Stand-ins.** Shade light for species outside Hagemeier and Leuschner's five comes from a regression of theirs on
+Ellenberg's light values; larch's is set so its stand crown base meets Sterba's 0.55 h. Broadleaves other than beech take
+beech's crown base, fir takes spruce's, and open pines sit one standard deviation above Maine's mean white pine crown.
+The Austrian spruce model's coefficients give 5.4 m at the inventory's mean tree (measured mean 5.6 m).
+Not readable, so not used: Hasenauer 1997 (open-grown trees in Austria), Pretzsch 1992 (SILVA crown shapes), Ahmed et al.
+2023 (spruce crown profiles by laser scan). Mediterranean trees, holly, yew and shrubs have no fit and keep the old model.
+
+`docs/bench/trees --test` checks bare stretches, width and leaf height for oak, beech, birch, spruce, larch and fir.
