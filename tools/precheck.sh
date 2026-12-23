@@ -542,7 +542,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	# 23 Dec (4090): kept GPU record jobs lost their BLAS addresses when compaction moved a BLAS, with an error a job.
 	# Lavapipe moves none by itself (no BLAS gets smaller): RD_BLAS_COMPACTION_MOVE_ALL forces it. Any error fails.
 	# 23 Dec: mesh parts under MultiMesh records keep slots (parts), and a mesh edited in place (mixed) or a cage that lands
-	# (cages) writes only its own slots again.
+	# (cages) writes only its own slots again. A pause in path tracing (cages) freed the cages of slots just kept: a crash.
 	# parts also holds a plant traced as one BLAS (merge_plant_parts, on) against an instance a part (off): exactly, and
 	# resting and swaying plants must both have been.
 	# rest: grass tiles at rest, each as one BLAS against an instance a blade (grass_patches). A blade edge may round to the

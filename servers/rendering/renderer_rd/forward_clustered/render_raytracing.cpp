@@ -5497,7 +5497,25 @@ void RenderRaytracing::_free_cage_surface(RTCageSurface &r_cage) {
 	r_cage.built = false;
 }
 
-// Frees the cages no instance traced for a while.
+// Whether a kept slot of any view queues a job of the cage. The slots know the BLASes in their TLAS entries, but a cage
+// job's tets are written on the GPU.
+bool RenderRaytracing::_persistent_cage_referenced(const RTCageSurface *p_cage) const {
+	for (const KeyValue<RTViewportStateKey, RTViewportState *> &kv : viewport_states) {
+		const RTPersistentInstances *p = kv.value->persistent;
+		if (!p) {
+			continue;
+		}
+		for (uint32_t i = 0; i < p->cage_jobs_end; i++) {
+			if (p->cage_infos[i].live && p->cage_infos[i].cage == p_cage) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+// Frees the cages no instance traced for a while. After a pause in path tracing that is every cage, while the view has
+// already chosen the slots it keeps (_open_plan_arena() runs before prepare_frame()): those hold theirs.
 void RenderRaytracing::_evict_cage_surfaces(uint32_t p_frame) {
 	static const uint32_t CAGE_TTL = 120; // Frames a cage stays after its last use.
 	LocalVector<uint32_t> expired;
@@ -5505,12 +5523,12 @@ void RenderRaytracing::_evict_cage_surfaces(uint32_t p_frame) {
 		if (p_frame - kv.value->last_used_frame <= CAGE_TTL) {
 			continue;
 		}
-		bool held = false;
+		bool held = _persistent_cage_referenced(kv.value);
 		for (const RID &blas : kv.value->tet_blas) {
-			if (_persistent_blas_referenced(blas)) {
-				held = true;
+			if (held) {
 				break;
 			}
+			held = _persistent_blas_referenced(blas);
 		}
 		if (!held) {
 			expired.push_back(kv.key);
