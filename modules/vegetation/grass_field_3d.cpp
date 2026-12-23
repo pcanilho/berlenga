@@ -5289,19 +5289,21 @@ void GrassField3D::_attach_ray_shell(MultiMeshInstance3D *p_mmi, TerrainDataMap3
 	RayShellArea *area = ray_shell_areas.getptr(key);
 	if (!area) {
 		RayShellArea a;
+		a.builder = this;
 		a.shell = _make_ray_shell(key, RAY_SHELL_AREA, int(RAY_SHELL_AREA), p_map, a.tris); // 1 m columns.
-		if (!a.shell) {
-			return;
-		}
-		// Hosted by a tile linked to it, so it leaves with the last of them (_detach_ray_shell() moves it on).
 		a.world = get_global_transform(); // Its vertices are in this field's space.
-		p_mmi->add_child(a.shell, false, INTERNAL_MODE_BACK);
-		a.shell->set_global_transform(a.world);
-		ray_shell_areas.insert(key, a);
+		if (a.shell) {
+			// Hosted by a tile linked to it, so it leaves with the last of them (_detach_ray_shell() moves it on).
+			p_mmi->add_child(a.shell, false, INTERNAL_MODE_BACK);
+			a.shell->set_global_transform(a.world);
+		}
+		ray_shell_areas.insert(key, a); // A bare one too: its tiles are linked once sward stands there again.
 		area = ray_shell_areas.getptr(key);
 	}
 	area->targets.push_back(p_mmi);
-	_link_ray_shell(p_mmi, area->shell);
+	if (area->shell) {
+		_link_ray_shell(p_mmi, area->shell);
+	}
 }
 
 // The sward on p_area changed: the stand-ins over it are built again at the next update.
@@ -5313,17 +5315,64 @@ void GrassField3D::_ray_shells_changed(const Rect2 &p_area) {
 	}
 }
 
-// In place: the tiles linked to a stand-in keep their link, whether they are built again or not.
+// The stand-in's new mesh, or none (the renderer drops the links with the instance). In place: the tiles linked to it keep
+// their link, whether they are built again or not.
+void GrassField3D::_show_ray_shell(RayShellArea &r_area, const Ref<ArrayMesh> &p_mesh) {
+	ray_shell_triangles -= r_area.tris;
+	r_area.tris = 0;
+	if (p_mesh.is_null()) {
+		if (r_area.shell) {
+			r_area.shell->get_parent()->remove_child(r_area.shell);
+			memdelete(r_area.shell);
+			r_area.shell = nullptr;
+		}
+		return;
+	}
+	r_area.tris = p_mesh->surface_get_array_index_len(0) / 3;
+	ray_shell_triangles += r_area.tris;
+	r_area.world = get_global_transform(); // Its vertices are in this field's space.
+	const bool back = r_area.shell == nullptr; // Sward again where there was none: every tile there is linked anew.
+	if (back) {
+		r_area.shell = memnew(MeshInstance3D);
+		r_area.shell->set_name("RayShell");
+		r_area.targets[0]->add_child(r_area.shell, false, INTERNAL_MODE_BACK);
+	}
+	r_area.shell->set_mesh(p_mesh);
+	r_area.shell->set_global_transform(r_area.world);
+	if (back) {
+		for (MultiMeshInstance3D *target : r_area.targets) {
+			GrassField3D *field = Object::cast_to<GrassField3D>(target->get_parent());
+			(field ? field : this)->_link_ray_shell(target, r_area.shell);
+		}
+	}
+}
+
 void GrassField3D::_update_stale_ray_shells(TerrainDataMap3D *p_map) {
 	if (!_ray_shells_wanted()) {
 		return;
 	}
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
-	LocalVector<Vector2i> bare;
 	for (KeyValue<Vector2i, RayShellArea> &kv : ray_shell_areas) {
 		RayShellArea &area = kv.value;
 		if (!area.stale) {
 			continue;
+		}
+		if (area.builder != this) {
+			// Another field's, whose map may not reach here. One it left behind goes to a field with a tile on it.
+			bool mine = false;
+			if (!area.builder || !area.builder->_ray_shells_wanted()) {
+				for (const MultiMeshInstance3D *target : area.targets) {
+					mine = mine || target->get_parent() == this;
+				}
+			}
+			if (!mine) {
+				continue;
+			}
+			if (area.builder) {
+				area.builder->ray_shell_triangles -= area.tris;
+				area.tris = 0;
+			}
+			area.builder = this;
 		}
 		if (OS::get_singleton()->get_ticks_usec() - t0 > uint64_t(RING_BUDGET_MSEC * 1000.0f)) {
 			last_built++; // Left for later updates.
@@ -5331,23 +5380,7 @@ void GrassField3D::_update_stale_ray_shells(TerrainDataMap3D *p_map) {
 		}
 		area.stale = false;
 		int columns = 0;
-		const Ref<ArrayMesh> mesh = _shell_mesh(kv.key, RAY_SHELL_AREA, int(RAY_SHELL_AREA), p_map, true, columns);
-		ray_shell_triangles -= area.tris;
-		if (mesh.is_null()) {
-			// No sward left: the renderer drops the links with the instance.
-			area.shell->get_parent()->remove_child(area.shell);
-			memdelete(area.shell);
-			bare.push_back(kv.key);
-			continue;
-		}
-		area.tris = mesh->surface_get_array_index_len(0) / 3;
-		ray_shell_triangles += area.tris;
-		area.shell->set_mesh(mesh);
-		area.world = get_global_transform(); // This field's space now.
-		area.shell->set_global_transform(area.world);
-	}
-	for (const Vector2i &key : bare) {
-		ray_shell_areas.erase(key);
+		_show_ray_shell(area, _shell_mesh(kv.key, RAY_SHELL_AREA, int(RAY_SHELL_AREA), p_map, true, columns));
 	}
 }
 
@@ -5358,18 +5391,14 @@ void GrassField3D::_detach_ray_shell(MultiMeshInstance3D *p_mmi) {
 			continue;
 		}
 		a.targets.erase(p_mmi);
-		if (a.shell->get_parent() == p_mmi) {
-			if (a.targets.is_empty()) {
-				ray_shell_triangles -= a.tris;
-				p_mmi->remove_child(a.shell);
-				memdelete(a.shell); // The renderer drops the links.
-				ray_shell_areas.erase(kv.key);
-			} else {
-				// To another tile linked to it, in the same place; its links stay.
-				a.shell->reparent(a.targets[0], false);
-				if (a.shell->is_inside_tree()) {
-					a.shell->set_global_transform(a.world);
-				}
+		if (a.targets.is_empty()) {
+			(a.builder ? a.builder : this)->_show_ray_shell(a, Ref<ArrayMesh>());
+			ray_shell_areas.erase(kv.key);
+		} else if (a.shell && a.shell->get_parent() == p_mmi) {
+			// To another tile linked to it, in the same place; its links stay.
+			a.shell->reparent(a.targets[0], false);
+			if (a.shell->is_inside_tree()) {
+				a.shell->set_global_transform(a.world);
 			}
 		}
 		return;
@@ -9443,6 +9472,13 @@ void GrassField3D::_notification(int p_what) {
 			for (KeyValue<Vector2i, Tile> &kv : tiles) {
 				if (kv.value.mmi) {
 					_detach_ray_shell(kv.value.mmi);
+				}
+			}
+			for (KeyValue<Vector2i, RayShellArea> &kv : ray_shell_areas) {
+				if (kv.value.builder == this) {
+					ray_shell_triangles -= kv.value.tris;
+					kv.value.tris = 0;
+					kv.value.builder = nullptr;
 				}
 			}
 			if (crop_nodes.has(this)) {
