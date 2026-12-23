@@ -117,7 +117,6 @@ public:
 		uint32_t card_clusters = 0;
 	};
 
-
 	enum DefaultRDBuffer {
 		DEFAULT_RD_BUFFER_VERTEX,
 		DEFAULT_RD_BUFFER_NORMAL,
