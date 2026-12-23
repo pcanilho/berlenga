@@ -84,7 +84,11 @@ again) and waiting for the page reads, as a touch-up does. `flush_edits()` appli
 - Placers lay the area again (`exclusions_changed`). Points an edit clears (by default plants and grass where the
   ground moved more than 5 cm or a mark is at least a half; a crater's ejecta take that mark at 5 cm too, so the soil and
   the missing blades end together; `clear` picks the kinds, 0 none) are a keep-out area for them
-  through the exclusion registry, a grid shape per layer tile.
+  through the exclusion registry, a grid shape per layer tile. The shape carries how far the
+  soil is turned at each point and is read between the points over the band the soil is drawn in, so blades thin where
+  soil shows (whole 1 m cells before, a stepped edge). Grass's far ring tiles over an edit are built again as its near
+  tiles are (blades past the near radius stayed standing over the bowl before; the far voxel shell, past the rings,
+  still does not read keep-out areas).
 - `WorldGround.albedo_at` (TerrainMaterial3D): its slope and the marks follow the layer (the material asks the
   landscape drawing its generator).
 - The marks reach the terrain material through the stand map: disturbed soil as fresh turned soil (g and a: the rooting

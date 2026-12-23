@@ -287,6 +287,29 @@ func _initialize() -> void:
 	check(land.get_height(p) == h0, "and the crater goes")
 	v.queue_free()
 
+	# Grass: a crater past the near blades has the far rings' tiles over it built again, in a settled still_shot field too.
+	var g := GrassField3D.new()
+	g.radius = 24.0
+	g.far_ring_range = 80.0
+	g.still_shot = true
+	world.add_child(g)
+	g.set_process(false)
+	for i in 400:
+		g.update_at(Vector3.ZERO)
+		if g.is_still_frozen():
+			break
+	var settled := g.is_still_frozen()
+	var rings: int = g.get_tile_builds().y
+	land.add_crater(Vector3(50.0, 0, 0), 6.0)
+	land.flush_edits()
+	for i in 400:
+		g.update_at(Vector3.ZERO)
+		if g.is_still_frozen():
+			break
+	check(settled and rings > 0 and g.get_tile_builds().y > rings, "far grass over a crater is built again (%d ring tiles, then %d more)" % [rings, g.get_tile_builds().y - rings])
+	g.queue_free()
+	land.clear_edits()
+
 	# TerrainDeformer3D on a Landscape3D: a bowl brush carves the landscape's heights.
 	var def := TerrainDeformer3D.new()
 	def.auto_apply = false

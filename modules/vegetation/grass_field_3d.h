@@ -162,6 +162,7 @@ private:
 	float _trample_cover(float p_passes) const;
 	float _trample_scale(float p_passes) const;
 	WorldExclusions exclusions; // keep-out areas for grass (WorldExclusion3D)
+	void _rings_changed(const Rect2 &p_area);
 	void _on_exclusions_changed(const Rect2 &p_area);
 	VegetationHoles holes; // Openings in the ground (cave mouths, the data map's generator): no blade there.
 	ObjectID hole_source;

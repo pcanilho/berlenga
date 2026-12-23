@@ -728,11 +728,35 @@ void Landscape3D::exclusion_shapes(uint32_t p_kind, LocalVector<WorldExclusionSh
 		WorldExclusionShape s;
 		s.type = WorldExclusionShape::TYPE_GRID;
 		s.kinds = any;
-		s.grid = t.cleared;
-		s.grid_size = Vector2i(EDIT_TILE, EDIT_TILE);
-		const Vector2 corner = origin + Vector2(kv.key * EDIT_TILE) * spacing + Vector2(o.x, o.z);
+		// The tile's points and one more all round, so the edge reads across tiles without a seam.
+		const int gs = EDIT_TILE + 2;
+		s.grid_size = Vector2i(gs, gs);
+		s.grid.resize_initialized(gs * gs);
+		s.grid_cover.resize_initialized(gs * gs);
+		uint8_t *gw = s.grid.ptrw();
+		uint8_t *gc = s.grid_cover.ptrw();
+		const EditTile *near[3][3];
+		for (int j = 0; j < 3; j++) {
+			for (int i = 0; i < 3; i++) {
+				near[j][i] = edit_tiles.getptr(kv.key + Vector2i(i - 1, j - 1));
+			}
+		}
+		for (int j = 0; j < gs; j++) {
+			for (int i = 0; i < gs; i++) {
+				const int x = i - 1 + EDIT_TILE, z = j - 1 + EDIT_TILE;
+				const EditTile *e = near[z / EDIT_TILE][x / EDIT_TILE];
+				if (!e) {
+					continue;
+				}
+				const int k = (z % EDIT_TILE) * EDIT_TILE + x % EDIT_TILE;
+				gw[j * gs + i] = e->cleared.is_empty() ? uint8_t(0) : e->cleared[k];
+				// Cleared by its movement alone: all of it. Else as far as its soil is turned.
+				gc[j * gs + i] = gw[j * gs + i] && !e->disturbed[k] ? uint8_t(255) : e->disturbed[k];
+			}
+		}
+		const Vector2 corner = origin + Vector2(kv.key * EDIT_TILE - Vector2i(1, 1)) * spacing + Vector2(o.x, o.z);
 		s.to_local = Transform2D(0.0, Vector2(1.0 / spacing, 1.0 / spacing), 0.0, -corner / spacing);
-		s.bounds = Rect2(corner - Vector2(spacing, spacing) * 0.5, Vector2(EDIT_TILE, EDIT_TILE) * spacing);
+		s.bounds = Rect2(corner, Vector2(gs - 1, gs - 1) * spacing);
 		r_shapes.push_back(s);
 	}
 }
