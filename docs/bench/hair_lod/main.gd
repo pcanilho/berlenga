@@ -13,8 +13,9 @@ extends Node3D
 #   --out=PREFIX       saves PREFIX_<px>.png, the variants side by side
 #   --nodeep, --nocast  no deep opacity maps, no shadows cast: which of them a difference comes from
 #   --pt [--spp=N]     path traced, N samples a pixel (default 16)
-#   --sweep            the hair grows from the first to the last --px over 60 frames: the change from frame to
-#                      frame of each variant, whose peaks would be a pop
+#   --sweep[=N]        the hair grows (or shrinks) from the first to the last --px over N frames (default 60): the
+#                      change from frame to frame of each variant, whose peaks would be a pop. --out saves
+#                      PREFIX_change_<frame>.png where a strand count changed: the frame before above, that one below
 #   --back             back to full detail after half a second at the smallest size: must match the variant that never left it
 # Prints HAIR_LOD px, variant, strands drawn, dB against the reference, and the mean colour of both.
 var args := {}
@@ -131,6 +132,13 @@ func _shots() -> Array[Image]:
 	return out
 
 
+func _counts() -> PackedInt32Array:
+	var out := PackedInt32Array()
+	for h in hairs:
+		out.append(h.get_drawn_strand_count())
+	return out
+
+
 func _mse(a: Image, b: Image) -> float:
 	return float(a.compute_image_metrics(b, false)["mean_squared"])
 
@@ -161,14 +169,24 @@ func _run() -> void:
 	await _frames(int(args.get("warm", "20")))
 	if args.has("sweep"):
 		var last := _shots()
-		for f in 61:
-			_zoom(sizes[0] * pow(sizes[sizes.size() - 1] / sizes[0], f / 60.0))
+		var steps := maxi(int(args["sweep"]), 1) if args["sweep"] != "" else 60
+		var count := _counts()
+		for f in steps + 1:
+			_zoom(sizes[0] * pow(sizes[sizes.size() - 1] / sizes[0], float(f) / steps))
 			await _frames(1)
 			var now := _shots()
 			var line := "HAIR_SWEEP %d" % f
 			for i in views.size():
 				line += " | %s: %d strands, step %.2f, off the reference %.2f" % [lods[i], hairs[i].get_drawn_strand_count(), sqrt(_mse(now[i], last[i])), sqrt(_mse(now[i], now[0]))]
 			print(line)
+			if _counts() != count and args.has("out"):
+				count = _counts()
+				var n := now[0].get_width()
+				var sheet := Image.create(n * now.size(), n * 2, false, Image.FORMAT_RGB8)
+				for i in now.size():
+					sheet.blit_rect(last[i], Rect2i(0, 0, n, n), Vector2i(n * i, 0))
+					sheet.blit_rect(now[i], Rect2i(0, 0, n, n), Vector2i(n * i, n))
+				sheet.save_png("%s_change_%d.png" % [args["out"], f])
 			last = now
 	elif args.has("back"):
 		_zoom(sizes[0])

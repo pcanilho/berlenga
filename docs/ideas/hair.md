@@ -465,7 +465,19 @@ repeatable from run to run. Three times the strands (48 a pixel) at 48 px gave t
 where more strands stop helping. Growing from 10 to 96 px over 60 frames, no frame changed the picture more than
 0.9 levels RMS beyond what the hair with every strand changed.
 
-Bench: `docs/bench/hair_lod` (`--sweep` for pops, `--back` for the return to full detail),
+Path traced (`--pt`, 64 samples a pixel), in the same frames:
+
+| hair on screen | strands traced | against every strand | average colour |
+|---|---|---|---|
+| 24 px | 6,495 | 33.3 dB | within 0.2 levels |
+| 48 px | 6,495 | 32.5 dB | within 0.8 |
+| 120 px | 29,054 | 33.0 dB | within 0.2 |
+
+These need `rendering/pathtracing/dynamic_blas_build_triangle_budget` lifted. Every strand of this groom is far over the
+default budget of 500,000 triangles a frame, so it is traced in an older pose while the smaller structure
+keeps up: without lifting it the two show different poses and compare 3 dB lower.
+
+Bench: `docs/bench/hair_lod` (`--sweep` for pops and the pictures where a count changes, `--back` for the return to full detail),
 `docs/bench/solver_batch`. The 4090's times are still to come.
 
 Bench: `--scene=strands_sim --raster --hair=wind_wavy_far[_nolod]`.
