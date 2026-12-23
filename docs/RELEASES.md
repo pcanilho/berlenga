@@ -32,4 +32,4 @@ A fix to an older version is tagged on a branch named `release/MAJOR.MINOR`, sta
 
 ## Test builds
 
-Running the workflow by hand builds any branch or commit and keeps the zips as workflow artifacts for 14 days. It never publishes.
+Running the workflow by hand builds any branch or commit and keeps the zips as workflow artifacts for 14 days. It never publishes. Tick `windows_editor_only` for a quick Windows editor and nothing else.
