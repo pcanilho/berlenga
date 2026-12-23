@@ -12,6 +12,12 @@
 	<tutorials>
 	</tutorials>
 	<methods>
+		<method name="get_drawn_strand_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns how many of the groom's strands the last step placed and drew (see [member lod_strands_per_pixel]), or [code]0[/code] while the hair is drawn by thick strands alone (see [method is_drawing_cards]).
+			</description>
+		</method>
 		<method name="get_screen_size" qualifiers="const">
 			<return type="float" />
 			<description>
@@ -111,7 +117,7 @@
 			How strongly each segment keeps its groomed angle to its parent, so bends, waves and curls stay in (TressFX's local shape constraint; halved and capped at 0.95 inside, as TressFX does). [code]0[/code] hangs like rope.
 		</member>
 		<member name="lod_enabled" type="bool" setter="set_lod_enabled" getter="is_lod_enabled" default="true">
-			Distance level of detail, as AMD TressFX: between [member lod_start_distance] and [member lod_end_distance] from the camera, the rasterizer draws a shrinking random share of the strands, down to [member lod_strand_ratio], and widens the rest so the hair keeps its opacity. Far away, strands are thinner than a pixel, so fewer, wider ones look the same for less fill. The simulation and the path tracer always keep every strand at its real width. Off, every strand is drawn at any distance.
+			Level of detail by size on screen and by distance. By size: only as many strands as the picture can show are placed, shadowed, sorted and drawn (see [member lod_strands_per_pixel]). By distance, as AMD TressFX: between [member lod_start_distance] and [member lod_end_distance] from the camera, the rasterizer draws a shrinking share of the strands, down to [member lod_strand_ratio]. The rasterizer uses the fewer of the two; the path tracer draws every strand. The strands drawn are an even random subset, widened so the hair keeps its opacity. The guide strands, which carry the movement, always simulate in full, so the hair moves the same at any level. Off, every strand is drawn at any size and distance.
 		</member>
 		<member name="lod_end_distance" type="float" setter="set_lod_end_distance" getter="get_lod_end_distance" default="12.0">
 			The camera distance (metres, to this node) at and beyond which only [member lod_strand_ratio] of the strands are drawn.
@@ -121,6 +127,9 @@
 		</member>
 		<member name="lod_strand_ratio" type="float" setter="set_lod_strand_ratio" getter="get_lod_strand_ratio" default="0.25">
 			The share of the strands drawn at [member lod_end_distance] and beyond, each widened by its inverse.
+		</member>
+		<member name="lod_strands_per_pixel" type="float" setter="set_lod_strands_per_pixel" getter="get_lod_strands_per_pixel" default="16.0">
+			How many strands cross each pixel of the hair on average when it is small on screen. Beyond that, strands add cost and no detail, so the rest are left out and those drawn are widened (at least 1024 are kept). A close-up asks for more strands than the groom has and draws them all. Raster only: the path tracer draws every strand. Hair with lying [member snow] or a [member render_material] with its own shader keeps every strand. [code]0[/code] turns this off. See also [method get_drawn_strand_count].
 		</member>
 		<member name="max_speed" type="float" setter="set_max_speed" getter="get_max_speed" default="12.0">
 			The fastest a point may move, in m/s, so a sudden jump of the head doesn't fling the hair.

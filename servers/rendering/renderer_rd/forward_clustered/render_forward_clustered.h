@@ -1337,6 +1337,7 @@ protected:
 		LocalVector<BatchEntry> batch_entries;
 		uint32_t stat_cull_jobs = 0; // BERLENGA_MM_CULL_STATS=1: MM_CULL_DISPATCH line
 		uint32_t stat_cull_dispatches = 0;
+		uint32_t uncut_draws = 0; // MultiMesh draws too light for a job (_mm_cull_worth_job()).
 		// One run's jobs: those batched (entries first_entry onwards, groups workgroups) and those dispatched alone.
 		struct CullRun {
 			uint32_t first_entry = 0;
@@ -1540,6 +1541,8 @@ protected:
 
 	static bool _mm_cull_stats_enabled();
 	void _mm_cull_begin(const RenderDataRD *p_render_data);
+	void _mm_cull_perf_features();
+	static void _mm_cull_counts_read(const Vector<uint8_t> &p_data);
 
 	// Streamed geometry drawn from its resident pages (docs/ideas/geometry-streaming-pool.md, step 4): this render's
 	// traversal (null: rendering/streaming/raster_pages off, or no mesh shading), its view and jobs.

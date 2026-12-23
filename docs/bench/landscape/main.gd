@@ -11618,6 +11618,7 @@ static func _timing_settled(p_ms: PackedFloat64Array, p_tol: float) -> bool:
 # --realtime: wall time of live frames (wind, water and weather keep running, as in a game).
 func _time_realtime() -> void:
 	var fg_start := _frame_gen_totals()
+	var features_start := RenderingServer.get_perf_feature_counters()
 	var ms := PackedFloat64Array()
 	# Where the wall time goes (REALTIME_CPU): the main thread's process and physics steps (scripts and nodes), the
 	# render thread's CPU time for this viewport and the frame setup (culling, lists, command recording), and the
@@ -11700,6 +11701,7 @@ func _time_realtime() -> void:
 	_log("REALTIME frames=%d scale=%.2f out=%dx%d fg=%s raster=%s mean_ms=%.2f median_ms=%.2f p95_ms=%.2f dynamic_updated=%d dynamic_held=%d budget_limited=%d" % [ms.size(), vp.scaling_3d_scale, size.x, size.y, args.has("fg"), args.has("raster"), mean, sorted[sorted.size() / 2], sorted[mini(sorted.size() - 1, int(sorted.size() * 0.95))],
 			vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_UPDATED), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_HELD), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_BUDGET_LIMITED)])
 	_log(_frame_gen_report(args.has("fg"), mean, fg_start))
+	_log(_perf_features_report(features_start, ms.size()))
 
 
 # --mat-sweep: the frame's GPU time with each set of ground material properties in turn (shader feature costs).
@@ -11748,6 +11750,16 @@ static func _frame_gen_totals() -> Vector2i:
 		return Vector2i()
 	var st: Dictionary = Engine.get_singleton("Streamline").get_frame_generation_state()
 	return Vector2i(int(st.get("presented_total", 0)), int(st.get("rendered_total", 0)))
+
+# PERF_FEATURES, after the timed frames: what each speed-up did in the last frame (docs/ideas/perf-feature-audit.md).
+# PERF_TOTALS count over the timed frames: rt_slot_resets near the frame count means the slots never last a frame.
+const PERF_TOTALS := ["rt_slot_resets", "async_groups", "async_beside", "async_early"]
+static func _perf_features_report(start: Dictionary, frames: int) -> String:
+	var parts := PackedStringArray(["PERF_FEATURES frames=%d" % frames])
+	var now := RenderingServer.get_perf_feature_counters()
+	for k in now:
+		parts.append("%s=%d" % [k, now[k] - start.get(k, 0) if k in PERF_TOTALS else now[k]])
+	return " ".join(parts)
 
 static func _frame_gen_report(frame_gen: bool, mean_ms: float, start: Vector2i = Vector2i()) -> String:
 	var rendered_fps := 1000.0 / maxf(0.001, mean_ms)
