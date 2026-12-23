@@ -49,9 +49,12 @@ No 2025-2026 talk found that proposes a different rule; all shipped engines use 
   long shadow keeps a small caster.
 - Hysteresis 1.25x for entries already culled (persistent slots), no per-frame flicker.
 - Culled entries keep only a dedicated mask bit (shadow group 5, taken only when the setting is
-  on; groups 0-4 then hold the other casters). Camera rays use `RT_VIS_MASK = 0x01 | tiny_bit`, so
+  on, and given back in a frame whose casters need all six groups: right shadows come first). Camera rays use `RT_VIS_MASK = 0x01 | tiny_bit`, so
   they still hit; shadow, bounce, SSS and fog shadow masks drop `tiny_bit`. No TLAS rebuild, no
   extra TLAS, no shader variant: the bit travels in the second byte of `RT_PARAM_SELF_SHADOW_MASK`.
+- An entry has the lane's mask only while the TLAS is built (`RTTinyLane`) and its own again after it. Until 24 Dec the
+  slots kept the lane's mask between frames, and one that was given a new BLAS, or that a new trace origin moved, lost
+  track of its own: it threw no shadow again, however close the camera came.
 - Only opaque lane entries (VIS without TRANSPARENT) with a valid BLAS. Persistent slots push
   changes through `changed_tlas`; the global key hashes the setting.
 - Off: masks unchanged, byte-identical images.
