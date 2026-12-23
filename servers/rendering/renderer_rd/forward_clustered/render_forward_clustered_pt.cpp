@@ -1365,6 +1365,7 @@ bool RenderForwardClusteredPT::_setup_rt() {
 }
 
 void RenderForwardClusteredPT::_record_rt_captures(const RenderDataRD *p_render_data, uint32_t p_rt_flags, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index) {
+	FrameCpuStats::pass("RT Capture Plan");
 	raytracing->prepare_vertex_captures(p_render_data, p_rt_flags, rt_capture_requests);
 	_update_rt_capture_preloads();
 	if (rt_capture_requests.is_empty()) {

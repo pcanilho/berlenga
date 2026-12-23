@@ -108,6 +108,9 @@ public:
 	static void material_param(const String &p_param, bool p_same);
 	// p_materials materials queued at once: a global texture that changed, or an erased uniform set.
 	static void material_requeue(const String &p_cause, uint32_t p_materials);
+	// The render thread starts p_name (every RENDER_TIMESTAMP, and the RenderingDevice's end of frame): the CPU time until
+	// the next call is its own. No GPU timestamp is taken, so passes stay on the queues they run on. Empty: none runs.
+	static void pass(const String &p_name);
 	// Name of a base type for the report (set by the rendering server; servers live above core).
 	static inline const char *(*base_type_name)(int p_type) = nullptr;
 	// Name of an owner for the report, called on the main thread only.

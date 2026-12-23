@@ -5237,9 +5237,26 @@ uint32_t RenderRaytracing::add_mm_record_job(const MMRecordJob &p_job, RID p_mm_
 }
 
 // Writes the records of this view's instanced MultiMesh copies (multimesh_tlas_records.glsl) into the cage block:
-// one dispatch per MultiMesh buffer, its jobs side by side.
+// one dispatch for all of them, their workgroups one after the other.
 bool RenderRaytracing::_write_mm_records(uint32_t p_key_base, uint32_t p_row_offset) {
 	RD *rd = RD::get_singleton();
+	// One dispatch for every job (Vulkanised 2026, "GPU driven rendering"; as the batched Instance State): each reaches
+	// its MultiMesh's records by device address. A uniform set and a dispatch per MultiMesh was a fifth of the render
+	// thread's work on a grass field (docs/ideas/path-tracing-cpu-passes.md).
+	uint32_t groups = 0;
+	for (uint32_t i = 0; i < mm_record_jobs.size(); i++) {
+		MMRecordJob &job = mm_record_jobs[i];
+		const uint64_t address = rd->buffer_get_device_address(mm_record_job_buffers[i]);
+		if (address == 0) {
+			mm_record_jobs.clear();
+			mm_record_job_buffers.clear();
+			ERR_FAIL_V_MSG(false, "A MultiMesh's records have no device address for the TLAS record pass.");
+		}
+		job.mm_address[0] = uint32_t(address);
+		job.mm_address[1] = uint32_t(address >> 32);
+		job.first_group = groups;
+		groups += (job.count + 63) / 64;
+	}
 	_rt_update_or_grow_storage(mm_record_job_buffer, mm_record_job_capacity, mm_record_jobs.ptr(), mm_record_jobs.size() * sizeof(MMRecordJob), "RT MultiMesh record jobs");
 	if (!mm_record_view_buffer.is_valid()) {
 		mm_record_view_buffer = rd->storage_buffer_create(sizeof(MMRecordView));
@@ -5253,37 +5270,34 @@ bool RenderRaytracing::_write_mm_records(uint32_t p_key_base, uint32_t p_row_off
 	const RID variant_table = rest_variant_table_buffer.is_valid() ? rest_variant_table_buffer : RendererRD::MeshStorage::get_singleton()->get_default_rd_storage_buffer();
 	rest_variant_table.clear();
 	const uint32_t record_words = rd->acceleration_structure_get_instance_size() / 4;
-	RD::ComputeListID list = rd->compute_list_begin();
-	rd->compute_list_bind_compute_pipeline(list, mm_records_shader.pipeline);
-	bool ok = true;
-	for (uint32_t first = 0; first < mm_record_jobs.size();) {
-		uint32_t end = first + 1;
-		uint32_t groups = (mm_record_jobs[first].count + 63) / 64;
-		while (end < mm_record_jobs.size() && mm_record_job_buffers[end] == mm_record_job_buffers[first] && end - first < 65535) {
-			groups = MAX(groups, (mm_record_jobs[end].count + 63) / 64);
-			end++;
-		}
-		const RID buffers[] = { mm_record_job_buffers[first], mm_record_job_buffer, cage_records_buffer, cage_record_table_buffer, mm_record_view_buffer, variant_table };
-		Vector<RD::Uniform> uniforms;
-		for (int b = 0; b < 6; b++) {
-			uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, b, buffers[b]));
-		}
-		RID uniform_set = rd->uniform_set_create(uniforms, mm_records_shader.version_shader, 0, /*p_linear_pool=*/true);
-		if (!uniform_set.is_valid()) {
-			ok = false;
-			break;
-		}
-		const uint32_t push[4] = { first, p_key_base, record_words, p_row_offset };
-		rd->compute_list_bind_uniform_set(list, uniform_set, 0);
-		rd->compute_list_set_push_constant(list, push, sizeof(push));
-		rd->compute_list_dispatch(list, groups, end - first, 1);
-		rd->free_rid(uniform_set);
-		first = end;
+	const RID buffers[] = { mm_record_job_buffer, cage_records_buffer, cage_record_table_buffer, mm_record_view_buffer, variant_table };
+	Vector<RD::Uniform> uniforms;
+	for (int b = 0; b < 5; b++) {
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, b + 1, buffers[b]));
 	}
-	rd->compute_list_end();
+	const RID uniform_set = rd->uniform_set_create(uniforms, mm_records_shader.version_shader, 0, /*p_linear_pool=*/true);
+	if (uniform_set.is_valid()) {
+		RD::ComputeListID list = rd->compute_list_begin();
+		rd->compute_list_bind_compute_pipeline(list, mm_records_shader.pipeline);
+		rd->compute_list_bind_uniform_set(list, uniform_set, 0);
+		for (uint32_t i = 0; i < mm_record_job_buffers.size(); i++) {
+			// Read by address: declared so the frame graph orders the records' upload before.
+			if (i == 0 || mm_record_job_buffers[i] != mm_record_job_buffers[i - 1]) {
+				rd->compute_list_add_buffer_usage(list, mm_record_job_buffers[i], false);
+			}
+		}
+		static constexpr uint32_t MAX_GROUPS = 65535; // The guaranteed maxComputeWorkGroupCount.
+		for (uint32_t base = 0; base < groups; base += MAX_GROUPS) {
+			const uint32_t push[8] = { mm_record_jobs.size(), p_key_base, record_words, p_row_offset, base, 0, 0, 0 };
+			rd->compute_list_set_push_constant(list, push, sizeof(push));
+			rd->compute_list_dispatch(list, MIN(MAX_GROUPS, groups - base), 1, 1);
+		}
+		rd->compute_list_end();
+		rd->free_rid(uniform_set);
+	}
 	mm_record_jobs.clear();
 	mm_record_job_buffers.clear();
-	ERR_FAIL_COND_V_MSG(!ok, false, "Couldn't bind the MultiMesh TLAS record pass.");
+	ERR_FAIL_COND_V_MSG(!uniform_set.is_valid(), false, "Couldn't bind the MultiMesh TLAS record pass.");
 	return true;
 }
 
@@ -8548,7 +8562,7 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		RTSharedReplicatedIndices *dst_indices = p_omm_indices ? entry.omm_indices : entry.shared_indices;
 		const uint32_t copies = p_indices_only ? dst_indices->copies : instance_count;
 		const uint32_t src_index_count = p_omm_indices ? prim_count : index_count;
-		Vector<RD::Uniform> uniforms;
+		LocalVector<RD::Uniform> uniforms;
 		auto push_buf = [&](uint32_t binding, RID buf) {
 			RD::Uniform u;
 			u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
@@ -8567,9 +8581,9 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		if (mode == MergeShader::MODE_INDEXED) {
 			push_buf(8, p_omm_indices ? omm->index_buffer : index_buffer);
 		}
-		RID merge_uniform_set = rd->uniform_set_create(uniforms, mm_merge_shader.version_shader[mode], 0, /*p_linear_pool=*/true);
+		// Kept while its buffers live: a captured MultiMesh is baked again every few frames from the same ones.
+		const RID merge_uniform_set = UniformSetCacheRD::get_singleton()->get_cache_vec(mm_merge_shader.version_shader[mode], 0, uniforms);
 		ERR_FAIL_COND_V(!merge_uniform_set.is_valid(), false);
-		rd->set_resource_name(merge_uniform_set, "RT MM merge uniform set");
 		uint32_t tbn_stride_words = tbn_stride / 4;
 		// In the merged vertex buffer the TBN block starts after all N*V float3 positions.
 		uint32_t dst_tbn_base_words = copies * vertex_count * 3;
@@ -8628,10 +8642,6 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		const uint32_t max_x = MAX(uint32_t(rd->limit_get(RD::LIMIT_MAX_COMPUTE_WORKGROUP_COUNT_X)), 1u);
 		const uint32_t groups_x = MIN(groups, max_x);
 		rd->compute_list_dispatch(p_compute_list, groups_x, Math::division_round_up(groups, groups_x), 1);
-
-		// Drop the RID now that the dispatch is recorded; the underlying Vulkan
-		// descriptor set lives in the linear pool until frame end.
-		rd->free_rid(merge_uniform_set);
 		return true;
 	};
 
