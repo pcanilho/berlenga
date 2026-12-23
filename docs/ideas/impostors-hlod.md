@@ -111,6 +111,17 @@ colours mean other things) stay merged, which keeps their look exactly.
    mean length k (Han et al., "Frequency Domain Normal Map Filtering", SIGGRAPH 2007; kappa after Banerjee et al.
    2005, giving band 2 a factor 2 k^2 / (3 - k^2)), added as a correction to the exact cosine so k = 1 is the
    engine's Lambert; back light as the engine's; GGX specular with Toksvig's widened roughness.
+   **Sun in the crown** (23 Dec, HLOD's impostors of leafy kinds): the shadow map holds an impostor as one smooth
+   surface, so every leaf on a far crown's sunny side stood in full sun, while in a real crown the leaves in front
+   shade many of those behind. The bake now stores, per texel, the share of its visible leaves that no other leaf hides
+   from the sun, for every way the sun can stand: the crown is drawn into a depth map from each of 13 directions over
+   the sky (`CrownLight`, which the path tracer's leaf planes already use), each sample is tested against them, and the
+   13 shares are fitted by four coefficients linear in the direction, the usual size of a hemispherical basis (Habel and
+   Wimmer, "Efficient Irradiance Normal Mapping", I3D 2010). Coefficients are linear, so mips are coverage-weighted
+   means. Each of the atlas's views keeps the leaves seen from there, so a crown seen from the sun's side shows more lit
+   leaves than one seen across it, as real crowns do. `light()` takes the smaller of the shadow map's share and the
+   crown's for the sun, not their product: both hold the crown's own far side. A fourth atlas, `impostor_sun` (RGBA,
+   BC7), costs a third more impostor texture memory and three more samples a pixel. Solid kinds (rocks) have none.
 2. **Per cell and kind, one `MultiMeshInstance3D`** of impostor quads on level 0's grid (Unreal's Instancing HLOD
    with an impostor mesh). Its begin is the level's distance, or later where the kind's frame needs it, plus the
    cell's half diagonal, so every instance is past its own switch. The originals hang on their kind's node by

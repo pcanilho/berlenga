@@ -530,6 +530,38 @@ void filter_colour_mips(Ref<Image> &r_albedo, Ref<Image> &r_shade) {
 	}
 }
 
+// Mips of the sun atlas: its coefficients are linear, so each texel is the coverage-weighted mean of its four children.
+void filter_sun_mips(const Ref<Image> &p_albedo, Ref<Image> &r_sun) {
+	const uint8_t *ad = p_albedo->ptr();
+	uint8_t *sd = r_sun->ptrw();
+	for (int l = 1; l <= p_albedo->get_mipmap_count(); l++) {
+		int64_t po = 0, ps = 0, co = 0, cs = 0;
+		int pw = 0, ph = 0, cw = 0, ch = 0;
+		p_albedo->get_mipmap_offset_size_and_dimensions(l - 1, po, ps, pw, ph);
+		p_albedo->get_mipmap_offset_size_and_dimensions(l, co, cs, cw, ch);
+		for (int y = 0; y < ch; y++) {
+			for (int x = 0; x < cw; x++) {
+				float sum[4] = {};
+				float w_sum = 0.0f;
+				for (int k = 0; k < 4; k++) {
+					const int sx = MIN(x * 2 + (k & 1), pw - 1);
+					const int sy = MIN(y * 2 + (k >> 1), ph - 1);
+					const int64_t q = po + (int64_t(sy) * pw + sx) * 4;
+					const float w = ad[q + 3] / 255.0f + 1e-3f;
+					for (int c = 0; c < 4; c++) {
+						sum[c] += sd[q + c] * w;
+					}
+					w_sum += w;
+				}
+				const int64_t o = co + (int64_t(y) * cw + x) * 4;
+				for (int c = 0; c < 4; c++) {
+					sd[o + c] = uint8_t(Math::round(sum[c] / w_sum));
+				}
+			}
+		}
+	}
+}
+
 // Rescales each mip's coverage so that as many texels pass the alpha test as at the top level
 // (Castaño, "Computing Alpha Mipmaps", 2010): otherwise thin stems and leaves fade away with
 // distance.
@@ -689,6 +721,37 @@ struct CrownLight {
 	float side_weight(int p_d, const Vector3 &p_n) const {
 		return wts[p_d] * MAX(dirs[p_d].dot(p_n), 0.0f);
 	}
+	// The directions' least-squares fit by 1, x, y - 0.5, z: r_fit[c][d] weighs direction d's value in coefficient c.
+	void sun_fit(float (&r_fit)[4][DIRS]) const {
+		double m[4][4 + DIRS] = {};
+		for (int d = 0; d < DIRS; d++) {
+			const double b[4] = { 1.0, dirs[d].x, dirs[d].y - 0.5, dirs[d].z };
+			for (int i = 0; i < 4; i++) {
+				for (int j = 0; j < 4; j++) {
+					m[i][j] += b[i] * b[j];
+				}
+				m[i][4 + d] = b[i];
+			}
+		}
+		// Gauss-Jordan; the normal matrix is positive definite, so no pivoting.
+		for (int i = 0; i < 4; i++) {
+			const double inv = 1.0 / m[i][i];
+			for (int j = 0; j < 4 + DIRS; j++) {
+				m[i][j] *= inv;
+			}
+			for (int k = 0; k < 4; k++) {
+				const double f = m[k][i];
+				for (int j = 0; j < 4 + DIRS && k != i; j++) {
+					m[k][j] -= f * m[i][j];
+				}
+			}
+		}
+		for (int c = 0; c < 4; c++) {
+			for (int d = 0; d < DIRS; d++) {
+				r_fit[c][d] = float(m[c][4 + d]);
+			}
+		}
+	}
 };
 
 } // namespace
@@ -775,6 +838,25 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 		memset(shade_data.ptrw(), 255, shade_data.size());
 	}
 
+	// The sun's own light in the crown: the share of a texel's visible leaves that no other leaf hides from the sun, for
+	// every way the sun can stand (docs/ideas/impostors-hlod.md, "Sun in the crown"). A far tree's shadow map holds only
+	// its impostor's one smooth surface, so without this every leaf on the sunny side stood in full sun. Only for
+	// crowns: a solid's own form is in its normals.
+	bool leafy = false;
+	for (const BakeSurface &s : surfaces) {
+		leafy = leafy || s.occlusion.size() || s.cut >= 0.0f || s.hashed;
+	}
+	const bool has_sun = p_filtered_light && leafy;
+	CrownLight crown;
+	float sun_fit[4][CrownLight::DIRS] = {};
+	Vector<uint8_t> sun_data;
+	if (has_sun) {
+		crown.build(surfaces, centre, box.size * 0.5f, SNAME("Bake plant impostor sun"));
+		crown.sun_fit(sun_fit);
+		sun_data.resize(atlas * atlas * 4);
+		memset(sun_data.ptrw(), 0, sun_data.size());
+	}
+
 	Vector<Color> rects; // Per frame: centre and half size in the frame's right and up axes.
 	rects.resize(frames * frames);
 	LocalVector<uint8_t> filled; // Texels with colour: covered, or bled into.
@@ -783,6 +865,7 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 	uint8_t *ad_ptr = albedo_data.ptrw();
 	uint8_t *nd_ptr = normal_data.ptrw();
 	uint8_t *sd_ptr = has_shade ? shade_data.ptrw() : nullptr;
+	uint8_t *su_ptr = has_sun ? sun_data.ptrw() : nullptr;
 	Color *rect_ptr = rects.ptrw();
 	// Each frame on its own worker: they write disjoint parts of the atlas.
 	auto bake_frame = [&](uint32_t p_index) {
@@ -873,6 +956,7 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 				float depth = 0.0f;
 				float vis = 0.0f;
 				float tint = 0.0f;
+				int lit[CrownLight::DIRS] = {};
 				int hits = 0;
 				for (int sy = 0; sy < SS; sy++) {
 					for (int sx = 0; sx < SS; sx++) {
@@ -885,6 +969,14 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 							vis += b.visibility;
 							tint += b.tint;
 							hits++;
+							if (su_ptr) {
+								const float qr = ((x * SS + sx + 0.5f) / hi * 2.0f - 1.0f) * half.x + mid.x;
+								const float qu = (1.0f - (y * SS + sy + 0.5f) / hi * 2.0f) * half.y + mid.y;
+								const Vector3 q = right * qr + up * qu + d * b.depth;
+								for (int k = 0; k < CrownLight::DIRS; k++) {
+									lit[k] += crown.leaf_lit(q, k);
+								}
+							}
 						}
 					}
 				}
@@ -915,6 +1007,15 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 					sd_ptr[o + 1] = uint8_t(Math::round(CLAMP(tint / float(hits), 0.0f, 1.0f) * 255.0f));
 					sd_ptr[o + 2] = uint8_t(Math::round((p_filtered_light ? spread : 1.0f) * 255.0f));
 				}
+				if (su_ptr) {
+					for (int c = 0; c < 4; c++) {
+						float v = 0.0f;
+						for (int k = 0; k < CrownLight::DIRS; k++) {
+							v += sun_fit[c][k] * float(lit[k]) / float(hits);
+						}
+						su_ptr[o + c] = uint8_t(Math::round(CLAMP(c == 0 ? v : v * 0.25f + 0.5f, 0.0f, 1.0f) * 255.0f));
+					}
+				}
 			}
 		}
 		// Bleed colour, normal and depth into the empty texels around the plant, inside the
@@ -933,7 +1034,7 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 					if (was[y * size + x]) {
 						continue;
 					}
-					int sum[10] = {};
+					int sum[14] = {};
 					int count = 0;
 					for (int k = 0; k < 4; k++) {
 						const int nx = x + (k == 0 ? -1 : (k == 1 ? 1 : 0));
@@ -953,6 +1054,9 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 							sum[8] += sd_ptr[q * 4 + 1];
 							sum[9] += sd_ptr[q * 4 + 2];
 						}
+						for (int ch = 0; ch < 4 && su_ptr; ch++) {
+							sum[10 + ch] += su_ptr[q * 4 + ch];
+						}
 						count++;
 					}
 					if (count) {
@@ -967,13 +1071,16 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 							sd_ptr[t * 4 + 1] = uint8_t(sum[8] / count);
 							sd_ptr[t * 4 + 2] = uint8_t(sum[9] / count);
 						}
+						for (int ch = 0; ch < 4 && su_ptr; ch++) {
+							su_ptr[t * 4 + ch] = uint8_t(sum[10 + ch] / count);
+						}
 						filled[t] = 1;
 					}
 				}
 			}
 		}
 		// The rest of the frame takes the plant's mean: coarse mips and their bilinear neighbours reach past the bleed.
-		int64_t mean[11] = {};
+		int64_t mean[15] = {};
 		int64_t covered = 0;
 		for (int y = 0; y < size; y++) {
 			for (int x = 0; x < size; x++) {
@@ -986,6 +1093,7 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 					mean[ch] += ch < 3 ? ad_ptr[t * 4 + ch] * a : 0;
 					mean[4 + ch] += nd_ptr[t * 4 + ch] * a;
 					mean[8 + MIN(ch, 2)] += sd_ptr && ch < 3 ? sd_ptr[t * 4 + ch] * a : 0;
+					mean[11 + ch] += su_ptr ? su_ptr[t * 4 + ch] * a : 0;
 				}
 				covered += a;
 			}
@@ -998,6 +1106,9 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 				}
 				for (int ch = 0; ch < 4; ch++) {
 					nd_ptr[t * 4 + ch] = uint8_t(mean[4 + ch] / covered);
+					if (su_ptr) {
+						su_ptr[t * 4 + ch] = uint8_t(mean[11 + ch] / covered);
+					}
 					if (ch < 3) {
 						ad_ptr[t * 4 + ch] = uint8_t(mean[ch] / covered);
 						if (sd_ptr) {
@@ -1023,6 +1134,12 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 			filter_normal_mips(albedo_img, normal_img, shade_img);
 		}
 	}
+	Ref<Image> sun_img;
+	if (has_sun) {
+		sun_img = Image::create_from_data(atlas, atlas, false, Image::FORMAT_RGBA8, sun_data);
+		sun_img->generate_mipmaps();
+		filter_sun_mips(albedo_img, sun_img);
+	}
 	filter_colour_mips(albedo_img, shade_img);
 	if (!hashed_cut) {
 		keep_coverage(albedo_img, 0.5f); // The hash keeps the mean of the alpha, which the mips are.
@@ -1037,6 +1154,10 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 	if (has_shade) {
 		mat->set_shader_parameter("impostor_shade", ImageTexture::create_from_image(shade_img));
 		mat->set_shader_parameter("has_shade", true);
+	}
+	if (has_sun) {
+		mat->set_shader_parameter("impostor_sun", ImageTexture::create_from_image(sun_img));
+		mat->set_shader_parameter("has_sun", true);
 	}
 	mat->set_shader_parameter("frames", float(frames));
 	Ref<Image> rect_img = Image::create_empty(frames, frames, false, Image::FORMAT_RGBAF);
@@ -1196,6 +1317,12 @@ uniform bool depth_offset = true; // Off: the quad's own depth (cheaper, but it 
 // crown tone the texel takes (leaves, not bark).
 uniform sampler2D impostor_shade : hint_default_white, filter_linear_mipmap, repeat_disable;
 uniform bool has_shade = false;
+#ifdef FILTERED_LIGHT
+// The share of the texel's leaves in the sun (the rest are in the shade of other leaves), linear in the direction to it
+// in the plant's space: r + 4 (gba - 0.5) . (x, y - 0.5, z).
+uniform sampler2D impostor_sun : hint_default_white, filter_linear_mipmap, repeat_disable;
+uniform bool has_sun = false;
+#endif
 uniform bool hashed_cut = false; // cut by a stable hash, each pixel kept with the chance of its coverage, not at half
 
 varying vec2 v_quad; // metres on the quad, in the plant's space
@@ -1215,6 +1342,7 @@ varying flat float v_scale;
 varying flat vec3 v_tone;
 #ifdef FILTERED_LIGHT
 varying float v_spread; // the length of the mean normal (fragment to light)
+varying vec4 v_sun; // the leaves in the sun: w + xyz . the direction to it, in view space (fragment to light)
 #endif
 
 vec3 hemi_decode(vec2 g) {
@@ -1405,6 +1533,12 @@ void fragment() {
 	vec3 n_local = normalize(n_mean);
 #ifdef FILTERED_LIGHT
 	v_spread = clamp(length(n_mean), 0.0, 1.0);
+	v_sun = vec4(0.0, 0.0, 0.0, 1.0);
+	if (has_sun) {
+		vec4 u = frame_tex(impostor_sun, v_f0, v_uv0, dx, dy) * wn.x + frame_tex(impostor_sun, v_f1, v_uv1, dx, dy) * wn.y + frame_tex(impostor_sun, v_f2, v_uv2, dx, dy) * wn.z;
+		vec3 g = u.gba * 4.0 - 2.0;
+		v_sun = vec4(mat3(VIEW_MATRIX) * (mat3(MODEL_MATRIX) * g) / length(MODEL_MATRIX[0].xyz), u.r - 0.5 * g.y);
+	}
 #endif
 	// Back light over albedo, stored as r / (r + 1) so a leaf whose translucency is far brighter than its albedo (a
 	// tree's absolute backlight colour) is not clipped.
@@ -1485,7 +1619,9 @@ void light() {
 	float band2 = 2.0 * k * k / (3.0 - k * k);
 	float filtered = 0.5 * (k - 1.0) * x + 0.3125 * (band2 - 1.0) * p2;
 	float nl = clamp(max(x, 0.0) + filtered, 0.0, 1.0);
-	vec3 lc = LIGHT_COLOR * ATTENUATION;
+	// The sun: the shadow map's own share or the crown's, whichever hides more (both hold the crown's far side).
+	float lit = LIGHT_IS_DIRECTIONAL ? min(ATTENUATION, clamp(v_sun.w + dot(v_sun.xyz, LIGHT), 0.0, 1.0)) : ATTENUATION;
+	vec3 lc = LIGHT_COLOR * lit;
 	DIFFUSE_LIGHT += lc * (nl / PI);
 	DIFFUSE_LIGHT += lc * ((1.0 - nl) / PI) * BACKLIGHT;
 	float a2 = ROUGHNESS * ROUGHNESS;
