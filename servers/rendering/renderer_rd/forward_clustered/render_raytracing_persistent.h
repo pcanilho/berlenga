@@ -31,7 +31,8 @@ namespace RendererSceneRenderImplementation {
 // stage C: the slot keeps the job and its rows, and the job is queued again each frame as stored); its records'
 // changes renew the instance's rt_generation (DEPENDENCY_CHANGED_MULTIMESH_DATA). The slot records the instance's rt_generation when written.
 // Next frame, an instance whose generation is unchanged and whose slot is still live skips planning and writing:
-// its entries stay in place and its rows stay on the GPU. Everything else (merged MultiMeshes, particles,
+// its entries stay in place and its rows stay on the GPU. A mesh instance that only moved skips them too: its entries
+// get the new transform and its rows this frame's motion index (RTTlasBuilder::_persistent_move()). Everything else (merged MultiMeshes, particles,
 // procedural and deformed instances, decals) is written each frame after the persistent ranges, as before.
 //
 // What changes outside the instance invalidates by scope:
@@ -52,6 +53,9 @@ struct RTPersistentInstances {
 		SLOT_CAPTURED = 1 << 6, // Some of those are captured: kept once their captures are planned (slot_captures_hold()).
 		SLOT_PARTS = 1 << 7, // A mesh part under MultiMesh records, rested: kept while no record of it is captured (slot_parts_hold()).
 		SLOT_PLANES = 1 << 8, // Of those, the far planes or cards of an assembly: written again once its other parts are captured.
+		SLOT_PLAIN = 1 << 9, // A mesh instance whose TLAS entries all have its own transform: one that only moved is moved in place.
+		SLOT_MIRROR = 1 << 10, // Of those, written while its transform mirrored: its facing flags hold while that stays.
+		SLOT_MOVED = 1 << 11, // Of those, has this frame's motion: moved in place next frame too, which may have none.
 	};
 
 	// What LocalVector clean holds for an instance.
@@ -60,7 +64,9 @@ struct RTPersistentInstances {
 		CLEAN_KEPT, // Neither planned nor written.
 		CLEAN_VALIDATE, // BERLENGA_PERSISTENT_VALIDATE, until the check's serial pass turns it into CLEAN_NO.
 		CLEAN_KEPT_PLANNED, // Kept, its captures planned as any (SLOT_CAPTURED).
+		CLEAN_MOVED, // Kept, its entries moved in place (SLOT_PLAIN); not planned.
 	};
+	static bool is_unplanned(uint8_t p_clean) { return p_clean == CLEAN_KEPT || p_clean == CLEAN_MOVED; }
 
 	struct Range {
 		uint32_t begin = 0;
@@ -91,6 +97,7 @@ struct RTPersistentInstances {
 
 	// By rt_index. Hot fields apart, so the per-instance check and the sweep touch little memory.
 	LocalVector<uint64_t> generations;
+	LocalVector<uint64_t> state_generations; // rt_state_generation when written.
 	LocalVector<uint32_t> stamps; // build of the last frame the slot was in the instance list.
 	LocalVector<uint16_t> flags;
 	LocalVector<Slot> slots;
@@ -105,6 +112,7 @@ struct RTPersistentInstances {
 	uint32_t build = 0; // Frames opened.
 	uint32_t enabled = 0; // Slots with SLOT_ENABLED.
 	uint32_t stamped = 0; // Enabled slots stamped this build.
+	uint32_t moved = 0; // Slots moved in place this build.
 	// Render info of the enabled slots, and of the slots written this frame (counted as they were written).
 	uint64_t enabled_instances = 0;
 	uint64_t enabled_primitives = 0;
@@ -147,6 +155,7 @@ struct RTPersistentInstances {
 	LocalVector<uint32_t> block_refs;
 	uint32_t block_refs_end = 0;
 	LocalVector<uint32_t> dirty_rows; // Persistent rows written since their last upload.
+	LocalVector<uint32_t> dirty_motion; // Of the other rows, those whose motion index alone was.
 	// GPU record jobs of the slots (stage C), queued again every frame by RenderRaytracing::_persistent_finish(). Their
 	// entries are persistent row indices; job_blas holds each level's BLAS (RenderRaytracing::MM_RECORD_LEVELS a job), so
 	// the address words can be encoded again when a BLAS moves (job_relocation_serial) and a freed one drops the slot.
@@ -606,6 +615,7 @@ struct RTPersistentInstances {
 		const uint32_t size = MAX(p_rt_index + 1, slots.size() + slots.size() / 2);
 		const uint32_t old = slots.size();
 		generations.resize(size);
+		state_generations.resize(size);
 		stamps.resize(size);
 		flags.resize(size);
 		slots.resize(size);
@@ -615,6 +625,7 @@ struct RTPersistentInstances {
 			lod_keep[i] = Vector4(0, 0, 0, Math::INF);
 			mesh_checks[i] = MeshCheck();
 			generations[i] = 0;
+			state_generations[i] = 0;
 			stamps[i] = 0;
 			flags[i] = 0;
 		}
@@ -632,10 +643,33 @@ struct RTPersistentInstances {
 
 	// check_clean without the stamp, for the parallel pass: reads only.
 	bool can_keep(uint32_t p_rt_index, uint64_t p_generation) const {
-		if (p_rt_index >= slots.size() || (flags[p_rt_index] & (SLOT_STATIC | SLOT_ENABLED | SLOT_REWRITE)) != (SLOT_STATIC | SLOT_ENABLED) ||
+		if (p_rt_index >= slots.size() || (flags[p_rt_index] & (SLOT_STATIC | SLOT_ENABLED | SLOT_REWRITE | SLOT_MOVED)) != (SLOT_STATIC | SLOT_ENABLED) ||
 				generations[p_rt_index] != p_generation) {
 			return false;
 		}
+		return _camera_and_materials_hold(p_rt_index);
+	}
+
+	// Whether an instance that can't keep its entries as they are only has to have them moved: nothing but its transform
+	// changed since they were written, or it stopped and they still have last frame's motion. Reads only, as can_keep().
+	bool can_move(uint32_t p_rt_index, uint64_t p_state_generation, const Transform3D &p_transform, bool p_mirror, const Vector3 &p_center) const {
+		if (p_rt_index >= slots.size() || (flags[p_rt_index] & (SLOT_STATIC | SLOT_ENABLED | SLOT_REWRITE | SLOT_PLAIN)) != (SLOT_STATIC | SLOT_ENABLED | SLOT_PLAIN) ||
+				state_generations[p_rt_index] != p_state_generation || ((flags[p_rt_index] & SLOT_MIRROR) != 0) != p_mirror) {
+			return false;
+		}
+		const Slot &slot = slots[p_rt_index];
+		const Vector4 &lod = lod_keep[p_rt_index];
+		if (lod.w != real_t(Math::INF)) {
+			// Its cluster LOD level holds while the camera and the box together come no nearer the next one.
+			if (slot.tlas.count == 0 || tlas[slot.tlas.begin].transform.basis != p_transform.basis ||
+					camera.distance_to(Vector3(lod.x, lod.y, lod.z)) + tlas_bounds[slot.tlas.begin].center.distance_to(p_center) >= lod.w) {
+				return false;
+			}
+		}
+		return _camera_and_materials_hold(p_rt_index);
+	}
+
+	bool _camera_and_materials_hold(uint32_t p_rt_index) const {
 		const Vector4 &lod = lod_keep[p_rt_index];
 		if (lod.w != real_t(Math::INF) && camera.distance_squared_to(Vector3(lod.x, lod.y, lod.z)) >= lod.w * lod.w) {
 			return false; // A record crosses a LOD switch distance.
@@ -664,7 +698,7 @@ struct RTPersistentInstances {
 		if (p_rt_index >= slots.size() || !(flags[p_rt_index] & SLOT_STATIC)) {
 			return 1;
 		}
-		if ((flags[p_rt_index] & (SLOT_ENABLED | SLOT_REWRITE)) != SLOT_ENABLED) {
+		if ((flags[p_rt_index] & (SLOT_ENABLED | SLOT_REWRITE | SLOT_MOVED)) != SLOT_ENABLED) {
 			return 2;
 		}
 		if (generations[p_rt_index] != p_generation) {
@@ -809,6 +843,7 @@ struct RTPersistentInstances {
 		parts_end = 0;
 		tlas_end = transparent_end = rows_end = jobs_end = cage_jobs_end = merged_end = 0;
 		dirty_rows.clear();
+		dirty_motion.clear();
 		upload_all = true;
 		changed_tlas.clear();
 		changed_transparent.clear();
