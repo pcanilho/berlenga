@@ -1,0 +1,38 @@
+# Meadow main-thread CPU (23 Dec 2026)
+
+The bamboo meadow without a renderer (headless, two 1/60 s physics steps a frame, 4 cloud cores) spent 25 ms a frame in
+physics steps and 0.5 ms in process steps (`BERLENGA_FRAME_CPU_STATS`). About 90% was one node, `LeafFall3D`: up to
+12,000 leaves, each reading the wind and integrating its flight in turn on the main thread. Every step also filled one
+buffer per leaf kind at the size of the whole budget (ten kinds of 12,000 records, 5.8 MB) and uploaded them all.
+
+## What engines do
+
+- Unity Entities: parallel jobs record changes under a sort key that does not depend on scheduling, and one thread plays
+  them back in that order, "making the playback order deterministic"
+  (https://docs.unity3d.com/Packages/com.unity.entities@1.3/manual/systems-entity-command-buffer-playback.html).
+  Read in parallel, commit in order.
+- A step whose result nobody sees need not be uploaded: rendering reads the state once a drawn frame (Fiedler, "Fix Your
+  Timestep!", 2004; no newer source changes this).
+
+## What is built
+
+- `_step_ahead()` runs on the worker pool, 128 leaves an item: the wind at each leaf, and for a leaf aloft its flight,
+  into scratch. `_step_leaf()` then runs in leaf order on the main thread with everything that needs the order: random
+  numbers, settling, lifting, slots, the litter cache. With a fire's indraft the flight stays on the main thread, and a
+  script's weather is asked there too.
+- One upload a drawn frame. Each kind's buffer holds the leaves it has, doubling when they outgrow it. The frame that
+  grows it writes last frame's leaves first, so motion vectors carry over.
+
+## Checks
+
+- Every step worked out twice, on the pool and one by one: 30 million leaf steps, none different.
+- 2,226 falling leaves of three kinds, raster, three frames: 0 px different. With TAA the old build differs from itself by
+  8 to 169 px from launch to launch while leaves are being added (unused records are never cleared); old against new differs by
+  61 to 192 px there and by 0 px once no more are added.
+
+| headless, 4 cores | before | after |
+|---|---|---|
+| physics steps a frame | 25.0 ms | 6.6 ms |
+
+The memory report (`RD_MEMORY_REPORT=60`) explains the meadow's 90 ms spike every 60 frames: four reports in each timed
+window of 240 frames, four spikes, on two launches. Leave it unset for timed runs.

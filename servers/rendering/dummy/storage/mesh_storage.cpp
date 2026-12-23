@@ -82,8 +82,15 @@ void MeshStorage::_multimesh_initialize(RID p_rid) {
 void MeshStorage::_multimesh_free(RID p_rid) {
 	DummyMultiMesh *multimesh = multimesh_owner.get_or_null(p_rid);
 	ERR_FAIL_NULL(multimesh);
-
+	// As the real servers do: the instances drawing it let go of it, instead of asking for a freed multimesh on every update.
+	multimesh->dependency.deleted_notify(p_rid);
 	multimesh_owner.free(p_rid);
+}
+
+Dependency *MeshStorage::multimesh_get_dependency(RID p_multimesh) const {
+	DummyMultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	ERR_FAIL_NULL_V(multimesh, nullptr);
+	return &multimesh->dependency;
 }
 
 void MeshStorage::_multimesh_allocate_data(RID p_multimesh, int p_instances, RSE::MultimeshTransformFormat p_transform_format, bool p_use_colors, bool p_use_custom_data, bool p_use_indirect) {
@@ -113,6 +120,7 @@ void MeshStorage::_multimesh_allocate_data(RID p_multimesh, int p_instances, RSE
 			r[xform] = r[xform + 1] = r[xform + 2] = r[xform + 3] = 1.0f;
 		}
 	}
+	multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MULTIMESH);
 }
 
 int MeshStorage::_multimesh_get_instance_count(RID p_multimesh) const {
@@ -144,7 +152,11 @@ const float *MeshStorage::_multimesh_record(RID p_multimesh, int p_index, int p_
 void MeshStorage::_multimesh_set_mesh(RID p_multimesh, RID p_mesh) {
 	DummyMultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 	ERR_FAIL_NULL(multimesh);
+	if (multimesh->mesh == p_mesh) {
+		return;
+	}
 	multimesh->mesh = p_mesh;
+	multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MESH);
 }
 
 RID MeshStorage::_multimesh_get_mesh(RID p_multimesh) const {

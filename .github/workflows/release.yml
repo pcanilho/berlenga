@@ -1,26 +1,24 @@
 name: Release (editor builds)
 
 # Builds the Windows, macOS and Linux editors and the export templates (Windows, Linux, Web,
-# Android, macOS, iOS) from main and publishes them as the latest release. Windows, Linux, the templates and the GDExtension API
+# Android, macOS, iOS) and publishes them when a version tag (v1.2.3) is pushed. Windows, Linux, the templates and the GDExtension API
 # are also built with precision=double (Large World Coordinates) as extra "-double" downloads;
 # single precision stays the default. A failed double build only leaves the double downloads out.
-# Another branch or commit can be built on demand; its zips stay workflow artifacts.
-# Runs on demand, and every Monday when main has moved since the last release.
+# A run started by hand builds any branch or commit and keeps the zips as workflow artifacts;
+# it never publishes. How to cut a release: docs/RELEASES.md.
 on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
   workflow_dispatch:
     inputs:
       ref:
         description: Branch, tag or commit to build
         default: main
         required: true
-      force:
-        description: Publish even if this commit already has a release
-        type: boolean
-        default: false
       build_only:
-        description: Build and keep the zips as workflow artifacts, publish no release
+        description: "Test build: single precision, desktop only. Untick for everything a release builds (never published)"
         type: boolean
-        default: false
+        default: true
       skip_macos:
         description: Leave the macOS build out (for when hosted macOS runners are unavailable)
         type: boolean
@@ -50,18 +48,14 @@ on:
       pgo_profile_url:
         description: "pgo_use: https URL of the trained profile zip (.pgd + .pgc files + commit.txt), on Gitea"
         default: ""
-  schedule:
-    - cron: "0 6 * * 1"
 
 # Each job asks only for what it needs.
 permissions: {}
 
-# GitHub keeps one pending run per group and cancels the one it replaces, so build-only test
-# runs get a group per commit: a test can never knock out a waiting release or another
-# commit's test (bisects queue several at once). A newer release replacing a waiting one is
-# fine, since the check job builds main as it is when it starts.
+# GitHub keeps one pending run per group and cancels the one it replaces, so every version tag
+# and every commit under test gets its own group: none can knock out another.
 concurrency:
-  group: ${{ inputs.build_only && format('release-test-{0}{1}{2}', inputs.ref, inputs.aftermath && '-aftermath' || '', (inputs.codegen && inputs.codegen != 'none') && format('-{0}', inputs.codegen) || '') || 'release' }}
+  group: ${{ github.event_name == 'push' && format('release-{0}', github.ref_name) || format('release-test-{0}{1}{2}{3}', inputs.ref, inputs.aftermath && '-aftermath' || '', (inputs.codegen && inputs.codegen != 'none') && format('-{0}', inputs.codegen) || '', !inputs.build_only && '-full' || '') }}
   cancel-in-progress: false
 
 env:
@@ -74,61 +68,56 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       sha: ${{ steps.check.outputs.sha }}
-      short: ${{ steps.check.outputs.short }}
-      publish: ${{ steps.check.outputs.publish }}
-      release: ${{ steps.check.outputs.release }}
+      label: ${{ steps.check.outputs.label }}
+      version: ${{ steps.check.outputs.version }}
+      mac_runner: ${{ steps.check.outputs.mac_runner }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ inputs.ref || 'main' }}
+          ref: ${{ inputs.ref || github.sha }}
           fetch-depth: 0
 
-      - name: Decide whether to publish
+      # version is set for a version tag only, and a release is published only when it is set.
+      # label names the files: the version, or the short commit id of a test build.
+      - name: Read the version
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
-          FORCE: ${{ inputs.force }}
-          BUILD_ONLY: ${{ inputs.build_only }}
+          TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
+          MAC_RUNNER: ${{ inputs.mac_runner || 'hosted' }}
         run: |
           sha=$(git rev-parse HEAD)
-          short=${sha:0:8}
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          echo "short=$short" >> "$GITHUB_OUTPUT"
-          latest=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName 2>/dev/null || true)
-          latest_sha=""
-          if [ -n "$latest" ]; then
-            latest_sha=$(git rev-list -n 1 "$latest" 2>/dev/null || true)
+          version=""
+          label=${sha:0:8}
+          if [ -n "$TAG" ]; then
+            version=${TAG#v}
+            label=$version
+            # A version comes from main, or from release/<major>.<minor> for a fix to an older one.
+            branch="release/${version%.*}"
+            if ! git merge-base --is-ancestor "$sha" origin/main &&
+               ! git merge-base --is-ancestor "$sha" "origin/$branch" 2>/dev/null; then
+              echo "::error::$TAG is on neither main nor $branch."
+              exit 1
+            fi
+            # "[mac-runner=self-hosted]" in the tag's message sends the Apple builds to a registered Mac.
+            tag_id=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq 'select(.object.type == "tag") | .object.sha')
+            if [ -n "$tag_id" ] && gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag_id" --jq .message | grep -qF '[mac-runner=self-hosted]'; then
+              MAC_RUNNER=self-hosted
+            fi
           fi
-          if [ "$BUILD_ONLY" = "true" ]; then
-            echo "Build only: no release."
-            echo "publish=true" >> "$GITHUB_OUTPUT"
-            echo "release=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          # Only main is released: a build of any other branch would become the latest
-          # release and move main's changelog. Off main, build the zips and stop.
-          on_main=$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$sha" --jq '.status == "identical" or .status == "behind"')
-          if [ "$on_main" != "true" ]; then
-            echo "::notice::$short is not on main: build only, no release."
-            echo "publish=true" >> "$GITHUB_OUTPUT"
-            echo "release=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          echo "release=true" >> "$GITHUB_OUTPUT"
-          if [ "$latest_sha" = "$sha" ] && [ "$FORCE" != "true" ]; then
-            echo "Latest release $latest already points at $short."
-            echo "publish=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "publish=true" >> "$GITHUB_OUTPUT"
-          fi
+          {
+            echo "sha=$sha"
+            echo "label=$label"
+            echo "version=$version"
+            echo "mac_runner=$MAC_RUNNER"
+          } >> "$GITHUB_OUTPUT"
 
   windows:
     permissions:
       contents: read
     needs: check
-    if: needs.check.outputs.publish == 'true'
     name: windows${{ matrix.precision == 'double' && ' (double)' || '' }}
     strategy:
       fail-fast: false
@@ -141,7 +130,8 @@ jobs:
     timeout-minutes: 340
     env:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
-      SHORT: ${{ needs.check.outputs.short }}
+      BERLENGA_VERSION: ${{ needs.check.outputs.version }}
+      LABEL: ${{ needs.check.outputs.label }}
       # upstream's names: precision=double builds godot.<platform>.<target>.double.<arch>
       PRECISION: ${{ matrix.precision }}
       BIN_SUFFIX: ${{ matrix.precision == 'double' && '.double' || '' }}
@@ -254,7 +244,7 @@ jobs:
       - name: Package
         shell: pwsh
         run: |
-          $short = $env:SHORT
+          $label = $env:LABEL
           $tag = $env:NAME_TAG
           $exe = "godot.windows.editor$($env:BIN_SUFFIX).x86_64.exe"
           $con = "godot.windows.editor$($env:BIN_SUFFIX).x86_64.console.exe"
@@ -264,7 +254,7 @@ jobs:
           Get-ChildItem bin -Filter *.dll | Copy-Item -Destination pkg/
           if (Test-Path bin/GFSDK_Aftermath_LICENSE.txt) { Copy-Item bin/GFSDK_Aftermath_LICENSE.txt pkg/ }
           if (Test-Path bin/commit.txt) { Copy-Item bin/*.pgd, bin/commit.txt pkg/ }
-          Compress-Archive -Path pkg/* -DestinationPath "berlenga-windows-x86_64$tag-$short.zip"
+          Compress-Archive -Path pkg/* -DestinationPath "berlenga-windows-x86_64$tag-$label.zip"
           $editor = (Get-FileHash "bin/$exe" -Algorithm SHA256).Hash
           $console = (Get-FileHash "bin/$con" -Algorithm SHA256).Hash
           "- ${exe}: $editor`n- ${con}: $console" | Set-Content "hashes-windows$tag.md"
@@ -281,20 +271,21 @@ jobs:
   macos:
     permissions:
       contents: read
-    needs: check
-    if: needs.check.outputs.publish == 'true' && !inputs.skip_macos
-    runs-on: ${{ inputs.mac_runner == 'self-hosted' && fromJSON('["self-hosted", "macOS"]') || 'macos-26' }}
+    needs: [check, phone-sdk]
+    if: ${{ !inputs.skip_macos }}
+    runs-on: ${{ needs.check.outputs.mac_runner == 'self-hosted' && fromJSON('["self-hosted", "macOS"]') || 'macos-26' }}
     timeout-minutes: 340
     env:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
-      SHORT: ${{ needs.check.outputs.short }}
+      BERLENGA_VERSION: ${{ needs.check.outputs.version }}
+      LABEL: ${{ needs.check.outputs.label }}
     steps:
       # A self-hosted Mac (a laptop) must not sleep mid-build: a sleep stalled a build for 15 min and the job was
       # cancelled (22 Dec). caffeinate holds display, idle, disk and system sleep off for 6 h from each job's start,
       # covering the job and the gap to the next one; an empty RUNNER_TRACKING_ID keeps the runner's orphan cleanup
       # from killing it when the job ends, so queued Mac jobs still find the runner awake.
       - name: Keep the Mac awake
-        if: inputs.mac_runner == 'self-hosted'
+        if: needs.check.outputs.mac_runner == 'self-hosted'
         run: |
           RUNNER_TRACKING_ID= nohup caffeinate -dimsu -t 21600 > /dev/null 2>&1 &
           pmset -g assertions | grep -i caffeinate | head -3 || true
@@ -313,13 +304,13 @@ jobs:
           restore-keys: release-macos-editor|
 
       - name: Setup Python and SCons
-        if: inputs.mac_runner != 'self-hosted'
+        if: needs.check.outputs.mac_runner != 'self-hosted'
         uses: ./.github/actions/godot-deps
 
       - name: Setup Python and SCons (self-hosted Mac)
         # setup-python's macOS installer only writes to /Users/runner/hostedtoolcache, which exists on hosted Macs
         # alone, so a self-hosted Mac uses its own python3 in a virtual environment.
-        if: inputs.mac_runner == 'self-hosted'
+        if: needs.check.outputs.mac_runner == 'self-hosted'
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet scons==4.10.1
@@ -330,12 +321,26 @@ jobs:
       - name: Setup Vulkan SDK
         run: sh misc/scripts/install_vulkan_sdk_macos.sh
 
+      - name: Flow's shader headers (from the phone-sdk job)
+        id: flow_generated
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: flow-generated
+          path: ${{ runner.temp }}/flow-generated
+
+      - name: PhysX, Blast and Flow SDKs (macOS arm64 + x86_64, CPU only)
+        uses: ./.github/actions/physx-sdk
+        with:
+          platform: macos
+          flow-generated: ${{ steps.flow_generated.outcome == 'success' && format('{0}/flow-generated', runner.temp) || '' }}
+
       - name: Build (x86_64)
-        run: scons platform=macos arch=x86_64 target=editor optimize=speed lto=none debug_symbols=no accesskit=no cache_path="$SCONS_CACHE" cache_limit=7
+        run: scons platform=macos arch=x86_64 target=editor optimize=speed lto=none debug_symbols=no accesskit=no cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
 
       - name: Build (arm64)
         if: ${{ !inputs.apple_check }}
-        run: scons platform=macos arch=arm64 target=editor optimize=speed lto=none debug_symbols=no accesskit=no cache_path="$SCONS_CACHE" cache_limit=7
+        run: scons platform=macos arch=arm64 target=editor optimize=speed lto=none debug_symbols=no accesskit=no cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
 
       - name: Save build cache
         if: always()
@@ -348,7 +353,7 @@ jobs:
       - name: Package
         if: ${{ !inputs.apple_check }}
         run: |
-          short=$SHORT
+          label=$LABEL
           lipo -create bin/godot.macos.editor.x86_64 bin/godot.macos.editor.arm64 -output bin/godot.macos.editor.universal
           cp -R misc/dist/macos_tools.app Berlenga.app
           mkdir -p Berlenga.app/Contents/MacOS
@@ -358,7 +363,7 @@ jobs:
           mkdir pkg
           mv Berlenga.app pkg/
           cp LICENSE.txt COPYRIGHT.txt pkg/
-          ditto -c -k pkg "berlenga-macos-universal-$short.zip"
+          ditto -c -k pkg "berlenga-macos-universal-$label.zip"
           echo "- Berlenga.app/Contents/MacOS/Godot (universal): $(shasum -a 256 bin/godot.macos.editor.universal | cut -d' ' -f1)" > hashes-macos.md
 
       - name: Upload
@@ -375,7 +380,6 @@ jobs:
     permissions:
       contents: read
     needs: check
-    if: needs.check.outputs.publish == 'true'
     name: linux (${{ matrix.arch }}${{ matrix.precision == 'double' && ', double' || '' }})
     strategy:
       fail-fast: false
@@ -392,7 +396,8 @@ jobs:
     timeout-minutes: 340
     env:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
-      SHORT: ${{ needs.check.outputs.short }}
+      BERLENGA_VERSION: ${{ needs.check.outputs.version }}
+      LABEL: ${{ needs.check.outputs.label }}
       PRECISION: ${{ matrix.precision }}
       BIN_SUFFIX: ${{ matrix.precision == 'double' && '.double' || '' }}
       NAME_TAG: ${{ matrix.precision == 'double' && '-double' || '' }}
@@ -434,7 +439,7 @@ jobs:
 
       - name: Package
         run: |
-          short=$SHORT
+          label=$LABEL
           bin=godot.linuxbsd.editor$BIN_SUFFIX.${{ matrix.arch }}
           strip bin/$bin
           mkdir pkg
@@ -442,7 +447,7 @@ jobs:
           # PhysX module runtime libraries (Blast, Flow), found through the editor's $ORIGIN rpath.
           cp bin/*.so pkg/ 2>/dev/null || true
           chmod +x pkg/$bin
-          (cd pkg && zip -9 -r "../berlenga-linux-${{ matrix.arch }}$NAME_TAG-$short.zip" .)
+          (cd pkg && zip -9 -r "../berlenga-linux-${{ matrix.arch }}$NAME_TAG-$label.zip" .)
           echo "- $bin: $(sha256sum bin/$bin | cut -d' ' -f1)" > hashes-linux-${{ matrix.arch }}$NAME_TAG.md
 
       - name: GDExtension API files
@@ -451,13 +456,13 @@ jobs:
         # extension_api.json says "precision": "double", for godot-cpp precision=double).
         if: matrix.arch == 'x86_64'
         run: |
-          short=$SHORT
+          label=$LABEL
           mkdir api && cd api
           ../bin/godot.linuxbsd.editor$BIN_SUFFIX.x86_64 --headless --dump-extension-api --dump-gdextension-interface
           ../bin/godot.linuxbsd.editor$BIN_SUFFIX.x86_64 --headless --dump-gdextension-interface-json
           ls extension_api.json gdextension_interface.h gdextension_interface.json
           python3 ../.github/scripts/extension_api_check.py extension_api.json || echo "::warning::extension_api.json has entries godot-rust rejects (see above)."
-          zip -9 "../berlenga-gdextension-api$NAME_TAG-$short.zip" extension_api.json gdextension_interface.h gdextension_interface.json
+          zip -9 "../berlenga-gdextension-api$NAME_TAG-$label.zip" extension_api.json gdextension_interface.h gdextension_interface.json
 
       - name: Upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -475,7 +480,6 @@ jobs:
     permissions:
       contents: read
     needs: check
-    if: needs.check.outputs.publish == 'true'
     name: template (${{ matrix.b.platform }} ${{ matrix.b.arch }} ${{ matrix.b.target }}${{ matrix.precision == 'double' && ' double' || '' }})
     strategy:
       fail-fast: false
@@ -493,6 +497,7 @@ jobs:
     timeout-minutes: 340
     env:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
+      BERLENGA_VERSION: ${{ needs.check.outputs.version }}
       PRECISION: ${{ matrix.precision }}
       BIN_SUFFIX: ${{ matrix.precision == 'double' && '.double' || '' }}
       # each precision's templates go to their own folder; the publish job packs one .tpz each
@@ -577,7 +582,7 @@ jobs:
     permissions:
       contents: read
     needs: check
-    if: needs.check.outputs.publish == 'true' && (!inputs.build_only || inputs.platform_templates)
+    if: (!inputs.build_only || inputs.platform_templates)
     name: template (web ${{ matrix.target }}${{ matrix.v.threads == 'no' && ' nothreads' || '' }}${{ matrix.v.dlink == 'yes' && ' dlink' || '' }}${{ matrix.precision == 'double' && ' double' || '' }})
     strategy:
       fail-fast: false
@@ -600,6 +605,7 @@ jobs:
     timeout-minutes: 240
     env:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
+      BERLENGA_VERSION: ${{ needs.check.outputs.version }}
       # Godot's minimum is 4.0.0; this is the version upstream's web CI builds with.
       EM_VERSION: 4.0.11
       TPL_DIR: tpl/templates${{ matrix.precision == 'double' && '-double' || '' }}
@@ -659,13 +665,13 @@ jobs:
 
   phone-sdk:
     # The Android PhysX, Blast and Flow SDKs, once, for every android-libs leg (through the SDK cache), and
-    # Flow's shader headers for the iOS template (Flow's shader build runs on Linux only).
+    # Flow's shader headers for the macOS and iOS builds (Flow's shader build runs on Linux only).
     permissions:
       contents: read
     needs: check
-    if: needs.check.outputs.publish == 'true' && (!inputs.build_only || inputs.platform_templates || inputs.apple_check)
+    if: (!inputs.build_only || inputs.platform_templates || inputs.apple_check || !inputs.skip_macos)
     name: PhysX SDKs (Android) and Flow shader headers
-    # Without it the Android legs build the SDKs themselves and iOS ships without Flow.
+    # Without it the Android legs build the SDKs themselves and macOS and iOS ship without Flow.
     continue-on-error: true
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -696,7 +702,7 @@ jobs:
     permissions:
       contents: read
     needs: [check, phone-sdk]
-    if: needs.check.outputs.publish == 'true' && (!inputs.build_only || inputs.platform_templates)
+    if: (!inputs.build_only || inputs.platform_templates)
     name: template (android ${{ matrix.target }}${{ matrix.precision == 'double' && ' double' || '' }})
     strategy:
       fail-fast: false
@@ -708,6 +714,7 @@ jobs:
     timeout-minutes: 340
     env:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
+      BERLENGA_VERSION: ${{ needs.check.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -769,7 +776,7 @@ jobs:
     permissions:
       contents: read
     needs: [check, android-libs]
-    if: always() && needs.check.outputs.publish == 'true' && (!inputs.build_only || inputs.platform_templates)
+    if: always() && needs.check.result == 'success' && (!inputs.build_only || inputs.platform_templates)
     name: template (android pack${{ matrix.precision == 'double' && ' double' || '' }})
     strategy:
       fail-fast: false
@@ -779,6 +786,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
+      BERLENGA_VERSION: ${{ needs.check.outputs.version }}
       TPL_DIR: tpl/templates${{ matrix.precision == 'double' && '-double' || '' }}
     steps:
       - name: Checkout
@@ -837,24 +845,25 @@ jobs:
     permissions:
       contents: read
     needs: [check, phone-sdk]
-    if: needs.check.outputs.publish == 'true' && !inputs.skip_macos && (!inputs.build_only || inputs.platform_templates || inputs.apple_check)
+    if: ${{ !inputs.skip_macos && (!inputs.build_only || inputs.platform_templates || inputs.apple_check) }}
     name: template (${{ matrix.platform }})
     strategy:
       fail-fast: false
       matrix:
         platform: ${{ fromJSON(inputs.apple_check && '["ios"]' || '["macos", "ios"]') }}
     # Single precision only: hosted macOS runners are scarce for this repository.
-    runs-on: ${{ inputs.mac_runner == 'self-hosted' && fromJSON('["self-hosted", "macOS"]') || 'macos-26' }}
+    runs-on: ${{ needs.check.outputs.mac_runner == 'self-hosted' && fromJSON('["self-hosted", "macOS"]') || 'macos-26' }}
     timeout-minutes: 340
     env:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
+      BERLENGA_VERSION: ${{ needs.check.outputs.version }}
     steps:
       # A self-hosted Mac (a laptop) must not sleep mid-build: a sleep stalled a build for 15 min and the job was
       # cancelled (22 Dec). caffeinate holds display, idle, disk and system sleep off for 6 h from each job's start,
       # covering the job and the gap to the next one; an empty RUNNER_TRACKING_ID keeps the runner's orphan cleanup
       # from killing it when the job ends, so queued Mac jobs still find the runner awake.
       - name: Keep the Mac awake
-        if: inputs.mac_runner == 'self-hosted'
+        if: needs.check.outputs.mac_runner == 'self-hosted'
         run: |
           RUNNER_TRACKING_ID= nohup caffeinate -dimsu -t 21600 > /dev/null 2>&1 &
           pmset -g assertions | grep -i caffeinate | head -3 || true
@@ -873,13 +882,13 @@ jobs:
           restore-keys: release-${{ matrix.platform }}-templates|
 
       - name: Setup Python and SCons
-        if: inputs.mac_runner != 'self-hosted'
+        if: needs.check.outputs.mac_runner != 'self-hosted'
         uses: ./.github/actions/godot-deps
 
       - name: Setup Python and SCons (self-hosted Mac)
         # setup-python's macOS installer only writes to /Users/runner/hostedtoolcache, which exists on hosted Macs
         # alone, so a self-hosted Mac uses its own python3 in a virtual environment.
-        if: inputs.mac_runner == 'self-hosted'
+        if: needs.check.outputs.mac_runner == 'self-hosted'
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet scons==4.10.1
@@ -892,24 +901,22 @@ jobs:
 
       - name: Flow's shader headers (from the phone-sdk job)
         id: flow_generated
-        if: matrix.platform == 'ios'
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: flow-generated
           path: ${{ runner.temp }}/flow-generated
 
-      - name: PhysX, Blast and Flow SDKs (iOS arm64, CPU only)
-        if: matrix.platform == 'ios'
+      - name: PhysX, Blast and Flow SDKs (CPU only; iOS arm64, macOS arm64 + x86_64)
         uses: ./.github/actions/physx-sdk
         with:
-          platform: ios
+          platform: ${{ matrix.platform }}
           flow-generated: ${{ steps.flow_generated.outcome == 'success' && format('{0}/flow-generated', runner.temp) || '' }}
 
       - name: Build
         run: |
-          # PHYSX_SCONS_ARGS is set for iOS only; the module builds into the arm64 device
-          # library, not the simulators (modules/godot_physx/config.py).
+          # The module builds into both macOS arches and the iOS arm64 device library, not
+          # the iOS simulators (modules/godot_physx/config.py).
           common="optimize=speed lto=none debug_symbols=no cache_path=$SCONS_CACHE cache_limit=7 ${PHYSX_SCONS_ARGS:-}"
           # iOS: the ASTC and EAC encoders, for scanned textures compressed on the device (scan_texture_bc7.h).
           mobile_enc="astcenc_export_templates=yes etcpak_export_templates=yes"
@@ -934,7 +941,7 @@ jobs:
               # Simulator slices only on hosted Macs: on a self-hosted laptop they cost 4 of 12 Apple builds (about
               # 2 h) and only matter for running an export in Xcode's simulator. The bundle step copies the slices
               # it finds, so device exports work without them.
-              if [ "${{ inputs.mac_runner }}" != self-hosted ]; then
+              if [ "${{ needs.check.outputs.mac_runner }}" != self-hosted ]; then
                 scons platform=ios arch=arm64 ios_simulator=yes target=$t $common $mobile_enc
                 scons platform=ios arch=x86_64 ios_simulator=yes target=$t $common $mobile_enc
               fi
@@ -968,7 +975,7 @@ jobs:
     # Windows is required; a failed macOS or Linux build only leaves that zip out, and a
     # failed Windows or Linux export template leaves the templates out. A failed Web, Android,
     # macOS or iOS template only leaves that platform out of the .tpz.
-    if: always() && needs.check.outputs.publish == 'true' && needs.check.outputs.release == 'true' && needs.windows.result == 'success'
+    if: always() && needs.check.outputs.version != '' && needs.windows.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -986,13 +993,13 @@ jobs:
 
       - name: Pack the export templates
         env:
-          SHORT: ${{ needs.check.outputs.short }}
+          LABEL: ${{ needs.check.outputs.label }}
           SHA: ${{ needs.check.outputs.sha }}
         run: |
           # The editor installs templates for the version they name, which must match its own;
           # a double build names itself <version>.double, so its templates get their own folder.
           mkdir -p /tmp/built && git show "$SHA:version.py" > /tmp/built/version.py
-          version=$(python3 -c "import sys; sys.path.insert(0, '/tmp/built'); import version as v; n = '%d.%d' % (v.major, v.minor) + ('.%d' % v.patch if v.patch else ''); print(n + '.' + v.status + v.module_config)")
+          version=$(python3 -c "import sys; sys.path.insert(0, '/tmp/built'); import version as v; n = '%d.%d' % (v.major, v.minor) + ('.%d' % v.patch if v.patch else ''); print(n + '.' + v.status + v.module_config + '.berlenga-$LABEL')")
           expected="windows_release_x86_64.exe windows_debug_x86_64.exe linux_release.x86_64 linux_debug.x86_64 linux_release.arm64 linux_debug.arm64"
           # One .tpz per platform group, so a download holds only what it exports to: the core
           # (Windows and Linux, with the PhysX libraries) and one each for Web, Android, macOS
@@ -1018,7 +1025,7 @@ jobs:
                 *) files=(); [ -f "$dir/$group.zip" ] && files=("$dir/$group.zip") ;;
               esac
               if [ ${#files[@]} -gt 0 ]; then
-                pack "berlenga-export-templates-$group$tag-$SHORT.tpz" "$ver" "${files[@]}"
+                pack "berlenga-export-templates-$group$tag-$LABEL.tpz" "$ver" "${files[@]}"
                 rm -f "${files[@]}"
               fi
             done
@@ -1028,7 +1035,7 @@ jobs:
             if [ -n "$missing" ]; then
               echo "::warning::Windows and Linux export templates ($precision) incomplete, missing:$missing; this release has no $precision core templates."
             else
-              pack "berlenga-export-templates$tag-$SHORT.tpz" "$ver" "$dir"/*
+              pack "berlenga-export-templates$tag-$LABEL.tpz" "$ver" "$dir"/*
             fi
             rm -rf "$dir"
           done
@@ -1037,12 +1044,11 @@ jobs:
         id: publish
         env:
           GH_TOKEN: ${{ github.token }}
-          SHORT: ${{ needs.check.outputs.short }}
+          LABEL: ${{ needs.check.outputs.label }}
           SHA: ${{ needs.check.outputs.sha }}
           ATTEMPT: ${{ github.run_attempt }}
         run: |
-          short=$SHORT
-          tag="build-$short"
+          tag="v$LABEL"
           # the changelog as built: its Unreleased entries are this release's notes
           git show "$SHA:CHANGELOG.md" > released-changelog.md 2>/dev/null || printf '# Changelog\n\n## Unreleased\n' > released-changelog.md
           # and the entry files it was built with
@@ -1051,7 +1057,7 @@ jobs:
             git archive "$SHA" changelog.d | tar -x -C released
           fi
           python3 .github/scripts/changelog.py notes released-changelog.md released/changelog.d > changes.md
-          python3 .github/scripts/release_notes.py changes.md dist "$short" "$GITHUB_REPOSITORY" > notes.md
+          python3 .github/scripts/release_notes.py changes.md dist "$LABEL" "$SHA" "$GITHUB_REPOSITORY" > notes.md
 
           # Builds that never got a runner (macOS when GitHub's hosted capacity is short):
           # release-retry.yml re-runs them, so while attempts remain the release waits as a
@@ -1067,8 +1073,8 @@ jobs:
             exit 0
           fi
           if [ -z "$state" ]; then
-            gh release create "$tag" "${files[@]}" --repo "$GITHUB_REPOSITORY" --target "$SHA" \
-              --title "build $short (editor)" --notes-file notes.md --generate-notes --draft
+            gh release create "$tag" "${files[@]}" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "Berlenga $LABEL" --notes-file notes.md --generate-notes --draft
           else
             gh release upload "$tag" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
             gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$tag" -f target_commitish="$SHA" --jq .body > generated.md
@@ -1080,25 +1086,29 @@ jobs:
             exit 0
           fi
           [ -n "$unstarted" ] && echo "Publishing without: $unstarted (no runner after $ATTEMPT attempts)."
-          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          # A fix to an older version must not become the latest download.
+          newest=$({ echo "$tag"; gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate \
+            --jq '.[] | select(.draft or .prerelease | not) | .tag_name | select(test("^v[0-9]+[.][0-9]+[.][0-9]+$"))'; } | sort -V | tail -1)
+          latest=false; [ "$newest" = "$tag" ] && latest=true
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest=$latest
           echo "published=true" >> "$GITHUB_OUTPUT"
 
       - name: Move the released entries in CHANGELOG.md
         if: steps.publish.outputs.published == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          SHORT: ${{ needs.check.outputs.short }}
+          LABEL: ${{ needs.check.outputs.label }}
         run: |
           # Main may move while this runs (a merge, another release): retry on the new main.
           remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           for attempt in 1 2 3 4 5; do
-            python3 .github/scripts/changelog.py move released-changelog.md "build-$SHORT" "$(date -u +%F)" released/changelog.d
+            python3 .github/scripts/changelog.py move released-changelog.md "v$LABEL" "$(date -u +%F)" released/changelog.d
             git add -A -- CHANGELOG.md changelog.d
             if git diff --cached --quiet; then
               exit 0
             fi
             git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-              commit -q -m "Changelog: build-$SHORT"
+              commit -q -m "Changelog: v$LABEL"
             if git push "$remote" HEAD:main; then
               exit 0
             fi
@@ -1109,23 +1119,17 @@ jobs:
           echo "::error::Could not push the changelog move to main."
           exit 1
 
-      # Keep the newest three published build-* releases; delete drafts and older releases with their tags
-      # (Paulo, 22 Dec: old builds are not needed, and each carries several GB of assets). The site's What's new
-      # then lists the builds still released.
-      - name: Trim old releases
+      # Version tags are kept for good. The builds named after a commit (build-*), published until the
+      # first version, go with their tags; once none are left this finds nothing.
+      - name: Remove the commit builds
         if: steps.publish.outputs.published == 'true' && !cancelled()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate \
-            --jq '.[] | select(.tag_name | startswith("build-")) | [.id, .tag_name, .draft, .created_at] | @tsv' |
-            sort -t$'\t' -k4,4r > releases.tsv
-          kept=0
-          while IFS=$'\t' read -r id tag draft created; do
-            if [ "$draft" = false ] && [ "$kept" -lt 3 ]; then
-              kept=$((kept + 1)); echo "keep $tag"; continue
-            fi
-            echo "delete $tag (draft=$draft, $created)"
-            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id" || echo "::warning::could not delete release $tag"
+            --jq '.[] | select(.tag_name | startswith("build-")) | [.id, .tag_name] | @tsv' > releases.tsv
+          while IFS=$'\t' read -r id tag; do
+            echo "delete $tag"
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id" || { echo "::warning::could not delete release $tag"; continue; }
             gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" 2>/dev/null || true
           done < releases.tsv

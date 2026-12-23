@@ -198,6 +198,12 @@ public:
 	virtual void multimesh_mark_buffer_rd_changed(RID p_multimesh);
 	virtual void multimesh_set_buffer_range(RID p_multimesh, int p_first_instance, const Vector<float> &p_buffer);
 	virtual void multimesh_set_shadow_thinning(RID p_multimesh, float p_blade_width, float p_keep_min) {} // GPU-driven cull only (RD)
+	// Baked bone animation for crowds (docs/ideas/mobile-animated-crowds.md): RenderingDevice renderers only.
+	virtual void multimesh_set_baked_animation(RID p_multimesh, int p_bone_count, const Vector<float> &p_frames, const Vector<float> &p_clips, const AABB &p_bounds) {}
+	virtual void multimesh_set_animated_instances(RID p_multimesh, const Vector<float> &p_instances) {}
+	virtual void multimesh_set_animation_time(RID p_multimesh, double p_time) {}
+	virtual double multimesh_get_animation_time(RID p_multimesh) const { return 0.0; }
+	virtual void multimesh_set_animation_speed(RID p_multimesh, float p_speed) {}
 	virtual void multimesh_set_bones_per_instance(RID p_multimesh, int p_bones);
 	virtual int multimesh_get_bones_per_instance(RID p_multimesh) const;
 	virtual void multimesh_set_rt_instanced(RID p_multimesh, bool p_instanced);

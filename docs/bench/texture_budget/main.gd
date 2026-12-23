@@ -13,6 +13,9 @@
 #   --max-lod=N      the coarsest mip a streamed texture drops to (streaming max_lod; default 3, 512 px of 4K).
 #                    6 lets textures nothing samples fall to 64 px, so a poster seen only in the mirror shows
 #                    whether the path tracer's own requests keep its mips
+#   --turn=S         look straight up for S seconds after streaming settled, then back: prints the resident bytes
+#                    before, away and back, and the frames until every texture is whole again. The budget only
+#                    lowers textures no view has read for keep_visible_ms, so a still camera never shows it at work
 # The camera looks at a floor and a wall close by and a block far away, and at a mirror that shows a poster
 # behind the camera (only the path tracer sees it), beside alpha-tested leaf cards (any-hit reads the base
 # level). Prints video memory, the streamer's resident bytes, and each texture's resident size. With
@@ -28,6 +31,8 @@ var level := -1
 var budget := 0
 var spp := 4
 var frames := 30
+var turn := 0.0
+var cam: Camera3D
 var textures := {}
 
 
@@ -47,6 +52,8 @@ func _ready() -> void:
 			spp = int(a.substr(6))
 		elif a.begins_with("--frames="):
 			frames = int(a.substr(9))
+		elif a.begins_with("--turn="):
+			turn = float(a.substr(7))
 		elif a == "--pin":
 			ProjectSettings.set_setting("rendering/textures/streaming/max_lod", 0)
 		elif a.begins_with("--max-lod="):
@@ -120,7 +127,7 @@ func _build() -> void:
 	var we := WorldEnvironment.new()
 	we.environment = env
 	add_child(we)
-	var cam := Camera3D.new()
+	cam = Camera3D.new()
 	cam.fov = 60
 	add_child(cam)
 	cam.look_at_from_position(Vector3(0, 1.6, 2.0), Vector3(0.2, 1.0, -3.0))
@@ -128,6 +135,45 @@ func _build() -> void:
 
 func _streaming() -> Object:
 	return Engine.get_singleton("TextureStreaming") if Engine.has_singleton("TextureStreaming") else null
+
+
+func _resident(ts: Object) -> float:
+	return int(ts.call("get_memory_budget_bytes_used")) / 1.0e6
+
+
+# Resident size of every texture, for telling when the view is whole again.
+func _sizes() -> PackedInt32Array:
+	var sizes := PackedInt32Array()
+	var dev := RenderingServer.get_rendering_device()
+	for n in NAMES:
+		var rd := RenderingServer.texture_get_rd_texture(textures[n].get_rid())
+		sizes.push_back(dev.texture_get_format(rd).width if dev and rd.is_valid() else 0)
+	return sizes
+
+
+func _turn(ts: Object) -> void:
+	var before := _sizes()
+	var view := cam.global_transform
+	print("turn: resident before %.1f MB %s" % [_resident(ts), before])
+	cam.rotation_degrees = Vector3(90, 0, 0)
+	var from := Time.get_ticks_msec()
+	var lowest := _resident(ts)
+	while Time.get_ticks_msec() - from < turn * 1000.0:
+		await RenderingServer.frame_post_draw
+		lowest = minf(lowest, _resident(ts))
+	print("turn: resident away %.1f MB (lowest %.1f) %s" % [_resident(ts), lowest, _sizes()])
+	cam.global_transform = view
+	from = Time.get_ticks_msec()
+	var waited := 0
+	var whole := false
+	while waited < 600 and not whole:
+		await RenderingServer.frame_post_draw
+		waited += 1
+		var now := _sizes()
+		whole = true
+		for i in now.size():
+			whole = whole and now[i] >= before[i]
+	print("turn: back, %s after %d frames, %d ms, resident %.1f MB %s" % ["whole" if whole else "NOT WHOLE", waited, Time.get_ticks_msec() - from, _resident(ts), _sizes()])
 
 
 func _run() -> void:
@@ -145,6 +191,8 @@ func _run() -> void:
 			await ts.flush_completed
 			for i in 20:
 				await RenderingServer.frame_post_draw
+	if turn > 0.0 and ts:
+		await _turn(ts)
 	for i in frames:
 		await RenderingServer.frame_post_draw
 	print("video memory: %.1f MB" % (RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_VIDEO_MEM_USED) / 1.0e6))

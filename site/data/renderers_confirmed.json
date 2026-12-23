@@ -1,4 +1,5 @@
 {
+"characters#animated-crowds": "YYYN",
 "characters#foot-placement": "YYYY",
 "characters#gaze": "YYYY",
 "characters#resting-off-screen": "YYYY",
@@ -145,6 +146,7 @@
 "open-worlds#streamed-placement": "YYYY",
 "open-worlds#streaming-sources": "YYYY",
 "open-worlds#texture-streaming": "YYYN",
+"open-worlds#two-state-micromaps-for-sky-rays": "YNNN",
 "open-worlds#world-cache": "YYYY",
 "open-worlds#world-partition": "YYYY",
 "physics#blast-materials": "YYYY",
@@ -240,6 +242,7 @@
 "snow#deep-snow": "YYYY",
 "snow#deep-snow-on-the-gpu": "YYYN",
 "snow#dirty-snow": "YYYY",
+"snow#edges-of-an-edit": "YYYY",
 "snow#exact-path-traced-sparkle": "YNNN",
 "snow#falling-snow": "YYYY",
 "snow#fine-detail-kept-in-the-wide-snow-map": "YYYY",

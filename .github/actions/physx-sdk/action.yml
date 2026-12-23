@@ -3,11 +3,11 @@ description: Builds (or restores from cache) the PhysX 5, Blast and Flow SDKs fo
 
 inputs:
   platform:
-    description: "Target platform: host (Windows/Linux, the default), android or ios (arm64, CPU only)."
+    description: "Target platform: host (Windows/Linux, the default), android, ios (arm64) or macos (arm64 + x86_64); the last three are CPU only."
     required: false
     default: host
   flow-generated:
-    description: "iOS only: Flow's generated shader headers from a Linux Flow build (the android build leaves them in physx-sdk/flow/_generated/linux-x86_64/release). Empty builds iOS without Flow."
+    description: "iOS and macOS: Flow's generated shader headers from a Linux Flow build (the android build leaves them in physx-sdk/flow/_generated/linux-x86_64/release). Empty builds them without Flow."
     required: false
     default: ""
 
@@ -31,7 +31,7 @@ runs:
 
     - uses: ./.github/actions/apt-update
       if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'Linux'
-    - name: Build PhysX, Blast and Flow (Android / iOS)
+    - name: Build PhysX, Blast and Flow (Android / iOS / macOS)
       if: steps.cache.outputs.cache-hit != 'true' && inputs.platform != 'host'
       shell: bash
       run: |
@@ -52,7 +52,7 @@ runs:
         fi
         mkdir -p "$RUNNER_TEMP/boostinc" && ln -sfn "$boost" "$RUNNER_TEMP/boostinc/boost"
         # Flow's shader headers come from its Linux build: the Android build makes them,
-        # iOS takes them from there (inputs.flow-generated) or goes without Flow.
+        # iOS and macOS take them from there (inputs.flow-generated) or go without Flow.
         flow=()
         if [ "${{ inputs.platform }}" = android ]; then
           flow=(--flow)
@@ -108,11 +108,13 @@ runs:
           if [ -d "$d/include" ]; then blast="$d"; break; fi
         done
         if [ "${{ inputs.platform }}" != host ]; then
-          physx="$root/physx/install/${{ inputs.platform }}-arm64-godot/PhysX"
-          blast="$root/blast/_build/${{ inputs.platform }}-arm64/release/blast-sdk"
+          # build_physx.py's layout: <platform>-arm64 for phones, macos (both CPUs) for macOS.
+          if [ "${{ inputs.platform }}" = macos ]; then out=macos; preset=macos-godot; else out="${{ inputs.platform }}-arm64"; preset="$out-godot"; fi
+          physx="$root/physx/install/$preset/PhysX"
+          blast="$root/blast/_build/$out/release/blast-sdk"
           args="physx_sdk=$physx"
           if [ -d "$blast/include" ]; then args="$args blast_sdk=$blast"; fi
-          if [ -f "$root/flow/_build/${{ inputs.platform }}-arm64/release/libnvflow_static.a" ]; then args="$args flow_sdk=$root/flow"; fi
+          if [ -f "$root/flow/_build/$out/release/libnvflow_static.a" ]; then args="$args flow_sdk=$root/flow"; fi
           echo "PhysX scons arguments: $args"
           echo "PHYSX_SCONS_ARGS=$args" >> "$GITHUB_ENV"
           exit 0

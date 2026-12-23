@@ -30,6 +30,7 @@
 
 #include "utilities.h"
 
+#include "core/os/frame_cpu_stats.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
 #include "servers/rendering/renderer_rd/pipeline_hash_map_rd.h"
 #include "servers/rendering/renderer_rd/environment/gi.h"
@@ -251,10 +252,24 @@ String Utilities::get_captured_timestamp_name(uint32_t p_index) const {
 /* MISC */
 
 void Utilities::update_dirty_resources() {
-	MaterialStorage::get_singleton()->_update_global_shader_uniforms(); //must do before materials, so it can queue them for update
-	MaterialStorage::get_singleton()->_update_queued_materials();
-	MeshStorage::get_singleton()->_update_dirty_multimeshes();
-	MeshStorage::get_singleton()->_update_dirty_skeletons();
+	{
+		FRAME_CPU_SCOPE(SETUP_RES_GLOBALS);
+		MaterialStorage::get_singleton()->_update_global_shader_uniforms(); //must do before materials, so it can queue them for update
+	}
+	{
+		FRAME_CPU_SCOPE(SETUP_RES_MATERIALS);
+		MaterialStorage::get_singleton()->_update_queued_materials();
+	}
+	{
+		FRAME_CPU_SCOPE(SETUP_RES_MULTIMESHES);
+		MeshStorage::get_singleton()->_update_dirty_multimeshes();
+		MeshStorage::get_singleton()->_update_animated_multimeshes();
+	}
+	{
+		FRAME_CPU_SCOPE(SETUP_RES_SKELETONS);
+		MeshStorage::get_singleton()->_update_dirty_skeletons();
+	}
+	FRAME_CPU_SCOPE(SETUP_RES_ATLASES);
 	TextureStorage::get_singleton()->update_decal_atlas();
 	TextureStorage::get_singleton()->update_area_light_atlas();
 }

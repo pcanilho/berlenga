@@ -37,7 +37,11 @@ NDK toolchain (ANDROID_NDK_ROOT, or ANDROID_HOME/ndk/<version Godot asks for>)
 or Xcode's iOS SDK (on a Mac). --blast then builds Blast's four libraries as
 static archives with build_blast_plain.py, and --flow builds Flow as one static
 archive with build_flow_plain.py (shader headers from a Linux Flow build, see
---flow-generated). --gpu is desktop only.
+--flow-generated). --gpu is Windows and Linux only.
+
+--platform macos builds the same static CPU SDK, Blast and Flow on a Mac for
+both CPUs of Godot's universal build (arm64 and x86_64): PhysX into
+bin/linux.<aarch64|x86_64>, Blast and Flow as universal archives.
 
     python modules/godot_physx/misc/build_physx.py --platform android --blast
     scons platform=android arch=arm64 target=template_release physx_sdk=<printed> blast_sdk=<printed>
@@ -85,12 +89,12 @@ def main():
     ap.add_argument(
         "--flow-generated",
         metavar="DIR",
-        help="with --platform android|ios --flow: Flow's generated shader headers (flow/_generated/<host>/release) "
+        help="with --platform android|ios|macos --flow: Flow's generated shader headers (flow/_generated/<host>/release) "
         "from a Windows or Linux build; default: build them here with flow/build.sh (Linux hosts only)",
     )
     ap.add_argument(
         "--platform",
-        choices=["windows", "linuxbsd", "android", "ios"],
+        choices=["windows", "linuxbsd", "macos", "android", "ios"],
         default="windows" if os.name == "nt" else "linuxbsd",
         help="target platform / scons platform= value (default: autodetected from the host)",
     )
@@ -104,11 +108,14 @@ def main():
     ap.add_argument("--config", default="release", choices=["release", "checked", "profile", "debug"])
     args = ap.parse_args()
 
-    mobile = args.platform in ("android", "ios")
+    # Static CPU-only builds through the SDK's Linux CMake files (no NVIDIA preset for these).
+    mobile = args.platform in ("android", "ios", "macos")
     if mobile and args.gpu:
-        sys.exit("--gpu is desktop only (CUDA); Android and iOS are CPU only")
+        sys.exit("--gpu needs CUDA (Windows and Linux); Android, iOS and macOS are CPU only")
 
-    if mobile:
+    if args.platform == "macos":
+        preset_base = "macos-godot"
+    elif mobile:
         preset_base = args.platform + "-arm64-godot"
         preset_file = None
     elif args.platform == "windows":
@@ -160,7 +167,7 @@ def main():
             print("applied patch: " + name)
 
     if mobile:
-        build_mobile(args, src, physx, preset)
+        build_static(args, src, physx, preset)
         return
 
     # Install the Godot-tuned preset.
@@ -313,111 +320,141 @@ def _android_ndk():
     return ndk
 
 
-def build_mobile(args, src, physx, preset):
-    """Cross-build the CPU-only static PhysX SDK (and Blast) for Android / iOS arm64.
+def _xcrun(sdk, *what):
+    return subprocess.check_output(["xcrun", "--sdk", sdk] + list(what), text=True).strip()
 
-    PhysX 5's generator only knows Windows and Linux presets. Android's bionic
-    is close enough to Linux, and iOS reuses PhysX's Apple (macOS) code paths,
-    so both build from the SDK's Linux CMake files with a cross toolchain.
-    PhysX names the output folder after the CPU: bin/linux.aarch64/<config>.
-    """
-    build_dir = os.path.join(physx, "compiler", preset + "-" + args.config)
-    sdk = os.path.join(physx, "install", preset, "PhysX")
-    if os.path.isdir(build_dir):
-        shutil.rmtree(build_dir)
-    os.makedirs(build_dir)
 
-    cmake = [
-        "cmake",
-        os.path.join(physx, "compiler", "public"),
-        "-G",
-        "Ninja" if shutil.which("ninja") else "Unix Makefiles",
-        "--no-warn-unused-cli",
-        "-DTARGET_BUILD_PLATFORM=linux",
-        "-DPX_OUTPUT_ARCH=arm",
-        "-DPHYSX_ROOT_DIR=" + physx,
-        "-DPX_OUTPUT_LIB_DIR=" + physx,
-        "-DPX_OUTPUT_BIN_DIR=" + physx,
-        "-DCMAKE_BUILD_TYPE=" + args.config,
-        "-DCMAKE_INSTALL_PREFIX=" + sdk,
-        # Same switches as the desktop Godot presets (physx_presets/*-godot.xml).
-        "-DPX_BUILDSNIPPETS=False",
-        "-DPX_BUILDPVDRUNTIME=False",
-        "-DPX_GENERATE_STATIC_LIBRARIES=True",
-        "-DPX_CMAKE_SUPPRESS_REGENERATION=True",
-        "-DPX_GENERATE_GPU_PROJECTS=False",
-        "-DPX_FLOAT_POINT_PRECISE_MATH=False",
-    ]
-    blast_env = os.environ.copy()
+def _static_slices(args):
+    """One entry per CPU slice to build: (arch, PhysX CPU folder name, extra CMake args, C++ compiler, ar, C++ flags)."""
     if args.platform == "android":
         ndk = _android_ndk()
+        tc_host = "windows-x86_64" if os.name == "nt" else ("darwin-x86_64" if sys.platform == "darwin" else "linux-x86_64")
+        tc = os.path.join(ndk, "toolchains", "llvm", "prebuilt", tc_host, "bin")
         # API 24 = Godot's minimum Android SDK (platform/android/detect.py). The STL matches the engine's
         # (platform/android/SCsub ships libc++_shared.so); static PhysX archives only take its headers.
-        cmake += [
+        cmake = [
             "-DCMAKE_TOOLCHAIN_FILE=" + os.path.join(ndk, "build", "cmake", "android.toolchain.cmake"),
             "-DANDROID_ABI=arm64-v8a",
             "-DANDROID_PLATFORM=android-24",
             "-DANDROID_STL=c++_shared",
         ]
-        tc = os.path.join(ndk, "toolchains", "llvm", "prebuilt", "linux-x86_64" if os.name != "nt" else "windows-x86_64", "bin")
-        if sys.platform == "darwin":
-            tc = os.path.join(ndk, "toolchains", "llvm", "prebuilt", "darwin-x86_64", "bin")
-        blast_cxx = os.path.join(tc, "aarch64-linux-android24-clang++")
-        blast_ar = os.path.join(tc, "llvm-ar")
-        blast_flags = ""
-    else:
-        if sys.platform != "darwin":
-            sys.exit("--platform ios needs a Mac with Xcode (the iOS SDK only ships with Xcode)")
+        return [("arm64", "aarch64", cmake, os.path.join(tc, "aarch64-linux-android24-clang++"), os.path.join(tc, "llvm-ar"), "")]
+    if sys.platform != "darwin":
+        sys.exit("--platform %s needs a Mac with Xcode" % args.platform)
+    if args.platform == "ios":
+        sysroot = _xcrun("iphoneos", "--show-sdk-path")
         # Godot's iOS minimum (platform/ios/detect.py -miphoneos-version-min).
-        cmake += [
+        cmake = [
             "-DCMAKE_SYSTEM_NAME=iOS",
             "-DCMAKE_OSX_SYSROOT=iphoneos",
             "-DCMAKE_OSX_ARCHITECTURES=arm64",
-            # CMake leaves the processor empty when cross-compiling to iOS; the SDK's Linux
-            # scripts pick the arm64 paths (bin/linux.aarch64, NEON flags) from it.
-            "-DCMAKE_SYSTEM_PROCESSOR=aarch64",
             "-DCMAKE_OSX_DEPLOYMENT_TARGET=14.0",
-            "-DCMAKE_C_COMPILER=clang",
-            "-DCMAKE_CXX_COMPILER=clang++",
         ]
-        sysroot = subprocess.check_output(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], text=True).strip()
-        blast_cxx = subprocess.check_output(["xcrun", "--sdk", "iphoneos", "--find", "clang++"], text=True).strip()
-        blast_ar = subprocess.check_output(["xcrun", "--sdk", "iphoneos", "--find", "ar"], text=True).strip()
-        blast_flags = "-arch arm64 -isysroot %s -miphoneos-version-min=14.0" % sysroot
+        flags = "-arch arm64 -isysroot %s -miphoneos-version-min=14.0" % sysroot
+        return [("arm64", "aarch64", cmake, _xcrun("iphoneos", "--find", "clang++"), _xcrun("iphoneos", "--find", "ar"), flags)]
+    # macOS: both slices of Godot's universal build, with the minimums platform/macos/detect.py uses.
+    sysroot = _xcrun("macosx", "--show-sdk-path")
+    cxx = _xcrun("macosx", "--find", "clang++")
+    ar = _xcrun("macosx", "--find", "ar")
+    slices = []
+    for arch, cpu, minimum in (("arm64", "aarch64", "11.0"), ("x86_64", "x86_64", "10.13")):
+        cmake = [
+            # Named explicitly so CMake takes CMAKE_SYSTEM_PROCESSOR below for both slices, not the host's.
+            "-DCMAKE_SYSTEM_NAME=Darwin",
+            "-DCMAKE_OSX_SYSROOT=macosx",
+            "-DCMAKE_OSX_ARCHITECTURES=" + arch,
+            "-DCMAKE_OSX_DEPLOYMENT_TARGET=" + minimum,
+        ]
+        slices.append((arch, cpu, cmake, cxx, ar, "-arch %s -isysroot %s -mmacosx-version-min=%s" % (arch, sysroot, minimum)))
+    return slices
 
-    run(cmake, cwd=build_dir)
-    build = ["cmake", "--build", build_dir, "--target", "install", "--parallel", str(args.jobs)]
-    if args.platform == "ios" and shutil.which("ninja"):
-        build += ["--", "-k", "0"]  # report every compile error in one (slow, hosted Mac) run
-    run(build, cwd=build_dir)
-    lib_dir = os.path.join(sdk, "bin", "linux.aarch64", args.config)
-    if not os.path.isfile(os.path.join(lib_dir, "libPhysX_static_64.a")):
-        sys.exit("build finished but no static libraries in " + lib_dir)
 
+def _lipo(inputs, output):
+    os.makedirs(os.path.dirname(output), exist_ok=True)
+    run(["lipo", "-create"] + inputs + ["-output", output], cwd=os.path.dirname(output))
+
+
+def build_static(args, src, physx, preset):
+    """Build the CPU-only static PhysX SDK (and Blast, Flow) for Android, iOS or macOS.
+
+    PhysX 5's generator only knows Windows and Linux presets. Android's bionic
+    is close enough to Linux, and iOS and macOS take PhysX's Apple code paths,
+    so all three build from the SDK's Linux CMake files with the target's
+    toolchain. PhysX names the output folder after the CPU:
+    bin/linux.<aarch64|x86_64>/<config>. macOS builds both CPUs into one
+    install; Blast and Flow come out as universal (lipo) archives.
+    """
+    sdk = os.path.join(physx, "install", preset, "PhysX")
+    slices = _static_slices(args)
+    for arch, cpu, extra, _, _, _ in slices:
+        build_dir = os.path.join(physx, "compiler", "%s-%s-%s" % (preset, arch, args.config))
+        if os.path.isdir(build_dir):
+            shutil.rmtree(build_dir)
+        os.makedirs(build_dir)
+        cmake = [
+            "cmake",
+            os.path.join(physx, "compiler", "public"),
+            "-G",
+            "Ninja" if shutil.which("ninja") else "Unix Makefiles",
+            "--no-warn-unused-cli",
+            "-DTARGET_BUILD_PLATFORM=linux",
+            "-DPX_OUTPUT_ARCH=" + ("arm" if cpu == "aarch64" else "x86"),
+            "-DPHYSX_ROOT_DIR=" + physx,
+            "-DPX_OUTPUT_LIB_DIR=" + physx,
+            "-DPX_OUTPUT_BIN_DIR=" + physx,
+            "-DCMAKE_BUILD_TYPE=" + args.config,
+            "-DCMAKE_INSTALL_PREFIX=" + sdk,
+            # Same switches as the desktop Godot presets (physx_presets/*-godot.xml).
+            "-DPX_BUILDSNIPPETS=False",
+            "-DPX_BUILDPVDRUNTIME=False",
+            "-DPX_GENERATE_STATIC_LIBRARIES=True",
+            "-DPX_CMAKE_SUPPRESS_REGENERATION=True",
+            "-DPX_GENERATE_GPU_PROJECTS=False",
+            "-DPX_FLOAT_POINT_PRECISE_MATH=False",
+        ] + extra
+        if args.platform != "android":
+            # CMake leaves the processor empty (iOS) or sets the host's (macOS) when cross-compiling;
+            # the SDK's Linux scripts pick the output folder and CPU flags from it.
+            cmake += ["-DCMAKE_SYSTEM_PROCESSOR=" + cpu, "-DCMAKE_C_COMPILER=clang", "-DCMAKE_CXX_COMPILER=clang++"]
+        run(cmake, cwd=build_dir)
+        build = ["cmake", "--build", build_dir, "--target", "install", "--parallel", str(args.jobs)]
+        if args.platform != "android" and shutil.which("ninja"):
+            build += ["--", "-k", "0"]  # report every compile error in one (slow, hosted Mac) run
+        run(build, cwd=build_dir)
+        lib_dir = os.path.join(sdk, "bin", "linux." + cpu, args.config)
+        if not os.path.isfile(os.path.join(lib_dir, "libPhysX_static_64.a")):
+            sys.exit("build finished but no static libraries in " + lib_dir)
+
+    archs = "+".join(sl[0] for sl in slices)
     scons_args = ["physx_sdk=" + sdk.replace("\\", "/")]
     print()
-    print("PhysX SDK (%s arm64, CPU only) ready:" % args.platform)
+    print("PhysX SDK (%s %s, CPU only) ready:" % (args.platform, archs))
     print("    " + sdk)
+
+    # Where the module looks: _build/<platform>-arm64 for phones, _build/macos (universal) for macOS.
+    out_name = "macos" if args.platform == "macos" else args.platform + "-arm64"
 
     if args.blast:
         blast_dir = os.path.join(src, "blast")
-        blast_sdk = os.path.join(blast_dir, "_build", args.platform + "-arm64", "release", "blast-sdk")
-        plain = [
-            sys.executable,
-            os.path.join(HERE, "build_blast_plain.py"),
-            blast_dir,
-            blast_sdk,
-            "--jobs",
-            str(args.jobs),
-            "--cxx",
-            blast_cxx,
-            "--static",
-            "--ar",
-            blast_ar,
-        ]
-        if blast_flags:
-            plain += ["--cxxflags=" + blast_flags]
-        ok = subprocess.call(plain, env=blast_env) == 0
+        blast_sdk = os.path.join(blast_dir, "_build", out_name, "release", "blast-sdk")
+        ok = True
+        slice_sdks = []
+        for arch, _, _, cxx, ar, flags in slices:
+            out = blast_sdk if len(slices) == 1 else os.path.join(blast_dir, "_build", "%s-%s" % (out_name, arch), "release", "blast-sdk")
+            plain = [sys.executable, os.path.join(HERE, "build_blast_plain.py"), blast_dir, out, "--jobs", str(args.jobs)]
+            plain += ["--cxx", cxx, "--static", "--ar", ar]
+            if flags:
+                plain += ["--cxxflags=" + flags]
+            if subprocess.call(plain) != 0:
+                ok = False
+                break
+            slice_sdks.append(out)
+        if ok and len(slices) > 1:
+            if os.path.isdir(blast_sdk):
+                shutil.rmtree(blast_sdk)
+            shutil.copytree(os.path.join(slice_sdks[0], "include"), os.path.join(blast_sdk, "include"))
+            for lib in sorted(f for f in os.listdir(os.path.join(slice_sdks[0], "bin")) if f.endswith(".a")):
+                _lipo([os.path.join(d, "bin", lib) for d in slice_sdks], os.path.join(blast_sdk, "bin", lib))
         if not ok and not args.blast_optional:
             sys.exit("Blast failed to build for " + args.platform)
         if ok:
@@ -427,7 +464,7 @@ def build_mobile(args, src, physx, preset):
 
     if args.flow:
         # Flow's shader tools run on Windows/Linux only. Their SPIR-V is the same for every
-        # target, so a host build's generated headers feed the phone build of Flow's C++.
+        # target, so a host build's generated headers feed this build of Flow's C++.
         flow_dir = os.path.join(src, "flow")
         gen = args.flow_generated
         if not gen:
@@ -439,31 +476,26 @@ def build_mobile(args, src, physx, preset):
             gen = os.path.join(flow_dir, "_generated", "linux-" + platform.machine(), "release")
         if not os.path.isdir(os.path.join(gen, "nvflow", "shaders")):
             sys.exit("no generated Flow shader headers at " + gen)
-        flow_out = os.path.join(flow_dir, "_build", args.platform + "-arm64", "release")
-        plain = [
-            sys.executable,
-            os.path.join(HERE, "build_flow_plain.py"),
-            flow_dir,
-            flow_out,
-            "--generated",
-            os.path.abspath(gen),
-            "--cxx",
-            blast_cxx,
-            "--ar",
-            blast_ar,
-            "--jobs",
-            str(args.jobs),
-        ]
-        if blast_flags:
-            plain += ["--cxxflags=" + blast_flags]
-        run(plain, cwd=flow_dir)
+        flow_out = os.path.join(flow_dir, "_build", out_name, "release")
+        slice_libs = []
+        for arch, _, _, cxx, ar, flags in slices:
+            out = flow_out if len(slices) == 1 else os.path.join(flow_dir, "_build", "%s-%s" % (out_name, arch), "release")
+            plain = [sys.executable, os.path.join(HERE, "build_flow_plain.py"), flow_dir, out, "--generated", os.path.abspath(gen)]
+            plain += ["--cxx", cxx, "--ar", ar, "--jobs", str(args.jobs)]
+            if flags:
+                plain += ["--cxxflags=" + flags]
+            run(plain, cwd=flow_dir)
+            slice_libs.append(os.path.join(out, "libnvflow_static.a"))
+        if len(slices) > 1:
+            _lipo(slice_libs, os.path.join(flow_out, "libnvflow_static.a"))
         scons_args.append("flow_sdk=" + flow_dir.replace("\\", "/"))
-        print("Flow (static, %s arm64) ready:" % args.platform)
+        print("Flow (static, %s %s) ready:" % (args.platform, archs))
         print("    " + flow_out)
 
     print()
     print("Build the module with:")
-    print("    scons platform=%s arch=arm64 target=template_release %s" % (args.platform, " ".join(scons_args)))
+    arch_arg = "arch=arm64" if len(slices) == 1 else "arch=<arm64|x86_64>"
+    print("    scons platform=%s %s target=template_release %s" % (args.platform, arch_arg, " ".join(scons_args)))
 
 
 if __name__ == "__main__":

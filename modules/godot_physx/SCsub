@@ -59,6 +59,14 @@ elif env["platform"] == "linuxbsd":
             physx_lib = _arm[0]
     # No GPU lib to link on Linux, PhysX loads it itself at runtime.
     physx_libs = list(physx_static_libs)
+elif env["platform"] == "macos":
+    # CPU-only static SDK built on a Mac by misc/build_physx.py --platform macos, through
+    # the SDK's Linux CMake files like the phones. Both CPUs of the universal build
+    # install side by side, in PhysX's names: linux.aarch64 and linux.x86_64.
+    if physx_gpu:
+        raise SystemExit("godot_physx: physx_gpu=yes needs CUDA (Windows and Linux); macOS builds are CPU only.")
+    physx_lib = os.path.join(physx_sdk, "bin", "linux." + ("aarch64" if env["arch"] == "arm64" else env["arch"]), "release")
+    physx_libs = list(physx_static_libs)
 elif env["platform"] in ("android", "ios"):
     # CPU-only static SDK cross-built by misc/build_physx.py --platform android|ios.
     # NVIDIA's CMake has no Android/iOS targets, so the script drives the SDK's
@@ -108,7 +116,7 @@ elif env["platform"] == "ios":
     # `libtool -static`, so hand it the archives themselves (by path), not
     # -l names, and they travel inside the template.
     env.Append(LIBS=[env.File(os.path.join(physx_lib, "lib%s.a" % x)) for x in physx_libs])
-elif env["platform"] in ("linuxbsd", "android"):
+elif env["platform"] in ("linuxbsd", "android", "macos"):
     # SCons' own LIBS mechanism resolves libFoo.a and adds -lFoo, so no
     # per-platform name formatting is needed here the way MSVC's LINKFLAGS
     # above needs the literal ".lib" suffix.
@@ -190,8 +198,8 @@ if blast_sdk:
     elif env["platform"] == "ios":
         # Static archives merged into the iOS template library (see PhysX above).
         env.Append(LIBS=[env.File(os.path.join(blast_lib_dir, "lib%s.a" % x)) for x in blast_libs])
-    elif env["platform"] == "android":
-        # Static archives (build_blast_plain.py --static) linked into libgodot_android.so.
+    elif env["platform"] in ("android", "macos"):
+        # Static archives (build_blast_plain.py --static; universal on macOS) linked into the binary.
         env.Append(LIBS=blast_libs)
     elif env["platform"] == "linuxbsd":
         env.Append(LIBS=blast_libs)
@@ -212,12 +220,13 @@ if blast_sdk:
 # the binary here for convenience.
 flow_sdk = ARGUMENTS.get("flow_sdk", os.environ.get("FLOW_SDK", ""))
 flow_static = ""
-if flow_sdk and env["platform"] in ("android", "ios"):
-    # Phones: NVIDIA ships no Android/iOS Flow, so misc/build_flow_plain.py builds
-    # nvflow + nvflowext as one static archive (Flow's C++ for the phone, the SPIR-V
-    # from a desktop build), linked in instead of loaded at run time. Flow then runs
-    # on Godot's RenderingDevice as on desktop. See docs/ideas/physx-mobile.md.
-    flow_static = os.path.join(flow_sdk, "_build", env["platform"] + "-arm64", "release", "libnvflow_static.a")
+if flow_sdk and env["platform"] in ("android", "ios", "macos"):
+    # NVIDIA ships Flow for Windows and Linux only, so misc/build_flow_plain.py builds
+    # nvflow + nvflowext as one static archive (Flow's C++ for the target, the SPIR-V
+    # from a Linux build), linked in instead of loaded at run time. Flow then runs
+    # on Godot's RenderingDevice as on Windows and Linux. See docs/ideas/physx-mobile.md.
+    _flow_out = "macos" if env["platform"] == "macos" else env["platform"] + "-arm64"
+    flow_static = os.path.join(flow_sdk, "_build", _flow_out, "release", "libnvflow_static.a")
     if not os.path.isfile(flow_static):
         raise SystemExit(
             "godot_physx: no static Flow at '%s'. Build it with misc/build_physx.py --platform %s --flow."

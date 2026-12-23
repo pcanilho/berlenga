@@ -1313,6 +1313,8 @@ Ref<ArrayMesh> TreeWind3D::_piece_mesh(const Rig &p_rig, int p_bone, const Local
 	}
 	Ref<ArrayMesh> piece;
 	piece.instantiate();
+	// Its bark and leaves only sway: the cluster LOD's errors, measured at rest, hold (the pieces carry no LODs).
+	RS::get_singleton()->mesh_set_cluster_lod(piece->get_rid(), true);
 	if (p_rig.mesh.is_null()) {
 		return piece;
 	}
@@ -1578,6 +1580,7 @@ Ref<ArrayMesh> TreeWind3D::_kit_mesh(const Rig &p_rig, bool p_plate) {
 	}
 	Ref<ArrayMesh> m;
 	m.instantiate();
+	RS::get_singleton()->mesh_set_cluster_lod(m->get_rid(), true);
 	// The root plate is built only when a tree is thrown (some 80-100k triangles, a few hundred ms).
 	const Array kit = p_plate ? TreeGenerator::build_storm_plate(p_rig.storm_data) : p_rig.cap_kit;
 	Ref<Material> bark;
