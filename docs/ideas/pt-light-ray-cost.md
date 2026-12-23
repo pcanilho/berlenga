@@ -1,0 +1,176 @@
+# Path tracer: light and sky ray cost (22 Dec 2026)
+
+The camera segment and the first bounce are 40 of the meadow's 42 ms of trace on the 4090 (A12, path core
+Form A split, one pool: camera 19.6 ms, bounce 1 19.7 ms, bounce 2 3.0 ms, finish 1.0 ms;
+docs/ideas/pt-core-occupancy.md "4090 result"). This note asks which rays in those two segments cost the time, what
+shipped engines do about the same rays, and which lever to build next.
+
+## Where the time goes
+
+Form B splits a bounce into its extension ray and the rays that light the hit, so its passes give the split the
+megakernel hides. Bounce 1, one pool: extend 6.1 ms, shade 4.8 ms, resume 15.0 ms. The resume pass traces the
+hit's light rays only: the sky's visibility ray (`rt_sky_visibility()`, one a hit) and the queued sun and light
+shadow rays (up to RT_SHADOW_REQ_MAX 3). So the rays that light a hit cost about 2.5 times the ray that found it.
+
+Two things make them dear in the meadow:
+
+- Sun shadow rays run the grass blades' any-hit for back-lit transmittance (`raytracing_any_hit_body_inc.glsl`,
+  `transmissive_shadow`), so they cannot end on the first hit.
+- The sky's visibility ray (SKY_SHADOW_FLAG) ends on the first hit, but traces with RT_RAY_FLAGS: four-state
+  micromaps, so every micro-triangle of unknown opacity still runs the alpha-test any-hit. It runs at every hit,
+  and from inside the grass most of these rays are blocked by a blade within a few centimetres.
+
+The bounce ray it stands in for traces with RT_INDIRECT_RAY_FLAGS (two-state micromaps, no any-hit;
+docs/ideas/opacity-micromaps.md "Two-state micromaps on indirect rays"). The sky's sample is weighed by MIS against
+that bounce finding the sky, so the two estimators of the same light also see slightly different leaves today.
+
+## What is already in (checked against main dbaefc70 and docs/ideas)
+
+| Lever | State | 4090 evidence |
+|---|---|---|
+| ReSTIR DI (`light_reuse`) | off | A9 M1 meadow: costs time (101.8 -> 107.6 ms at 0.5) |
+| ReSTIR GI (`indirect_reuse`) | off | own thread |
+| One light ray a bounce point (`bounce_light_selection`, PR 482) | off | A9 M1: no gain |
+| SER termination hint | off | A9 M1: no gain |
+| Inline shadow rays (+ auto, batched) | off | A9 M1: auto batched much worse |
+| Shadow transmittance roulette (PR 551) | off | A9 M1: trace -14 to -16 % at 0.25 |
+| Tiny far cull, mesh LOD | off | A9 M1 mesh_lod: noise |
+| Light visibility memory, sky light sampling, radiance cache every bounce | on | |
+| Two-state micromaps on indirect rays | on | Indiana Jones -55 % main trace |
+
+The flip verdicts for those A9 lines belong to the default-flips work
+(fork/pc-results/22dec/judge_A9_M1_meadow.md); this note uses them only to see which ray levers are left.
+
+## What shipped engines do (2025-2026)
+
+- **RE Engine, GDC 2026 (Capcom path tracer):** next-event estimation with streaming RIS; 2-3 shadow rays at the first
+  bounce, one at the second and third. The directional light is sampled on its own; punctual and emissive lights share
+  one ray; image-based light sometimes joins the RIS set. A 16 x 128 x 128 light grid of bitmasks. No ReSTIR DI (cost).
+- **Unreal MegaLights (2025):** one sample a pixel (or four a quarter pixel with stochastic bilinear upsampling),
+  screen traces first, a near field of about 150 m then a far-field TLAS, visible light lists per 8 x 8 tile, the
+  directional light capped at half the samples. Its hardware ray path skips material evaluation by default and
+  trusts the opacity micromaps' classification (Arm, Oct 2026, UE 5.6.1, `EvaluateMaterialMode 0`).
+- **Indiana Jones and the Great Circle (NVIDIA, 2025):** four-state micromaps on shadow rays, forced two-state on
+  indirect rays; main trace 7.90 -> 3.58 ms on an RTX 5080.
+- **D3D12 opacity micromaps (Microsoft, Feb 2026):** `RAY_FLAG_FORCE_OMM_2_STATE` turns a four-state map into a
+  one-bit one with no any-hit; suited to effects that need no exact silhouette, soft shadows given as the example.
+- **Arm, Moku Central Garden (Oct 2026):** micromaps cut non-opaque triangle hits from 8.6 M to 0.01 M; frame
+  +27 % on Mali G2.
+- **RTXDI 3.1:** nothing new for sky light; its visibility shortcut is the existing `enableVisibilityShortcut`.
+
+The common thread: shipped path tracers keep the exact alpha test for the sun's shadow (the silhouette you see) and
+drop it for rays that feed indirect or soft light. The sky's visibility ray is in the second group: it predicts an
+indirect ray and lights a hit with a soft, wide source.
+
+## Lever built: two-state micromaps for the sky's visibility ray
+
+`rendering/pathtracing/opacity_micromap_2state_sky_visibility` (off, per frame). Where
+`opacity_micromap_2state_indirect` is in effect, the sky's visibility ray (`rt_sky_visibility()` in the megakernel
+and Form A, `rt_wf_sky_blocked()` in the Form B resume pass) traces with RT_INDIRECT_RAY_FLAGS instead of
+RT_RAY_FLAGS: unknown micro-triangles take their promoted state (STATE_UNKNOWN_OPAQUE/TRANSPARENT by the alpha at
+their centre), and micromapped cut-outs run no any-hit for that ray.
+
+- Switch: RT_MATERIAL_FEATURE_SKY_VISIBILITY_2STATE (4096) in the existing material features word
+  (RT_PARAM_MATERIAL_FEATURES). No new binding, rt_param or RT_FLAG bit. A runtime bit, so one launch can A/B it.
+- Off is the old ray: without RT_OMM_2STATE_INDIRECT the flags are the RT_RAY_FLAGS constant as before; with it,
+  the bit selects RT_RAY_FLAGS when clear.
+- Sun and light shadow rays are untouched: their silhouette is the one seen on the ground.
+- Image: the sky's sample now agrees with the bounce ray it is weighed against (both two-state). The change is
+  where a leaf's edge falls inside a micro-triangle (about 2 texels, `opacity_micromap_scale`), on sky light only.
+
+Lavapipe has no opacity micromaps, so there the switch changes nothing and the proof is byte-identical images on and
+off; the cost and the image change can only be measured on the 4090.
+
+## Next levers, in order
+
+1. **Shadow transmittance roulette default** (PR 551, built): A9 M1 -14 to -16 % trace. Its flip is the default-flips
+   owner's call on that run's images.
+2. **Sun shadow rays past the first bounce in two-state form**: RE Engine and Indiana Jones both spend less on light
+   at later vertices; our second-bounce shadow ray keeps the exact test. Measure after this line.
+3. **One ray for sun and sky at bounce 1** (RE Engine's merged ray): `bounce_light_selection` does this past bounce 1
+   and gained nothing on A9; retry at bounce 1 only if the split shows the sky's ray still dear after this lever.
+
+## The camera segment (23 Dec): measure its parts before building
+
+The camera segment is 17.5 (Form B) to 19.6 ms (Form A) of the meadow's 42 ms trace. That is not the cost of the camera
+ray: the pass also shades the first surface and traces its sun and sky rays, exactly the rays this note is about.
+
+**Known.** On 9 Dec the whole first hit cost 11.1 ms (bounce0). Starting the camera ray at a raster depth cost 5.0 ms and
+saved nothing, so empty traversal is not the cost (engine-frame-budgets.md, item 1). A raster first hit was sized at about
+1 ms at best then. If the first hit really grew from 11 to 17-20 ms, why is not known; the two are different passes.
+
+**What others do.** Indiana Jones starts from the G-buffer (`PrimaryHitDescFromGbuffer`), as does RE Engine (GDC 2026), with
+2 or 3 shadow rays at the first bounce. Capcom found reordering not worth it yet. NVIDIA's Indiana Jones post gives
+reordering 4.07 -> 3.08 ms, but its first segment is already a bounce, so it says nothing about reordering camera hits.
+No source found gives a cost for reordering camera rays in foliage.
+- https://docswell.com/s/CAPCOM_RandD/5DM2NL-gdc2026-implementing-real-time-path-tracing-in-re-engine
+- https://developer.nvidia.com/blog/path-tracing-optimization-in-indiana-jones-shader-execution-reordering-and-live-state-reductions/
+
+**Candidates**, each decided by one shot of pc-jobs/next-batch-camera-split.md:
+1. No reorder on camera hits only, if ser_off is no slower on the camera pass. A small switch.
+2. Two-state sky ray at the first hit: already PR 674.
+3. Fewer or cheaper sun rays at the first hit, if sun_off shows the sun ray dominates.
+4. Raster first-hit material (Form B of item 1), only if none of the above explains the time. Large, and changes the look.
+
+## The megakernel's pt_state (448 MiB against a 0.2 GB budget)
+
+A12 PW_pool, RD memory list at the end of the run (pt_state 584.3 MB = the path queue's 136.6 MB + 447.7):
+
+| Buffer | MB | What it is |
+|---|---|---|
+| RT Geometry Buffer | 216.0 | one 176-byte RT_GeometryData row per traced entry and surface, grown by 1.5x (at least 0.86 M rows used) |
+| RT grass rest records | 146.3 | 708 grass tiles' rest-pose records, 68 bytes a copy |
+| RT Material UBO Pool | 48.8 | material constants |
+| RT Radiance Cache | 16.0 | the radiance cache |
+| other RT buffers | ~20 | lights, motion, reservoirs off |
+
+Proposed fix:
+
+1. **Count the grass rest records as geometry.** They are per-blade rest geometry, the same kind as the
+   "RT vertex capture arena" that already counts as rt_geometry. The category rule in
+   `RenderingDevice` (name prefix list) misses "RT grass rest". Moving them leaves pt_state at about 301 MB and puts
+   146 MB in the geometry budget. Catch: in that run rt_geometry was 938 MB, so the move takes it to 1084 MB, past
+   its 1.0 GB budget (tools/vram_gate.py). The true picture is a geometry overrun, not a path state one; the
+   rest-pose records' own lever is in docs/ideas/vram-budget.md ("Rest-pose plants traced as instances").
+2. **Share geometry rows between the instances of one surface.** The CPU record path for MultiMesh instances
+   (`render_raytracing.cpp`, the per-instance loop that sets `instance_data_address = address + mi * stride`) pushes a
+   full 176-byte row per instance, identical but for that address. The GPU-records path already shares one row per
+   (facing, LOD level) and finds the instance from the TLAS entry. Shipped tracers do the same split (RTXPT: geometry
+   data per mesh, a small per-instance record). Fix: give the CPU path the GPU path's shared rows, so a MultiMesh
+   surface costs a few rows instead of one per instance. If most of the 0.86 M or more rows come from that loop, this
+   saves up to about 200 MB and brings pt_state under 0.2 GB with the radiance cache and material pool unchanged.
+3. Before building step 2, count the rows by path on the next meadow run (which loop pushed them), so the saving is
+   measured rather than assumed.
+
+### Built (22 Dec, one PR, all three)
+
+- **Rest records are geometry.** "RT grass rest records" now count as rt_geometry (`RenderingDevice` prefix list).
+- **Written straight into their tiles.** The rest record pass wrote into the shared capture arena, then a copy moved
+  each tile's records into its own buffer. The pass now writes into the tile's `next_records` buffer (the capture
+  request's `output`), so the arena no longer has to hold every tile's records for a frame, and a tile that has not
+  been recorded for `RT_REST_TILE_KEEP_FRAMES` frees its spare buffer (half of each tile's double buffer sat idle).
+  Same bytes in the same buffers as before.
+- **Shared cage rows.** A row census (`BERLENGA_TLAS_CPU_STATS`, new `RT_TLAS_ROWS` lines) on the lavapipe grass bench
+  found the per-copy rows were not the CPU MultiMesh loop (every copy there took the GPU record path) but tet cage
+  entries: 187,563 of 190,057 rows were `RT_GEOM_FLAG_CAGE_RECORD` rows, one full set of every cage tet per grass
+  MultiMesh tile, identical but for the tile's record address (17,885 distinct rows). The shared entries are now keyed
+  by the cage and every word the copy gives the row (material, layers, facing, record layout), not by the tile, and
+  hold no record address: each cage job names its tile's record buffer (`CageJob::mm_source`), the cage pass writes
+  it beside the record in the cage record table, and `raytracing_custom_fragment_inc.glsl` reads it from there
+  (`rt_cage_records.w`). Lavapipe grass: 190,057 rows to 21,846. The record table grows by 4 bytes per cage record.
+- **What it saves** (lavapipe grass, frame 120, cages at full detail, image byte-identical):
+
+  | MB | Before | After | |
+  |---|---|---|---|
+  | RT Geometry Buffer | 25.5 | 3.4 | shared cage rows |
+  | RT cage record table | 5.2 | 10.4 | the source slot per record |
+  | RT grass rest records | 51.2 | 51.2 | moved from pt_state to rt_geometry; no tile was idle |
+  | RT vertex capture arena | 86.6 | 86.6 | other captures set its size here |
+  | pt_state | 151.4 | 77.6 | 51.2 of the 73.8 is the move, 22.1 the rows |
+  | rt_geometry | 661.2 | 717.6 | the move and the table |
+
+  So the real saving there is about 17 MB; the rest is accounting. Writing into the tiles directly saved nothing in
+  this scene. On the meadow the move alone would take rt_geometry from 938 to about 1084 MB, past its 1 GB bar, unless
+  the arena shrinks there: not shown yet.
+- The meadow check is `pc-jobs/next-batch-meadow-memory.md`: rt_geometry against its 1 GB bar on the 4090, and the
+  meadow's own row census.

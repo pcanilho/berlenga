@@ -1,8 +1,8 @@
-name: PhysX mobile (Android + iOS)
+name: PhysX static builds (Android + iOS + macOS)
 
 # Cross-builds the CPU-only PhysX 5 SDK, Blast and Flow for Android and iOS
-# arm64, runs a PhysX smoke test (Android, under qemu), and builds the engine's
-# Android and iOS templates with the godot_physx module linked in. Flow's
+# arm64 and macOS (arm64 + x86_64), runs a PhysX smoke test (Android, under qemu), and builds the engine's
+# Android, iOS and macOS templates with the godot_physx module linked in. Flow's
 # shader headers come from its Linux build, made once in the phone-sdk job.
 # Research and findings: docs/ideas/physx-mobile.md.
 
@@ -16,7 +16,7 @@ on:
         description: Runner label for the iOS job (macos-15-intel, macos-26, ...)
         required: false
   push:
-    branches: [claude/project-thread-fnbijr]
+    branches: [claude/project-thread-fnbijr, 'claude/physx-*']
     paths:
       - modules/godot_physx/**
       - .github/workflows/physx-mobile.yml
@@ -201,7 +201,7 @@ jobs:
 
       - name: Build the iOS template with godot_physx (device, build only)
         run: |
-          scons platform=ios arch=arm64 target=template_debug optimize=speed lto=none debug_symbols=no \
+          scons -k platform=ios arch=arm64 target=template_debug optimize=speed lto=none debug_symbols=no \
             $PHYSX_SCONS_ARGS cache_path="$SCONS_CACHE" cache_limit=7
           ls -la bin/
           # The template archive must carry PhysX, Blast and Flow (merged in by platform/ios/SCsub's libtool step).
@@ -216,4 +216,85 @@ jobs:
         with:
           path: ${{ env.SCONS_CACHE }}
           key: physx-mobile-ios|${{ github.sha }}
+        continue-on-error: true
+
+  macos:
+    name: macOS (PhysX + Blast + Flow, both CPUs; x86_64 template, build only)
+    needs: phone-sdk
+    # Same runner choice as the iOS job.
+    runs-on: ${{ (inputs.mac_runner == 'self-hosted' || contains(github.event.head_commit.message, '[mac-runner=self-hosted]')) && fromJSON('["self-hosted", "macOS"]') || inputs.mac_runner || 'macos-15-intel' }}
+    timeout-minutes: 300
+    env:
+      SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Restore build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: physx-mobile-macos|${{ github.sha }}
+          restore-keys: |
+            physx-mobile-macos|
+            release-macos-templates|
+
+      - name: Setup Python and SCons
+        if: runner.environment == 'github-hosted'
+        uses: ./.github/actions/godot-deps
+
+      - name: Setup Python and SCons (self-hosted Mac)
+        if: runner.environment == 'self-hosted'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet scons==4.10.1
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          echo ::add-matcher::misc/utility/problem-matchers.json
+
+      - name: Flow's shader headers (from the phone-sdk job)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: flow-generated
+          path: ${{ runner.temp }}/flow-generated
+
+      - name: Build the PhysX SDKs (macOS arm64 + x86_64, CPU only)
+        uses: ./.github/actions/physx-sdk
+        with:
+          platform: macos
+          flow-generated: ${{ runner.temp }}/flow-generated
+
+      - name: Both CPUs in every archive
+        run: |
+          root="$(cd "$GITHUB_WORKSPACE/.." && pwd)/physx-sdk"
+          lipo -info "$root/physx/install/macos-godot/PhysX/bin/linux.aarch64/release/libPhysX_static_64.a"
+          lipo -info "$root/physx/install/macos-godot/PhysX/bin/linux.x86_64/release/libPhysX_static_64.a"
+          for a in "$root"/blast/_build/macos/release/blast-sdk/bin/*.a "$root/flow/_build/macos/release/libnvflow_static.a"; do
+            info=$(lipo -info "$a"); echo "$info"
+            echo "$info" | grep -q x86_64 && echo "$info" | grep -q arm64
+          done
+
+      - name: Setup Vulkan SDK
+        run: sh misc/scripts/install_vulkan_sdk_macos.sh
+
+      - name: Build the macOS template with godot_physx (x86_64, build only)
+        run: |
+          scons -k platform=macos arch=x86_64 target=template_debug optimize=speed lto=none debug_symbols=no accesskit=no \
+            $PHYSX_SCONS_ARGS cache_path="$SCONS_CACHE" cache_limit=7 linkflags="-Wl,-map,$RUNNER_TEMP/godot.map"
+          ls -la bin/
+          # The SDKs' symbols are hidden and the template links with -x, so nm can't name them: read the
+          # linker's map, minus what it dead-stripped.
+          for symbol in PxCreatePhysics NvBlastAssetCreateFamily NvFlowGetOpList; do
+            echo "$symbol:"
+            grep "$symbol" "$RUNNER_TEMP/godot.map" | grep -v "<<dead>>" | head -n 3 | tee "$RUNNER_TEMP/found.txt"
+            test -s "$RUNNER_TEMP/found.txt"
+          done
+
+      - name: Save build cache
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: physx-mobile-macos|${{ github.sha }}
         continue-on-error: true

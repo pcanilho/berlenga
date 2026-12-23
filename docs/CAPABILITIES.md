@@ -137,6 +137,7 @@ in the scene.
 - **Cloth** (`PhysXCloth3D`, `PhysXSkinnedCloth3D`): sewn garments and flags that tear and stir the air.
 - **Destruction** (`PhysXDestructible3D`): Blast fracture for rock, wood and buildings.
 - **Particle fluids** (`PhysXParticleFluid3D`): pours, splashes, foam and bubbles.
+- **Animated crowds** (`MultiMesh.baked_animation`, `BakedBoneAnimation`): baked animations played on hundreds of figures in one MultiMesh, path traced and on Forward+ and Mobile.
 - **Strand hair** (`PhysXHair3D`, `binding_mesh`): simulated strands bound to a deforming mesh, raster and path traced.
 
 ## Tools and platforms

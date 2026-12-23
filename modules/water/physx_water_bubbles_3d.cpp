@@ -68,22 +68,19 @@ void process() {
 // An air pocket seen from the water: Fresnel from the water side (relative index 1.333), so the rim past the critical
 // angle (48.6 degrees) is a whole mirror, and the middle mostly lets the view through. The see-through share is
 // hashed away (discard), as everywhere in the engine, and the reflection is a smooth mirror.
-// rt_blas_rebuild: the bubbles' ray-traced structure is rebuilt, never only refitted. Dead particles sit as collapsed
-// triangles, and a bubble born after a build stayed invisible to the path tracer through every refit that followed
-// (with dynamic compaction on, refits run until the bounds grow 1.5x): it drew a quarter of the column raster drew.
 // The path tracer traces the mirror through the water. Raster's mirror would reflect the radiance map of the sky above
 // the water, about twice too bright, so raster reflects the water's own light field instead, in closed form from the
 // same light and medium as the underwater pass (physx_water_surface_3d.cpp, uw_inscatter): along the reflected ray the
 // water's single scattering up to the surface, and there, inside Snell's window, the sky through the surface (Fresnel
 // from below, radiance raised n^2 by the narrower cone), and past it the surface's total internal reflection of the
-// water below, and the sun as a glint filtered to the pixel. The underwater pass then dims what it fogs by the light lost on the way down (uw_light_at_depth), so
-// the reflection is written undimmed by that share.
+// water below, and the sun as a glint filtered to the pixel. The underwater pass then dims what it fogs by the light
+// lost on the way down (uw_light_at_depth), so the reflection is written undimmed by that share.
 const char *BUBBLE_SHADER_HEAD = R"(
 shader_type spatial;
 #if defined(RT)
-render_mode cull_back, shadows_disabled, rt_blas_rebuild;
+render_mode cull_back, shadows_disabled;
 #else
-render_mode cull_back, shadows_disabled, rt_blas_rebuild, ambient_light_disabled, specular_disabled;
+render_mode cull_back, shadows_disabled, ambient_light_disabled, specular_disabled;
 #endif
 
 float bubble_fresnel(float c, float n) {

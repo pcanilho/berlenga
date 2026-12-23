@@ -222,6 +222,7 @@
 "vegetation#gpu-placed-instances": "YYYN",
 "vegetation#instance-bones": "YYYN",
 "trees#tree-generator": "YYYY",
+"trees#measured-crowns": "????",
 "trees#stand-and-open-forms": "YYYY",
 "trees#conifer-crowns": "YYYY",
 "trees#scanned-bark": "YYYY",
@@ -431,6 +432,7 @@
 "open-worlds#persistent-instances": "YNNN",
 "open-worlds#off-screen-culling": "YNNN",
 "open-worlds#opacity-micromaps": "YNNN",
+"open-worlds#two-state-micromaps-for-sky-rays": "YNNN",
 "open-worlds#mesh-lod-in-the-path-tracer": "YNNN",
 "open-worlds#far-planes-for-placed-trees": "YNNN",
 "open-worlds#compacted-ray-tracing-structures": "YNNN",
@@ -525,6 +527,7 @@
 "characters#gaze": "YYYY",
 "characters#foot-placement": "YYYY",
 "characters#resting-off-screen": "YYYY",
+"characters#animated-crowds": "YYYN",
 "characters#spring-followers": "YYYY"
 },
 "rows": [
@@ -3548,6 +3551,13 @@
 {
 "page": "open-worlds",
 "title": "Open worlds",
+"name": "Two-state micromaps for sky rays",
+"id": "two-state-micromaps-for-sky-rays",
+"r": "YNNN"
+},
+{
+"page": "open-worlds",
+"title": "Open worlds",
 "name": "Mesh LOD in the path tracer",
 "id": "mesh-lod-in-the-path-tracer",
 "r": "YNNN"
@@ -4202,6 +4212,13 @@
 "name": "Resting off screen",
 "id": "resting-off-screen",
 "r": "YYYY"
+},
+{
+"page": "characters",
+"title": "Characters",
+"name": "Animated crowds",
+"id": "animated-crowds",
+"r": "YYYN"
 },
 {
 "page": "characters",
