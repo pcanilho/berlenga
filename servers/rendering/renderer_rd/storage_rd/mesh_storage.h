@@ -1296,9 +1296,10 @@ public:
 		uint32_t surface = 0;
 		RenderingServerTypes::SurfaceData data;
 		uint32_t pending = 0;
+		bool pages_only = true; // false: plain culling clusters, for a surface whose hierarchy was turned off.
 	};
 	HashMap<uint64_t, FoliageReadback> foliage_readbacks;
-	void _foliage_readback_start(Mesh *p_mesh, RID p_mesh_rid, uint32_t p_surface);
+	void _foliage_readback_start(Mesh *p_mesh, RID p_mesh_rid, uint32_t p_surface, bool p_pages_only = true);
 	static void _foliage_readback_landed(const Vector<uint8_t> &p_data, uint64_t p_id, int p_part);
 	static void _cluster_build_task(void *p_build);
 	static void _cluster_build_run(ClusterBuild *p_build);

@@ -2306,11 +2306,31 @@ void MeshStorage::mesh_set_cluster_lod(RID p_mesh, bool p_enable) {
 	if (p_enable) {
 		return; // Surfaces added from now on; those built without one keep their discrete levels.
 	}
-	// Surfaces already given a hierarchy (or waiting for one) drop it and draw whole by their discrete LODs.
+	// Surfaces already given a hierarchy (or waiting for one) drop it and draw by their discrete LODs, each cut into plain
+	// clusters for culling: the same triangles, less those in clusters no view sees.
 	for (uint32_t i = 0; i < mesh->surface_count; i++) {
 		Mesh::Surface *s = mesh->surfaces[i];
-		if (s->cluster_dag || s->cluster_build) {
-			_surface_free_clusters(*s, true);
+		if (!s->cluster_dag && !s->cluster_build) {
+			continue;
+		}
+		const ClusterBuild *waiting = nullptr;
+		if (!s->cluster_dag) {
+			for (const LocalVector<ClusterBuild *> *list : { &cluster_build_queue, &cluster_builds }) {
+				for (const ClusterBuild *build : *list) {
+					waiting = build->id == s->cluster_build ? build : waiting;
+				}
+			}
+			if (!waiting || !waiting->lod) {
+				continue; // Plain clusters already on their way (or being read back for).
+			}
+		}
+		const bool from_build = waiting != nullptr;
+		const RenderingServerTypes::SurfaceData data = from_build ? waiting->data : RenderingServerTypes::SurfaceData();
+		_surface_free_clusters(*s, true);
+		if (from_build) {
+			_surface_start_cluster_build(mesh, s, p_mesh, i, data, false);
+		} else {
+			_foliage_readback_start(mesh, p_mesh, i, false);
 		}
 	}
 }
@@ -2364,7 +2384,7 @@ void MeshStorage::mesh_set_cluster_foliage_cards(RID p_mesh, float p_reach, floa
 	}
 }
 
-void MeshStorage::_foliage_readback_start(Mesh *p_mesh, RID p_mesh_rid, uint32_t p_surface) {
+void MeshStorage::_foliage_readback_start(Mesh *p_mesh, RID p_mesh_rid, uint32_t p_surface, bool p_pages_only) {
 	Mesh::Surface &s = *p_mesh->surfaces[p_surface];
 	if (s.buffer_host) {
 		// Mesh buffer residency keeps the bytes as uploaded on the host (and the GPU buffers may be released): no
@@ -2382,12 +2402,14 @@ void MeshStorage::_foliage_readback_start(Mesh *p_mesh, RID p_mesh_rid, uint32_t
 		}
 		data.attribute_data = s.buffer_host->attribute;
 		data.index_data = s.buffer_host->index;
-		_surface_start_cluster_build(p_mesh, &s, p_mesh_rid, p_surface, data, true);
+		_surface_start_cluster_build(p_mesh, &s, p_mesh_rid, p_surface, data, p_pages_only);
 		return;
 	}
 	const uint64_t id = cluster_build_next++;
-	s.cluster_pages_build = id;
+	uint64_t &waits_for = p_pages_only ? s.cluster_pages_build : s.cluster_build;
+	waits_for = id;
 	FoliageReadback &r = foliage_readbacks.insert(id, FoliageReadback())->value;
+	r.pages_only = p_pages_only;
 	r.mesh = p_mesh_rid;
 	r.surface = p_surface;
 	r.data.format = s.format;
@@ -2396,15 +2418,27 @@ void MeshStorage::_foliage_readback_start(Mesh *p_mesh, RID p_mesh_rid, uint32_t
 	r.data.primitive = s.primitive;
 	r.data.aabb = s.aabb;
 	r.data.uv_scale = s.uv_scale;
-	const RID buffers[3] = { s.vertex_buffer, s.attribute_buffer, s.index_count ? s.index_buffer : RID() };
-	for (int part = 0; part < 3; part++) {
+	// Parts: vertices, attributes (pages only), indices, then the levels' indices (plain clusters are cut per level).
+	LocalVector<RID> buffers;
+	buffers.push_back(s.vertex_buffer);
+	buffers.push_back(p_pages_only ? s.attribute_buffer : RID());
+	buffers.push_back(s.index_count ? s.index_buffer : RID());
+	if (!p_pages_only) {
+		for (uint32_t l = 0; l < s.lod_count; l++) {
+			RenderingServerTypes::SurfaceData::LOD lod;
+			lod.edge_length = s.lods[l].edge_length;
+			r.data.lods.push_back(lod);
+			buffers.push_back(s.lods[l].index_buffer);
+		}
+	}
+	for (int part = 0; part < int(buffers.size()); part++) {
 		if (buffers[part].is_null()) {
 			continue;
 		}
 		if (RD::get_singleton()->buffer_get_data_async(buffers[part], callable_mp_static(&MeshStorage::_foliage_readback_landed).bind(id, part)) != OK) {
 			// Nothing will land for it: no foliage hierarchy (pages keep none for this surface).
-			ERR_PRINT("Foliage cluster pages: reading the surface back failed; it draws without pages.");
-			s.cluster_pages_build = 0;
+			ERR_PRINT("Clusters: reading the surface back failed; it draws without them.");
+			waits_for = 0;
 			if (r.pending == 0) {
 				foliage_readbacks.erase(id);
 			}
@@ -2414,7 +2448,7 @@ void MeshStorage::_foliage_readback_start(Mesh *p_mesh, RID p_mesh_rid, uint32_t
 	}
 	if (r.pending == 0) {
 		foliage_readbacks.erase(id);
-		s.cluster_pages_build = 0;
+		waits_for = 0;
 	}
 }
 
@@ -2432,8 +2466,10 @@ void MeshStorage::_foliage_readback_landed(const Vector<uint8_t> &p_data, uint64
 		}
 	} else if (p_part == 1) {
 		r->data.attribute_data = p_data;
-	} else {
+	} else if (p_part == 2) {
 		r->data.index_data = p_data;
+	} else {
+		r->data.lods.write[p_part - 3].index_data = p_data;
 	}
 	if (--r->pending > 0) {
 		return;
@@ -2442,10 +2478,14 @@ void MeshStorage::_foliage_readback_landed(const Vector<uint8_t> &p_data, uint64
 	self->foliage_readbacks.erase(p_id);
 	// The surface may have gone, or been switched again, while the downloads ran.
 	Mesh *mesh = self->mesh_owner.get_or_null(done.mesh);
-	if (!mesh || done.surface >= mesh->surface_count || mesh->surfaces[done.surface]->cluster_pages_build != p_id || !mesh->cluster_foliage) {
+	if (!mesh || done.surface >= mesh->surface_count) {
 		return;
 	}
-	self->_surface_start_cluster_build(mesh, mesh->surfaces[done.surface], done.mesh, done.surface, done.data, true);
+	Mesh::Surface *s = mesh->surfaces[done.surface];
+	if (done.pages_only ? (s->cluster_pages_build != p_id || !mesh->cluster_foliage) : (s->cluster_build != p_id || !mesh->cluster_lod_off)) {
+		return;
+	}
+	self->_surface_start_cluster_build(mesh, s, done.mesh, done.surface, done.data, done.pages_only);
 }
 
 AABB MeshStorage::mesh_get_custom_aabb(RID p_mesh) const {
