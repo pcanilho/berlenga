@@ -8390,8 +8390,10 @@ uniform float sway_damping = 0.15; // Its damping ratio.
 // the bend its parts take at rigid_weight, with no leaf card swing or flutter. Its motion is then one rotation, which
 // a path tracer carries in the instance (or a one-tet cage) instead of capturing every vertex. Off by default.
 uniform bool rigid_sway = false;
-// Card reduction (plant_pose()): off where the mesh is thinned by other means, and always off when the cluster page
-// fetch draws it (IN_CLUSTER_PAGES), whose coverage-bound cut already drops and grows clusters to keep the area.
+// Card reduction (plant_pose()): off where the mesh is thinned by other means. Streamed pages draw it too: their foliage
+// hierarchy keeps the cards out of the simplification and drops each group of them only once every card in it has
+// shrunk to nothing here (RenderingServer.mesh_set_cluster_foliage_cards(), which VegetationField3D sets from this
+// rule's constants), so pages and the vertex path draw the same leaves.
 uniform bool card_reduction = true;
 uniform float rigid_weight = 0.6;
 #ifdef PLANT_PARTS
@@ -8582,7 +8584,7 @@ vec3 plant_pose(vec3 v, inout vec3 n, float time, bool st, vec4 s0, vec4 s1, vec
 		float rank = fract(custom0.w);
 		float d = max(length((model * vec4(pivot, 1.0)).xyz - cam_w), 0.01);
 		float keep = clamp(card_len / d * 935.0 / 4.0, 0.125, 1.0);
-		float sc = (card_reduction && !IN_CLUSTER_PAGES) ? smoothstep(rank, rank + 0.1, keep * 1.1) * inversesqrt(keep) : 1.0;
+		float sc = card_reduction ? smoothstep(rank, rank + 0.1, keep * 1.1) * inversesqrt(keep) : 1.0;
 		v = pivot + (v - pivot) * sc;
 		// Wind in levels, slowest at the stem, fastest at the leaf (SpeedTree's games wind; Unreal's Pivot Painter 2:
 		// trunk, branch, leaf). The plant's main bend below moves the whole plant; here the leaves move within it, with
@@ -12933,6 +12935,7 @@ void PlantGenerator::_bind_methods() {
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("add_ray_cards", "mesh", "error", "atlas_size"), &PlantGenerator::add_ray_cards, DEFVAL(0));
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("get_bend_bounds", "mesh", "wind_speed"), &PlantGenerator::get_bend_bounds, DEFVAL(0.0f));
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("get_displacement_bound", "mesh"), &PlantGenerator::get_displacement_bound);
+	ClassDB::bind_static_method("PlantGenerator", D_METHOD("set_cluster_foliage", "mesh"), &PlantGenerator::set_cluster_foliage);
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("add_impostors", "species", "range", "frames", "frame_size"), &PlantGenerator::add_impostors, DEFVAL(8), DEFVAL(64));
 	BIND_ENUM_CONSTANT(FLOOR_BEECH);
 	BIND_ENUM_CONSTANT(FLOOR_OAK_MIXED);

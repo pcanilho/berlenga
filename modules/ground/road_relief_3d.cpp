@@ -253,10 +253,10 @@ float RoadRelief3D::local_height(float p_x, float p_z) const {
 		// Rutting varies with the asphalt's mix and compaction along the street: two octaves, 30 and 7 m.
 		const float along = CLAMP(0.5f + 0.5f * (0.7f * rr_noise(wx / 30.0f + 3.1f, wz / 30.0f, s) + 0.45f * rr_noise(wx / 7.0f, wz / 7.0f, s + 2u)), 0.0f, 1.0f);
 		const float depth = rut_depth * traffic * (0.2f + 0.8f * along);
-		const float wander = 0.08f * rr_noise(wx / 12.0f, wz / 12.0f, s + 1u);
+		const float wander = _wheel_path_wander(wx, wz);
 		const float sigma = 0.2f;
 		for (int i = 0; i < lanes; i++) {
-			const float lc = -half + lane_w * (float(i) + 0.5f);
+			const float lc = get_lane_center_z(i);
 			for (int side = -1; side <= 1; side += 2) {
 				const float u = z - (lc + float(side) * 0.5f * MIN(track, lane_w - 0.4f) + wander);
 				const float dip = Math::exp(-u * u / (2.0f * sigma * sigma));
@@ -317,8 +317,33 @@ void RoadRelief3D::set_height_map(const Ref<Image> &p_v) {
 // A storm-drain inlet: a curb-and-grate inlet's grate, 0.9 m along and the gutter's width across, set 3 cm into the
 // gutter pan with a short apron round it (a depressed gutter at the inlet, as highway drainage manuals have it: FHWA
 // HEC-22, 2013, ch. 4), so water running down the gutter falls in.
-static constexpr float INLET_LEN = 0.9f;
+static constexpr float INLET_LEN = RoadRelief3D::INLET_LENGTH;
 static constexpr float INLET_DROP = 0.03f;
+
+float RoadRelief3D::_wheel_path_wander(float p_wx, float p_wz) const {
+	return 0.08f * rr_noise(p_wx / 12.0f, p_wz / 12.0f, uint32_t(seed) * 13u + 18u);
+}
+
+float RoadRelief3D::get_lane_center_z(int p_lane) const {
+	const float lane_w = width / float(MAX(lanes, 1));
+	return -0.5f * width + lane_w * (float(CLAMP(p_lane, 0, MAX(lanes - 1, 0))) + 0.5f);
+}
+
+float RoadRelief3D::get_wheel_path_z(int p_lane, int p_side, float p_x) const {
+	const float lane_w = width / float(MAX(lanes, 1));
+	const float z0 = get_lane_center_z(p_lane) + (p_side < 0 ? -0.5f : 0.5f) * MIN(track, lane_w - 0.4f);
+	// The wander is a function of the world point: evaluated at the unwandered path (it moves under 0.1 m over 12 m).
+	const Vector3 wp = _relief_xform().xform(Vector3(CLAMP(p_x, 0.0f, length), 0.0f, z0));
+	return z0 + _wheel_path_wander(float(wp.x), float(wp.z));
+}
+
+PackedVector2Array RoadRelief3D::get_built_inlets() const {
+	PackedVector2Array out;
+	for (const Vector2 &v : inlet_at) {
+		out.push_back(v);
+	}
+	return out;
+}
 
 Transform3D RoadRelief3D::_relief_xform() const {
 	if (!is_inside_tree()) {
@@ -794,6 +819,9 @@ void RoadRelief3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_relief_frame"), &RoadRelief3D::get_relief_frame);
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "relief_frame", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "Node3D"), "set_relief_frame", "get_relief_frame");
 	ClassDB::bind_method(D_METHOD("get_pond_depth_at", "world_position"), &RoadRelief3D::get_pond_depth_at);
+	ClassDB::bind_method(D_METHOD("get_lane_center_z", "lane"), &RoadRelief3D::get_lane_center_z);
+	ClassDB::bind_method(D_METHOD("get_wheel_path_z", "lane", "side", "x"), &RoadRelief3D::get_wheel_path_z);
+	ClassDB::bind_method(D_METHOD("get_built_inlets"), &RoadRelief3D::get_built_inlets);
 	ClassDB::bind_method(D_METHOD("is_inlet_at", "world_position"), &RoadRelief3D::is_inlet_at);
 	ClassDB::bind_method(D_METHOD("contains", "world_position"), &RoadRelief3D::contains);
 	ClassDB::bind_method(D_METHOD("rebuild"), &RoadRelief3D::rebuild);

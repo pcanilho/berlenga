@@ -45,6 +45,7 @@ bool rt_front_facing = true;
 vec2 rt_screen_uv = vec2(0.0);
 vec4 rt_frag_coord = vec4(0.0);
 bool rt_in_shadow_pass = false;
+float rt_stochastic_random = 0.5; // STOCHASTIC_RANDOM, from the path's random state (raytracing_custom_fragment_inc.glsl)
 float alpha_antialiasing_edge = 0.0;
 vec2 alpha_texture_coordinate = vec2(0.0);
 // Vertex-stage built-ins with no RT equivalent; writes are discarded.
@@ -133,6 +134,9 @@ float rt_depth = 0.0;
 float premul_alpha = 1.0;
 vec4 custom_radiance = vec4(0.0);
 vec4 custom_irradiance = vec4(0.0);
+// Six-way smoke maps (SIX_WAY_RTB/LBF): the path tracer shades the billboard from its ALBEDO and lights alone.
+vec3 six_way_rtb = vec3(0.0);
+vec3 six_way_lbf = vec3(0.0);
 vec4 transmittance_color = vec4(0.0);
 float transmittance_depth = 0.0;
 float transmittance_boost = 0.0;

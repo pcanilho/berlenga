@@ -1315,6 +1315,7 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["PREVIOUS_VERTEX"] = "previous_vertex_unused";
 		actions.renames["PREVIOUS_VERTEX_WANTED"] = "false";
 		actions.renames["PREVIOUS_MAIN_CAM_INV_VIEW_MATRIX"] = "scene_data_block.data.main_cam_inv_view_matrix";
+		actions.renames["PREV_TIME"] = "scene_data_block.data.time"; // no last frame kept here, as for the camera above
 		for (int i = 0; i < 4; i++) {
 			actions.renames["INSTANCE_STATE_PREVIOUS_" + itos(i)] = "vec4(0.0)";
 		}
@@ -1331,6 +1332,8 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["PAGE_FEEDBACK"] = "page_feedback_unused";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "true";
 		actions.renames["IN_ANY_HIT"] = "false";
+		actions.renames["STOCHASTIC_FILTERING"] = "false"; // No temporal resolve here to average the choices.
+		actions.renames["STOCHASTIC_RANDOM"] = "0.5";
 		actions.renames["IN_RT_REST"] = "false"; // Set only by the path tracer's rest variant capture.
 		actions.renames["IN_CLUSTER_PAGES"] = "false"; // Until the cluster page fetch draws (geometry streaming step 4).
 		actions.renames["VIEWPORT_SIZE"] = "scene_data_block.data.viewport_size";
@@ -1378,6 +1381,8 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["FOG"] = "fog";
 		actions.renames["RADIANCE"] = "custom_radiance";
 		actions.renames["IRRADIANCE"] = "custom_irradiance";
+		actions.renames["SIX_WAY_RTB"] = "six_way_rtb";
+		actions.renames["SIX_WAY_LBF"] = "six_way_lbf";
 		actions.renames["BONE_INDICES"] = "bone_attrib";
 		actions.renames["BONE_WEIGHTS"] = "weight_attrib";
 		actions.renames["CUSTOM0"] = "custom0_attrib";

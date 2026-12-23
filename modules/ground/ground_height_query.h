@@ -44,6 +44,9 @@ struct GroundHeightQuery {
 	// Add the drawn ground's relief over the heightfield (WorldGround.relief_at: Landscape3D's cliff and bank relief),
 	// so what stands on the ground stands on the surface drawn, not the heightfield under it.
 	bool relief = false;
+	// The source already holds the run-time height edits (a Landscape3D, or a TerrainDeformer3D writing to one): the
+	// edits' part of the relief (WorldGround.edit_at) is not added again. Other sources get it either way.
+	bool edited_source = false;
 
 	bool has_source() const { return deformer || data_map || generator || getter; }
 	// The ground height, NaN where nothing answers.

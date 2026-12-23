@@ -13,6 +13,8 @@ share: "home-lights.jpg"
 - **Transmission bounces** (`rendering/pathtracing/transmission_bounces`): glass, ice and water get their own bounce budget; matches 6 bounces in about 70% of the time, so icicles under an eave no longer go dark at the default 3.
 - **Light reuse** (`rendering/pathtracing/light_reuse`, off by default): ReSTIR DI reuses light samples across pixels and frames.
 - **Indirect light reuse** (`rendering/pathtracing/indirect_reuse`, off by default): ReSTIR GI; rooms and shade lit by bounced light are far less noisy at the same samples.
+- **Inline shadow rays** (`rendering/pathtracing/inline_shadow_rays_auto`; `inline_shadow_call_batch`, `inline_shadow_rays_auto_batched`): shadow rays run inline when no material needs its own shadow test; custom shaders run theirs once after the walk.
+- **Shadow roulette** (`rendering/pathtracing/shadow_transmittance_roulette`): shadow rays through dense grass and other back-lit casters end early by Russian roulette.
 
   ![A window-lit room at 4 samples per pixel, indirect light reuse off and on](media/indirect-reuse.jpg)
 
@@ -20,6 +22,10 @@ share: "home-lights.jpg"
 
 - **Flickering lights** (`Light3D.flicker_mode`): a light-style pattern or a failing lamp with seeded faults, with its emissive material following.
 - Shadow-only casters bounce light.
-- **Cached far sun shadows** (`rendering/lights_and_shadows/directional_shadow/far_cascades_cached`, Forward+; `far_cascades_every_other_frame`, off by default): the sun's far shadows redraw still casters only when they change, and moving ones each frame; optionally the far cascades redraw every other frame while the sun and camera hold still.
+- **Cached far sun shadows** (`rendering/lights_and_shadows/directional_shadow/far_cascades_cached`, Forward+, and Mobile with `rendering/lights_and_shadows/mobile/cached_shadows`; `far_cascades_every_other_frame`): the sun's far shadows redraw still casters only when they change, and moving ones each frame; the far cascades redraw every other frame while the sun and camera hold still.
+- **Cached shadows on Mobile** (`rendering/lights_and_shadows/mobile/cached_shadows`, off by default; `mobile/cached_shadow_restore`): the Mobile renderer keeps still casters of sun and lamp shadows in a cache, redrawn only where they change, and draws moving ones over it each frame; on tile-based GPUs the cache is restored inside the moving casters' shadow pass.
+- **Smoke shadows** (`rendering/lights_and_shadows/smoke_shadows/mode`, off by default; `size`, `max_distance`; `GeometryInstance3D.transmittance_shadow_density`): particle and billboard smoke casts soft sun shadows on the ground, walls and smoke behind it; Fourier keeps shading through a plume's depth.
 - **Bounced light on Mobile** (`rendering/global_illumination/sdfgi/mobile/enabled`, off by default): the Mobile renderer lights every surface from SDFGI's probe grid, the way Forward+ lights moving objects, with a smaller cascade (`mobile/cascade_size` 64) sized for phones.
+- **Thin-geometry ambient occlusion** (`rendering/environment/ssao/visibility_bitmask`, `visibility_bitmask_thickness`): screen-space ambient occlusion treats each depth sample as a thin slab, so grass and leaves darken only what lies just behind them.
+- **Ambient occlusion on Mobile** (`Environment.ssao_enabled`): the Mobile renderer draws Forward+'s screen-space ambient occlusion from a depth prepass, with normals rebuilt from depth, and shades only ambient light with it.
 - Lit raster transparents and rain (`rendering/pathtracing/max_transparency_layers` 0), still traced in reflections.

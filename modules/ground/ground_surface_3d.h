@@ -990,6 +990,10 @@ private:
 	void _sync_patch_params();
 	void _follow(Vector3 p_center);
 	void _sample_ground(Vector2i p_origin, int p_n);
+	// Run-time ground edits (WorldGround.ground_edited; docs/ideas/landscape-runtime-edits.md, "Snow and water over
+	// edits"): the lattice points under the edit are read again, the rest of the state kept.
+	void _on_ground_edited(const Rect2 &p_area);
+	uint64_t ground_edit_points = 0;
 	void _update_cells();
 	void _age(double p_delta);
 	void _drift_prints(const Vector2 &p_wind, float p_drift, float p_dt);
@@ -1485,6 +1489,7 @@ public:
 	void settle(float p_seconds, float p_step = 1.0f / 60.0f);
 	void clear_deformation();
 	void refresh_ground();
+	int64_t get_ground_edit_points() const { return int64_t(ground_edit_points); }
 
 	float get_surface_height_at(Vector3 p_position) const;
 	float get_ground_height_at(Vector3 p_position) const;

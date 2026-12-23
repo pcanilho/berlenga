@@ -48,6 +48,13 @@ namespace FlowContextRD {
 
 struct Context;
 
+// Whether this GPU can run Flow's shaders. They read and write storage images
+// with no declared format, use workgroups of up to 1024 threads and, in three
+// emitter/copy shaders, 16-bit floats and ints. Desktop GPUs have all of it;
+// phone GPUs vary (docs/ideas/physx-mobile.md). On false, r_reason says what
+// is missing.
+bool device_supported(RenderingDevice *p_rd, const char **r_reason);
+
 Context *create(RenderingDevice *p_rd);
 void destroy(Context *p_context);
 

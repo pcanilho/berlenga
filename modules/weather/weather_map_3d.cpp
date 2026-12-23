@@ -23,6 +23,7 @@
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/math/random_pcg.h"
+#include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/object/worker_thread_pool.h"
 #include "core/os/os.h"
@@ -387,6 +388,66 @@ void WeatherMap3D::_update_terrain_wind() {
 		terrain_wind.derive(cur_wind_direction);
 		_publish_globals();
 	}
+}
+
+// A crater or trench made at run time: the heights under it are read again, the rest kept. The terrain wind derives
+// its curvature and lee (Sx) again from them (as it does when the wind turns), the cells' terrain heights (snow line,
+// cold pools, slope winds) are read at the next orography step.
+void WeatherMap3D::_on_ground_edited(const Rect2 &p_area) {
+	if (!is_inside_tree() || !p_area.has_area()) {
+		return;
+	}
+	bool found = false;
+	auto read = [&](Vector2i p_origin, float p_cs, int p_n, Vector<float> &r_heights, int p_rows) -> int {
+		if (r_heights.size() != p_n * p_n) {
+			return 0;
+		}
+		const int x0 = MAX(int(Math::ceil(p_area.position.x / p_cs - 0.5f)) - p_origin.x, 0);
+		const int x1 = MIN(int(Math::floor(p_area.get_end().x / p_cs - 0.5f)) - p_origin.x, p_n - 1);
+		const int z0 = MAX(int(Math::ceil(p_area.position.y / p_cs - 0.5f)) - p_origin.y, 0);
+		const int z1 = MIN(int(Math::floor(p_area.get_end().y / p_cs - 0.5f)) - p_origin.y, MIN(p_n, p_rows) - 1);
+		if (x0 > x1 || z0 > z1) {
+			return 0;
+		}
+		if (!found) {
+			_find_terrain_source();
+			found = true;
+		}
+		float *h = r_heights.ptrw();
+		for (int z = z0; z <= z1; z++) {
+			for (int x = x0; x <= x1; x++) {
+				h[z * p_n + x] = _terrain_height(Vector2((p_origin.x + x + 0.5f) * p_cs, (p_origin.y + z + 0.5f) * p_cs));
+			}
+		}
+		return (x1 - x0 + 1) * (z1 - z0 + 1);
+	};
+	int reads = 0;
+	if (terrain_wind_enabled) {
+		const int n = terrain_wind.resolution;
+		const float cs = terrain_wind.cell_size();
+		if (terrain_wind.heights_valid) {
+			const int k = read(terrain_wind.origin, cs, n, terrain_wind.heights, n);
+			if (k > 0) {
+				terrain_wind.derived = false; // derived again on the next tick
+				terrain_wind.serial++;
+				if (shelter_box_count > 0) {
+					shelter.dirty = true; // the obstacles stand on this terrain
+				}
+			}
+			reads += k;
+		}
+		if (terrain_wind.is_sampling()) {
+			reads += read(terrain_wind.pending_origin, cs, n, terrain_wind.pending, terrain_wind.pending_row); // rows already read
+		}
+	}
+	if (origin_valid && cell_height.size() == resolution * resolution && oro_origin == origin_cell) {
+		const int k = read(origin_cell, _cell_size(), resolution, cell_height, resolution);
+		if (k > 0) {
+			_update_pool_depths();
+		}
+		reads += k;
+	}
+	ground_edit_reads += reads;
 }
 
 void WeatherMap3D::rebake_terrain_wind() {
@@ -1855,6 +1916,12 @@ void WeatherMap3D::_notification(int p_what) {
 		case NOTIFICATION_ENTER_TREE: {
 			active = this;
 			WorldContracts::register_weather(this);
+			if (WorldGround *g = WorldContracts::ground()) {
+				const Callable cb = callable_mp(this, &WeatherMap3D::_on_ground_edited);
+				if (!g->is_connected(SNAME("ground_edited"), cb)) {
+					g->connect(SNAME("ground_edited"), cb);
+				}
+			}
 			if (cell_film.size() != resolution * resolution) {
 				_allocate();
 			}
@@ -1891,6 +1958,12 @@ void WeatherMap3D::_notification(int p_what) {
 			}
 		} break;
 		case NOTIFICATION_EXIT_TREE: {
+			if (WorldGround *g = WorldContracts::ground()) {
+				const Callable cb = callable_mp(this, &WeatherMap3D::_on_ground_edited);
+				if (g->is_connected(SNAME("ground_edited"), cb)) {
+					g->disconnect(SNAME("ground_edited"), cb);
+				}
+			}
 			if (active == this) {
 				active = nullptr;
 				// Its maps leave with it: zero rects switch each off in the shaders, so ground drawn later does not
@@ -6620,6 +6693,7 @@ void WeatherMap3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_terrain_floor", "height"), &WeatherMap3D::set_terrain_floor);
 	ClassDB::bind_method(D_METHOD("get_terrain_floor"), &WeatherMap3D::get_terrain_floor);
 	ClassDB::bind_method(D_METHOD("rebake_terrain_wind"), &WeatherMap3D::rebake_terrain_wind);
+	ClassDB::bind_method(D_METHOD("get_ground_edit_reads"), &WeatherMap3D::get_ground_edit_reads);
 	ClassDB::bind_method(D_METHOD("is_terrain_wind_ready"), &WeatherMap3D::is_terrain_wind_ready);
 	ClassDB::bind_method(D_METHOD("get_terrain_wind_derive_time"), &WeatherMap3D::get_terrain_wind_derive_time);
 	ClassDB::bind_method(D_METHOD("get_terrain_wind_rect"), &WeatherMap3D::get_terrain_wind_rect);

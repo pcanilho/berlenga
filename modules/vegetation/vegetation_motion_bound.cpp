@@ -1,0 +1,82 @@
+/**************************************************************************/
+/*  vegetation_motion_bound.cpp                                           */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                                BERLENGA                                */
+/*                          https://berlenga.dev                          */
+/**************************************************************************/
+/* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
+/*                                                                        */
+/* This Source Code Form is subject to the terms of the Mozilla Public    */
+/* License, v. 2.0. If a copy of the MPL was not distributed with this    */
+/* file, You can obtain one at https://mozilla.org/MPL/2.0/.              */
+/*                                                                        */
+/* Portions Copyright (c) 2014-present Godot Engine contributors (see     */
+/* AUTHORS.md) and (c) 2007-2014 Juan Linietsky, Ariel Manzur, under the  */
+/* MIT license in LICENSE.txt.                                            */
+/**************************************************************************/
+
+#include "vegetation_motion_bound.h"
+
+#include "plant_generator.h"
+
+#include "scene/resources/material.h"
+
+#include "modules/modules_enabled.gen.h"
+#include "modules/weather/weather_map_3d.h"
+#include "modules/world/world_contracts.h"
+
+namespace VegetationMotionBound {
+
+float wind_speed_bound() {
+	const WeatherMap3D *wm = WeatherMap3D::get_active();
+	const WorldSnow *snow = WorldContracts::snow();
+	if (!wm || (snow && snow->has_provider())) {
+		return 0.0f; // the hard caps
+	}
+	const float bound = MAX(wm->get_wind_speed_bound(), 0.01f);
+	return Math::pow(1.1f, Math::ceil(Math::log(bound) / Math::log(1.1f)));
+}
+
+float mesh_offset(const Ref<Mesh> &p_mesh, float p_speed, bool p_impostor) {
+	if (p_mesh.is_null()) {
+		return 0.0f;
+	}
+	if (p_impostor || p_mesh->has_meta(SNAME("impostor_of"))) {
+		const float top = (p_mesh->has_meta(SNAME("vertex_rest_aabb")) ? AABB(p_mesh->get_meta(SNAME("vertex_rest_aabb"))) : p_mesh->get_aabb()).get_end().y;
+		// An impostor (plant_impostor.cpp): one view-facing quad that leans as its source, each point at height y moved
+		// by y sin(angle y / height), angle = min(k U^2, 1.1) (wind_bend k) or min(c U, 1.1) (wind_lin c).
+		// get_bend_bounds() reads bend weights from UV2, which the quad has none of, so it would give 0: too small for
+		// a moving impostor. Its own lean instead (the cap: 1.1 rad), at most top sin(angle).
+		const Ref<ShaderMaterial> mat = p_mesh->get_surface_count() > 0 ? Ref<ShaderMaterial>(p_mesh->surface_get_material(0)) : Ref<ShaderMaterial>();
+		float wind_bend = 0.0021f;
+		float wind_lin = 0.0f;
+		if (mat.is_valid()) {
+			const Variant wb = mat->get_shader_parameter(SNAME("wind_bend"));
+			if (wb.get_type() == Variant::FLOAT || wb.get_type() == Variant::INT) {
+				wind_bend = wb;
+			}
+			const Variant wl = mat->get_shader_parameter(SNAME("wind_lin"));
+			if (wl.get_type() == Variant::FLOAT || wl.get_type() == Variant::INT) {
+				wind_lin = wl;
+			}
+		}
+		const float angle = p_speed <= 0.0f ? 1.1f : MIN(wind_lin > 0.0f ? wind_lin * p_speed : wind_bend * p_speed * p_speed, 1.1f);
+		return Math::sin(angle) * MAX(top, 0.0f);
+	}
+	// Built-in materials (StandardMaterial3D, ORMMaterial3D) never move a vertex in time: a mesh drawn only with them
+	// (a placed tree's far meshes, say) does not sway, whatever bend weights its UV2 holds. get_bend_bounds() reads
+	// such surfaces as the plant shader's defaults, its bound for a moving plant.
+	bool still = true;
+	for (int s = 0; s < p_mesh->get_surface_count() && still; s++) {
+		const Ref<Material> mat = p_mesh->surface_get_material(s);
+		const BaseMaterial3D *base = Object::cast_to<BaseMaterial3D>(mat.ptr());
+		still = mat.is_null() || (base && base->get_billboard_mode() == BaseMaterial3D::BILLBOARD_DISABLED);
+	}
+	if (still) {
+		return 0.0f;
+	}
+	return PlantGenerator::get_bend_bounds(p_mesh, p_speed)["offset"];
+}
+
+} // namespace VegetationMotionBound

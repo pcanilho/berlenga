@@ -29,6 +29,11 @@ summary: "Clearcoat, back lighting, thin-glass transmission, subsurface scatteri
 
   *Clearcoat: sharp coat highlights, as in raster.*
 
+- **Normal maps at grazing views** (`rendering/pathtracing/shading_normal_adaptation`): normal-mapped grass, bark and rock keep their detail seen edge-on; the shading normal bends only where its reflection would dip below the surface.
+
+- **Glints on tiny curved surfaces** (`rendering/pathtracing/specular_filtering`): bubbles, droplets and beads smaller than a pixel catch the sun at once instead of as rare bright speckles; larger surfaces stay sharp.
+- **Six-way lit smoke** (`SmokeMaterial3D`): flipbook smoke baked from six light directions lights from the sun, lamps and sky as a volume does, with emission for fire.
+
 - **Subsurface scattering** (`rendering/pathtracing/subsurface_scattering`, radius `subsurface_scattering_scale`): random walk inside closed meshes; skin, wax and marble soften and thin parts glow when backlit.
 
   ![Backlit skin slabs 2 to 20 cm thick, subsurface scattering off and on](media/subsurface.jpg)
@@ -41,6 +46,8 @@ summary: "Clearcoat, back lighting, thin-glass transmission, subsurface scatteri
 
   *Wet surfaces: the more porous, the darker and glossier when wet; raster and path traced match.*
 
+- **Wet skin** (BaseMaterial3D `wetness_body`, `PhysXSkinWetness3D`): skin darkens and beads where rain or wading wets it, then dries, raster and path traced.
+
 - Shaders writing `BACKLIGHT` or `TRANSMISSION` tint their shadows.
 - Textures filter like raster (ray cones, anisotropic).
 - Even, tinted glass shadows.
@@ -50,3 +57,4 @@ summary: "Clearcoat, back lighting, thin-glass transmission, subsurface scatteri
 - Back-face normals in `vertex()`; `IN_SHADOW_PASS` in custom shaders; `SPECULAR_NORMAL` output, a separate normal for the specular lobe under path tracing.
 - `RAY_FOOTPRINT` in spatial shaders: under path tracing, reads the ray cone's width at the hit, to filter detail smaller than a pixel.
 - `ANISOTROPY` and `ANISOTROPY_FLOW` from custom shaders are path traced as anisotropic GGX.
+- **Stochastic texture filtering** (`rendering/textures/stochastic_filtering`; `STOCHASTIC_FILTERING`, `STOCHASTIC_RANDOM` in spatial shaders): where the frame is averaged afterwards (TAA, temporal upscalers, the path tracer), the ground material reads one projection and one tile per layer instead of their blend.

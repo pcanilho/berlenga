@@ -453,6 +453,7 @@ public:
 	FUNC2(mesh_set_cluster_lod, RID, bool)
 	FUNC2(mesh_set_rt_bone_parts, RID, bool)
 	FUNC2(mesh_set_cluster_foliage, RID, bool)
+	FUNC3(mesh_set_cluster_foliage_cards, RID, float, float)
 	FUNC2R(PackedStringArray, mesh_bake_geometry_pages, RID, const String &)
 	FUNC1RC(AABB, mesh_get_custom_aabb, RID)
 
@@ -1060,6 +1061,7 @@ public:
 	FUNC6(instance_geometry_set_visibility_range, RID, float, float, float, float, RSE::VisibilityRangeFadeMode)
 	FUNC4(instance_geometry_set_lightmap, RID, RID, const Rect2 &, int)
 	FUNC2(instance_geometry_set_lod_bias, RID, float)
+	FUNC2(instance_geometry_set_transmittance_shadow_density, RID, float)
 	FUNC2(instance_geometry_set_motion_bound, RID, float)
 	FUNC1(instance_geometry_bump_motion_version, RID)
 	FUNC2(instance_geometry_set_transparency, RID, float)

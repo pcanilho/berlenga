@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="TerrainBreakline" inherits="Resource" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		A hard edge for [Landscape3D]: a wall, quay or kerb as a polyline with a top and a bottom height.
+	</brief_description>
+	<description>
+		A polyline in the [Landscape3D]'s own space (x, z) with a top and a bottom height at each point, drawn as a vertical face. The top is on the line's positive side, where (b - a) x (p - a) > 0 in (x, z): a line running towards +x has its top at +z. An open line's wall tapers to nothing over the last grid step at each end; a [member closed] line joins its last point to its first. Set in [member Landscape3D.breaklines].
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="add_point">
+			<return type="void" />
+			<param index="0" name="point" type="Vector2" />
+			<param index="1" name="top" type="float" />
+			<param index="2" name="bottom" type="float" />
+			<description>
+				Adds a point with its top and bottom heights.
+			</description>
+		</method>
+		<method name="clear">
+			<return type="void" />
+			<description>
+				Removes every point.
+			</description>
+		</method>
+		<method name="get_point_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				The number of points.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="bottom" type="PackedFloat32Array" setter="set_bottom" getter="get_bottom" default="PackedFloat32Array()">
+			The height at the foot of the wall at each point, in metres.
+		</member>
+		<member name="closed" type="bool" setter="set_closed" getter="is_closed" default="false">
+			Whether the last point joins the first (a raised plaza, a pier head).
+		</member>
+		<member name="material" type="Material" setter="set_material" getter="get_material">
+			The wall's material. Without one the wall is concrete at the albedo of [TerrainMaterial3D]'s concrete slot.
+		</member>
+		<member name="points" type="PackedVector2Array" setter="set_points" getter="get_points" default="PackedVector2Array()">
+			The line's points (x, z), in the [Landscape3D]'s own space.
+		</member>
+		<member name="top" type="PackedFloat32Array" setter="set_top" getter="get_top" default="PackedFloat32Array()">
+			The height at the top of the wall at each point, in metres; never below [member bottom].
+		</member>
+	</members>
+</class>

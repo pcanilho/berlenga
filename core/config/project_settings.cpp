@@ -1763,6 +1763,11 @@ ProjectSettings::ProjectSettings() {
 
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "audio/general/ios/session_category", PROPERTY_HINT_ENUM, "Ambient,Multi Route,Play and Record,Playback,Record,Solo Ambient"), 0);
 	GLOBAL_DEF("audio/general/ios/mix_with_others", false);
+	// Android audio focus at startup (servers/audio/audio_session.h). Ambient takes no focus, as before.
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "audio/general/android/session_category", PROPERTY_HINT_ENUM, "Ambient,Multi Route,Play and Record,Playback,Record,Solo Ambient"), 0);
+	GLOBAL_DEF("audio/general/android/duck_others", false);
+	GLOBAL_DEF("audio/general/mobile/silence_bus_on_other_audio", "Music");
+	GLOBAL_DEF("audio/general/mobile/pause_on_headphones_unplugged", false);
 
 	_add_builtin_input_map();
 
@@ -1838,6 +1843,7 @@ ProjectSettings::ProjectSettings() {
 	GLOBAL_DEF("rendering/rendering_device/async_compute_fill", true);
 	GLOBAL_DEF("rendering/rendering_device/async_compute_quiet_main_queue", false);
 	GLOBAL_DEF("rendering/rendering_device/async_compute_frame_overlap", true);
+	GLOBAL_DEF("rendering/rendering_device/engine_order", true);
 	GLOBAL_DEF("rendering/rendering_device/async_compute_lighting", true);
 	GLOBAL_DEF("rendering/rendering_device/async_compute_sky_screen", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/forward_clustered/debug/motion_pass_diagnostic", PROPERTY_HINT_ENUM, "Off,Vertex Only,Skip"), 0);

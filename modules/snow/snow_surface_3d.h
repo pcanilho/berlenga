@@ -191,7 +191,9 @@ class SnowSurface3D : public Node3D {
 	void _build_mesh();
 	void _ensure_children();
 	void _follow(Vector3 p_center);
-	void _shift_ground(Vector2i p_origin);
+	// p_reread: lattice points inside it are read again even where kept (a run-time ground edit).
+	void _shift_ground(Vector2i p_origin, const Rect2 &p_reread = Rect2());
+	void _on_ground_edited(const Rect2 &p_area);
 	void _shift_deform(Vector2i p_origin);
 	float _ground_at(float p_x, float p_z) const;
 	float _dent_max(float p_depth, float p_density, float p_wet = 0.0f, float p_pack = 0.0f) const;

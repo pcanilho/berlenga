@@ -59,6 +59,18 @@ elif env["platform"] == "linuxbsd":
             physx_lib = _arm[0]
     # No GPU lib to link on Linux, PhysX loads it itself at runtime.
     physx_libs = list(physx_static_libs)
+elif env["platform"] in ("android", "ios"):
+    # CPU-only static SDK cross-built by misc/build_physx.py --platform android|ios.
+    # NVIDIA's CMake has no Android/iOS targets, so the script drives the SDK's
+    # Linux CMake files with the NDK / Xcode toolchain; the output folder then
+    # comes out as linux.aarch64 for both (PhysX names folders by CPU, and the
+    # Apple build reuses the Unix code paths). No GPU library exists here.
+    if physx_gpu:
+        raise SystemExit("godot_physx: physx_gpu=yes is desktop only (CUDA); Android and iOS builds are CPU only.")
+    if env["arch"] != "arm64":
+        raise SystemExit("godot_physx: Android and iOS builds are arm64 only (got arch=%s)." % env["arch"])
+    physx_lib = os.path.join(physx_sdk, "bin", "linux.aarch64", "release")
+    physx_libs = list(physx_static_libs)
 else:
     physx_lib = ""
     physx_libs = []
@@ -90,7 +102,13 @@ else:
 env.Append(LIBPATH=[physx_lib])
 if env["platform"] == "windows":
     env.Append(LINKFLAGS=[x + ".lib" for x in physx_libs])
-elif env["platform"] == "linuxbsd":
+elif env["platform"] == "ios":
+    # The iOS template is a static archive that Xcode links at export:
+    # platform/ios/SCsub merges every LIBS node into libgodot.ios.*.a with
+    # `libtool -static`, so hand it the archives themselves (by path), not
+    # -l names, and they travel inside the template.
+    env.Append(LIBS=[env.File(os.path.join(physx_lib, "lib%s.a" % x)) for x in physx_libs])
+elif env["platform"] in ("linuxbsd", "android"):
     # SCons' own LIBS mechanism resolves libFoo.a and adds -lFoo, so no
     # per-platform name formatting is needed here the way MSVC's LINKFLAGS
     # above needs the literal ".lib" suffix.
@@ -169,6 +187,12 @@ if blast_sdk:
             _godot_physx_copy_runtime_dll(
                 os.path.join(blast_lib_dir, _blast_lib_name + ".dll"), _blast_lib_name + ".dll"
             )
+    elif env["platform"] == "ios":
+        # Static archives merged into the iOS template library (see PhysX above).
+        env.Append(LIBS=[env.File(os.path.join(blast_lib_dir, "lib%s.a" % x)) for x in blast_libs])
+    elif env["platform"] == "android":
+        # Static archives (build_blast_plain.py --static) linked into libgodot_android.so.
+        env.Append(LIBS=blast_libs)
     elif env["platform"] == "linuxbsd":
         env.Append(LIBS=blast_libs)
         for _blast_lib_name in blast_libs:
@@ -187,6 +211,18 @@ if blast_sdk:
 # them -- the Flow nodes just warn and stay inert. The DLLs are copied next to
 # the binary here for convenience.
 flow_sdk = ARGUMENTS.get("flow_sdk", os.environ.get("FLOW_SDK", ""))
+flow_static = ""
+if flow_sdk and env["platform"] in ("android", "ios"):
+    # Phones: NVIDIA ships no Android/iOS Flow, so misc/build_flow_plain.py builds
+    # nvflow + nvflowext as one static archive (Flow's C++ for the phone, the SPIR-V
+    # from a desktop build), linked in instead of loaded at run time. Flow then runs
+    # on Godot's RenderingDevice as on desktop. See docs/ideas/physx-mobile.md.
+    flow_static = os.path.join(flow_sdk, "_build", env["platform"] + "-arm64", "release", "libnvflow_static.a")
+    if not os.path.isfile(flow_static):
+        raise SystemExit(
+            "godot_physx: no static Flow at '%s'. Build it with misc/build_physx.py --platform %s --flow."
+            % (flow_static, env["platform"])
+        )
 if flow_sdk:
     flow_inc = os.path.join(flow_sdk, "include")
     if not os.path.isdir(os.path.join(flow_inc, "nvflowext")):
@@ -198,6 +234,12 @@ if flow_sdk:
     # ("nvflow/nanovdb/PNanoVDB.h" from the include root).
     env_physx.Append(CPPPATH=[flow_inc, os.path.join(flow_inc, "nvflow"), os.path.join(flow_inc, "nvflowext")])
     env_physx.Append(CPPDEFINES=["GODOT_PHYSX_FLOW"])
+    if flow_static:
+        env_physx.Append(CPPDEFINES=["GODOT_PHYSX_FLOW_STATIC"])
+        if env["platform"] == "ios":
+            env.Append(LIBS=[env.File(flow_static)])  # merged into the template archive, like PhysX
+        else:
+            env.Append(LIBPATH=[os.path.dirname(flow_static)], LIBS=["nvflow_static"])
     if env["tests"]:
         # The module's doctest headers compile in tests/, outside env_physx (tests/test_flow_loader.h).
         env.Append(CPPDEFINES=["GODOT_PHYSX_FLOW"])
@@ -265,44 +307,6 @@ for _glsl in _mpm_bs_glsl:
     env_physx.GLSL_HEADER(os.path.join("particles", _glsl))
     env_physx.Depends(os.path.join("particles", _glsl + ".gen.h"), _mpm_bs_glsl_dep)
 
-# Water ripple solver (Phase 1 of the FFT ocean + ripple plan).
-_water_glsl = ("water_ripple.glsl",)
-# Moving wake grid -- self-contained, no shared include.
-env_physx.GLSL_HEADER(os.path.join("water", "water_wake.glsl"))
-# Its dispersive step: the per-mode exponential update between the two FFTs.
-env_physx.GLSL_HEADER(os.path.join("water", "water_wake_modes.glsl"))
-_water_glsl_dep = [os.path.join("water", "water_inc.glsl"), "#glsl_builders.py"]
-for _glsl in _water_glsl:
-    env_physx.GLSL_HEADER(os.path.join("water", _glsl))
-    env_physx.Depends(os.path.join("water", _glsl + ".gen.h"), _water_glsl_dep)
-
-# FFT ocean spectrum layer (Phase 2) -- each shader is self-contained (its own
-# small Params block), no shared _inc.glsl, so no extra Depends() needed.
-_water_fft_glsl = ("water_spectrum_init.glsl", "water_spectrum_evolve.glsl", "water_fft.glsl", "water_fft_rows.glsl")
-for _glsl in _water_fft_glsl:
-    env_physx.GLSL_HEADER(os.path.join("water", _glsl))
-
-# Blit-to-texture (Phase 3, shared-device rewrite) -- also self-contained.
-_water_blit_glsl = (
-    "water_blit_ripple.glsl",
-    "water_blit_ocean.glsl",
-    "water_foam.glsl",
-    "water_shore_foam.glsl",
-    "water_swash.glsl",
-    "water_flow_offset.glsl",
-    "water_surface_waves.glsl",
-)
-for _glsl in _water_blit_glsl:
-    env_physx.GLSL_HEADER(os.path.join("water", _glsl))
-
-# Light-space caustic map -- a real RD graphics (vertex+fragment) pipeline,
-# not a SubViewport (see water_caustics_map.glsl's own header for why).
-# Self-contained (its own Params block), no shared _inc.glsl.
-env_physx.GLSL_HEADER(os.path.join("water", "water_caustics_map.glsl"))
-
-# PhysXLiveWater3D's virtual pipes on the GPU (physics/physx_3d/water/live_water_gpu). Self-contained.
-env_physx.GLSL_HEADER(os.path.join("water", "live_water.glsl"))
-
 # Godot source files
 module_obj = []
 env_physx.add_source_files(module_obj, "*.cpp")
@@ -321,7 +325,6 @@ env_physx.add_source_files(module_obj, "particles/*.cpp")
 env_physx.add_source_files(module_obj, "shapes/*.cpp")
 env_physx.add_source_files(module_obj, "spaces/*.cpp")
 env_physx.add_source_files(module_obj, "vehicle/*.cpp")
-env_physx.add_source_files(module_obj, "water/*.cpp")
 
 if env.editor_build:
     # The PhysX license text, embedded for the export plugin, which ships it next

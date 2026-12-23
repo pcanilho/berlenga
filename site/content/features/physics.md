@@ -8,11 +8,11 @@ share: "physx-campfire.jpg"
 
 ![PhysX, path traced: cloth flag in wind, a Blast wall broken by a ball, rigid crates, Flow smoke lit by a lamp](media/physx-pathtraced.webp)
 
-Windows x64 and Linux x86_64. Choose `PhysX` or `Jolt Physics` in **Project Settings > Physics > 3D > Physics Engine**.
+Windows x64, Linux x86_64, Android arm64 and iOS (devices). On phones everything runs on the CPU, with cloth, soft bodies and fluids on the built-in solvers; Flow smoke runs where the GPU supports its shaders. Choose `PhysX` or `Jolt Physics` in **Project Settings > Physics > 3D > Physics Engine**.
 - Either engine: tearable cloth, skinned cloth, Blast destruction, Flow smoke and fire, ocean buoyancy, compute-shader fluids.
 - PhysX only: vehicles, CUDA fluids and deformables.
 - **Path-traced smoke and fire** (`rendering/pathtracing/simulated_gas`).
-- **Lit smoke in raster** (PhysXFlow3D `ambient_scattering`, `sun_scattering`, `cast_shadows`, `scattering_temporal`, `ground_albedo`, `ground_color`, `diffuse_transmission`, `surface_glow`): smoke takes sky and ambient light, the sun through scene shadows and light bounced up from sunlit ground in the ground's colour, and shadows the scene, lighting the ground and walls near it and hiding the sky from them; bright clouds show the scene behind them blurred, as under path tracing, and dense clouds lit from behind glow on their shaded side; `scattering_temporal` removes step banding at its edges.
+- **Lit smoke in raster** (PhysXFlow3D `ambient_scattering`, `sun_scattering`, `cast_shadows`, `scattering_temporal`, `ground_albedo`, `ground_color`, `diffuse_transmission`, `surface_glow`): smoke takes sky and ambient light, the sun through scene shadows and light bounced up from sunlit ground in the ground's colour, and shadows the scene, lighting the ground and walls near it and hiding the sky from them; bright clouds show the scene behind them blurred, as under path tracing, and dense clouds lit from behind glow on their shaded side; `scattering_temporal` removes step banding at its edges; `cast_shadows` also draws on Mobile.
 
   ![Smoke over a broken wall at a low side sun, raster, cast_shadows off and on](media/physx-smoke-shadow.jpg)
 

@@ -36,6 +36,8 @@
 #include "core/variant/type_info.h"
 #include "core/variant/variant.h"
 
+#include <atomic>
+
 // One quality ladder for the whole engine (docs/ideas/quality-and-budgets.md), after Unreal Engine's
 // scalability groups (sg.TextureQuality, sg.ShadowQuality, ...): an overall level sets every group, a group
 // may then be moved alone, and each group level is a table of existing project settings. A feature says how
@@ -110,12 +112,25 @@ private:
 	void _apply_levels(Level p_level, const int *p_groups);
 
 	void _register_engine_rows();
+	void _register_phone_rows();
 	void _apply_group(Group p_group);
 	void _apply_group_at(Group p_group, Level p_level);
 	bool transient = false; // apply_level_transient() in force.
 	void _push_startup_settings(Group p_group);
 	void _on_settings_changed();
 	void _startup();
+
+	// Thermal steps (docs/ideas/mobile-thermal-scaling.md, rendering/quality/thermal/*): 0 cool, 1-2 cap dynamic
+	// resolution's largest scale, 3-4 lower the frame rate cap (and, with thermal/quality_drop, the levels).
+	int thermal_step = 0;
+	uint64_t thermal_last_eval_msec = 0;
+	uint64_t thermal_lower_since_msec = 0; // when the wanted step first fell below the one in force (0: it has not)
+	int thermal_quality_offset = 0; // levels taken off every group while hot (never saved as a choice)
+	int thermal_saved_max_fps = -1; // Engine.max_fps before a frame rate step (-1: no step in force)
+	std::atomic<float> thermal_max_scale{ 1.0f };
+	std::atomic<float> thermal_fps_cap{ 0.0f };
+	int _thermal_wanted_step(int &r_state, float &r_headroom) const;
+	void _set_thermal_step(int p_step, int p_state, float p_headroom);
 
 protected:
 	static void _bind_methods();
@@ -158,6 +173,14 @@ public:
 	// Reads rendering/quality/level and rendering/quality/groups/* and applies them (startup, and when the
 	// project settings change).
 	void apply_project_settings();
+
+	// Once a frame from the main loop: follows the device's heat when rendering/quality/thermal/enabled is on.
+	void update_thermal();
+	int get_thermal_step() const { return thermal_step; }
+	// Read by the renderer (any thread): dynamic resolution's largest scale (1 when cool), and the frame rate the
+	// frame is capped to while hot (0: none).
+	float get_thermal_max_scale() const { return thermal_max_scale.load(std::memory_order_relaxed); }
+	float get_thermal_fps_cap() const { return thermal_fps_cap.load(std::memory_order_relaxed); }
 
 	RenderingQuality();
 	~RenderingQuality();

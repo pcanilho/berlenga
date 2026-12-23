@@ -5,7 +5,9 @@ extends Node3D
 # the cache on and once off and compare the shots (tools/perf_gate.py --png).
 #
 #   godot --path docs/bench/shadow_cache --rendering-driver vulkan --fixed-fps 30 -- [options]
-#     --cached=0|1      the cascades kept in two parts (near_cascades_cached and far_cascades_cached), 1
+#     --cached=0|1      the cascades kept in two parts (near_cascades_cached and far_cascades_cached, and on the
+#                       Mobile renderer mobile/cached_shadows, docs/ideas/mobile-shadow-caching.md), 1
+#     --mobile-restore=pass|copy  mobile/cached_shadow_restore: the cache written in the moving casters' pass, or copied (pass)
 #     --frames=N        frames drawn (240)
 #     --shots=F,F,...   frames saved as --out=prefix: prefix_F.png (120,180,239)
 #     --res=WxH         (960x540)
@@ -57,6 +59,8 @@ func _ready() -> void:
 	var cached: bool = args.get("cached", "1") != "0"
 	ProjectSettings.set_setting("rendering/lights_and_shadows/directional_shadow/near_cascades_cached", cached)
 	ProjectSettings.set_setting("rendering/lights_and_shadows/directional_shadow/far_cascades_cached", cached)
+	ProjectSettings.set_setting("rendering/lights_and_shadows/mobile/cached_shadows", cached)
+	ProjectSettings.set_setting("rendering/lights_and_shadows/mobile/cached_shadow_restore", 1 if args.get("mobile-restore", "pass") == "copy" else 0)
 	if args.has("stagger"):
 		ProjectSettings.set_setting("rendering/lights_and_shadows/directional_shadow/cached_sun_turn_staggered", args["stagger"] != "0")
 	if args.has("depth-slack"):

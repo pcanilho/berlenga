@@ -719,6 +719,11 @@ public:
 	// a few metres (no texture detail); a: its porosity (0..1, how much water darkens it), or < 0 where it does not
 	// reach.
 	virtual Color contract_ground_albedo_at(const Vector3 &p_position) const = 0;
+	// The share of a plant density the ground's surface lets grow at the point (0 sealed paving .. 1 open ground), from
+	// a surface class map (docs/ideas/survey-terrain.md); < 0 where the producer has none.
+	virtual float contract_ground_plant_share_at(const Vector3 &p_position) const { return -1.0f; }
+	// The surveyed surface class code at the point (0..255); -1 where the producer has none.
+	virtual int contract_ground_surface_class_at(const Vector3 &p_position) const { return -1; }
 	virtual ~WorldGroundColorProvider() {}
 };
 
@@ -750,6 +755,11 @@ public:
 	// cached against, so its readers compute.
 	virtual const Object *contract_relief_object() const { return nullptr; }
 	virtual void contract_relief_state(void (*p_add)(void *p_user, const void *p_data, size_t p_size), void *p_user) const {}
+	// The run-time height edits' part of contract_relief_at's x (Landscape3D.edit_heights, docs/ideas/landscape-runtime-edits.md):
+	// m the ground was raised (+) or dug (-) over the heightfield at the point's xz since the source made it; 0 none.
+	// contract_relief_at includes it, so readers adding x stand on the edited ground; readers that add x only where
+	// the share y is over 0 add this instead where it is not. Thread-safe.
+	virtual float contract_relief_edit_at(const Vector3 &p_position) const { return 0.0f; }
 	virtual ~WorldReliefProvider() {}
 };
 
@@ -835,6 +845,8 @@ protected:
 	GDVIRTUAL1RC(Vector3, _coarse_cover_at, Vector3)
 	GDVIRTUAL1RC(PackedFloat32Array, _stones_near, Rect2)
 	GDVIRTUAL1RC(Color, _albedo_at, Vector3)
+	GDVIRTUAL1RC(float, _plant_share_at, Vector3)
+	GDVIRTUAL1RC(int, _surface_class_at, Vector3)
 	GDVIRTUAL1RC(Vector2, _relief_at, Vector3)
 	GDVIRTUAL1RC(Vector2, _recess_at, Vector3)
 	GDVIRTUAL1RC(Vector2, _frost_sorted_at, Vector3)
@@ -883,6 +895,13 @@ public:
 	// (1 where a ground colour answers; the snow's cover alone over ground no colour knows; 0 nothing). Readers blend
 	// their own setting toward rgb by a. For the light the ground sends up: gas and haze over it.
 	Color albedo_at(const Vector3 &p_position) const;
+	// The share of a plant density the ground's surface lets grow at the point, by a surveyed surface class map
+	// (TerrainMaterial3D surface classes, docs/ideas/survey-terrain.md): 0 on sealed paving, 1 on open ground and
+	// where no producer knows. The first ground colour producer that knows the point answers. Thread-safe for the
+	// built-in producers.
+	float plant_share_at(const Vector3 &p_position) const;
+	// The surveyed surface class code at the point (0..255), -1 where none is known.
+	int surface_class_at(const Vector3 &p_position) const;
 	// The drawn ground's relief over the heightfield at the point's xz: x the height to add to the heightfield's (m),
 	// y its share (0..1). (0, 0) with no relief producer. GPU placers read terrain_relief_map (R height m, G share)
 	// over terrain_relief_rect instead.
@@ -891,6 +910,12 @@ public:
 	// p_recess false: the relief without the cliff kit's recess (for the kit itself, which is fitted to the unrecessed
 	// face). The relief producer applies the recess (recess_at) when p_recess is true.
 	Vector2 relief_at(const Vector3 &p_position, bool p_steps = true, bool p_recess = true) const;
+	// The run-time height edits at the point's xz (m, + raised; 0 none): the part of relief_at's x the ground's edits
+	// make (Landscape3D.edit_heights). For readers that add relief_at's x only where its share is over 0.
+	float edit_at(const Vector3 &p_position) const;
+	// An edit producer reports that the ground's surface moved over an area at run time (a crater, a trench): signal
+	// ground_edited(area). Placers lay what sits there again on exclusions_changed, which the producer emits too.
+	void notify_ground_edited(const Rect2 &p_area);
 	// The cliff kit's recess at a point of the drawn, unrecessed face (WorldRecessProvider): x depth m back along the
 	// face's horizontal outward normal, y share (0..1). (0, 0) with no producer. Thread-safe for the built-in producers.
 	Vector2 recess_at(const Vector3 &p_position) const;

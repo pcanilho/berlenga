@@ -37,6 +37,7 @@
 
 #include "scene/resources/material.h"
 #include "scene/resources/mesh.h"
+#include "servers/rendering/rendering_server.h"
 
 Dictionary PlantGenerator::get_bend_bounds(const Ref<Mesh> &p_mesh, float p_wind_speed) {
 	Dictionary out;
@@ -151,6 +152,27 @@ Dictionary PlantGenerator::get_bend_bounds(const Ref<Mesh> &p_mesh, float p_wind
 // their largest World Position Offset (Max World Position Offset Displacement) so Nanite grows its instance and
 // cluster bounds by it. Shrinking effects (fire, the far fade to nothing, torn-out plants) stay inside the rest box
 // when it holds the root, so the box should be merged with the origin too.
+void PlantGenerator::set_cluster_foliage(const Ref<Mesh> &p_mesh) {
+	ERR_FAIL_COND(p_mesh.is_null());
+	bool cards = false;
+	bool card_reduction = true;
+	for (int s = 0; s < p_mesh->get_surface_count(); s++) {
+		// Leaf cards ranked for the card reduction (_card_lods(): CUSTOM0 as four floats, pivot and length + rank).
+		const uint64_t format = p_mesh->surface_get_format(s);
+		cards = cards || ((format & Mesh::ARRAY_FORMAT_CUSTOM0) && ((format >> Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT) & Mesh::ARRAY_FORMAT_CUSTOM_MASK) == Mesh::ARRAY_CUSTOM_RGBA_FLOAT);
+		const Ref<ShaderMaterial> mat = p_mesh->surface_get_material(s);
+		if (mat.is_valid()) {
+			const Variant cr = mat->get_shader_parameter(SNAME("card_reduction")); // Unset reads nil: the default (on).
+			card_reduction = card_reduction && (cr.get_type() != Variant::BOOL || bool(cr));
+		}
+	}
+	// plant_pose(): a card of length L (scaled with the copy) and rank r has shrunk to its pivot once
+	// L / d x 935 / 4 x 1.1 <= r, that is past d = L x 935 / 4 x 1.1 / r, and keep never goes under 0.125, so ranks
+	// under 0.125 x 1.1 never go. The shader grows the survivors on pages as on the vertex path.
+	RS::get_singleton()->mesh_set_cluster_foliage_cards(p_mesh->get_rid(), (cards && card_reduction) ? 935.0f / 4.0f * 1.1f : 0.0f, 0.125f * 1.1f);
+	RS::get_singleton()->mesh_set_cluster_foliage(p_mesh->get_rid(), true);
+}
+
 float PlantGenerator::get_displacement_bound(const Ref<Mesh> &p_mesh) {
 	ERR_FAIL_COND_V(p_mesh.is_null(), 0.0f);
 	static constexpr float CARD_GROWTH = 1.8285f; // 1 / sqrt(0.125) - 1: plant_pose()'s card reduction at its floor

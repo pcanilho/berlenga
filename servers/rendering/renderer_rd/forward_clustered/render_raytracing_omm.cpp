@@ -193,7 +193,7 @@ void RenderRaytracing::_omm_finalize() {
 	omm_enabled = false;
 }
 
-RTOmmEntry *RenderRaytracing::_omm_request(const void *p_surf, uint32_t p_surface_counter, const RTMaterialData *p_material, uint32_t p_material_flags, float p_instance_alpha) {
+RTOmmEntry *RenderRaytracing::_omm_request(const void *p_surf, uint32_t p_surface_counter, const RTMaterialData *p_material, uint32_t p_material_flags, float p_instance_alpha, bool p_hierarchy) {
 	if (!omm_enabled || p_material == nullptr || p_material->albedo_texture_rd.is_null() || p_material->data.albedo_texture.index == 0) {
 		return nullptr;
 	}
@@ -236,6 +236,7 @@ RTOmmEntry *RenderRaytracing::_omm_request(const void *p_surf, uint32_t p_surfac
 	key.threshold = _omm_float_bits(custom ? p_material->alpha_scissor_threshold : RT_OMM_THRESHOLD);
 	// Its other discards (fire, distance fade) may cut opaque texels; the camera cut-out is compiled out in the tracer.
 	key.opaque_unknown = custom && shader->uses_discard && !shader->discard_only_camera_cutout ? 1u : 0u;
+	key.hierarchy = p_hierarchy ? 1u : 0u;
 
 	const uint32_t frame = RSG::rasterizer->get_frame_number();
 	RTOmmEntry **found = omm_entries.getptr(key);
@@ -253,8 +254,8 @@ RTOmmEntry *RenderRaytracing::_omm_request(const void *p_surf, uint32_t p_surfac
 	return entry;
 }
 
-RTOmmEntry *RenderRaytracing::_omm_built(const void *p_surf, uint32_t p_surface_counter, const RTMaterialData *p_material, uint32_t p_material_flags, float p_instance_alpha) {
-	RTOmmEntry *entry = _omm_request(p_surf, p_surface_counter, p_material, p_material_flags, p_instance_alpha);
+RTOmmEntry *RenderRaytracing::_omm_built(const void *p_surf, uint32_t p_surface_counter, const RTMaterialData *p_material, uint32_t p_material_flags, float p_instance_alpha, bool p_hierarchy) {
+	RTOmmEntry *entry = _omm_request(p_surf, p_surface_counter, p_material, p_material_flags, p_instance_alpha, p_hierarchy);
 	return entry != nullptr && entry->state == RTOmmEntry::STATE_BUILT ? entry : nullptr;
 }
 
@@ -528,6 +529,21 @@ void RenderRaytracing::_omm_setup(RTOmmEntry *p_entry) {
 	if (index_buffer.is_valid() && geom.index_format != RT_INDEX_FORMAT_NONE) {
 		geom.index_buffer_address = rd->buffer_get_device_address(index_buffer);
 	}
+	if (p_entry->key.hierarchy) {
+		// The cluster LOD hierarchy's triangles (every level, full detail first) over the same vertices and UVs: one
+		// entry per hierarchy triangle, so cluster c's indices start at its first triangle (RTClusters' templates).
+		RID dag_indices;
+		uint32_t dag_index_count = 0;
+		bool dag_16 = false;
+		Vector<uint8_t> table;
+		if (mesh_storage->mesh_surface_get_cluster_dag(mesh_surface, dag_indices, dag_index_count, dag_16, table) == 0 || dag_indices.is_null() || dag_index_count < 3) {
+			fail("its cluster LOD hierarchy is not built");
+			return;
+		}
+		geom.index_buffer_address = rd->buffer_get_device_address(dag_indices);
+		geom.index_format = dag_16 ? RT_INDEX_FORMAT_UINT16 : RT_INDEX_FORMAT_UINT32;
+		geom.primitive_count = dag_index_count / 3;
+	}
 	p_entry->primitive_count = geom.primitive_count;
 
 	const RD::TextureFormat format = rd->texture_get_format(texture);
@@ -707,9 +723,12 @@ void RenderRaytracing::_omm_bake(RTOmmEntry *p_entry, const PackedByteArray &p_s
 		array_counts[level]++;
 		finest = MAX(finest, level);
 	}
+	p_entry->primitive_levels.resize(primitive_count);
 	for (uint32_t p = 0; p < primitive_count; p++) {
+		p_entry->primitive_levels[p] = 0;
 		if (indices[p] >= 0) {
 			index_counts[descriptor_level[indices[p]]]++;
+			p_entry->primitive_levels[p] = uint8_t(descriptor_level[indices[p]]);
 		}
 	}
 	LocalVector<RD::MicromapUsage> array_usages;

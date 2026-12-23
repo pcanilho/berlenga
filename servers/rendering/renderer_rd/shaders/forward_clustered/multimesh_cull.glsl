@@ -60,6 +60,16 @@ states;
 
 #endif
 
+// Job.flags 16: a MultiMesh drawn in the blended pass, whose records composite in their own order (with culling off a
+// MultiMesh draws its records in record order). The cull writes each record's entry at its own slot (holes elsewhere)
+// instead of appending it by an atomic, whose order follows thread scheduling, and MODE_ORDER compacts the slots.
+#define MM_JOB_ORDERED 16u
+#define MM_LIST_HOLE 0xFFFFFFFFu // never an entry: an index under 2^24 with a fade byte, or under count
+
+#ifdef MODE_ORDER
+shared uint order_live[64];
+#endif
+
 /* SET 0: THIS FRAME'S JOBS */
 
 struct Job {
@@ -74,7 +84,7 @@ struct Job {
 	uint plane_count;
 	uint list_offset; // first uint of this job's index list
 	uint counter;
-	uint flags; // 1: also tested against the depth pyramid (the camera's color passes, after the depth prepass)
+	uint flags; // 1: also tested against the depth pyramid (the camera's color passes, after the depth prepass); 16: MM_JOB_ORDERED
 	uint cull_flags; // vec4 where the state's CULL flags start, 0xFFFFFFFF: none
 	float state_time; // this frame's time, as the state's header holds it once written this frame
 	uint lod_bands; // LOD bands (step 3b): band b's list starts at list_offset + b * count, its counter at counter + b
@@ -242,7 +252,11 @@ struct ClusterJob {
 	uint record_count; // records dispatched for (the instance job's count; 1 for a lone mesh)
 	uint command_offset; // first uint of this job's commands in ClusterCommands
 	uint count_slot; // the uint in ClusterCounts holding how many commands survived
-	uint flags; // 1: backface cones, 2: against the depth pyramid, 4: re-culled against it for the colour pass
+	// 1: backface cones, 2: against the depth pyramid, 4: re-culled against it for the colour pass, 8: a lone mesh's
+	// draws carry their cluster's first triangle as their first instance (the visibility resolve's triangle IDs), 16:
+	// clusters small on screen go to the software rasterizer in the camera's prepass (docs/ideas/software-raster.md), 32:
+	// that split tests each cluster's longest edge from the build (Cluster range.z) instead of the mean-edge estimate
+	uint flags;
 	uint band; // the instance job's LOD band whose list this job reads (its records drawn at this level)
 	uint counters; // first uint in ClusterCounts of the per cluster counts of records it survived in
 	uint cluster_list; // first entry in the list buffer of the per cluster lists (record_count each), MultiMesh only
@@ -253,8 +267,8 @@ struct ClusterJob {
 	// when phase 1 drew the pair; 0xFFFFFFFF: none.
 	uint drawn_bits;
 	float displacement; // how far the shader can move a vertex past the rest pose (the mesh's custom AABB), mesh units
-	uint pad_c1;
-	uint pad_c2;
+	float sw_pixel_scale; // flag 16: pixels a world unit covers at view depth 1 (half the viewport height x projection)
+	float sw_max_edge; // flag 16: the longest estimated triangle edge, in pixels, the software rasterizer takes
 };
 
 layout(set = 0, binding = 5, std430) restrict readonly buffer ClusterJobs {
@@ -276,6 +290,18 @@ layout(set = 0, binding = 14, std430) restrict buffer ClusterCounts {
 }
 cluster_counts;
 
+// The software rasterizer's clusters (docs/ideas/software-raster.md), appended by the camera prepass's cluster culls:
+// header the indirect dispatch (x: clusters appended, y, z: 1) and the capacity; per cluster its job, first index and
+// index count. Past the capacity a cluster stays with the hardware draw.
+layout(set = 0, binding = 15, std430) restrict buffer SoftwareRasterList {
+	uint header[4];
+	uvec4 entries[];
+}
+sw_list;
+
+// Clusters at most this radius on screen go to the software rasterizer: a thread's triangle box stays within 64 x 64.
+#define SW_RASTER_MAX_CLUSTER_RADIUS_PX 32.0
+
 #if defined(MODE_CLUSTER) || defined(MODE_CLUSTER_FILL)
 
 /* SET 3: THE MESH'S CLUSTERS (MeshStorage, _mesh_build_clusters()) */
@@ -284,7 +310,7 @@ struct Cluster {
 	vec4 sphere; // centre, radius
 	vec4 cone; // axis, cutoff (cos of the half angle)
 	vec4 apex;
-	uvec4 range; // first index, index count
+	uvec4 range; // first index, index count, longest triangle edge (float bits, mesh units; 0: not stored)
 	// Step 5c, cluster LOD: the bounds of the cluster's own group and of the finer group it was simplified from, and
 	// their errors (x: own, FLT_MAX when nothing coarser exists; y: finer, -1 for original geometry).
 	vec4 self_sphere;
@@ -486,6 +512,8 @@ void main() {
 			thin_texel = jv.texel.x;
 		}
 		bool visible = true;
+		uint ordered_band = 0xFFFFFFFFu; // an ordered job's band for this record in this view, none when culled
+		uint ordered_entry = 0u;
 		// The material's instance_state() said it draws nothing this frame (CULL).
 		if (j.cull_flags != 0xFFFFFFFFu && STATES_PRESENT && states.data[0].w == j.state_time && states.data[STATE_INDEX(j.cull_flags + index / 4u)][index % 4u] > 0.5) {
 			visible = false;
@@ -566,7 +594,10 @@ void main() {
 				uint key = j.visible_base + index;
 				kept = (visible_marks.data[key >> 5u] & (1u << (key & 31u))) != 0u;
 			}
-			if (kept) {
+			if (kept && (j.flags & MM_JOB_ORDERED) != 0u) {
+				ordered_band = band;
+				ordered_entry = index | (fade << 24u);
+			} else if (kept) {
 				uint slot = atomicAdd(counters.data[j.counter + band], 1u);
 				uint at = j.list_offset + band * j.count * view_count + slot;
 				lists.data[at] = index | (fade << 24u);
@@ -574,6 +605,51 @@ void main() {
 					cull_list_views.data[at] = view;
 				}
 			}
+		}
+		if ((j.flags & MM_JOB_ORDERED) != 0u) {
+			// Every band's slot of this record in this view, in record order: its entry in its band, a hole in the others.
+			// MODE_ORDER closes the holes without moving the order.
+			for (uint b = 0u; b < j.lod_bands; b++) {
+				lists.data[j.list_offset + b * j.count * view_count + view * j.count + index] = b == ordered_band ? ordered_entry : MM_LIST_HOLE;
+			}
+		}
+	}
+#elif defined(MODE_ORDER)
+	// One workgroup per ordered job (job: its index): each band's slots, view after view and record after record, are
+	// compacted in place in that order, a chunk of 64 at a time (stable stream compaction: Billeter, Olsson and Assarsson
+	// 2009). Each entry's rank in its chunk is the number of live slots before it; a slot moves only down, into a chunk
+	// already read, so the pass needs no second buffer. The band's counter becomes the count kept.
+	Job j = jobs.data[params.job];
+	const uint view_count = j.views == 0u ? 1u : ((j.views >> 24u) & 0xFu);
+	const uint slots = j.count * view_count;
+	const uint lane = gl_LocalInvocationID.x;
+	for (uint b = 0u; b < j.lod_bands; b++) {
+		const uint base = j.list_offset + b * slots;
+		uint kept = 0u; // the same in every lane: the live slots before this chunk
+		for (uint c0 = 0u; c0 < slots; c0 += 64u) {
+			const uint i = c0 + lane;
+			const uint e = i < slots ? lists.data[base + i] : MM_LIST_HOLE;
+			order_live[lane] = e != MM_LIST_HOLE ? 1u : 0u;
+			memoryBarrierBuffer();
+			barrier(); // every lane's load of this chunk lands before any store into it
+			uint rank = 0u;
+			uint live = 0u;
+			for (uint k = 0u; k < 64u; k++) {
+				rank += k < lane ? order_live[k] : 0u;
+				live += order_live[k];
+			}
+			if (e != MM_LIST_HOLE) {
+				lists.data[base + kept + rank] = e;
+				if (j.views != 0u) {
+					cull_list_views.data[base + kept + rank] = i / j.count;
+				}
+			}
+			kept += live;
+			memoryBarrierBuffer();
+			barrier(); // order_live is rewritten by the next chunk
+		}
+		if (lane == 0u) {
+			counters.data[j.counter + b] = kept;
 		}
 	}
 #elif defined(MODE_CLUSTER)
@@ -658,6 +734,28 @@ void main() {
 			visible = false;
 		}
 	}
+	// Software rasterizer (docs/ideas/software-raster.md; Karis et al., "Nanite", SIGGRAPH 2021 and UE 5.7's
+	// per-cluster split): in the camera's prepass a cluster whose triangles are small on screen is rasterized in compute
+	// into the 64-bit visibility buffer instead of drawn. Its triangles' mean edge is estimated from the cluster's
+	// projected radius (a disc of T triangles: edge ~ r sqrt(2 pi / T)). It must lie wholly in front of the near plane
+	// (no clipping in compute) and its box within SW_RASTER_MAX_CLUSTER_RADIUS_PX.
+	if (visible && (cj.flags & 16u) != 0u && params.run != RUN_RECULL) {
+		float depth = dot(centre - cj.eye.xyz, -cj.planes[0].xyz);
+		bool in_front = dot(cj.planes[0].xyz, centre) - cj.planes[0].w < -radius;
+		float radius_px = radius * cj.sw_pixel_scale / max(depth, 1e-6);
+		float edge_px = radius_px * sqrt(6.2831853 / float(max(c.range.y / 3u, 1u)));
+		if ((cj.flags & 32u) != 0u && c.range.z != 0u) {
+			// Nanite's test: the cluster's longest edge, projected at the cluster's nearest depth (conservative).
+			edge_px = uintBitsToFloat(c.range.z) * scale * cj.sw_pixel_scale / max(depth - radius, 1e-6);
+		}
+		if (in_front && radius_px <= SW_RASTER_MAX_CLUSTER_RADIUS_PX && edge_px <= cj.sw_max_edge) {
+			uint at = atomicAdd(sw_list.header[0], 1u);
+			if (at < sw_list.header[3]) {
+				sw_list.entries[at] = uvec4(params.job, c.range.x, c.range.y, 0u);
+				return;
+			}
+		}
+	}
 	if (visible) {
 		// Counted per cluster, and for a MultiMesh the record's list entry (fade bits too) appended to the cluster's
 		// list: MODE_CLUSTER_FILL turns each cluster into one instanced draw over the records it survived in.
@@ -685,7 +783,9 @@ void main() {
 	cluster_commands.data[at + 3u] = 0u;
 	// The vertex stage reads its record at the instance job's list offset + gl_InstanceIndex, so the first instance
 	// is how far the cluster's own list sits past it.
-	cluster_commands.data[at + 4u] = cj.instance_job != 0xFFFFFFFFu ? cj.cluster_list + ci * cj.record_count - jobs.data[cj.instance_job].list_offset : 0u;
+	// A lone mesh for the visibility resolve (flag 8): the cluster's first triangle (the vertex stage's
+	// INSTANCE_FLAGS_CLUSTER_TRIANGLE_BASE).
+	cluster_commands.data[at + 4u] = cj.instance_job != 0xFFFFFFFFu ? cj.cluster_list + ci * cj.record_count - jobs.data[cj.instance_job].list_offset : ((cj.flags & 8u) != 0u ? c.range.x / 3u : 0u);
 #elif defined(MODE_MARK)
 	// Step 5j: one thread per pixel of the prepass's triangle IDs (job, command_count: the size). A GPU-culled record's
 	// key rides in y with bit 31 set (scene_forward_clustered.glsl).

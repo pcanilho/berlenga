@@ -38,20 +38,8 @@ void GodotPhysXProjectSettings::register_settings() {
 	// and the cooked meshes kept in user://physx_cooked/ for the next run (GodotPhysXCookCache).
 	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/cooking/cook_on_loading_threads"), true);
 	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/cooking/disk_cache"), true);
-	// The water surface's shader compiles in only the features each node uses (a lighter compile; same picture).
-	// Off: every node compiles every feature.
-	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/water/shader_feature_variants"), true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "physics/physx_3d/simulation/solver_type", PROPERTY_HINT_ENUM, "PGS,TGS"), 0);
 	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/simulation/allow_sleep"), true);
-	// The ocean FFT: each line's whole transform in shared memory, two dispatches a step (water_fft_rows.glsl);
-	// off = one dispatch per butterfly stage (water_fft.glsl). The same field either way.
-	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/water/shared_memory_fft"), false); // on once timed on a GPU
-	// PhysXLiveWater3D solves its pipes on the GPU (live_water.glsl) and reads the water back a tick behind; off =
-	// on the CPU. The same water either way. Streaming areas stay on the CPU.
-	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/water/live_water_gpu"), false); // on once timed on a GPU
-	// The water flow bakes (sea and lake currents, rivers round rocks): multigrid-preconditioned conjugate
-	// gradients (flow_poisson.h); off = the older SOR sweeps. The same flow either way.
-	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/water/multigrid_flow"), true);
 	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/simulation/stabilization"), true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "physics/physx_3d/simulation/cpu_worker_threads", PROPERTY_HINT_RANGE, U"0,32,1"), 0);
 	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/cloth/tearing"), true);

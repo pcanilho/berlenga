@@ -998,6 +998,28 @@ void NV_FLOW_ABI executeTasks(NvFlowContext *p_context, NvFlowUint p_count, NvFl
 
 } // namespace
 
+bool device_supported(RenderingDevice *p_rd, const char **r_reason) {
+	// From Flow's SPIR-V (all 97 shaders): StorageImageReadWithoutFormat and
+	// StorageImageWriteWithoutFormat in 62, LocalSize 1024 in RadixSortPadCS and
+	// EmitterNanoVdbCS, Float16 + Int16 in EmitterTextureCS, CopyFP32toFP16CS and
+	// EmitterNanoVdbCS. No int64, no subgroup operations.
+	constexpr uint64_t FLOW_MAX_WORKGROUP_THREADS = 1024;
+	ERR_FAIL_NULL_V(p_rd, false);
+	const char *reason = nullptr;
+	if (!p_rd->has_feature(RD::SUPPORTS_STORAGE_IMAGE_WITHOUT_FORMAT)) {
+		reason = "storage images without a format (Vulkan shaderStorageImageReadWithoutFormat/WriteWithoutFormat, Metal read-write texture tier 2)";
+	} else if (p_rd->limit_get(RD::LIMIT_MAX_COMPUTE_WORKGROUP_INVOCATIONS) < FLOW_MAX_WORKGROUP_THREADS ||
+			p_rd->limit_get(RD::LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X) < FLOW_MAX_WORKGROUP_THREADS) {
+		reason = "compute workgroups of 1024 threads";
+	} else if (!p_rd->has_feature(RD::SUPPORTS_HALF_FLOAT)) {
+		reason = "16-bit floats and ints in shaders";
+	}
+	if (r_reason != nullptr) {
+		*r_reason = reason;
+	}
+	return reason == nullptr;
+}
+
 Context *create(RenderingDevice *p_rd) {
 	ERR_FAIL_NULL_V(p_rd, nullptr);
 	Context *c = memnew(Context);

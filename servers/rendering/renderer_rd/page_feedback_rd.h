@@ -16,13 +16,12 @@
 /* MIT license in LICENSE.txt.                                            */
 /**************************************************************************/
 
-
 #pragma once
 
 #include "core/os/mutex.h"
-#include "core/templates/safe_refcount.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/rid.h"
+#include "core/templates/safe_refcount.h"
 
 // Page feedback for virtual textures (id Tech 5, van Waveren 2009; Call of Duty's terrain, Etienne, Advances 2023;
 // Unreal's virtual texture feedback): a material writes PAGE_FEEDBACK, the page it wants at a pixel, and the colour
@@ -37,6 +36,7 @@ public:
 private:
 	static PageFeedbackRD *singleton;
 	RID buffers[BUFFERS];
+	RID unused_buffer; // get_unused_uniform_rid()
 	bool in_flight[BUFFERS] = {};
 	int current = -1;
 
@@ -54,6 +54,11 @@ public:
 
 	// Render thread: the buffer the colour pass writes this frame (set 1, binding 47).
 	RID get_uniform_rid();
+	// Render thread: a buffer for the passes whose shaders never write the feedback (every depth-only pass: depth
+	// pre-pass, shadows, SDFGI voxelisation, material and UV2 bakes; the write compiles out under MODE_RENDER_DEPTH). Their
+	// sets must still provide binding 47, and binding the colour pass's buffer would order them after it in the frame
+	// graph (a writeonly storage buffer counts as a write).
+	RID get_unused_uniform_rid();
 	// Render thread: reads back what the last frame wrote and gives the colour pass a cleared buffer.
 	void swap();
 	// Render thread, at the start of each scene render: swap() once a frame while a consumer asked within the last

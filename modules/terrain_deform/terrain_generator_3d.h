@@ -329,6 +329,16 @@ private:
 		// Extra bank run at each point (m, empty: none): where the channel is cut below its bankfull top (a bump the
 		// never-rising bed went through) the banks lie back over this much more than the half width.
 		LocalVector<real_t> bank;
+		// How hard the course bends at each point (empty: straight): the bed's tilt across the channel, a = A (W / 2) / R
+		// (Engelund 1974, scour factor A = 4), -1 to 1 with the sign of the turn (cross product of the course before and
+		// after): a bend's deepest water runs under its outer bank, a cut bank, while a point bar slopes in gently from
+		// the inner one.
+		LocalVector<real_t> bend;
+		// A meandered reach (_river_planform, empty: none): each point's move off the low line it was routed on, and the
+		// meander's local amplitude there, so _channel_corridor keeps the whole belt the bends sweep.
+		LocalVector<Vector2> meander;
+		LocalVector<real_t> belt_amp;
+		real_t belt_max = 0.0;
 		real_t bank_max = 0.0;
 		real_t half_width = 5.0, depth = 1.0;
 		bool reach = false; // the river's course (else an oxbow)
@@ -350,6 +360,12 @@ private:
 	int chan_bx = 0, chan_bz = 0;
 	LocalVector<int32_t> channel_of_cell; // the channel cut through each cell, -1 none
 	float _apply_channels(real_t p_x, real_t p_z, float p_g) const;
+	// A river's working corridor (_channel_corridor): full within CHANNEL_CORRIDOR_IN half widths of a cut channel's
+	// centre (its bank plus two bankfull widths), none past CHANNEL_CORRIDOR_OUT.
+	static constexpr real_t CHANNEL_CORRIDOR_IN = 5.0;
+	static constexpr real_t CHANNEL_CORRIDOR_OUT = 6.0;
+	float _channel_corridor(real_t p_x, real_t p_z, real_t *r_radius = nullptr) const;
+	void _river_planform(const LocalVector<Vector2> &p_pts, const LocalVector<Vector2> &p_perp, const LocalVector<int> &p_pick, int p_r, const LocalVector<real_t> &p_width, const LocalVector<real_t> &p_s, LocalVector<real_t> &r_off, int p_sub, LocalVector<real_t> &r_sub) const;
 	void _bucket_channels();
 	void _cut_tails();
 	// The mean-flow water surface over each river cell cut by _cut_river_channels (NaN elsewhere): the rivers' points
@@ -357,6 +373,11 @@ private:
 	LocalVector<float> river_stage;
 	LocalVector<float> river_cut_half; // the channel's half width over those cells
 	LocalVector<Vector2> river_snap; // how far the channel moved its course point over those cells, onto the eroded low line
+	// A meandered reach's finer points from each cell to the next along it (river_course_to), for the water's course.
+	LocalVector<LocalVector<Vector2>> river_course;
+	LocalVector<int32_t> river_course_to;
+	// The mean-flow surface at each of those finer points (the cut's own profile along them; NaN-free, empty off them).
+	LocalVector<LocalVector<float>> river_course_stage;
 	void _cut_river_channels();
 	int lip_bx = 0, lip_bz = 0;
 	void _wait_ground_readers();
@@ -829,8 +850,8 @@ private:
 	Ref<Image> _grid_image(const LocalVector<float> &p_grid) const;
 	Node *_get_terrain_node() const;
 	// The final ground at a world point: simulated (bicubic) plus the detail filter.
-	float _ground(real_t p_x, real_t p_z) const;
-	float _ground_own(real_t p_x, real_t p_z) const;
+	float _ground(real_t p_x, real_t p_z, real_t p_belt = 0.0) const;
+	float _ground_own(real_t p_x, real_t p_z, real_t p_belt = 0.0) const;
 	// Nesting (docs/ideas/steep-ranges.md, "Fix 4: a nested fine run"): a generator whose nest_parent is another one
 	// with a result runs as the finer levels of that one's V-cycle over its own rect (edges held at the parent's
 	// ground, the parent's rivers entering as inflows, a relaxation band nest_blend wide), and the parent's ground
@@ -842,6 +863,8 @@ private:
 	LocalVector<TerrainGenerator3D *> nest_list; // on a parent: its nests with a result
 	LocalVector<InflowPoint> nest_inflows;
 	double result_scale = 1.0; // the relief scale of the last run (max_height)
+	bool knob_limit = true; // knobs one cell wide lowered to what the grid holds at critical_slope
+	int result_spikes_capped = 0; // hills one cell wide the last run lowered to what the grid can hold
 	double result_strata_time = 0.0; // years the rock layers have risen by the end of the last run
 	TerrainGenerator3D *_nest_parent_ready() const;
 	void _nest_inflows(const TerrainGenerator3D *p_parent);
@@ -1512,6 +1535,9 @@ public:
 	int get_last_steps() const { return last_steps; }
 	int64_t get_last_deposition_passes() const { return last_deposition_passes; }
 	real_t get_last_change() const { return last_change; }
+	int get_last_spikes_capped() const { return result_spikes_capped; }
+	void set_knob_limit(bool p_enable) { knob_limit = p_enable; }
+	bool get_knob_limit() const { return knob_limit; }
 
 	Callable get_bake_button();
 	void set_generate_on_ready(bool p_enable);
