@@ -240,6 +240,7 @@
 "snow#deep-snow": "YYYY",
 "snow#deep-snow-on-the-gpu": "YYYN",
 "snow#dirty-snow": "YYYY",
+"snow#edges-of-an-edit": "YYYY",
 "snow#exact-path-traced-sparkle": "YNNN",
 "snow#falling-snow": "YYYY",
 "snow#fine-detail-kept-in-the-wide-snow-map": "YYYY",

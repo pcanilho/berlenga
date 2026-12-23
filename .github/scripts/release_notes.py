@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Release notes for the release workflow.
 
-  release_notes.py <changes.md> <dist dir> <short sha> <owner/repo>
+  release_notes.py <changes.md> <dist dir> <version> <commit> <owner/repo>
 
 <changes.md> is the changelog's Unreleased entries (changelog.py notes). The dist dir
 holds the zips and each build's hashes-*.md (its executables' SHA-256). Prints the notes:
@@ -61,28 +61,28 @@ def sha256(path):
     return h.hexdigest()
 
 
-REPO = SHORT = ""
+REPO = VERSION = ""
 
 
 def row(name, runs, path):
     file = os.path.basename(path)
-    url = f"https://github.com/{REPO}/releases/download/build-{SHORT}/{file}"
+    url = f"https://github.com/{REPO}/releases/download/v{VERSION}/{file}"
     return f"| {name} | {runs} | [{file}]({url}) | `{sha256(path)}` |"
 
 
 def main():
-    global REPO, SHORT
-    if len(sys.argv) != 5:
+    global REPO, VERSION
+    if len(sys.argv) != 6:
         sys.exit(__doc__)
-    changes_path, dist, short, repo = sys.argv[1:]
-    REPO, SHORT = repo, short
+    changes_path, dist, version, commit, repo = sys.argv[1:]
+    REPO, VERSION = repo, version
     with open(changes_path, encoding="utf-8") as f:
         changes = f.read().strip()
 
     rows = []
     for key, name, runs in BUILDS:
         # exact names: "linux-x86_64" must not pick up "linux-x86_64-double"
-        path = os.path.join(dist, f"berlenga-{key}-{short}.zip")
+        path = os.path.join(dist, f"berlenga-{key}-{version}.zip")
         if not os.path.exists(path):
             continue
         rows.append(row(name, runs, path))
@@ -96,25 +96,25 @@ def main():
                     exe_hashes.append(f"| `{file}` | `{digest.strip()}` |")
 
     tpz = bool(glob.glob(os.path.join(dist, "berlenga-export-templates*.tpz")))
-    api = os.path.exists(os.path.join(dist, f"berlenga-gdextension-api-{short}.zip"))
+    api = os.path.exists(os.path.join(dist, f"berlenga-gdextension-api-{version}.zip"))
     double = False
     for tag, label in (("", ""), ("-double", ", double precision")):
-        path = os.path.join(dist, f"berlenga-export-templates{tag}-{short}.tpz")
+        path = os.path.join(dist, f"berlenga-export-templates{tag}-{version}.tpz")
         if os.path.exists(path):
             rows.append(row(f"Export templates{label}", f"{template_platforms(path)}; debug and release; PhysX libraries included", path))
             double |= bool(tag)
         for group, name in (("web", "Web"), ("android", "Android"), ("macos", "macOS"), ("ios", "iOS")):
-            path = os.path.join(dist, f"berlenga-export-templates-{group}{tag}-{short}.tpz")
+            path = os.path.join(dist, f"berlenga-export-templates-{group}{tag}-{version}.tpz")
             if os.path.exists(path):
                 rows.append(row(f"Export templates, {name}{label}", f"{template_platforms(path)}; debug and release; no PhysX", path))
                 double |= bool(tag)
-        path = os.path.join(dist, f"berlenga-gdextension-api{tag}-{short}.zip")
+        path = os.path.join(dist, f"berlenga-gdextension-api{tag}-{version}.zip")
         if os.path.exists(path):
             rows.append(row(f"GDExtension API{label}", "extension_api.json and the interface files, for godot-cpp and godot-rust", path))
             double |= bool(tag)
     double |= any("double precision" in r for r in rows)
 
-    out = [changes, "", "## Downloads", "", f"Editor builds and export templates from `main` at `{short}`.", ""]
+    out = [changes, "", "## Downloads", "", f"Editor builds and export templates of Berlenga {version}, from commit {commit}.", ""]
     out += ["| Build | Runs | Download | SHA-256 of the file |", "| --- | --- | --- | --- |"] + rows
     out += [
         "",
