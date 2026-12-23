@@ -404,6 +404,8 @@ public:
 	static uint32_t compute_rt_flags(RID p_environment, bool p_fog_enabled, bool p_volumetric_fog_enabled);
 	// RT_FLAG_SCENE_NO_* for the BaseMaterial3D features no material holds; 0 with scene_feature_elision off.
 	static uint32_t compute_scene_elision_flags();
+	// Whether no caster needs the traced shadow ray behind the inline ones.
+	static bool _shadow_fallback_unused();
 	// Procedural (intersection shader) instances alive, for RT_FLAG_SCENE_NO_SHADOW_FALLBACK.
 	static inline SafeNumeric<uint32_t> procedural_instance_count{ 0u };
 	// Custom materials traced last frame whose shadow runs their own any-hit (RenderRaytracing::_refresh_custom_shader_slots),
@@ -823,6 +825,9 @@ public:
 	// to a synchronous build when async compilation is off or the worker failed.
 	bool request_pipeline_bundle(uint32_t p_rt_flags);
 	bool is_pipeline_bundle_ready(uint32_t p_rt_flags) const;
+	// A built variant (p_complete: with every material's hit group) to trace with while p_rt_flags' own is not, or
+	// UINT32_MAX. p_last_flags: the one traced last.
+	uint32_t find_stand_in_variant(uint32_t p_rt_flags, uint32_t p_last_flags, bool p_complete);
 
 	RID get_raytracing_pipeline(uint32_t p_rt_flags) { return ensure_pipeline_bundle(p_rt_flags).pipeline; }
 	RID get_hit_sbt(uint32_t p_rt_flags) { return ensure_pipeline_bundle(p_rt_flags).hit_sbt; }

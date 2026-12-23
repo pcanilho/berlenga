@@ -237,7 +237,8 @@ void RenderSceneDataRD::update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw 
 			RendererRD::MaterialStorage::store_transform_3x3(sky_transform, ubo.radiance_inverse_xform);
 		}
 
-		ubo.flags |= render_scene_render->environment_get_fog_enabled(p_env) ? SCENE_DATA_FLAGS_USE_FOG : 0;
+		const bool fog_enabled = render_scene_render->environment_get_fog_enabled(p_env);
+		ubo.flags |= fog_enabled ? SCENE_DATA_FLAGS_USE_FOG : 0;
 		if (render_scene_render->environment_get_fog_mode(p_env) == RSE::ENV_FOG_MODE_DEPTH) {
 			ubo.flags |= SCENE_DATA_FLAGS_USE_DEPTH_FOG;
 		}
@@ -267,6 +268,13 @@ void RenderSceneDataRD::update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw 
 		ubo.fog_sky_affect = render_scene_render->environment_get_fog_sky_affect(p_env);
 		ubo.fog_height_falloff = render_scene_render->environment_get_fog_height_falloff(p_env);
 		ubo.fog_height_start = render_scene_render->environment_get_fog_height_start(p_env);
+		if (!fog_enabled) {
+			// No fog is none in a shader that has fog compiled in, too: a path tracing variant made for a scene with fog
+			// traces one without it while that one's own is built (RenderForwardClusteredPT::_render_scene()).
+			ubo.fog_density = 0.0f;
+			ubo.fog_height_density = 0.0f;
+			ubo.fog_sky_affect = 0.0f;
+		}
 	} else {
 		if (!(p_reflection_probe_instance.is_valid() && RendererRD::LightStorage::get_singleton()->reflection_probe_is_interior(p_reflection_probe_instance))) {
 			ubo.flags |= SCENE_DATA_FLAGS_USE_AMBIENT_LIGHT;

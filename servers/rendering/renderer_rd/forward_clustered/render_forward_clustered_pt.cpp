@@ -195,31 +195,17 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// step of the loading.
 		rt_flags = raytracing->get_shader()->predict_loading_variant(rt_flags);
 
-		// A variant's first build runs on a worker thread instead of stalling this
-		// frame (seconds on a desktop GPU). Meanwhile trace with the variant that
-		// leaves nothing out when it is ready, else with the last variant when it
-		// still fits this view (and leaves out no feature the scene now holds),
-		// otherwise draw this frame raster.
+		// A variant's first build runs on a worker thread instead of stalling this frame (seconds on a desktop GPU), and
+		// what it has just built holds no material's hit group yet: its surfaces would stay out of the scene until its
+		// rebuild lands (seconds to minutes). Meanwhile trace with another variant that draws this frame the same, or
+		// the last one while it still fits (find_stand_in_variant()), otherwise draw this frame raster.
 		SceneShaderRaytracing *rt_shader = raytracing->get_shader();
-		const uint32_t elision_mask = SceneShaderRaytracing::RT_FLAG_SCENE_ELISION_MASK;
-		// The last variant stands in only for a subset of this frame's features: one switched off since has had its
-		// resources released this frame (light reuse's reservoirs, the timing image, ...; render_raytracing.cpp frees
-		// them as the setting turns off), and tracing a variant that still reads them crashed the device. A feature
-		// switched on may wait (its resources are made and simply not read), as may a left-out scene feature
-		// (elision bits, set = left out) that the scene still lacks. The sample mode and bounce fields are counts.
-		const uint32_t feature_mask = ((1u << SceneShaderRaytracing::RT_SAMPLE_MODE_SHIFT) - 1u) & ~elision_mask;
-		const bool last_fits = last_traced_rt_flags != UINT32_MAX && last_traced_rt_flags != rt_flags && rt_shader->is_pipeline_bundle_ready(last_traced_rt_flags) &&
-				(last_traced_rt_flags & feature_mask & ~rt_flags) == 0 &&
-				(last_traced_rt_flags & elision_mask & ~rt_flags) == 0;
 		if (rt_shader->request_pipeline_bundle(rt_flags)) {
-			// A variant that has just been built holds no material's hit group yet: its surfaces would stay out of
-			// the scene until its rebuild lands (seconds to minutes). Until then trace with a variant that holds
-			// them all, when one fits.
-			if (!rt_shader->is_pipeline_bundle_complete(rt_flags)) {
-				if (full_rt_flags != rt_flags && rt_shader->is_pipeline_bundle_complete(full_rt_flags)) {
-					rt_flags = full_rt_flags;
-				} else if (last_fits && rt_shader->is_pipeline_bundle_complete(last_traced_rt_flags)) {
-					rt_flags = last_traced_rt_flags;
+			const bool own_complete = rt_shader->is_pipeline_bundle_complete(rt_flags);
+			if (!own_complete) {
+				const uint32_t stand_in = rt_shader->find_stand_in_variant(rt_flags, last_traced_rt_flags, true);
+				if (stand_in != UINT32_MAX) {
+					rt_flags = stand_in;
 				}
 			}
 			// Keep the variant that leaves nothing out built, so a material that brings a left-out feature back (a
@@ -228,19 +214,23 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			// program, so this standby set doubles the memory and its link alone needs gigabytes; a variant takes it
 			// minutes to build in any case. The frames traced are the same (this variant only stands by). Only once the
 			// traced variant holds every material that has arrived: built beside it while the scene loads, it doubled
-			// each rebuild and kept the traced one waiting for the single build lane.
+			// each rebuild and kept the traced one waiting for the single build lane. One that would stand in for it does
+			// as well: the same with the fog of the scene before.
 			static const bool cpu_device = RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU;
 			// Not without async compilation either: there each build holds the frame (the standby alone held one
 			// 25 s on the 4090), and a returning feature builds its variant then.
 			static const bool async_builds = GLOBAL_GET("rendering/pathtracing/async_shader_compilation");
-			if (rt_flags != full_rt_flags && !cpu_device && async_builds && rt_shader->is_pipeline_bundle_complete(rt_flags)) {
-				rt_shader->request_pipeline_bundle(full_rt_flags);
+			if (rt_flags != full_rt_flags && !cpu_device && async_builds && own_complete) {
+				const uint32_t standby = rt_shader->find_stand_in_variant(full_rt_flags, UINT32_MAX, false);
+				rt_shader->request_pipeline_bundle(standby != UINT32_MAX && !rt_shader->is_pipeline_bundle_ready(full_rt_flags) ? standby : full_rt_flags);
 			}
 		} else {
-			if (full_rt_flags != rt_flags && rt_shader->is_pipeline_bundle_ready(full_rt_flags)) {
-				rt_flags = full_rt_flags;
-			} else if (last_fits) {
-				rt_flags = last_traced_rt_flags;
+			uint32_t stand_in = rt_shader->find_stand_in_variant(rt_flags, last_traced_rt_flags, true);
+			if (stand_in == UINT32_MAX) {
+				stand_in = rt_shader->find_stand_in_variant(rt_flags, last_traced_rt_flags, false);
+			}
+			if (stand_in != UINT32_MAX) {
+				rt_flags = stand_in;
 			} else {
 				use_rt = false;
 			}

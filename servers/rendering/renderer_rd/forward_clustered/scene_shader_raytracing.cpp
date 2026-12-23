@@ -1452,6 +1452,55 @@ bool SceneShaderRaytracing::is_pipeline_bundle_complete(uint32_t p_rt_flags) {
 	return compile_lane.to_be_built == nullptr || compile_lane.to_be_built->rt_flags != p_rt_flags;
 }
 
+static uint32_t _bit_count(uint32_t p_bits) {
+	uint32_t count = 0;
+	for (; p_bits != 0; p_bits &= p_bits - 1) {
+		count++;
+	}
+	return count;
+}
+
+uint32_t SceneShaderRaytracing::find_stand_in_variant(uint32_t p_rt_flags, uint32_t p_last_flags, bool p_complete) {
+	const uint32_t elision_mask = RT_FLAG_SCENE_ELISION_MASK;
+	const uint32_t feature_mask = ((1u << RT_SAMPLE_MODE_SHIFT) - 1u) & ~elision_mask;
+	// Compiled in or not, these leave the picture and need nothing of their own, so a variant that has one more than this
+	// frame stands in for it. Fog reads as none when it is off (a density of 0, no froxel length): going from a foggy
+	// street indoors keeps tracing. Shadow rays find the same casters inline and traced.
+	const uint32_t harmless = RT_FLAG_FOG_ENABLED | RT_FLAG_VOLUMETRIC_FOG_ENABLED | RT_FLAG_RAY_QUERY_SHADOWS_ENABLED;
+	// Set = left out. A variant may leave out what this scene lacks. The traced shadow ray behind the inline ones is only
+	// counted as left out while shadows go inline, but what makes it needless holds either way.
+	const uint32_t left_out = (p_rt_flags & elision_mask) | (_shadow_fallback_unused() ? uint32_t(RT_FLAG_SCENE_NO_SHADOW_FALLBACK) : 0u);
+
+	uint32_t best = UINT32_MAX;
+	uint32_t best_cost = UINT32_MAX;
+	for (const KeyValue<uint32_t, PipelineBundle> &kv : pipeline_bundles) {
+		const uint32_t flags = kv.key;
+		if (flags == p_rt_flags || !(p_complete ? is_pipeline_bundle_complete(flags) : is_pipeline_bundle_ready(flags))) {
+			continue;
+		}
+		// Any other feature switched off since has had its resources released this frame (light reuse's reservoirs, the
+		// timing image, ...; render_raytracing.cpp frees them as the setting turns off), and tracing a variant that still
+		// reads them crashed the device.
+		if ((flags & feature_mask & ~(p_rt_flags | harmless)) != 0 || (flags & elision_mask & ~left_out) != 0) {
+			continue;
+		}
+		// The variant traced last may go on without a feature just switched on (its resources are made and simply not
+		// read), and with its own sample and bounce counts. Another must draw what this frame asks for.
+		const uint32_t missing = p_rt_flags & feature_mask & ~flags & ~uint32_t(RT_FLAG_RAY_QUERY_SHADOWS_ENABLED);
+		const uint32_t counts = ~((1u << RT_SAMPLE_MODE_SHIFT) - 1u);
+		if (flags != p_last_flags && (missing != 0 || ((flags ^ p_rt_flags) & counts) != 0)) {
+			continue;
+		}
+		// The fewest features missing, then the least compiled in for nothing.
+		const uint32_t cost = 64 * (_bit_count(missing) + (((flags ^ p_rt_flags) & counts) != 0 ? 1 : 0)) + _bit_count((flags ^ p_rt_flags) & (feature_mask | elision_mask));
+		if (cost < best_cost || (cost == best_cost && flags < best)) {
+			best = flags;
+			best_cost = cost;
+		}
+	}
+	return best;
+}
+
 uint32_t SceneShaderRaytracing::ir_pass_flags(uint32_t p_rt_flags) {
 	// The passes read no sample count; hybrids follow RT_FLAG_IR_ENHANCED, which p_rt_flags already carries.
 	return (p_rt_flags & ~(RT_SAMPLE_MODE_MASK << RT_SAMPLE_MODE_SHIFT)) | RT_FLAG_IR_PASSES;
@@ -1670,6 +1719,11 @@ uint32_t SceneShaderRaytracing::compute_rt_flags(RID p_environment, bool p_fog_e
 // the RT_FLAGS specialization constant. The material storage counts its materials' feature bits, so a material
 // loaded this frame is counted before the frame picks its variant; the variant switch keeps the image (see
 // render_forward_clustered_pt.cpp).
+bool SceneShaderRaytracing::_shadow_fallback_unused() {
+	return GLOBAL_GET_CACHED(bool, "rendering/pathtracing/shadow_fallback_elision") && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/inline_shadow_callables") &&
+			!GLOBAL_GET_CACHED(bool, "rendering/pathtracing/linear_swept_spheres") && procedural_instance_count.get() == 0;
+}
+
 uint32_t SceneShaderRaytracing::compute_scene_elision_flags() {
 	if (!GLOBAL_GET_CACHED(bool, "rendering/pathtracing/scene_feature_elision")) {
 		return 0;
@@ -1701,9 +1755,7 @@ uint32_t SceneShaderRaytracing::compute_scene_elision_flags() {
 	// shaders without the shadow callable). With none of them in the scene the closest hit leaves out its traced shadow
 	// ray, which shrinks every hit shader. A procedural instance turns it back on in the frame it is created. Only while
 	// shadow rays go inline: traced variants would otherwise rebuild for a flag they never read.
-	const bool inline_shadows = use_inline_shadow_rays();
-	if (inline_shadows && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/shadow_fallback_elision") && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/inline_shadow_callables") &&
-			!GLOBAL_GET_CACHED(bool, "rendering/pathtracing/linear_swept_spheres") && procedural_instance_count.get() == 0) {
+	if (use_inline_shadow_rays() && _shadow_fallback_unused()) {
 		flags |= RT_FLAG_SCENE_NO_SHADOW_FALLBACK;
 	}
 	return flags;
