@@ -233,9 +233,14 @@ struct BakeSurface {
 	bool wear = true; // the plant shader's wear in vertex alpha (yellow, then brown); not BaseMaterial3D's
 	Vector2 uv_scale = Vector2(1, 1);
 	Vector2 uv_offset;
+	Vector3 under = Vector3(1, 1, 1); // Its leaf_under: a measured lower face's albedo over the upper's (then no leaf_underside).
 	float underside = 0.0f; // The tree leaf shader's leaf_underside: a leaf's back is paler (the BACK of the card).
 	float tint = 0.0f; // The tree leaf shader's crown_tint_variation: how much of each tree's hashed crown tone this surface takes.
 };
+
+// The ray planes' and cards' back light (light through over the albedo) as their texture holds it: over this. A thin leaf
+// passes more red than its upper face reflects (aspen 2.4 times), and the crown's shade can raise it further.
+constexpr float RAY_BACK_MAX = 4.0f;
 
 // One shaded point of the plant, as the plant shader colours it (no lighting).
 struct BakeSample {
@@ -297,6 +302,8 @@ bool shade(const BakeSurface &p_s, const Vector3 &p_bary, int p_i0, int p_i1, in
 	n.normalize();
 	if (n.dot(p_view) < 0.0f) {
 		n = -n; // Two sided, as the plant shader draws it.
+		albedo *= p_s.under;
+		back /= p_s.under; // Light through is the leaf's, whatever face is seen.
 		if (p_s.underside > 0.0f) {
 			// The tree leaf shader's !FRONT_FACING: a leaf's underside is paler and greyer.
 			const float l = albedo.dot(Vector3(0.299f, 0.587f, 0.114f));
@@ -426,7 +433,10 @@ void gather_bake_surfaces(const Ref<Mesh> &p_mesh, LocalVector<BakeSurface> &r_s
 					o *= occ_on;
 				}
 			}
-			if (shader_declares(mat, "leaf_underside") && code.contains("!FRONT_FACING")) {
+			const Variant under = mat->get_shader_parameter(SNAME("leaf_under"));
+			if (under.get_type() == Variant::VECTOR3) {
+				s.under = Vector3(under).maxf(1e-3f);
+			} else if (shader_declares(mat, "leaf_underside") && code.contains("!FRONT_FACING")) {
 				s.underside = param_float(mat, SNAME("leaf_underside"), 0.0f);
 			}
 			if (shader_declares(mat, "crown_tint_variation") && code.contains("ALBEDO *= crown_tone")) {
@@ -1323,7 +1333,7 @@ void fragment() {
 	NORMAL_MAP = texture(texture_normal, uv).rgb;
 	ROUGHNESS = roughness;
 	if (has_backlight) {
-		BACKLIGHT = texture(texture_backlight, uv).rgb * crown_tone;
+		BACKLIGHT = texture(texture_backlight, uv).rgb * 4.0; // RAY_BACK_MAX; over the albedo, which has the crown's tone
 	}
 }
 )");
@@ -2073,13 +2083,13 @@ bool PlantGenerator::add_ray_planes(const Ref<ArrayMesh> &p_mesh, int p_size) {
 					// What the leaves pass on by reflection and transmission comes back as light (Goudriaan 1977: a canopy
 					// of leaves scattering sigma of what they intercept passes light as one of extinction k sqrt(1 - sigma)),
 					// so the visibilities' ratio is taken to that power, per channel with the leaves' own sigma.
-					const Vector3 sigma = (t_albedo[ti] + t_back[ti]).clamp(Vector3(), Vector3(0.95f, 0.95f, 0.95f));
+					const Vector3 sigma = (t_albedo[ti] * (Vector3(1, 1, 1) + t_back[ti])).clamp(Vector3(), Vector3(0.95f, 0.95f, 0.95f));
 					const Vector3 ex(Math::sqrt(1.0f - sigma.x), Math::sqrt(1.0f - sigma.y), Math::sqrt(1.0f - sigma.z));
 					auto scatter = [&](float p_ratio) {
 						return Vector3(Math::pow(p_ratio, float(ex.x)), Math::pow(p_ratio, float(ex.y)), Math::pow(p_ratio, float(ex.z)));
 					};
 					const Vector3 alb = t_albedo[ti] * scatter(ratio_refl);
-					const Vector3 back = t_back[ti] * scatter(ratio_trans);
+					const Vector3 back = t_back[ti] * scatter(ratio_trans) / RAY_BACK_MAX;
 					const int64_t o = (int64_t(side * size + y) * atlas_w + k * size + x) * 4;
 					uint8_t *ad = ad_ptr + o;
 					ad[0] = to_srgb8(alb.x);
@@ -2723,13 +2733,13 @@ bool PlantGenerator::add_ray_cards(const Ref<ArrayMesh> &p_mesh, float p_error, 
 					const float ratio_refl = sky[refl] > 1e-6f ? CLAMP(t_vis_refl[ti] / MAX(own[refl], 1e-3f), 0.0f, 4.0f) : 1.0f;
 					const float ratio_trans = sky[trans] > 1e-6f ? CLAMP(t_vis_trans[ti] / MAX(own[trans], 1e-3f), 0.0f, 4.0f) : 1.0f;
 					// Goudriaan 1977's scattering exponent, as add_ray_planes() takes it.
-					const Vector3 sigma = (t_albedo[ti] + t_back[ti]).clamp(Vector3(), Vector3(0.95f, 0.95f, 0.95f));
+					const Vector3 sigma = (t_albedo[ti] * (Vector3(1, 1, 1) + t_back[ti])).clamp(Vector3(), Vector3(0.95f, 0.95f, 0.95f));
 					const Vector3 ex(Math::sqrt(1.0f - sigma.x), Math::sqrt(1.0f - sigma.y), Math::sqrt(1.0f - sigma.z));
 					auto scatter = [&](float p_ratio) {
 						return Vector3(Math::pow(p_ratio, float(ex.x)), Math::pow(p_ratio, float(ex.y)), Math::pow(p_ratio, float(ex.z)));
 					};
 					const Vector3 alb = t_albedo[ti] * scatter(ratio_refl);
-					const Vector3 back = t_back[ti] * scatter(ratio_trans);
+					const Vector3 back = t_back[ti] * scatter(ratio_trans) / RAY_BACK_MAX;
 					const Vector3 n = side == 0 ? card.n : -card.n;
 					const Vector3 nrm = t_normal[ti];
 					const Vector3 nt = nrm.length_squared() > 1e-12f ? nrm.normalized() : n;

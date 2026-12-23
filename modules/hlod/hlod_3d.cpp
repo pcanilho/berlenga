@@ -37,6 +37,7 @@
 #include "scene/resources/image_texture.h"
 #include "scene/resources/streamed_texture.h"
 #include "scene/resources/surface_tool.h"
+#include "servers/rendering/rendering_server.h"
 #include "scene/3d/camera_3d.h"
 
 #include "modules/modules_enabled.gen.h" // For vegetation.
@@ -715,7 +716,7 @@ bool HLOD3D::_impostor_candidate(const Source &p_source) const {
 uint64_t HLOD3D::_mesh_hash(const Ref<Mesh> &p_mesh, int p_frames, int p_size) {
 	uint32_t h = hash_murmur3_one_32(uint32_t(p_frames));
 	h = hash_murmur3_one_32(uint32_t(p_size), h);
-	h = hash_murmur3_one_32(Image::_image_compress_bptc_func ? 20 : 19, h); // the impostor baker's version here: bump when its output changes
+	h = hash_murmur3_one_32(Image::_image_compress_bptc_func ? 22 : 21, h); // the impostor baker's version here: bump when its output changes
 	h = hash_murmur3_one_32(bool(GLOBAL_GET("rendering/textures/streaming/enabled")) ? 1 : 0, h); // streamed or resident atlases
 	for (int s = 0; s < p_mesh->get_surface_count(); s++) {
 		const Array a = p_mesh->surface_get_arrays(s);
@@ -766,6 +767,19 @@ uint64_t HLOD3D::_mesh_hash(const Ref<Mesh> &p_mesh, int p_frames, int p_size) {
 				h = hash_murmur3_one_32(val.hash(), h);
 			}
 		}
+	}
+	// Its instanced parts (a tree's shoots): their mesh, and their records with their custom data.
+	const Ref<ArrayMesh> am = p_mesh;
+	const TypedArray<MultiMesh> parts = am.is_valid() ? am->get_parts() : TypedArray<MultiMesh>();
+	for (int i = 0; i < parts.size(); i++) {
+		const Ref<MultiMesh> part = parts[i];
+		if (part.is_null() || part->get_mesh().is_null()) {
+			continue;
+		}
+		const uint64_t ph = _mesh_hash(part->get_mesh(), p_frames, p_size);
+		h = hash_murmur3_one_32(uint32_t(ph >> 32), h);
+		const PackedFloat32Array records = RenderingServer::get_singleton()->multimesh_get_buffer(part->get_rid());
+		h = hash_murmur3_buffer(records.ptr(), records.size() * sizeof(float), h);
 	}
 	return (uint64_t(h) << 32) | uint64_t(hash_murmur3_one_32(h, 0x85EBCA6Bu));
 }
