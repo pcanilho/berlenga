@@ -2235,6 +2235,10 @@ private:
 		uint32_t frame = 0;
 	};
 	HashMap<uint64_t, CageLod> cage_lod_levels;
+	// Keys whose level this frame's read-backs changed, for the jobs kept in persistent slots (stage C4); base: the
+	// changes cleared before (RTPersistentInstances::cage_lod_cursor counts the ones a view has taken).
+	LocalVector<uint64_t> cage_lod_changed;
+	uint64_t cage_lod_changed_base = 0;
 	LocalVector<uint64_t> cage_job_keys; // Per job this view.
 	LocalVector<float> cage_job_scales; // Per job this view: its tolerance factor.
 	float cage_lod_off_view_scale = 1.0f; // rendering/pathtracing/tet_cage_lod_off_view_scale.
@@ -2473,6 +2477,16 @@ private:
 	bool _resolve_captured_source(const void *p_surf, LocalVector<RTCaptureRequest> &r_captures, RTDeformedGeometrySource &r_source);
 	bool _resolve_captured_mm(const void *p_surf, LocalVector<RTCaptureRequest> &r_captures, RID &r_entry, RTSchedulerAction &r_action, RTMergeBakeInputs &r_bake);
 	void _snapshot_captured_positions(RTMergedMMEntry &r_entry, uint32_t p_point_count);
+	// Captured merges of this view, rebaked by copying their capture into the merged vertex buffer
+	// (_build_merged_mm_blas()). Copied after the merge compute list, which RD forbids copies inside
+	// (flush_merged_capture_copies()).
+	struct MergedCaptureCopy {
+		RID dst;
+		uint32_t src_offset = 0;
+		uint32_t bytes = 0;
+	};
+	LocalVector<MergedCaptureCopy> merged_capture_copies;
+	void flush_merged_capture_copies();
 	void _free_merged_mm_entry(RID p_handle);
 	void _print_mem_stats(uint32_t p_frame);
 	void _evict_merged_mm_over_budget(uint32_t p_frame);
@@ -2579,6 +2593,8 @@ private:
 	bool _persistent_wanted(const RenderDataRD *p_render_data) const;
 	void _persistent_open(RTViewportState *p_state, const RenderDataRD *p_render_data, const RTPlanContext &p_ctx);
 	void _persistent_finish(RTViewportState *p_state);
+	void _persistent_queue_jobs(RTPersistentInstances &p);
+	void _persistent_queue_cage_jobs(RTPersistentInstances &p);
 	void _persistent_free(RTViewportState *p_state);
 	void _persistent_blas_freed(RID p_blas);
 	bool _persistent_blas_referenced(RID p_blas) const;
@@ -3019,6 +3035,8 @@ public:
 	// rendering/pathtracing/vertex_capture_rest_distance from the view set by set_rest_view(); with p_off_view, only
 	// when it is also outside that view's frustum. Such a surface may be traced from its rest mesh.
 	bool is_rest_surface(const void *p_surf, bool p_off_view) const;
+	bool slot_rests_hold(const void *p_inst, uint32_t p_rest_mask, uint32_t p_cage_mask) const;
+	bool _cage_corners_captured(const void *p_inst, const void *p_surf) const;
 	// The view is_rest_surface() measures against: the camera of p_render_data.
 	void set_rest_view(const RenderDataRD *p_render_data);
 	void _update_cage_lod(const RenderDataRD *p_render_data);

@@ -990,7 +990,11 @@ void SceneShaderRaytracing::_load_hit_group_entries() {
 		return;
 	}
 	Ref<FileAccess> f = FileAccess::open(path, FileAccess::READ);
-	if (f.is_null() || f->get_pascal_string() != "berlenga-rt-hit-group-entries 1") {
+	// The code is the shader compiler's output against this build's includes: another build's (a shared user
+	// folder, as on the PC's test worktrees) can call what this build doesn't have. A12 22 Dec: 11 bark and leaf hit
+	// groups recorded by an older tree failed to compile on every variant ("RT_TEXTURE_DEBUG: no matching overloaded
+	// function"), so each frame took ~9 s. Records are kept per engine build.
+	if (f.is_null() || f->get_pascal_string() != "berlenga-rt-hit-group-entries 2" || f->get_pascal_string() != String(GODOT_VERSION_HASH)) {
 		return;
 	}
 	const Variant v = f->get_var();
@@ -1050,7 +1054,8 @@ void SceneShaderRaytracing::_save_hit_group_entries() {
 	if (f.is_null()) {
 		return;
 	}
-	f->store_pascal_string("berlenga-rt-hit-group-entries 1");
+	f->store_pascal_string("berlenga-rt-hit-group-entries 2");
+	f->store_pascal_string(String(GODOT_VERSION_HASH));
 	f->store_var(entries);
 	f.unref();
 	Ref<DirAccess> da = DirAccess::create_for_path(path);
@@ -3394,13 +3399,24 @@ void SceneShaderRaytracing::_finalize_pipeline_build(PipelineBuildTask *p_task) 
 	uint32_t failed = 0;
 	for (uint32_t i = 1; i < n; i++) {
 		ready += p_task->new_ready_mask[i] ? 1 : 0;
-		failed += (p_task->slots[i].needs_compile && !p_task->new_ready_mask[i]) ? 1 : 0;
+		const bool slot_failed = p_task->slots[i].needs_compile && !p_task->new_ready_mask[i];
+		failed += slot_failed ? 1 : 0;
+		// A recorded hit group whose code no longer compiles is dropped, not retried by every variant: its material
+		// takes a fresh slot when it registers (register_custom_shader: a held slot that isn't Ready isn't reused).
+		if (slot_failed && i < hit_group_slots.size() && hit_group_slots[i].preloaded && hit_group_slots[i].reserved && !p_task->abort_requested.is_set()) {
+			hit_group_slots[i].state = HGState::Failed;
+			hit_group_slots[i].preloaded = false;
+			slot_order_dirty = true;
+		}
 	}
 	// Where the time went: waiting for the lane, the hit groups' SPIR-V and shader objects, then the driver (the
 	// hit group libraries not built yet, the raygen/miss library, the link).
 	_pt_pipeline_log("rebuilt", p_task->rt_flags, vformat("%.1f ms groups %d compiled %d queued %.1f ms shaders %.1f ms pipeline %.1f ms", seconds * 1000.0, ready, p_task->compiled_count, p_task->worker_start_usec > p_task->start_usec ? (p_task->worker_start_usec - p_task->start_usec) / 1000.0 : 0.0, p_task->shaders_end_usec > p_task->worker_start_usec ? (p_task->shaders_end_usec - p_task->worker_start_usec) / 1000.0 : 0.0, p_task->pipeline_end_usec > p_task->shaders_end_usec ? (p_task->pipeline_end_usec - p_task->shaders_end_usec) / 1000.0 : 0.0));
 	const String line = vformat("Path tracing: pipeline variant 0x%x rebuilt with %d material hit groups (%d compiled, %d failed) in %.1f s.", p_task->rt_flags, ready, p_task->compiled_count, failed, seconds);
-	if (seconds >= 2.0) {
+	if (failed > 0) {
+		// Always said: a hit group that doesn't compile is a bug (tools/precheck.sh fails any launch that prints it).
+		WARN_PRINT(line + " The failed sources are dumped to the temp folder (rt_shader_hg*.glsl, .err.txt).");
+	} else if (seconds >= 2.0) {
 		print_line(line);
 	} else {
 		print_verbose(line);
