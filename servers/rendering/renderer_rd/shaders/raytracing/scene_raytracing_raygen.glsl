@@ -509,8 +509,9 @@ void plight_bounce(uint p_thread, mat4 p_inv_view, uint p_frame) {
 	ps.radiance = vec3(0.0);
 	ps.throughput = vec3(1.0);
 	// A bounce ray's hit, not a camera ray's: it ends in the radiance cache where that knows the surface, before the
-	// material runs. bsdf_pdf 0: nothing here samples emissive surfaces or the sky, so what the ray finds counts in full.
-	ps.packed_bounces_flags = pack_bounces(1u, 0u) | NON_SINGULAR_PATH_FLAG | LAST_BOUNCE_DIFFUSE_FLAG;
+	// material runs. A diffuse bounce, as most of what the cells learnt, so that a hit it shades takes the lights' and
+	// materials' indirect energy too. bsdf_pdf 0: nothing here samples emissive surfaces or the sky, so what the ray finds counts in full.
+	ps.packed_bounces_flags = pack_bounces(1u, 1u) | NON_SINGULAR_PATH_FLAG | LAST_BOUNCE_DIFFUSE_FLAG;
 	ps.offset_normal = vec3(0.0, 0.0, 1.0);
 	ps.next_ray_dir = dir;
 	ps.rng_state = init_rng(RT_LAUNCH_ID.xy, p_frame, 1237u);
