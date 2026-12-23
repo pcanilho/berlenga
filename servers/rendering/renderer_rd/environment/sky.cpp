@@ -2845,6 +2845,11 @@ void SkyRD::update_hidden_mask(Ref<RenderSceneBuffersRD> p_render_buffers, RID p
 
 	pc.mask_size[0] = mask_size.x;
 	pc.mask_size[1] = mask_size.y;
+	// The mask is laid over the screen, as the sky's own passes are. Under dynamic resolution the frame fills only the
+	// top left render size of the depth.
+	const Size2i source_size = p_render_buffers->get_render_size().min(Size2i(pc.size[0], pc.size[1])).maxi(1);
+	pc.source_size[0] = source_size.x;
+	pc.source_size[1] = source_size.y;
 	if (state->mask_frame == 0 || state->mask_frame + 1 != state->frame) {
 		pc.history_valid = 0;
 	}
