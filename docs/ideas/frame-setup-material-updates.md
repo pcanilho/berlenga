@@ -42,3 +42,17 @@ No newer (2025-26) source describes a different approach.
 - `docs/bench/material_updates`: what is on screen after each kind of change, raster and path traced (`--pt`).
 - Its last frames set one texture from three publishers and every parameter unchanged;
   `tools/material_updates_gate.py` (Precheck) fails if any material is rebuilt in them.
+
+## Result
+
+The same view on lavapipe with 3D drawing off, terrain virtual texture off, settled, means of 20 frames:
+
+| | before | after |
+|---|---|---|
+| frame setup | 41.2 ms | 0.86 ms |
+| of which material updates | 35.5-40.7 ms | 0.67 ms |
+| materials updated a frame | about 1,000 | 27 |
+| uniform sets made again a frame | about 1,000 | 0 |
+
+What is left are the few water and particle materials whose time parameters do change each frame. The 4090's gain is
+not measured yet (its 14 ms came from a build whose terrain material did not compile).
