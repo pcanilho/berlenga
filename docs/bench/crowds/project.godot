@@ -24,3 +24,5 @@ window/vsync/vsync_mode=0
 [rendering]
 
 renderer/rendering_method="mobile"
+
+pathtracing/async_shader_compilation=false

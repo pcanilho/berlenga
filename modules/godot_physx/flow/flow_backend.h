@@ -87,6 +87,7 @@ struct Settings {
 	float cooling_rate = 1.5f;
 	float smoke_fade = 0.65f;
 	float smoke_threshold = 0.02f; // a block holding less smoke than this is freed (Flow's summary allocation)
+	float max_step = 1.0f / 30.0f; // seconds: the longest step a frame slower than 60 a second is covered by
 	bool auto_cell_size = true; // a full block pool coarsens the cells until the gas fits (Flow's autoCellSize)
 	float smoke_damping = 0.3f; // share of the smoke lost per second (Flow's default), plus rain washout
 	float vorticity = 0.6f;

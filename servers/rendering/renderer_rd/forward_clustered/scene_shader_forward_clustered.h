@@ -359,6 +359,8 @@ public:
 		DiffuseMode diffuse_mode = DIFFUSE_LAMBERT;
 		SpecularMode specular_mode = SPECULAR_SCHLICK_GGX;
 		bool uses_vertex = false;
+		bool declares_displacement_max = false; // writes DISPLACEMENT and bounds it with a displacement_max uniform
+		void _add_displacement_defines(Vector<String> &r_defines) const;
 		bool uses_position = false;
 		// A screen-space overlay: POSITION placed in clip space and not world geometry, so the path tracer leaves it
 		// out of the TLAS and draws it over the traced frame.
@@ -588,6 +590,8 @@ public:
 		uint32_t index = 0;
 		RID next_pass;
 		uint8_t priority;
+		// The material's bound on its DISPLACEMENT in the mesh's units (its displacement_max uniform); -1: none declared.
+		float displacement_max = -1.0f;
 		virtual void set_render_priority(int p_priority);
 		virtual void set_next_pass(RID p_pass);
 		virtual bool update_parameters(const HashMap<StringName, Variant> &p_parameters, bool p_uniform_dirty, bool p_textures_dirty);

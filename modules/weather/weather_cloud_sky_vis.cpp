@@ -123,6 +123,7 @@ void WeatherMap3D::_update_cloud_sky_vis(double p_dt) {
 			shader->set_code(String(SKY_VIS_HEAD) + String(WeatherClouds::GLSL) + String(SKY_VIS_BODY));
 			sky_vis_materials[k].instantiate();
 			sky_vis_materials[k]->set_shader(shader);
+			_sky_param_names(sky_vis_materials[k], { "sv_" }, sky_vis_params);
 			SubViewport *vp = memnew(SubViewport);
 			vp->set_name(vformat("CloudSkyVis%d", k));
 			vp->set_size(Size2i(n * 8, n * 8)); // 4 level pairs across (2n each), 8 down
@@ -138,18 +139,8 @@ void WeatherMap3D::_update_cloud_sky_vis(double p_dt) {
 			sky_vis_viewports[k] = vp;
 		}
 		// The sky's cloud uniforms, as they stand this frame (the shafts copy them the same way).
-		List<PropertyInfo> params;
-		sky_vis_materials[k]->get_shader()->get_shader_uniform_list(&params);
 		const RID own = sky_vis_materials[k]->get_rid();
-		for (const PropertyInfo &pi : params) {
-			if (pi.name.begins_with("sv_")) {
-				continue;
-			}
-			const Variant v = rs->material_get_param(sky_rid, pi.name);
-			if (v.get_type() != Variant::NIL) {
-				rs->material_set_param(own, pi.name, v);
-			}
-		}
+		_copy_sky_params(sky_rid, own, sky_vis_params);
 		const WeatherClouds::State st = _cloud_state();
 		const Vector3 c = _follow_position();
 		const Vector2 corner = (Vector2(Math::floor(c.x / kSkyVisTexel), Math::floor(c.z / kSkyVisTexel)) - Vector2(n / 2, n / 2)) * kSkyVisTexel;

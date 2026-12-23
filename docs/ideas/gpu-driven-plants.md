@@ -429,6 +429,10 @@ thirdparty/meshoptimizer/clusterlod.h at the same commit as meshoptimizer.
   at the default threshold, drawing 4.3k of the 247k clusters the full mesh draws; spheres 31.0 vs 25.7 dB. At
   threshold 0 the hierarchy is bit-identical to the full mesh. Path tracing keeps the full mesh (Mega Geometry
   builds its own cluster BLASes; sharing this hierarchy with them is the next joint step).
+- A mesh's parts (`mesh_set_parts()`: a tree's leaf shoots) never use the hierarchy, beside a single instance as under a
+  MultiMesh's records. Its error holds per copy, so a shoot a few pixels wide may lose all its area inside the bound, and
+  a tree of thousands of them goes bare (a lone spruce at 300 m kept 0% of its needle pixels, 99% with the parts' own
+  levels, which are made to keep area).
 - Both cluster builds (hierarchy and per-level sets) run on a WorkerThreadPool task from mesh_add_surface; the
   renderer attaches finished ones once per frame (MeshStorage::process_cluster_builds()), the surface drawing whole
   until then. A vertex region update drops the surface's clusters (moved vertices would leave their bounds behind).
@@ -643,7 +647,7 @@ still gets few draws. A block is rebuilt as a new MultiMesh when its tiles chang
 another's previous transform for one frame's motion vectors). Kept in cells: species that swap near and far forms
 (below), near meshes on demand (built by the far cell's centre), crown hulls, heavy meshes (a cell picks their LOD by
 its nearest point), and everything under the path tracer, whose merged BLASes are sized by the cells (switching path
-tracing recommits the tiles). Blocks only while `rendering/gpu_driven/multimesh_culling`, `multimesh_lod` and
+tracing recommits the tiles). (Swap, on-demand, hull and heavy species joined the blocks on 23 Dec: docs/ideas/tree-draw-blocks.md.) Blocks only while `rendering/gpu_driven/multimesh_culling`, `multimesh_lod` and
 `multimesh_visibility_range` are on. Property `VegetationField3D.draw_block_size` (0: off); bench flag
 `--no-draw-blocks` (grass).
 
@@ -665,11 +669,38 @@ Why (found 8 Dec, vegetation owner's review): with every plant held in its near 
 whole frame). The gap is therefore only where each plant changes form. A cell under 64 records is faded whole by the
 CPU, at its 4 m tile's centre, while a block swaps each plant on the GPU at the plant's own distance (step 4). The
 block is closer to `near_range` as authored, but it is a different frame, so taking the swap species into blocks is a
-look call for the vegetation owner. It is not a loss in the blocks.
+look call for the vegetation owner. It is not a loss in the blocks. (Taken on 23 Dec, for the swap at each plant's own
+distance: docs/ideas/tree-draw-blocks.md.)
 
 Moving camera: the main thread rebuilds a block (32 m) or a parent (128 m) MultiMesh when one of its tiles changes.
 The grass bench's walking camera (`--far-grass --dolly`) prints `VEG_DOLLY stream_ms blocks_ms block_nodes` per frame
 (`VegetationField3D.get_stream_frame_stats()`) for an on/off comparison, average and worst frames.
+
+### Step 5m: few but heavy records get a cull job too (23 Dec)
+
+Heavy meshes and near/far swap species stay in 4 m cells (step 5k), so a bamboo grove's culms are MultiMeshes of a few
+records each: tens of thousands of triangles a culm, hundreds of thousands with its instanced twigs. Under 64 records
+they got no job, so every culm of a cell in view was drawn, at the level of detail of the cell's nearest point, with no
+frustum, occlusion or per-record LOD test. The 64 counted records and ignored what a record weighs.
+
+Engines with GPU scenes test every instance: Capcom's RE Engine culls each instance against the frustum and a depth
+pyramid in two phases before its clusters, with no minimum count (REAC 2025), as do Unreal's and Unity's (step 5k).
+Here a job costs the same whatever it draws, so a MultiMesh now gets one with 64 records, or when its draw holds at
+least `rendering/gpu_driven/multimesh_culling_min_triangles` (4096) triangles: index count at its LOD x records x part
+records. Its visibility range still fades it whole (`_mm_cull_record_ranges()` and `_visibility_record_slack()` keep 64),
+so the near/far swap frame does not change. Per-record LOD does change: a record takes the level a lone instance would.
+
+Lavapipe, grass bamboo shot (960x540, raster, wind 7 m/s, with PR 686), camera view, one launch, setting off then on
+(`BERLENGA_MM_CULL_STATS=1`, which now counts part records and prints `MM_UNCUT_VIEW`: what draws without a job):
+
+| Camera MultiMesh triangles | Off | On |
+| --- | --- | --- |
+| Without a job (draws) | 41.9 M (7,232) | 3.0 M (4,328) |
+| Kept by jobs | 2.2 M | 25.8 M |
+
+35% fewer in all. The depth prepass took 38 to 41 s either way, so lavapipe shows no gain in time; the 4090 on/off
+decides. A 100-culm grove of 4-culm cells, still: 0.47% of pixels differ by more than 8 levels off to on; against the
+same culms as lone mesh instances, 0.83% differ with it off and 0.36% with it on.
 
 ### Step 5l: no cut-outs in the colour pass after the prepass (built, 8 Dec)
 
@@ -745,6 +776,26 @@ the way Unreal's GPU Scene and Frostbite keep per-primitive slots:
 - Still shots wait until no block is waiting.
 
 Boned meshes (TreeWind3D rest records) are still built whole.
+
+### Step 5m: leaves leave the draw where the shader has shrunk them away (built, 23 Dec)
+
+A GPU trace of a bamboo meadow put most of the raster frame in the motion half of the depth prepass, with few vertex
+warps in flight and the rasterizer idle: vertex work. A culm holds about 180,000 leaf triangles and drew nearly all of
+them out to 90 m. The card reduction (SpeedTree's leaf reduction, Cook et al. 2007) shrinks a card of length L and rank r
+to nothing at L x 935 / 4 x 1.1 / r, but the level without those cards only started where its simplification error fell
+under a pixel, two to four times farther. In between, the shader worked out vertices of triangles with no area.
+
+Each leaf level now carries the distance by which every card it leaves out is gone
+(`RenderingServer.mesh_surface_set_lod_drop_distances()`), and Forward+ raster starts the level there. Levels in between
+(a share of 0.71, 0.35 and 0.1375 of the cards) follow the shrinking more closely. Leaf triangles a culm draws at 1440p:
+179,000 to 127,000 at 40 m, 98,000 at 50 m, 84,000 at 60 m, 59,000 at 80 m; nothing changes under about 30 m. A grove
+from 28 to 95 m drew 17.9 M camera triangles before and 10.1 M after, with every pixel the same. Its shadow views drew
+the same triangles either way: they use the shadow meshes, whose texel levels are already coarser.
+
+Setting `rendering/mesh_lod/lod_change/shader_dropped_triangles`, on by default. The path tracer and Mobile do not use it.
+
+Tried and dropped: tube levels for the twig stems (fewer sides and rings by error). The cluster hierarchy (step 5c) draws
+a culm's 35,584 stem triangles as 14,963 at 40 m and 3,129 at 80 m, fewer than the tube levels kept there.
 
 ### Later: visibility buffer
 

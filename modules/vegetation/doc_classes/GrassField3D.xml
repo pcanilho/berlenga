@@ -487,7 +487,7 @@
 			The sward under the last flood's mark ([method WorldWater.high_water_at]): blades combed flat along the flow at the peak and grey with silt, with a sharp line at the crest, standing again over about five weeks while the silt pales over about four months. Read on a 64-cell grid of 6 m round the camera every 5 s ([method update_flood_map] now). Off for crops.
 		</member>
 		<member name="still_shot" type="bool" setter="set_still_shot" getter="is_still_shot" default="false">
-			For still shots on a tight memory budget (benches on the cloud): once the near tiles, far rings and shell round the camera are complete, the field stops updating (no rebuilds, no trample) until the camera moves 0.5 m or the field is rebuilt. [method is_still_frozen] says when it has settled.
+			For still shots on a tight memory budget (benches on the cloud): once the near tiles, far rings and shell round the camera are complete, the field stops updating (no rebuilds, no trample) until the camera moves 0.5 m, the field is rebuilt, or the ground it stands on is cleared or opened (exclusions, height edits, holes). [method is_still_frozen] says when it has settled.
 		</member>
 		<member name="sun_light" type="NodePath" setter="set_sun_light" getter="get_sun_light" default="NodePath(&quot;&quot;)">
 			Path to the [DirectionalLight3D] whose heading turns the far grass colour (see [method get_far_color_lobes]). Empty: the first visible [DirectionalLight3D] in the field's world. The widest field publishes it with the camera position as [code]grass_ground_sun[/code] and [code]grass_ground_view[/code]; the effect lessens as the sun climbs and is off with the sun down.

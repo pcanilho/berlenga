@@ -1671,7 +1671,16 @@ int ShaderRD::check_all_variants(const String &p_dump_dir) {
 				fa->store_buffer(ss.spirv);
 			}
 			if (index.is_valid()) {
-				index->store_line(file + "\t" + jobs[ss.first_job].label);
+				// What a module does not say about the draws it serves (tools/early_depth_gate.py): the material's own depth
+				// and stencil writes in the colour pass.
+				String writes;
+				if (ss.source.contains("#define DEPTH_DRAW_ALWAYS_USED\n")) {
+					writes += " depth_draw_always";
+				}
+				if (ss.source.contains("#define STENCIL_WRITE_USED\n")) {
+					writes += " stencil_write";
+				}
+				index->store_line(file + "\t" + jobs[ss.first_job].label + "\t" + writes.strip_edges());
 			}
 		}
 	}

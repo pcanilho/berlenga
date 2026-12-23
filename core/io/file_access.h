@@ -209,6 +209,9 @@ public:
 
 	virtual Error resize(int64_t p_length) = 0;
 	virtual void flush() = 0;
+	// Everything stored so far reached the file, or the error that lost it (a full disk shows only here: a small store
+	// stays in a buffer). Writers return this once they are done, before they let go of the file.
+	Error finish_write();
 	virtual bool store_8(uint8_t p_dest); ///< store a byte
 	virtual bool store_16(uint16_t p_dest); ///< store 16 bits uint
 	virtual bool store_32(uint32_t p_dest); ///< store 32 bits uint

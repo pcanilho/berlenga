@@ -1744,7 +1744,10 @@ int SnowSurface3D::_crumble(double p_delta, bool p_gpu) {
 			const int pieces = rnd() < 0.5f ? 0 : CLAMP(int((2 * half + 1) * t / 0.35f), 1, 2);
 			for (int k = 0; k < pieces; k++) {
 				const float along = ((k + 0.5f) / pieces - 0.5f) * (2 * half + 1) * t;
-				const Vector3 size(CLAMP((2 * half + 1) * t / pieces * (0.7f + 0.3f * rnd()), 0.08f, 0.45f), CLAMP(block_depth * (0.3f + 0.25f * rnd()), 0.05f, 0.4f), CLAMP(wedge * (0.5f + 0.3f * rnd()), 0.05f, 0.35f));
+				const float draw_1 = rnd();
+				const float draw_2 = rnd();
+				const float draw_3 = rnd();
+				const Vector3 size(CLAMP((2 * half + 1) * t / pieces * (0.7f + 0.3f * draw_3), 0.08f, 0.45f), CLAMP(block_depth * (0.3f + 0.25f * draw_2), 0.05f, 0.4f), CLAMP(wedge * (0.5f + 0.3f * draw_1), 0.05f, 0.35f));
 				const float wx = (field.origin.x + x0 + 0.5f) * t + ax * along - DX[d] * 0.5f * size.z;
 				const float wz = (field.origin.y + z0 + 0.5f) * t + az * along - DZ[d] * 0.5f * size.z;
 				const float top_y = _surface_at(wx - DX[d] * 0.6f, wz - DZ[d] * 0.6f, cover);
@@ -1752,7 +1755,9 @@ int SnowSurface3D::_crumble(double p_delta, bool p_gpu) {
 				const Vector3 out_dir(float(DX[d]), 0.0f, float(DZ[d]));
 				const Basis yaw(Vector3(0, 1, 0), Math::atan2(-float(az), float(ax)) + (rnd() - 0.5f) * 0.3f);
 				const Transform3D xf(yaw, Vector3(wx, top_y - 0.5f * size.y + 0.02f, wz) + out_dir * 0.03f);
-				const Vector3 spin = Vector3(0, 1, 0).cross(out_dir) * (2.0f + 2.0f * rnd()) + Vector3(0, (rnd() - 0.5f) * 0.6f, 0);
+				const float draw_4 = rnd();
+				const float draw_5 = rnd();
+				const Vector3 spin = Vector3(0, 1, 0).cross(out_dir) * (2.0f + 2.0f * draw_5) + Vector3(0, (draw_4 - 0.5f) * 0.6f, 0);
 				bodies->throw_block(xf, size, out_dir * (0.4f + 0.4f * rnd()), spin, cover->get_density_at(Vector3(wx, 0, wz)), false);
 			}
 		}

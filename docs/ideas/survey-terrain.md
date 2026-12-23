@@ -113,6 +113,33 @@ individual-tree detection output (lidR `locate_trees` with a local maximum filte
   `min_height`; the understory is still generated. Off for a partial list (a few landmark trees).
 - RockField3D known stones: not now; rocks are rarely surveyed one by one (boulder fields come as class polygons).
 
+### Past the streamed trees (23 Dec)
+
+The far trees were counted back out of the canopy map, which only knew the species' site rules, so a surveyed forest
+ended at its species' visibility range: a wood across a lake was bare ground. Unreal's World Partition "Instancing"
+HLOD layer replaces the placed meshes of a far cell with the same meshes at their lowest level of detail, and its docs
+give impostor trees as the use for it. Here likewise:
+
+- Surveyed trees are in the canopy map: each adds its crown's `pi r^2 o / A` to its cell (the measured crown radius,
+  else the species' at the record's scale). Inside a complete survey's area the site rules add nothing. The ground's far
+  forest band and the shade rules read the same map.
+- Surveyed crowns stand side by side (crown segmentation cuts a canopy height model into crowns that do not overlap:
+  Silva et al. 2016), so a cell closes by the sum of their shares, not by the Poisson `1 - e^-k` of crowns placed at
+  random. Their `k` is raised to the one that gives that sum. On a wooded slope of the Lac de Joux survey, cells with
+  90% of their ground under crowns read 0.51 closed before and 0.73 with it (the crowns let some light through).
+- A far tile draws each surveyed tree as its species' impostor (the crown hull when path traced) at its own place and
+  height, from where its streamed form ends, and generated trees only for the rest of the cell's shade.
+- Generated far trees thin with the square of the distance from half the range on, as a density is all they stand for.
+  With the surveyed trees thinned so, 2% of the forest was left 1 km out. They stay one by one until a crown is
+  0.0008 rad wide (two pixels of 2160 lines at 50 degrees; 5.5 km for a 4.4 m crown), nearer in surveys of more than
+  262,144 trees, to bound the instances.
+- Far tiles are a quadtree now. They were rings per tile size that overlapped at 400 and 1600 m, where trees were
+  drawn by both (generated ones too).
+
+`docs/bench/survey_terrain -- --forest --test`: 4400 trees over 2 km, range 300 m. Every one from 400 m to
+2 km has its far tree, none twice, at its surveyed height, and a closed stand reads as closed. `--forest=all` draws all
+in full, as the reference.
+
 ## Item 3: breaklines in Landscape3D
 
 Polylines with a top and bottom height; the chunk mesher inserts them as constrained edges at the near levels so a
@@ -170,6 +197,8 @@ in any SDF bake. To be built after item 3 merges.
 
 ## Sources
 
+- Epic Games, World Partition - Hierarchical Level of Detail (Unreal Engine docs, "Instancing" layer type):
+  https://dev.epicgames.com/documentation/en-us/unreal-engine/world-partition-hierarchical-level-of-detail-in-unreal-engine
 - Activision, "Large Scale Terrain Rendering in Call of Duty", Advances in Real-Time Rendering, SIGGRAPH 2023.
 - Terrain3D control map format, terrain3d.readthedocs.io (2025-2026).
 - Epic, Landscape Patch system and PCG docs (UE 5.6-5.7, 2025).

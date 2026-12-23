@@ -1,302 +1,71 @@
 name: Release (editor builds)
-
-# Builds the Windows, macOS and Linux editors and the export templates (Windows, Linux, Web,
-# Android, macOS, iOS) and publishes them when a version tag (v1.2.3) is pushed. Windows, Linux, the templates and the GDExtension API
-# are also built with precision=double (Large World Coordinates) as extra "-double" downloads;
-# single precision stays the default. A failed double build only leaves the double downloads out.
-# A run started by hand builds any branch or commit and keeps the zips as workflow artifacts;
-# it never publishes. How to cut a release: docs/RELEASES.md.
 on:
-  push:
-    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
   workflow_dispatch:
     inputs:
       ref:
-        description: Branch, tag or commit to build
-        default: main
-        required: true
-      build_only:
-        description: "Test build: single precision, desktop only. Untick for everything a release builds (never published)"
-        type: boolean
-        default: true
-      skip_macos:
-        description: Leave the macOS build out (for when hosted macOS runners are unavailable)
-        type: boolean
-        default: false
-      mac_runner:
-        description: "Machine for the macOS and iOS jobs: hosted (GitHub's macOS runners) or self-hosted (a registered runner labelled self-hosted + macOS, to unblock when hosted Macs are unavailable)"
-        type: choice
-        options: [hosted, self-hosted]
-        default: hosted
-      apple_check:
-        description: "Build-only compile check on Apple: macOS editor x86_64 only and the iOS device template_debug only, no macOS template, nothing packaged (fast on a single self-hosted Mac)"
-        type: boolean
-        default: false
-      platform_templates:
-        description: Build-only runs also build the Web, Android, macOS and iOS export templates (releases always do)
-        type: boolean
-        default: false
-      aftermath:
-        description: Windows editor with NVIDIA Nsight Aftermath GPU crash dumps (build-only runs; run it with --generate-spirv-debug-info)
-        type: boolean
-        default: false
-      codegen:
-        description: "Windows editor code generation (build-only runs): none, lto (whole program), pgo_generate (instrumented, for a training run), pgo_use (optimised with a trained profile)"
-        type: choice
-        options: [none, lto, pgo_generate, pgo_use]
-        default: none
-      pgo_profile_url:
-        description: "pgo_use: https URL of the trained profile zip (.pgd + .pgc files + commit.txt), on Gitea"
         default: ""
-
-# Each job asks only for what it needs.
-permissions: {}
-
-# GitHub keeps one pending run per group and cancels the one it replaces, so every version tag
-# and every commit under test gets its own group: none can knock out another.
-concurrency:
-  group: apple-intel-test
-  cancel-in-progress: false
-
-env:
-  PYTHONIOENCODING: utf8
-
+permissions:
+  contents: read
 jobs:
-  macos:
-    permissions:
-      contents: read
-      actions: read
-    if: ${{ !inputs.skip_macos }}
-    runs-on: macos-26-intel
-    timeout-minutes: 340
-    env:
-      SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
-      BERLENGA_VERSION: 
-      LABEL: aa372620
-    steps:
-      # A self-hosted Mac (a laptop) must not sleep mid-build: a sleep stalled a build for 15 min and the job was
-      # cancelled (22 Dec). caffeinate holds display, idle, disk and system sleep off for 6 h from each job's start,
-      # covering the job and the gap to the next one; an empty RUNNER_TRACKING_ID keeps the runner's orphan cleanup
-      # from killing it when the job ends, so queued Mac jobs still find the runner awake.
-      - name: Keep the Mac awake
-        if: ${{ 'hosted' == 'self-hosted' }}
-        run: |
-          RUNNER_TRACKING_ID= nohup caffeinate -dimsu -t 21600 > /dev/null 2>&1 &
-          pmset -g assertions | grep -i caffeinate | head -3 || true
-
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: aa3726207fc31a325d76744f3f832d632c6af01e
-
-      - name: Restore build cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ env.SCONS_CACHE }}
-          key: release-macos-editor|aa3726207fc31a325d76744f3f832d632c6af01e
-          restore-keys: release-macos-editor|
-
-      - name: Setup Python and SCons
-        if: ${{ 'hosted' != 'self-hosted' }}
-        uses: ./.github/actions/godot-deps
-
-      - name: Setup Python and SCons (self-hosted Mac)
-        # setup-python's macOS installer only writes to /Users/runner/hostedtoolcache, which exists on hosted Macs
-        # alone, so a self-hosted Mac uses its own python3 in a virtual environment.
-        if: ${{ 'hosted' == 'self-hosted' }}
-        run: |
-          python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet scons==4.10.1
-          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/venv/bin/python" -c "import sys; print(sys.version)"
-          echo ::add-matcher::misc/utility/problem-matchers.json
-
-      - name: Setup Vulkan SDK
-        run: sh misc/scripts/install_vulkan_sdk_macos.sh
-
-      - name: Flow's shader headers (from the phone-sdk job)
-        id: flow_generated
-        continue-on-error: true
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: flow-generated
-          run-id: 51287039468
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/flow-generated
-
-      - name: PhysX, Blast and Flow SDKs (macOS arm64 + x86_64, CPU only)
-        uses: ./.github/actions/physx-sdk
-        with:
-          platform: macos
-          flow-generated: ${{ steps.flow_generated.outcome == 'success' && format('{0}/flow-generated', runner.temp) || '' }}
-
-      - name: Build (x86_64)
-        run: scons platform=macos arch=x86_64 target=editor optimize=speed lto=none debug_symbols=no accesskit=no cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
-
-      - name: Build (arm64)
-        if: ${{ !inputs.apple_check }}
-        run: scons platform=macos arch=arm64 target=editor optimize=speed lto=none debug_symbols=no accesskit=no cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
-
-      - name: Save build cache
-        if: always()
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ env.SCONS_CACHE }}
-          key: release-macos-editor|aa3726207fc31a325d76744f3f832d632c6af01e
-        continue-on-error: true
-
-      - name: Package
-        if: ${{ !inputs.apple_check }}
-        run: |
-          label=$LABEL
-          lipo -create bin/godot.macos.editor.x86_64 bin/godot.macos.editor.arm64 -output bin/godot.macos.editor.universal
-          cp -R misc/dist/macos_tools.app Berlenga.app
-          mkdir -p Berlenga.app/Contents/MacOS
-          cp bin/godot.macos.editor.universal Berlenga.app/Contents/MacOS/Godot
-          chmod +x Berlenga.app/Contents/MacOS/Godot
-          codesign --force --deep --sign - Berlenga.app
-          mkdir pkg
-          mv Berlenga.app pkg/
-          cp LICENSE.txt COPYRIGHT.txt pkg/
-          ditto -c -k pkg "berlenga-macos-universal-$label.zip"
-          echo "- Berlenga.app/Contents/MacOS/Godot (universal): $(shasum -a 256 bin/godot.macos.editor.universal | cut -d' ' -f1)" > hashes-macos.md
-
-      - name: Upload
-        if: ${{ !inputs.apple_check }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: macos
-          path: |
-            berlenga-macos-universal-*.zip
-            hashes-macos.md
-          retention-days: ${{ inputs.build_only && 14 || 3 }}
-
-  apple-templates:
-    permissions:
-      contents: read
-      actions: read
-    if: ${{ !inputs.skip_macos && (!inputs.build_only || inputs.platform_templates || inputs.apple_check) }}
-    name: template (${{ matrix.platform }})
+  save:
     strategy:
       fail-fast: false
       matrix:
-        platform: ${{ fromJSON(inputs.apple_check && '["ios"]' || '["macos", "ios"]') }}
-    # Single precision only: hosted macOS runners are scarce for this repository.
-    runs-on: macos-26-intel
-    timeout-minutes: 340
+        os: [windows-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/godot-deps
+      - uses: ./.github/actions/physx-sdk
+      - shell: bash
+        run: |
+          cd "$GITHUB_WORKSPACE/../physx-sdk"
+          find -L physx/install blast/_build/*/release/blast-sdk flow/include flow/_build/*/release -type f | sort > "$RUNNER_TEMP/files.txt"
+          wc -l "$RUNNER_TEMP/files.txt"
+          find physx/install blast/_build/*/release/blast-sdk flow/include flow/_build/*/release -type l | head
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: files-${{ runner.os }}
+          path: ${{ runner.temp }}/files.txt
+  use:
+    needs: save
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: windows-latest, args: "platform=windows d3d12=no", cache: "release-windows-editor-single|"}
+          - {os: ubuntu-22.04, args: "platform=linuxbsd", cache: "release-linux-x86_64-editor-single|"}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 200
     env:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
-      BERLENGA_VERSION: 
     steps:
-      # A self-hosted Mac (a laptop) must not sleep mid-build: a sleep stalled a build for 15 min and the job was
-      # cancelled (22 Dec). caffeinate holds display, idle, disk and system sleep off for 6 h from each job's start,
-      # covering the job and the gap to the next one; an empty RUNNER_TRACKING_ID keeps the runner's orphan cleanup
-      # from killing it when the job ends, so queued Mac jobs still find the runner awake.
-      - name: Keep the Mac awake
-        if: ${{ 'hosted' == 'self-hosted' }}
-        run: |
-          RUNNER_TRACKING_ID= nohup caffeinate -dimsu -t 21600 > /dev/null 2>&1 &
-          pmset -g assertions | grep -i caffeinate | head -3 || true
-
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: aa3726207fc31a325d76744f3f832d632c6af01e
-
-      - name: Restore build cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.SCONS_CACHE }}
-          key: release-${{ matrix.platform }}-templates|aa3726207fc31a325d76744f3f832d632c6af01e
-          restore-keys: release-${{ matrix.platform }}-templates|
-
-      - name: Setup Python and SCons
-        if: ${{ 'hosted' != 'self-hosted' }}
-        uses: ./.github/actions/godot-deps
-
-      - name: Setup Python and SCons (self-hosted Mac)
-        # setup-python's macOS installer only writes to /Users/runner/hostedtoolcache, which exists on hosted Macs
-        # alone, so a self-hosted Mac uses its own python3 in a virtual environment.
-        if: ${{ 'hosted' == 'self-hosted' }}
+          key: ${{ matrix.cache }}none
+          restore-keys: ${{ matrix.cache }}
+      - uses: ./.github/actions/godot-deps
+      - uses: ./.github/actions/physx-sdk
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: files-${{ runner.os }}
+          path: ${{ runner.temp }}/before
+      - name: Same files as the build that saved them
+        shell: bash
         run: |
-          python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet scons==4.10.1
-          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/venv/bin/python" -c "import sys; print(sys.version)"
-          echo ::add-matcher::misc/utility/problem-matchers.json
-
-      - name: Setup Vulkan SDK
-        run: sh misc/scripts/install_vulkan_sdk_macos.sh
-
-      - name: Flow's shader headers (from the phone-sdk job)
-        id: flow_generated
-        continue-on-error: true
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: flow-generated
-          run-id: 51287039468
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/flow-generated
-
-      - name: PhysX, Blast and Flow SDKs (CPU only; iOS arm64, macOS arm64 + x86_64)
-        uses: ./.github/actions/physx-sdk
-        with:
-          platform: ${{ matrix.platform }}
-          flow-generated: ${{ steps.flow_generated.outcome == 'success' && format('{0}/flow-generated', runner.temp) || '' }}
-
-      - name: Build
+          cd "$GITHUB_WORKSPACE/../physx-sdk"
+          find -L physx/install blast/_build/*/release/blast-sdk flow/include flow/_build/*/release -type f | sort > "$RUNNER_TEMP/files.txt"
+          wc -l "$RUNNER_TEMP/files.txt"
+          diff "$RUNNER_TEMP/before/files.txt" "$RUNNER_TEMP/files.txt" | head -40
+      - if: runner.os == 'Linux'
         run: |
-          # The module builds into both macOS arches and the iOS arm64 device library, not
-          # the iOS simulators (modules/godot_physx/config.py).
-          common="optimize=speed lto=none debug_symbols=no cache_path=$SCONS_CACHE cache_limit=7 ${PHYSX_SCONS_ARGS:-}"
-          # iOS: the ASTC and EAC encoders, for scanned textures compressed on the device (scan_texture_bc7.h).
-          mobile_enc="astcenc_export_templates=yes etcpak_export_templates=yes"
-          if [ "${{ inputs.apple_check }}" = true ]; then
-            # Compile check only: one device build, nothing packaged.
-            scons platform=ios arch=arm64 target=template_debug $common $mobile_enc
-            exit 0
-          fi
-          if [ "${{ matrix.platform }}" = macos ]; then
-            # Both arches of both targets; the last build lipos them into macos_template.app.
-            for t in template_release template_debug; do
-              scons platform=macos arch=x86_64 target=$t accesskit=no $common
-            done
-            scons platform=macos arch=arm64 target=template_release accesskit=no $common
-            scons platform=macos arch=arm64 target=template_debug accesskit=no generate_bundle=yes $common
-            cp bin/godot_macos.zip macos.zip
-          else
-            # Device arm64 plus the arm64 and x86_64 simulators; the last build makes the
-            # Xcode project zip with the xcframeworks and MoltenVK.
-            for t in template_release template_debug; do
-              scons platform=ios arch=arm64 target=$t $common $mobile_enc
-              # Simulator slices only on hosted Macs: on a self-hosted laptop they cost 4 of 12 Apple builds (about
-              # 2 h) and only matter for running an export in Xcode's simulator. The bundle step copies the slices
-              # it finds, so device exports work without them.
-              if [ "${{ 'hosted' }}" != self-hosted ]; then
-                scons platform=ios arch=arm64 ios_simulator=yes target=$t $common $mobile_enc
-                scons platform=ios arch=x86_64 ios_simulator=yes target=$t $common $mobile_enc
-              fi
-            done
-            scons platform=ios arch=arm64 target=template_debug generate_bundle=yes $common $mobile_enc
-            cp bin/godot_ios.zip ios.zip
-          fi
-          mkdir -p tpl/templates && mv ${{ matrix.platform }}.zip tpl/templates/
-          ls -la tpl/templates
-
-      - name: Save build cache
-        if: always()
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ env.SCONS_CACHE }}
-          key: release-${{ matrix.platform }}-templates|aa3726207fc31a325d76744f3f832d632c6af01e
-        continue-on-error: true
-
-      - name: Upload
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: template-${{ matrix.platform }}
-          path: tpl/
-          retention-days: ${{ inputs.build_only && 14 || 3 }}
-
+          sudo apt-get update -q > /dev/null
+          sudo apt-get install -y build-essential pkg-config libx11-dev libxcursor-dev libxinerama-dev libgl1-mesa-dev libglu1-mesa-dev libasound2-dev libpulse-dev libudev-dev libxi-dev libxrandr-dev libwayland-dev wayland-protocols libwayland-bin > /dev/null
+      - name: Editor from the restored libraries
+        shell: bash
+        run: scons ${{ matrix.args }} target=editor optimize=speed lto=none debug_symbols=no accesskit=no cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
+      - shell: bash
+        run: ls -la bin | head -30

@@ -181,6 +181,7 @@ public:
 		TK_HINT_RANGE,
 		TK_HINT_ENUM,
 		TK_HINT_INSTANCE_INDEX,
+		TK_HINT_SPECIALIZE, // Berlenga.
 		TK_HINT_SCREEN_TEXTURE,
 		TK_HINT_NORMAL_ROUGHNESS_TEXTURE,
 		TK_HINT_DEPTH_TEXTURE,
@@ -712,6 +713,7 @@ public:
 			TextureRepeat repeat = REPEAT_DEFAULT;
 			float hint_range[3];
 			PackedStringArray hint_enum_names;
+			bool specialize = false; // Berlenga: hint_specialize, see the sky's specialized compute passes (SkyRD).
 			int instance_index = 0;
 			String group;
 

@@ -159,7 +159,9 @@ void PlantGenerator::_build_hay_bale() {
 			tang = -tang; // On the lower half, wound up the body, not down under it.
 		}
 		const bool loose = rng.randf() < 0.06f;
-		const Vector3 dir = (tang + Vector3(_rand(-0.25f, 0.25f), 0.0f, 0.0f) + outn * (loose ? _rand(0.2f, 0.8f) : 0.0f)).normalized();
+		const float draw_1 = loose ? _rand(0.2f, 0.8f) : 0.0f;
+		const float draw_2 = _rand(-0.25f, 0.25f);
+		const Vector3 dir = (tang + Vector3(draw_2, 0.0f, 0.0f) + outn * draw_1).normalized();
 		Leaf l;
 		l.shape = LEAF_LINEAR;
 		l.length = _rand(0.12f, 0.32f);
