@@ -30,6 +30,7 @@
 # Arguments (after --):
 #   --shots=a,b,...  shots to draw (default lit,far,fog,mist,msaa,ssao,glass,screen; sdfgi wants GALLIVM_PERF=nopt on lavapipe)
 #   --frames=N       frames per shot before its still (default 24)
+#   --uncached       the lights keep no still part of their shadows (mobile/cached_shadows off), and nothing moves
 #   --out=PREFIX     stills PREFIX_<shot>.png (default user://mobile_smoke)
 extends Node3D
 
@@ -135,6 +136,7 @@ func _ready() -> void:
 	swaying.mesh = CylinderMesh.new()
 	swaying.material_override = sm
 	swaying.position = Vector3(2.0, 1.0, 1.0)
+	swaying.visible = not _args.has("uncached") # it has the lamps draw their shadows again every frame
 	add_child(swaying)
 
 	# A decal with a generated texture (no image files in the repository).
