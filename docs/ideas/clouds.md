@@ -2281,9 +2281,9 @@ null device (navi31, final code; the number of instructions differs from NVIDIA'
 | before | 198,226 | 1.11 MB | three copies of the density, about 16,000 each |
 | one call site for all lighting reads (point lights too) | 146,658 | 0.82 MB | two copies |
 | `cloud_merged_march` | 119,572 | 0.66 MB | 16,400 in all, one copy |
-| `cloud_merged_march` + `specialized_compute` | 56,428 | 0.31 MB | 8,260 in all, one copy |
+| `cloud_merged_march` + `specialized_compute` | 73,819 | 0.39 MB | 9,570 in all, one copy |
 
-The radiance band: 140,707 before, 114,909, 101,399, 49,704.
+The radiance band: 140,707 before, 114,909, 101,399, 64,148. (Without the showers the small version is 56,428 and 49,704, its loop 8,260: not worth losing it in every sky that has one.)
 
 Two techniques, both leaving the image as it is:
 - **One loop, one density read a turn** (`WeatherSkyMaterial.cloud_merged_march`). The march's step and the reads of a
@@ -2294,7 +2294,7 @@ Two techniques, both leaving the image as it is:
   "Speculative Reconvergence for Improved SIMT Efficiency", CGO 2020): rays marching and rays lighting also share the
   same instructions in the same turn instead of waiting for each other.
 - **A second version of the shader for the usual sky** (`rendering/environment/sky/specialized_compute` and the shading
-  language's `hint_specialize`). Two thirds of the density's code serves storms, lake-effect bands, density effectors
+  language's `hint_specialize`). Close to half of the density's code serves storms, lake-effect bands, density effectors
   and scud, which most skies do not have; branches skip it, but it sits between the parts that run. The engine compiles
   the compute passes again with the hinted uniforms as constants at their defaults, so the driver drops it, and uses that
   version while a material has them all there. A storm switches back to the general version by itself, with no
