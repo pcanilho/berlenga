@@ -1825,7 +1825,9 @@ bool RendererSceneRenderRD::render_particle_collider_heightfield_cached(RID p_co
 	Transform3D cam_xform;
 	_particle_collider_heightfield_view(p_collider, p_transform, cam_xform, cm);
 	if (draw_still) {
-		_render_particle_collider_heightfield(still_fb, cam_xform, cm, p_still, true);
+		if (!_render_particle_collider_heightfield(still_fb, cam_xform, cm, p_still, true)) {
+			return false; // It would keep the hole: the field is drawn whole, and the layer again next time.
+		}
 	}
 	particles_storage->particles_collision_copy_heightfield_still(p_collider);
 	if (p_moving.size() > 0) {
