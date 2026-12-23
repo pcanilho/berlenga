@@ -1,0 +1,13 @@
+; The width of a sized sun's penumbra against the sun's own geometry, wherever the camera stands.
+config_version=5
+
+[application]
+
+config/name="Soft sun shadow bench"
+run/main_scene="res://main.tscn"
+
+[rendering]
+
+lights_and_shadows/directional_shadow/size=4096
+lights_and_shadows/directional_shadow/16_bits=false
+lights_and_shadows/directional_shadow/soft_shadow_filter_quality=5
