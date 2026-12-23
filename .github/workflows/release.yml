@@ -79,7 +79,7 @@ jobs:
       # covering the job and the gap to the next one; an empty RUNNER_TRACKING_ID keeps the runner's orphan cleanup
       # from killing it when the job ends, so queued Mac jobs still find the runner awake.
       - name: Keep the Mac awake
-        if: 'hosted' == 'self-hosted'
+        if: ${{ 'hosted' == 'self-hosted' }}
         run: |
           RUNNER_TRACKING_ID= nohup caffeinate -dimsu -t 21600 > /dev/null 2>&1 &
           pmset -g assertions | grep -i caffeinate | head -3 || true
@@ -98,13 +98,13 @@ jobs:
           restore-keys: release-macos-editor|
 
       - name: Setup Python and SCons
-        if: 'hosted' != 'self-hosted'
+        if: ${{ 'hosted' != 'self-hosted' }}
         uses: ./.github/actions/godot-deps
 
       - name: Setup Python and SCons (self-hosted Mac)
         # setup-python's macOS installer only writes to /Users/runner/hostedtoolcache, which exists on hosted Macs
         # alone, so a self-hosted Mac uses its own python3 in a virtual environment.
-        if: 'hosted' == 'self-hosted'
+        if: ${{ 'hosted' == 'self-hosted' }}
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet scons==4.10.1
@@ -194,7 +194,7 @@ jobs:
       # covering the job and the gap to the next one; an empty RUNNER_TRACKING_ID keeps the runner's orphan cleanup
       # from killing it when the job ends, so queued Mac jobs still find the runner awake.
       - name: Keep the Mac awake
-        if: 'hosted' == 'self-hosted'
+        if: ${{ 'hosted' == 'self-hosted' }}
         run: |
           RUNNER_TRACKING_ID= nohup caffeinate -dimsu -t 21600 > /dev/null 2>&1 &
           pmset -g assertions | grep -i caffeinate | head -3 || true
@@ -213,13 +213,13 @@ jobs:
           restore-keys: release-${{ matrix.platform }}-templates|
 
       - name: Setup Python and SCons
-        if: 'hosted' != 'self-hosted'
+        if: ${{ 'hosted' != 'self-hosted' }}
         uses: ./.github/actions/godot-deps
 
       - name: Setup Python and SCons (self-hosted Mac)
         # setup-python's macOS installer only writes to /Users/runner/hostedtoolcache, which exists on hosted Macs
         # alone, so a self-hosted Mac uses its own python3 in a virtual environment.
-        if: 'hosted' == 'self-hosted'
+        if: ${{ 'hosted' == 'self-hosted' }}
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet scons==4.10.1
