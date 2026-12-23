@@ -4641,10 +4641,10 @@ func _process(dt: float) -> void:
 		print("GRASS_RT ", " ".join(rti))
 	# Shadow pass primitives and draws (all cascades), beside the camera's: the fullest of the last four frames, since the
 	# far cascades are drawn every other frame and one frame alone reads high or low by chance.
-	var prims := Vector3i()
+	var drawn := Vector3i()
 	for counted in _prims_last:
-		prims = prims.max(counted)
-	print("GRASS_SHADOW_PRIMS shadow=%d draws=%d visible=%d" % [prims.x, prims.y, prims.z])
+		drawn = drawn.max(counted)
+	print("GRASS_SHADOW_PRIMS shadow=%d draws=%d visible=%d" % [drawn.x, drawn.y, drawn.z])
 	set_process(false)
 	if t_frames > 0:
 		var blades := grass.get_blade_count() + (under.get_blade_count() if under else 0)
