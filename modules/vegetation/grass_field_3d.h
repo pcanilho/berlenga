@@ -731,6 +731,7 @@ private:
 	float motion_bound = -1.0f;
 	double motion_bound_clock = 0.0;
 	void _motion_bound_step(double p_delta);
+	void _publish_wind();
 	void _motion_bump_tiles() const;
 	void _motion_bump_rect(const Rect2 &p_rect);
 

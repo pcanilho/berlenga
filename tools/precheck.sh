@@ -32,7 +32,9 @@
 #                       then docs/bench/mobile_parity (hair, strands, impostors, see-through cards before
 #                       the sky, and that weather haze keeps its thickness without volumetric fog), Mobile against Forward+;
 #                       then docs/bench/crowds (states.tscn): animated MultiMeshes changed while on screen, on the three
-#                       renderers; then docs/bench/displaced_lod: surfaces a material raises keep every triangle under the cluster
+#                       renderers; then docs/bench/raster_switches: eight scenes drawn with each raster speed-up they could upset off
+#                       and on must match (tools/raster_switches.py);
+#                       then docs/bench/displaced_lod: surfaces a material raises keep every triangle under the cluster
 #                       LOD and the raster pages; then docs/bench/dice: a displaced MultiMesh diced from coarse copies
 #                       matches dense ones, and far relief is neither drawn nor diced (tools/dice_fade_gate.py); then
 #                       docs/bench/leaf_cover: the depth prepass and the colour passes cover the same leaves; then
@@ -50,7 +52,8 @@
 #   tests    (~10 min)  the bench test suites that guard engine modules: docs/bench/vegetation --test on lavapipe (its
 #                       queries, streaming, LOD and draw blocks need a renderer), docs/bench/grass --test headless,
 #                       docs/bench/landscape_edits/edits_test.gd headless (run-time ground edits, ~1 min) and
-#                       docs/bench/landscape_edits/follow_test.gd headless (snow, weather, ground, rivers follow an edit);
+#                       docs/bench/landscape_edits/follow_test.gd headless (snow, weather, ground, rivers follow an edit),
+#                       docs/bench/hlod/test.gd headless (far stand-ins keep shadows off and instance colours);
 #                       fails on a non-zero exit, a FAIL result line, a missing result line or a crash (--no-tests skips it);
 #                       fails at once when the binary has no PhysX module (build with physx_sdk) and stops a launch at
 #                       the first script parse/load error instead of idling to the timeout
@@ -533,6 +536,31 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	fi
 fi
 
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/raster_switches/project.godot ]; then
+	echo "== smoke: raster speed-ups leave the picture alone, on against off (lavapipe)"
+	# 23 Dec: kept sun shadows outlived a changed material, mesh or camera distance; the GPU culls and the visibility
+	# resolve cut what a material moves out of its box; contact shadows covered open ground in an orthographic view; the
+	# grass blades no cull had thinned were widened all the same; the camera cut-out's globals, set every frame, redrew
+	# the kept shadow of all it cuts; no lamp reached the last pixel row of some picture heights; leaves lit from behind
+	# got a contact shadow from themselves. Each scene is drawn with its switches off and on.
+	r_fail=""
+	for run in "changes|sun_cache|45|--changes --shots=116,124,132,140,148,156,164,172,180,188" "cutout|sun_cache|60|--cutout --shots=100,130" "edges|clusters|60|--edges --shots=20" \
+		"lifted|clusters,multimesh_culling,occlusion|50|--lifted --shots=20" "bare|contact_shadows|60|--bare --shots=20" "backlit|contact_shadows|60|--backlit --shots=20" \
+		"cases|visibility_resolve,resolve_and_software|60|--cases --shots=20" "blades|shadow_thinning,multimesh_culling|50|--blades=small --shots=20"; do
+		IFS='|' read -r name switches least bench_args <<<"$run"
+		# shellcheck disable=SC2086 # the bench's arguments
+		if ! VK_ICD_FILENAMES=$ICD python3 tools/raster_switches.py --godot "$GODOT" --out "$OUT/raster_$name" --jobs 2 --timeout 600 \
+			--only "$switches" --min "$least" -- $bench_args; then
+			r_fail="$r_fail $name"
+		fi
+	done
+	if [ -n "$r_fail" ]; then
+		result FAIL "smoke raster speed-ups:$r_fail (see $OUT/raster_*/)"
+	else
+		result PASS "smoke raster speed-ups (8 scenes the same with each speed-up on and off)"
+	fi
+fi
+
 if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/persistent_mm/project.godot ]; then
 	echo "== smoke: persistent MultiMesh slots, on against off (lavapipe)"
 	# 23 Dec: slots that held tet cage jobs alone never queued them again, so every caged copy left the path tracer after
@@ -769,7 +797,7 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	probe="$OUT/.class_probe.gd"
 	printf 'extends SceneTree\nfunc _init():\n\tprint("HAS_PHYSX ", ClassDB.class_exists("PhysXRiver3D"))\n\tquit()\n' >"$probe"
 	HAS_PHYSX=$(timeout 120 "$GODOT" --headless --script "$probe" 2>/dev/null | grep -m1 '^HAS_PHYSX' | cut -d' ' -f2)
-	run_suite() { # name tag project needs_renderer [SceneTree test script, instead of the main scene's --test]
+	run_suite() { # name tag project needs_renderer [SceneTree test script, instead of the main scene's --test] [another argument beside --test]
 		local name=$1 tag=$2 proj=$3 gpu=$4 script=${5:-} rc log="$OUT/test_$1.log"
 		[ -f "$proj/project.godot" ] || { result SKIP "tests $name (no $proj on this tree)"; return; }
 		if [ "$gpu" = 1 ] && [ -z "${ICD:-}" ]; then result SKIP "tests $name (no lavapipe)"; return; fi
@@ -784,7 +812,7 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 		elif [ -n "$script" ]; then
 			run_watched 1800 "$log" "$GODOT" --headless --path "$proj" --script "$script"
 		else
-			run_watched 1800 "$log" "$GODOT" --headless --path "$proj" -- --test
+			run_watched 1800 "$log" "$GODOT" --headless --path "$proj" -- --test ${6:+"$6"}
 		fi
 		rc=$?
 		bench_restore "$proj"
@@ -809,6 +837,9 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	run_suite grass GRASS docs/bench/grass 0
 	run_suite landscape_edits EDITS docs/bench/landscape_edits 0 edits_test.gd
 	run_suite landscape_follow FOLLOW docs/bench/landscape_edits 0 follow_test.gd
+	run_suite hlod HLOD docs/bench/hlod 0 test.gd
+	# Trees a storm broke grew whole again past the wind's range (23 Dec).
+	run_suite storm STORM docs/bench/trees 0 "" --storm
 fi
 
 # GPU lifetime (14 Dec): RenderingDevice prints "RD lifetime:" when a resource is queued for disposal on a frame after

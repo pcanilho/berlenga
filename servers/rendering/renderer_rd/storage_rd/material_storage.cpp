@@ -1957,6 +1957,9 @@ Vector<StringName> MaterialStorage::global_shader_parameter_get_list() const {
 void MaterialStorage::global_shader_parameter_set(const StringName &p_name, const Variant &p_value) {
 	ERR_FAIL_COND(!global_shader_uniforms.variables.has(p_name));
 	GlobalShaderUniforms::Variable &gv = global_shader_uniforms.variables[p_name];
+	if (gv.override.get_type() == Variant::NIL && gv.value != p_value) {
+		_global_shadow_shape_changed(p_name);
+	}
 	gv.value = p_value;
 	if (gv.buffer_index < 0) {
 		_global_texture_mark_dirty(p_name, gv);
@@ -2014,6 +2017,9 @@ void MaterialStorage::global_shader_parameter_set_override(const StringName &p_n
 
 	GlobalShaderUniforms::Variable &gv = global_shader_uniforms.variables[p_name];
 
+	if (gv.override != p_value) {
+		_global_shadow_shape_changed(p_name);
+	}
 	gv.override = p_value;
 
 	if (gv.buffer_index >= 0) {
@@ -2349,6 +2355,7 @@ void MaterialStorage::shader_free(RID p_rid) {
 
 		//clear data if exists
 		if (shader->data) {
+			_shadow_globals_update(p_rid, nullptr);
 			memdelete(shader->data);
 		}
 	}
@@ -2451,6 +2458,7 @@ void MaterialStorage::shader_set_code(RID p_shader, const String &p_code) {
 	if (shader->data) {
 		shader->data->set_path_hint(shader->path_hint);
 		shader->data->set_code(p_code);
+		_shadow_globals_update(p_shader, shader->data);
 		// rt_* fields are seeded from raster inside `set_code`; the
 		// authoritative RT classification arrives via the follow-up
 		// `shader_set_code_rt` from the resource layer.
@@ -2857,6 +2865,10 @@ void MaterialStorage::material_set_param(RID p_material, const StringName &p_par
 	if (material->shader && material->shader->data) { //shader is valid
 		bool is_texture = material->shader->data->is_parameter_texture(p_param);
 		_material_queue_update(material, !is_texture, is_texture);
+		if (material->shader->data->shadow_inputs.has(p_param) && !material->shader->data->is_animated()) {
+			MutexLock lock(shadow_shape_mutex);
+			shadow_shape_materials.insert(material->self);
+		}
 	} else {
 		_material_queue_update(material, true, true);
 	}
@@ -2898,6 +2910,86 @@ void MaterialStorage::material_set_render_priority(RID p_material, int priority)
 	material->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MATERIAL);
 }
 
+void MaterialStorage::ShaderData::set_shadow_inputs(const ShaderCompiler::GeneratedCode &p_code, const String &p_source, bool p_moves_vertices, bool p_cuts_out) {
+	shadow_inputs.clear();
+	if (p_moves_vertices || p_cuts_out) {
+		shadow_inputs = p_code.vertex_reads;
+	}
+	if (p_cuts_out) {
+		for (const StringName &name : p_code.fragment_reads) {
+			shadow_inputs.insert(name);
+		}
+		if (shader_camera_cutout_skips_shadows(p_source)) {
+			// Set every frame as the player walks; no shadow shows them.
+			shadow_inputs.erase(SNAME("camera_cutout"));
+			shadow_inputs.erase(SNAME("camera_cutout_floor"));
+		}
+	}
+}
+
+// Under the shader's mutex: which global parameters shape its casters. p_data null: none (the shader goes).
+void MaterialStorage::_shadow_globals_update(RID p_shader, const ShaderData *p_data) {
+	MutexLock lock(shadow_shape_mutex);
+	for (KeyValue<StringName, HashSet<RID>> &E : shadow_global_shaders) {
+		E.value.erase(p_shader);
+	}
+	if (!p_data) {
+		return;
+	}
+	for (const StringName &name : p_data->shadow_inputs) {
+		const ShaderLanguage::ShaderNode::Uniform *uniform = p_data->uniforms.getptr(name);
+		if (uniform && uniform->scope == ShaderLanguage::ShaderNode::Uniform::SCOPE_GLOBAL) {
+			shadow_global_shaders[name].insert(p_shader);
+		}
+	}
+}
+
+void MaterialStorage::_global_shadow_shape_changed(const StringName &p_name) {
+	MutexLock lock(shadow_shape_mutex);
+	const HashSet<RID> *readers = shadow_global_shaders.getptr(p_name);
+	if (readers && !readers->is_empty()) {
+		shadow_shape_globals.insert(p_name);
+	}
+}
+
+void MaterialStorage::notify_shadow_shapes() {
+	HashSet<RID> materials;
+	HashSet<RID> shaders;
+	{
+		MutexLock lock(shadow_shape_mutex);
+		if (shadow_shape_materials.is_empty() && shadow_shape_globals.is_empty()) {
+			return;
+		}
+		materials = shadow_shape_materials;
+		shadow_shape_materials.clear();
+		for (const StringName &name : shadow_shape_globals) {
+			if (const HashSet<RID> *readers = shadow_global_shaders.getptr(name)) {
+				for (const RID &reader : *readers) {
+					shaders.insert(reader);
+				}
+			}
+		}
+		shadow_shape_globals.clear();
+	}
+	for (const RID &rid : shaders) {
+		Shader *shader = shader_owner.get_or_null(rid);
+		if (!shader) {
+			continue;
+		}
+		MutexLock lock(*shader->mutex);
+		if (shader->data && !shader->data->is_animated()) { // an animated caster is drawn again every frame already
+			for (const Material *material : shader->owners) {
+				materials.insert(material->self);
+			}
+		}
+	}
+	for (const RID &rid : materials) {
+		if (Material *material = material_owner.get_or_null(rid)) {
+			material->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_SHADOW_SHAPE);
+		}
+	}
+}
+
 bool MaterialStorage::material_is_animated(RID p_material) {
 	Material *material = material_owner.get_or_null(p_material);
 	ERR_FAIL_NULL_V(material, false);
@@ -2909,6 +3001,14 @@ bool MaterialStorage::material_is_animated(RID p_material) {
 		}
 	}
 	return false; //by default nothing is animated
+}
+
+bool MaterialStorage::material_shadow_follows_camera(RID p_material) {
+	const Material *material = material_owner.get_or_null(p_material);
+	if (!material || !material->shader || !material->shader->data) {
+		return false;
+	}
+	return material->shader->data->shadow_follows_main_camera() || (material->next_pass.is_valid() && material_shadow_follows_camera(material->next_pass));
 }
 
 bool MaterialStorage::material_casts_shadows(RID p_material) {

@@ -104,5 +104,30 @@ scene of solid casters (stones, buildings) can turn it on, or `BERLENGA_SCREEN_S
 Default flipped on (Paulo's pick, card 16 Dec 09:20Z). Measured against the path tracer on the grass bench (16 Dec,
 meadow bands, display space), the near sward was the larger error: raster near +39% brighter than PT with the sun in
 front, +17% with screen-space shadows on (+26% -> +10% with the sun behind), far bands unchanged. With the near-grass
-sky occlusion on main (b448f64573) the near band is +30% off and +7% on. The backlit-leaf darkening above remains the
-known cost. `BERLENGA_SCREEN_SPACE_SHADOWS=0` or the setting turns it off.
+sky occlusion on main (b448f64573) the near band is +30% off and +7% on. The backlit-leaf darkening above remained the
+known cost until 23 Dec (below). `BERLENGA_SCREEN_SPACE_SHADOWS=0` or the setting turns it off.
+
+## Leaves lit from behind (23 Dec)
+
+A leaf with the sun behind it shadowed itself: light through it leaves for the sun from its far side, but the march
+starts at the near one, the only side the depth buffer has, and its first hit is the leaf. Every such leaf lost its
+transmitted light, alone in the open too (raster_switches `--backlit`: 30.6 dB on against off). Unreal lowers contact
+shadows on subsurface materials for the same reason (`DeferredLightingCommon.ush`, by the opacity over the hit distance).
+Here a material with `BACKLIGHT` takes the contact shadow only where the light reaches the side in view: by the triangle's
+own plane (plants bend their normals), in full from 14 degrees above it, none from below. Materials without backlight get
+nothing from behind and are as before.
+
+- Against the path tracer (raster_switches `--still`, 960x540; reference `--pt=4 --shots=3`), over the pixels contact
+  shadows change: mean error 24.5 before, 17.4 after, 16.7 with them off; bias -18.5, -5.5, -1.3 grey levels. The rest is
+  leaves in front of leaves (the slab the thickness assumes).
+- The meadow keeps what the 16 Dec pick was made for (grass bench `--close --raster`, sun in front, near sward's mean):
+  31.1 off, 26.8 before, 27.6 after.
+
+## Only what is thinned is widened (23 Dec)
+
+The cull picks the blades and the material widens them, each by its own test, so a draw the cull left alone cast blades
+up to 1 / keep_min (4) times as wide: a tile under 64 blades (too light for a cull job), any tile with
+`gpu_driven/shadow_thinning` or `gpu_driven/multimesh_culling` off, and a job past the cull buffers' size. The vertex
+shader now gives `SHADOW_TEXEL` only to draws that read a cull list, and the scene data gives none with the thinning
+off. Test: `tools/raster_switches.py --only shadow_thinning,multimesh_culling -- --blades --shots=20`: the small patches
+in front are the same with each switch, the large one behind differs by which blades cast, not by how dark it is.

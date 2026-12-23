@@ -92,6 +92,9 @@ public:
 		bool uses_screen_texture = false;
 		bool uses_depth_texture = false;
 		bool uses_normal_roughness_texture = false;
+		// The uniforms, TIME and MAIN_CAM_INV_VIEW_MATRIX that vertex() and fragment() read, themselves or through the functions they call.
+		HashSet<StringName> vertex_reads;
+		HashSet<StringName> fragment_reads;
 		bool uses_vertex_varyings = false; // A varying vertex() can write reaches the fragment stage.
 	};
 
@@ -133,8 +136,11 @@ private:
 
 	const ShaderLanguage::ShaderNode *shader = nullptr;
 	const ShaderLanguage::FunctionNode *function = nullptr;
+	HashMap<StringName, HashSet<StringName>> function_reads; // Uniforms, TIME and the main camera by the function that names them.
 	StringName current_func_name;
 	StringName time_name;
+	StringName main_camera_name;
+	void _add_function_reads(const StringName &p_function, HashSet<StringName> &r_visited, HashSet<StringName> &r_reads) const;
 	HashSet<StringName> texture_functions;
 
 	HashSet<StringName> used_name_defines;
