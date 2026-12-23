@@ -1422,12 +1422,19 @@ void TreeWind3D::update(double p_delta) {
 		}
 		for (uint32_t i = 0; i < t.placements.size(); i++) {
 			const Vector3 at = world.xform(t.placements[i].origin);
-			const bool touched = touch_enabled && _touch_instance(t, int(i), world * t.placements[i], p_delta);
+			bool touched = touch_enabled && _touch_instance(t, int(i), world * t.placements[i], p_delta);
 			const float dist = at.distance_to(eye);
-			const Touch *tc = t.touch.getptr(int(i));
+			Touch *tc = t.touch.getptr(int(i));
+			// A part broke off, or the tree was thrown, since its last pose: solved in full now, at any distance and in
+			// any frame, as the piece is a body of its own already.
+			const bool fresh_break = tc && tc->pose_stale;
+			if (fresh_break) {
+				tc->pose_stale = false;
+				touched = true;
+			}
 			if (tc && tc->uprooted) {
 				// A body now: its records are emptied once.
-				if (t.moving[i]) {
+				if (t.moving[i] || fresh_break) {
 					Job job;
 					job.target = &t;
 					job.instance = int(i);
@@ -1946,6 +1953,7 @@ void TreeWind3D::_snap(Target &r_target, int p_instance, const Transform3D &p_tr
 			tc.broken[b] = 1;
 		}
 	}
+	tc.pose_stale = true;
 	if (!is_inside_tree()) {
 		return;
 	}
@@ -2301,6 +2309,7 @@ void TreeWind3D::_storm_fail(Target &r_target, int p_instance, const Transform3D
 	if (thrown) {
 		tc.uprooted = true;
 	}
+	tc.pose_stale = true;
 	tc.active = true;
 	// Parts hung on their fibres above this break (or on a tree now thrown) hang from nothing now.
 	for (StormPart &other : storm_parts) {
