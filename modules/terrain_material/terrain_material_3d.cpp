@@ -1235,6 +1235,18 @@ float tm_burn_cover(vec3 p, float b) {
 	float edge = smoothstep(0.35, 0.6, b * 6.0 * (0.75 + 0.5 * tm_vn(p * 0.33 + 139.0)));
 	return clamp(left * edge, 0.0, 1.0);
 }
+// How much of the ground at p is soil a height edit turned over (a: the stand map's a, at uv in it; ny the ground's
+// upness): all of it, not in patches as boar root, thinning to scattered clods at its edge, none past a rock slope.
+float tm_turned_cover(vec3 p, float a, vec2 uv, float ny) {
+	if (a <= 0.0) {
+		return 0.0;
+	}
+	vec2 e = min(uv, 1.0 - uv);
+	float n = tm_vn(p * 1.3 + 23.0) * 0.5 + tm_vn(p * 4.1 + 3.0) * 0.5;
+	return smoothstep(0.4, 0.6, a + (n - 0.5) * 0.8 * (1.0 - a)) * smoothstep(0.3, 0.45, ny) * smoothstep(0.0, 0.06, min(e.x, e.y));
+}
+// Freshly turned humus, moist: the middle of its clods' light and dark.
+const vec3 TM_HUMUS = vec3(0.086, 0.066, 0.047);
 // The burnt ground's colour: char, with grey-white ash in drifts in the first months. Ash is burnt vegetation's: none
 // where an edit turned the soil (p_turned; a charge leaves soot).
 vec3 tm_burn_tint(vec3 p, float b, float p_turned) {
@@ -3359,6 +3371,7 @@ TM_SC_RISER		}
 	float tm_om_burn = 0.0;
 	float tm_burn_b = 0.0;
 	float tm_turned = 0.0;
+	float tm_turned_scan = 0.0;
 	if (terrain_stand_rect.z > 0.0) {
 		vec2 suv = (wp.xz - terrain_stand_rect.xy) / terrain_stand_rect.zw;
 		if (all(greaterThan(suv, vec2(0.0))) && all(lessThan(suv, vec2(1.0)))) {
@@ -3369,6 +3382,11 @@ TM_SC_RISER		}
 				tm_turned = tm_st.a;
 				tm_om_burn = tm_burn_cover(wp, tm_st.b);
 			}
+			// Soil an edit turned over takes the scan of ruts' and prints' turned soil (crumbs and clods)
+			// and its own colour; its scorch is laid on below, without the burnt litter's scan.
+			tm_turned_scan = TM_MUD_SCAN * tm_turned_cover(wp, tm_st.a, suv, tm_macro_n.y);
+			tm_om_mud = max(tm_om_mud, tm_turned_scan);
+			tm_om_burn *= 1.0 - tm_turned_scan;
 		}
 	}
 	vec4 tm_om_soil = vec4(tm_cured * (1.0 - tm_bare_k), tm_bare_k - tm_bare_cold_k, tm_om_mud, tm_om_bank);
@@ -3388,7 +3406,9 @@ TM_SC_RISER		}
 		float dm;
 		tm_soil(wp, tm_pn, cliff, tm_dpx, tm_dpy, tm_xi, tm_om_soil, tm_om2_soil, tm_lc, tm_lc_dn, a, r, d, h, dm);
 		dmv[2] = dm;
+		vec3 a_scan = a;
 		a *= mix(mix(mix(mix(tm_soil_color.rgb, tm_tundra_cover_color.rgb, tm_tundra), tm_cured_cover(wp, tm_fp0, tm_bare_soil_rgb), tm_cured), tm_bare_soil_rgb, tm_bare_k), tm_burn_tint(wp, tm_burn_b, tm_turned), tm_om_burn) / max(tm_soil_color.rgb, vec3(1e-3));
+		a = mix(a, a_scan * TM_HUMUS / max(tm_soil_color.rgb, vec3(1e-3)), tm_turned_scan);
 		alb[2] = a;
 		rgh[2] = r;
 		dns[2] = d;
@@ -3402,7 +3422,9 @@ TM_SC_RISER		}
 		float dm;
 		tm_alluvium(wp, tm_pn, cliff, tm_dpx, tm_dpy, tm_xi, tm_om_alluvium, tm_om2_alluvium, tm_lc, tm_lc_dn, a, r, d, h, dm);
 		dmv[3] = dm;
+		vec3 a_scan = a;
 		a *= mix(mix(mix(mix(tm_alluvium_color.rgb, tm_tundra_cover_color.rgb, tm_tundra), tm_cured_cover(wp, tm_fp0, tm_bare_alluvium_rgb), 0.8 * tm_cured), tm_bare_alluvium_rgb, tm_bare_k), tm_burn_tint(wp, tm_burn_b, tm_turned), tm_om_burn) / max(tm_alluvium_color.rgb, vec3(1e-3));
+		a = mix(a, a_scan * TM_HUMUS / max(tm_alluvium_color.rgb, vec3(1e-3)), tm_turned_scan);
 		alb[3] = a;
 		rgh[3] = r;
 		dns[3] = d;
@@ -3927,11 +3949,9 @@ TM_SC_TINT	sn = normalize(wn + dn);
 			}
 			// Soil a height edit turned over (a crater, a trench's spoil): all of it, not in patches, on its walls too
 			// whatever lay there before, thinning to scattered clods at its edge.
-			float turned = 0.0;
-			if (st.a > 0.0) {
-				float tun = tm_vn(wp * 1.3 + 23.0) * 0.5 + tm_vn(wp * 4.1 + 3.0) * 0.5;
-				turned = smoothstep(0.4, 0.6, st.a + (tun - 0.5) * 0.8 * (1.0 - st.a)) * smoothstep(0.3, 0.45, tm_macro_n.y) * sfade;
-			}
+			float turned = tm_turned_cover(wp, st.a, suv, tm_macro_n.y);
+			// The share of it the turned soil's scan is already on (soil and alluvium, not rock or scree).
+			float tscan = TM_MUD_SCAN * smoothstep(0.0, 0.3, st.a) * clamp((w[2] + w[3]) / max(w[0] + w[1] + w[2] + w[3] + w[4], 1e-3), 0.0, 1.0);
 			if (st.g > 0.0 && max(sground, turned) > 0.0) {
 				// Rooted in patches (a sounder works the ground in strips and pits), the patch's edge ragged.
 				float rp = tm_vn(wp * 0.6 + 23.0) * 0.6 + tm_vn(wp * 2.1 + 3.0) * 0.4;
@@ -3952,11 +3972,14 @@ TM_SC_TINT	sn = normalize(wn + dn);
 					// Overturned sods among the humus: the turf's own colour on the clods' tops, browning as they die.
 					float sod = smoothstep(1.05, 1.25, c0) * smoothstep(0.4, 0.6, tm_vn(wp * 1.7 + 61.0));
 					humus = mix(humus, albedo * vec3(0.8, 0.7, 0.55), sod * 0.7 * (1.0 - smoothstep(0.5, 0.9, st.a)));
+					// With the turned soil's scan, its crumbs instead of the noise's clods.
+					humus = mix(humus, tm_stand_bare, tscan);
+					float tlight = mix(mix(0.75, 1.25, smoothstep(0.6, 1.4, c0)), clamp(dot(tm_stand_bare, vec3(0.333)) / dot(TM_HUMUS, vec3(0.333)), 0.3, 2.5), tscan);
 					// The scorch on it: soot in the clods, over the soil's own light and dark.
-					humus = mix(humus, tm_burn_tint(wp, st.b, 1.0) * mix(0.75, 1.25, smoothstep(0.6, 1.4, c0)), st.b * smoothstep(0.0, 0.3, st.a));
+					humus = mix(humus, tm_burn_tint(wp, st.b, 1.0) * tlight, st.b * smoothstep(0.0, 0.3, st.a));
 					albedo = mix(albedo, humus, rt * mix(0.55, 1.0, fresh));
 					rough = mix(rough, mix(0.97, 0.8, fresh * smoothstep(1.0, 0.5, c0)), rt);
-					sn = normalize(sn - vec3(cg.x, 0.0, cg.y) * rt * mix(0.4, 1.0, fresh));
+					sn = normalize(sn - vec3(cg.x, 0.0, cg.y) * rt * mix(0.4, 1.0, fresh) * mix(1.0, 0.35, tscan));
 				}
 			}
 		}
@@ -4474,6 +4497,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 	// The mud overlay's mask: GroundSurface3D's own mud (ruts, digs, wallows and laid mud where the soil is wet
 	// enough to be mud; material.cpp ground_deform_mud()), where the ground deforms at all.
 	c = c.replace("TM_OM_MUD", ground_deform_enabled ? "ground_deform_mud(wp)" : "0.0");
+	c = c.replace("TM_MUD_SCAN", overlays[OVERLAY_MUD].is_valid() ? "1.0" : "0.0");
 	// Without a cold scan the cold bare patches keep the dry one's scan (their colour still follows the cause).
 	c = c.replace("TM_BARE_COLD_SCAN", overlays[OVERLAY_BARE_COLD].is_valid() ? "1.0" : "0.0");
 	// The virtual texture's gates: the near patch over prints (a copy of this material) and ground the prints opened

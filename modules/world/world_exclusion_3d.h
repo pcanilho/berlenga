@@ -38,9 +38,12 @@ struct WorldExclusionShape {
 	real_t fade = 0.0;
 	Rect2 bounds; // world (x, z), fade included
 	ObjectID fill_target; // a WorldFill3D's field (else a keep-out)
-	// TYPE_GRID: grid_size cells of kind bits (WorldExclusion3D::Kind), cell (i, j) at to_local's (i, j); a cell keeps out
-	// the reader whose kind (grid_kind, set when read) it holds. Nearest cell, no fade.
+	// TYPE_GRID: grid_size points of kind bits (WorldExclusion3D::Kind), point (i, j) at to_local's (i, j); a point keeps
+	// out the reader whose kind (grid_kind, set when read) it holds. grid_cover: how far each point is covered (255 all,
+	// 128 the edge), read between the points, so the edge runs smoothly through the cells; a point that holds no kind
+	// counts under a half, one that does at least a half.
 	Vector<uint8_t> grid;
+	Vector<uint8_t> grid_cover;
 	Vector2i grid_size;
 	uint32_t grid_kind = 0;
 

@@ -9508,8 +9508,22 @@ void GrassField3D::_follow_holes(TerrainDataMap3D *p_map) {
 	}
 }
 
+// The ground under p_area was cleared or opened: the far rings' tiles over it are built again too, and a settled
+// still_shot field takes the change.
+void GrassField3D::_rings_changed(const Rect2 &p_area) {
+	for (KeyValue<Vector3i, RingTile> &kv : ring_tiles) {
+		const float size = RING_TILE * float(1 << kv.key.z);
+		if (Rect2(kv.key.x * size, kv.key.y * size, size, size).intersects(p_area)) {
+			kv.value.generation = generation - 1;
+		}
+	}
+	still_frozen = false;
+	still_quiet = 0;
+}
+
 void GrassField3D::_on_exclusions_changed(const Rect2 &p_area) {
 	exclusions.read(WorldExclusion3D::KIND_GRASS, get_instance_id());
+	_rings_changed(p_area);
 	for (KeyValue<Vector2i, Tile> &kv : tiles) {
 		if (Rect2(Vector2(kv.key) * tile_size, Vector2(tile_size, tile_size)).intersects(p_area)) {
 			kv.value.generation = generation - 1; // built again, the old one drawn until then
@@ -9520,6 +9534,7 @@ void GrassField3D::_on_exclusions_changed(const Rect2 &p_area) {
 void GrassField3D::_on_holes_changed(const Rect2 &p_rect) {
 	holes.read(Object::cast_to<TerrainGenerator3D>(ObjectDB::get_instance(hole_source)));
 	const Rect2 near = p_rect.grow(OBSTACLE_MARGIN);
+	_rings_changed(near);
 	for (KeyValue<Vector2i, Tile> &kv : tiles) {
 		if (Rect2(Vector2(kv.key) * tile_size, Vector2(tile_size, tile_size)).intersects(near)) {
 			kv.value.generation = generation - 1;
