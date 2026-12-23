@@ -414,12 +414,33 @@ uint64_t RenderingServerDefault::get_rendering_info(RSE::RenderingInfo p_info) {
 
 BitField<RSE::RenderingNotReadyReason> RenderingServerDefault::get_rendering_not_ready_reasons() {
 	if (Thread::get_caller_id() != server_thread) {
+		// Asked every frame while something loads (BootSplash, projects), when a wait for the render thread is a whole
+		// frame. "Not ready" may be the last answer, asked again meanwhile; "ready" is only ever a new one, so a change
+		// made just before is never missed.
+		const uint32_t last = not_ready_answer.load();
+		if (last != 0) {
+			if (!not_ready_asked.exchange(true)) {
+				command_queue.push(this, &RenderingServerDefault::_answer_not_ready);
+			}
+			return BitField<RSE::RenderingNotReadyReason>(last);
+		}
 		BitField<RSE::RenderingNotReadyReason> ret;
 		command_queue.push_and_ret(RSG::scene, &RenderingMethod::get_not_ready_reasons, &ret);
+#ifdef DEBUG_ENABLED
+		if (unlikely(ServerSyncStats::enabled() && Thread::is_main_thread())) {
+			ServerSyncStats::note(__FUNCTION__);
+		}
+#endif
+		not_ready_answer.store(uint32_t(ret));
 		return ret;
 	}
 	command_queue.flush_if_pending();
 	return RSG::scene->get_not_ready_reasons();
+}
+
+void RenderingServerDefault::_answer_not_ready() {
+	not_ready_asked.store(false);
+	not_ready_answer.store(uint32_t(RSG::scene->get_not_ready_reasons()));
 }
 
 RenderingDeviceEnums::DeviceType RenderingServerDefault::get_video_adapter_type() const {
