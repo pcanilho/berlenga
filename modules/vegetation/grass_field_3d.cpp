@@ -9371,6 +9371,7 @@ void GrassField3D::update_at(const Vector3 &p_center) {
 // rebuild.
 void GrassField3D::rebuild() {
 	generation++;
+	_ray_shells_changed(Rect2(-1e7f, -1e7f, 2e7f, 2e7f));
 	blade_mesh.unref();
 	blade_mesh_plain = false;
 	crop_mesh_far.unref();
@@ -9602,15 +9603,18 @@ void GrassField3D::_follow_holes(TerrainDataMap3D *p_map) {
 	holes.read(gen);
 	if (!holes.is_empty()) {
 		generation++; // Holes cut before this field found them.
+		_ray_shells_changed(Rect2(-1e7f, -1e7f, 2e7f, 2e7f)); // shared by several tiles, so none is freed as they rebuild
 	}
 }
 
 // The ground under p_area was cleared or opened: the far rings' and the far shell's tiles over it are built again too,
 // the path tracing stand-ins with the tiles they stand for, and a settled still_shot field takes the change.
 void GrassField3D::_rings_changed(const Rect2 &p_area) {
+	// A ring tile's path tracing stand-in reads the columns past its border too: a metre more.
+	const Rect2 blades = p_area.grow(1.0f);
 	for (KeyValue<Vector3i, RingTile> &kv : ring_tiles) {
 		const float size = RING_TILE * float(1 << kv.key.z);
-		if (Rect2(kv.key.x * size, kv.key.y * size, size, size).intersects(p_area)) {
+		if (Rect2(kv.key.x * size, kv.key.y * size, size, size).intersects(blades)) {
 			kv.value.generation = generation - 1;
 		}
 	}
