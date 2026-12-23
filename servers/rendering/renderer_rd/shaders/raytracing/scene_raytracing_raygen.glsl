@@ -2156,7 +2156,11 @@ void main() {
 			// hit_t alone (closest hit), so a further layer reuses the payload as it is, and no copy of the state stays
 			// live across the trace (it was spilled to the ray tracing stack at every bounce).
 			// Camera hits take the full hit groups, later ones the bounce hit groups (rt_sbt_ray_type()).
-			const uint sbt_ray_type = rt_sbt_ray_type(ps.packed_bounces_flags);
+			// Camera hits try the cheap hit groups first; one that needs its whole shader is traced again below.
+			uint sbt_ray_type = rt_sbt_ray_type(ps.packed_bounces_flags);
+			if (camera_segment && rt_wf_pass != RT_PASS_PATH_EXTEND && rt_ray_is_primary(ps.packed_bounces_flags) && rt_material_feature(RT_MATERIAL_FEATURE_CHEAP_CAMERA_HITS)) {
+				sbt_ray_type = RT_SBT_RAY_TYPE_CHEAP;
+			}
 			if (rt_wf_pass == RT_PASS_PATH_RESUME) {
 				// The segment's hit as its shade kernel left it, then its end (the rays the kernel could not trace).
 				rt_wf_resume_hit(rt_wf_local(pixel));
@@ -2164,7 +2168,7 @@ void main() {
 				if (rt_wf_pass == RT_PASS_PATH_EXTEND) {
 					payload.hit_t = RT_WF_RECORD_T; // a hit records itself (rt_wf_record()); a miss answers as always
 				}
-				for (uint cut_layer = 0u;; cut_layer++) {
+				for (uint cut_layer = 0u;;) {
 #ifdef USE_SER
 					hitObjectEXT hitObject;
 					hitObjectTraceRayEXT(hitObject, tlas, camera_segment ? RT_RAY_FLAGS : RT_INDIRECT_RAY_FLAGS, camera_segment ? RT_VIS_MASK : RT_BOUNCE_MASK, sbt_ray_type, 0, 0, ray_origin, t_min, ray_dir, t_trace, 0);
@@ -2188,12 +2192,21 @@ void main() {
 #else
 					traceRayEXT(tlas, camera_segment ? RT_RAY_FLAGS : RT_INDIRECT_RAY_FLAGS, camera_segment ? RT_VIS_MASK : RT_BOUNCE_MASK, sbt_ray_type, 0, 0, ray_origin, t_min, ray_dir, t_trace, 0);
 #endif
+					if (sbt_ray_type == RT_SBT_RAY_TYPE_CHEAP && payload.hit_t < -FULL_HIT_ASKED) {
+						// From just short of the hit, so nothing in front of it is met twice. A trace and a reorder of its
+						// own: the few such rays run the whole shader together, not each beside a wave of cheap ones.
+						t_min = max(t_min, -payload.hit_t / FULL_HIT_SCALE * 0.9999);
+						sbt_ray_type = 0u;
+						payload.hit_t = cut_probe ? -(t_cut + CUTOUT_PROBE_BASE) : -1.0;
+						continue;
+					}
 					if (!cut_probe || payload.hit_t > -CUTOUT_REPORTED) {
 						break;
 					}
 					// Past the surface that opened; after CUTOUT_MAX_LAYERS, past the whole cut.
 					t_min = -payload.hit_t / CUTOUT_REPORT_SCALE + 0.002;
-					if (cut_layer + 1u >= CUTOUT_MAX_LAYERS) {
+					cut_layer++;
+					if (cut_layer >= CUTOUT_MAX_LAYERS) {
 						t_min = max(t_min, t_cut);
 						cut_probe = false;
 					}
@@ -4798,7 +4811,9 @@ void main() {
 	HitData h = compute_hit_data();
 	write_primary_hit_depth(h.hit_pos);
 	write_primary_hit_velocity(h.hit_pos);
-	rt_count_primary_coverage(h.geometry_idx, RT_HIT_PRIMITIVE_ID);
+	if (!RT_CHEAP_HIT_GROUP) {
+		rt_count_primary_coverage(h.geometry_idx, RT_HIT_PRIMITIVE_ID);
+	}
 	if (rt_rc_end_before_material(h)) {
 		return;
 	}
@@ -4818,6 +4833,10 @@ void main() {
 #endif
 
 #include "raytracing_custom_fragment_inc.glsl"
+
+	if (RT_CHEAP_HIT_GROUP) {
+		rt_count_primary_coverage(h.geometry_idx, RT_HIT_PRIMITIVE_ID); // once a hit: not where the whole shader follows
+	}
 
 	if (rt_rest_frame) {
 		h.geometry_normal = rt_rest_geometry_normal;

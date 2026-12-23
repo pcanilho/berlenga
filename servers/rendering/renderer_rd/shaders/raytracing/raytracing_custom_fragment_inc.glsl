@@ -263,6 +263,15 @@ light_vertex = vertex;
 // A call so that `discard` (rewritten to `return`) only exits the fragment code.
 rt_run_fragment_shader();
 
+#ifdef RT_STAGE_CLOSEST_HIT
+// The cheap build of the material cannot shade this hit: the raygen traces it again with the whole shader. Nothing has
+// been written yet but the guides the whole shader writes again, and the payload is as it came but for hit_t.
+if (RT_CHEAP_HIT_GROUP && needs_full_hit) {
+	payload.hit_t = -FULL_HIT_SCALE * gl_HitTEXT;
+	return;
+}
+#endif
+
 #if defined(PAGE_FEEDBACK_USED) && defined(RT_STAGE_CLOSEST_HIT)
 // Page feedback, as the raster colour pass writes it (scene_forward_clustered.glsl): one pixel of each 8 x 8 cell, a
 // different one each frame, stores the page its camera ray wanted. The path tracer draws no colour pass, so without

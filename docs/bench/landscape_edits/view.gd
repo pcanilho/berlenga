@@ -318,6 +318,20 @@ func _initialize() -> void:
 		env.pathtracing_enabled = true
 		await _settle("path traced")
 		get_root().get_texture().get_image().save_png("%s/crater_after_pt.png" % out)
+	# --page-ab=N: path traced, N frames each with the camera's ground hits on the blend-free shader first
+	# (rendering/pathtracing/cheap_camera_hits) and without, twice: on, off, on2, off2. A still of each at --page-spp=S
+	# samples; their times with --gpu-profile, the share of hits it serves with TERRAIN_VT_STATS=1 in the environment.
+	if args.has("page-ab"):
+		for mode in ["on", "off", "on2", "off2"]:
+			ProjectSettings.set_setting("rendering/pathtracing/cheap_camera_hits", mode.begins_with("on"))
+			print("PAGE_AB %s" % mode)
+			for i in int(args["page-ab"]):
+				await RenderingServer.frame_post_draw
+			env.pathtracing_samples_per_pixel = int(args.get("page-spp", "4"))
+			for i in 3:
+				await RenderingServer.frame_post_draw
+			get_root().get_texture().get_image().save_png("%s/page_%s.png" % [out, mode])
+			env.pathtracing_samples_per_pixel = int(args.get("spp", "4"))
 	var st := land.get_stats()
 	print("edit: %.2f ms, %d chunks, %d meshes built since; crater floor %.2f m down; page shader on %d of %d draws" % [st["last_edit_msec"], st["last_edit_chunks"], int(st["mesh_builds"]) - builds0, -land.get_edit_offset(ep), st["page_shader_draws"], st["instances"]])
 	# --leave: the landscape goes as when a level closes; its page cache's memory must go with it (run it with
