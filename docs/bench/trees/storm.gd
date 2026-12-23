@@ -329,6 +329,7 @@ func _test() -> void:
 			c.free()
 	_setup({"speed": "0", "presets": "4,1,2"})
 	wind.wind_range = 0.0
+	wind.touch_enabled = false # A piece resting against its own tree would have it posed.
 	var snow: WorldSnow = load("res://avalanche_stub.gd").new()
 	Engine.get_singleton("WorldContracts").set_snow(snow)
 	for f in 5:
