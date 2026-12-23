@@ -29,6 +29,9 @@ extends Node3D
 #                    tools/split_shot_log.py LOG cuts the launch's log into one log per shot for tools/perf_gate.py
 #                    --parts-thin=K on a later shot sets every vegetation mesh's parts thinning (keep K of its part
 #                    records per level of detail) for that shot: the parts' share of a pass (GRASS_PARTS_THIN).
+#                    --plant-shader=rest|lean|rest,lean on a later shot redraws the same plants with cheaper shaders, to
+#                    tell what a pass waits for (GRASS_PLANT_SHADER): rest = no wind, bend or card reduction (short vertex
+#                    work, same outputs), lean = a flat fragment (same vertex work, few outputs left to write).
 #   --spp=N          path tracing samples (default 16)
 #   --pt-debug=N     Environment.pathtracing_debug_mode N (24: timing heatmap, where the trace spends its time)
 #   --pt-mesh-lod    rendering/pathtracing/mesh_lod on: the path tracer traces each mesh at the raster's LOD (A/B)
@@ -338,7 +341,7 @@ var t_frames := 0
 # --fg[=N] and --reflex=M (frame generation and Reflex, per frame) apply from the first shot on.
 # --hold: not --realtime, not the first shot: the same moment as the shot before (wind, water and sky stopped), for a
 # many-sample reference of a --pt-scale still. Without it every shot starts at its own TIME, so the plants stand elsewhere.
-const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out", "set", "realtime", "time-frames", "sr-preset", "rr-preset", "sky-params", "no-sky-view-table", "no-cell-mask", "sky-vis", "cell-table", "no-sky-vis", "no-cell-table", "fg", "reflex", "pt-scale", "hide", "parts-thin", "parts-off", "hold"]
+const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out", "set", "realtime", "time-frames", "sr-preset", "rr-preset", "sky-params", "no-sky-view-table", "no-cell-mask", "sky-vis", "cell-table", "no-sky-vis", "no-cell-table", "fg", "reflex", "pt-scale", "hide", "parts-thin", "parts-off", "plant-shader", "hold"]
 var _shot_sky: ShaderMaterial # the weather sky, for sky-params
 var _sky_switched := false # a shot switched the sky's shader: wait for its pipelines, then for the sky to settle
 var _shot_wm: WeatherMap3D # the weather map, for no-sky-view-table / no-cell-mask
@@ -4917,6 +4920,7 @@ func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 			_sky_switched = true # it compiles on first use
 	_shot_hide(String(p_shot.get("hide", "")))
 	_shot_parts_thin(float(p_shot.get("parts-thin", "-1")), p_shot.has("parts-off"))
+	_shot_plant_shader(String(p_shot.get("plant-shader", "")))
 	if realtime > 0.0:
 		realtime = float(p_shot.get("realtime", _shot_cmd["realtime"]))
 		get_viewport().scaling_3d_scale = realtime
@@ -4945,6 +4949,68 @@ func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 # ... are hidden for that shot, so a pass's cost splits by what it draws (each shot against a shot hiding nothing).
 # Names and classes are matched over the whole scene, internal children included (fields' own MultiMeshes follow
 # their parent). Prints GRASS_HIDE with what it hid, so a name that matched nothing shows.
+# --plant-shader=MODES on a later shot (see the header): the plants' own shaders edited for that shot, put back after it.
+var _plant_shader_saved := {} # Shader -> its code
+
+
+func _shot_plant_shader(p_modes: String) -> void:
+	for sh: Shader in _plant_shader_saved:
+		sh.code = _plant_shader_saved[sh]
+	_plant_shader_saved.clear()
+	if p_modes.is_empty():
+		return
+	var modes := p_modes.split(",", false)
+	var shaders := {}
+	for f in get_tree().root.find_children("*", "VegetationField3D", true, false):
+		var b: Biome = f.get("biome")
+		if b == null:
+			continue
+		for sp: PlantSpecies in b.species:
+			if sp != null:
+				for m in sp.get_meshes() + sp.get_near_meshes():
+					_plant_shaders_of(m as ArrayMesh, shaders)
+	var edited := {"rest": 0, "lean": 0}
+	for sh: Shader in shaders:
+		var code := sh.code
+		if modes.has("rest"):
+			# plant_pose() for this frame and the last, and the tree leaves' flutter (tree_generator.cpp).
+			var c := code.replace("vec3 pose = plant_pose(", "vec3 pose = rest_v; if (false) plant_pose(").replace("vec3 prev = plant_pose(", "vec3 prev = rest_v; if (false) plant_pose(")
+			c = c.replace("float fs = INSTANCE_STATE_VALID ?", "float fs = true ? 0.0 : INSTANCE_STATE_VALID ?")
+			edited["rest"] += int(c != code)
+			code = c
+		if modes.has("lean"):
+			var from := code.find("void fragment()")
+			var open := code.find("{", from)
+			if from >= 0 and open >= 0:
+				var depth := 0
+				var end := open
+				while end < code.length():
+					if code[end] == "{":
+						depth += 1
+					elif code[end] == "}":
+						depth -= 1
+						if depth == 0:
+							break
+					end += 1
+				code = code.substr(0, open) + "{\n\tALBEDO = vec3(0.05, 0.12, 0.03);\n}" + code.substr(end + 1)
+				edited["lean"] += 1
+		if code != sh.code:
+			_plant_shader_saved[sh] = sh.code
+			sh.code = code
+	print("GRASS_PLANT_SHADER %s: %d plant shaders, rest edits %d, lean edits %d" % [p_modes, shaders.size(), edited["rest"], edited["lean"]])
+
+
+func _plant_shaders_of(p_mesh: ArrayMesh, r_shaders: Dictionary) -> void:
+	if p_mesh == null:
+		return
+	for i in p_mesh.get_surface_count():
+		var mat := p_mesh.surface_get_material(i) as ShaderMaterial
+		if mat != null and mat.shader != null and mat.shader.code.contains("void instance_state()"):
+			r_shaders[mat.shader] = true
+	for mm: MultiMesh in p_mesh.get_parts():
+		_plant_shaders_of(mm.mesh as ArrayMesh, r_shaders)
+
+
 # --parts-thin=K on a later shot: every vegetation mesh with instanced parts (bamboo twigs, tree shoots) keeps K of its
 # part records per level of detail for that shot (RenderingServer.mesh_set_parts_thinning; the mesh's own value is put
 # back after). For the parts' share of a pass's cost on the GPU, which the visible-primitive count does not show.

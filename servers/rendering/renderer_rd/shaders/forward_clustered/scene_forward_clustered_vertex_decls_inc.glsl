@@ -212,6 +212,9 @@ bool instance_state_valid_half(bool p_previous, float p_time) {
 	if (!sc_multimesh()) {
 		return false;
 	}
+	if (sc_instance_state_valid()) {
+		return true; // Known when the draw was recorded.
+	}
 	vec4 h = instance_states.data[0];
 	return h.y > 0.0 && float(INSTANCE_INDEX) < h.y && (p_previous ? h.z : h.w) == p_time;
 }

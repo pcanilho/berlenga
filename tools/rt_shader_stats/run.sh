@@ -12,6 +12,9 @@
 # 3. Run it on one pipeline's modules (the dump numbers them in creation order: chit, ahit, [call], rgen, miss):
 #      tools/rt_shader_stats/run.sh /tmp/spv/NAME rgen spirv-249.spirv miss spirv-250.spirv \
 #          hit spirv-246.spirv spirv-247.spirv call spirv-248.spirv
+# A graphics pipeline, with specialization constants as the engine sets them (constant_id 1 is
+# ShaderSpecialization::packed_1; bit 0 = MultiMesh):
+#      SPEC="1=1" tools/rt_shader_stats/run.sh /tmp/spv/NAME vert spirv-250.spirv [frag spirv-251.spirv]
 # Needs Mesa's RADV (mesa-vulkan-drivers) and XDG_RUNTIME_DIR set.
 dir="$1"
 shift
