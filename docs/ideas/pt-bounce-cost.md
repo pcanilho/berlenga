@@ -142,18 +142,20 @@ layers baked into atlases first and the terrain read from a world-space atlas: "
 Quality Switch replaces parts of a material by hand for hits. Here the page is that atlas, and mirrors must keep the
 detail, so only rays past a diffuse scatter take less.
 
-Where the code is (RADV navi31, tools/rt_shader_stats, the closest hit's GLSL with one part removed at a time; flags
-0x2017f910):
+Size of the ground's closest hit (RADV navi31, tools/rt_shader_stats, flags 0x2017f910), instructions and spilled VGPRs:
 
-| Ground closest hit | full | cheap camera | bounce |
-|---|---|---|---|
-| before | 226,700 | 162,100 | 175,200 |
-| without the printed patch's code | 179,800 | 131,900 | 130,600 |
+| Ground closest hit | full | cheap camera | bounce | past a diffuse bounce |
+|---|---|---|---|---|
+| before | 277,500 / 23,800 | 181,300 / 15,300 | 187,600 / 15,100 | the bounce one |
+| after | 229,000 / 19,300 | 133,300 / 10,800 | 140,900 / 11,000 | 126,400 / 9,300 |
+
+What each part takes was found by removing one at a time from the bounce hit's GLSL, on an earlier tree with the smaller
+loops of pt-code-size.md in (175,200 instructions before, 130,600 after):
 
 - The largest part was no overlay: ruts, prints, mud, standing water and the patch's own cliff relief, all behind
   `ground_deform_patch`, a uniform true only on the copy GroundSurface3D draws round the player. Now compiled in, so the copy
   has a shader of its own (more to compile where there is a GroundSurface3D) and every other pass of the ground loses that code.
-- Bounce hits, of what is left: the sward's ground colour 24,000, snow 7,000, vertex() again at the hit 7,500, wetness, frost,
+- Of what is left there: the sward's ground colour 24,000, snow 7,000, vertex() again at the hit 7,500, wetness, frost,
   rime and salt 7,500, ground detail grains 3,600, glints 3,400, trails and turned soil 1,700. Noise in all of them 17,600.
 
 Built: diffuse hit groups (`rendering/pathtracing/diffuse_hit_groups`, on). A material that reads `RAY_IS_DIFFUSE` has its
