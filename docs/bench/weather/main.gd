@@ -1401,6 +1401,9 @@ func _build_clouds() -> void:
 		if a.begins_with("--sky-params="):
 			for pair in a.substr(13).split(","):
 				var nv := pair.split(":")
+				if nv[0] == "cloud_merged_march": # the material's own property
+					sky_mat.set(nv[0], bool(float(nv[1])))
+					continue
 				var vv := nv[1].split("|")
 				sky_mat.set_shader_parameter(nv[0], float(nv[1]) if vv.size() == 1 else Vector4(float(vv[0]), float(vv[1]), float(vv[2]), float(vv[3])))
 	var sky := Sky.new()

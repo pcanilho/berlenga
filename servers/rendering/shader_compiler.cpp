@@ -275,6 +275,14 @@ static String get_constant_text(SL::DataType p_type, const Vector<SL::Scalar> &p
 	}
 }
 
+String ShaderCompiler::get_uniform_code_name(const StringName &p_uniform) const {
+	return actions.base_uniform_string + _mkid(p_uniform);
+}
+
+String ShaderCompiler::get_constant_code(ShaderLanguage::DataType p_type, const Vector<ShaderLanguage::Scalar> &p_values) {
+	return get_constant_text(p_type, p_values);
+}
+
 String ShaderCompiler::_get_sampler_name(ShaderLanguage::TextureFilter p_filter, ShaderLanguage::TextureRepeat p_repeat) {
 	if (p_filter == ShaderLanguage::FILTER_DEFAULT) {
 		ERR_FAIL_COND_V(actions.default_filter == ShaderLanguage::FILTER_DEFAULT, String());

@@ -1644,7 +1644,7 @@ uniform float cloud_size_mix = 0.0; // 0..1, how much of the large clouds' read 
 // (xy) and the detail noise risen (z), in texture units, wrapped.
 uniform float cloud_evolve = -1.0;
 uniform vec3 cloud_churn = vec3(0.0);
-uniform int cloud_storm_count = 0;
+uniform int cloud_storm_count : hint_specialize = 0;
 uniform vec4 cloud_storms[8];
 // Each storm's own cloud base (m; <= 0: cloud_base_height), and the lowest base of all (the march's bounds).
 uniform float cloud_storm_base[8];
@@ -1655,12 +1655,12 @@ uniform float cloud_storm_type[8]; // State::storm_type: the cloud type each rai
 uniform float cloud_storm_snow[8]; // share falling as snow
 uniform vec2 cloud_storm_dir = vec2(1.0, 0.0); // the way the storms move
 uniform vec3 cloud_air = vec3(15.0, 0.6, 0.0); // ground temperature (C), relative humidity, its height (m)
-uniform float cloud_scud = 0.0; // State::scud
+uniform float cloud_scud : hint_specialize = 0.0; // State::scud
 uniform vec2 cloud_rain_slant = vec2(0.0); // horizontal metres per metre of fall (the low wind over the drops' 7 m/s)
 uniform vec2 cloud_storm_slant = vec2(0.0); // the same against a storm cell riding the steering wind (WeatherMap3D)
 uniform float cloud_base_min = 1500.0;
 // Density effectors (WeatherMap3D.add_cloud_effector): world centre and radius (m), strength (> 0 adds cloud).
-uniform int cloud_effector_count = 0;
+uniform int cloud_effector_count : hint_specialize = 0;
 uniform vec4 cloud_effectors[8];
 uniform float cloud_effector_strength[8];
 // Point lights in the clouds (WeatherMap3D.add_cloud_light): world position and reach (m), linear colour times energy.
@@ -2026,7 +2026,7 @@ float wc_shelf_drop(int i, vec2 xz) {
 
 uniform sampler2D cloud_lake_field : filter_linear, repeat_disable;
 uniform vec4 cloud_lake_rect = vec4(0.0); // corner x, z, size (m), texels across
-uniform vec4 cloud_lake = vec4(0.0); // instability, rolls share, roll spacing (m), top over the base (m)
+uniform vec4 cloud_lake : hint_specialize = vec4(0.0); // instability, rolls share, roll spacing (m), top over the base (m)
 uniform vec2 cloud_lake_dir = vec2(1.0, 0.0);
 
 // Lake-effect cloud (lake_effect_at() on the CPU).
