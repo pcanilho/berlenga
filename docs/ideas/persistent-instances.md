@@ -470,6 +470,18 @@ the memory back when 300 builds in a row used less than a quarter of it. 20,000 
 one launch a side, four samples each): gather 12.4-16.3 to 6.6-8.7 ms. The stills are identical. With slots on the
 same lists are filled by the merged surfaces of the kept slots, and the MultiMesh step went from 14.0-17.2 to 9.6-12.7 ms.
 
+### Moved BLASes (23 Dec, found on a 4090)
+
+Kept GPU record jobs hold BLAS addresses, encoded again whenever compaction moves a BLAS. That encode was given no hit
+group range, so it failed, and each job kept address 0: the copies left the path tracer until their slot was written again
+(since C1, 5593000c). A path traced meadow measured on such a build is void: it traced less than the scene.
+
+No cloud check saw it, because on lavapipe no BLAS gets smaller when compacted, so none moves.
+`RD_BLAS_COMPACTION_MOVE_ALL=1` forces the moves. The Precheck's slot smoke now sets it and fails on any `ERROR:` line,
+and the mixed scene of `docs/bench/persistent_mm` ends with a mesh that joins after the last edit, whose move makes every
+kept slot encode again. Old code: 5 errors, 232 pixels. Fixed: none. `docs/bench/record_lod` with GPU records and a moving
+camera: 471 pixels before, 0 after. A slot whose BLAS can't be encoded is now dropped and written again.
+
 ### Checking a step: `BERLENGA_PERSISTENT_VALIDATE=1`
 
 In this dev mode no slot is kept. Each slot that would have been kept is written again by the gather, and

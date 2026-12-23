@@ -9182,18 +9182,30 @@ void RenderRaytracing::_persistent_queue_jobs(RTPersistentInstances &p) {
 	const uint32_t address_word = rd->acceleration_structure_get_instance_size() / 4 - 2;
 	uint32_t words[32] = {};
 	RD::AccelerationStructureInstance instance;
+	// Any valid range: only the address words are read back, the job holds its copies' own hit groups. Without one the encode
+	// fails, and the copies leave the TLAS.
+	instance.hit_sbt_range = RD::HitShaderBindingTableRange(1ULL << 32);
 	for (uint32_t j = 0; j < p.jobs_end; j++) {
 		if (!p.job_live[j] || !(p.flags[p.job_owner[j]] & RTPersistentInstances::SLOT_ENABLED)) {
 			continue;
 		}
 		MMRecordJob &stored = p.jobs[j];
 		if (reencode) {
+			bool encoded = true;
 			for (uint32_t l = 0; l < stored.level_count; l++) {
 				instance.blas = p.job_blas[uint64_t(j) * MM_RECORD_LEVELS + l];
-				words[address_word] = words[address_word + 1] = 0;
-				rd->acceleration_structure_instance_encode(instance, reinterpret_cast<uint8_t *>(words));
+				if (rd->acceleration_structure_instance_encode(instance, reinterpret_cast<uint8_t *>(words)) != OK) {
+					encoded = false; // Its BLAS is gone: written again next frame, never traced at a stale address.
+					break;
+				}
 				stored.blas[l * 2] = words[address_word];
 				stored.blas[l * 2 + 1] = words[address_word + 1];
+			}
+			if (!encoded) {
+				const uint32_t owner = p.job_owner[j];
+				p.disable_slot(owner);
+				p.flags[owner] |= RTPersistentInstances::SLOT_REWRITE;
+				continue;
 			}
 		}
 		MMRecordJob job = stored;
