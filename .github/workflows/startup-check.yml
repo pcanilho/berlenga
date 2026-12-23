@@ -1,0 +1,55 @@
+name: Start-up memory and thread check (temporary)
+on:
+  push:
+    branches: ["claude/startup-crash-check-*"]
+permissions:
+  contents: read
+jobs:
+  run:
+    name: ${{ matrix.kind }}
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [asan, tsan, plain]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/apt-update
+      - run: sudo apt-get install -y build-essential pkg-config libx11-dev libxcursor-dev libxinerama-dev libgl1-mesa-dev libglu1-mesa-dev libasound2-dev libpulse-dev libudev-dev libxi-dev libxrandr-dev libwayland-dev wayland-protocols libwayland-bin clang llvm lld mesa-vulkan-drivers xvfb
+      - uses: ./.github/actions/godot-deps
+      - uses: ./.github/actions/physx-sdk
+      - name: Build
+        run: |
+          sudo sysctl -w vm.mmap_rnd_bits=28
+          sudo fallocate -l 12G /mnt/swap2 && sudo chmod 600 /mnt/swap2 && sudo mkswap /mnt/swap2 && sudo swapon /mnt/swap2 || true
+          san=""; [ ${{ matrix.kind }} = plain ] || san="use_${{ matrix.kind }}=yes"
+          scons platform=linuxbsd target=editor optimize=speed lto=none linker=lld debug_symbols=no accesskit=no scu_build=yes use_llvm=yes $san ccflags="-gline-tables-only -fno-omit-frame-pointer -Wno-error" module_openxr_enabled=no module_theora_enabled=no $PHYSX_SCONS_ARGS
+      - name: Repeat the scene
+        env:
+          KIND: ${{ matrix.kind }}
+          BERLENGA_STALL_REPORT_S: 0
+          ASAN_OPTIONS: detect_leaks=0:halt_on_error=1:alloc_dealloc_mismatch=0:detect_container_overflow=0
+          TSAN_OPTIONS: halt_on_error=0:second_deadlock_stack=1:history_size=4:suppressions=${{ github.workspace }}/tsan.supp
+        run: |
+          printf 'called_from_lib:libvulkan_lvp.so\nrace:libvulkan_lvp.so\nrace:libLLVM\n' > tsan.supp
+          mkdir -p out
+          bin=$(ls $PWD/bin/godot.linuxbsd.editor* | head -1)
+          case $KIND in plain) n=150; args="";; asan) n=60; args="";; tsan) n=4; args="--rounds=3";; esac
+          good=0; bad=0; end=$((SECONDS + 6600))
+          for i in $(seq $n); do
+            [ $SECONDS -lt $end ] || break
+            code=0
+            XDG_DATA_HOME=/tmp/home timeout 1500 xvfb-run -a "$bin" --path docs/bench/worker_meshes --resolution 64x64 -- --test $args > out/$i.log 2>&1 || code=$?
+            if [ $code = 0 ] && grep -q "WORKERMESH_RESULT PASS" out/$i.log && ! grep -q "ERROR: AddressSanitizer\|WARNING: ThreadSanitizer" out/$i.log; then good=$((good+1)); else bad=$((bad+1)); echo "run $i: exit $code"; grep -m3 -A14 "ERROR: AddressSanitizer\|WARNING: ThreadSanitizer\|handle_crash\|Aborted\|corrupt" out/$i.log | cut -c1-220 || true; fi
+          done
+          echo "$KIND: $good good, $bad bad" | tee out/summary.txt
+          [ $bad = 0 ]
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: scene-${{ matrix.kind }}
+          path: out
+          retention-days: 7
