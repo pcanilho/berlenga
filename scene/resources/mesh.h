@@ -310,6 +310,7 @@ class ArrayMesh : public Mesh {
 	void _set_surfaces(const Array &p_data);
 	Ref<ArrayMesh> shadow_mesh;
 	Array parts; // MultiMeshes drawn as parts of the mesh (RenderingServer.mesh_set_parts).
+	bool cluster_lod = true; // RenderingServer.mesh_set_cluster_lod
 	float parts_thinning = 1.0f; // RenderingServer.mesh_set_parts_thinning
 	AABB parts_aabb; // The parts' box in mesh space, in get_aabb() as the rendering server's mesh_get_aabb() has it.
 	Ref<Mesh> ray_planes; // RenderingServer.mesh_set_parts_ray_planes
@@ -414,6 +415,8 @@ public:
 
 	void set_parts(const TypedArray<MultiMesh> &p_parts);
 	TypedArray<MultiMesh> get_parts() const;
+	void set_cluster_lod(bool p_enable);
+	bool is_cluster_lod_enabled() const;
 	void set_parts_thinning(float p_keep_per_level);
 	float get_parts_thinning() const;
 	void set_ray_planes(const Ref<Mesh> &p_planes);
