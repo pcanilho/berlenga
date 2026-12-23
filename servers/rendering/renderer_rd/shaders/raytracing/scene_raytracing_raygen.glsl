@@ -3198,6 +3198,10 @@ layout(set = 0, binding = 5, std430) readonly buffer MaterialBuffer {
 #ifdef RT_SHADOW_RESOLVE_LATE
 // rendering/pathtracing/shadow_resolve_at_end: that place is the end of the hit, not shade_local_surface().
 #define RT_SHADOW_RESOLVE_AT_END
+#if defined(RT_SKY_RESOLVE_LATE) && !defined(RT_STAGE_SHADE)
+// rendering/pathtracing/sky_ray_at_end: the sky's visibility ray goes there too (a shade kernel's waits for the resume pass).
+#define RT_SKY_RESOLVE_AT_END
+#endif
 #endif
 #endif
 #include "raytracing_lights_inc.glsl"

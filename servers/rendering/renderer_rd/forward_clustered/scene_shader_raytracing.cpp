@@ -2226,6 +2226,11 @@ bool SceneShaderRaytracing::_prepare_variant_sources(uint32_t p_rt_flags, Varian
 	if (shadow_resolve_at_end) {
 		inject_define(sources, "#define RT_SHADOW_RESOLVE_LATE\n");
 	}
+	// rendering/pathtracing/sky_ray_at_end: with the shadow rays at the end of the hit, the sky's visibility ray as well.
+	static const bool sky_ray_at_end = bool(GLOBAL_GET("rendering/pathtracing/sky_ray_at_end"));
+	if (sky_ray_at_end) {
+		inject_define(sources, "#define RT_SKY_RESOLVE_LATE\n");
+	}
 	// rendering/pathtracing/shadow_call_compact: the shadow callable's data without the inverse transform (112 B).
 	static const bool shadow_call_compact = bool(GLOBAL_GET("rendering/pathtracing/shadow_call_compact"));
 	if (shadow_call_compact) {
