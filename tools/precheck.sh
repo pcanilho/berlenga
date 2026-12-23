@@ -29,7 +29,8 @@
 #                       Forward+ and Compatibility (sky, sun/omni/spot shadows, decal, MultiMesh ranges, a PREV_TIME
 #                       shader, far cascades, fog, a fog volume, MSAA, SSAO, SSAO behind glass, SDFGI), failing on any shader, uniform or render graph error, and on a
 #                       Mobile still that is mostly black or far from the Forward+ one (tools/mobile_smoke_compare.py);
-#                       then docs/bench/displaced_lod: surfaces a material raises keep every triangle under the cluster
+#                       then docs/bench/crowds (states.tscn): animated MultiMeshes changed while on screen, on the three
+#                       renderers; then docs/bench/displaced_lod: surfaces a material raises keep every triangle under the cluster
 #                       LOD and the raster pages; then docs/bench/dice: a displaced MultiMesh diced from coarse copies
 #                       matches dense ones; then docs/bench/material_switches on the three renderers: every StandardMaterial3D switch
 #                       flipped, failing on any shader error
@@ -456,6 +457,32 @@ $(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_dynres_part" "$OUT/sm
 		result FAIL "smoke Mobile renderer:$m_fail (see $OUT/smoke_mobile_*.log)"
 	else
 		result PASS "smoke Mobile renderer (12 stills against Forward+, 6 at dynamic resolution, Compatibility drew, no shader or graph errors)"
+	fi
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/crowds/states.tscn ]; then
+	echo "== smoke: animated crowds changed while on screen, on the three renderers (lavapipe)"
+	# 23 Dec: a figure with eight weights a vertex drew nothing on Forward+ and Mobile, and a playing crowd's lamp shadows
+	# stood still on Compatibility. Each case compares a crowd with its end state built afresh, or with skeletons.
+	BAD_C='SCRIPT ERROR|CROWD_STATE .* FAIL|Error compiling|failed to compile|Uniform set|Validation Error|Program crashed|Segmentation fault|Aborted|^ERROR:'
+	bench_snapshot docs/bench/crowds
+	c_fail=""
+	for method in mobile forward_plus gl_compatibility; do
+		log="$OUT/smoke_crowds_$method.log"
+		driver=vulkan; [ "$method" = gl_compatibility ] && driver=opengl3
+		launch_watched 900 300 "$log" "$BAD_C" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --audio-driver Dummy --path docs/bench/crowds \
+			--rendering-driver $driver --rendering-method $method --resolution 480x270 --fixed-fps 30 states.tscn
+		rc=$?
+		hits=$(grep -E "$BAD_C" "$log" | sort | uniq -c | sort -rn | head -12)
+		if [ $rc -ne 0 ] || [ -n "$hits" ] || ! grep -q '^CROWD_STATES done' "$log"; then
+			echo "$hits"; c_fail="$c_fail $method(rc=$rc)"
+		fi
+	done
+	bench_restore docs/bench/crowds
+	if [ -n "$c_fail" ]; then
+		result FAIL "smoke animated crowds:$c_fail (see $OUT/smoke_crowds_*.log)"
+	else
+		result PASS "smoke animated crowds ($(grep -c 'CROWD_STATE .* PASS' "$OUT/smoke_crowds_mobile.log") cases on each of the three renderers)"
 	fi
 fi
 
