@@ -741,6 +741,21 @@ public:
 	struct InstanceParticlesCollisionData : public InstanceBaseData {
 		RID instance;
 		uint32_t cull_mask = 0xFFFFFFFF;
+
+		// A height field: what its last update saw, and whether its layer of still geometry holds that
+		// (render_particle_colliders()).
+		struct HeightfieldView {
+			Transform3D transform;
+			AABB aabb;
+			uint64_t still_signature = 0;
+
+			bool operator==(const HeightfieldView &p_other) const {
+				return transform == p_other.transform && aabb == p_other.aabb && still_signature == p_other.still_signature;
+			}
+		};
+		HeightfieldView heightfield_view;
+		bool heightfield_still_valid = false;
+		bool heightfield_had_moving = false; // The field holds more than the still layer.
 	};
 
 	struct InstanceFogVolumeData : public InstanceBaseData {
@@ -1045,6 +1060,7 @@ public:
 
 	PagedArray<Instance *> instance_cull_result;
 	PagedArray<Instance *> instance_shadow_cull_result;
+	PagedArray<RenderGeometryInstance *> heightfield_moving_instances;
 
 	// A caster into a directional cascade held back until the receiver mask is built (_cull_hidden_shadow_casters).
 	struct ShadowCasterCandidate {
