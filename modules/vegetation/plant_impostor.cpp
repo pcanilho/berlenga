@@ -432,9 +432,6 @@ void gather_bake_surfaces(const Ref<Mesh> &p_mesh, LocalVector<BakeSurface> &r_s
 	}
 }
 
-// Rescales each mip's coverage so that as many texels pass the alpha test as at the top level
-// (Castaño, "Computing Alpha Mipmaps", 2010): otherwise thin stems and leaves fade away with
-// distance.
 // Mips of the normal atlas for filtered light: each texel the coverage-weighted mean of its four children's mean
 // normals (direction from r_normal.xy, length from r_shade.b), so a far view sees the leaves' spread of normals
 // growing, as a pixel over many leaves does, instead of a mean of octahedral codes (Han et al., "Frequency Domain
@@ -480,6 +477,57 @@ void filter_normal_mips(const Ref<Image> &p_albedo, Ref<Image> &r_normal, Ref<Im
 	}
 }
 
+// Mips of the albedo atlas and of the shade atlas's sky light and crown tone: each texel the coverage-weighted mean of
+// its four children, the colour in linear light (premultiplied averaging: Porter and Duff 1984). A plain mean counts the
+// empty texels round a plant as black, and a tree a few pixels tall, most of its frame empty, went near black.
+void filter_colour_mips(Ref<Image> &r_albedo, Ref<Image> &r_shade) {
+	const int levels = r_albedo->get_mipmap_count() + 1;
+	float to_linear[256];
+	for (int i = 0; i < 256; i++) {
+		to_linear[i] = Color(i / 255.0f, 0, 0).srgb_to_linear().r;
+	}
+	uint8_t *ad = r_albedo->ptrw();
+	uint8_t *sd = r_shade.is_valid() ? r_shade->ptrw() : nullptr;
+	for (int l = 1; l < levels; l++) {
+		int64_t po = 0, ps = 0, co = 0, cs = 0;
+		int pw = 0, ph = 0, cw = 0, ch = 0;
+		r_albedo->get_mipmap_offset_size_and_dimensions(l - 1, po, ps, pw, ph);
+		r_albedo->get_mipmap_offset_size_and_dimensions(l, co, cs, cw, ch);
+		for (int y = 0; y < ch; y++) {
+			for (int x = 0; x < cw; x++) {
+				float colour[3] = {};
+				float shade[2] = {};
+				float w_sum = 0.0f;
+				for (int k = 0; k < 4; k++) {
+					const int sx = MIN(x * 2 + (k & 1), pw - 1);
+					const int sy = MIN(y * 2 + (k >> 1), ph - 1);
+					const int64_t q = po + (int64_t(sy) * pw + sx) * 4;
+					const float w = ad[q + 3] / 255.0f + 1e-3f;
+					for (int c = 0; c < 3; c++) {
+						colour[c] += to_linear[ad[q + c]] * w;
+					}
+					if (sd) {
+						shade[0] += sd[q] * w;
+						shade[1] += sd[q + 1] * w;
+					}
+					w_sum += w;
+				}
+				const int64_t o = co + (int64_t(y) * cw + x) * 4;
+				for (int c = 0; c < 3; c++) {
+					ad[o + c] = uint8_t(Math::round(CLAMP(linear_to_srgb(colour[c] / w_sum), 0.0f, 1.0f) * 255.0f));
+				}
+				if (sd) {
+					sd[o] = uint8_t(Math::round(shade[0] / w_sum));
+					sd[o + 1] = uint8_t(Math::round(shade[1] / w_sum));
+				}
+			}
+		}
+	}
+}
+
+// Rescales each mip's coverage so that as many texels pass the alpha test as at the top level
+// (Castaño, "Computing Alpha Mipmaps", 2010): otherwise thin stems and leaves fade away with
+// distance.
 void keep_coverage(Ref<Image> &r_img, float p_threshold) {
 	const int levels = r_img->get_mipmap_count() + 1;
 	auto coverage = [&](int p_level, float p_scale) {
@@ -804,6 +852,41 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 				}
 			}
 		}
+		// The rest of the frame takes the plant's mean: coarse mips and their bilinear neighbours reach past the bleed.
+		int64_t mean[11] = {};
+		int64_t covered = 0;
+		for (int y = 0; y < size; y++) {
+			for (int x = 0; x < size; x++) {
+				const int64_t t = int64_t(fy * size + y) * atlas + fx * size + x;
+				const int64_t a = ad_ptr[t * 4 + 3];
+				if (a == 0) {
+					continue;
+				}
+				for (int ch = 0; ch < 4; ch++) {
+					mean[ch] += ch < 3 ? ad_ptr[t * 4 + ch] * a : 0;
+					mean[4 + ch] += nd_ptr[t * 4 + ch] * a;
+					mean[8 + MIN(ch, 2)] += sd_ptr && ch < 3 ? sd_ptr[t * 4 + ch] * a : 0;
+				}
+				covered += a;
+			}
+		}
+		for (int y = 0; y < size && covered > 0; y++) {
+			for (int x = 0; x < size; x++) {
+				const int64_t t = int64_t(fy * size + y) * atlas + fx * size + x;
+				if (filled[t]) {
+					continue;
+				}
+				for (int ch = 0; ch < 4; ch++) {
+					nd_ptr[t * 4 + ch] = uint8_t(mean[4 + ch] / covered);
+					if (ch < 3) {
+						ad_ptr[t * 4 + ch] = uint8_t(mean[ch] / covered);
+						if (sd_ptr) {
+							sd_ptr[t * 4 + ch] = uint8_t(mean[8 + ch] / covered);
+						}
+					}
+				}
+			}
+		}
 	};
 	WorkerThreadPool::GroupID group = WorkerThreadPool::get_singleton()->add_native_group_task(&call_frame<decltype(bake_frame)>, &bake_frame, frames * frames, -1, true, SNAME("Bake plant impostor"));
 	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group);
@@ -820,6 +903,7 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 			filter_normal_mips(albedo_img, normal_img, shade_img);
 		}
 	}
+	filter_colour_mips(albedo_img, shade_img);
 	if (!hashed_cut) {
 		keep_coverage(albedo_img, 0.5f); // The hash keeps the mean of the alpha, which the mips are.
 	}
