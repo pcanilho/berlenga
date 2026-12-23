@@ -32,7 +32,12 @@ class BakedBoneAnimation : public Resource {
 	PackedFloat32Array frames; // 12 floats (three rows of the 3x4 skin matrix) per bone per frame.
 	PackedStringArray clip_names;
 	PackedFloat32Array clips; // Per clip: first frame, frame count, frames per second, loop (1), ping-pong cycle (2) or hold (0).
+	PackedFloat32Array root_motion; // Empty, or per clip its frames plus the end of the clip, 7 floats each: position, rotation.
 	AABB bounds; // Every baked pose of the mesh, in the mesh's space.
+
+	// The root's transform at a frame of a clip (up to the frame count: the clip's end) and at a normalised phase.
+	Transform3D _root_frame(int p_clip, int p_frame) const;
+	Transform3D _root_at_phase(int p_clip, double p_phase) const;
 
 protected:
 	static void _bind_methods();
@@ -50,6 +55,8 @@ public:
 	PackedStringArray get_clip_names() const { return clip_names; }
 	void set_clips(const PackedFloat32Array &p_clips);
 	PackedFloat32Array get_clips() const { return clips; }
+	void set_root_motion(const PackedFloat32Array &p_root_motion);
+	PackedFloat32Array get_root_motion() const { return root_motion; }
 	void set_bounds(const AABB &p_bounds);
 	AABB get_bounds() const { return bounds; }
 
@@ -60,4 +67,10 @@ public:
 	bool is_clip_looping(int p_clip) const;
 	// Seconds into a clip at a playback time, as the GPU pass reads it (for handing an instance to a live skeleton).
 	float get_clip_time(int p_clip, float p_time) const;
+	bool has_root_motion() const { return !root_motion.is_empty(); }
+	// How the root moves between two playback times (seconds), whole cycles included, relative to where it is at the
+	// first: an instance goes to transform * delta.
+	Transform3D get_root_motion_delta(int p_clip, double p_from, double p_to) const;
+	// The same in phase (cycles), for blends that play two clips on one phase.
+	Transform3D get_root_motion_phase_delta(int p_clip, double p_from, double p_to) const;
 };

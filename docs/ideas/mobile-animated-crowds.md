@@ -90,7 +90,6 @@ So the only new GPU code is the provider pass; everything downstream is shared a
 
 - Skipping off-screen instances in the provider pass (it needs the cull first; per bone it is a handful of loads).
 - More than 4 weights per vertex (the instance-bone shader path reads 4).
-- Root motion (bake in-place clips; move the placement).
 - Editor import option for the bake (it is a script call today).
 - Expanded path-traced MultiMeshes (above `multimesh_merged_blas_max_triangles`) read the CPU mirror, which the GPU pass
   does not fill; merged ones refit from the GPU buffer.
@@ -150,6 +149,32 @@ Match, llvmpipe, 640x360: 9 figures 42.68 dB (the same on OpenGL 3.3 and OpenGL 
 draw calls instead of 2,276. Time on llvmpipe, all vertex work on the CPU: 264 ms a frame against 243 ms for the
 unanimated MultiMesh and 187 ms for skeletons, which are culled and get their LOD per figure. A GPU run has to say where
 that lands on real hardware. Not run in a browser yet.
+
+## Root motion (23 Dec)
+
+A walk that carries the character keeps its feet planted; an in-place walk slides unless the game matches its speed.
+Checked first, latest first:
+
+- Unity 7 (2026), `ClipSampler`: [SampleRootMotion](https://docs.unity.com/en-us/engine/7000.0/script-reference/unity/animations/clipsampler/samplerootmotion)
+  gives the root's move from the timer's previous time to its current one, relative to the character and with the whole
+  cycles crossed; `SampleExtractingRootMotion` keeps it out of the pose; clips blend it with the weights of the poses.
+- [GPU Animation Entities Pro](https://sniveler-code.gitbook.io/dots/gpu-animation-entities-pro/9.-root-motion) (Unity
+  crowds): one rigid transform per baked frame, the frame's difference applied on the CPU, or handed to physics instead.
+- Unreal 5.8: nothing on root motion for AnimBank or instanced skinned meshes in its class reference or forum.
+
+So the pose stays on the GPU and the placement on the CPU, where the game needs it for its own movement:
+
+- `bake()` with a `root_motion_track` on the player leaves that bone (or node) where it is, as playback does, and bakes
+  per frame the transform M that carries the in-place mesh along the clip: with C the root's parent in the mesh's space,
+  R the track and P the pose the root kept, M = C R P^-1 C^-1. It holds whatever the rest rotation, armature scale or
+  mesh offset. Each clip stores one frame more, its end: a looping clip's own frames stop one short of it.
+- `get_root_motion_delta(clip, from, to)` = M(from)^-1 K^n M(to), K the move of a whole cycle and n the cycles crossed.
+- `MultiMesh.apply_root_motion(from, to)` moves every instance with its rate, offset and blend (both clips on one phase,
+  as in the pose pass). `get_animated_instance_root_motion()` gives one instance's move to a game with its own movement.
+
+Check: placement by root motion times the in-place matrices equals the bake with the motion left in, within 1e-6 over
+every frame of looping, ping-pong and held clips, with the track on a bone and on a node; 40 small steps equal one large
+one within 5e-6 (`tests/scene/test_baked_bone_animation.cpp`). 1,024 blended instances take 1.5 ms on the cloud CPU.
 
 ## Results (bench `docs/bench/crowds`, CPU Vulkan (lavapipe), 640x360, sun with 4 shadow splits)
 
