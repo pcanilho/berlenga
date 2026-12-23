@@ -64,6 +64,33 @@ void MeshStorage::mesh_surface_remove(RID p_mesh, int p_surface) {
 	m->surfaces.remove_at(p_surface);
 }
 
+// The surface's own bytes are written, so reading the mesh back gives what was set, as with the real servers.
+void MeshStorage::_surface_update_region(RID p_mesh, int p_surface, Vector<uint8_t> RenderingServerTypes::SurfaceData::*p_member, int p_offset, const Vector<uint8_t> &p_data) {
+	ERR_FAIL_COND(p_data.is_empty());
+	DummyMesh *m = mesh_owner.get_or_null(p_mesh);
+	ERR_FAIL_NULL(m);
+	ERR_FAIL_INDEX(p_surface, m->surfaces.size());
+	Vector<uint8_t> &bytes = m->surfaces.write[p_surface].*p_member;
+	ERR_FAIL_COND(p_offset < 0 || p_offset + p_data.size() > bytes.size());
+	memcpy(bytes.ptrw() + p_offset, p_data.ptr(), p_data.size());
+}
+
+void MeshStorage::mesh_surface_update_vertex_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) {
+	_surface_update_region(p_mesh, p_surface, &RenderingServerTypes::SurfaceData::vertex_data, p_offset, p_data);
+}
+
+void MeshStorage::mesh_surface_update_attribute_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) {
+	_surface_update_region(p_mesh, p_surface, &RenderingServerTypes::SurfaceData::attribute_data, p_offset, p_data);
+}
+
+void MeshStorage::mesh_surface_update_skin_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) {
+	_surface_update_region(p_mesh, p_surface, &RenderingServerTypes::SurfaceData::skin_data, p_offset, p_data);
+}
+
+void MeshStorage::mesh_surface_update_index_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) {
+	_surface_update_region(p_mesh, p_surface, &RenderingServerTypes::SurfaceData::index_data, p_offset, p_data);
+}
+
 void MeshStorage::mesh_clear(RID p_mesh) {
 	DummyMesh *m = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL(m);
