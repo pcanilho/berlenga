@@ -247,7 +247,7 @@
   {
    "name": "rendering/pathtracing/bounce_light_selection",
    "type": "bool",
-   "default": "true",
+   "default": "false",
    "about": "If `true`, a point a path reaches after a diffuse bounce traces one light ray instead of two: its light sample (the sun or a lamp) and its sky sample are both drawn and weighed as before, then one of them is kept with a probability in proportion to the light it would bring if nothing were in the way, and only its shadow ray is traced."
   },
   {
@@ -555,7 +555,7 @@
   {
    "name": "rendering/pathtracing/tiny_far_cull",
    "type": "bool",
-   "default": "false",
+   "default": "true",
    "about": "If `true`, opaque instances that look smaller than `rendering/pathtracing/tiny_far_cull_pixels` from the camera leave the path tracer's shadow and bounce rays, as film renderers and Unreal's ray tracing culling angle do with sub-pixel detail."
   },
   {
