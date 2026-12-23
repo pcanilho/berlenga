@@ -10882,7 +10882,7 @@ private:
 	static bool _hit_group_fallback_ok(const ShaderData *p_shader, ShaderData::RTBlendClass p_blend_class);
 	void _fill_surface_key(const ShaderData *p_shader, const RTMaterialData *p_mat_data, ShaderData::RTBlendClass p_blend_class, uint8_t p_tlas_mask,
 			RTSurfaceGroupKey &r_key, uint32_t &r_material_flags) const;
-	uint32_t _push_tlas_instance(const Transform3D &p_transform, RID p_blas, const RTSurfaceGroupKey &p_key, bool p_transparent, bool p_raster_mirror);
+	uint32_t _push_tlas_instance(const Transform3D &p_transform, RID p_blas, const RenderRaytracing::RTInstanceBounds &p_bounds, const RTSurfaceGroupKey &p_key, bool p_transparent, bool p_raster_mirror);
 	// One TLAS instance per tet of p_cage, each with its entry; p_instance_data is the MultiMesh record's, if any.
 	// p_surf's cage, captured for drawn instance p_drawn_instance with p_capture_to_world, animates the tets when its corners
 	// were captured this view.
@@ -11430,6 +11430,7 @@ void RTTlasBuilder::_persistent_store(const Instance &p_inst, const RTPersistent
 	if (RTPersistentInstances::place(slot.tlas, tlas_count, p.tlas_end, p.garbage)) {
 		p.tlas.resize(p.tlas_end);
 		p.tlas_owner.resize(p.tlas_end);
+		p.tlas_bounds.resize(p.tlas_end);
 	}
 	if (RTPersistentInstances::place(slot.transparent, transparent_count, p.transparent_end, p.garbage)) {
 		p.transparent.resize(p.transparent_end);
@@ -11447,6 +11448,7 @@ void RTTlasBuilder::_persistent_store(const Instance &p_inst, const RTPersistent
 		const uint32_t custom_index = row_base + (tlas.custom_indices[src] - p_mark.rows);
 		p.tlas[slot.tlas.begin + i] = _rt_rd_instance(tlas.transforms[src], rt.trace_origin, tlas.blass[src], custom_index, tlas.flags[src], tlas.masks[src], tlas.sbt_offsets[src]);
 		p.tlas_owner[slot.tlas.begin + i] = index;
+		p.tlas_bounds[slot.tlas.begin + i] = tlas.bounds[src];
 		p.changed_tlas.push_back(slot.tlas.begin + i);
 		p.ref_blas(tlas.blass[src]);
 	}
@@ -11986,6 +11988,7 @@ void RTTlasBuilder::_add_procedural_instance(const Instance &p_inst, const Insta
 
 	rt.tlas_instances.blass.push_back(ps->blas);
 	rt.tlas_instances.transforms.push_back(p_inst.transform);
+	rt.tlas_instances.bounds.push_back(p_inst.transformed_aabb);
 	rt.tlas_instances.sbt_offsets.push_back(hg_index);
 
 	RT_GeometryData geom = {};
@@ -12947,7 +12950,7 @@ void RTTlasBuilder::_apply_surface_group(const Instance &p_inst, const RTPlanGro
 		// Any-hit runs only on members without the opaque geometry flag.
 		RTSurfaceGroupKey instance_key = p_group.key;
 		instance_key.opaque = p_group.opaque_mask == p_group.surface_mask;
-		const uint32_t facing_flags = _push_tlas_instance(tlas_transform, group->blas, instance_key, p_group.transparent, p_inst.mirror);
+		const uint32_t facing_flags = _push_tlas_instance(tlas_transform, group->blas, p_inst.transformed_aabb, instance_key, p_group.transparent, p_inst.mirror);
 		for (uint32_t m = 0; m < p_members.size(); m++) {
 			const RTPlanSurface &member = p_members[m];
 			RT_ROW_SITE(1);
@@ -12971,7 +12974,7 @@ void RTTlasBuilder::_apply_surface_group(const Instance &p_inst, const RTPlanGro
 				surf_data = rt._omm_surface(member.surf, member.surface_counter, mat_data, member.material_flags, instance_alpha, surf_data, dirty_blas_list);
 			}
 			const bool transparent = member.flags & RT_PLAN_SURFACE_TRANSPARENT;
-			const uint32_t facing_flags = _push_tlas_instance(tlas_transform, surf_data->blas, _rt_member_key(p_group, member), transparent, p_inst.mirror);
+			const uint32_t facing_flags = _push_tlas_instance(tlas_transform, surf_data->blas, p_inst.transformed_aabb, _rt_member_key(p_group, member), transparent, p_inst.mirror);
 			RT_ROW_SITE(2);
 			_push_tlas_entry(surf_data->geometry, surf_data->sources, facing_flags, mat_data, member.material_flags, p_inst.layer_mask, uniforms_ofs, instance_alpha, motion_index, member.material_slot);
 		}
@@ -13398,7 +13401,7 @@ void RTTlasBuilder::_push_deferred_merged(const DeferredMerged &p_deferred, cons
 	info.geometry = p_deferred.geometry;
 	merged_infos.push_back(info);
 
-	const uint32_t facing_flags = _push_tlas_instance(pending.instance_transform, p_deferred.blas, pending.key, pending.transparent, pending.raster_mirror);
+	const uint32_t facing_flags = _push_tlas_instance(pending.instance_transform, p_deferred.blas, pending.aabb, pending.key, pending.transparent, pending.raster_mirror);
 	RT_ROW_SITE(4);
 	_push_tlas_entry(p_deferred.geometry, p_deferred.sources, facing_flags, pending.mat_data, pending.material_flags, pending.layer_mask, pending.instance_uniforms_ofs, pending.instance_alpha,
 			pending.transform_moved ? _push_motion_transform(pending.prev_instance_transform) : -1, pending.material_slot);
@@ -13413,6 +13416,8 @@ void RTTlasBuilder::_enter_owner_records(const PendingMMSurface &p_pending, cons
 		return; // Nothing to enter (and nothing to expand: the part is drawn under records only).
 	}
 	RT_GeometryData geom = p_geometry;
+	// The merged part's box in its owner's space: every part record, not one part's mesh.
+	const AABB part_box = mesh_storage->multimesh_get_aabb(p_pending.source.base);
 	// Split by level (_push_part_levels()): only the owner records at this entry's level.
 	const bool listed = p_pending.owner_count != UINT32_MAX;
 	const uint32_t entries = listed ? p_pending.owner_count : owner.count;
@@ -13433,7 +13438,7 @@ void RTTlasBuilder::_enter_owner_records(const PendingMMSurface &p_pending, cons
 			info.records = _make_assembly_records(p_pending, r);
 			part_infos.push_back(info);
 		}
-		const uint32_t facing_flags = _push_tlas_instance(world, p_blas, p_pending.key, p_pending.transparent, p_pending.raster_mirror);
+		const uint32_t facing_flags = _push_tlas_instance(world, p_blas, RenderRaytracing::RTInstanceBounds(world, part_box), p_pending.key, p_pending.transparent, p_pending.raster_mirror);
 		RT_ROW_SITE(3);
 		_push_tlas_entry(geom, p_sources, facing_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha,
 				prev_world != world ? _push_motion_transform(prev_world) : -1, p_pending.material_slot);
@@ -13634,7 +13639,7 @@ bool RTTlasBuilder::_add_merged_mm_surface(const PendingMMSurface &p_pending, co
 			geom.flags |= RT_GEOM_FLAG_INSTANCE_XFORM;
 		}
 	}
-	const uint32_t facing_flags = _push_tlas_instance(p_pending.instance_transform, merged_sd.blas, p_pending.key, p_pending.transparent, p_pending.raster_mirror);
+	const uint32_t facing_flags = _push_tlas_instance(p_pending.instance_transform, merged_sd.blas, p_pending.aabb, p_pending.key, p_pending.transparent, p_pending.raster_mirror);
 	RT_ROW_SITE(4);
 	_push_tlas_entry(geom, sources, facing_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha,
 			p_pending.transform_moved ? _push_motion_transform(p_pending.prev_instance_transform) : -1, p_pending.material_slot);
@@ -13667,7 +13672,7 @@ void RTTlasBuilder::_add_dice_records(const PendingMMSurface &p_pending, const M
 			geom.instance_data_layout = p_instance_data.layout;
 			geom_sources.instance_data = p_instance_data.source;
 		}
-		const uint32_t facing_flags = _push_tlas_instance(p_pending.instance_transform, surf_data->blas, p_pending.key, p_pending.transparent, p_pending.raster_mirror);
+		const uint32_t facing_flags = _push_tlas_instance(p_pending.instance_transform, surf_data->blas, p_pending.aabb, p_pending.key, p_pending.transparent, p_pending.raster_mirror);
 		RT_ROW_SITE(5);
 		_push_tlas_entry(geom, geom_sources, facing_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha,
 				p_pending.transform_moved ? _push_motion_transform(p_pending.prev_instance_transform) : -1, p_pending.material_slot);
@@ -13729,9 +13734,10 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 	// band's own lag and their shadows stay covered) that look smaller than the set angle stay out of the TLAS.
 	const bool cull = source.offscreen_cull > 0.0f && state && state->cull_band_valid && p_pending.bake.billboard_index == UINT32_MAX;
 	const float cull_tan = cull ? Math::tan(Math::deg_to_rad(MIN(source.offscreen_cull, 45.0f))) : 0.0f;
-	const RT_GeometryData &sg = surf_data->geometry;
-	const Vector3 surf_center = Vector3(sg.aabb_pos_x, sg.aabb_pos_y, sg.aabb_pos_z) + Vector3(sg.aabb_size_x, sg.aabb_size_y, sg.aabb_size_z) * 0.5f;
-	const float surf_radius = Vector3(sg.aabb_size_x, sg.aabb_size_y, sg.aabb_size_z).length() * 0.5f;
+	// The mesh's own box: RT_GeometryData's is the vertex decode range, 1 m for a mesh that isn't compressed.
+	const AABB copy_box = mesh_storage->mesh_surface_get_aabb(p_pending.mesh_surface);
+	const Vector3 surf_center = copy_box.get_center();
+	const float surf_radius = float(copy_box.size.length()) * 0.5f;
 	const Vector3 cull_eye = cull ? state->cull_band_camera.origin : Vector3();
 	// The offscreen cull and the level of a record at p_world, as multimesh_tlas_records.glsl has them too.
 	auto record_culled = [&](const Transform3D &p_world) {
@@ -13890,7 +13896,7 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 					const RTMeshGroupEntry *group = groups && groups->parts[g].size() > 1 ? &groups->entries[g] : nullptr;
 					const uint32_t members = group ? group->geometries.size() : 1u;
 					RTSurfaceData *single = group ? nullptr : bone_part_surfaces[groups ? groups->parts[g][0] : g];
-					const uint32_t facing_flags = _push_tlas_instance(part_world, group ? group->blas : single->blas, p_pending.key, p_pending.transparent, p_pending.raster_mirror);
+					const uint32_t facing_flags = _push_tlas_instance(part_world, group ? group->blas : single->blas, RenderRaytracing::RTInstanceBounds(part_world, copy_box), p_pending.key, p_pending.transparent, p_pending.raster_mirror);
 					for (uint32_t m = 0; m < members; m++) {
 						RT_GeometryData geom = group ? group->geometries[m] : single->geometry;
 						RTGeometrySources sources = group ? group->sources[m] : single->sources;
@@ -13967,7 +13973,7 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 			geom.instance_data_layout = p_instance_data.layout;
 			sources.instance_data = p_instance_data.source;
 		}
-		const uint32_t facing_flags = _push_tlas_instance(world, record_surf->blas, p_pending.key, p_pending.transparent, p_pending.raster_mirror);
+		const uint32_t facing_flags = _push_tlas_instance(world, record_surf->blas, RenderRaytracing::RTInstanceBounds(world, copy_box), p_pending.key, p_pending.transparent, p_pending.raster_mirror);
 		RT_ROW_SITE(7);
 		_push_tlas_entry(geom, sources, facing_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha, motion_index, p_pending.material_slot);
 		if (counted) {
@@ -14439,19 +14445,20 @@ void RTTlasBuilder::_push_cage_instances(const RenderRaytracing::RTCageSurface &
 		geom.instance_data_address = p_instance_data_address;
 		geom.instance_data_layout = p_instance_data->layout;
 	}
-	const uint32_t facing_flags = _push_tlas_instance(p_transform, p_cage.rigid_blas, p_key, p_transparent, p_raster_mirror);
+	const uint32_t facing_flags = _push_tlas_instance(p_transform, p_cage.rigid_blas, RenderRaytracing::RTInstanceBounds(p_transform, p_cage.rest_aabb), p_key, p_transparent, p_raster_mirror);
 	RT_ROW_SITE(11);
 	_push_tlas_entry(geom, sources, facing_flags, p_mat_data, p_material_flags, p_layers, p_uniforms_ofs, p_instance_alpha, p_motion_index, p_material_slot);
 }
 
 // Custom index is the first per-geometry entry; push the instance before its entries.
 // Returns the per-instance geometry flags of its entries; p_raster_mirror is the mirror flag the rasterizer culls the instance with.
-uint32_t RTTlasBuilder::_push_tlas_instance(const Transform3D &p_transform, RID p_blas, const RTSurfaceGroupKey &p_key, bool p_transparent, bool p_raster_mirror) {
+uint32_t RTTlasBuilder::_push_tlas_instance(const Transform3D &p_transform, RID p_blas, const RenderRaytracing::RTInstanceBounds &p_bounds, const RTSurfaceGroupKey &p_key, bool p_transparent, bool p_raster_mirror) {
 	const RTTriangleFacing facing = rt_triangle_facing(p_key.cull_mode, p_raster_mirror, p_transform.basis.determinant() < 0, preserve_front_facing);
 	RenderRaytracing::RTInstanceArrays &instances = rt.tlas_instances;
 	instances.transforms.push_back(p_transform);
 	instances.blass.push_back(p_blas);
 	instances.custom_indices.push_back(rt.geometry_data.size());
+	instances.bounds.push_back(p_bounds);
 	instances.sbt_offsets.push_back(p_key.sbt_offset);
 	instances.flags.push_back(_rt_tlas_flags(p_key, facing));
 	instances.masks.push_back(p_key.tlas_mask);
@@ -14699,8 +14706,7 @@ void RenderRaytracing::_apply_tiny_far_cull(RTViewportState *p_state, RTPersiste
 	for (uint32_t i = kept; i < count; i++) {
 		base[i] = 0;
 	}
-	const uint32_t rows_end = p_persistent ? p_persistent->rows_end : 0;
-	const Vector3 eye = p_state->tiny_cull_eye;
+	const Vector3 eye = p_state->tiny_cull_eye + trace_origin;
 	const float tan_cull = p_state->tiny_cull_tan;
 	const float stretch = p_state->tiny_cull_stretch;
 	for (uint32_t i = 0; i < count; i++) {
@@ -14711,26 +14717,13 @@ void RenderRaytracing::_apply_tiny_far_cull(RTViewportState *p_state, RTPersiste
 		if (!e.blas.is_valid() || (own & RT_VIS_BIT) == 0 || (own & RT_MASK_TRANSPARENT) != 0) {
 			continue;
 		}
-		const RT_GeometryData *g = nullptr;
-		if (p_persistent && e.id < rows_end) {
-			g = e.id < p_persistent->rows.size() ? &p_persistent->rows[e.id] : nullptr;
-		} else {
-			const uint32_t row = e.id - rows_end;
-			g = row < geometry_data.size() ? &geometry_data[row] : nullptr;
-		}
-		if (!g) {
+		// Of the entry's whole BLAS: a merged MultiMesh is as large as all its copies, not one.
+		const RTInstanceBounds &bounds = i < persistent_end ? p_persistent->tlas_bounds[i] : tlas_instances.bounds[i - persistent_end];
+		if (!(bounds.radius > 0.0f) || !Math::is_finite(bounds.radius)) {
 			continue;
 		}
-		const Vector3 size(g->aabb_size_x, g->aabb_size_y, g->aabb_size_z);
-		const float local_radius = size.length() * 0.5f;
-		if (!(local_radius > 0.0f) || !Math::is_finite(local_radius)) {
-			continue;
-		}
-		const Basis &b = e.transform.basis;
-		const float scale = MAX(b.get_column(0).length(), MAX(b.get_column(1).length(), b.get_column(2).length()));
-		const Vector3 center = e.transform.xform(Vector3(g->aabb_pos_x, g->aabb_pos_y, g->aabb_pos_z) + size * 0.5f);
-		const float radius = local_radius * scale * stretch;
-		const float distance = center.distance_to(eye);
+		const float radius = bounds.radius * stretch;
+		const float distance = bounds.center.distance_to(eye);
 		// Hysteresis on slots that persist: an entry leaves the lane only past 1.25 times the threshold.
 		const bool want = radius < tan_cull * (on_lane && i < persistent_end ? 1.25f : 1.0f) * distance;
 		if (want != on_lane) {
