@@ -6911,6 +6911,19 @@ bool rt_shadow_call_candidate(uint p_index) {
 	ps.next_ray_dir = vec3(0.0, 0.0, 1.0);
 	path_pack(payload, ps);
 
+#ifdef RT_CUSTOM_HIT_GROUP
+	// The fragment outputs the any-hit reads, as raytracing_custom_globals_inc.glsl starts them: globals last the whole
+	// call, and what the candidate before wrote (a discard's zero alpha) would stay for one that doesn't write it.
+	albedo = vec3(1.0);
+	alpha = 1.0;
+	premul_alpha = 1.0;
+	alpha_scissor_threshold = -1.0;
+	metallic = 0.0;
+	specular = 0.5;
+	backlight = vec3(0.0);
+	transmission = 0.0;
+	ior = 0.0;
+#endif
 	rt_call_result = RT_SHADOW_CALL_ACCEPT;
 	rt_shadow_any_hit();
 	rt_shadow_call.throughput = path_unpack(payload).throughput;
