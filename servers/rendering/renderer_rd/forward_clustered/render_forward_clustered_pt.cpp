@@ -703,11 +703,13 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// runs long enough for the system's watchdog to reset the device (Windows TDR after 2 s: VK_ERROR_DEVICE_LOST).
 		// Unreal's path tracer splits its dispatches the same way (r.PathTracing.DispatchSize), and Cycles' render
 		// scheduler sizes each kernel launch in samples from the time the last ones took. Each dispatch is a band of
-		// rows (raytracing_common_inc.glsl, RTLaunchBand); where one row's samples alone are too many (a dense volume
-		// at many samples a pixel), a run of each pixel's samples, the runs adding up in the output image's running
-		// mean, one raytracing list each so the next run waits for the last. The cap is the samples that fit
-		// rendering/pathtracing/max_dispatch_time_ms at the cost measured on the last frames (GPU timestamps), never
-		// above rendering/pathtracing/max_samples_per_dispatch, and small until a cost is measured.
+		// rows (raytracing_common_inc.glsl, RTLaunchBand); where the frame's samples are too many, runs of each pixel's
+		// samples, the runs adding up in the output image's running mean, one raytracing list each so the next run
+		// waits for the last. The cap is the samples that fit rendering/pathtracing/max_dispatch_time_ms at the cost
+		// measured on the last frames (GPU timestamps), never above rendering/pathtracing/max_samples_per_dispatch.
+		// A small dispatch takes one sample's latency times the samples each invocation traces in turn, however few its
+		// pixels: so a run holds as few samples as the cap allows and a dispatch as many pixels (one sample of every pixel
+		// first, as Cycles' path states and Unreal's passes each hold one sample).
 		// Dynamic resolution (RendererViewport::_update_dynamic_resolution()): the frame is traced at its render size, in
 		// the top left of buffers kept at the internal size (as Unreal's view rect in its buffer extent); the upscaler
 		// reads that part (DLSS's input subrect). The reservoirs that outlive the frame stay on the internal size's grid
@@ -722,14 +724,14 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		static const String trace_begin_name = "PT Trace Begin";
 		// sample_end of the radiance cache's resolve dispatch (RT_LAUNCH_RC_RESOLVE, raytracing_common_inc.glsl).
 		static constexpr uint32_t RT_LAUNCH_RC_RESOLVE = 0xfffffffeu;
-		static const String trace_end_name = "PT Trace End "; // followed by the samples traced
+		static const String trace_end_name = "PT Trace End "; // followed by the samples traced and the content's first trace (content_change_trace)
 		// Cost per sample (ns) measured on an earlier frame; 0 until one is.
 		static double ns_per_sample = 0.0;
 		// The cost is measured a few frames late, so it cannot see geometry that joins the trace now (a surface leaving
 		// its pending state, hair coming into a close-up): a cost per sample past the cap's 20x margin under the
 		// watchdog makes dispatches sized at the old cost run past 2 s. A sharp rise in
-		// the TLAS's primitives counts as a new, unmeasured cost (the small first cap) until a trace made after it has
-		// been timed (timestamps come back up to the frames in flight late: 8 traces later is safe), as Cycles'
+		// the TLAS's primitives counts as a new, unmeasured cost (the small first cap) until a trace made since has
+		// been timed (the timestamp's name says which content it timed, so the first of the new one counts), as Cycles'
 		// scheduler restarts small after a scene change.
 		// A new pipeline counts the same: a variant swap (flags) or a background rebuild that brings custom hit
 		// groups in (water, terrain: several times the standard group's cost a hit) changes the cost a sample at
@@ -753,7 +755,6 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			content_pipeline = rt_pipeline;
 			content_flags = rt_flags;
 		}
-		const bool measured_after_change = traces > content_change_trace + 8;
 		{
 			RD *rd = RD::get_singleton();
 			// The last finished frame's trace (its timestamps come back a few frames late), the latest cost rather
@@ -763,11 +764,12 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			for (uint32_t i = 0; i < count; i++) {
 				const String name = rd->get_captured_timestamp_name(i);
 				if (name == trace_begin_name) {
-					begin_ns = measured_after_change ? rd->get_captured_timestamp_gpu_time(i) : 0;
+					begin_ns = rd->get_captured_timestamp_gpu_time(i);
 				} else if (begin_ns > 0 && name.begins_with(trace_end_name)) {
 					const uint64_t end_ns = rd->get_captured_timestamp_gpu_time(i);
-					const int64_t traced = name.substr(trace_end_name.length()).to_int();
-					if (end_ns > begin_ns && traced > 0) {
+					const int64_t traced = name.get_slicec(' ', 3).to_int();
+					const uint64_t content = (uint64_t)name.get_slicec(' ', 4).to_int();
+					if (end_ns > begin_ns && traced > 0 && content == content_change_trace) {
 						ns_per_sample = double(end_ns - begin_ns) / double(traced);
 					}
 					begin_ns = 0;
@@ -777,10 +779,11 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		const uint64_t spp = (uint64_t)MAX(p_render_data->environment.is_valid() ? RendererEnvironmentStorage::get_singleton()->environment_get_pathtracing_samples_per_pixel(p_render_data->environment) : 1, 1);
 		const uint64_t width = (uint64_t)MAX(rt_size.width, 1);
 		const uint64_t height = (uint64_t)MAX(rt_size.height, 1);
-		// Unmeasured: 16384 samples (8.5 rows of a 1080p frame at one sample a pixel; 262144 before 9 Dec, two rows at
-		// 64 samples a pixel), under the watchdog up to 120 us a sample; a few frames of many small dispatches until
-		// the cost is known.
-		uint64_t cap = ns_per_sample > 0.0 ? uint64_t(MAX(max_dispatch_ns / ns_per_sample, 1.0)) : uint64_t(16384);
+		// Unmeasured: a sample for each invocation the device keeps in flight, which grows with the GPU (196608 on an RTX
+		// 4090, under the watchdog up to 10 us a sample there); 16384 where the driver does not say. For the few frames
+		// until the cost is known.
+		static const uint64_t first_cap = MAX(RD::get_singleton()->limit_get(RD::LIMIT_CONCURRENT_INVOCATIONS), (uint64_t)16384);
+		uint64_t cap = ns_per_sample > 0.0 ? uint64_t(MAX(max_dispatch_ns / ns_per_sample, 1.0)) : first_cap;
 		cap = CLAMP(cap, (uint64_t)4096, max_samples);
 		// Runs of samples need the pixel's work around its samples to be its own (raygen): not with indirect light
 		// reuse's reservoir or a co-tenant's depth composite, which traces as bands of whole pixels.
@@ -788,7 +791,8 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// frame, then the others read it; each pass is its own raytracing list so the second waits for the first.
 		const bool orca = RenderRaytracing::orca_wanted(rt_flags) && rt_state->radiance_cache_has_orca && rt_state->radiance_cache_buffer.is_valid();
 		const bool split_samples = !orca && (rt_flags & (SceneShaderRaytracing::RT_FLAG_INDIRECT_REUSE_ENABLED | SceneShaderRaytracing::RT_FLAG_DEPTH_COMPOSITE_ENABLED)) == 0;
-		const uint64_t run_samples = (split_samples && width * spp > cap) ? MAX(cap / width, (uint64_t)1) : spp;
+		// Runs of as few samples as the cap allows: the whole frame's pixels each take one before any takes a second.
+		const uint64_t run_samples = (split_samples && width * height * spp > cap) ? CLAMP(cap / (width * height), (uint64_t)1, spp) : spp;
 		const uint32_t band_rows = (uint32_t)CLAMP(cap / (width * run_samples), (uint64_t)1, height);
 		const RID hit_sbt = raytracing->get_shader()->get_hit_sbt(rt_flags);
 		// BERLENGA_PT_DISPATCH_LOG=1: how each trace was cut into dispatches and the cost it was sized at, to tell a
@@ -953,7 +957,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 				RD::get_singleton()->raytracing_list_end();
 			}
 		}
-		RD::get_singleton()->capture_timestamp(trace_end_name + itos(int64_t(width * height * spp)));
+		RD::get_singleton()->capture_timestamp(trace_end_name + itos(int64_t(width * height * spp)) + " " + itos(int64_t(content_change_trace)));
 
 		// Indirect light reuse (raytracing_indirect_reuse_inc.glsl): the trace left each pixel's initial reservoir;
 		// a temporal pass resamples it with last frame's, a pair pass traces the paired spatial shifts, then a spatial
@@ -1365,6 +1369,7 @@ bool RenderForwardClusteredPT::_setup_rt() {
 }
 
 void RenderForwardClusteredPT::_record_rt_captures(const RenderDataRD *p_render_data, uint32_t p_rt_flags, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index) {
+	FrameCpuStats::pass("RT Capture Plan");
 	raytracing->prepare_vertex_captures(p_render_data, p_rt_flags, rt_capture_requests);
 	_update_rt_capture_preloads();
 	if (rt_capture_requests.is_empty()) {

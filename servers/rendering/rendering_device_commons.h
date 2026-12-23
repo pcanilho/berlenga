@@ -1213,6 +1213,9 @@ public:
 		LIMIT_METALFX_TEMPORAL_SCALER_MIN_SCALE = 46,
 		LIMIT_METALFX_TEMPORAL_SCALER_MAX_SCALE,
 		LIMIT_MAX_SHADER_VARYINGS,
+		// Invocations the device keeps in flight at once (multiprocessors x resident subgroups x subgroup size), 0 when
+		// the driver does not say.
+		LIMIT_CONCURRENT_INVOCATIONS,
 	};
 
 	enum Features {

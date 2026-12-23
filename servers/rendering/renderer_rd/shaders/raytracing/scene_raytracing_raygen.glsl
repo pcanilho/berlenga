@@ -1844,6 +1844,11 @@ void main() {
 	// after them with the last.
 	const uint sample_begin = rt_launch_band.sample_end == 0u ? 0u : min(rt_launch_band.sample_begin, samples_per_pixel);
 	const uint sample_end = rt_launch_band.sample_end == 0u ? samples_per_pixel : min(rt_launch_band.sample_end, samples_per_pixel);
+	if (sample_begin == sample_end) {
+		// A run past this pipeline's samples: the frame asked for more than the variant still in use holds (a new sample
+		// count's variant is building). The last run that traced has done the pixel's closing work.
+		return;
+	}
 	const bool first_run = sample_begin == 0u;
 	const bool last_run = sample_end == samples_per_pixel;
 
