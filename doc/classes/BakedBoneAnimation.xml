@@ -23,6 +23,7 @@
 		    mm.apply_root_motion(last_time, mm.animation_time)
 		    last_time = mm.animation_time
 		[/codeblock]
+		The import of a 3D scene can bake it too: in the [b]Advanced Import Settings[/b] dialog, select the skinned mesh's node and turn on [b]Crowd Animation > Bake[/b]. It bakes the scene's animations, or those of an animation library made for the same skeleton, to a file of their own on every import.
 		Up to 4 weights per vertex are used.
 	</description>
 	<tutorials>

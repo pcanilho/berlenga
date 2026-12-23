@@ -90,7 +90,6 @@ So the only new GPU code is the provider pass; everything downstream is shared a
 
 - Skipping off-screen instances in the provider pass (it needs the cull first; per bone it is a handful of loads).
 - More than 4 weights per vertex (the instance-bone shader path reads 4).
-- Editor import option for the bake (it is a script call today).
 - Expanded path-traced MultiMeshes (above `multimesh_merged_blas_max_triangles`) read the CPU mirror, which the GPU pass
   does not fill; merged ones refit from the GPU buffer.
 
@@ -175,6 +174,22 @@ So the pose stays on the GPU and the placement on the CPU, where the game needs 
 Check: placement by root motion times the in-place matrices equals the bake with the motion left in, within 1e-6 over
 every frame of looping, ping-pong and held clips, with the track on a bone and on a node; 40 small steps equal one large
 one within 5e-6 (`tests/scene/test_baked_bone_animation.cpp`). 1,024 blended instances take 1.5 ms on the cloud CPU.
+
+## Import option (23 Dec)
+
+Unreal's [AnimBank](https://dev.epicgames.com/documentation/en-us/unreal-engine/python-api/class/AnimBank) (5.8) is an asset
+that names a skinned mesh and a list of sequences, built by the editor and read by the instanced component. Here a glTF
+import already has both, and already saves meshes and animations to files of their own, so the bake is one more of those:
+
+- Advanced Import Settings, on a skinned mesh's node, `crowd_animation/`: `bake`, `save_path` (`.res`, kept by uid as
+  the other saved files), `animation_library` (clips from another file for the same skeleton; else the scene's own),
+  `animations` (empty: all but RESET), `fps`, `root_motion_track`.
+- It runs after the scene is packed and saved, since it poses the skeleton, and rebakes on every reimport; an open
+  scene that plays the file takes the new bake.
+- A clip that doesn't exist or no save path is an import error for the bake alone: the scene still imports.
+
+Check (headless editor import of a glTF): the file equals a bake by script from the imported scene within 3e-7, with
+the scene's clips, with root motion and with an external library; a reimport gives the same bytes and the same uid.
 
 ## Results (bench `docs/bench/crowds`, CPU Vulkan (lavapipe), 640x360, sun with 4 shadow splits)
 

@@ -56,6 +56,7 @@
 #include "scene/resources/3d/sphere_shape_3d.h"
 #include "scene/resources/3d/world_boundary_shape_3d.h"
 #include "scene/resources/animation.h"
+#include "scene/resources/baked_bone_animation.h"
 #include "scene/resources/bone_map.h"
 #include "scene/resources/packed_scene.h"
 #include "scene/resources/physics_material.h"
@@ -1859,6 +1860,10 @@ Node *ResourceImporterScene::_post_fix_node(Node *p_node, Node *p_root, HashMap<
 	if (Object::cast_to<ImporterMeshInstance3D>(p_node)) {
 		ImporterMeshInstance3D *mi = Object::cast_to<ImporterMeshInstance3D>(p_node);
 
+		if (bool(node_settings.get("crowd_animation/bake", false))) {
+			mi->set_meta(CROWD_ANIMATION_META, node_settings); // Baked once the scene is complete and saved.
+		}
+
 		if (node_settings.has("mesh_instance/layers")) {
 			mi->set_layer_mask(node_settings["mesh_instance/layers"]);
 		}
@@ -2233,6 +2238,14 @@ void ResourceImporterScene::get_internal_import_options(InternalImportCategory p
 			r_options->push_back(ImportOption(PropertyInfo(Variant::INT, "mesh_instance/visibility_range_fade_mode", PROPERTY_HINT_ENUM, "Disabled,Self,Dependencies"), GeometryInstance3D::VISIBILITY_RANGE_FADE_DISABLED));
 			r_options->push_back(ImportOption(PropertyInfo(Variant::INT, "mesh_instance/cast_shadow", PROPERTY_HINT_ENUM, "Off,On,Double-Sided,Shadows Only,Self Shadowing"), GeometryInstance3D::SHADOW_CASTING_SETTING_ON));
 
+			r_options->push_back(ImportOption(PropertyInfo(Variant::BOOL, "crowd_animation/bake", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_DEFAULT | PROPERTY_USAGE_UPDATE_ALL_IF_MODIFIED), false));
+			r_options->push_back(ImportOption(PropertyInfo(Variant::STRING, "crowd_animation/save_path", PROPERTY_HINT_SAVE_FILE, "*.res,*.tres"), ""));
+			r_options->push_back(ImportOption(PropertyInfo(Variant::STRING, "crowd_animation/fallback_path", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NO_EDITOR), ""));
+			r_options->push_back(ImportOption(PropertyInfo(Variant::OBJECT, "crowd_animation/animation_library", PROPERTY_HINT_RESOURCE_TYPE, AnimationLibrary::get_class_static()), Variant()));
+			r_options->push_back(ImportOption(PropertyInfo(Variant::PACKED_STRING_ARRAY, "crowd_animation/animations"), PackedStringArray()));
+			r_options->push_back(ImportOption(PropertyInfo(Variant::FLOAT, "crowd_animation/fps", PROPERTY_HINT_RANGE, "1,120,1"), 30.0f));
+			r_options->push_back(ImportOption(PropertyInfo(Variant::STRING, "crowd_animation/root_motion_track"), ""));
+
 			// Decomposition
 			Ref<MeshConvexDecompositionSettings> decomposition_default = Ref<MeshConvexDecompositionSettings>();
 			decomposition_default.instantiate();
@@ -2361,6 +2374,13 @@ bool ResourceImporterScene::get_internal_option_visibility(InternalImportCategor
 			const bool generate_physics =
 					p_options.has("generate/physics") &&
 					p_options["generate/physics"].operator bool();
+
+			if (p_option == "crowd_animation/bake") {
+				return _scene_import_type == "PackedScene";
+			}
+			if (p_option.begins_with("crowd_animation/")) {
+				return p_options.has("crowd_animation/bake") && bool(p_options["crowd_animation/bake"]);
+			}
 
 			if (p_option.contains("physics/")) {
 				// Show if need to generate collisions.
@@ -3145,6 +3165,67 @@ static Error convert_path_to_uid(ResourceUID::ID p_source_id, const String &p_ha
 	return OK;
 }
 
+void ResourceImporterScene::_take_crowd_animations(Node *p_node, LocalVector<Pair<ObjectID, Dictionary>> &r_bakes) {
+	if (p_node->has_meta(CROWD_ANIMATION_META)) {
+		r_bakes.push_back(Pair<ObjectID, Dictionary>(p_node->get_instance_id(), p_node->get_meta(CROWD_ANIMATION_META)));
+		p_node->remove_meta(CROWD_ANIMATION_META);
+	}
+	for (int i = 0; i < p_node->get_child_count(); i++) {
+		_take_crowd_animations(p_node->get_child(i), r_bakes);
+	}
+}
+
+// Bakes the animations of a skinned mesh for MultiMesh crowds (BakedBoneAnimation) into a file of its own. Poses the
+// scene, so it runs after the scene is saved.
+Error ResourceImporterScene::_save_crowd_animation(Node *p_scene, MeshInstance3D *p_mesh_instance, const Dictionary &p_settings) {
+	const String save_path = p_settings["crowd_animation/save_path"];
+	const String res_path = ResourceUID::ensure_path(save_path);
+	ERR_FAIL_COND_V_MSG(!res_path.is_resource_file(), ERR_FILE_BAD_PATH, vformat("The crowd animation of \"%s\" needs a save path (*.res or *.tres).", p_mesh_instance->get_name()));
+
+	AnimationPlayer *player = nullptr;
+	Ref<AnimationLibrary> library = p_settings["crowd_animation/animation_library"];
+	if (library.is_valid()) {
+		player = memnew(AnimationPlayer);
+		p_scene->add_child(player);
+		player->add_animation_library(StringName(), library);
+	} else {
+		const TypedArray<Node> players = p_scene->find_children("*", AnimationPlayer::get_class_static());
+		ERR_FAIL_COND_V_MSG(players.is_empty(), ERR_UNCONFIGURED, vformat("The crowd animation of \"%s\" has no animations: the scene has no AnimationPlayer and no animation library is set.", p_mesh_instance->get_name()));
+		player = Object::cast_to<AnimationPlayer>(players[0]);
+	}
+	player->set_root_motion_track(NodePath(String(p_settings["crowd_animation/root_motion_track"])));
+
+	PackedStringArray clips = p_settings["crowd_animation/animations"];
+	if (clips.is_empty()) {
+		LocalVector<StringName> names;
+		player->get_animation_list(&names);
+		for (const StringName &name : names) {
+			if (name != SceneStringName(RESET)) {
+				clips.push_back(name);
+			}
+		}
+	}
+
+	// An open scene that plays the bake takes the new one.
+	Ref<BakedBoneAnimation> baked = ResourceCache::get_ref(res_path);
+	if (baked.is_null()) {
+		baked.instantiate();
+	}
+	Error err = baked->bake(p_mesh_instance, player, clips, p_settings["crowd_animation/fps"]);
+	if (library.is_valid()) {
+		memdelete(player);
+	}
+	ERR_FAIL_COND_V_MSG(err != OK, err, vformat("Baking the crowd animation of \"%s\" failed.", p_mesh_instance->get_name()));
+
+	baked->set_path(res_path, true);
+	err = ResourceSaver::save(baked, res_path, res_path.has_extension("res") ? ResourceSaver::FLAG_COMPRESS : ResourceSaver::FLAG_NONE);
+	ERR_FAIL_COND_V_MSG(err != OK, err, vformat("Saving the crowd animation to \"%s\" failed.", res_path));
+	if (save_path.begins_with("uid://")) {
+		ResourceSaver::set_uid(res_path, ResourceUID::get_singleton()->text_to_id(save_path));
+	}
+	return OK;
+}
+
 Error ResourceImporterScene::_check_resource_save_paths(ResourceUID::ID p_source_id, const String &p_hash_suffix, const Dictionary &p_data) {
 	for (const KeyValue<Variant, Variant> &kv : p_data) {
 		Dictionary settings = kv.value;
@@ -3153,6 +3234,11 @@ Error ResourceImporterScene::_check_resource_save_paths(ResourceUID::ID p_source
 			String to_hash = kv.key.operator String() + p_hash_suffix;
 			Error ret = convert_path_to_uid(p_source_id, to_hash, settings, "save_to_file/path", "save_to_file/fallback_path");
 			ERR_FAIL_COND_V_MSG(ret != OK, ret, vformat("Resource save path %s not valid. Ensure parent directory has been created.", settings.has("save_to_file/path")));
+		}
+
+		if (bool(settings.get("crowd_animation/bake", false)) && settings.has("crowd_animation/save_path")) {
+			Error ret = convert_path_to_uid(p_source_id, kv.key.operator String() + p_hash_suffix, settings, "crowd_animation/save_path", "crowd_animation/fallback_path");
+			ERR_FAIL_COND_V_MSG(ret != OK, ret, vformat("Crowd animation save path %s not valid. Ensure parent directory has been created.", settings["crowd_animation/save_path"]));
 		}
 
 		if (settings.has("slices/amount")) {
@@ -3239,6 +3325,13 @@ Error ResourceImporterScene::import(ResourceUID::ID p_source_id, const String &p
 
 	if (subresources.has("animations")) {
 		err = _check_resource_save_paths(p_source_id, "a", subresources["animations"]);
+		if (err != OK) {
+			return err;
+		}
+	}
+
+	if (subresources.has("nodes")) {
+		err = _check_resource_save_paths(p_source_id, "n", subresources["nodes"]);
 		if (err != OK) {
 			return err;
 		}
@@ -3355,6 +3448,9 @@ Error ResourceImporterScene::import(ResourceUID::ID p_source_id, const String &p
 
 	scene = _generate_meshes(scene, mesh_data, gen_lods, create_shadow_meshes, LightBakeMode(light_bake_mode), lightmap_texel_size, src_lightmap_cache, mesh_lightmap_caches);
 
+	LocalVector<Pair<ObjectID, Dictionary>> crowd_animations;
+	_take_crowd_animations(scene, crowd_animations);
+
 	if (mesh_lightmap_caches.size()) {
 		Ref<FileAccess> f = FileAccess::open(p_source_file + ".unwrap_cache", FileAccess::WRITE);
 		if (f.is_valid()) {
@@ -3456,6 +3552,12 @@ Error ResourceImporterScene::import(ResourceUID::ID p_source_id, const String &p
 		err = ResourceSaver::save(packer, p_save_path + ".scn", flags); //do not take over, let the changed files reload themselves
 		ERR_FAIL_COND_V_MSG(err != OK, err, "Cannot save scene to file '" + p_save_path + ".scn'.");
 		EditorInterface::get_singleton()->make_scene_preview(p_source_file, scene, 1024);
+		for (const Pair<ObjectID, Dictionary> &E : crowd_animations) {
+			MeshInstance3D *mesh_instance = ObjectDB::get_instance<MeshInstance3D>(E.first); // An import script may have removed it.
+			if (mesh_instance && _save_crowd_animation(scene, mesh_instance, E.second) != OK) {
+				EditorNode::add_io_error(vformat(TTR("Couldn't bake the crowd animation of \"%s\" (see the output for why)."), mesh_instance->get_name()));
+			}
+		}
 	} else if (_scene_import_type == "ArrayMesh") {
 		_save_scene_as_single_mesh(p_source_file, p_save_path, scene, p_options, flags);
 	} else if (_scene_import_type == "MeshLibrary") {
