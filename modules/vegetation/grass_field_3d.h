@@ -358,8 +358,10 @@ private:
 		MultiMeshInstance3D *mmi = nullptr;
 		uint32_t generation = 0;
 		float built_near = 0.0f; // Holds every blade kept at this distance or farther.
+		uint64_t wanted = 0; // tile_stamp of the last update that kept it.
 	};
 	HashMap<Vector3i, RingTile> ring_tiles;
+	uint64_t tile_stamp = 0; // Counts ring and shell updates.
 	bool blade_shadows_on = true; // rendering/vegetation/grass_cast_shadows as last applied
 	int _blade_shadows(int p_level) const; // A GeometryInstance3D::ShadowCastingSetting
 	void _follow_blade_shadows();
@@ -543,6 +545,7 @@ private:
 		MeshInstance3D *mi = nullptr;
 		uint32_t generation = 0;
 		int cells = 0; // Columns a side.
+		uint64_t wanted = 0; // tile_stamp of the last update that kept it.
 	};
 	HashMap<Vector2i, ShellTile> shell_tiles;
 	Ref<ShaderMaterial> shell_material;
