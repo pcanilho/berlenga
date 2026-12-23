@@ -69,7 +69,8 @@ aggregates only where the pieces are at a pixel. So no leaf is dropped before 5 
 
 - **Leaves.** A leaf can be drawn from its own blade, its flat copy or its simple twin, each whole, without midribs (half
   the triangles) or as a diamond of the same area. The error of each is measured: the farthest any corner of one drawing
-  lies from the other's surface, on 48 leaves of the tree, the 90th percentile. Each error takes the cheapest drawing
+  lies from the other's surface, on 48 leaves of the tree, the 90th percentile (so
+  one leaf in ten may move a little more than its level says). Each error takes the cheapest drawing
   within it. A level is made where it saves a third or more, lies 1.5 times farther out than the one before, and leaves
   out a triangle for every two vertices it adds. Without the last a rowan's leaflets as diamonds doubled its vertices
   (57 to 112 MB). A level that drops leaves takes another drawing only if it has no more vertices than the leaf's twin.

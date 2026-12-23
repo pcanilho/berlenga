@@ -26774,6 +26774,7 @@ float TreeGenerator::_brush_coverage(const Builder &p_leaves, const LocalVector<
 
 // A leaf's blades (_add_blade(): base, rows of midrib and two margins, tip) with fewer triangles, every blade in its place:
 // p_shape 1 leaves out the midrib (half the triangles, on the blade's own vertices), 2 makes a diamond of the same area.
+// A curved close-up blade with three columns has another column order under the same counts: it comes here as its flat copy.
 // Other pieces (a rachis, a needle) are copied. The indices count from r_out's first vertex of the leaf where p_own is
 // false; where it is true (shape 1) they are p_src's own.
 void TreeGenerator::_reduce_blades(const Builder &p_src, const Vector4i &p_part, int p_shape, bool p_own, Builder &r_out) {
