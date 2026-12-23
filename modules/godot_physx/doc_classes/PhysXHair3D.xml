@@ -129,7 +129,7 @@
 			The share of the strands drawn at [member lod_end_distance] and beyond, each widened by its inverse.
 		</member>
 		<member name="lod_strands_per_pixel" type="float" setter="set_lod_strands_per_pixel" getter="get_lod_strands_per_pixel" default="16.0">
-			How many strands cross each pixel of the hair on average when it is small on screen. Beyond that, strands add cost and no detail, so the rest are left out and those drawn are widened (at least 1024 are kept). A close-up asks for more strands than the groom has and draws them all. The path tracer changes the count in a few large steps, one hair in the scene a frame, as each step builds a new acceleration structure. Hair with lying [member snow] or a [member render_material] with its own shader keeps every strand. [code]0[/code] turns this off. See also [method get_drawn_strand_count].
+			How many strands cross each pixel of the hair on average when it is small on screen, in the viewport that shows it largest. Beyond that, strands add cost and no detail, so the rest are left out and those drawn are widened (at least 1024 are kept). A close-up asks for more strands than the groom has and draws them all. The path tracer changes the count in a few large steps, one hair in the scene a frame, as each step builds a new acceleration structure. Hair with lying [member snow] or a [member render_material] with its own shader keeps every strand. [code]0[/code] turns this off. See also [method get_drawn_strand_count].
 		</member>
 		<member name="max_speed" type="float" setter="set_max_speed" getter="get_max_speed" default="12.0">
 			The fastest a point may move, in m/s, so a sudden jump of the head doesn't fling the hair.
@@ -156,7 +156,7 @@
 			Where a groomed strand runs straight, the strands are drawn (raster and path traced) through fewer of its points: Douglas-Peucker on the groomed strand, as Unreal Engine's groom decimation, keeping every point the strand would otherwise stray from by more than this share of [member root_width]. Below a strand's own width the drawn hair looks the same, with fewer triangles for the path tracer to refit and fewer vertices to shade. Every point still simulates. Wavy, curly and frizzy grooms keep most of their points. [code]0[/code]: every point is drawn.
 		</member>
 		<member name="simulating" type="bool" setter="set_simulating" getter="is_simulating" default="true">
-			When off, the strands hold their last pose relative to the head.
+			When off, the strands hold their last pose relative to the head, all of them drawn at any size and distance (see [member lod_enabled]).
 		</member>
 		<member name="snow" type="float" setter="set_snow" getter="get_snow" default="0.0">
 			How much snow lies on the hair: [code]0[/code] none, [code]1[/code] as much as [member snow_capacity] holds. It settles on the top layer, where no hair above shields it, and on the side the wind drives it at; each covered strand point carries a small white clump of crystals. Set by snowfall when [member weather_wetting] is on (snow is caught more slowly as the load fills), it melts above freezing and from the head's warmth, and the melt water wets the hair. Can be set directly.

@@ -1375,9 +1375,12 @@ void PhysXHair3D::_queue_step(bool p_last) {
 	step_pending = false;
 	const double delta = pending_delta;
 	pending_delta = 0.0;
-	if (built && solver != nullptr && is_inside_tree() && (simulating || first_step)) {
+	if (built && solver != nullptr && is_inside_tree() && (simulating || first_step || hold == HOLD_LAST_STEP)) {
 		first_step = false;
 		_step(delta);
+		if (hold == HOLD_LAST_STEP) {
+			hold = HOLD_STOP;
+		}
 	}
 }
 
@@ -1387,6 +1390,7 @@ void PhysXHair3D::_clear() {
 	}
 	pending_delta = 0.0;
 	first_step = false;
+	hold = HOLD_NONE;
 	if (shadow_instance) {
 		shadow_instance->queue_free();
 		shadow_instance = nullptr;
@@ -2061,9 +2065,14 @@ void PhysXHair3D::_step(double p_delta) {
 	// shrinking random share of the strands, down to lod_strand_ratio, widened to keep the hair's
 	// opacity. Strands far away are under a pixel, so fewer, wider ones look the same for less
 	// fill. Simulation and the path tracer keep every strand.
+	// Held hair (simulating off) runs no more steps to follow the cameras with: its last one draws every strand.
+	const bool lod = lod_enabled && simulating;
 	s.lod_keep = 1.0f;
-	if (lod_enabled && camera) {
-		const float d = camera->get_global_transform().origin.distance_to(xform.origin);
+	if (lod && camera) {
+		float d = camera->get_global_transform().origin.distance_to(xform.origin);
+		_for_each_view([&](const Camera3D *p_camera) {
+			d = MIN(d, (float)p_camera->get_global_transform().origin.distance_to(xform.origin));
+		});
 		const float t = lod_end_distance > lod_start_distance ? CLAMP((d - lod_start_distance) / (lod_end_distance - lod_start_distance), 0.0f, 1.0f) : (d >= lod_end_distance ? 1.0f : 0.0f);
 		s.lod_keep = Math::lerp(1.0f, lod_strand_ratio, t);
 	}
@@ -2081,14 +2090,21 @@ void PhysXHair3D::_step(double p_delta) {
 		}
 	}
 	const bool path_traced = pt_env.is_valid() && pt_env->is_pathtracing_enabled();
+	// The hair's sphere's diameter in pixels, in the view that shows it largest: a second viewport's (split screen, a
+	// mirror, a close-up) counts too.
+	float hair_px = 0.0f;
+	if (camera && render_instance) {
+		hair_px = _screen_size(camera, path_traced) * _view_pixels(camera);
+		_for_each_view([&](const Camera3D *p_camera) {
+			hair_px = MAX(hair_px, _screen_size(p_camera, path_traced) * _view_pixels(p_camera));
+		});
+	}
 	if (card_instance && card_first > 0) {
 		bool all_thick = false;
 		bool any_thick = false;
 		float px = 0.0f;
-		if (camera && render_instance && thick_width_max > 0.0f && !path_traced) {
-			const float view_h = MAX(get_viewport()->get_visible_rect().size.y, 1.0f);
-			const float size = MAX(_screen_size(camera), 1e-6f);
-			px = render_instance->get_global_transform().xform(hair_bounds).size.length() / (size * view_h);
+		if (camera && render_instance && thick_width_max > 0.0f && !path_traced && simulating) {
+			px = render_instance->get_global_transform().xform(hair_bounds).size.length() / MAX(hair_px, 1e-4f);
 			all_thick = thick_width_max / px <= (card_mode ? 2.1f : 2.0f);
 			any_thick = thick_width_min / px <= 2.0f;
 		}
@@ -2132,9 +2148,8 @@ void PhysXHair3D::_step(double p_delta) {
 	int drawn = groom_total;
 	int cells = HairStrandSolverGPU::DOM_CELLS;
 	float strand_scale = 1.0f;
-	if (lod_enabled && lod_strands_per_pixel > 0.0f && camera && render_instance && snow_look <= 0.0f && own_shader && groom_total > 0) {
+	if (lod && lod_strands_per_pixel > 0.0f && camera && render_instance && snow_look <= 0.0f && own_shader && groom_total > 0) {
 		const Transform3D to_world = render_instance->get_global_transform();
-		const float hair_px = _screen_size(camera, path_traced) * MAX(get_viewport()->get_visible_rect().size.y, 1.0f); // its sphere's diameter
 		const float diameter = MAX(to_world.xform(hair_bounds).size.length(), 1e-6f);
 		const float length_px = MAX(strand_mean_length * xform.basis.get_scale().x * hair_px / diameter, 1.0f);
 		const double wanted = lod_strands_per_pixel * 0.25 * Math::PI * hair_px * hair_px / length_px;
@@ -2539,8 +2554,14 @@ void PhysXHair3D::_notification(int p_what) {
 			if (built) {
 				_update_wetness(Engine::get_singleton()->is_editor_hint() ? 0.0 : get_process_delta_time());
 			}
-			if (built && solver != nullptr && (simulating || first_step)) {
-				pending_delta += simulating ? get_process_delta_time() : 0.0;
+			if (hold == HOLD_STOP) {
+				hold = HOLD_NONE;
+				if (solver != nullptr) {
+					solver->hold(); // stopped since the last frame: no motion vectors from the last step
+				}
+			}
+			if (built && solver != nullptr && (simulating || first_step || hold == HOLD_LAST_STEP)) {
+				pending_delta += simulating || hold == HOLD_LAST_STEP ? get_process_delta_time() : 0.0;
 				_watch_pose(POSED_BODY, collision_body);
 				_watch_pose(POSED_BINDING, binding_mesh);
 				if (!step_pending) {
@@ -2752,10 +2773,12 @@ Ref<ShaderMaterial> PhysXHair3D::get_render_material() const {
 }
 
 void PhysXHair3D::set_simulating(bool p_simulating) {
-	if (simulating && !p_simulating && solver != nullptr && built) {
-		solver->hold(); // the hair stops: no motion vectors from the last step
+	if (simulating == p_simulating) {
+		return;
 	}
 	simulating = p_simulating;
+	// One more step, with every strand, and then it stops.
+	hold = !simulating && solver != nullptr && built ? HOLD_LAST_STEP : HOLD_NONE;
 }
 
 bool PhysXHair3D::is_simulating() const {
@@ -3551,6 +3574,26 @@ int PhysXHair3D::get_card_count() const {
 	return card_count;
 }
 
+// Every other view of the hair: the cameras in use in the viewports that show its world.
+template <typename F>
+void PhysXHair3D::_for_each_view(F p_each) const {
+	const Ref<World3D> world = get_world_3d();
+	if (world.is_null() || render_instance == nullptr) {
+		return;
+	}
+	for (const Camera3D *camera : world->get_cameras()) {
+		if (camera->is_current() && (camera->get_cull_mask() & render_instance->get_layer_mask())) {
+			p_each(camera);
+		}
+	}
+}
+
+// The view's height in the pixels it is shown at: get_visible_rect() is the 2D size, which the window's content scale stretches.
+float PhysXHair3D::_view_pixels(const Camera3D *p_camera) {
+	const Viewport *viewport = p_camera->get_viewport();
+	return MAX(viewport->get_visible_rect().size.y * viewport->get_stretch_transform().get_scale().y, 1.0f);
+}
+
 // The hair's bounding sphere's diameter over the camera's view height (Unreal's screen size). By its depth in the
 // view, or p_by_distance: the same whichever way the camera looks, for hair that rays also meet out of view.
 float PhysXHair3D::_screen_size(const Camera3D *p_camera, bool p_by_distance) const {
@@ -3561,7 +3604,12 @@ float PhysXHair3D::_screen_size(const Camera3D *p_camera, bool p_by_distance) co
 		return diameter * 0.5f * proj.columns[1][1];
 	}
 	const Vector3 to_hair = p_camera->get_global_transform().affine_inverse().xform(box.get_center());
-	const float z = MAX(p_by_distance ? to_hair.length() : -to_hair.z, 1e-3f);
+	// Nothing in view has a depth below its distance times the cosine at the view's corner: hair beside or behind the
+	// camera is no larger than it would be there.
+	const float corner_x = (1.0f + Math::abs(proj.columns[2][0])) / proj.columns[0][0];
+	const float corner_y = (1.0f + Math::abs(proj.columns[2][1])) / proj.columns[1][1];
+	const float least = to_hair.length() / Math::sqrt(1.0f + corner_x * corner_x + corner_y * corner_y);
+	const float z = MAX(p_by_distance ? (float)to_hair.length() : MAX(-(float)to_hair.z, least), 1e-3f);
 	return diameter * 0.5f * proj.columns[1][1] / z;
 }
 

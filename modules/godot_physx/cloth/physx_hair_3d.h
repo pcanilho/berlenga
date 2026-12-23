@@ -79,6 +79,13 @@ class PhysXHair3D : public Node3D {
 	Ref<ShaderMaterial> render_material;
 
 	bool simulating = true;
+	// Switched off, the hair takes one more step, with every strand, and the frame after that it has stopped.
+	enum Hold {
+		HOLD_NONE,
+		HOLD_LAST_STEP,
+		HOLD_STOP,
+	};
+	Hold hold = HOLD_NONE;
 	int substeps = 4;
 	float damping = 0.08f;
 	float global_stiffness = 0.1f;
@@ -165,6 +172,9 @@ class PhysXHair3D : public Node3D {
 	bool cards_enabled = true;
 	int card_count = 1024;
 	float _screen_size(const Camera3D *p_camera, bool p_by_distance = false) const;
+	static float _view_pixels(const Camera3D *p_camera);
+	template <typename F>
+	void _for_each_view(F p_each) const;
 	MeshInstance3D *card_instance = nullptr;
 	Ref<ShaderMaterial> card_material;
 	Ref<HairCardBake> card_bake;
