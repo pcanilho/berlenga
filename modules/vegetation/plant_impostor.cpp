@@ -1517,11 +1517,13 @@ void vertex() {
 	v_tone = mix(vec3(1.12, 1.03, 0.72), vec3(0.82, 0.95, 1.16), crown_u) * mix(0.72, 1.18, crown_v);
 }
 
-vec4 frame_tex(sampler2D tex, vec2 f, vec2 uv, vec2 dx, vec2 dy) {
+// edge: half a texel of the coarser mip read, in the frame's uv. The frames touch, so a sample nearer to a frame's border
+// took the next frame's leaves with it: a trunk's foot showed as dark specks over the crown's tip.
+vec4 frame_tex(sampler2D tex, vec2 f, vec2 uv, vec2 dx, vec2 dy, float edge) {
 	if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
 		return vec4(0.0);
 	}
-	return textureGrad(tex, (f + uv) / frames, dx / frames, dy / frames);
+	return textureGrad(tex, (f + clamp(uv, vec2(edge), vec2(1.0 - edge))) / frames, dx / frames, dy / frames);
 }
 
 float hash_unit(uvec3 q) {
@@ -1560,24 +1562,26 @@ void fragment() {
 	// One set of derivatives for all three frames: they map the quad alike.
 	vec2 dx = dFdx(v_uv01.xy);
 	vec2 dy = dFdy(v_uv01.xy);
+	float frame_texels = float(textureSize(impostor_albedo, 0).x) / frames;
+	float edge = min(0.5 * exp2(ceil(log2(max(max(length(dx), length(dy)) * frame_texels, 1.0)))) / frame_texels, 0.5);
 	// Texture streaming's mip feedback: the nearest frame's atlas coordinates (all three atlases share them).
 	STREAMING_UV = (v_f01.xy + v_uv01.xy) / frames;
-	vec4 a0 = frame_tex(impostor_albedo, v_f01.xy, v_uv01.xy, dx, dy);
-	vec4 a1 = frame_tex(impostor_albedo, v_f01.zw, v_uv01.zw, dx, dy);
-	vec4 a2 = frame_tex(impostor_albedo, v_f2, v_uv2, dx, dy);
+	vec4 a0 = frame_tex(impostor_albedo, v_f01.xy, v_uv01.xy, dx, dy, edge);
+	vec4 a1 = frame_tex(impostor_albedo, v_f01.zw, v_uv01.zw, dx, dy, edge);
+	vec4 a2 = frame_tex(impostor_albedo, v_f2, v_uv2, dx, dy, edge);
 	vec3 cw = v_w * vec3(a0.a, a1.a, a2.a);
 	float cover = cw.x + cw.y + cw.z;
 	vec3 wn = cw / max(cover, 1e-4);
-	vec4 b0 = frame_tex(impostor_normal, v_f01.xy, v_uv01.xy, dx, dy);
-	vec4 b1 = frame_tex(impostor_normal, v_f01.zw, v_uv01.zw, dx, dy);
-	vec4 b2 = frame_tex(impostor_normal, v_f2, v_uv2, dx, dy);
+	vec4 b0 = frame_tex(impostor_normal, v_f01.xy, v_uv01.xy, dx, dy, edge);
+	vec4 b1 = frame_tex(impostor_normal, v_f01.zw, v_uv01.zw, dx, dy, edge);
+	vec4 b2 = frame_tex(impostor_normal, v_f2, v_uv2, dx, dy, edge);
 	vec3 albedo = a0.rgb * wn.x + a1.rgb * wn.y + a2.rgb * wn.z;
 	float sky_vis = 1.0;
 	vec3 spread = vec3(1.0);
 	if (has_shade) {
-		vec3 s0 = frame_tex(impostor_shade, v_f01.xy, v_uv01.xy, dx, dy).rgb;
-		vec3 s1 = frame_tex(impostor_shade, v_f01.zw, v_uv01.zw, dx, dy).rgb;
-		vec3 s2 = frame_tex(impostor_shade, v_f2, v_uv2, dx, dy).rgb;
+		vec3 s0 = frame_tex(impostor_shade, v_f01.xy, v_uv01.xy, dx, dy, edge).rgb;
+		vec3 s1 = frame_tex(impostor_shade, v_f01.zw, v_uv01.zw, dx, dy, edge).rgb;
+		vec3 s2 = frame_tex(impostor_shade, v_f2, v_uv2, dx, dy, edge).rgb;
 		vec2 shade_s = s0.rg * wn.x + s1.rg * wn.y + s2.rg * wn.z;
 		sky_vis = shade_s.x;
 		albedo *= mix(vec3(1.0), v_tone, vec3(shade_s.y));
@@ -1592,8 +1596,8 @@ void fragment() {
 	v_sun = vec4(0.0);
 	v_facing = vec4(0.0);
 	if (has_sun) {
-		vec4 u = frame_tex(impostor_sun, v_f01.xy, v_uv01.xy, dx, dy) * wn.x + frame_tex(impostor_sun, v_f01.zw, v_uv01.zw, dx, dy) * wn.y + frame_tex(impostor_sun, v_f2, v_uv2, dx, dy) * wn.z;
-		vec4 c = frame_tex(impostor_sun_facing, v_f01.xy, v_uv01.xy, dx, dy) * wn.x + frame_tex(impostor_sun_facing, v_f01.zw, v_uv01.zw, dx, dy) * wn.y + frame_tex(impostor_sun_facing, v_f2, v_uv2, dx, dy) * wn.z;
+		vec4 u = frame_tex(impostor_sun, v_f01.xy, v_uv01.xy, dx, dy, edge) * wn.x + frame_tex(impostor_sun, v_f01.zw, v_uv01.zw, dx, dy, edge) * wn.y + frame_tex(impostor_sun, v_f2, v_uv2, dx, dy, edge) * wn.z;
+		vec4 c = frame_tex(impostor_sun_facing, v_f01.xy, v_uv01.xy, dx, dy, edge) * wn.x + frame_tex(impostor_sun_facing, v_f01.zw, v_uv01.zw, dx, dy, edge) * wn.y + frame_tex(impostor_sun_facing, v_f2, v_uv2, dx, dy, edge) * wn.z;
 		mat3 to_view = mat3(VIEW_MATRIX) * plant_m / plant_scale;
 		vec3 g = u.gba * 4.0 - 2.0;
 		v_sun = vec4(to_view * g, u.r - 0.5 * g.y);
