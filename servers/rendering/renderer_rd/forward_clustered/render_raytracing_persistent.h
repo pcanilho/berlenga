@@ -46,6 +46,16 @@ struct RTPersistentInstances {
 		SLOT_REWRITE = 1 << 2, // Written with motion: written again next frame, which may have none.
 		SLOT_RESTS = 1 << 3, // Holds rested stand-ins (Slot::rest_mask): kept while they stay rested.
 		SLOT_VALIDATE = 1 << 4, // BERLENGA_PERSISTENT_VALIDATE: would have been kept this frame; compared when written.
+		SLOT_MERGED = 1 << 5, // Holds merged surfaces (Slot::merged): their BLASes are baked every frame while it is kept.
+		SLOT_CAPTURED = 1 << 6, // Some of those are captured: kept once their captures are planned (slot_captures_hold()).
+	};
+
+	// What LocalVector clean holds for an instance.
+	enum Clean : uint8_t {
+		CLEAN_NO, // Written this frame.
+		CLEAN_KEPT, // Neither planned nor written.
+		CLEAN_VALIDATE, // BERLENGA_PERSISTENT_VALIDATE, until the check's serial pass turns it into CLEAN_NO.
+		CLEAN_KEPT_PLANNED, // Kept, its captures planned as any (SLOT_CAPTURED).
 	};
 
 	struct Range {
@@ -64,6 +74,10 @@ struct RTPersistentInstances {
 		uint32_t rest_mask = 0;
 		Range cage_jobs; // Tet cage jobs of its animated cages (stage C4).
 		uint32_t cage_mask = 0; // Of rest_mask, the surfaces whose cage corners are captured (animated cages).
+		// Of rest_mask, the surfaces traced from a merged BLAS of their copies, which takes no cage (stage C3): whether
+		// their corners are captured doesn't matter.
+		uint32_t rest_merged_mask = 0;
+		Range merged; // Merged surfaces (stage C3).
 		uint32_t instances = 0; // Render info.
 		uint32_t primitives = 0;
 		bool emissive = false;
@@ -79,7 +93,7 @@ struct RTPersistentInstances {
 	LocalVector<Vector4> lod_keep;
 	Vector3 camera; // This frame's main camera position.
 
-	// By position in this frame's instance list: true when the instance kept its slot unchanged.
+	// By position in this frame's instance list: whether the instance kept its slot (Clean).
 	LocalVector<uint8_t> clean;
 	bool active = false; // This frame's view uses the slots.
 	uint32_t build = 0; // Frames opened.
@@ -140,6 +154,25 @@ struct RTPersistentInstances {
 	uint64_t cage_lod_cursor = 0; // RenderRaytracing::cage_lod_changed entries taken (absolute).
 	int32_t cage_lod_mode = -2; // RenderRaytracing::cage_lod_mode and off-view scale the kept levels follow.
 	float cage_lod_off_view_scale = 1.0f;
+	// Merged surfaces of the slots (stage C3): one TLAS entry each on the merged BLAS, whose bake runs every frame (a
+	// capture refits it, a new level or micromap rebuilds it). RTTlasBuilder::_bake_kept_merged() runs it from these and
+	// patches the entry and its row when what they read from the bake changed.
+	struct MergedInfo {
+		const void *surf = nullptr; // Its surface cache.
+		RTInstanceSource source;
+		void *mesh_surface = nullptr;
+		uint32_t surface_key = 0;
+		uint32_t surface_counter = 0;
+		uint32_t material_flags = 0;
+		float instance_alpha = 1.0f;
+		bool captured = false;
+		bool owns_velocity = false; // The capture keeps its last positions for motion vectors.
+		uint32_t tlas = 0; // Its TLAS entry and row. While written: from the instance's first ones.
+		uint32_t row = 0;
+		RT_GeometryData geometry; // The row before its per-entry words (_push_tlas_entry()).
+	};
+	LocalVector<MergedInfo> merged;
+	uint32_t merged_end = 0;
 	bool upload_all = true;
 	uint32_t garbage = 0; // TLAS entries and rows in ranges given up.
 	uint32_t active_transparent = 0; // Persistent transparent entries with a BLAS.
@@ -172,6 +205,35 @@ struct RTPersistentInstances {
 		uint32_t jobs = 0; // RenderRaytracing::mm_record_jobs.
 		uint32_t cage_jobs = 0; // RenderRaytracing::cage_jobs: a slot can't hold those (yet).
 	};
+
+	// Gives a merged surface's entry this frame's BLAS and geometry. A row word that the entry sets itself (facing flags,
+	// layers, uniforms, material) isn't the bake's, so only the words of the bake that changed are written.
+	void patch_merged(MergedInfo &r_info, const RT_GeometryData &p_geometry, RID p_blas) {
+		RD::AccelerationStructureInstance &entry = tlas[r_info.tlas];
+		if (entry.blas != p_blas) {
+			unref_blas(entry.blas);
+			ref_blas(p_blas);
+			entry.blas = p_blas;
+			changed_tlas.push_back(r_info.tlas);
+		}
+		if (memcmp(&r_info.geometry, &p_geometry, sizeof(RT_GeometryData)) == 0) {
+			return;
+		}
+		static_assert(sizeof(RT_GeometryData) % sizeof(uint32_t) == 0);
+		RT_GeometryData &row = rows[r_info.row];
+		const uint32_t entry_flags = row.flags & ~r_info.geometry.flags;
+		uint32_t *dst = reinterpret_cast<uint32_t *>(&row);
+		const uint32_t *before = reinterpret_cast<const uint32_t *>(&r_info.geometry);
+		const uint32_t *now = reinterpret_cast<const uint32_t *>(&p_geometry);
+		for (uint32_t w = 0; w < sizeof(RT_GeometryData) / sizeof(uint32_t); w++) {
+			if (before[w] != now[w]) {
+				dst[w] = now[w];
+			}
+		}
+		row.flags = p_geometry.flags | entry_flags;
+		r_info.geometry = p_geometry;
+		dirty_rows.push_back(r_info.row);
+	}
 
 	// Holds p_rids (repeats held once) for the slot, dropping what it held before.
 	void hold_slot_buffers(uint32_t p_rt_index, Span<const RID> p_rids) {
@@ -376,7 +438,7 @@ struct RTPersistentInstances {
 		}
 		disable_slot(p_rt_index);
 		Slot &slot = slots[p_rt_index];
-		garbage += slot.tlas.capacity + slot.transparent.capacity + slot.rows.capacity + slot.jobs.capacity + slot.cage_jobs.capacity;
+		garbage += slot.tlas.capacity + slot.transparent.capacity + slot.rows.capacity + slot.jobs.capacity + slot.cage_jobs.capacity + slot.merged.capacity;
 		if (slot.emissive) {
 			emissive.erase(p_rt_index);
 		}
@@ -405,7 +467,8 @@ struct RTPersistentInstances {
 		cage_jobs.clear();
 		cage_infos.clear();
 		cage_job_by_key.clear();
-		tlas_end = transparent_end = rows_end = jobs_end = cage_jobs_end = 0;
+		merged.clear();
+		tlas_end = transparent_end = rows_end = jobs_end = cage_jobs_end = merged_end = 0;
 		dirty_rows.clear();
 		upload_all = true;
 		changed_tlas.clear();

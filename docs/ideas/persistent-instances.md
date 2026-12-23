@@ -409,6 +409,37 @@ GPU day's split says which kind dominates (lesson 33).
   Before the fix, the still at frame 300 differed from slots off in 1 pixel. With it, the still is 0 px at frame 300
   (past the caches' 120-frame lifetimes).
 
+### C3 as built (23 Dec): merged and captured surfaces
+
+- A slot also holds a MultiMesh's merged surfaces, static or captured: the TLAS entry, its row, and what the bake needs
+  to run again (`MergedInfo`). Transparent ones, record splits, mesh parts, particles, camera-facing billboards and
+  surfaces with records diced on their own stay per frame.
+- The bake still runs every frame, through the same code as the gather's (`_resolve_merged_jobs()`,
+  `_build_merged_mm_blas()`), with this frame's capture, level and micromap. `patch_merged()` then writes the entry
+  only if the BLAS changed, and the row only where the bake's words changed (a capture frame's previous positions, a
+  new level's indices).
+- Captures are still planned for a kept instance (`CLEAN_KEPT_PLANNED`), so it keeps its plan range. Once they are
+  recorded, `slot_captures_hold()` checks that each captured surface has a capture and no other surface got one. If
+  not, the instance is gathered again in the same frame.
+- A resting surface can be merged too (few triangles over all copies), and then takes no cage. The slot names those
+  (`rest_merged_mask`), so the keep test doesn't ask whether their cage corners are captured (it did at first: 73
+  MultiMeshes a frame in the grass bench were written again for nothing).
+- Open, not from the slots: those merged surfaces stand still while the same plant's caged copies sway, and their
+  corners are captured for nothing. Whether a rested surface with a cage should stay unmerged is a cost to measure on
+  the 4090.
+- Grass bench (lavapipe, 160 frames, settled, wind): MultiMeshes kept a frame 909 to 1,855 of 2,370, rows written 3,709 to
+  512, TLAS instances written 1,981 to 0; 0 px against slots off. What stays per frame: 195 tiles on rest variants and
+  the 320 variants themselves.
+- An edited material: MultiMesh rows had no material slot, so a kept MultiMesh went on with the old parameters after an
+  edit (since stage A, for expanded ones). The rows name their material now, and `can_keep()` refuses them that frame.
+- Found after C4 was pushed (0c00d1b7): slots that held cage jobs and no GPU record job never queued them again
+  (`_persistent_queue_jobs()` returned first), so every caged copy left the path tracer after its first frame. Every
+  bench had both kinds, and validation mode writes each slot again, so neither saw it. `docs/bench/persistent_mm
+  --scene=cages` has caged copies alone.
+- `docs/bench/persistent_mm` covers these in about a minute: merged, expanded and captured MultiMeshes with edited
+  materials, one hidden and shown again, and a moved camera. 0 px against slots off, 0 mismatches. The Precheck's smoke
+  stage runs both scenes with the slots on and off and fails on any differing pixel.
+
 ### Captured merges are copies (22 Dec)
 
 The `RT_TLAS_MERGE` line splits `_build_merged_mm_blas()`. On the grass bench (wind, settled, lavapipe), there are
