@@ -90,6 +90,28 @@ off; the cost and the image change can only be measured on the 4090.
 3. **One ray for sun and sky at bounce 1** (RE Engine's merged ray): `bounce_light_selection` does this past bounce 1
    and gained nothing on A9; retry at bounce 1 only if the split shows the sky's ray still dear after this lever.
 
+## The camera segment (23 Dec): measure its parts before building
+
+The camera segment is 17.5 (Form B) to 19.6 ms (Form A) of the meadow's 42 ms trace. That is not the cost of the camera
+ray: the pass also shades the first surface and traces its sun and sky rays, exactly the rays this note is about.
+
+**Known.** On 9 Dec the whole first hit cost 11.1 ms (bounce0). Starting the camera ray at a raster depth cost 5.0 ms and
+saved nothing, so empty traversal is not the cost (engine-frame-budgets.md, item 1). A raster first hit was sized at about
+1 ms at best then. If the first hit really grew from 11 to 17-20 ms, why is not known; the two are different passes.
+
+**What others do.** Indiana Jones starts from the G-buffer (`PrimaryHitDescFromGbuffer`), as does RE Engine (GDC 2026), with
+2 or 3 shadow rays at the first bounce. Capcom found reordering not worth it yet. NVIDIA's Indiana Jones post gives
+reordering 4.07 -> 3.08 ms, but its first segment is already a bounce, so it says nothing about reordering camera hits.
+No source found gives a cost for reordering camera rays in foliage.
+- https://docswell.com/s/CAPCOM_RandD/5DM2NL-gdc2026-implementing-real-time-path-tracing-in-re-engine
+- https://developer.nvidia.com/blog/path-tracing-optimization-in-indiana-jones-shader-execution-reordering-and-live-state-reductions/
+
+**Candidates**, each decided by one shot of pc-jobs/next-batch-camera-split.md:
+1. No reorder on camera hits only, if ser_off is no slower on the camera pass. A small switch.
+2. Two-state sky ray at the first hit: already PR 674.
+3. Fewer or cheaper sun rays at the first hit, if sun_off shows the sun ray dominates.
+4. Raster first-hit material (Form B of item 1), only if none of the above explains the time. Large, and changes the look.
+
 ## The megakernel's pt_state (448 MiB against a 0.2 GB budget)
 
 A12 PW_pool, RD memory list at the end of the run (pt_state 584.3 MB = the path queue's 136.6 MB + 447.7):
