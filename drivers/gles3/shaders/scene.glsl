@@ -40,6 +40,7 @@ RENDER_MATERIAL = false
 SECOND_REFLECTION_PROBE = false
 LIGHTMAP_BICUBIC_FILTER = false
 RENDER_MOTION_VECTORS = false
+USE_INSTANCE_BONES = false
 
 
 #[vertex]
@@ -134,11 +135,11 @@ layout(location = 8) in vec4 custom2_attrib;
 layout(location = 9) in vec4 custom3_attrib;
 #endif
 
-#if defined(BONES_USED)
+#if defined(BONES_USED) || defined(USE_INSTANCE_BONES)
 layout(location = 10) in uvec4 bone_attrib;
 #endif
 
-#if defined(WEIGHTS_USED)
+#if defined(WEIGHTS_USED) || defined(USE_INSTANCE_BONES)
 layout(location = 11) in vec4 weight_attrib;
 #endif
 
@@ -160,22 +161,58 @@ void axis_angle_to_tbn(vec3 axis, float angle, out vec3 tangent, out vec3 binorm
 }
 
 #ifdef USE_INSTANCING
+#ifdef USE_INSTANCE_BONES
+layout(location = 12) in highp uint instance_index; // In the bones texture: the draw lists the visible instances only.
+#else
 layout(location = 12) in highp vec4 instance_xform0;
 layout(location = 13) in highp vec4 instance_xform1;
 layout(location = 14) in highp vec4 instance_xform2;
+#endif
 layout(location = 15) in highp uvec4 instance_color_custom_data; // Color packed into xy, Custom data into zw.
 #endif
 
 #if defined(RENDER_MOTION_VECTORS)
 layout(location = 16) in highp vec4 prev_vertex_attrib;
 layout(location = 17) in highp vec4 prev_normal_attrib;
-#ifdef USE_INSTANCING
+#if defined(USE_INSTANCING) && !defined(USE_INSTANCE_BONES)
 layout(location = 18) in highp vec4 prev_instance_xform0;
 layout(location = 19) in highp vec4 prev_instance_xform1;
 layout(location = 20) in highp vec4 prev_instance_xform2;
 layout(location = 21) in highp uvec4 prev_instance_color_custom_data;
 #endif // USE_INSTANCING
 #endif // RENDER_MOTION_VECTORS
+
+#ifdef USE_INSTANCE_BONES
+// Animated crowds (docs/ideas/mobile-animated-crowds.md): the placed skin matrices of every instance's bones, three texels
+// (rows) each, written by multimesh_animation.glsl. The renderer sets the texture units, past the fragment stage's.
+uniform highp sampler2D instance_bones_texture;
+#ifdef RENDER_MOTION_VECTORS
+uniform highp sampler2D prev_instance_bones_texture;
+#endif
+// x: bones per instance; y: matrices per texture row.
+uniform highp vec2 instance_bones_layout;
+
+// Rows of the vertex's transform in the MultiMesh's space, as an instance's own.
+highp mat3x4 instance_bone_rows(highp sampler2D p_texture) {
+	highp mat3x4 rows = mat3x4(0.0);
+	highp float total = 0.0;
+	int first = int(instance_index) * int(instance_bones_layout.x);
+	int per_row = int(instance_bones_layout.y);
+	for (int i = 0; i < 4; i++) {
+		highp float weight = weight_attrib[i];
+		if (weight > 0.0) {
+			int index = first + int(bone_attrib[i]);
+			ivec2 texel = ivec2((index % per_row) * 3, index / per_row);
+			rows[0] += texelFetch(p_texture, texel, 0) * weight;
+			rows[1] += texelFetch(p_texture, texel + ivec2(1, 0), 0) * weight;
+			rows[2] += texelFetch(p_texture, texel + ivec2(2, 0), 0) * weight;
+			total += weight;
+		}
+	}
+	// Four of a vertex's weights: less than 1 in all on a mesh that has eight.
+	return rows / max(total, 1e-6);
+}
+#endif // USE_INSTANCE_BONES
 
 #define FLAGS_NON_UNIFORM_SCALE (1 << 4)
 
@@ -731,6 +768,9 @@ void vertex_shader(vec4 vertex_angle_attrib_input,
 	highp mat3 modelview_normal = mat3(scene_data_input.view_matrix) * model_normal_matrix;
 
 	float point_size = 1.0;
+#ifdef DISPLACEMENT_USED
+	float displacement = 0.0;
+#endif
 
 #ifdef BILLBOARD_RENDER_MODE_USED
 	billboard_apply_render_modes(modelview, modelview_normal, scene_data_input.view_matrix, scene_data_input.main_cam_inv_view_matrix, scene_data_input.inv_view_matrix, projection_matrix, instance_custom, OUTPUT_IS_MULTIVIEW);
@@ -739,6 +779,11 @@ void vertex_shader(vec4 vertex_angle_attrib_input,
 	{
 #CODE : VERTEX
 	}
+
+#ifdef DISPLACEMENT_USED
+	// DISPLACEMENT raises the point along its normal, in vertex()'s space.
+	vertex += normalize(normal) * displacement;
+#endif
 
 	gl_PointSize = point_size;
 
@@ -927,6 +972,10 @@ void vertex_shader(vec4 vertex_angle_attrib_input,
 }
 
 void main() {
+#ifdef USE_INSTANCE_BONES
+	highp mat3x4 bone_rows = instance_bone_rows(instance_bones_texture);
+#endif
+
 #if defined(RENDER_MOTION_VECTORS)
 
 #ifdef USE_INSTANCING
@@ -935,6 +984,13 @@ void main() {
 	highp vec4 input_instance_xform1;
 	highp vec4 input_instance_xform2;
 	highp uvec4 input_instance_color_custom_data;
+#ifdef USE_INSTANCE_BONES
+	highp mat3x4 prev_bone_rows = instance_bone_rows(prev_instance_bones_texture);
+	input_instance_xform0 = prev_bone_rows[0];
+	input_instance_xform1 = prev_bone_rows[1];
+	input_instance_xform2 = prev_bone_rows[2];
+	input_instance_color_custom_data = instance_color_custom_data;
+#else
 	if (prev_instance_xform0.xyz == vec3(0.0, 0.0, 0.0)) {
 		input_instance_xform0 = instance_xform0;
 		input_instance_xform1 = instance_xform1;
@@ -946,6 +1002,7 @@ void main() {
 		input_instance_xform2 = prev_instance_xform2;
 		input_instance_color_custom_data = prev_instance_color_custom_data;
 	}
+#endif // USE_INSTANCE_BONES
 #endif
 
 	vertex_shader(prev_vertex_attrib,
@@ -988,7 +1045,11 @@ void main() {
 			model_flags,
 			scene_data_block.data,
 #ifdef USE_INSTANCING
+#ifdef USE_INSTANCE_BONES
+			bone_rows[0], bone_rows[1], bone_rows[2],
+#else
 			instance_xform0, instance_xform1, instance_xform2,
+#endif
 			instance_color_custom_data,
 #endif
 #ifdef NORMAL_USED

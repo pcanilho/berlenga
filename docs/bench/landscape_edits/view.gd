@@ -3,13 +3,14 @@
 # Prints the VT pages baked over 120 frames with nothing changing and over the 120 after the edit (--edit-off=150 puts
 # the crater off the view's own pages: only the pages over it rebake).
 # xvfb-run -a godot --path docs/bench/landscape_edits --rendering-driver vulkan --script view.gd -- --out=DIR
-#     [--raster] [--snow=MM] [--spp=4] [--radius=5] [--plain] [--uplift=0.3] [--up=2.5 --back=3] [--lset=prop:value,...] [--mset=prop:value,...] [--edit-off=DX] [--scans=DIR] [--sea=y] [--only-after] [--vt-frames=300] [--exposure=1]
+#     [--raster | --both] [--snow=MM] [--spp=4] [--radius=5] [--plain] [--uplift=0.3] [--up=2.5 --back=3] [--lset=prop:value,...] [--mset=prop:value,...] [--edit-off=DX] [--scans=DIR] [--sea=y] [--only-after] [--vt-frames=300] [--exposure=1] [--grass]
 # (size: the engine's --resolution 960x540 before --script)
 extends SceneTree
 
 var args := {}
 var land: Landscape3D
 var raster := false
+var grasses: Array[GrassField3D] = []
 
 
 func _pt_ready() -> bool:
@@ -33,7 +34,9 @@ func _settle(what: String) -> void:
 			baked += vt.get_baked_last_frame()
 		# The VT keeps asking for pages while its feedback moves; past --vt-frames it counts as settled.
 		var vt_done := vt == null or (vt.is_ready() and (vt.get_wanted_count() == 0 or n >= int(args.get("vt-frames", "300"))))
-		if n >= (4 if raster else 12) and vt_done and (raster or _pt_ready()):
+		# Every blade tile built (they come in a few a frame, those an edit cleared too).
+		var grown := grasses.all(func(g: GrassField3D) -> bool: return g.is_still_frozen())
+		if n >= (4 if raster else 12) and vt_done and grown and (raster or _pt_ready()):
 			break
 	for i in int(args.get("frames", "2" if raster else "6")):
 		await RenderingServer.frame_post_draw
@@ -47,7 +50,8 @@ func _initialize() -> void:
 	for a in OS.get_cmdline_user_args():
 		var kv: PackedStringArray = a.trim_prefix("--").split("=", true, 1)
 		args[kv[0]] = kv[1] if kv.size() > 1 else "1"
-	raster = args.has("raster")
+	# --both: the raster still, then path tracing switched on in the same settled scene for its own.
+	raster = args.has("raster") or args.has("both")
 	var world := Node3D.new()
 	get_root().add_child(world)
 	await process_frame
@@ -158,6 +162,17 @@ func _initialize() -> void:
 		snow.height_source = snow.get_path_to(land)
 		await process_frame
 		snow.add_snow(float(args["snow"]), 100.0, false)
+	# --grass: a short sward round the crater (it clears the ground the edit moves), a tall layer over a dense one.
+	if args.has("grass"):
+		for layer in [[Vector2(0.12, 0.3), 260.0, 40.0], [Vector2(0.05, 0.14), 900.0, 24.0]]:
+			var grass := GrassField3D.new()
+			grass.blade_height = layer[0]
+			grass.density = layer[1]
+			grass.radius = layer[2]
+			grass.still_shot = true
+			world.add_child(grass)
+			grasses.push_back(grass)
+			await process_frame
 	print("crater centre projects to %s of %s" % [cam.unproject_position(at), get_root().get_visible_rect().size])
 	var out: String = args.get("out", "/tmp")
 	var tag := "raster" if raster else "pt"
@@ -185,6 +200,11 @@ func _initialize() -> void:
 		print("VT pages baked in 120 frames: %d with nothing changing, %d after the edit" % [idle, after])
 	await _settle("after")
 	get_root().get_texture().get_image().save_png("%s/crater_after_%s.png" % [out, tag])
+	if args.has("both"):
+		raster = false
+		env.pathtracing_enabled = true
+		await _settle("path traced")
+		get_root().get_texture().get_image().save_png("%s/crater_after_pt.png" % out)
 	var st := land.get_stats()
 	print("edit: %.2f ms, %d chunks, %d meshes built since; crater floor %.2f m down" % [st["last_edit_msec"], st["last_edit_chunks"], int(st["mesh_builds"]) - builds0, -land.get_edit_offset(ep)])
 	quit(0)

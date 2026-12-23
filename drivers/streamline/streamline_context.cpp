@@ -61,11 +61,13 @@
 #pragma GCC diagnostic pop
 #endif
 
-#include <cstdio>
-
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
+#include "core/io/file_access.h"
 #include "core/os/os.h"
+#include "core/version.h"
+
+#include <cstdio>
 
 StreamlineContext &StreamlineContext::get() {
 	static StreamlineContext _context;
@@ -431,6 +433,133 @@ sl::Result StreamlineContext::set_tags(const sl::ViewportHandle &p_viewport, con
 	return slSetTag ? slSetTag(p_viewport, p_tags, p_count, p_cmd) : sl::Result::eErrorMissingInputParameter;
 }
 
+bool StreamlineContext::smooth_motion_loaded() {
+#ifdef _WIN64
+	return GetModuleHandleA("NvPresent64.dll") != nullptr;
+#else
+	return false;
+#endif
+}
+
+void StreamlineContext::apply_driver_profile(bool p_d3d12) {
+#ifdef _WIN64
+	// Only where frame generation can run at all: the DLL is the user's own, next to the executable.
+	const String executable = OS::get_singleton()->get_executable_path().replace_char('\\', '/');
+	if (!FileAccess::exists(executable.get_base_dir().path_join("sl.dlss_g.dll"))) {
+		return;
+	}
+
+	NvidiaDriverProfile::Mode mode = GLOBAL_GET("rendering/streamline/frame_generation_driver_profile") ? NvidiaDriverProfile::MODE_ON : NvidiaDriverProfile::MODE_OFF;
+	// BERLENGA_DRIVER_PROFILE=off|on|strict|restore, for tests: strict also pins the global multiplier overrides,
+	// restore takes this executable's pins out again.
+	const String env = OS::get_singleton()->get_environment("BERLENGA_DRIVER_PROFILE");
+	if (env == "off") {
+		mode = NvidiaDriverProfile::MODE_OFF;
+	} else if (env == "on") {
+		mode = NvidiaDriverProfile::MODE_ON;
+	} else if (env == "strict") {
+		mode = NvidiaDriverProfile::MODE_STRICT;
+	} else if (env == "restore") {
+		mode = NvidiaDriverProfile::MODE_RESTORE;
+	} else if (!env.is_empty()) {
+		WARN_PRINT(vformat("BERLENGA_DRIVER_PROFILE=%s is not one of off, on, strict, restore: ignored.", env));
+	}
+
+	const uint64_t begin = OS::get_singleton()->get_ticks_usec();
+	HMODULE nvapi = LoadLibraryExA("nvapi64.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+	if (nvapi == nullptr) {
+		return; // Not an NVIDIA driver.
+	}
+#ifdef TOOLS_ENABLED
+	// The editor's executable runs every project.
+	String profile_name = GODOT_VERSION_NAME;
+#else
+	String profile_name = GLOBAL_GET("application/config/name");
+	if (profile_name.is_empty()) {
+		profile_name = GODOT_VERSION_NAME;
+	}
+#endif
+	NvidiaDriverProfile::QueryInterfaceFunc query = (NvidiaDriverProfile::QueryInterfaceFunc)(void *)GetProcAddress(nvapi, "nvapi_QueryInterface");
+	driver_profile = NvidiaDriverProfile::apply(query, executable.utf16().get_data(), profile_name.utf16().get_data(), mode, p_d3d12);
+	FreeLibrary(nvapi);
+	driver_profile_blocks = NvidiaDriverProfile::blocks_frame_generation(driver_profile.after, p_d3d12);
+
+	static const char *source_names[] = { "not set", "global", "this program" };
+	String values;
+	String changed;
+	for (int i = 0; i < NvidiaDriverProfile::SETTING_MAX; i++) {
+		const char *name = NvidiaDriverProfile::setting_name((NvidiaDriverProfile::Setting)i);
+		const NvidiaDriverProfile::Value &before = driver_profile.before[i];
+		const NvidiaDriverProfile::Value &after = driver_profile.after[i];
+		values += vformat("\n  %s: %d (%s), was %d (%s)", name, after.value, source_names[after.source], before.value, source_names[before.source]);
+		if (driver_profile.changed & (1u << i)) {
+			changed += (changed.is_empty() ? "" : ", ") + String(name);
+		}
+	}
+	const String details = vformat("NVIDIA driver profile for %s (%s, %.1f ms):%s", executable, driver_profile.application_found ? "found" : "none before this run", (OS::get_singleton()->get_ticks_usec() - begin) / 1000.0, values);
+	if (env.is_empty()) {
+		print_verbose(details);
+	} else {
+		print_line(details);
+	}
+
+	switch (driver_profile.status) {
+		case NvidiaDriverProfile::STATUS_WRITTEN: {
+			if (mode == NvidiaDriverProfile::MODE_RESTORE) {
+				print_line(vformat("NVIDIA driver profile: this program follows the global settings again (%s).", changed));
+			} else {
+				print_line(vformat("NVIDIA driver profile: %s set to off / application-controlled for this program only, so that DLSS Frame Generation works. The global settings are unchanged.", changed));
+			}
+		} break;
+		case NvidiaDriverProfile::STATUS_ACCESS_DENIED:
+		case NvidiaDriverProfile::STATUS_FAILED: {
+			const String reason = driver_profile.status == NvidiaDriverProfile::STATUS_ACCESS_DENIED ? String("Start it once as administrator, or turn Smooth Motion off for it in the NVIDIA app (Graphics > Program Settings).") : String("Turn Smooth Motion off for it in the NVIDIA app (Graphics > Program Settings).");
+			const String message = vformat("NVIDIA driver profile: could not give this program its own frame generation settings (%s, NVAPI error %d). %s", driver_profile.failed_call, driver_profile.error, reason);
+			if (driver_profile_blocks) {
+				WARN_PRINT(message);
+			} else {
+				print_verbose(message);
+			}
+		} break;
+		case NvidiaDriverProfile::STATUS_UNCHANGED:
+		case NvidiaDriverProfile::STATUS_UNAVAILABLE:
+			break;
+	}
+#endif
+}
+
+void StreamlineContext::dlssg_check_frames_shown(uint32_t p_presented) {
+	// The present count reaches the engine a few frames late, and a window that is not in front may drop generated
+	// frames: judge a window of frames, and keep judging.
+	static constexpr uint32_t WINDOW = 240;
+	dlssg_window_presented += p_presented;
+	if (++dlssg_window_rendered < WINDOW) {
+		return;
+	}
+	dlssg_frames_missing = dlssg_window_presented * 10 < dlssg_window_rendered * 11; // Under 1.1 a rendered frame.
+	dlssg_window_presented = 0;
+	dlssg_window_rendered = 0;
+	if (!dlssg_frames_missing || dlssg_frames_missing_warned) {
+		return;
+	}
+	dlssg_frames_missing_warned = true;
+
+	const NvidiaDriverProfile::Value &smooth_motion = driver_profile.after[NvidiaDriverProfile::SETTING_SMOOTH_MOTION];
+	String reason;
+	if (smooth_motion.value != 0) {
+		reason = vformat("NVIDIA Smooth Motion is on %s and takes over the presents. Turn it off for this program in the NVIDIA app (Graphics > Program Settings).", smooth_motion.source == NvidiaDriverProfile::SOURCE_APPLICATION ? "for this program" : "for all programs");
+	} else if (driver_profile_blocks) {
+		reason = "The NVIDIA driver overrides the frame generation mode. Set it to follow the application for this program in the NVIDIA app (Graphics > Program Settings).";
+	} else if (driver_profile.status == NvidiaDriverProfile::STATUS_WRITTEN) {
+		reason = "This program's NVIDIA driver profile was changed in this run; restart it for the driver to use it.";
+	} else if (smooth_motion_loaded()) {
+		reason = "NVIDIA's Smooth Motion library (NvPresent64.dll) is loaded in this process, though no driver setting read here turns it on.";
+	} else {
+		reason = "No driver setting read here explains it. Another overlay or present hook, or a window that is not in front, can.";
+	}
+	WARN_PRINT("DLSS Frame Generation is on, but its generated frames are not shown (one present per rendered frame). " + reason);
+}
+
 void StreamlineContext::dlssg_report_status(const sl::ViewportHandle &p_viewport) {
 	if (slDLSSGGetState == nullptr) {
 		return;
@@ -446,6 +575,9 @@ void StreamlineContext::dlssg_report_status(const sl::ViewportHandle &p_viewport
 	dlssg_polled_total++;
 
 	uint32_t status = (uint32_t)state.status;
+	if (status == (uint32_t)sl::DLSSGStatus::eOk) {
+		dlssg_check_frames_shown(state.numFramesActuallyPresented);
+	}
 	if (status == dlssg_last_status) {
 		return; // Only report changes, this is polled every frame.
 	}
@@ -634,6 +766,9 @@ void StreamlineContext::initialize(bool d3d12) {
 	if (StreamlineContext::get().slInit != nullptr) {
 		return; // already initialized.
 	}
+
+	// Before Streamline, NGX and the graphics driver load: each reads the driver's profile when it starts.
+	StreamlineContext::get().apply_driver_profile(d3d12);
 
 	StreamlineContext::get().load_functions(d3d12);
 	if (StreamlineContext::get().slInit == nullptr) {

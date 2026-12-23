@@ -4916,6 +4916,64 @@ Ellenberg's light values; larch's is set so its stand crown base meets Sterba's 
 beech's crown base, fir takes spruce's, and open pines sit one standard deviation above Maine's mean white pine crown.
 The Austrian spruce model's coefficients give 5.4 m at the inventory's mean tree (measured mean 5.6 m).
 Not readable, so not used: Hasenauer 1997 (open-grown trees in Austria), Pretzsch 1992 (SILVA crown shapes), Ahmed et al.
-2023 (spruce crown profiles by laser scan). Mediterranean trees, holly, yew and shrubs have no fit and keep the old model.
+2023 (spruce crown profiles by laser scan). Yew, wild olive and shrubs have no fit and keep the old model; 8o fits holly and the
+Mediterranean trees.
 
 `docs/bench/trees --test` checks bare stretches, width and leaf height for oak, beech, birch, spruce, larch and fir.
+
+### 8o. Six evergreens to measured height and width (23 Dec)
+
+**Faults** (seeds 1-4): stand-grown holm and cork oaks were 23 m tall and carob 17 m, a flat tuft on a pole; open-grown ones were
+fans of bare limbs under a flat canopy; open holly was wider than tall; maritime pine was 30 m tall and 20 m wide at 45 years.
+
+**Data.** Tallo (Jucker et al. 2022, Glob. Change Biol. 28:5254; v1.0.0, doi 10.5281/zenodo.6637599, CC BY 4.0): 498,838 trees
+with stem diameter, height and crown radius. Its Mediterranean trees are nearly all the Spanish national inventory's.
+`docs/bench/trees/fit_tallo.py` fits ln y = a + b ln d by quantile regression, trees of 5 cm and more, the database's outliers out.
+
+| At 40 cm | Trees | Height 5 / 50 / 95% | Crown width 50 / 95% |
+|---|---|---|---|
+| Stone pine | 3,163 | 7.2 / 10.5 / 15.7 m | 7.2 / 9.4 m |
+| Cork oak | 3,256 | 5.5 / 8.2 / 12.3 m | 7.4 / 10.4 m |
+| Holm oak | 22,746 | 4.8 / 6.9 / 11.0 m | 7.8 / 10.8 m |
+| Maritime pine | 11,761 | 8.5 / 14.3 / 22.5 m | 6.2 / 8.4 m |
+
+**Model.** The six take 8n's light and outline, and:
+- Height growth fades out towards the tallest tree on the stem its years allow: the 95% quantile in a stand, the median in the
+  open, where trees are stockier.
+- Stands stay open: spacing by height is the median crown width over the median height at 40 cm (0.43 to 1.13), not 8n's quarter.
+- A forked stem's side shoots open wherever it stands, and past the outline the stem only creeps on (it stood out bare).
+- Maritime pine's outline follows its winding bole, and the stand-grown carob's.
+- The buds that open a fork take the whole crown's width: at the very top the outline has none, and on a leaning trunk they
+  waited for ever (one open carob in 24 stayed a 2 m stump).
+
+**Carob.** Tallo has none. Correia et al. 2017 (Agroforestry Systems 91:295, Tables 2 and 3) measured 360 in Algarve orchards; the
+300 of the pure orchards, at 45 to the hectare:
+
+| | Smallest | Mean | Largest |
+|---|---|---|---|
+| Trunk diameter | 9.8 cm | 45.1 cm | 115.8 cm |
+| Crown width | 2.4 m | 7.3 m | 13.5 m |
+| Height | 2.6 m | 6.4 m | 12.9 m |
+
+Power laws through the means, their slope from the smallest to the largest (taking these to be the same trees; the line between the
+ends passes the mean stem at 7.0 m wide and 7.0 m tall): crown radius = e^-1.369 d^0.699, height = e^-0.614 d^0.649. Orchard trees
+stand open, so the mean is the open tree. No spread by diameter is published, so the mean stem also stands in for the stockiest. Stand
+trees reach 12.9 m, also the tallest of 19 felled in Spain (Ruiz-Peinado, Montero and del Rio 2012, Forest Systems 21:42).
+Also checked, no crown sizes: Forests 13:285 (plantations in Spain, height and stem only), Batlle and Tous 1997 (IPGRI), Murcia's forest
+growth models, Forests 15:1423. The USDA Urban Tree Database lists carob in Santa Monica (PSW-GTR-253); its data could not be downloaded, nor the
+species monograph opened (J. Ecol. 2024, doi 10.1111/1365-2745.14325).
+
+| Seeds 1-3 | Before, open | Now, open | Before, stand | Now, stand |
+|---|---|---|---|---|
+| Stone pine, height x width | 15-16 x 15-16 m | 15-16 x 13-14 m | 22 x 12-14 m | 16-17 x 11 m |
+| Cork oak | 15-16 x 19-20 m | 9 x 12-14 m | 23 x 6 m | 15-16 x 9 m |
+| Holm oak | 13 x 18-19 m | 8 x 12-13 m | 23 x 6 m | 12 x 8 m |
+| Maritime pine | 29-30 x 20-23 m | 17 x 10-12 m | 29-30 x 13-14 m | 23 x 7-9 m |
+| Carob | 11-12 x 15-16 m | 6-7 x 7-8 m | 17 x 5 m | 12 x 7 m |
+| Holly | 14 x 15-17 m | 14 x 6-8 m | 16 x 5-6 m | 14 x 3-4 m |
+
+**Stand-ins.** Holly rests on 25 trees of 8-19 cm: the
+tallest (15 m) bounds its height, its width is extrapolated. The lowest
+leaves' light is Scots pine's for both pines, oak's for cork oak and the old bud light for holm oak and carob; crown bases (0.2-0.38
+of the height for the oaks and carob in the open, 0.55 for the pines) are chosen, not measured. Wild olive (7 trees in Tallo) and yew
+keep the old model.

@@ -293,8 +293,11 @@ private:
 		float trait; // Crown shape score T, 0 columnar to 1 broad (Purves et al. 2007, Table S3).
 		float shade; // Share of open light on its lowest shade leaves.
 		float w0 = 0.0f, w1 = 0.0f, w2 = 0.0f; // Crown width instead, where w1 > 0: w0 + w1 d^w2 (m).
+		float top_a = 0.0f, top_alpha = 0.0f; // Tallest measured, where top_a != 0: ln h = top_a + top_alpha ln d, 95% quantile.
+		float mid_a = 0.0f, mid_alpha = 0.0f; // Median height, the same.
 	};
 	const CrownFit *_crown_fit() const;
+	float _stand_room() const;
 	float _crown_diameter(float p_height, int p_year) const;
 	float _crown_base_share(float p_height, int p_year) const;
 	float _crown_reach(float p_depth, float p_height, int p_year) const;

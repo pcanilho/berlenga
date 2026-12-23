@@ -218,7 +218,9 @@ void GroundDecalScatter3D::_build() {
 			case GroundDecalSet::PLACEMENT_ANYWHERE: {
 				const int n = poisson(rng, base * length * width / 100.0f);
 				for (int i = 0; i < n; i++) {
-					points.push_back(Vector2(rng.randf() * length, (rng.randf() - 0.5f) * width));
+					const float draw_1 = rng.randf();
+					const float draw_2 = rng.randf();
+					points.push_back(Vector2(draw_2 * length, (draw_1 - 0.5f) * width));
 				}
 			} break;
 			case GroundDecalSet::PLACEMENT_INLETS: {

@@ -1,6 +1,9 @@
 # Tiny far instance cull for shadow and bounce rays
 
-Status: built, off by default (`rendering/pathtracing/tiny_far_cull`), waits for 4090 numbers.
+Status: off by default (`rendering/pathtracing/tiny_far_cull`). A path traced grass field to the horizon came out about
+twice as bright with it on, as if the grass lost its shadows (23 Dec, under test), so the gain below may include missing
+shadows. 4090, 2560x1440 at 0.75: valley PT GPU time
+80.0 ms against 89.5-90.4 off (five off shots); meadow PT 44.5 / 44.7 ms against 44.3-44.9, no difference.
 
 ## Why
 

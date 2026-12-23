@@ -73,9 +73,16 @@ Ref<Mesh> PhysXGroundGrains3D::_make_mpm_particle_mesh() {
 	PackedVector2Array centre_zr; // minimum on-screen size
 	PackedInt32Array indices;
 	for (int grain = 0; grain < 56; grain++) {
-		const Vector3 at = Vector3(rng->randfn(0, 1), rng->randfn(0, 1), rng->randfn(0, 1)) * (1.2f * s);
+		const float at_z = rng->randfn(0, 1);
+		const float at_y = rng->randfn(0, 1);
+		const float at_x = rng->randfn(0, 1);
+		const Vector3 at = Vector3(at_x, at_y, at_z) * (1.2f * s);
 		const float r = s * rng->randf_range(0.04f, 0.1f);
-		const Basis turn = Basis(Vector3(rng->randf_range(-1, 1), rng->randf_range(-1, 1), rng->randf_range(-1, 1)).normalized(), rng->randf_range(0.0f, Math::TAU));
+		const float turn_angle = rng->randf_range(0.0f, Math::TAU);
+		const float turn_z = rng->randf_range(-1, 1);
+		const float turn_y = rng->randf_range(-1, 1);
+		const float turn_x = rng->randf_range(-1, 1);
+		const Basis turn = Basis(Vector3(turn_x, turn_y, turn_z).normalized(), turn_angle);
 		const int first = verts.size();
 		for (int v = 0; v < 6; v++) {
 			const Vector3 d = turn.xform(Vector3(octa[v][0], octa[v][1], octa[v][2]));
@@ -207,8 +214,13 @@ void PhysXGroundGrains3D::_emit(const Vector3 &p_position, float p_radius, const
 		const float rr = p_radius * Math::sqrt(Math::randf());
 		// A stream (a wheel's spray) is spread along the path its sand took over the step, as particle
 		// emitters do, so a step's grains do not start stacked on the last step's.
-		const Vector3 p = p_position + Vector3(Math::cos(a) * rr, size * (0.5f + Math::randf()), Math::sin(a) * rr) + p_velocity * (p_stream * Math::randf());
-		const Vector3 jitter = Vector3(Math::randf() * 2.0f - 1.0f, Math::randf() * 2.0f - 1.0f, Math::randf() * 2.0f - 1.0f) * (speed * spray_spread);
+		const float draw_1 = Math::randf();
+		const float draw_2 = Math::randf();
+		const Vector3 p = p_position + Vector3(Math::cos(a) * rr, size * (0.5f + draw_2), Math::sin(a) * rr) + p_velocity * (p_stream * draw_1);
+		const float draw_3 = Math::randf();
+		const float draw_4 = Math::randf();
+		const float draw_5 = Math::randf();
+		const Vector3 jitter = Vector3(draw_5 * 2.0f - 1.0f, draw_4 * 2.0f - 1.0f, draw_3 * 2.0f - 1.0f) * (speed * spray_spread);
 		batch[k].position = p;
 		batch[k].velocity = p_velocity + jitter;
 		alive[slot] = 1;
@@ -567,9 +579,18 @@ Ref<Mesh> PhysXGroundGrains3D::_make_clod_mesh() {
 	const int RINGS = 5;
 	const int SEGS = 8;
 	for (int blob = 0; blob < 3; blob++) {
-		const Vector3 at = blob == 0 ? Vector3() : Vector3(rng->randfn(0, 1), rng->randfn(0, 1), rng->randfn(0, 1)).normalized() * (0.45f * s);
+		Vector3 at;
+		if (blob > 0) {
+			const float at_z = rng->randfn(0, 1);
+			const float at_y = rng->randfn(0, 1);
+			const float at_x = rng->randfn(0, 1);
+			at = Vector3(at_x, at_y, at_z).normalized() * (0.45f * s);
+		}
 		const float r = s * (blob == 0 ? 0.55f : rng->randf_range(0.3f, 0.42f));
-		const Vector3 squash(rng->randf_range(0.8f, 1.2f), rng->randf_range(0.7f, 1.0f), rng->randf_range(0.8f, 1.2f));
+		const float squash_z = rng->randf_range(0.8f, 1.2f);
+		const float squash_y = rng->randf_range(0.7f, 1.0f);
+		const float squash_x = rng->randf_range(0.8f, 1.2f);
+		const Vector3 squash(squash_x, squash_y, squash_z);
 		const int first = verts.size();
 		for (int j = 0; j <= RINGS; j++) {
 			const float th = Math::PI * float(j) / RINGS;

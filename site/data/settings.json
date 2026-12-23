@@ -9,6 +9,12 @@
    "title": "Quality and performance"
   },
   {
+   "name": "rendering/pathtracing/coverage_rest",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true` and `rendering/pathtracing/mesh_lod` is on, each plant of a split MultiMesh (plants under records, or rigged plants) counts the camera rays that hit it, and a plant in view that took under two pixels of the last traced frame (hidden behind other plants or the ground) rests from its vertex capture until it takes four, as NVIDIA's RTX Mega Geometry forest demo stops animating hidden plants."
+  },
+  {
    "name": "rendering/pathtracing/curved_mirror_motion",
    "type": "bool",
    "default": "true",
@@ -227,6 +233,12 @@
    "title": "Materials"
   },
   {
+   "name": "rendering/pathtracing/bone_part_merge",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, rigged plants traced as rigid bone parts (see `RenderingServer.mesh_set_rt_bone_parts`) merge their parts by the levels TreeWind3D gives (see `RenderingServer.multimesh_set_rt_bone_merges`): the bones whose sway moves the plant least ride their parents first, as NVIDIA's RTX Mega Geometry forest demo merges bones, and the parts posed by one bone are traced as one structure."
+  },
+  {
    "name": "rendering/pathtracing/bounce_hit_groups",
    "type": "bool",
    "default": "true",
@@ -351,6 +363,18 @@
    "about": "If `true` and `rendering/pathtracing/mesh_lod` is on, each instance of a MultiMesh traced with its own top-level entry (see `rendering/pathtracing/multimesh_merged_blas_max_triangles`) traces the level of detail the rasterizer would draw that instance at on its own, from its bounds and scale, so the far copies of a wide field of plants or rocks trace their coarser levels while the near ones keep full detail."
   },
   {
+   "name": "rendering/pathtracing/mesh_lod_plane_aggregates",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true` and `rendering/pathtracing/mesh_lod_ray_planes` is on, the far planes of a MultiMesh's plants are grouped by ground cells of 128 meters, and a whole group far enough for every plant in it to take its planes is traced as one merged acceleration structure instead of one instance per plant, as NVIDIA's RTX Mega Geometry forest demo does with its plant groups."
+  },
+  {
+   "name": "rendering/pathtracing/mesh_lod_ray_cards",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true` and `rendering/pathtracing/mesh_lod` is on, instances of a MultiMesh whose mesh has `ArrayMesh.ray_cards` trace those cards in place of the mesh's parts where the cards' error passes its test and the planes' does not (see `RenderingServer.mesh_set_parts_ray_cards`)."
+  },
+  {
    "name": "rendering/pathtracing/mesh_lod_ray_planes",
    "type": "bool",
    "default": "true",
@@ -363,6 +387,24 @@
    "about": "If `true`, MultiMeshes that set `RenderingServer.multimesh_set_rt_offscreen_cull` leave out of path tracing their instances outside the camera's view that look smaller than their set angle, as film renderers do with sub-pixel detail.",
    "page": "rocks",
    "title": "Rocks"
+  },
+  {
+   "name": "rendering/pathtracing/partitioned_tlas",
+   "type": "bool",
+   "default": "false",
+   "about": "If `true`, every top-level acceleration structure is partitioned (Vulkan `VK_NV_partitioned_acceleration_structure`): it keeps its instances between frames, grouped into partitions by where they stand, and each frame sends only the instances that changed, so only the partitions they are in are rebuilt."
+  },
+  {
+   "name": "rendering/pathtracing/partitioned_tlas_partition_instances",
+   "type": "int",
+   "default": "1024",
+   "about": "How many instances a partition of a partitioned top-level acceleration structure should hold (see `rendering/pathtracing/partitioned_tlas`)."
+  },
+  {
+   "name": "rendering/pathtracing/partitioned_tlas_zone_size",
+   "type": "float",
+   "default": "16.0",
+   "about": "Size in meters of the smallest square ground zone a partition of a partitioned top-level acceleration structure covers (see `rendering/pathtracing/partitioned_tlas`)."
   },
   {
    "name": "rendering/pathtracing/path_core",
@@ -457,7 +499,7 @@
   {
    "name": "rendering/pathtracing/ser_termination_hint",
    "type": "bool",
-   "default": "false",
+   "default": "true",
    "about": "If `true` and `rendering/pathtracing/use_shader_execution_reordering` is on, the path tracer also tells the reordering which bounce hits will likely end their path in `rendering/pathtracing/radiance_cache` (by the same tests the hit makes, short of the cell's own state), so that the threads that only read a cell and return run together, apart from those that run the material and trace on."
   },
   {
@@ -467,6 +509,12 @@
    "about": "If `true`, the path tracer widens a surface's specular lobe by the spread of normals that a sample's footprint (its ray cone) covers on curved geometry, as the rasterizer's `rendering/anti_aliasing/screen_space_roughness_limiter/enabled` does from screen derivatives (Tokuyoshi and Kaplanyan's geometric specular antialiasing).",
    "page": "materials",
    "title": "Materials"
+  },
+  {
+   "name": "rendering/pathtracing/tessellated_displacement",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, surfaces whose shader writes `DISPLACEMENT` in `vertex()` are traced finely tessellated: every frame their triangles are split to `rendering/pathtracing/displacement_dice_rate` on screen (the tessellation pattern of Karis, \"How to tessellate\", 2026) and the material's own `vertex()` displaces every generated point, so the path tracer sees the displaced relief rather than only the mesh's vertices."
   },
   {
    "name": "rendering/pathtracing/tet_cage_async_build",
@@ -485,6 +533,12 @@
    "type": "bool",
    "default": "true",
    "about": "If `true`, each moving copy traced through a tetrahedral cage (`rendering/pathtracing/tet_cages`) uses the coarsest level of its cage whose motion stays within `rendering/pathtracing/tet_cage_lod_pixel_error` of the finest one at its distance."
+  },
+  {
+   "name": "rendering/pathtracing/tet_cage_lod_off_view_scale",
+   "type": "float",
+   "default": "8.0",
+   "about": "With `rendering/pathtracing/tet_cage_lod`, copies that are outside the view and cast no shadow into it pick their cage level as if this many times farther away, since only bounce rays see them."
   },
   {
    "name": "rendering/pathtracing/tet_cage_lod_pixel_error",
@@ -551,6 +605,12 @@
    "type": "bool",
    "default": "false",
    "about": "If `true`, a radiance cache rebuilt every frame with no history (EA SEED's ORCA) adds to `rendering/pathtracing/radiance_cache`: the frame is traced in two passes."
+  },
+  {
+   "name": "rendering/pathtracing/rr_albedo_guide_flatten",
+   "type": "float",
+   "default": "0.0",
+   "about": "How far DLSS Ray Reconstruction's diffuse albedo guide fades toward grey where one pixel covers more than a leaf, as NVIDIA's RTX Mega Geometry forest demo does (it uses `0.5`)."
   },
   {
    "name": "rendering/pathtracing/relative_origin_grid",
@@ -761,7 +821,7 @@
   {
    "name": "rendering/pathtracing/opacity_micromap_2state_sky_visibility",
    "type": "bool",
-   "default": "false",
+   "default": "true",
    "about": "If `true` and `rendering/pathtracing/opacity_micromap_2state_indirect` is in effect, the sky's visibility ray (the shadow ray of the sky light's sample at each hit) reads opacity micromaps in their two-state form, as the bounce ray it stands in for does: the sky's sample and a bounce that finds the sky then see the same leaves, and alpha-tested foliage runs no any-hit shader for that ray.",
    "page": "open-worlds",
    "title": "Open worlds"
@@ -777,6 +837,30 @@
    "type": "int",
    "default": "10",
    "about": "The finest subdivision level of an opacity micromap triangle (4^level micro-triangles), also capped by the device."
+  },
+  {
+   "name": "rendering/pathtracing/displacement_clusters",
+   "type": "bool",
+   "default": "false",
+   "about": "If `true`, on a device with cluster acceleration structures (RTX Mega Geometry), a surface diced by `rendering/pathtracing/tessellated_displacement` is traced from a cluster BLAS: every tessellation pattern is a cluster template built once, and each frame only instantiates them over the displaced points, instead of rebuilding a BLAS over the whole dice mesh."
+  },
+  {
+   "name": "rendering/pathtracing/displacement_dice_rate",
+   "type": "float",
+   "default": "2.0",
+   "about": "Pixels each edge segment spans when the path tracer dices a displacing surface (see `rendering/pathtracing/tessellated_displacement`): an edge is split into its length on screen, at its nearer end's distance, over this rate, at most 11 segments a triangle."
+  },
+  {
+   "name": "rendering/pathtracing/displacement_multimesh_copies",
+   "type": "int",
+   "default": "64",
+   "about": "The copies of a displacing MultiMesh surface the path tracer dices in a view (see `rendering/pathtracing/tessellated_displacement`): those whose triangles span the most pixels, once their edges would span more than `rendering/pathtracing/displacement_dice_rate`."
+  },
+  {
+   "name": "rendering/pathtracing/displacement_triangle_budget",
+   "type": "int",
+   "default": "4194304",
+   "about": "The triangles the dicing of all displacing surfaces in a view may add (see `rendering/pathtracing/tessellated_displacement`)."
   },
   {
    "name": "rendering/pathtracing/opacity_micromap_scale",
@@ -935,6 +1019,12 @@
    "type": "int",
    "default": "0",
    "about": "NVIDIA DLSS Frame Generation for the window's own viewport: `0` Off (default), `1` 2x, `2` 3x, `3` 4x (frames shown per rendered frame), `4` Max (the most the GPU allows)."
+  },
+  {
+   "name": "rendering/streamline/frame_generation_driver_profile",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, the engine gives its executable a profile of its own in the NVIDIA driver at startup, so that a driver setting made for all programs does not keep `rendering/streamline/frame_generation` from showing its frames: Smooth Motion (the driver's own frame generation, which competes for the same presents) is off for this executable, and a global frame generation mode of Off (or Dynamic, on Vulkan) no longer applies to it."
   },
   {
    "name": "rendering/streamline/frame_generation_ui",
@@ -3707,7 +3797,7 @@
     "forest_shade"
    ],
    "note": "",
-   "what": "31 species grow to the crown width, outline, crown base and leaf height measured on real trees, open-grown or in a stand, under sky light that falls through the crown layer by layer.",
+   "what": "37 species grow to the height, crown width, outline, crown base and leaf height measured on real trees, open-grown or in a stand, under sky light that falls through the crown layer by layer.",
    "page": "trees",
    "title": "Trees",
    "topic": "Growth"
@@ -4811,6 +4901,29 @@
    ],
    "note": "",
    "what": "clouds draw a sixteenth of their pixels each frame and reproject the rest (Nubis), still full resolution.",
+   "page": "sky-and-clouds",
+   "title": "Sky and clouds",
+   "topic": ""
+  },
+  {
+   "name": "Merged cloud march",
+   "settings": [
+    "WeatherSkyMaterial.cloud_merged_march"
+   ],
+   "note": "",
+   "what": "the cloud march and its lighting share one loop and one copy of the density code; the image is the same.",
+   "page": "sky-and-clouds",
+   "title": "Sky and clouds",
+   "topic": ""
+  },
+  {
+   "name": "Specialized sky shaders",
+   "settings": [
+    "rendering/environment/sky/specialized_compute",
+    "hint_specialize"
+   ],
+   "note": "",
+   "what": "with `rendering/environment/sky/async_compute`, sky shaders compile a second, smaller version for uniforms left at their defaults and use it while a material keeps them there; the image is the same.",
    "page": "sky-and-clouds",
    "title": "Sky and clouds",
    "topic": ""

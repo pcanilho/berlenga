@@ -70,6 +70,18 @@ public:
 		// Per bone: the furthest vertex skinned to it from its pivot (m, tree space; mesh meta tree_bone_reach). Empty
 		// on meshes made before it: their pose bound is unknown (vertex_motion_bound left alone).
 		LocalVector<float> bone_reach;
+		// Bone merge levels for the path tracer's bone parts (_bone_merge_schedule(); docs/ideas/rigid-part-trees.md
+		// step 5): per level, each bone's representative (the bone it rides there, or itself), level-major. Empty
+		// without bone reach.
+		LocalVector<int32_t> merge_reps;
+		uint32_t merge_levels = 0;
+		// Per bone: the furthest vertex, from its pivot, of the triangles the path tracer's bone parts give it (their
+		// heaviest bone, MeshStorage::group_rt_bone_parts()); tree space. Empty without merges.
+		LocalVector<float> part_reach;
+		// Per bone: the largest turn from its parent seen in the live poses (rad), and how many frames sampled it; the
+		// merge schedule is cut from it once enough frames are in (_sample_bone_turns()).
+		mutable LocalVector<float> seen_turn;
+		mutable uint32_t turn_frames = 0;
 		float flutter = 0.0f; // The most the leaf material's flutter moves a vertex (m, tree space; _rig_for()).
 		Ref<Mesh> mesh;
 		// Storms (docs/ideas/trees.md section 5t), from TreeGenerator's storm kit.
@@ -135,6 +147,15 @@ private:
 		// Per instance: how far its drawn pose moves any vertex from rest (m, its placement's scale), from the bones'
 		// reach (_pose_reach()). Skipped trees keep their last pose's.
 		LocalVector<float> sway;
+		// Per instance: how wide a joint of its drawn pose opens when the path tracer traces it as rigid bone parts
+		// (m, its placement's scale; _pose_joint_gap()), leaf flutter included.
+		LocalVector<float> joint_gap;
+		float published_part_error = -2.0f; // Last multimesh_set_rt_bone_part_error() value.
+		// Per instance and merge level (instance-major): how far a vertex of its drawn pose moves off that pose when its
+		// bones ride their level's representatives (m, its placement's scale; _pose_merge_gaps()).
+		LocalVector<float> merge_gap;
+		LocalVector<float> published_merge; // Last multimesh_set_rt_bone_merges() errors.
+		uint32_t merge_hold = 0; // Frames left before the first merge errors are published (every instance solved once).
 		// The instances' broken, flattened and thrown state last published: a change is no sway (vertex_motion_bound),
 		// it redraws the cached shadow pages (bump_motion_version).
 		uint64_t damage_signature = 0;
@@ -378,6 +399,11 @@ private:
 	void _gather_waves();
 	void _solve_job(uint32_t p_index, int p_unused);
 	static float _pose_reach(const Rig &p_rig, const Transform3D *p_bones, uint32_t p_count, const Touch *p_touch);
+	static float _pose_joint_gap(const Rig &p_rig, const Transform3D *p_bones, uint32_t p_count);
+	static void _bone_merge_schedule(Rig &r_rig);
+	static void _bone_part_reach(Rig &r_rig, const Ref<Mesh> &p_mesh);
+	void _sample_bone_turns(Target &r_target);
+	static void _pose_merge_gaps(const Rig &p_rig, const Transform3D *p_bones, uint32_t p_count, const Touch *p_touch, float p_scale, float *r_gaps);
 	void _publish_motion_bounds();
 	void _process(double p_delta);
 	void _update_snag(Target &r_target, uint32_t p_instance, const Transform3D &p_tree, const Vector3 &p_at, const class WorldFire *p_fire);
