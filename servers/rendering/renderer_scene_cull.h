@@ -568,6 +568,13 @@ public:
 					// instance's vertex_motion_bound are sway instead (_shadow_caster_moving()).
 					singleton->_instance_queue_update(instance, false, false, singleton->_pose_sway(instance));
 				} break;
+				case Dependency::DEPENDENCY_CHANGED_SHADOW_SHAPE: {
+					// Only kept shadows need telling: everything else reads the new values as it draws. A material's motion
+					// within the instance's vertex_motion_bound is sway (_shadow_caster_moving()).
+					if (instance->vertex_motion_bound < 0.0f) {
+						singleton->_instance_queue_update(instance, false, false);
+					}
+				} break;
 				case Dependency::DEPENDENCY_CHANGED_MESH:
 				case Dependency::DEPENDENCY_CHANGED_PARTICLES:
 				case Dependency::DEPENDENCY_CHANGED_MULTIMESH:
@@ -692,6 +699,7 @@ public:
 		HashSet<Instance *> lights;
 		bool can_cast_shadows;
 		bool material_is_animated;
+		bool shadow_follows_camera = false; // material_shadow_follows_camera() of any of its materials
 		uint32_t projector_count = 0;
 		uint32_t softshadow_count = 0;
 
@@ -1498,6 +1506,7 @@ public:
 	static constexpr float SHADOW_RECORD_EYE_STEP = 2.0f;
 	Vector3 shadow_record_eye;
 	uint32_t _shadow_record_signature(const InstanceVisibilityData &p_vis_data) const;
+	static uint32_t _shadow_camera_signature(const Instance *p_instance, const AABB &p_aabb, const Vector3 &p_camera);
 
 	struct CullData {
 		Cull *cull = nullptr;

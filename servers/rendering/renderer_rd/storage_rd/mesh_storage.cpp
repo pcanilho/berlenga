@@ -2140,6 +2140,7 @@ void MeshStorage::mesh_surface_update_vertex_region(RID p_mesh, int p_surface, i
 
 	// Invalidate RT cache for this surface.
 	mesh->surfaces[p_surface]->rt_invalidation_counter = _next_rt_invalidation_counter();
+	mesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_SHADOW_SHAPE);
 }
 
 void MeshStorage::mesh_surface_update_attribute_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) {
@@ -2158,6 +2159,7 @@ void MeshStorage::mesh_surface_update_attribute_region(RID p_mesh, int p_surface
 
 	// Invalidate RT cache for this surface (attributes include UVs).
 	mesh->surfaces[p_surface]->rt_invalidation_counter = _next_rt_invalidation_counter();
+	mesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_SHADOW_SHAPE);
 }
 
 void MeshStorage::mesh_surface_update_skin_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) {
@@ -2176,6 +2178,7 @@ void MeshStorage::mesh_surface_update_skin_region(RID p_mesh, int p_surface, int
 
 	// Invalidate RT cache for this surface (skinned meshes need BLAS rebuild).
 	mesh->surfaces[p_surface]->rt_invalidation_counter = _next_rt_invalidation_counter();
+	mesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_SHADOW_SHAPE);
 }
 
 void RendererRD::MeshStorage::mesh_surface_update_index_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) {
@@ -5093,6 +5096,24 @@ AABB MeshStorage::_multimesh_get_aabb(RID p_multimesh) {
 		_update_dirty_multimeshes();
 	}
 	return multimesh->aabb;
+}
+
+// How far past its base's own box (metres) an instance's box reaches: the room its node declares for vertices its material
+// moves (GeometryInstance3D's extra_cull_margin and custom_aabb). The GPU culls test boxes and clusters of the base, so
+// they grow those by it, or they would cut what the instance's own box kept.
+float MeshStorage::instance_get_declared_reach(RID p_base, bool p_multimesh, const AABB &p_box, const Transform3D &p_transform) {
+	const AABB rest = p_multimesh ? _multimesh_get_aabb(p_base) : mesh_get_aabb(p_base, RID());
+	if (rest == AABB()) {
+		return 0.0f; // Not known (a GPU-written MultiMesh): the instance's box says nothing about its material.
+	}
+	const Vector3 below = rest.position - p_box.position;
+	const Vector3 above = p_box.get_end() - rest.get_end();
+	const Vector3 scale = p_transform.basis.get_scale_abs();
+	float reach = 0.0f;
+	for (int i = 0; i < 3; i++) {
+		reach = MAX(reach, float(MAX(below[i], above[i]) * scale[i]));
+	}
+	return reach;
 }
 
 MeshStorage::MultiMeshInterpolator *MeshStorage::_multimesh_get_interpolator(RID p_multimesh) const {

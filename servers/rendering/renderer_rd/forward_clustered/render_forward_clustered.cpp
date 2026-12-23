@@ -870,6 +870,10 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 						if (page_draw && !shader->mesh_cull_safe && shader->mesh_bound_cull_safe) {
 							const RID base = surf->owner->data->base;
 							cull_margin = _mesh_declared_reach((surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) ? mesh_storage->multimesh_get_mesh(base) : base);
+							// The node declares more room than its mesh does: how much of it is a copy's own is not known here.
+							if (mesh_storage->instance_get_declared_reach(base, surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH, surf->owner->data->aabb, surf->owner->transform) > 0.0f) {
+								cull_margin = -1.0f;
+							}
 						}
 						if (!page_draw || cull_margin >= 0.0f) {
 							mesh_push.mesh_flags |= 1; // MESH_FLAG_CULL
@@ -3437,6 +3441,12 @@ void RenderForwardClustered::_visibility_resolve_prepare(const RenderDataRD *p_r
 				batch.full = true; // the draw list's viewport is the region: keep it simple
 				continue;
 			}
+			if (!batch.shader->mesh_cull_safe) {
+				// Its vertex() can carry the surface out of its bounds. The prepass has drawn all of it and the colour pass
+				// leaves all of it to the resolve, so a pixel outside the scissor would stay unshaded.
+				batch.full = true;
+				continue;
+			}
 			const AABB &aabb = opaque.elements[i]->owner->transformed_aabb;
 			Vector2 lo = Vector2(1e20, 1e20);
 			Vector2 hi = Vector2(-1e20, -1e20);
@@ -4326,6 +4336,18 @@ float RenderForwardClustered::_mesh_declared_reach(RID p_mesh) {
 	return MAX(0.0f, float(MAX(MAX(MAX(below.x, below.y), below.z), MAX(MAX(above.x, above.y), above.z))));
 }
 
+// How far (metres) the instance declares that its materials move vertices: its vertex_motion_bound, or the room its node
+// leaves past its base's box where a material moves any. The GPU culls grow their boxes and clusters by it.
+float RenderForwardClustered::_instance_motion_margin(const GeometryInstanceForwardClustered *p_instance) {
+	float margin = MAX(0.0f, p_instance->motion_bound);
+	for (const GeometryInstanceSurfaceDataCache *s = p_instance->surface_caches; s; s = s->next) {
+		if (s->shader && !s->shader->mesh_cull_safe) {
+			return MAX(margin, RendererRD::MeshStorage::get_singleton()->instance_get_declared_reach(p_instance->data->base, p_instance->base_flags & INSTANCE_DATA_FLAG_MULTIMESH, p_instance->data->aabb, p_instance->transform));
+		}
+	}
+	return margin;
+}
+
 uint32_t RenderForwardClustered::_pages_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_cull_command, uint32_t p_cull_bands) {
 	const GeometryInstanceForwardClustered *inst = p_surface->owner;
 	if (!(inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH)) {
@@ -4587,9 +4609,9 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		// A mesh part's: its part records' box in the record's space, grown by the scale its thinning gives the kept
 		// records at the job's deepest band (MeshStorage::multimesh_get_thinned_aabb()).
 		AABB aabb = parts ? mesh_storage->multimesh_get_thinned_aabb(inst->assembly_part, inst->assembly >> ASSEMBLY_THIN_SHIFT, RendererRD::MeshStorage::parts_thin_level(_mm_band_lod(p_lod_index, bands > 1 ? band_skip : 0, bands - 1), mesh_storage->mesh_surface_get_shadow_only_lod_count(lod_surface))) : mesh_storage->mesh_get_aabb(layout.mesh, RID());
-		// A declared vertex_motion_bound is the most the material moves a vertex (as UE's
-		// MaxWorldPositionOffsetDisplacement grows the bounds its shadow and instance culling test): never less than it.
-		const float margin = MAX(0.33f * float(aabb.get_longest_axis_size()), inst->motion_bound);
+		// What the instance declares its material moves a vertex (as UE's MaxWorldPositionOffsetDisplacement grows the
+		// bounds its shadow and instance culling test) is never cut: _instance_motion_margin().
+		const float margin = MAX(0.33f * float(aabb.get_longest_axis_size()), _instance_motion_margin(inst));
 		aabb.grow_by(layout.motion_margin); // A baked pose's reach, in the record's space: scaled with it.
 		job.aabb_position[0] = aabb.position.x;
 		job.aabb_position[1] = aabb.position.y;
@@ -4853,7 +4875,7 @@ uint32_t RenderForwardClustered::_mm_cull_multi_view_job(GeometryInstanceSurface
 	MultiMeshCull::Job job = {};
 	RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->transform, job.node);
 	AABB aabb = mesh_storage->mesh_get_aabb(layout.mesh, RID());
-	const float margin = MAX(0.33f * float(aabb.get_longest_axis_size()), inst->motion_bound); // as _mm_cull_element()
+	const float margin = MAX(0.33f * float(aabb.get_longest_axis_size()), _instance_motion_margin(inst)); // as _mm_cull_element()
 	aabb.grow_by(layout.motion_margin); // A baked pose's reach, in the record's space: scaled with it.
 	job.aabb_position[0] = aabb.position.x;
 	job.aabb_position[1] = aabb.position.y;
@@ -4986,6 +5008,7 @@ uint32_t RenderForwardClustered::_mm_cluster_element(GeometryInstanceSurfaceData
 	}
 	if (moves) {
 		job.eye[3] = moved_mesh.is_valid() ? 0.33f * float(mesh_storage->mesh_get_aabb(moved_mesh, RID()).get_longest_axis_size()) : 0.0f;
+		job.eye[3] = MAX(job.eye[3], _instance_motion_margin(inst));
 	}
 	// A custom AABB is the box its owner declares for every pose the shader gives the mesh (plants:
 	// PlantGenerator::get_displacement_bound()): no vertex moves farther than it reaches past the rest box, so each
@@ -7501,8 +7524,9 @@ void RenderForwardClustered::_render_shadow_append(RID p_framebuffer, const Page
 		viewport_size = screen_size;
 	}
 	// SHADOW_TEXEL: a page or band draw's projection is the cascade's rescaled into its rectangle, so this is the
-	// cascade's own texel in every draw.
-	scene_data.shadow_texel = (p_projection.is_orthogonal() && viewport_size.x > 0 && p_projection.columns[0][0] != 0.0f) ? float(2.0 / (double(p_projection.columns[0][0]) * viewport_size.x)) : 0.0f;
+	// cascade's own texel in every draw. 0 with the thinning off, so the blades are not widened for it.
+	const bool shadow_thinning = GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/shadow_thinning");
+	scene_data.shadow_texel = (shadow_thinning && p_projection.is_orthogonal() && viewport_size.x > 0 && p_projection.columns[0][0] != 0.0f) ? float(2.0 / (double(p_projection.columns[0][0]) * viewport_size.x)) : 0.0f;
 	uint32_t uniform_buffer_index = _setup_environment(&render_data, true, screen_size, viewport_size, Color(), false, false, p_use_pancake);
 
 	if (get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_DISABLE_LOD) {
@@ -7699,7 +7723,8 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 		RenderSceneDataRD &scene_data = scene_datas[v];
 		fill_scene_data(scene_data, view.projection);
 		// SHADOW_TEXEL, as _render_shadow_append(): the cascade's texel from its projection into its own rectangle.
-		scene_data.shadow_texel = (view.projection.is_orthogonal() && view.rect.size.x > 0 && view.projection.columns[0][0] != 0.0f) ? float(2.0 / (double(view.projection.columns[0][0]) * view.rect.size.x)) : 0.0f;
+		const bool shadow_thinning = GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/shadow_thinning"); // as there
+		scene_data.shadow_texel = (shadow_thinning && view.projection.is_orthogonal() && view.rect.size.x > 0 && view.projection.columns[0][0] != 0.0f) ? float(2.0 / (double(view.projection.columns[0][0]) * view.rect.size.x)) : 0.0f;
 		RenderDataRD render_data;
 		render_data.scene_data = &scene_data;
 		render_data.cluster_size = 1;

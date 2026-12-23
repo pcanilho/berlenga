@@ -106,3 +106,12 @@ meadow bands, display space), the near sward was the larger error: raster near +
 front, +17% with screen-space shadows on (+26% -> +10% with the sun behind), far bands unchanged. With the near-grass
 sky occlusion on main (b448f64573) the near band is +30% off and +7% on. The backlit-leaf darkening above remains the
 known cost. `BERLENGA_SCREEN_SPACE_SHADOWS=0` or the setting turns it off.
+
+## Only what is thinned is widened (23 Dec)
+
+The cull picks the blades and the material widens them, each by its own test, so a draw the cull left alone cast blades
+up to 1 / keep_min (4) times as wide: a tile under 64 blades (too light for a cull job), any tile with
+`gpu_driven/shadow_thinning` or `gpu_driven/multimesh_culling` off, and a job past the cull buffers' size. The vertex
+shader now gives `SHADOW_TEXEL` only to draws that read a cull list, and the scene data gives none with the thinning
+off. Test: `tools/raster_switches.py --only shadow_thinning,multimesh_culling -- --blades --shots=20`: the small patches
+in front are the same with each switch, the large one behind differs by which blades cast, not by how dark it is.

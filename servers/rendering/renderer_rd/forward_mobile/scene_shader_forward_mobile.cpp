@@ -79,6 +79,7 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 
 	unshaded = false;
 	uses_vertex = false;
+	uses_position = false;
 	uses_sss = false;
 	uses_transmittance = false;
 	uses_time = false;
@@ -159,6 +160,7 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	actions.write_flag_pointers["MODELVIEW_MATRIX"] = &writes_modelview_or_projection;
 	actions.write_flag_pointers["PROJECTION_MATRIX"] = &writes_modelview_or_projection;
 	actions.write_flag_pointers["VERTEX"] = &uses_vertex;
+	actions.write_flag_pointers["POSITION"] = &uses_position;
 	// DISPLACEMENT moves vertices, so depth and shadow passes must run this shader.
 	actions.write_flag_pointers["DISPLACEMENT"] = &uses_vertex;
 	actions.write_flag_pointers["TANGENT"] = &writes_tangent;
@@ -208,6 +210,7 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	uses_bake_output = code.contains("BAKE_OUTPUT");
 	uses_vertex_time = gen_code.uses_vertex_time;
 	uses_fragment_time = gen_code.uses_fragment_time;
+	set_shadow_inputs(gen_code, uses_vertex || uses_position || writes_modelview_or_projection || uses_particle_trails, uses_discard || uses_alpha_clip || uses_alpha);
 	uses_screen_texture_mipmaps = gen_code.uses_screen_texture_mipmaps;
 	uses_screen_texture = gen_code.uses_screen_texture;
 	uses_depth_texture = gen_code.uses_depth_texture || uses_scene_depth;
@@ -267,7 +270,8 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 }
 
 bool SceneShaderForwardMobile::ShaderData::is_animated() const {
-	return (uses_fragment_time && uses_discard) || (uses_vertex_time && uses_vertex);
+	// A cut-out moves with TIME read in vertex() too, through a varying.
+	return ((uses_fragment_time || uses_vertex_time) && (uses_discard || uses_alpha_clip)) || (uses_vertex_time && (uses_vertex || uses_position || writes_modelview_or_projection)) || shadow_follows_main_camera();
 }
 
 bool SceneShaderForwardMobile::ShaderData::casts_shadows() const {
