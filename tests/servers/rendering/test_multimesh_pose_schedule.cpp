@@ -193,15 +193,30 @@ TEST_CASE("[MultiMeshPoseSchedule] The lag stays under the threshold anywhere in
 		return Vector2(p_point.x, p_point.y) * (pixels / -float(p_point.z));
 	};
 	const Vector3 sun_direction = Vector3(0.1, -0.15, 1).normalized(); // Low, from ahead: shadows come to the camera.
-	for (const bool lit : { false, true }) {
+	enum Lit {
+		UNLIT,
+		SUN,
+		LAMP, // Behind the figure and a little over its head: the head's rays fall much flatter than its middle's.
+	};
+	const float lamp_range = 16.0f;
+	for (const Lit lit : { UNLIT, SUN, LAMP }) {
 		for (const Vector3 &origin : { Vector3(0, -1, -40), Vector3(36, -1, -40), Vector3(-36, 30, -40), Vector3(8, -2, -90) }) {
 			Crowd crowd;
 			crowd.add(origin, 0.0f);
 			crowd.start();
 			MultiMeshPoseSchedule::View view = Crowd::view();
-			if (lit) {
+			const Vector3 lamp = origin + Vector3(0.5, 2.6, -2.5);
+			if (lit == SUN) {
 				view.lights.push_back(Crowd::sun(sun_direction));
+			} else if (lit == LAMP) {
+				view.lights.push_back(Crowd::lamp(lamp, lamp_range));
 			}
+			// Level ground: a little under the eye, or the figure's own.
+			const float ground = lit == SUN ? -2.2f : float(origin.y);
+			auto shadow_of = [&](const Vector3 &p_point) {
+				const Vector3 direction = lit == SUN ? sun_direction : p_point - lamp;
+				return p_point + direction * ((ground - p_point.y) / direction.y);
+			};
 			crowd.schedule.set_views({ view }, 1.0f);
 			crowd.schedule.select(0.0, 1, false, UINT32_MAX, crowd.poses);
 			const Vector<float> posed = crowd.instances;
@@ -227,12 +242,14 @@ TEST_CASE("[MultiMeshPoseSchedule] The lag stays under the threshold anywhere in
 						if (MAX(Math::abs(at.x), Math::abs(at.y)) <= 500.0f) {
 							CHECK(at.distance_to(project(now)) <= 1.0f);
 						}
-						if (!lit) {
+						if (lit == UNLIT) {
 							continue;
 						}
-						// Where the shadow falls on level ground a little under the eye.
-						point += sun_direction * ((-2.2f - point.y) / sun_direction.y);
-						now += sun_direction * ((-2.2f - now.y) / sun_direction.y);
+						point = shadow_of(point);
+						now = shadow_of(now);
+						if (lit == LAMP && MAX(point.distance_to(lamp), now.distance_to(lamp)) > lamp_range) {
+							continue;
+						}
 						const bool in_front = point.z < -0.1f && now.z < -0.1f;
 						const Vector2 shadow = in_front ? project(point) : Vector2(1e6, 0);
 						if (MAX(Math::abs(shadow.x), Math::abs(shadow.y)) <= 500.0f) {

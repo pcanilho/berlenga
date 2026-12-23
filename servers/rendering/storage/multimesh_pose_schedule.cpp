@@ -244,7 +244,11 @@ float MultiMeshPoseSchedule::_shadow_pixels(const View &p_view, const Light &p_l
 	}
 	// A shadow moves farther than what casts it: by how much farther it is from a lamp, and by how flat the light falls
 	// on level ground (up to 10 times).
-	float stretch = 1.0f / MAX(Math::abs(float(direction.y)), 0.1f);
+	float fall = Math::abs(float(direction.y));
+	if (!p_light.directional) {
+		fall -= p_radius / float(p_center.distance_to(p_light.vector)); // A lamp's rays past the figure's edge fall flatter than past its middle.
+	}
+	float stretch = 1.0f / MAX(fall, 0.1f);
 	if (!p_light.directional) {
 		stretch *= (nearest_to_light + to) / nearest_to_light;
 	}

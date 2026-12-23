@@ -268,6 +268,7 @@ than a runner far away. Here the test is what shows, as the mesh LOD's is:
 - **Its shadows too**, which can fall much nearer the camera than the figure. For each shadow light the sphere is swept
   away from the light, wider as it goes, and clipped to the view. The same test runs on what is left of the way, with the
   move stretched as on level ground (up to 10 times) and by how much farther from a lamp the shadow is.
+  A wall under a high sun is not in that: a shadow edge moves farther there, on light that is fainter by as much.
 - **Out of sight** (neither the sphere nor a swept shadow in the view): every fourth frame at most, and in the frame it
   comes into sight. In a path traced view a figure outside the frustum goes by its distance instead: rays reach it.
 - A change of clip, blend, rate, offset, color or custom data poses the figure when next in sight.
@@ -307,7 +308,7 @@ Path traced, 256 figures from inside: 58.24 dB, 218 posed a frame.
 The first version measured by the distance to the figure alone, with the straight step between frames for the speed. It
 posed 757 and 560 at 1080p, but let the lag pass the threshold off the middle of the view and in shadows: the moving
 crowds from the front came to 40.50, 37.49 and 39.75 dB. The unit test now moves a figure in small steps around the view, with
-and without a low sun, and checks every corner of its box and of its shadow on the ground against the threshold.
+and without a low sun or a lamp near its head, and checks every corner of its box and of its shadow on the ground against the threshold.
 
 Time, Mobile, 60 bones, 640x360 on the CPU (lavapipe): GPU work and frame times stay within the spread of the runs.
 Picking the figures adds 0.04 to 0.06 ms to the render thread's time. What it saves on a real GPU, and on a phone, is not
