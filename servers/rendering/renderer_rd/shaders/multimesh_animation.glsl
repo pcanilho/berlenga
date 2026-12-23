@@ -24,7 +24,7 @@ layout(set = 0, binding = 1, std430) buffer restrict readonly Frames {
 }
 frames;
 
-// Per clip: first frame, frame count, frames per second, loops (1) or holds its last frame (0).
+// Per clip: first frame, frame count, frames per second, loops (1, or 2 for a ping-pong cycle) or holds its last frame (0).
 layout(set = 0, binding = 2, std430) buffer restrict readonly Clips {
 	vec4 data[];
 }

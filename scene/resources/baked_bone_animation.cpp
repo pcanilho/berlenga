@@ -26,14 +26,12 @@
 #include "scene/resources/3d/skin.h"
 #endif // _3D_DISABLED
 
+#ifndef _3D_DISABLED
 // For every clip, the player is seeked to each frame and the skeleton's pose read back as skin matrices in the mesh's
 // space: (mesh instance)^-1 * skeleton * bone global pose * bind pose, the matrix Godot's own skinning applies. Looping
 // clips take round(length * fps) frames over [0, length) (the pass wraps from the last to the first); held clips one
 // more, so the last frame is the clip's end.
 Error BakedBoneAnimation::bake(MeshInstance3D *p_mesh_instance, AnimationPlayer *p_player, const PackedStringArray &p_clips, float p_fps) {
-#ifdef _3D_DISABLED
-	ERR_FAIL_V_MSG(ERR_UNAVAILABLE, "Baking needs the 3D nodes (built with disable_3d).");
-#else
 	ERR_FAIL_NULL_V(p_mesh_instance, ERR_INVALID_PARAMETER);
 	ERR_FAIL_NULL_V(p_player, ERR_INVALID_PARAMETER);
 	ERR_FAIL_COND_V(p_clips.is_empty(), ERR_INVALID_PARAMETER);
@@ -102,24 +100,37 @@ Error BakedBoneAnimation::bake(MeshInstance3D *p_mesh_instance, AnimationPlayer 
 	}
 
 	const Transform3D to_mesh = p_mesh_instance->get_global_transform().affine_inverse() * skeleton->get_global_transform();
+	for (const String &clip_name : p_clips) {
+		ERR_FAIL_COND_V_MSG(!p_player->has_animation(clip_name), ERR_INVALID_PARAMETER, vformat("The AnimationPlayer has no animation \"%s\".", clip_name));
+	}
+	// An inactive player ignores seeks: it runs for the bake, then goes back to what it was doing.
+	const bool was_active = p_player->is_active();
+	const bool was_playing = p_player->is_playing();
 	const StringName previous = p_player->get_assigned_animation();
+	const double previous_position = was_playing ? p_player->get_current_animation_position() : 0.0;
+	const float speed_scale = p_player->get_speed_scale();
+	const float previous_speed = was_playing && speed_scale != 0.0f ? p_player->get_playing_speed() / speed_scale : 1.0f;
+	p_player->set_active(true);
 	PackedFloat32Array new_frames;
 	PackedFloat32Array new_clips;
 	PackedStringArray new_names;
 	AABB new_bounds;
 	bool have_bounds = false;
 	int frame_count = 0;
-	for (const String &name : p_clips) {
-		Ref<Animation> anim = p_player->get_animation(name);
-		ERR_FAIL_COND_V_MSG(anim.is_null(), ERR_INVALID_PARAMETER, vformat("The AnimationPlayer has no animation \"%s\".", name));
+	for (const String &clip_name : p_clips) {
+		Ref<Animation> anim = p_player->get_animation(clip_name);
 		const double length = anim->get_length();
 		const bool loop = anim->get_loop_mode() != Animation::LOOP_NONE && length > 0.0;
 		const int spans = MAX(1, int(Math::round(length * p_fps)));
-		const int count = length > 0.0 ? (loop ? spans : spans + 1) : 1;
+		// A ping-pong clip's cycle is the clip forward then backward, so the pass wraps it as any loop.
+		const bool pingpong = loop && anim->get_loop_mode() == Animation::LOOP_PINGPONG;
+		const int count = length > 0.0 ? (loop ? (pingpong ? spans * 2 : spans) : spans + 1) : 1;
 		const double step = length > 0.0 ? length / spans : 0.0;
-		p_player->play(name);
+		// No blend from the clip before: seeks advance no time, so a blend would stay in every frame.
+		p_player->stop();
+		p_player->play(clip_name, 0.0);
 		for (int f = 0; f < count; f++) {
-			p_player->seek(step * f, true);
+			p_player->seek(step * (f > spans ? spans * 2 - f : f), true, true); // Poses only: no method calls or audio.
 			skeleton->force_update_all_bone_transforms();
 			for (int i = 0; i < binds; i++) {
 				const Transform3D m = to_mesh * skeleton->get_bone_global_pose(bind_bone[i]) * bind_pose[i];
@@ -145,14 +156,18 @@ Error BakedBoneAnimation::bake(MeshInstance3D *p_mesh_instance, AnimationPlayer 
 		new_clips.push_back(frame_count);
 		new_clips.push_back(count);
 		new_clips.push_back(step > 0.0 ? float(1.0 / step) : p_fps);
-		new_clips.push_back(loop ? 1.0f : 0.0f);
-		new_names.push_back(name);
+		new_clips.push_back(pingpong ? 2.0f : (loop ? 1.0f : 0.0f));
+		new_names.push_back(clip_name);
 		frame_count += count;
 	}
 	p_player->stop();
-	if (previous != StringName()) {
+	if (was_playing) {
+		p_player->play(previous, 0.0, previous_speed);
+		p_player->seek(previous_position, true, true);
+	} else if (previous != StringName()) {
 		p_player->set_assigned_animation(previous);
 	}
+	p_player->set_active(was_active);
 
 	bone_count = binds;
 	frames = new_frames;
@@ -161,8 +176,8 @@ Error BakedBoneAnimation::bake(MeshInstance3D *p_mesh_instance, AnimationPlayer 
 	bounds = have_bounds ? new_bounds : mesh->get_aabb();
 	emit_changed();
 	return OK;
-#endif // _3D_DISABLED
 }
+#endif // _3D_DISABLED
 
 void BakedBoneAnimation::set_bone_count(int p_count) {
 	ERR_FAIL_COND(p_count < 0 || p_count > 255);
@@ -215,13 +230,17 @@ float BakedBoneAnimation::get_clip_time(int p_clip, float p_time) const {
 		return 0.0f;
 	}
 	if (is_clip_looping(p_clip)) {
-		return Math::fposmod(p_time, length);
+		const float time = Math::fposmod(p_time, length);
+		// The second half of a ping-pong cycle is the animation backward.
+		return clips[p_clip * 4 + 3] > 1.5f ? MIN(time, length - time) : time;
 	}
 	return CLAMP(p_time, 0.0f, length);
 }
 
 void BakedBoneAnimation::_bind_methods() {
+#ifndef _3D_DISABLED
 	ClassDB::bind_method(D_METHOD("bake", "mesh_instance", "player", "clips", "fps"), &BakedBoneAnimation::bake, DEFVAL(30.0));
+#endif // _3D_DISABLED
 	ClassDB::bind_method(D_METHOD("set_bone_count", "count"), &BakedBoneAnimation::set_bone_count);
 	ClassDB::bind_method(D_METHOD("get_bone_count"), &BakedBoneAnimation::get_bone_count);
 	ClassDB::bind_method(D_METHOD("set_frames", "frames"), &BakedBoneAnimation::set_frames);

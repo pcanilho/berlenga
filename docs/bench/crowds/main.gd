@@ -11,6 +11,8 @@ extends Node3D
 #   --time=T           freeze every clock at T seconds (match runs; default: play)
 #   --blend=W          figures blend walk to run by W on the shared phase (crowd and skeleton)
 #   --taa              TAA on (two motion-vector halves)
+#   --detail=N         subdivides the figure N times finer (3: 14,580 triangles, past the cluster culling threshold)
+#   --scale=S          crowd node scale (culling checks: compare with the MultiMesh cull off)
 #   --frames=N         frames before the capture (default 40)
 #   --out=path.png     save the last frame
 #   --check-ref=path   PSNR of the last frame against a still: CROWD_MATCH psnr=... PASS/FAIL (40 dB)
@@ -32,6 +34,8 @@ var freeze := -1.0
 var blend := 0.0
 var taa := false
 var frames := 40
+var detail := 1
+var node_scale := 1.0
 var out := ""
 var check_ref := ""
 var lod_bias := 1.0
@@ -59,6 +63,8 @@ func _ready() -> void:
 		elif a.begins_with("--out="): out = a.substr(6)
 		elif a.begins_with("--check-ref="): check_ref = a.substr(12)
 		elif a.begins_with("--lod-bias="): lod_bias = float(a.substr(11))
+		elif a.begins_with("--detail="): detail = maxi(1, int(a.substr(9)))
+		elif a.begins_with("--scale="): node_scale = float(a.substr(8))
 	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
 	get_viewport().use_taa = taa
 	var env := Environment.new()
@@ -129,6 +135,7 @@ func _ready() -> void:
 			mm.animation_time = freeze
 		var mi := MultiMeshInstance3D.new()
 		mi.multimesh = mm
+		mi.scale = Vector3.ONE * node_scale
 		mi.lod_bias = lod_bias
 		add_child(mi)
 
@@ -191,9 +198,9 @@ func _figure_mesh() -> ArrayMesh:
 	im.generate_lods(25.0, 60.0, [])
 	return im.get_mesh()
 
-# A box subdivided 3 x 6 x 3, so a blended part bends smoothly and LODs have something to reduce.
+# A box subdivided 3 x 6 x 3 (times --detail), so a blended part bends smoothly and LODs have something to reduce.
 func _box(st: SurfaceTool, bone: int, c: Vector3, h: Vector3, blend_bone: int) -> void:
-	var div := Vector3i(3, 6, 3)
+	var div := Vector3i(3, 6, 3) * detail
 	for axis in 3:
 		for sgn in [-1.0, 1.0]:
 			var u_axis := (axis + 1) % 3
