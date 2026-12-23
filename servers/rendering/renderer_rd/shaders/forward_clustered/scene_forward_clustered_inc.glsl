@@ -412,10 +412,13 @@ layout(set = 1, binding = 0, std140) uniform SceneDataBlock {
 }
 scene_data_block;
 
-// Single-pass cascades (sc_shadow_views()): per cascade, its scene data and its rectangle of the atlas in clip space
-// (xy: scale, zw: offset). Bound to a one-element dummy otherwise.
+// Merged shadow passes (sc_shadow_views()), of a sun's cascades or of the lamps' faces: per view, its rectangle of the
+// target in clip space (x min, x max, y min, y max, over w) and its scene data (RenderForwardClustered::SHADOW_VIEWS_*).
+// A pass over lamps (records.x) lists its instances in CullListViews: from element records.y on, the instance data each
+// draws with, and its view in the top 8 bits.
 layout(set = 1, binding = 49, std140) restrict readonly buffer ShadowViews {
-	vec4 rect[4];
+	uvec4 records;
+	vec4 rect[128];
 	SceneData data[];
 }
 shadow_views;
