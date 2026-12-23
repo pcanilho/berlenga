@@ -502,7 +502,8 @@ private:
 		// frame, bound beside the records (set 2, binding 1). Header vec4, then this frame's half, then the previous.
 		RID state_buffer;
 		uint32_t state_per = 0; // vec4s per record
-		uint64_t state_frame = UINT64_MAX; // Frame the state was last written in.
+		uint64_t state_frame = UINT64_MAX; // Frame the state was last claimed in (one job a frame).
+		uint64_t state_written_frame = UINT64_MAX; // Frame a dispatch that writes the state was last recorded in: a claimed job may still be skipped.
 		RID state_compute_set; // The records and the state, for the compute pass (uniform set of its set 1).
 		RID cull_compute_set; // The records alone, for the culling pass (docs/ideas/gpu-driven-plants.md, step 2).
 
@@ -1646,6 +1647,7 @@ public:
 	// True once per frame: the caller writes the state for p_frame.
 	bool multimesh_claim_instance_state(RID p_multimesh, uint64_t p_frame);
 	// The state of every record is written this frame, before anything draws them.
+	void multimesh_set_instance_state_written(RID p_multimesh, uint64_t p_frame);
 	bool multimesh_has_instance_state(RID p_multimesh, uint64_t p_frame) const;
 	bool multimesh_get_instance_state_layout(RID p_multimesh, MultiMeshStateLayout &r_layout);
 	RID multimesh_get_instance_state_compute_set(RID p_multimesh, RID p_shader, uint32_t p_set);

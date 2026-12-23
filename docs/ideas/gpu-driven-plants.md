@@ -802,7 +802,8 @@ a culm's 35,584 stem triangles as 14,963 at 40 m and 3,129 at 80 m, fewer than t
 `vertex()` reads a plant's wind, ground, snow and fire from its instance state, and carries the code that works them out
 per vertex for when no state was written. That test was per vertex, so every pipeline held both. The renderer knows the
 answer when it records the draw: `_update_instance_states()` writes all of a MultiMesh's records, for this frame and the
-last, or none. Specialization bit `instance_state_valid` makes `INSTANCE_STATE_VALID` a constant and the fallback compiles
+last, or none. Only a recorded dispatch counts as written: a job can be gathered and still be skipped (its material's
+uniforms not uploaded yet), and such a MultiMesh keeps the fallback for that frame. Specialization bit `instance_state_valid` makes `INSTANCE_STATE_VALID` a constant and the fallback compiles
 out. Plant leaves, both poses, compiled for RDNA3 (`tools/rt_shader_stats`, static counts):
 
 | Vertex shader | Instructions | Registers | Latency estimate |
@@ -819,6 +820,7 @@ A lone mesh's parts and the path tracer keep the fallback. With `BERLENGA_MM_CUL
 A bamboo meadow showed 4,428 of 10,651 camera draws without a state (and 3,600 of 7,566 shadow draws): seven tree species
 whose own mesh is plain wood, with the leaf shader only on their instanced shoots. A MultiMesh's state came only from a
 material of the mesh itself. It now comes from the parts' material when the mesh has none and the parts share one shader;
+where they share a shader but not a material, the first part's uniforms drive all of them, as with a mesh's own surfaces;
 the meadow then has no draw without a state. The tree leaf shader is 3,551 instructions with the fallback, 622 without.
 
 ### Later: visibility buffer
