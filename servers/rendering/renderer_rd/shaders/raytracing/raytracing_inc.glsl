@@ -246,6 +246,7 @@ vec2 rt_lss_barycentrics(float p_u) {
 #define RT_PARAM_MAX_TRANSPARENCY_LAYERS_INDIRECT 20 // rt_params[5].x - peel budget on other indirect segments
 #define RT_PARAM_SELF_SHADOW_MASK 21 // rt_params[5].y - TLAS shadow group bit of SELF_SHADOWING casters (low byte, 0 = none) and the tiny far lane bit (next byte, rt_tiny_bit())
 #define RT_PARAM_VOLUMETRIC_FOG_SAMPLING 22 // rt_params[5].z - VOLUMETRIC_FOG_SAMPLING_* froxel lookup filter
+#define RT_PARAM_ROULETTE_FLOOR 59 // russian_roulette_floor: the least chance a path has to go on after a surface hit (1 = plain roulette)
 #define RT_PARAM_MATERIAL_FEATURES 23 // rt_params[5].w - RT_MATERIAL_FEATURE_* bits of the traced material features
 #define RT_MATERIAL_FEATURE_CLEARCOAT 1u // rendering/pathtracing/clearcoat
 #define RT_MATERIAL_FEATURE_BACK_LIGHTING 2u // rendering/pathtracing/back_lighting

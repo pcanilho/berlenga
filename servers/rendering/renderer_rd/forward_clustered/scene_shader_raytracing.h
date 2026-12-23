@@ -205,6 +205,8 @@ public:
 	static constexpr int RT_PARAM_MAX_TRANSPARENCY_LAYERS_INDIRECT = 20;
 	static constexpr int RT_PARAM_SELF_SHADOW_MASK = 21; // RTShadowGroupTable::self_shadow_bit | tiny_bit << 8.
 	static constexpr int RT_PARAM_VOLUMETRIC_FOG_SAMPLING = 22; // RSE::EnvironmentVolumetricFogSampling.
+	// The least chance a path has to go on after a surface hit (rendering/pathtracing/russian_roulette_floor).
+	static constexpr int RT_PARAM_ROULETTE_FLOOR = 59;
 	static constexpr int RT_PARAM_MATERIAL_FEATURES = 23; // RT_MATERIAL_FEATURE_* bits of the traced material features.
 	static constexpr uint32_t RT_MATERIAL_FEATURE_CLEARCOAT = 1; // rendering/pathtracing/clearcoat.
 	static constexpr uint32_t RT_MATERIAL_FEATURE_BACK_LIGHTING = 2; // rendering/pathtracing/back_lighting.

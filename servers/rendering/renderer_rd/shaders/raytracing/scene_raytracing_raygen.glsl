@@ -271,9 +271,12 @@ const float RT_RUSSIAN_ROULETTE_THRESHOLDS[2] = float[](0.1, 0.25);
 
 // p_next_bounce is the segment about to be traced, 1 for the first bounce. Survivors are scaled back
 // up to the threshold, never above it, so they cannot become fireflies.
-bool russian_roulette_survives(uint p_next_bounce, inout PathState ps) {
+// p_floor below 1 (rendering/pathtracing/russian_roulette_floor) ends more paths: they go on with the share of the
+// light they still carry, at least with p_floor. A survivor's throughput then stays at most 1.
+bool russian_roulette_survives(uint p_next_bounce, float p_floor, inout PathState ps) {
 	uint threshold_idx = min(p_next_bounce, uint(RT_RUSSIAN_ROULETTE_THRESHOLDS.length())) - 1u;
-	float survival = max(ps.throughput.x, max(ps.throughput.y, ps.throughput.z)) / RT_RUSSIAN_ROULETTE_THRESHOLDS[threshold_idx];
+	float carried = max(ps.throughput.x, max(ps.throughput.y, ps.throughput.z));
+	float survival = min(carried / RT_RUSSIAN_ROULETTE_THRESHOLDS[threshold_idx], max(carried, p_floor));
 	if (survival >= 1.0) {
 		return true;
 	}
@@ -1629,7 +1632,7 @@ vec3 rt_hgi_trace(uvec2 p_pixel, uint p_frame, vec3 p_origin, vec3 p_dir, uint p
 		}
 		// Media and subsurface walks are the path traced frame's (the raygen walks them): the gather ends there.
 		if ((ps.packed_bounces_flags & SSS_ENTER_FLAG) != 0u || is_path_terminated(ps.packed_bounces_flags) || ps.hit_t <= 0.0 ||
-				!russian_roulette_survives(bounce + 1u, ps)) {
+				!russian_roulette_survives(bounce + 1u, 1.0, ps)) {
 			break;
 		}
 		if ((ps.packed_bounces_flags & MEDIUM_CHANGE_FLAG) != 0u) {
@@ -2258,7 +2261,7 @@ void main() {
 						dlss_rr_write_specular_motion_vector(rt_motion_vector(x, x));
 #endif
 					}
-					if (!russian_roulette_survives(bounce + 1u, ps)) {
+					if (!russian_roulette_survives(bounce + 1u, 1.0, ps)) {
 						break;
 					}
 					ray_origin = x;
@@ -2307,7 +2310,7 @@ void main() {
 						ps.hit_t = t_haze;
 						ps.bsdf_pdf = 0.0;
 						cone_width += rt_cone_spread_angle() * t_haze;
-						if (!russian_roulette_survives(bounce + 1u, ps)) {
+						if (!russian_roulette_survives(bounce + 1u, 1.0, ps)) {
 							break;
 						}
 						ray_origin = x;
@@ -2377,7 +2380,7 @@ void main() {
 					ps.hit_t = t_coll;
 					ps.bsdf_pdf = 0.0;
 					cone_width += rt_cone_spread_angle() * t_coll;
-					if (!russian_roulette_survives(bounce + 1u, ps)) {
+					if (!russian_roulette_survives(bounce + 1u, 1.0, ps)) {
 						break;
 					}
 					ray_origin = x;
@@ -2661,7 +2664,9 @@ void main() {
 
 			// A path that may take a hybrid shift goes on past x2 without Russian roulette, so the density it reached x3
 			// with is x2's BSDF sampling alone (rt_ir_fresh_add_hybrid()).
-			if (opaque_terminated || vr_stop || (!(ir_hybrid && bounce == 1u) && !russian_roulette_survives(bounce + 1u, ps))) {
+			// Reservoirs know the first bounce's density under the plain roulette, so their paths keep it.
+			const float roulette_floor = ir_active ? 1.0 : get_rt_param(RT_PARAM_ROULETTE_FLOOR);
+			if (opaque_terminated || vr_stop || (!(ir_hybrid && bounce == 1u) && !russian_roulette_survives(bounce + 1u, roulette_floor, ps))) {
 				break;
 			}
 			// Reconstruct the next ray origin from the current ray + hit distance, apply bias
