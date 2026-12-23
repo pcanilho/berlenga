@@ -2249,6 +2249,13 @@ RID MeshStorage::mesh_surface_get_material(RID p_mesh, int p_surface) const {
 	return mesh->surfaces[p_surface]->material;
 }
 
+// When using an uncompressed buffer with normals, but without tangents, we have to trim the padding.
+static void _trim_vertex_padding(RenderingServerTypes::SurfaceData &r_data) {
+	if (!(r_data.format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) && (r_data.format & RSE::ARRAY_FORMAT_NORMAL) && !(r_data.format & RSE::ARRAY_FORMAT_TANGENT)) {
+		r_data.vertex_data.resize(r_data.vertex_data.size() - sizeof(uint16_t) * 2);
+	}
+}
+
 RenderingServerTypes::SurfaceData MeshStorage::mesh_get_surface(RID p_mesh, int p_surface) const {
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL_V(mesh, RenderingServerTypes::SurfaceData());
@@ -2263,10 +2270,7 @@ RenderingServerTypes::SurfaceData MeshStorage::mesh_get_surface(RID p_mesh, int 
 	}
 	if (s.vertex_buffer.is_valid()) {
 		sd.vertex_data = RD::get_singleton()->buffer_get_data(s.vertex_buffer);
-		// When using an uncompressed buffer with normals, but without tangents, we have to trim the padding.
-		if (!(s.format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) && (s.format & RSE::ARRAY_FORMAT_NORMAL) && !(s.format & RSE::ARRAY_FORMAT_TANGENT)) {
-			sd.vertex_data.resize(sd.vertex_data.size() - sizeof(uint16_t) * 2);
-		}
+		_trim_vertex_padding(sd);
 	}
 	if (s.attribute_buffer.is_valid()) {
 		sd.attribute_data = RD::get_singleton()->buffer_get_data(s.attribute_buffer);
@@ -2298,6 +2302,56 @@ RenderingServerTypes::SurfaceData MeshStorage::mesh_get_surface(RID p_mesh, int 
 	}
 
 	return sd;
+}
+
+uint32_t MeshStorage::mesh_surface_read_async(RID p_mesh, int p_surface, RenderingServerTypes::SurfaceData &r_data, const Callable &p_callback) const {
+	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	ERR_FAIL_NULL_V(mesh, 0);
+	ERR_FAIL_UNSIGNED_INDEX_V((uint32_t)p_surface, mesh->surface_count, 0);
+	const Mesh::Surface &s = *mesh->surfaces[p_surface];
+	if (s.buffers_released || !s.vertex_buffer.is_valid()) {
+		return 0;
+	}
+	r_data = RenderingServerTypes::SurfaceData();
+	r_data.format = s.format;
+	r_data.primitive = s.primitive;
+	r_data.vertex_count = s.vertex_count;
+	r_data.index_count = s.index_count;
+	r_data.aabb = s.aabb;
+	r_data.uv_scale = s.uv_scale;
+	r_data.bone_aabbs = s.bone_aabbs;
+	r_data.mesh_to_skeleton_xform = s.mesh_to_skeleton_xform;
+
+	const RID buffers[] = { s.vertex_buffer, s.attribute_buffer, s.skin_buffer, s.index_count ? s.index_buffer : RID() };
+	uint32_t parts = 0;
+	for (uint32_t part = 0; part < 4; part++) {
+		if (!buffers[part].is_valid()) {
+			continue;
+		}
+		if (RD::get_singleton()->buffer_get_data_async(buffers[part], p_callback.bind(part)) != OK) {
+			return 0;
+		}
+		parts |= 1u << part;
+	}
+	return parts;
+}
+
+void MeshStorage::mesh_surface_read_part(RenderingServerTypes::SurfaceData &r_data, SurfaceReadPart p_part, const PackedByteArray &p_bytes) {
+	switch (p_part) {
+		case SURFACE_READ_VERTEX: {
+			r_data.vertex_data = p_bytes;
+			_trim_vertex_padding(r_data);
+		} break;
+		case SURFACE_READ_ATTRIBUTE: {
+			r_data.attribute_data = p_bytes;
+		} break;
+		case SURFACE_READ_SKIN: {
+			r_data.skin_data = p_bytes;
+		} break;
+		case SURFACE_READ_INDEX: {
+			r_data.index_data = p_bytes;
+		} break;
+	}
 }
 
 int MeshStorage::mesh_get_surface_count(RID p_mesh) const {

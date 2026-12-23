@@ -878,6 +878,9 @@ void RenderRaytracing::initialize(RenderForwardClustered *p_owner) {
 
 // The renderer that queued the rest live count read-backs (_on_rest_live_counts_read).
 static RenderRaytracing *_rt_rest_owner = nullptr;
+// Cage builds whose source mesh is being read back (_on_cage_source_read), as RenderRaytracing::CageBuild. Render thread.
+static HashMap<uint64_t, void *> _rt_cage_reads;
+static uint64_t _rt_cage_next_read = 0;
 // The renderer that queued the coverage read-backs (_on_coverage_read).
 static RenderRaytracing *_rt_coverage_owner = nullptr;
 
@@ -4568,6 +4571,10 @@ void RenderRaytracing::_build_requested_cages(LocalVector<RID> &r_dirty_blas_lis
 	uint32_t steps = 0;
 	for (uint32_t i = 0; i < cage_builds.size();) {
 		CageBuild *build = cage_builds[i];
+		if (build->task < 0) {
+			i++;
+			continue; // Its source is still being read back, or it waits for its turn on a worker.
+		}
 		if (!build->waited) {
 			if (!pool->is_task_completed(build->task)) {
 				i++;
@@ -4588,9 +4595,24 @@ void RenderRaytracing::_build_requested_cages(LocalVector<RID> &r_dirty_blas_lis
 		}
 	}
 
-	// Start queued builds while fewer than two run: each holds its source mesh and its cages until finished.
+	// Start queued builds while fewer than two run: each holds its source mesh and its cages until finished. A few
+	// more read their source mesh meanwhile, which takes a few frames.
 	static constexpr uint32_t MAX_RUNNING = 2;
-	while (!cage_requests.is_empty() && cage_builds.size() < (async ? MAX_RUNNING : 1u)) {
+	static constexpr uint32_t MAX_READING = 6;
+	uint32_t running = 0;
+	for (const CageBuild *build : cage_builds) {
+		running += build->task >= 0 ? 1 : 0;
+	}
+	for (CageBuild *build : cage_builds) {
+		if (running >= MAX_RUNNING) {
+			break;
+		}
+		if (build->task < 0 && build->reading == 0) {
+			_run_cage_build(build);
+			running++;
+		}
+	}
+	while (!cage_requests.is_empty() && cage_builds.size() < (async ? MAX_RUNNING + MAX_READING : 1u)) {
 		const CageRequest request = cage_requests[0];
 		cage_requests.remove_at(0);
 		RTCageSurface **cage = cage_surfaces.getptr(request.cache_key);
@@ -4598,9 +4620,10 @@ void RenderRaytracing::_build_requested_cages(LocalVector<RID> &r_dirty_blas_lis
 			continue;
 		}
 		(*cage)->tried = true;
-		(*cage)->building = _start_cage_build(request, **cage);
+		(*cage)->building = _start_cage_build(request, **cage, async);
 		if ((*cage)->building && !async) {
 			CageBuild *build = cage_builds[cage_builds.size() - 1];
+			_run_cage_build(build);
 			pool->wait_for_task_completion(build->task);
 			build->waited = true;
 			_step_cage_build(build, r_dirty_blas_list, true);
@@ -4668,7 +4691,7 @@ bool RenderRaytracing::_step_cage_build(CageBuild *p_build, LocalVector<RID> &r_
 // Waits for every running cage build and drops its result (the caches are being cleared, or the renderer is going).
 void RenderRaytracing::_wait_cage_builds() {
 	for (CageBuild *build : cage_builds) {
-		if (!build->waited) {
+		if (build->task >= 0 && !build->waited) {
 			WorkerThreadPool::get_singleton()->wait_for_task_completion(build->task);
 		}
 		_free_cage_build(build);
@@ -4678,6 +4701,7 @@ void RenderRaytracing::_wait_cage_builds() {
 
 // Frees a build's piece meshes that no surface took.
 void RenderRaytracing::_free_cage_build(CageBuild *p_build) {
+	_rt_cage_reads.erase(p_build->read_ticket);
 	for (const RID &mesh : p_build->meshes) {
 		if (mesh.is_valid()) {
 			RendererRD::MeshStorage::get_singleton()->mesh_free(mesh);
@@ -4910,35 +4934,49 @@ static Array _rt_cage_arrays(const Array &p_source, uint64_t p_format, const RTT
 	return out;
 }
 
-bool RenderRaytracing::_start_cage_build(const CageRequest &p_request, const RTCageSurface &p_cage) {
+// Called by RenderingDevice as it begins a later frame.
+void RenderRaytracing::_on_cage_source_read(const PackedByteArray &p_data, uint32_t p_part, uint64_t p_ticket) {
+	void **found = _rt_cage_reads.getptr(p_ticket);
+	if (!found) {
+		return; // The build is gone.
+	}
+	CageBuild *build = static_cast<CageBuild *>(*found);
+	RendererRD::MeshStorage::mesh_surface_read_part(build->source, RendererRD::MeshStorage::SurfaceReadPart(p_part), p_data);
+	build->reading &= ~(1u << p_part);
+}
+
+void RenderRaytracing::_run_cage_build(CageBuild *p_build) {
+	p_build->task = WorkerThreadPool::get_singleton()->add_native_task(&RenderRaytracing::_cage_build_task, p_build, false, "RT cage build");
+}
+
+bool RenderRaytracing::_start_cage_build(const CageRequest &p_request, const RTCageSurface &p_cage, bool p_async) {
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	if (!p_request.mesh.is_valid() || !mesh_storage->owns_mesh(p_request.mesh) || int(p_request.surface_index) >= mesh_storage->mesh_get_surface_count(p_request.mesh) || mesh_storage->mesh_get_blend_shape_count(p_request.mesh) > 0) {
-		return false;
-	}
-	const RenderingServerTypes::SurfaceData source = static_cast<const RendererRD::MeshStorage *>(mesh_storage)->mesh_get_surface(p_request.mesh, int(p_request.surface_index));
-	if (source.primitive != RSE::PRIMITIVE_TRIANGLES || (source.format & RSE::ARRAY_FLAG_USE_2D_VERTICES) || source.vertex_count == 0) {
 		return false;
 	}
 	CageBuild *build = memnew(CageBuild);
 	build->request = p_request;
 	build->rid_version = p_cage.rid_version;
 	build->surface_counter = p_cage.surface_counter;
-	build->arrays = RenderingServer::get_singleton()->mesh_create_arrays_from_surface_data(source);
+	if (p_async) {
+		build->read_ticket = ++_rt_cage_next_read;
+		build->reading = mesh_storage->mesh_surface_read_async(p_request.mesh, int(p_request.surface_index), build->source, callable_mp_static(&RenderRaytracing::_on_cage_source_read).bind(build->read_ticket));
+		if (build->reading != 0) {
+			_rt_cage_reads.insert(build->read_ticket, build);
+		}
+	}
+	if (build->reading == 0) {
+		build->source = static_cast<const RendererRD::MeshStorage *>(mesh_storage)->mesh_get_surface(p_request.mesh, int(p_request.surface_index));
+	}
+	const RenderingServerTypes::SurfaceData &source = build->source;
+	if (source.primitive != RSE::PRIMITIVE_TRIANGLES || (source.format & RSE::ARRAY_FLAG_USE_2D_VERTICES) || source.vertex_count == 0) {
+		_free_cage_build(build);
+		return false;
+	}
 	build->format = source.format;
 	// Uncompressed: every tet's BLAS reads the same positions with no decode transform.
 	build->flags = source.format & ~((1ULL << RSE::ARRAY_MAX) - 1ULL) & ~uint64_t(RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES);
-	build->indices = build->arrays[RSE::ARRAY_INDEX];
-	const PackedVector3Array positions = build->arrays[RSE::ARRAY_VERTEX];
-	build->positions.resize(positions.size());
-	for (int i = 0; i < positions.size(); i++) {
-		build->positions[i] = positions[i];
-	}
-	build->cage_indices.resize(build->indices.size());
-	for (int i = 0; i < build->indices.size(); i++) {
-		build->cage_indices[i] = uint32_t(build->indices[i]);
-	}
 	build->max_levels = uint32_t(CLAMP(OS::get_singleton()->get_environment("RT_CAGE_LOD_LEVELS").is_empty() ? 2 : OS::get_singleton()->get_environment("RT_CAGE_LOD_LEVELS").to_int(), 0, 2));
-	build->task = WorkerThreadPool::get_singleton()->add_native_task(&RenderRaytracing::_cage_build_task, build, false, "RT cage build");
 	cage_builds.push_back(build);
 	return true;
 }
@@ -4947,6 +4985,18 @@ bool RenderRaytracing::_start_cage_build(const CageRequest &p_request, const RTC
 void RenderRaytracing::_cage_build_task(void *p_build) {
 	CageBuild &build = *static_cast<CageBuild *>(p_build);
 	const uint64_t start = OS::get_singleton()->get_ticks_usec();
+	build.arrays = RenderingServer::get_singleton()->mesh_create_arrays_from_surface_data(build.source);
+	build.source = RenderingServerTypes::SurfaceData();
+	build.indices = build.arrays[RSE::ARRAY_INDEX];
+	const PackedVector3Array positions = build.arrays[RSE::ARRAY_VERTEX];
+	build.positions.resize(positions.size());
+	for (int i = 0; i < positions.size(); i++) {
+		build.positions[i] = positions[i];
+	}
+	build.cage_indices.resize(build.indices.size());
+	for (int i = 0; i < build.indices.size(); i++) {
+		build.cage_indices[i] = uint32_t(build.indices[i]);
+	}
 	const uint32_t *indices = build.cage_indices.is_empty() ? nullptr : build.cage_indices.ptr();
 	// The pieces of one level as one mesh surface, tet by tet (a 16-bit index range then starts on a 4-byte boundary,
 	// as the hit shaders read them: a tet with an odd triangle count gets a degenerate one, outside its BLAS).
