@@ -1473,6 +1473,11 @@ uint32_t SceneShaderRaytracing::light_grid_flags(uint32_t p_rt_flags) {
 	return path_camera_flags(p_rt_flags) | (3u << RT_SAMPLE_MODE_SHIFT);
 }
 
+bool SceneShaderRaytracing::light_grid_wanted() {
+	return GLOBAL_GET_CACHED(bool, "rendering/pathtracing/transparent_lighting/enabled") &&
+			GLOBAL_GET_CACHED(int, "rendering/pathtracing/max_transparency_layers") == 0;
+}
+
 // Scene-feature prediction (docs/ideas/pipeline-precompilation.md, "Cold start: link once").
 
 static void _pt_pipeline_log(const char *p_what, uint32_t p_rt_flags, const String &p_rest);
@@ -1592,6 +1597,9 @@ void SceneShaderRaytracing::set_traced_variant(uint32_t p_rt_flags) {
 	if (p_rt_flags & RT_FLAG_INDIRECT_REUSE_ENABLED) {
 		// The reuse passes' own variant runs with it every frame (render_forward_clustered_pt.cpp): precompiled with it.
 		_count_traced_variant(ir_pass_flags(p_rt_flags));
+	}
+	if (light_grid_wanted()) {
+		_count_traced_variant(light_grid_flags(p_rt_flags)); // so does the transparents' light grid's
 	}
 }
 
@@ -3692,6 +3700,10 @@ void SceneShaderRaytracing::init(const String p_defines) {
 				// The reuse passes' own variant, which every frame traced with reuse also uses.
 				_start_variant_task(ir_pass_flags(predicted), true);
 				_start_variant_task(ir_pass_flags(predicted | RT_FLAG_DLSS_RR_ENABLED), true);
+			}
+			if (light_grid_wanted()) {
+				_start_variant_task(light_grid_flags(predicted), true);
+				_start_variant_task(light_grid_flags(predicted | RT_FLAG_DLSS_RR_ENABLED), true);
 			}
 		} else if (!async_compilation_enabled) {
 			// Built here, on the render thread, before the first frame. The variant the last launch traced most when

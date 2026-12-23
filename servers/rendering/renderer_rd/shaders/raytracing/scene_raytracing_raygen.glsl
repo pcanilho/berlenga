@@ -361,8 +361,8 @@ void dlss_rr_replace_primary_surface(vec3 p_origin, vec3 p_dir, float p_hit_t) {
 // grid through a shadow ray, the sky and one bounce off the traced scene. As the froxel
 // radiance cache RTX Remix lights its particles with (Wronski 2014, Hillaire 2015 for the
 // grid; Talbot et al. 2005 for the resampled light choice).
-// It runs after the trace in a dispatch and a variant of its own (RT_LIGHT_GRID_VARIANT): a cell takes up to three rays
-// from points in the air, and one per pixel at the end of the paths, whose threads reordering has scattered, cost more
+// It runs after the trace in a dispatch and a variant of its own (RT_LIGHT_GRID_VARIANT): a cell takes a ray
+// to each sun and one to a lamp from a point in the air, and one per pixel at the end of the paths, whose threads reordering has scattered, cost more
 // than the paths (docs/ideas/pt-light-grid-pass.md). Cells behind everything the camera sees are left out: nothing drawn
 // there passes the depth test.
 //
@@ -370,10 +370,11 @@ void dlss_rr_replace_primary_surface(vec3 p_origin, vec3 p_dir, float p_hit_t) {
 // the near to the far distance; every pixel's thread refreshes one cell: the 8x8 block's
 // pixels the block's slices. Two images a frame, read back by the next one (ping-pong):
 // [0..1] frame A, [2..3] frame B; each pair rgb = the irradiance sum (normal incidence,
-// the light buffer's units), and xyz = its luminance-weighted direction sum.
+// the light buffer's units), and xyz = its luminance-weighted direction sum. [4]: this frame's sky and bounce rays
+// (plight_bounce()), a texel a block of cells, the irradiance and then, as many slices on, its direction.
 #define PLIGHT_SLICES 64u
 #define PLIGHT_CANDIDATES 8u
-layout(set = 0, binding = 43, rgba16f) uniform image3D plight_images[4];
+layout(set = 0, binding = 43, rgba16f) uniform image3D plight_images[5];
 // The images' fourth channels: the irradiance's holds how many updates its mean is made of (0: none, the cell was left
 // out), the direction's, in slice 0, the last slice a transparent in front of the tile can read (plight_reach()).
 #define PLIGHT_MEAN_UPDATES 10.0
@@ -450,6 +451,85 @@ float plight_reach(uvec2 p_tile, uvec2 p_grid) {
 	return floor(log(z / z_near) / log_ratio * float(PLIGHT_SLICES)) + 2.0;
 }
 
+// The blocks of p_block^3 cells that share one sky and bounce ray (rendering/pathtracing/transparent_lighting/bounce_block).
+ivec3 plight_blocks(uvec2 p_grid, int p_block) {
+	return ivec3((ivec2(p_grid) + p_block - 1) / p_block, int(PLIGHT_SLICES) / p_block);
+}
+
+// The deepest slice that the tiles from p_from to p_to can read (RT_PASS_GRID_REACH left each tile's in slice 0).
+float plight_reach_max(uint p_write, ivec2 p_from, ivec2 p_to, uvec2 p_grid) {
+	p_from = max(p_from, ivec2(0));
+	p_to = min(p_to, ivec2(p_grid) - 1);
+	float reach = 0.0;
+	[[dont_unroll]] for (int y = p_from.y; y <= p_to.y; y++) {
+		[[dont_unroll]] for (int x = p_from.x; x <= p_to.x; x++) {
+			reach = max(reach, imageLoad(plight_images[p_write * 2u + 1u], ivec3(x, y, 0)).a);
+		}
+	}
+	return reach;
+}
+
+// RT_PASS_GRID_BOUNCE: the sky and one bounce off the traced scene for a block of cells, this frame's sample: from a
+// random point in the block in a uniform direction, the path's first segment (the hit's emission and its own light
+// sampling, or the sky on a miss). This light is smooth in the air, unlike the lamps' (their shadows are the cells' own),
+// so few rays do: Unreal's Lumen takes it on cells of 32 pixels, idTech 8 from a froxel irradiance volume.
+void plight_bounce(uint p_thread, mat4 p_inv_view, uint p_frame) {
+	uint write = uint(get_rt_param(RT_PARAM_PLIGHT_STATE)) & 1u;
+	uvec2 grid_xy = max(uvec2(RT_LAUNCH_SIZE.xy) / uint(get_rt_param(RT_PARAM_PLIGHT_TILE)), uvec2(1u));
+	int block = int(get_rt_param(RT_PARAM_PLIGHT_BOUNCE));
+	ivec3 blocks = plight_blocks(grid_xy, block);
+	// a tile of blocks after another, so neighbouring threads start near each other
+	int tile = int(p_thread) / blocks.z;
+	ivec3 b = ivec3(tile % blocks.x, tile / blocks.x, int(p_thread) % blocks.z);
+	if (b.y >= blocks.y) {
+		return;
+	}
+	// The cells that read this block lie up to a block away and are kept up a tile past the ones transparents cover. In
+	// depth, the first of them starts half a block before it.
+	float reach = plight_reach_max(write, (b.xy - 1) * block - 1, (b.xy + 2) * block, grid_xy);
+	if ((float(b.z) - 0.5) * float(block) - 0.5 >= reach) {
+		imageStore(plight_images[4], b, vec4(0.0));
+		return;
+	}
+	float z_near = get_rt_param(RT_PARAM_PLIGHT_NEAR);
+	float log_ratio = log(get_rt_param(RT_PARAM_PLIGHT_FAR) / z_near);
+	bool ortho = abs(scene_data_block.data.projection_matrix[2][3]) < 1e-6;
+	uint rng = init_rng(RT_LAUNCH_ID.xy, p_frame, 1231u);
+	vec3 at = (vec3(b) + vec3(rand2(rng), rand(rng))) * float(block);
+	float z = z_near * exp(log_ratio * at.z / float(PLIGHT_SLICES));
+	vec3 x = (p_inv_view * vec4(plight_view_point(at.xy / vec2(grid_xy), z, ortho), 1.0)).xyz;
+
+	vec2 u = rand2(rng);
+	float cz = 1.0 - 2.0 * u.x;
+	float sz = sqrt(max(0.0, 1.0 - cz * cz));
+	float phi = 2.0 * PI * u.y;
+	vec3 dir = vec3(sz * cos(phi), sz * sin(phi), cz);
+	PathState ps;
+	ps.bsdf_pdf = 0.0;
+	ps.radiance = vec3(0.0);
+	ps.throughput = vec3(1.0);
+	ps.packed_bounces_flags = 0u;
+	ps.offset_normal = vec3(0.0, 0.0, 1.0);
+	ps.next_ray_dir = dir;
+	ps.rng_state = init_rng(RT_LAUNCH_ID.xy, p_frame, 1237u);
+	ps.hit_t = -1.0;
+	path_pack(payload, ps);
+#ifdef USE_SER
+	// The directions are random, so neighbours hit unrelated materials: shade them sorted.
+	hitObjectEXT hit_object;
+	hitObjectTraceRayEXT(hit_object, tlas, RT_RAY_FLAGS, RT_BOUNCE_MASK, 0, 0, 0, x, 0.001, dir, 10000.0, 0);
+	reorderThreadEXT(hit_object);
+	hitObjectExecuteShaderEXT(hit_object, 0);
+#else
+	traceRayEXT(tlas, RT_RAY_FLAGS, RT_BOUNCE_MASK, 0, 0, 0, x, 0.001, dir, 10000.0, 0);
+#endif
+	ps = path_unpack(payload);
+	// a uniform sphere sample of radiance, as irradiance: L * 4 pi
+	vec3 e = clamp(ps.radiance, vec3(0.0), vec3(1000.0)) * (4.0 * PI);
+	imageStore(plight_images[4], b, vec4(e, 1.0));
+	imageStore(plight_images[4], b + ivec3(0, 0, blocks.z), vec4(plight_luma(e) * dir, 0.0));
+}
+
 void plight_update(uvec2 p_pixel, mat4 p_inv_view, uint p_frame) {
 	uint state = uint(get_rt_param(RT_PARAM_PLIGHT_STATE));
 	uint write = state & 1u;
@@ -473,11 +553,7 @@ void plight_update(uvec2 p_pixel, mat4 p_inv_view, uint p_frame) {
 		}
 		return;
 	}
-	float reach = 0.0;
-	[[dont_unroll]] for (int i = 0; i < 9; i++) {
-		ivec2 t = clamp(ivec2(cell.xy) + ivec2(i % 3, i / 3) - 1, ivec2(0), ivec2(grid_xy) - 1);
-		reach = max(reach, imageLoad(plight_images[write * 2u + 1u], ivec3(t, 0)).a);
-	}
+	float reach = plight_reach_max(write, ivec2(cell.xy) - 1, ivec2(cell.xy) + 1, grid_xy);
 	if (float(cell.z) > reach) {
 		imageStore(plight_images[write * 2u], ivec3(cell), vec4(0.0));
 		imageStore(plight_images[write * 2u + 1u], ivec3(cell), vec4(0.0));
@@ -563,38 +639,32 @@ void plight_update(uvec2 p_pixel, mat4 p_inv_view, uint p_frame) {
 		}
 	}
 
-	// the sky and one bounce off the traced scene: a uniform direction, the path's first
-	// segment (the hit's emission and its own light sampling, or the sky on a miss)
-	if (get_rt_param(RT_PARAM_PLIGHT_BOUNCE) > 0.5) {
-		vec2 u = rand2(rng);
-		float cz = 1.0 - 2.0 * u.x;
-		float sz = sqrt(max(0.0, 1.0 - cz * cz));
-		float phi = 2.0 * PI * u.y;
-		vec3 dir = vec3(sz * cos(phi), sz * sin(phi), cz);
-		PathState ps;
-		ps.bsdf_pdf = 0.0;
-		ps.radiance = vec3(0.0);
-		ps.throughput = vec3(1.0);
-		ps.packed_bounces_flags = 0u;
-		ps.offset_normal = vec3(0.0, 0.0, 1.0);
-		ps.next_ray_dir = dir;
-		ps.rng_state = init_rng(p_pixel, p_frame, 1237u);
-		ps.hit_t = -1.0;
-		path_pack(payload, ps);
-#ifdef USE_SER
-		// The directions are random, so neighbours hit unrelated materials: shade them sorted.
-		hitObjectEXT hit_object;
-		hitObjectTraceRayEXT(hit_object, tlas, RT_RAY_FLAGS, RT_BOUNCE_MASK, 0, 0, 0, x, 0.001, dir, 10000.0, 0);
-		reorderThreadEXT(hit_object);
-		hitObjectExecuteShaderEXT(hit_object, 0);
-#else
-		traceRayEXT(tlas, RT_RAY_FLAGS, RT_BOUNCE_MASK, 0, 0, 0, x, 0.001, dir, 10000.0, 0);
-#endif
-		ps = path_unpack(payload);
-		// a uniform sphere sample of radiance, as irradiance: L * 4 pi
-		vec3 e = clamp(ps.radiance, vec3(0.0), vec3(1000.0)) * (4.0 * PI);
-		e_sum += e;
-		dir_sum += plight_luma(e) * dir;
+	// the sky and one bounce off the traced scene, from the blocks' rays (plight_bounce()): the 8 blocks around the cell,
+	// each by its share
+	int block = int(get_rt_param(RT_PARAM_PLIGHT_BOUNCE));
+	if (block > 0) {
+		ivec3 blocks = plight_blocks(grid_xy, block);
+		vec3 at = (vec3(cell) + 0.5) / float(block) - 0.5;
+		ivec3 b0 = ivec3(floor(at));
+		vec3 f = at - vec3(b0);
+		vec4 e = vec4(0.0);
+		vec3 d = vec3(0.0);
+		[[dont_unroll]] for (int i = 0; i < 8; i++) {
+			ivec3 o = ivec3(i & 1, (i >> 1) & 1, i >> 2);
+			vec3 w3 = mix(1.0 - f, f, vec3(o));
+			float w = w3.x * w3.y * w3.z;
+			if (w <= 0.0) {
+				continue; // one cell a block: the cell's own ray alone
+			}
+			ivec3 b = clamp(b0 + o, ivec3(0), blocks - 1);
+			vec4 t = imageLoad(plight_images[4], b); // w: 1 where the block took its ray
+			e += w * t;
+			d += w * t.a * imageLoad(plight_images[4], b + ivec3(0, 0, blocks.z)).xyz;
+		}
+		if (e.a > 0.0) {
+			e_sum += e.rgb / e.a;
+			dir_sum += d / e.a;
+		}
 	}
 
 	// blend into last frame's cell where this point was: the mean of the first updates, then an exponential moving average
@@ -1854,6 +1924,10 @@ void main() {
 	}
 	// The transparents' light grid after the trace, in its own variant (render_forward_clustered_pt.cpp).
 	if (RT_LIGHT_GRID_VARIANT) {
+		if (rt_launch_band.pass == RT_PASS_GRID_BOUNCE) {
+			plight_bounce(RT_LAUNCH_ID.y * RT_LAUNCH_SIZE.x + RT_LAUNCH_ID.x, rt_inv_view(), uint(get_rt_param(RT_PARAM_FRAME_INDEX)));
+			return;
+		}
 		plight_update(RT_LAUNCH_ID.xy, rt_inv_view(), uint(get_rt_param(RT_PARAM_FRAME_INDEX)));
 		return;
 	}

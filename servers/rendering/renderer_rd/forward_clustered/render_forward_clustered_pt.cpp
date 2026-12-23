@@ -299,7 +299,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		}
 		// The transparents' light grid's variant (one raygen, beside any path core): until it is built, transparents take
 		// the raster lights.
-		if (use_rt && RenderRaytracing::light_grid_wanted()) {
+		if (use_rt && SceneShaderRaytracing::light_grid_wanted()) {
 			rt_shader->request_pipeline_bundle(SceneShaderRaytracing::light_grid_flags(rt_flags));
 		}
 		if (use_rt) {
@@ -690,7 +690,8 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	// Built after the fog update, which the trace samples.
 	const uint32_t light_grid_flags = SceneShaderRaytracing::light_grid_flags(rt_flags);
 	if (rt_state) {
-		rt_state->light_cache_wanted = RenderRaytracing::light_grid_wanted() && !render_list[RENDER_LIST_ALPHA].elements.is_empty() &&
+		rt_state->light_cache_idle_frames = render_list[RENDER_LIST_ALPHA].elements.is_empty() ? MIN(rt_state->light_cache_idle_frames + 1, RTViewportState::LIGHT_CACHE_KEPT_FRAMES) : 0;
+		rt_state->light_cache_wanted = SceneShaderRaytracing::light_grid_wanted() && rt_state->light_cache_idle_frames < RTViewportState::LIGHT_CACHE_KEPT_FRAMES &&
 				raytracing->get_shader()->is_pipeline_bundle_ready(light_grid_flags) && raytracing->get_shader()->get_raytracing_pipeline(light_grid_flags).is_valid();
 		rt_uniform_set = raytracing->update_uniform_set(rt_state, p_render_data, rt_flags);
 	}
@@ -1000,7 +1001,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		RD::get_singleton()->capture_timestamp(trace_end_name + itos(int64_t(width * height * spp)) + " " + itos(int64_t(content_change_trace)));
 
 		// The transparents' light grid (scene_raytracing_raygen.glsl plight_update()): how far each tile sees in the depth
-		// the trace just wrote, then the cells up to there. A list each, so each waits for the last.
+		// the trace just wrote, one sky and bounce ray for each block of cells, then the cells up to there. A list each, so each waits for the last.
 		if (rt_state->light_cache_active) {
 			// A material without the depth test shows through walls and reads the cells behind them: refresh every cell.
 			bool every_cell = false;
@@ -1010,22 +1011,32 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 					break;
 				}
 			}
-			RENDER_TIMESTAMP("PT Light Grid");
 			const RID grid_pipeline = raytracing->get_shader()->get_raytracing_pipeline(light_grid_flags);
 			const RID grid_hit_sbt = raytracing->get_shader()->get_hit_sbt(light_grid_flags);
 			static constexpr uint32_t RT_PASS_GRID_REACH = 10u; // raytracing_common_inc.glsl
-			static constexpr uint32_t RT_PASS_GRID_CELLS = 11u;
+			static constexpr uint32_t RT_PASS_GRID_BOUNCE = 11u;
+			static constexpr uint32_t RT_PASS_GRID_CELLS = 12u;
+			const bool bounce = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/transparent_lighting/bounce");
+			// A thread a block, in rows of the frame's width.
+			const Vector3i grid = rt_state->light_cache_size;
+			const uint32_t block = rt_state->light_cache_block;
+			const uint32_t blocks = Math::division_round_up((uint32_t)grid.x, block) * Math::division_round_up((uint32_t)grid.y, block) * (grid.z / block);
 			for (uint32_t pass = RT_PASS_GRID_REACH; pass <= RT_PASS_GRID_CELLS; pass++) {
+				if (pass == RT_PASS_GRID_BOUNCE && !bounce) {
+					continue;
+				}
+				RENDER_TIMESTAMP(pass == RT_PASS_GRID_REACH ? "PT Light Grid Reach" : (pass == RT_PASS_GRID_BOUNCE ? "PT Light Grid Bounce" : "PT Light Grid Cells"));
+				const uint32_t rows = pass == RT_PASS_GRID_BOUNCE ? Math::division_round_up(blocks, (uint32_t)width) : (uint32_t)height;
 				RD::RaytracingListID grid_list = RD::get_singleton()->raytracing_list_begin();
 				RD::get_singleton()->raytracing_list_bind_raytracing_pipeline(grid_list, grid_pipeline);
 				RD::get_singleton()->raytracing_list_bind_uniform_set(grid_list, rt_uniform_set, 0);
 				if (bindless_set.is_valid()) {
 					RD::get_singleton()->raytracing_list_bind_uniform_set(grid_list, bindless_set, 1);
 				}
-				for (uint32_t y = 0; y < (uint32_t)height; y += band_rows) {
+				for (uint32_t y = 0; y < rows; y += band_rows) {
 					const uint32_t band[10] = { y, (uint32_t)height, every_cell ? 1u : 0u, 0u, pass, 0u, (uint32_t)width & 0xffffu, 0u, reuse_grid, prev_size };
 					RD::get_singleton()->raytracing_list_set_push_constant(grid_list, band, sizeof(band));
-					RD::get_singleton()->raytracing_list_trace_rays(grid_list, 0, grid_hit_sbt, (uint32_t)width, MIN(band_rows, (uint32_t)height - y), 1);
+					RD::get_singleton()->raytracing_list_trace_rays(grid_list, 0, grid_hit_sbt, (uint32_t)width, MIN(band_rows, rows - y), 1);
 				}
 				RD::get_singleton()->raytracing_list_end();
 			}
