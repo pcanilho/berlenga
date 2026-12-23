@@ -1351,6 +1351,10 @@ struct RTMergedMMEntry {
 	bool last_has_rest = false; // The merged buffer holds a rest block (RTMergeBakeInputs::has_rest).
 	uint32_t last_lod = 0; // The LOD level the replicated index buffer holds (RTMergeBakeInputs::lod).
 	uint32_t last_used_frame = 0;
+	// The frames a view bound this capture entry for its trace: the last, and the first without a break before it
+	// (UINT32_MAX: never). The budgets' idle age counts from there (_rt_merged_mm_idle_frames()).
+	uint32_t bound_frame = UINT32_MAX;
+	uint32_t bound_since = UINT32_MAX;
 	uint64_t cached_mm_last_change = 0;
 	uint64_t source_id = 0; // Full RID id of the MultiMesh or particles it was built from: freed with them (prepare_frame).
 	bool blas_built_once = false;
@@ -2583,6 +2587,7 @@ private:
 	LocalVector<MergedCaptureCopy> merged_capture_copies;
 	void flush_merged_capture_copies();
 	void _free_merged_mm_entry(RID p_handle);
+	void _evict_merged_mm_entry(RID p_handle, uint32_t p_frame);
 	void _print_mem_stats(uint32_t p_frame);
 	void _evict_merged_mm_over_budget(uint32_t p_frame);
 	uint32_t mem_stats_pending_surfaces = 0; // Summed over the frame's views for RT_MEM_STATS.
