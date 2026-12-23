@@ -1796,6 +1796,7 @@ struct RTViewportState {
 	uint32_t light_cache_write = 0;
 	bool light_cache_history = false;
 	bool light_cache_active = false;
+	bool light_cache_wanted = false; // This frame draws transparents that read it, and its passes' pipeline is built.
 	float light_cache_near = 0.5;
 	float light_cache_far = 150.0;
 };
@@ -3278,6 +3279,9 @@ public:
 	// flight. 256 Ki paths (1080p in 8 pools) is several times what a 4090 keeps resident at the raygen's registers, and
 	// keeps the queue inside the frame's pt_state budget: 60 MB with Form A, 144 MB with Form B.
 	static constexpr uint32_t RT_PATH_POOL_PATHS = 1u << 18;
+	// The transparents' light grid (rendering/pathtracing/transparent_lighting): on, and the transparents are rasterised
+	// (with traced transparency nothing reads it).
+	static bool light_grid_wanted();
 	// RT_PATH_POOL_PATHS, or the environment's BERLENGA_PT_PATH_POOL (paths, at least a row; for tests and memory A/Bs).
 	static uint32_t path_pool_paths();
 	// The sort of one band's recorded hits (raytracing_path_sort.glsl), then its shade kernels (p_band: the launch

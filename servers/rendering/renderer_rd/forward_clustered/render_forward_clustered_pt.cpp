@@ -297,6 +297,11 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 				rt_shader->request_wavefront_kernels(SceneShaderRaytracing::path_wavefront_flags(rt_flags));
 			}
 		}
+		// The transparents' light grid's variant (one raygen, beside any path core): until it is built, transparents take
+		// the raster lights.
+		if (use_rt && RenderRaytracing::light_grid_wanted()) {
+			rt_shader->request_pipeline_bundle(SceneShaderRaytracing::light_grid_flags(rt_flags));
+		}
 		if (use_rt) {
 			last_traced_rt_flags = rt_flags;
 			rt_shader->set_traced_variant(rt_flags);
@@ -683,7 +688,10 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	}
 
 	// Built after the fog update, which the trace samples.
+	const uint32_t light_grid_flags = SceneShaderRaytracing::light_grid_flags(rt_flags);
 	if (rt_state) {
+		rt_state->light_cache_wanted = RenderRaytracing::light_grid_wanted() && !render_list[RENDER_LIST_ALPHA].elements.is_empty() &&
+				raytracing->get_shader()->is_pipeline_bundle_ready(light_grid_flags) && raytracing->get_shader()->get_raytracing_pipeline(light_grid_flags).is_valid();
 		rt_uniform_set = raytracing->update_uniform_set(rt_state, p_render_data, rt_flags);
 	}
 
@@ -990,6 +998,38 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			}
 		}
 		RD::get_singleton()->capture_timestamp(trace_end_name + itos(int64_t(width * height * spp)) + " " + itos(int64_t(content_change_trace)));
+
+		// The transparents' light grid (scene_raytracing_raygen.glsl plight_update()): how far each tile sees in the depth
+		// the trace just wrote, then the cells up to there. A list each, so each waits for the last.
+		if (rt_state->light_cache_active) {
+			// A material without the depth test shows through walls and reads the cells behind them: refresh every cell.
+			bool every_cell = false;
+			for (const GeometryInstanceSurfaceDataCache *surf : render_list[RENDER_LIST_ALPHA].elements) {
+				if (surf->shader->depth_test != SceneShaderForwardClustered::ShaderData::DEPTH_TEST_ENABLED) {
+					every_cell = true;
+					break;
+				}
+			}
+			RENDER_TIMESTAMP("PT Light Grid");
+			const RID grid_pipeline = raytracing->get_shader()->get_raytracing_pipeline(light_grid_flags);
+			const RID grid_hit_sbt = raytracing->get_shader()->get_hit_sbt(light_grid_flags);
+			static constexpr uint32_t RT_PASS_GRID_REACH = 10u; // raytracing_common_inc.glsl
+			static constexpr uint32_t RT_PASS_GRID_CELLS = 11u;
+			for (uint32_t pass = RT_PASS_GRID_REACH; pass <= RT_PASS_GRID_CELLS; pass++) {
+				RD::RaytracingListID grid_list = RD::get_singleton()->raytracing_list_begin();
+				RD::get_singleton()->raytracing_list_bind_raytracing_pipeline(grid_list, grid_pipeline);
+				RD::get_singleton()->raytracing_list_bind_uniform_set(grid_list, rt_uniform_set, 0);
+				if (bindless_set.is_valid()) {
+					RD::get_singleton()->raytracing_list_bind_uniform_set(grid_list, bindless_set, 1);
+				}
+				for (uint32_t y = 0; y < (uint32_t)height; y += band_rows) {
+					const uint32_t band[10] = { y, (uint32_t)height, every_cell ? 1u : 0u, 0u, pass, 0u, (uint32_t)width & 0xffffu, 0u, reuse_grid, prev_size };
+					RD::get_singleton()->raytracing_list_set_push_constant(grid_list, band, sizeof(band));
+					RD::get_singleton()->raytracing_list_trace_rays(grid_list, 0, grid_hit_sbt, (uint32_t)width, MIN(band_rows, (uint32_t)height - y), 1);
+				}
+				RD::get_singleton()->raytracing_list_end();
+			}
+		}
 
 		// Indirect light reuse (raytracing_indirect_reuse_inc.glsl): the trace left each pixel's initial reservoir;
 		// a temporal pass resamples it with last frame's, a pair pass traces the paired spatial shifts, then a spatial
