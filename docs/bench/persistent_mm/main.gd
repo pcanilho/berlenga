@@ -38,6 +38,8 @@ func _init() -> void:
 	# The automatic choice switches to inline shadow rays, a new pipeline variant, some frames in: when depends on how long
 	# that variant takes to compile.
 	ProjectSettings.set_setting("rendering/pathtracing/inline_shadow_rays_auto", false)
+	# Its draw hashes the TLAS instance index, which slots change: another noise pattern, not another picture.
+	ProjectSettings.set_setting("rendering/pathtracing/shadow_transmittance_roulette", 0.0)
 	if scene == "cages":
 		ProjectSettings.set_setting("rendering/pathtracing/vertex_capture_rest_distance", 1.0)
 
