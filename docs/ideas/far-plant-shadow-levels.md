@@ -99,5 +99,8 @@ Four trees of a species at 7, 13, 26 and 44 m, 1080p, lavapipe, million triangle
 The pixels that differ are leaf edges a pixel wide; at a 100% crop the trees are the same. A pine's needles are sprays of
 two triangles, which have nothing to leave out before thinning. No GPU time is measured yet.
 
+The grass bench's meadow still (`--bamboo-shot`, 2560x1440, summer), GPU-culled plant triangles with the same plants loaded:
+camera 9.54 to 7.47 million, sun cascades 2 and 3 33.0 to 29.5, 4 and 5 36.3 to 32.6.
+
 Memory of the leaves' vertices, before and after: oak 112 and 111 MB, rowan 57 and 57, beech 75 and 74, hawthorn 187 and
 188. Their index buffers grow: oak 10 to 34 MB, rowan 2 to 17, hawthorn 44 to 62.
