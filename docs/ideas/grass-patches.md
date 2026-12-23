@@ -5,7 +5,7 @@ Setting: `rendering/pathtracing/grass_patches` (on). Continues [grass-rest-varia
 ## Problem
 A rested blade was a TLAS instance of its variant's BLAS. On the 4090 (build A22) the meadow counted 1,169,023 instances a
 frame, 1,127,583 of them blades of 354 tiles. That counter took every blade slot, dropped blades too (it counts live ones
-now); at the grass bench's share, 44%, about half a million were traced. A blade is 1 to 7 triangles, so:
+now); the bench's RT_MEM_STATS line counts 575,544 live ones (rest_live). A blade is 1 to 7 triangles, so:
 - `mesh_lod` could not help: rested tiles never reach the level pick, and a blade has no triangles to spare.
 - Every blade costs a TLAS leaf and an instance transition, and a field's blades overlap: a ray through the sward enters
   the box of every blade it passes.
