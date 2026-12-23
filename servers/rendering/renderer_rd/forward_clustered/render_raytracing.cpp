@@ -3593,7 +3593,15 @@ void RenderRaytracing::_update_swept_sphere_points(RTDeformedCacheEntry &r_entry
 	rd->free_rid(uniform_set);
 }
 
-// Skinned / blend shape vertex buffer of a mesh instance surface; `current_vb` is invalid when the surface isn't deformed.
+// The invalidation counter of a mesh surface as an instance draws it: moved vertices are no change of the surface where
+// the mesh instance has them in buffers of its own (its last change tells of those).
+static uint32_t _rt_surface_counter(RID p_mesh_instance, void *p_mesh_surface, uint32_t p_surface_index) {
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	const bool own_vertices = p_mesh_instance.is_valid() && mesh_storage->mesh_instance_get_vertex_buffer(p_mesh_instance, p_surface_index).is_valid();
+	return own_vertices ? mesh_storage->mesh_surface_get_rt_content_counter(p_mesh_surface) : mesh_storage->mesh_surface_get_rt_invalidation_counter(p_mesh_surface);
+}
+
+// Vertex buffer of a mesh instance surface (skinned, blend shapes, vertices the CPU moves); `current_vb` is invalid when the surface isn't deformed.
 static RTDeformedGeometrySource _rt_mesh_instance_source(RID p_mesh_instance, uint32_t p_surface_index) {
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	RTDeformedGeometrySource src;
@@ -3758,7 +3766,7 @@ RTVertexCapture::Stamps RenderRaytracing::_capture_inputs(RTPlanScratch &r_scrat
 	// change keeps the last capture traced until the new one is recorded.
 	const uint64_t source[7] = {
 		uint64_t(uintptr_t(surf->surface)),
-		mesh_storage->mesh_surface_get_rt_invalidation_counter(surf->surface),
+		_rt_surface_counter(inst->mesh_instance, surf->surface, surf->surface_index),
 		uint64_t(uintptr_t(surf->shader)),
 		surf->shader->rt_capture.code_version,
 		p_layout.vertex_count,
@@ -11629,7 +11637,7 @@ private:
 	// p_ctx is ctx, with allow_mutation off on workers (see RenderRaytracing::_plan_surface_material).
 	bool _plan_mesh_record(const RTPlanContext &p_ctx, RTPlanScratch &r_scratch, RTPlanArena &r_arena, uint32_t p_index);
 	bool _reuse_mesh_plan(const Instance &p_inst, RTPlanArena &r_arena, uint32_t p_index);
-	bool _plan_surfaces_current(const RTPlanArena &p_arena, const RTPlanInstance &p_record) const;
+	bool _plan_surfaces_current(const Instance &p_inst, const RTPlanArena &p_arena, const RTPlanInstance &p_record) const;
 	bool _plan_mesh_instance(const RTPlanContext &p_ctx, RTPlanScratch &r_scratch, const Instance &p_inst, RTPlanArena &r_arena, uint32_t p_index);
 	uint8_t _plan_deformed_kind(const Instance &p_inst, const SurfaceCache *p_surf) const;
 	static void _plan_groups(RTPlanScratch &r_scratch, RTPlanArena &r_arena, RTPlanInstance &r_record);
@@ -13499,7 +13507,7 @@ bool RTTlasBuilder::_reuse_mesh_plan(const Instance &p_inst, RTPlanArena &r_aren
 		return false;
 	}
 	const RTPlanKeyMatch match = rt_plan_key_match(cached.key, prev.versions, r_arena.instances[p_index].key, r_arena.versions);
-	const bool current = match == RT_PLAN_KEY_MATCH || (match == RT_PLAN_KEY_GLOBAL_ONLY && _plan_surfaces_current(prev, cached));
+	const bool current = match == RT_PLAN_KEY_MATCH || (match == RT_PLAN_KEY_GLOBAL_ONLY && _plan_surfaces_current(p_inst, prev, cached));
 	if (!current || !_rt_copy_tlas_plan(prev, prev_index, r_arena, p_index)) {
 		return false;
 	}
@@ -13508,7 +13516,7 @@ bool RTTlasBuilder::_reuse_mesh_plan(const Instance &p_inst, RTPlanArena &r_aren
 }
 
 // Slow path of a key that only moved in global versions: whether every planned surface's mesh and material are unchanged.
-bool RTTlasBuilder::_plan_surfaces_current(const RTPlanArena &p_arena, const RTPlanInstance &p_record) const {
+bool RTTlasBuilder::_plan_surfaces_current(const Instance &p_inst, const RTPlanArena &p_arena, const RTPlanInstance &p_record) const {
 	// The inputs of surfaces left out until their hit group is ready aren't recorded.
 	if (p_record.pending_surfaces > 0) {
 		return false;
@@ -13516,7 +13524,7 @@ bool RTTlasBuilder::_plan_surfaces_current(const RTPlanArena &p_arena, const RTP
 	for (uint32_t s = p_record.range_begin; s < p_record.range_begin + p_record.surface_count; s++) {
 		const RTPlanSurface &surface = p_arena.surfaces[s];
 		const SurfaceCache *surf = static_cast<const SurfaceCache *>(surface.surf);
-		if (ctx.mesh_storage->mesh_surface_get_rt_invalidation_counter(surf->surface) != surface.surface_counter) {
+		if (_rt_surface_counter(p_inst.mesh_instance, surf->surface, surf->surface_index) != surface.surface_counter) {
 			return false;
 		}
 		const RID material = rt._surface_material_rid(surf);
@@ -13590,7 +13598,7 @@ bool RTTlasBuilder::_plan_mesh_instance(const RTPlanContext &p_ctx, RTPlanScratc
 		surface.material_slot = material_slot;
 		surface.material_counter = material_counter;
 		rt._surface_cache_key(surf, surface.cache_key, surface.mesh_rid_version);
-		surface.surface_counter = p_ctx.mesh_storage->mesh_surface_get_rt_invalidation_counter(surf->surface);
+		surface.surface_counter = _rt_surface_counter(p_inst.mesh_instance, surf->surface, surf->surface_index);
 		surface.surface_index = uint8_t(surf->surface_index);
 		surface.deformed_kind = _plan_deformed_kind(p_inst, surf);
 		surface.flags = uint8_t(transparent ? RT_PLAN_SURFACE_TRANSPARENT : 0);

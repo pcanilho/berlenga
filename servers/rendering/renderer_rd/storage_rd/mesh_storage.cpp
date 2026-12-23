@@ -1676,7 +1676,7 @@ PackedStringArray MeshStorage::mesh_bake_geometry_pages(RID p_mesh, const String
 		const RenderingServerTypes::SurfaceData data = static_cast<const MeshStorage *>(this)->mesh_get_surface(p_mesh, int(i));
 		// The same surfaces mesh_add_surface() builds a streamed hierarchy for: the resident cluster LOD one, a foliage one.
 		const bool cluster_mesh = data.primitive == RSE::PRIMITIVE_TRIANGLES && data.index_count / 3 >= uint32_t(MAX(cluster_min, 1));
-		const bool use_as_storage = data.skin_data.size() || mesh->blend_shape_count > 0;
+		const bool use_as_storage = data.skin_data.size() || mesh->blend_shape_count > 0 || _surface_moves(data.format);
 		bool kinds[2] = { clusters && !mesh->clusters_off && !use_as_storage && cluster_mesh && cluster_lod && !mesh->cluster_lod_off, mesh->cluster_foliage && !mesh->clusters_off && cluster_mesh };
 		for (int k = 0; k < 2; k++) {
 			if (!kinds[k]) {
@@ -1864,13 +1864,13 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 #endif
 
 	Mesh::Surface *s = memnew(Mesh::Surface);
-	s->rt_invalidation_counter = _next_rt_invalidation_counter();
+	_surface_rt_invalidate(s);
 
 	s->format = new_surface.format;
 	s->primitive = new_surface.primitive;
 	s->cluster_lod_asked = mesh->cluster_lod_asked;
 
-	const bool use_as_storage = (new_surface.skin_data.size() || mesh->blend_shape_count > 0);
+	const bool use_as_storage = (new_surface.skin_data.size() || mesh->blend_shape_count > 0 || _surface_moves(new_surface.format));
 	const bool requested_storage_buffer = (new_surface.format & RSE::ARRAY_FLAG_USE_STORAGE_BUFFER);
 	BitField<RD::BufferCreationBits> as_storage_flag = (use_as_storage || requested_storage_buffer) ? RD::BUFFER_CREATION_AS_STORAGE_BIT : 0;
 	BitField<RD::BufferCreationBits> requested_storage_flag = requested_storage_buffer ? RD::BUFFER_CREATION_AS_STORAGE_BIT : 0;
@@ -1923,6 +1923,9 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 
 	if (new_surface.format & RSE::ARRAY_FORMAT_BONES) {
 		mesh->has_bone_weights = true;
+	}
+	if (_surface_moves(new_surface.format)) {
+		mesh->has_moving_vertices = true;
 	}
 
 	if (new_surface.index_count) {
@@ -2066,7 +2069,7 @@ void MeshStorage::_surface_start_builds(Mesh *p_mesh, RID p_mesh_rid, uint32_t p
 	Mesh::Surface::BuildRequest *request = s->build_request;
 	s->build_request = nullptr;
 	const RenderingServerTypes::SurfaceData &data = request->data;
-	const bool use_as_storage = data.skin_data.size() || p_mesh->blend_shape_count > 0;
+	const bool use_as_storage = data.skin_data.size() || p_mesh->blend_shape_count > 0 || _surface_moves(data.format);
 
 	if (data.index_count) {
 		// Clusters for big meshes (step 5), for the full mesh and each LOD while they keep enough triangles; read
@@ -2178,7 +2181,10 @@ void MeshStorage::mesh_surface_update_vertex_region(RID p_mesh, int p_surface, i
 	_surface_free_clusters(*mesh->surfaces[p_surface]);
 
 	// Invalidate RT cache for this surface.
-	mesh->surfaces[p_surface]->rt_invalidation_counter = _next_rt_invalidation_counter();
+	_surface_rt_invalidate(mesh->surfaces[p_surface], true);
+	for (MeshInstance *mi : mesh->instances) {
+		mi->dirty = true; // Their buffers are written from this one.
+	}
 	mesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MESH_VERTICES);
 }
 
@@ -2197,7 +2203,7 @@ void MeshStorage::mesh_surface_update_attribute_region(RID p_mesh, int p_surface
 	RD::get_singleton()->buffer_update(mesh->surfaces[p_surface]->attribute_buffer, p_offset, data_size, r);
 
 	// Invalidate RT cache for this surface (attributes include UVs).
-	mesh->surfaces[p_surface]->rt_invalidation_counter = _next_rt_invalidation_counter();
+	_surface_rt_invalidate(mesh->surfaces[p_surface]);
 	mesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MESH_VERTICES);
 }
 
@@ -2216,7 +2222,7 @@ void MeshStorage::mesh_surface_update_skin_region(RID p_mesh, int p_surface, int
 	RD::get_singleton()->buffer_update(mesh->surfaces[p_surface]->skin_buffer, p_offset, data_size, r);
 
 	// Invalidate RT cache for this surface (skinned meshes need BLAS rebuild).
-	mesh->surfaces[p_surface]->rt_invalidation_counter = _next_rt_invalidation_counter();
+	_surface_rt_invalidate(mesh->surfaces[p_surface]);
 	mesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MESH_VERTICES);
 }
 
@@ -2236,7 +2242,7 @@ void RendererRD::MeshStorage::mesh_surface_update_index_region(RID p_mesh, int p
 	_meshlets_drop(mesh->surfaces[p_surface]); // The bounds and meshlets no longer match; the surface keeps the vertex path.
 
 	// Invalidate RT cache for this surface.
-	mesh->surfaces[p_surface]->rt_invalidation_counter = _next_rt_invalidation_counter();
+	_surface_rt_invalidate(mesh->surfaces[p_surface]);
 }
 
 RID MeshStorage::mesh_surface_get_vertex_buffer_rd_rid(RID p_mesh, int p_surface) const {
@@ -2575,7 +2581,7 @@ void MeshStorage::mesh_set_cluster_lod(RID p_mesh, bool p_enable) {
 		const RenderingServerTypes::SurfaceData data = from_queue ? queued->data : RenderingServerTypes::SurfaceData();
 		_surface_free_clusters(*s, true);
 		// The path tracer may hold levels of it, over index buffers that just went.
-		s->rt_invalidation_counter = _next_rt_invalidation_counter();
+		_surface_rt_invalidate(s);
 		if (from_queue) {
 			_surface_start_cluster_build(mesh, s, p_mesh, i, data, false, true);
 		} else {
@@ -2602,7 +2608,7 @@ void MeshStorage::mesh_set_cluster_foliage(RID p_mesh, bool p_enable) {
 			s->cluster_pages = nullptr;
 			_surface_drop_streaming(*s);
 			// The path tracer may hold levels traced from those pages.
-			s->rt_invalidation_counter = _next_rt_invalidation_counter();
+			_surface_rt_invalidate(s);
 		}
 		for (ClusterBuild *build : cluster_builds) {
 			if (s->cluster_pages_build && build->id == s->cluster_pages_build) {
@@ -3068,6 +3074,7 @@ void MeshStorage::mesh_clear(RID p_mesh) {
 	mesh->surface_count = 0;
 	mesh->material_cache.clear();
 	mesh->has_bone_weights = false;
+	mesh->has_moving_vertices = false;
 	mesh->aabb = AABB();
 	mesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MESH);
 
@@ -3108,6 +3115,11 @@ void MeshStorage::mesh_surface_remove(RID p_mesh, int p_surface) {
 				break;
 			}
 		}
+	}
+
+	mesh->has_moving_vertices = false;
+	for (uint32_t i = 0; i < mesh->surface_count; i++) {
+		mesh->has_moving_vertices = mesh->has_moving_vertices || _surface_moves(mesh->surfaces[i]->format);
 	}
 
 	if (mesh->surface_count == 0) {
@@ -3161,7 +3173,7 @@ bool MeshStorage::mesh_needs_instance(RID p_mesh, bool p_has_skeleton) {
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL_V(mesh, false);
 
-	return mesh->blend_shape_count > 0 || (mesh->has_bone_weights && p_has_skeleton);
+	return mesh->blend_shape_count > 0 || mesh->has_moving_vertices || (mesh->has_bone_weights && p_has_skeleton);
 }
 
 Dependency *MeshStorage::mesh_get_dependency(RID p_mesh) const {
@@ -3239,7 +3251,7 @@ void MeshStorage::_mesh_instance_add_surface(MeshInstance *mi, Mesh *mesh, uint3
 	}
 
 	MeshInstance::Surface s;
-	if ((mesh->blend_shape_count > 0 || (mesh->surfaces[p_surface]->format & RSE::ARRAY_FORMAT_BONES)) && mesh->surfaces[p_surface]->vertex_buffer_size > 0) {
+	if ((mesh->blend_shape_count > 0 || (mesh->surfaces[p_surface]->format & RSE::ARRAY_FORMAT_BONES) || _surface_moves(mesh->surfaces[p_surface]->format)) && mesh->surfaces[p_surface]->vertex_buffer_size > 0) {
 		_mesh_instance_add_surface_buffer(mi, mesh, &s, p_surface, 0);
 	}
 
@@ -5917,7 +5929,7 @@ void MeshStorage::_buffers_restore(Mesh::Surface *p_surface) {
 	_buffers_map_rids(p_surface, true);
 	p_surface->buffer_generation++;
 	// Path tracer caches keyed on the counter rebuild with the new addresses.
-	p_surface->rt_invalidation_counter = _next_rt_invalidation_counter();
+	_surface_rt_invalidate(p_surface);
 	buffer_stats.released--;
 	buffer_stats.released_bytes -= host->bytes;
 	buffer_stats.restores++;
