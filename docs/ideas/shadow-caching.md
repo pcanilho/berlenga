@@ -345,3 +345,13 @@ redrawn on alternate frames while the sun and camera hold still) is on by defaul
 "Render Shadows" 4.53 / 4.53 ms on vs 4.91 / 4.91 ms off (-0.38 ms), MultiMesh shadow cull 0.146 vs 0.168 ms; frame
 medians 111.31 / 111.40 vs 111.71 / 111.62 ms. Stills: on vs off as close as on vs on (25.9 dB, wind moves the plants
 between shots); no doubled or lagging far shadow edges at 100% crop.
+
+### Taking turns (23 Dec)
+
+All far cascades were drawn on even frames and none on odd ones, so the saving fell on every second frame and the slower
+one set the 95th percentile. Each now keeps its own frame number, camera and matrices (`KeptCascade`) and is kept or
+redrawn by itself: the first, third.. from `far_cascades_from` on are drawn on even frames, the second, fourth.. on odd
+ones. The draws are the same over two frames. A single far cascade still alternates.
+
+`docs/bench/shadow_cache --cached=0`, objects drawn a frame: mean 2,300 before and 2,299 after, 95th percentile 4,374 and
+3,353. Pictures before and after: 75 to 94 dB uncached.
