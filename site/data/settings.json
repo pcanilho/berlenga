@@ -1568,7 +1568,7 @@
     "rendering/streamline/frame_generation_driver_profile"
    ],
    "note": "",
-   "what": "the game gets a driver profile of its own on Windows, so settings made for all programs don't keep generated frames from showing; a warning says when they aren't shown.",
+   "what": "on Windows, the executable gets a driver profile of its own, so driver settings made for all programs, such as Smooth Motion, don't apply to it; the global settings stay as they are. A warning says when generated frames aren't shown.",
    "page": "dlss-ray-reconstruction",
    "title": "DLSS Ray Reconstruction",
    "topic": ""
