@@ -3759,8 +3759,8 @@ tree modelling"), as real closed geometry so path-traced shadows and sky occlusi
   optical cover of the bin's leaf area A over its disc (leaves at random angles, G = 0.5: 1 - e^(-0.5 A / pi R^2)).
   Crowns keep their gaps and grain. A four-sided stem to 0.6 of the crown height. 20 triangles a lobe, at most a
   5 x 5 x 5 grid of lobes, where LOD 2 has tens of thousands.
-- Colour: the largest foliage surface's mean opaque texel x mean vertex colour x albedo, the leaf area from that
-  surface; shaded by height in the crown, nearness to its axis, a hashed patch, and the lobe's self-shading under
+- Colour: every foliage surface's mean opaque texel x mean vertex colour x albedo, weighted by its leaf area, and the
+  area summed over them (23 Dec, below); shaded by height in the crown, nearness to its axis, a hashed patch, and the lobe's self-shading under
   Beer's law (mean light (1 - e^(-kL)) / kL, k = 0.5, Monsi and Saeki 1953). Normals bent halfway to the sky: leaves
   face every way, so a crown's sunlit side is far softer than a solid's. Material: vertex colour, roughness 0.55,
   specular 0.5: the trees' highlights carry the sky's blue from their many leaves and needles facing it (docs, 20 Nov: the
@@ -3777,6 +3777,21 @@ tree modelling"), as real closed geometry so path-traced shadows and sky occlusi
   only vs hulls only, on the stand's pixels: green share 51.6% / 52.0%, mean colour (56, 69, 52) / (56, 70, 51).
   A telephoto close view (5 degrees from 700 m) shows the lobes as balls: hulls are for the swap distance only.
   Bench: `HULL_AT=m` sets the swap distance (10 = hulls only, 5000 = trees only).
+
+- **Fault, 23 Dec.** The colour and area came from the largest *cut-out* foliage surface. Since far trees became instanced
+  shoots (9j) their leaves lie in 12 to 18 surfaces, and simple leaves are plain geometry with no cut. So oak, beech and
+  most broadleaves fell back to `leaf_color` read as sRGB, 3 to 5 times too dark, and ash and carob counted one surface in
+  12 to 18. Hull over drawn tree, seen from 500 m, sun and sky, the mean of three turned views:
+
+| | Cover before | Cover now | Green before | Green now |
+|---|---|---|---|---|
+| Oak | 0.91 | 0.81 | 0.21 | 1.02 |
+| Beech | 0.95 | 0.87 | 0.20 | 0.81 |
+| Birch | 1.27 | 0.90 | 0.19 | 0.84 |
+| Holm oak | 0.73 | 0.89 | 0.34 | 0.96 |
+| Holly | 0.94 | 0.80 | 0.26 | 1.02 |
+| Ash | 0.33 | 0.65 | 1.28 | 1.15 |
+| Carob | 0.36 | 0.77 | 1.34 | 1.09 |
 
 ### 9c. Skyline trees (built 20 Nov)
 

@@ -24229,6 +24229,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			}
 		}
 	};
+	FoliageSurface hull_foliage; // The leaf surface as built, for the far crown (_crown_hull()).
 	for (int s = 0; s < 10; s++) {
 		Builder &b = *builders[s];
 		// A far mesh whose leaves are all shoots (parts) still makes the leaf material, for the shoots and the near mesh
@@ -24617,6 +24618,9 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 				arrays[Mesh::ARRAY_WEIGHTS] = b.weights;
 				add_bone_reach(b);
 			}
+			if (s == 1 && far_thinning && !near_build) {
+				hull_foliage.measure(b.verts, b.indices, b.colors);
+			}
 			mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), lods, surface_flags);
 			if (s == 0 && glaze_mm > 0.0f) {
 				_glaze_build(b, glaze_ice);
@@ -24980,8 +24984,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 		mesh->set_meta(SNAME("tree_ice_storm"), Vector2(ice_storm_years, float(ice_damage)));
 	}
 	if (far_thinning && !near_build && decay_class == 0 && !fallen && !fallen_branch && height >= 5.0f) {
-		// A far mesh's shoots (parts) are read laid out flat, a fair sample of each part's records (area kept).
-		const Ref<ArrayMesh> hull = _crown_hull(mesh->get_parts().is_empty() ? mesh : PlantGenerator::flatten_parts_sampled(mesh, 4096));
+		const Ref<ArrayMesh> hull = _crown_hull(mesh, hull_foliage);
 		if (hull.is_valid()) {
 			mesh->set_meta(SNAME("tree_far_hull"), hull);
 		}
@@ -28020,6 +28023,41 @@ void TreeGenerator::_setup_variant(Preset p_preset, Form p_form, int p_variant, 
 	}
 }
 
+void TreeGenerator::FoliageSurface::measure(const PackedVector3Array &p_verts, const PackedInt32Array &p_indices, const PackedColorArray &p_colors, const PackedFloat32Array &p_records, int p_stride) {
+	area = 0.0;
+	const Vector3 *pv = p_verts.ptr();
+	const int *pi = p_indices.ptr();
+	const int tris = p_indices.is_empty() ? p_verts.size() / 3 : p_indices.size() / 3;
+	// The records are stored in random order (mesh_set_parts_thinning()): the first ones are a fair sample.
+	const int all = p_stride > 0 ? p_records.size() / p_stride : 1;
+	const int count = MIN(all, 4096);
+	for (int rec = 0; rec < count; rec++) {
+		Basis at;
+		if (p_stride > 0) {
+			const float *b = p_records.ptr() + rec * p_stride;
+			at = Basis(b[0], b[1], b[2], b[4], b[5], b[6], b[8], b[9], b[10]);
+		}
+		for (int t = 0; t < tris; t++) {
+			const int i0 = pi ? pi[t * 3] : t * 3, i1 = pi ? pi[t * 3 + 1] : t * 3 + 1, i2 = pi ? pi[t * 3 + 2] : t * 3 + 2;
+			area += 0.5 * at.xform(pv[i1] - pv[i0]).cross(at.xform(pv[i2] - pv[i0])).length();
+		}
+	}
+	area *= count > 0 ? double(all) / double(count) : 0.0;
+	colour = colour_srgb = Color(1, 1, 1);
+	if (!p_colors.is_empty()) {
+		Color sum(0, 0, 0), sum_srgb(0, 0, 0);
+		int n = 0;
+		const int step = MAX(1, p_colors.size() / 20000);
+		for (int i = 0; i < p_colors.size(); i += step) {
+			sum += p_colors[i];
+			sum_srgb += p_colors[i].srgb_to_linear();
+			n++;
+		}
+		colour = sum / float(n);
+		colour_srgb = sum_srgb / float(n);
+	}
+}
+
 // Crown hull (trees.md 9b): the far level past a placed tree's range, as a few dozen foliage lobes (the lobes of
 // Livny et al. 2011, "Texture-lobes for tree modelling"): the leafy shoots binned on a grid of about a fifth of the
 // crown, each bin with shoots a lobe at their mean, an icosahedron as wide as the cover its leaves give (leaves at
@@ -28028,7 +28066,7 @@ void TreeGenerator::_setup_variant(Preset p_preset, Form p_form, int p_variant, 
 // cones from 700 m; stand plot, 20 Nov). A four-sided stem under it. Some hundreds of triangles where the tree has
 // tens of thousands; vertex colour the drawn leaves' (shaded low in the crown, patchy). Real closed geometry, so
 // path-traced shadows and sky occlusion see a crown, as they would not an impostor card.
-Ref<ArrayMesh> TreeGenerator::_crown_hull(const Ref<ArrayMesh> &p_mesh) const {
+Ref<ArrayMesh> TreeGenerator::_crown_hull(const Ref<ArrayMesh> &p_mesh, const FoliageSurface &p_loose) const {
 	const float base_y = nodes.is_empty() ? 0.0f : nodes[0].start.y;
 	AABB box;
 	bool any = false;
@@ -28074,114 +28112,126 @@ Ref<ArrayMesh> TreeGenerator::_crown_hull(const Ref<ArrayMesh> &p_mesh) const {
 	}
 	const LeafSeason ls = _tree_leaf_season();
 	Color leaf = leaf_color.lerp(ls.color, ls.season_blend());
-	float leaf_area = 0.0f; // One-sided, opaque part only, of the foliage surface the colour came from.
+	float leaf_area = 0.0f; // One-sided, opaque part only, of every foliage surface (instanced shoots are a dozen or two).
 	{
-		// The drawn foliage's own colour where the mesh has it: the leaf or spray texture's mean opaque texel times the
-		// material's albedo (leaf_color alone drew the hulls much darker than the crowns; stand plot, 20 Nov).
-		int best = 0;
-		for (int sfc = 0; p_mesh.is_valid() && sfc < p_mesh->get_surface_count(); sfc++) {
-			const Ref<Material> mat = p_mesh->surface_get_material(sfc);
+		// The drawn foliage's own colour, over the surfaces by their area: the leaf or spray texture's mean opaque texel times
+		// the vertex colour times the material's albedo (leaf_color alone drew the hulls much darker than the crowns; stand
+		// plot, 20 Nov).
+		double sum_r = 0.0, sum_g = 0.0, sum_b = 0.0, sum_a = 0.0;
+		// One foliage surface, drawn once, or once per record of an instanced part (p_records, p_stride floats each, transform
+		// first), as measured by p_measured.
+		auto add_surface = [&](const Ref<ArrayMesh> &p_from, int sfc, const FoliageSurface *p_measured, const PackedFloat32Array &p_records, int p_stride) {
+			const String name = p_from->surface_get_name(sfc);
+			if (name != "leaves" && name != "needles") {
+				return;
+			}
+			const Ref<Material> mat = p_from->surface_get_material(sfc);
 			Ref<Texture2D> tex;
 			Color albedo(1, 1, 1);
+			bool cut = false; // The texture's alpha cuts the leaves out of their cards; else the triangles are their outline.
+			bool vcol = false, vsrgb = false;
 			if (const Ref<BaseMaterial3D> bm = mat; bm.is_valid()) {
 				tex = bm->get_texture(BaseMaterial3D::TEXTURE_ALBEDO);
 				albedo = bm->get_albedo();
-				if (bm->get_transparency() == BaseMaterial3D::TRANSPARENCY_DISABLED) {
-					tex = Ref<Texture2D>();
-				}
-			} else if (const Ref<ShaderMaterial> sm = mat; sm.is_valid() && sm->get_shader().is_valid() && sm->get_shader()->get_code().contains("ALPHA")) {
+				cut = bm->get_transparency() != BaseMaterial3D::TRANSPARENCY_DISABLED;
+				vcol = bm->get_flag(BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR);
+				vsrgb = bm->get_flag(BaseMaterial3D::FLAG_SRGB_VERTEX_COLOR);
+			} else if (const Ref<ShaderMaterial> sm = mat; sm.is_valid() && sm->get_shader().is_valid()) {
 				tex = sm->get_shader_parameter("texture_albedo");
 				const Variant a = sm->get_shader_parameter("albedo");
 				if (a.get_type() == Variant::COLOR) {
 					albedo = a;
 				}
+				const String code = sm->get_shader()->get_code();
+				cut = code.contains("ALPHA");
+				vcol = code.contains("albedo_tex *= COLOR");
+				vsrgb = code.contains("Vertex Color is sRGB: Enabled");
 			}
-			const int n = p_mesh->surface_get_array_len(sfc);
-			if (tex.is_null() || n <= best) {
-				continue;
-			}
-			// The texture's mean read back once per texture (a GPU readback each tree was a stall). The readback is
-			// outside the lock: from a worker it waits for the main thread to flush the rendering calls, and the main
-			// thread wanting the lock for a hull of its own meanwhile deadlocked both (deferred variants, trees.md 5bc).
-			Color mean;
-			bool cached = false;
-			{
-				MutexLock lock(hull_tex_mutex);
-				const Color *found = hull_tex_mean.getptr(tex->get_rid());
-				if (found) {
-					mean = *found;
-					cached = true;
-				}
-			}
-			if (!cached) {
-				Ref<Image> img = tex->get_image();
-				if (img.is_valid()) {
-					img = img->duplicate();
-					if (img->is_compressed()) {
-						img->decompress();
+			Color mean(1, 1, 1, 1);
+			if (tex.is_valid()) {
+				// The texture's mean read back once per texture (a GPU readback each tree was a stall). The readback is
+				// outside the lock: from a worker it waits for the main thread to flush the rendering calls, and the main
+				// thread wanting the lock for a hull of its own meanwhile deadlocked both (deferred variants, trees.md 5bc).
+				bool cached = false;
+				{
+					MutexLock lock(hull_tex_mutex);
+					const Color *found = hull_tex_mean.getptr(tex->get_rid());
+					if (found) {
+						mean = *found;
+						cached = true;
 					}
-					img->convert(Image::FORMAT_RGBA8);
-					Color sum;
-					float cnt = 0.0f;
-					for (int y = 0; y < 48; y++) {
-						for (int x = 0; x < 48; x++) {
-							const Color c = img->get_pixel(x * img->get_width() / 48, y * img->get_height() / 48);
-							if (c.a >= 0.5f) {
-								sum += c.srgb_to_linear();
-								cnt += 1.0f;
+				}
+				if (!cached) {
+					Ref<Image> img = tex->get_image();
+					if (img.is_valid()) {
+						img = img->duplicate();
+						if (img->is_compressed()) {
+							img->decompress();
+						}
+						img->convert(Image::FORMAT_RGBA8);
+						Color sum;
+						float cnt = 0.0f;
+						for (int y = 0; y < 48; y++) {
+							for (int x = 0; x < 48; x++) {
+								const Color c = img->get_pixel(x * img->get_width() / 48, y * img->get_height() / 48);
+								if (c.a >= 0.5f) {
+									sum += c.srgb_to_linear();
+									cnt += 1.0f;
+								}
 							}
 						}
+						mean = cnt > 0.0f ? Color(sum.r / cnt, sum.g / cnt, sum.b / cnt, cnt / (48.0f * 48.0f)) : Color(0, 0, 0, 0);
 					}
-					mean = cnt > 0.0f ? Color(sum.r / cnt, sum.g / cnt, sum.b / cnt, cnt / (48.0f * 48.0f)) : Color(0, 0, 0, 0);
+					MutexLock lock(hull_tex_mutex);
+					hull_tex_mean.insert(tex->get_rid(), mean);
 				}
-				MutexLock lock(hull_tex_mutex);
-				hull_tex_mean.insert(tex->get_rid(), mean);
-			}
-			const float w = mean.a * 48.0f * 48.0f;
-			if (w > 0.0f) {
-				Color t(mean.r, mean.g, mean.b); // Linear.
-				// Leaves and sprays take their colour from the vertex colour (each leaf its own shade; the textures
-				// are near white): its mean over the surface.
-				bool vcol = false, vsrgb = false;
-				if (const Ref<BaseMaterial3D> bm = mat; bm.is_valid()) {
-					vcol = bm->get_flag(BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR);
-					vsrgb = bm->get_flag(BaseMaterial3D::FLAG_SRGB_VERTEX_COLOR);
-				} else if (const Ref<ShaderMaterial> sm = mat; sm.is_valid()) {
-					const String code = sm->get_shader()->get_code();
-					vcol = code.contains("albedo_tex *= COLOR");
-					vsrgb = code.contains("Vertex Color is sRGB: Enabled");
-				}
-				if (vcol) {
-					const Array arr = p_mesh->surface_get_arrays(sfc);
-					const PackedColorArray vc = arr[Mesh::ARRAY_COLOR];
-					if (!vc.is_empty()) {
-						Color m;
-						int cnt = 0;
-						const int step = MAX(1, vc.size() / 20000);
-						for (int i = 0; i < vc.size(); i += step) {
-							m += vsrgb ? vc[i].srgb_to_linear() : vc[i];
-							cnt++;
-						}
-						m /= float(cnt);
-						t = Color(t.r * m.r, t.g * m.g, t.b * m.b);
-					}
-				}
-				const Color al = albedo.srgb_to_linear();
-				leaf = Color(t.r * al.r, t.g * al.g, t.b * al.b).linear_to_srgb();
-				best = n;
-				{
-					const Array arr = p_mesh->surface_get_arrays(sfc);
-					const PackedVector3Array pv = arr[Mesh::ARRAY_VERTEX];
-					const PackedInt32Array pi = arr[Mesh::ARRAY_INDEX];
-					double a = 0.0;
-					const int tris = pi.is_empty() ? pv.size() / 3 : pi.size() / 3;
-					for (int tt = 0; tt < tris; tt++) {
-						const int i0 = pi.is_empty() ? tt * 3 : pi[tt * 3], i1 = pi.is_empty() ? tt * 3 + 1 : pi[tt * 3 + 1], i2 = pi.is_empty() ? tt * 3 + 2 : pi[tt * 3 + 2];
-						a += 0.5 * (pv[i1] - pv[i0]).cross(pv[i2] - pv[i0]).length();
-					}
-					leaf_area = float(a) * w / (48.0f * 48.0f);
+				if (mean.a <= 0.0f) {
+					return;
 				}
 			}
+			FoliageSurface f;
+			if (p_measured) {
+				f = *p_measured;
+			} else {
+				const Array arr = p_from->surface_get_arrays(sfc);
+				f.measure(arr[Mesh::ARRAY_VERTEX], arr[Mesh::ARRAY_INDEX], arr[Mesh::ARRAY_COLOR], p_records, p_stride);
+			}
+			const double a = f.area * (cut ? mean.a : 1.0f);
+			if (a <= 0.0) {
+				return;
+			}
+			Color t(mean.r, mean.g, mean.b); // Linear.
+			// Leaves and sprays take their colour from the vertex colour (each leaf its own shade; the textures are near
+			// white): its mean over the surface.
+			if (vcol) {
+				const Color m = vsrgb ? f.colour_srgb : f.colour;
+				t = Color(t.r * m.r, t.g * m.g, t.b * m.b);
+			}
+			const Color al = albedo.srgb_to_linear();
+			sum_r += a * t.r * al.r;
+			sum_g += a * t.g * al.g;
+			sum_b += a * t.b * al.b;
+			sum_a += a;
+		};
+		for (int sfc = 0; p_mesh.is_valid() && sfc < p_mesh->get_surface_count(); sfc++) {
+			add_surface(p_mesh, sfc, &p_loose, PackedFloat32Array(), 0);
+		}
+		const TypedArray<MultiMesh> parts = p_mesh.is_valid() ? p_mesh->get_parts() : TypedArray<MultiMesh>();
+		for (int k = 0; k < parts.size(); k++) {
+			const Ref<MultiMesh> mm = parts[k];
+			const Ref<ArrayMesh> pm = mm.is_valid() ? mm->get_mesh() : Ref<Mesh>();
+			if (pm.is_null() || mm->get_transform_format() != MultiMesh::TRANSFORM_3D) {
+				continue;
+			}
+			const PackedFloat32Array records = RS::get_singleton()->multimesh_get_buffer(mm->get_rid());
+			const int stride = 12 + (mm->is_using_colors() ? 4 : 0) + (mm->is_using_custom_data() ? 4 : 0);
+			for (int sfc = 0; sfc < pm->get_surface_count(); sfc++) {
+				add_surface(pm, sfc, nullptr, records, stride);
+			}
+		}
+		if (sum_a > 0.0) {
+			leaf = Color(sum_r / sum_a, sum_g / sum_a, sum_b / sum_a).linear_to_srgb();
+			leaf_area = float(sum_a);
 		}
 	}
 	const Color leaf_full = leaf.srgb_to_linear(); // In leaf, for VegetationField3D's seasonal far trees.
