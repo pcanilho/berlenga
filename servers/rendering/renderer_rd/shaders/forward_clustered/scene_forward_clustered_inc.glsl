@@ -204,7 +204,7 @@ bool sc_material_feedback() {
 // it compiles out.
 bool sc_region_off(uint p_gate) {
 #ifdef REGION_GATES
-	return ((sc_packed_1() >> (19U + p_gate)) & 1U) != 0;
+	return ((sc_packed_1() >> (21U + p_gate)) & 1U) != 0;
 #else
 	return false;
 #endif

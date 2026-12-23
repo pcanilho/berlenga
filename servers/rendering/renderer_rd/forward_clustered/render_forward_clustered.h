@@ -1223,6 +1223,7 @@ protected:
 		float lod_distance_multiplier = 0.0;
 		float screen_mesh_lod_threshold = 0.0;
 		uint32_t receiver_mask = 0xFFFFFFFF;
+		bool moving_casters = false; // A lamp's, drawn over the kept layer of its still ones (mm_cull.lamp_moving_casters).
 		RenderingServerTypes::RenderInfo *render_info = nullptr;
 		Size2i viewport_size;
 		Transform3D main_cam_transform;
