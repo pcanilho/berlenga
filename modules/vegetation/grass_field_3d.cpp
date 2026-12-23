@@ -7907,7 +7907,8 @@ void GrassField3D::_update_tiles(const Vector3 &p_center) {
 		bool operator<(const Want &o) const { return order < o.order; }
 	};
 	LocalVector<Want> want;
-	HashSet<Vector2i> seen;
+	HashSet<Vector2i> seen; // Only two views can want the same tile.
+	const bool several = views.views.size() > 1;
 	for (const StreamingView &v : views.views) {
 		const Vector2 lo(MIN(v.from.x, v.to.x) - v.reach, MIN(v.from.z, v.to.z) - v.reach);
 		const Vector2 hi(MAX(v.from.x, v.to.x) + v.reach, MAX(v.from.z, v.to.z) + v.reach);
@@ -7916,10 +7917,12 @@ void GrassField3D::_update_tiles(const Vector3 &p_center) {
 		for (int tz = first_tile.y; tz < end_tile.y; tz++) {
 			for (int tx = first_tile.x; tx < end_tile.x; tx++) {
 				const Vector2i t(tx, tz);
-				if (seen.has(t)) {
-					continue;
+				if (several) {
+					if (seen.has(t)) {
+						continue;
+					}
+					seen.insert(t);
 				}
-				seen.insert(t);
 				const Vector2 tc = tile_centre(t);
 				if (views.margin_xz(tc) > tile_size * 0.5f) {
 					continue;

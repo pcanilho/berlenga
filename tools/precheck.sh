@@ -32,7 +32,8 @@
 #                       then docs/bench/displaced_lod: surfaces a material raises keep every triangle under the cluster
 #                       LOD and the raster pages; then docs/bench/dice: a displaced MultiMesh diced from coarse copies
 #                       matches dense ones; then docs/bench/material_switches on the three renderers: every StandardMaterial3D switch
-#                       flipped, failing on any shader error
+#                       flipped, failing on any shader error; then docs/bench/grass headless with --render-thread
+#                       separate: tools/server_sync_check.py fails when a settled frame waits for the rendering server
 #   memory   (~12 min)  one lavapipe launch of docs/bench/grass path traced (wind, 160x90, 120 frames) with
 #                       RD_MEMORY_REPORT; tools/vram_gate.py fails when any memory category grows in 3 samples in a row
 #                       (a cache with no bound) and warns on the per-category meadow budget (docs/ideas/vram-budget.md).
@@ -542,6 +543,24 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 		result FAIL "smoke material switches:$s_fail (see $OUT/smoke_switches_*.log)"
 	else
 		result PASS "smoke material switches ($(grep -o 'switches=[0-9]*' "$OUT/smoke_switches_forward_plus.log") on 3 renderers)"
+	fi
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -f docs/bench/grass/project.godot ]; then
+	echo "== smoke: no settled frame of the meadow reads back from a rendering server on its own thread (headless)"
+	# 23 Dec: 320 material_get_param() calls a frame made --render-thread separate 13 times slower than the default model.
+	bench_snapshot docs/bench/grass
+	# The scene runs until it is stopped: the time limit is its normal end.
+	launch_watched 180 170 "$OUT/smoke_server_sync.log" "$FATAL_RE" "" env BERLENGA_SERVER_SYNC_STATS=60 "$GODOT" --headless --render-thread separate --path docs/bench/grass \
+		-- --bamboo-shot --weather --wind=7,0 --day=200 --cell-table --sky-vis --realtime=0.75 --raster
+	rc=$?
+	bench_restore docs/bench/grass
+	verdict=$(python3 tools/server_sync_check.py "$OUT/smoke_server_sync.log"); src=$?
+	echo "$verdict"
+	if [ $src -eq 0 ] && { [ $rc -eq 0 ] || [ $rc -eq 124 ]; }; then
+		result PASS "smoke server read-backs"
+	else
+		result FAIL "smoke server read-backs (rc=$rc; see $OUT/smoke_server_sync.log)"
 	fi
 fi
 
