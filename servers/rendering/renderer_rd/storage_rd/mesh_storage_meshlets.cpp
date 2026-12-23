@@ -55,7 +55,8 @@ struct MeshletJob {
 	Vector<uint8_t> vertex_data;
 	Vector<uint8_t> index_data; // Empty for non-indexed surfaces.
 	Vector<Vector<uint8_t>> lod_index_data;
-	WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
+	WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID; // INVALID_TASK_ID while queued.
+	uint32_t queued_frames = 0; // meshlets_process() calls spent in the queue.
 
 	// Result: words of the buffer, then first meshlet and meshlet count per level.
 	LocalVector<uint32_t> words;
@@ -246,17 +247,25 @@ void MeshStorage::_meshlets_request(Mesh::Surface *p_surface, const RenderingSer
 	for (int i = 0; i < p_data.lods.size(); i++) {
 		job->lod_index_data.push_back(p_data.lods[i].index_data);
 	}
-	job->task = WorkerThreadPool::get_singleton()->add_native_task(&MeshStorage::_meshlets_build_job, job, false, "Build meshlets");
+	// Queued, not started: meshlets_process() starts it once the surface has lived MESHLET_SETTLE_FRAMES, a few at
+	// a time, so surfaces rebuilt every few frames (streamed terrain chunks) never build and the pool keeps room.
 	p_surface->meshlet_job = job;
-	meshlet_pending.push_back(p_surface);
+	meshlet_queue.push_back(p_surface);
 }
 
 void MeshStorage::_meshlets_drop(Mesh::Surface *p_surface) {
-	if (p_surface->meshlet_job) {
-		WorkerThreadPool::get_singleton()->wait_for_task_completion(p_surface->meshlet_job->task);
-		memdelete(p_surface->meshlet_job);
+	MeshletJob *job = p_surface->meshlet_job;
+	if (job) {
 		p_surface->meshlet_job = nullptr;
-		meshlet_pending.erase(p_surface);
+		if (job->task == WorkerThreadPool::INVALID_TASK_ID) {
+			meshlet_queue.erase(p_surface);
+			memdelete(job);
+		} else {
+			meshlet_pending.erase(p_surface);
+			// Never wait on the render thread for a build whose result is no longer wanted: it finishes on its
+			// worker and meshlets_process() frees it.
+			meshlet_orphans.push_back(job);
+		}
 	}
 	if (p_surface->meshlet_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(p_surface->meshlet_buffer);
@@ -266,7 +275,30 @@ void MeshStorage::_meshlets_drop(Mesh::Surface *p_surface) {
 	p_surface->meshlet_lods.clear();
 }
 
+void MeshStorage::_meshlets_free_all() {
+	while (meshlet_queue.size()) {
+		_meshlets_drop(meshlet_queue[meshlet_queue.size() - 1]);
+	}
+	while (meshlet_pending.size()) {
+		_meshlets_drop(meshlet_pending[meshlet_pending.size() - 1]);
+	}
+	for (MeshletJob *job : meshlet_orphans) {
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(job->task);
+		memdelete(job);
+	}
+	meshlet_orphans.clear();
+}
+
 void MeshStorage::meshlets_process() {
+	for (uint32_t i = 0; i < meshlet_orphans.size();) {
+		if (!WorkerThreadPool::get_singleton()->is_task_completed(meshlet_orphans[i]->task)) {
+			i++;
+			continue;
+		}
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(meshlet_orphans[i]->task);
+		memdelete(meshlet_orphans[i]);
+		meshlet_orphans.remove_at_unordered(i);
+	}
 	for (uint32_t i = 0; i < meshlet_pending.size();) {
 		Mesh::Surface *s = meshlet_pending[i];
 		MeshletJob *job = s->meshlet_job;
@@ -298,6 +330,25 @@ void MeshStorage::meshlets_process() {
 		s->meshlet_job = nullptr;
 		meshlet_pending.remove_at_unordered(i);
 	}
+
+	// Start settled surfaces' builds, oldest first, as many at once as the pool runs low-priority tasks (as cluster
+	// builds do): a wait on the render thread for any other task then never sits behind a backlog of builds.
+	const uint32_t running_max = MAX(1, int(WorkerThreadPool::get_singleton()->get_thread_count() * 0.3f));
+	uint32_t kept = 0;
+	for (uint32_t i = 0; i < meshlet_queue.size(); i++) {
+		Mesh::Surface *s = meshlet_queue[i];
+		MeshletJob *job = s->meshlet_job;
+		if (job->queued_frames < MESHLET_SETTLE_FRAMES) {
+			job->queued_frames++;
+		}
+		if (job->queued_frames >= MESHLET_SETTLE_FRAMES && meshlet_pending.size() + meshlet_orphans.size() < running_max) {
+			job->task = WorkerThreadPool::get_singleton()->add_native_task(&MeshStorage::_meshlets_build_job, job, false, "Build meshlets");
+			meshlet_pending.push_back(s);
+		} else {
+			meshlet_queue[kept++] = s;
+		}
+	}
+	meshlet_queue.resize(kept);
 }
 
 } // namespace RendererRD

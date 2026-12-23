@@ -352,6 +352,17 @@ vec3 rt_wf_load3(uint p_field, uint p_local) {
 #define RT_INDIRECT_RAY_FLAGS RT_RAY_FLAGS
 #endif
 
+// The sky's visibility ray (rt_sky_visibility(), rt_wf_sky_blocked()) asks whether the bounce ray from the same point
+// would leave the scene, and the sky's sample is weighed by MIS against that bounce finding the sky. With
+// rendering/pathtracing/opacity_micromap_2state_sky_visibility it reads the micromaps as that bounce ray does
+// (two-state: no any-hit on micromapped cut-outs, the same leaves for both estimators); off, the four-state form and
+// the exact alpha test. docs/ideas/pt-light-ray-cost.md.
+#ifdef RT_OMM_2STATE_INDIRECT
+#define RT_SKY_VISIBILITY_RAY_FLAGS (rt_material_feature(RT_MATERIAL_FEATURE_SKY_VISIBILITY_2STATE) ? RT_INDIRECT_RAY_FLAGS : RT_RAY_FLAGS)
+#else
+#define RT_SKY_VISIBILITY_RAY_FLAGS RT_RAY_FLAGS
+#endif
+
 layout(set = 0, binding = 2, std140) uniform SceneDataBlock {
 	SceneData data;
 	SceneData prev_data;

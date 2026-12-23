@@ -3446,6 +3446,9 @@
 		<member name="rendering/lights_and_shadows/directional_shadow/near_cascades_cached" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], a directional light's cascades before [member rendering/lights_and_shadows/directional_shadow/far_cascades_from] are kept in two parts as [member rendering/lights_and_shadows/directional_shadow/far_cascades_cached] keeps the far ones. Forward+, and Mobile with [member rendering/lights_and_shadows/mobile/cached_shadows].
 		</member>
+		<member name="rendering/lights_and_shadows/directional_shadow/receiver_plane_bias" type="bool" setter="" getter="" default="false">
+			Forward+ only. When [code]true[/code], each soft-shadow tap of the [DirectionalLight3D] shadow compares at the depth of the receiving surface's plane under that tap (receiver plane depth bias), so surfaces turned away from the light do not shadow themselves in a fine speckle. The plane is clamped to a 10:1 slope so faces edge-on to the light do not let light through nearby casters.
+		</member>
 		<member name="rendering/lights_and_shadows/directional_shadow/screen_space_shadows" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the first shadow-casting [DirectionalLight3D] also gets screen-space shadows in the Forward+ renderer: short rays marched towards the light through the depth pre-pass add the contact detail the shadow maps lose (small stones, creases). On by default: in grass it brings the near sward closer to the path-traced image, at the cost of some backlit leaves a high-resolution shadow map leaves lit. Not used with MSAA or multiview. Override with the [code]BERLENGA_SCREEN_SPACE_SHADOWS[/code] environment variable ([code]0[/code] or [code]1[/code]).
 		</member>
@@ -3965,6 +3968,9 @@
 		</member>
 		<member name="rendering/pathtracing/opacity_micromap_2state_indirect" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] and [member rendering/pathtracing/opacity_micromaps] is on, indirect rays (bounces, caustic photons and the specular ray) read opacity micromaps in their two-state form: micro-triangles of unknown opacity count as opaque, so alpha-tested foliage needs no any-hit shader there. Camera and shadow rays keep the exact alpha test. Takes effect on restart.
+		</member>
+		<member name="rendering/pathtracing/opacity_micromap_2state_sky_visibility" type="bool" setter="" getter="" default="false">
+			If [code]true[/code] and [member rendering/pathtracing/opacity_micromap_2state_indirect] is in effect, the sky's visibility ray (the shadow ray of the sky light's sample at each hit) reads opacity micromaps in their two-state form, as the bounce ray it stands in for does: the sky's sample and a bounce that finds the sky then see the same leaves, and alpha-tested foliage runs no any-hit shader for that ray. If [code]false[/code], that ray keeps the exact alpha test. Sun and light shadow rays are not affected.
 		</member>
 		<member name="rendering/pathtracing/opacity_micromap_budget_mb" type="int" setter="" getter="" default="512">
 			The video memory, in megabytes, that the scene's opacity micromaps may take together. A surface whose micromap would pass it keeps the any-hit test alone, which gives the same image at more trace cost. [code]0[/code] sets no cap. See [member rendering/pathtracing/opacity_micromaps].
