@@ -63,4 +63,6 @@ Plan: follow the shipped mobile approach (Unreal), and Forward+ for the AO term.
 ## Budgets (unproven until timed on phones)
 
 About 1 to 1.5 ms for SSAO, and 1 to 1.5 ms for water covering a third of the screen, with fog on. Targets are
-Adreno 6xx and 7xx, Mali-G7x and G7xx, and Apple A14 or later. Timing needs one Android phone and one iPhone.
+Adreno 6xx and 7xx, Mali-G7x and G7xx, and Apple A14 or later. Timing needs one Android phone and one iPhone
+(the scenes and settings: [mobile-phone-checks.md](mobile-phone-checks.md)). Planar reflections wait for what the screen
+march costs there (23 Dec 2026).

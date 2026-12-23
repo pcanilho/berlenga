@@ -282,13 +282,32 @@ ivec3 multiview_uv(ivec2 uv) {
 VS_OUT(11, vec4, combined_projected)
 #else // USE_MULTIVIEW
 #define ViewIndex 0
+// As the fragment stage's: a screen or depth texture read in vertex() too, with dynamic resolution.
 vec2 multiview_uv(vec2 uv) {
+	const vec2 share = vec2(scene_data_block.data.buffer_uv_scale_x, scene_data_block.data.buffer_uv_scale_y);
+	if (any(lessThan(share, vec2(1.0)))) {
+		return min(uv * share, share - 0.5 * scene_data_block.data.screen_pixel_size);
+	}
 	return uv;
 }
 ivec2 multiview_uv(ivec2 uv) {
 	return uv;
 }
 #endif //USE_MULTIVIEW
+
+#ifndef VS_IN_FRAGMENT
+// The shader compiler wraps every screen and depth texture lookup of a screen-reading material for two-layer refraction
+// (scene_forward_clustered.glsl), those in vertex() too: here they read the opaque copy.
+#if defined(MODE_RENDER_SDF) || defined(USE_MULTIVIEW)
+#define color_buffer_peel color_buffer
+#endif
+bool peel_screen_ok(vec2 uv) {
+	return false;
+}
+vec4 peel_depth_merge(vec2 uv, vec4 depth) {
+	return depth;
+}
+#endif // !VS_IN_FRAGMENT
 
 #if !defined(MODE_RENDER_DEPTH) && !defined(MODE_UNSHADED) && defined(USE_VERTEX_LIGHTING)
 VS_OUT(12, vec4, diffuse_light_interp)

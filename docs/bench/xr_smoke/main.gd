@@ -1,7 +1,7 @@
 # XR smoke (tools/precheck.sh): a stereo multiview frame through the Native mobile XR interface (no headset needed),
 # with the passes a multiview frame takes: the scene's render pass set (texture arrays), clustered lights with an omni
 # shadow, the tonemapper (glow off, then on), SSAO, volumetric fog, a material that reads the screen and depth textures,
-# and the final blit of a layered target. Run it with --rendering-method forward_plus and mobile. Any uniform set or texture type
+# two MultiMeshes culled and faded per record (Mobile), and the final blit of a layered target. Run it with --rendering-method forward_plus and mobile. Any uniform set or texture type
 # error in the log fails the smoke. Arguments (after --):
 #   --frames=N     frames per shot (default 8)
 #   --out=PREFIX   stills PREFIX_<shot>.png, shots noglow glow ssao fog glass (default user://xr_smoke)
@@ -40,6 +40,24 @@ func _ready() -> void:
 		box.mesh = BoxMesh.new()
 		box.position = Vector3(-2.0 + i, 0.5, -float(i))
 		add_child(box)
+	# 400 posts in two MultiMeshes meeting at 9 m, most of them out of view: culled and faded per record.
+	for half in 2:
+		var post := BoxMesh.new()
+		post.size = Vector3(0.12, 0.8 if half == 0 else 0.4, 0.12)
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = post
+		mm.instance_count = 400
+		for i in 400:
+			mm.set_instance_transform(i, Transform3D(Basis(), Vector3((i % 20) - 9.5, post.size.y * 0.5, float(i / 20) - 9.5)))
+		var posts := MultiMeshInstance3D.new()
+		posts.multimesh = mm
+		posts.visibility_range_begin = 0.0 if half == 0 else 9.0
+		posts.visibility_range_end = 9.0 if half == 0 else 0.0
+		posts.visibility_range_begin_margin = 1.0
+		posts.visibility_range_end_margin = 1.0
+		posts.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
+		add_child(posts)
 	var omni := OmniLight3D.new()
 	omni.position = Vector3(0, 2.5, 0)
 	omni.omni_range = 12.0

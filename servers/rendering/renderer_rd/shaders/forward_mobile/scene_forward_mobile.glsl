@@ -183,7 +183,12 @@ ivec3 multiview_uv(ivec2 uv) {
 }
 #else // USE_MULTIVIEW
 #define ViewIndex 0
+// As the fragment stage's: a screen or depth texture read in vertex() too, with dynamic resolution.
 vec2 multiview_uv(vec2 uv) {
+	const vec2 share = vec2(scene_data_block.data.buffer_uv_scale_x, scene_data_block.data.buffer_uv_scale_y);
+	if (any(lessThan(share, vec2(1.0)))) {
+		return min(uv, 1.0 - 0.5 * scene_data_block.data.screen_pixel_size) * share;
+	}
 	return uv;
 }
 ivec2 multiview_uv(ivec2 uv) {
@@ -1059,7 +1064,13 @@ ivec3 multiview_uv(ivec2 uv) {
 }
 #else // USE_MULTIVIEW
 #define ViewIndex 0
+// A screen, depth or AO texture lookup's UV: the view's UV, scaled with dynamic resolution to the rendered part's
+// share of the buffers and kept half a texel inside it, as on Forward+. Here screen_pixel_size is the part's.
 vec2 multiview_uv(vec2 uv) {
+	const vec2 share = vec2(scene_data_block.data.buffer_uv_scale_x, scene_data_block.data.buffer_uv_scale_y);
+	if (any(lessThan(share, vec2(1.0)))) {
+		return min(uv, 1.0 - 0.5 * scene_data_block.data.screen_pixel_size) * share;
+	}
 	return uv;
 }
 ivec2 multiview_uv(ivec2 uv) {
@@ -1220,6 +1231,8 @@ layout(location = 0) out vec4 frag_color;
 #define SPECULAR_SCHLICK_GGX
 #endif
 
+// Mobile's viewport_size is already the rendered part with dynamic resolution.
+#define VIEWPORT_SIZE_IS_RENDERED_PART
 #include "../scene_forward_lights_inc.glsl"
 #include "../smoke_shadow_inc.glsl"
 
@@ -2178,12 +2191,7 @@ void main() {
 	// Screen-space ambient occlusion from the depth prepass, combined as Forward+ does: it darkens ambient light, and
 	// direct light by ssao_light_affect.
 	if (sc_use_ssao()) {
-		vec2 ao_uv = screen_uv * vec2(scene_data.buffer_uv_scale_x, scene_data.buffer_uv_scale_y);
-#ifdef USE_MULTIVIEW
-		half ssao = half(texture(sampler2DArray(ao_buffer, SAMPLER_LINEAR_CLAMP), vec3(ao_uv, ViewIndex)).r);
-#else
-		half ssao = half(texture(sampler2D(ao_buffer, SAMPLER_LINEAR_CLAMP), ao_uv).r);
-#endif
+		half ssao = half(texture(multiviewSampler(ao_buffer, SAMPLER_LINEAR_CLAMP), multiview_uv(screen_uv)).r);
 		ao = min(ao, ssao);
 		ao_light_affect = mix(ao_light_affect, max(ao_light_affect, half(scene_data.ssao_light_affect)), half(scene_data.ssao_ao_affect));
 	}

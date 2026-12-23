@@ -144,7 +144,8 @@ private:
 
 		float tonemapper_params[4]; //  16 - 64
 		float output_max_value; //  4 - 68
-		float pad[3]; //  12 - 80
+		float pad; //  4 - 72
+		float part_uv_scale[2]; //  8 - 80
 	};
 
 	/* tonemap actually writes to a framebuffer, which is

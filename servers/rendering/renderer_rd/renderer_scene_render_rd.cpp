@@ -401,8 +401,9 @@ void RendererSceneRenderRD::_render_buffers_copy_screen_texture(const RenderData
 	// Dynamic resolution: only the rendered part (top left) is copied, and each level's mip of it, which lookups reach
 	// at the part's share of the UVs (multiview_uv(), scene_forward_clustered.glsl).
 	const Size2i rendered = rb->get_render_size();
-	const bool part = can_use_storage && rendered.x > 0 && rendered.y > 0 && rendered != size;
+	const bool part = rendered.x > 0 && rendered.y > 0 && rendered != size;
 	const Size2i copy_size = part ? rendered.min(size) : size;
+	const Vector2 share = Vector2(copy_size) / Vector2(size);
 
 	for (uint32_t v = 0; v < rb->get_view_count(); v++) {
 		RID texture = rb->get_internal_texture(v);
@@ -413,21 +414,21 @@ void RendererSceneRenderRD::_render_buffers_copy_screen_texture(const RenderData
 			copy_effects->copy_to_rect(texture, dest, Rect2i(0, 0, copy_size.x, copy_size.y));
 		} else {
 			RID fb = FramebufferCacheRD::get_singleton()->get_cache(dest);
-			copy_effects->copy_to_fb_rect(texture, fb, Rect2i(0, 0, copy_size.x, copy_size.y));
+			copy_effects->copy_to_fb_rect(texture, fb, Rect2i(0, 0, copy_size.x, copy_size.y), false, false, false, false, RID(), false, false, false, false, part ? Rect2(Vector2(), share) : Rect2());
 		}
 
 		for (int i = 1; i < mipmaps; i++) {
 			RID source = dest;
 			dest = rb->get_texture_slice(RB_SCOPE_BUFFERS, texture_name, v, i);
 			Size2i msize = rb->get_texture_slice_size(RB_SCOPE_BUFFERS, texture_name, i);
-			if (part) {
+			if (part && can_use_storage) {
 				msize = Size2i(MAX(1, copy_size.x >> i), MAX(1, copy_size.y >> i)).min(msize);
 			}
 
 			if (can_use_storage) {
 				copy_effects->make_mipmap(source, dest, msize);
 			} else {
-				copy_effects->make_mipmap_raster(source, dest, msize);
+				copy_effects->make_mipmap_raster(source, dest, msize, share);
 			}
 		}
 	}
@@ -786,7 +787,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 				source = rb->get_internal_texture(l);
 				dest = rb->get_texture_slice(RB_SCOPE_BUFFERS, RB_TEX_BLUR_1, l, 1); // Level 1 is quarter res.
 
-				copy_effects->gaussian_glow_downsample_raster(source, dest, luminance_multiplier, source_size, environment_get_glow_strength(p_render_data->environment), true, environment_get_glow_hdr_luminance_cap(p_render_data->environment), environment_get_exposure(p_render_data->environment), environment_get_glow_bloom(p_render_data->environment), environment_get_glow_hdr_bleed_threshold(p_render_data->environment), environment_get_glow_hdr_bleed_scale(p_render_data->environment));
+				copy_effects->gaussian_glow_downsample_raster(source, dest, luminance_multiplier, source_size, environment_get_glow_strength(p_render_data->environment), true, environment_get_glow_hdr_luminance_cap(p_render_data->environment), environment_get_exposure(p_render_data->environment), environment_get_glow_bloom(p_render_data->environment), environment_get_glow_hdr_bleed_threshold(p_render_data->environment), environment_get_glow_hdr_bleed_scale(p_render_data->environment), spatial_part == Rect2i() ? Vector2(1, 1) : Vector2(spatial_part.size) / Vector2(source_size));
 
 				Size2i vp_size;
 				for (int i = 1; i < (max_glow_index + 1); i++) {

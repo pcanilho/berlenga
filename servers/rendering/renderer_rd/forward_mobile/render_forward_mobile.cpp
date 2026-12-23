@@ -1126,26 +1126,14 @@ const char *RenderForwardMobile::_dynamic_render_size_hold_reason(const RenderDa
 	if (rb->get_view_count() != 1 || p_render_data->scene_data->view_count != 1) {
 		return "several views";
 	}
-	if (rb->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED) {
-		return "MSAA";
-	}
-	if (scene_state.used_screen_texture || global_surface_data.screen_texture_used) {
-		return "a shader reads the screen texture";
-	}
-	if (scene_state.used_depth_texture || global_surface_data.depth_texture_used) {
-		return "a shader reads the depth texture";
-	}
 	if (p_render_data->scene_data->calculate_motion_vectors || p_depth_override) {
 		return "motion vectors or a depth override";
 	}
 	if (rb->has_texture(RB_SCOPE_VRS, RB_TEXTURE)) {
 		return "variable rate shading";
 	}
-	if (rb->get_screen_space_aa() != RSE::VIEWPORT_SCREEN_SPACE_AA_DISABLED) {
-		return "screen-space anti-aliasing";
-	}
-	if (rb->has_custom_data(RB_SCOPE_SDFGI)) {
-		return "SDFGI";
+	if (rb->get_screen_space_aa() == RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA) {
+		return "SMAA";
 	}
 	if (get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_DISABLED) {
 		return "a debug draw";
@@ -1154,9 +1142,6 @@ const char *RenderForwardMobile::_dynamic_render_size_hold_reason(const RenderDa
 		return "a render region";
 	}
 	if (is_environment(env)) {
-		if (environment_get_glow_enabled(env)) {
-			return "glow";
-		}
 		if (environment_get_background(env) == RSE::ENV_BG_CANVAS) {
 			return "a canvas background";
 		}
@@ -1293,12 +1278,13 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 	_setup_lightmaps(p_render_data, *p_render_data->lightmaps, p_render_data->scene_data->cam_transform);
 
 	// MultiMesh culling per record (docs/ideas/mobile-multimesh-culling.md): this render's jobs, the camera's first.
-	// Reflection probes and multiview draw every record. As RendererSceneCull::_render_scene() decides
-	// visibility_record_ranges.
+	// Reflection probes draw every record. Under multiview the frustum is the one around both eyes, and the distances
+	// go from its origin, as RendererSceneCull culls instances. The ranges as RendererSceneCull::_render_scene()
+	// decides visibility_record_ranges.
 	_mm_cull_begin();
 	mm_cull.frame_time = float(p_render_data->scene_data->time);
-	mm_cull.record_ranges = supports_multimesh_record_ranges() && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_visibility_range") && !is_reflection_probe && p_render_data->scene_data->view_count == 1;
-	if (!is_reflection_probe && p_render_data->scene_data->view_count == 1) {
+	mm_cull.record_ranges = supports_multimesh_record_ranges(p_render_data->scene_data->view_count) && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_visibility_range") && !is_reflection_probe;
+	if (!is_reflection_probe) {
 		_mm_cull_set_view(p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_transform, false, p_render_data->scene_data);
 	}
 
@@ -1428,6 +1414,8 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 			}
 			if (render_size != screen_size) {
 				p_render_data->render_region = Rect2i(Point2i(), render_size);
+				// The AO, screen and depth textures are read at the part's share of their UVs.
+				p_render_data->scene_data->buffer_uv_scale = Vector2(render_size) / Vector2(screen_size);
 			}
 		}
 	}
@@ -2014,15 +2002,14 @@ void RenderForwardMobile::_render_shadow_pass(RID p_light, RID p_shadow_atlas, i
 	const bool directional = light_storage->light_get_type(base) == RSE::LIGHT_DIRECTIONAL;
 	// Cached shadows (docs/ideas/mobile-shadow-caching.md), as Forward+ keeps them (its _render_shadow_pass()): the still
 	// casters in a cache of the light's own, put back each frame under what moves. Put back by a quad inside the moving
-	// casters' own render pass (restore_in), or by a copy into the atlas first.
-	const bool restore_in = cached && _cached_shadow_restore_in_pass();
+	// casters' own render pass (ShadowPass::restore_in_pass), or by a copy into the atlas first.
 	if (directional && cached) {
 		// A cached cascade: its still casters' layer in one of the light's pooled textures (`cache_layer`), drawn whole
 		// when asked or just made; else scrolled within itself (through the light's scratch texture) and only its changed
 		// pages drawn. Its casters take their mesh LOD from the cascade's texels only (lod multiplier 0 and the texel
 		// floor), so pages drawn frames apart match.
 		RID directional_texture = light_storage->directional_shadow_get_texture();
-		light_storage->light_instance_ensure_shadow_cache(p_light, atlas_rect.size, light_storage->directional_shadow_get_depth_format(), false, 1, true, restore_in);
+		light_storage->light_instance_ensure_shadow_cache(p_light, atlas_rect.size, light_storage->directional_shadow_get_depth_format(), false, 1, true);
 		const int which = p_shadow_data->cache_layer;
 		const bool made = light_storage->light_instance_take_shadow_cache_fresh(p_light, which);
 		// The clip space of a projection over the layer scaled and moved so `p_rect` (texels) fills it, depth untouched.
@@ -2080,7 +2067,9 @@ void RenderForwardMobile::_render_shadow_pass(RID p_light, RID p_shadow_atlas, i
 		if (made || p_shadow_data->static_redraw) {
 			_render_shadow_append(light_storage->light_instance_get_shadow_cache_fb(p_light, p_pass), p_instances, light_projection, light_transform, zfar, 0, 0, false, false, use_pancake, p_lod_distance_multiplier, p_screen_mesh_lod_threshold, Rect2(), false, true, true, true, p_render_info, p_main_cam_transform);
 		}
+		mm_cull.lamp_moving_casters = true;
 		_render_shadow_append(render_fb, p_shadow_data->dynamic_instances, light_projection, light_transform, zfar, 0, 0, false, false, use_pancake, p_lod_distance_multiplier, p_screen_mesh_lod_threshold, Rect2(), false, false, false, true, p_render_info, p_main_cam_transform);
+		mm_cull.lamp_moving_casters = false;
 		_render_shadow_set_copy(light_storage->light_instance_get_shadow_cache(p_light), render_texture, Vector3(), Vector3(side, side, 1), p_pass);
 		scene_state.shadow_passes[scene_state.shadow_passes.size() - 1].restore_in_pass = false;
 	} else if (render_cubemap) {
@@ -2110,11 +2099,13 @@ void RenderForwardMobile::_render_shadow_pass(RID p_light, RID p_shadow_atlas, i
 		// A spot: the still casters into the light's own square when they changed, then the square put back into the
 		// atlas and what moves drawn over it there.
 		RID atlas_texture = light_storage->shadow_atlas_get_texture(p_shadow_atlas);
-		const bool made = light_storage->light_instance_ensure_shadow_cache(p_light, atlas_rect.size, RD::get_singleton()->texture_get_format(atlas_texture).format, false, 1, false, restore_in);
+		const bool made = light_storage->light_instance_ensure_shadow_cache(p_light, atlas_rect.size, RD::get_singleton()->texture_get_format(atlas_texture).format, false, 1, false);
 		if (made || p_shadow_data->static_redraw) {
 			_render_shadow_append(light_storage->light_instance_get_shadow_cache_fb(p_light, 0), p_instances, light_projection, light_transform, zfar, 0, 0, false, false, use_pancake, p_lod_distance_multiplier, p_screen_mesh_lod_threshold, Rect2i(Point2i(), atlas_rect.size), flip_y, true, p_open_pass, false, p_render_info, p_main_cam_transform);
 		}
+		mm_cull.lamp_moving_casters = true;
 		_render_shadow_append(render_fb, p_shadow_data->dynamic_instances, light_projection, light_transform, zfar, 0, 0, false, false, use_pancake, p_lod_distance_multiplier, p_screen_mesh_lod_threshold, atlas_rect, flip_y, false, false, p_close_pass, p_render_info, p_main_cam_transform);
+		mm_cull.lamp_moving_casters = false;
 		_render_shadow_set_copy(light_storage->light_instance_get_shadow_cache(p_light), atlas_texture, Vector3(atlas_rect.position.x, atlas_rect.position.y, 0), Vector3(atlas_rect.size.x, atlas_rect.size.y, 1), 0);
 	} else {
 		//render shadow

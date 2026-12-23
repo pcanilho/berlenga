@@ -319,7 +319,7 @@ public:
 	// Whether the renderer gives each record of a big MultiMesh its own visibility range: its GPU cull, with the setting that
 	// turns that cull on. Only then may the culler keep a MultiMesh while any record may be in range; others fade the
 	// MultiMesh whole.
-	virtual bool supports_multimesh_record_ranges() const { return false; }
+	virtual bool supports_multimesh_record_ranges(uint32_t p_view_count = 1) const { return false; }
 	// Where a directional light's kept shadow layers measure the records' ranges from, for the next render_scene().
 	virtual void set_shadow_record_eye(const Vector3 &p_eye) {}
 
