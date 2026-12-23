@@ -53,25 +53,39 @@ void MultiMeshPoseSchedule::measure(const LocalVector<AABB> &p_bone_aabbs) {
 		const int count = int(clips[c * 4 + 1]);
 		const float fps = clips[c * 4 + 2];
 		const bool loops = clips[c * 4 + 3] > 0.5f;
-		float farthest_squared = 0.0f;
-		for (int f = 0; f < (loops ? count : count - 1); f++) {
-			for (int b = 0; b < bone_count; b++) {
-				AABB box = bounds;
-				if (!p_bone_aabbs.is_empty()) {
-					if (uint32_t(b) >= p_bone_aabbs.size() || p_bone_aabbs[b].size.x < 0.0f) {
-						continue;
-					}
-					box = p_bone_aabbs[b];
+		// The pass follows a Catmull-Rom curve through the frames (multimesh_animation.glsl), at its fastest between them.
+		// Over a span its velocity is a quadratic Bezier curve, which stays within its control points' hull: those of
+		// its two halves bound it closely.
+		float fastest_squared = 0.0f;
+		for (int b = 0; b < bone_count; b++) {
+			AABB box = bounds;
+			if (!p_bone_aabbs.is_empty()) {
+				if (uint32_t(b) >= p_bone_aabbs.size() || p_bone_aabbs[b].size.x < 0.0f) {
+					continue;
 				}
-				const Transform3D from = _rows_to_transform(frames.ptr() + ((first + f) * bone_count + b) * 12);
-				const Transform3D to = _rows_to_transform(frames.ptr() + ((first + (f + 1) % count) * bone_count + b) * 12);
-				for (int e = 0; e < 8; e++) {
-					const Vector3 corner = box.get_endpoint(e);
-					farthest_squared = MAX(farthest_squared, float(from.xform(corner).distance_squared_to(to.xform(corner))));
+				box = p_bone_aabbs[b];
+			}
+			for (int e = 0; e < 8; e++) {
+				const Vector3 corner = box.get_endpoint(e);
+				auto at = [&](int p_frame) {
+					return _rows_to_transform(frames.ptr() + ((first + p_frame) * bone_count + b) * 12).xform(corner);
+				};
+				for (int f = 0; f < (loops ? count : count - 1); f++) {
+					const Vector3 p1 = at(f);
+					const Vector3 p2 = at((f + 1) % count);
+					// Past either end of a clip that holds, the curve goes on straight.
+					const Vector3 p0 = loops ? at((f + count - 1) % count) : (f > 0 ? at(f - 1) : p1 * 2.0f - p2);
+					const Vector3 p3 = loops ? at((f + 2) % count) : (f + 2 < count ? at(f + 2) : p2 * 2.0f - p1);
+					const Vector3 start = (p2 - p0) * 0.5f;
+					const Vector3 end = (p3 - p1) * 0.5f;
+					const Vector3 middle = (p2 - p1) * 3.0f - start - end;
+					for (const Vector3 &velocity : { start, (start + middle) * 0.5f, (start + middle * 2.0f + end) * 0.25f, (middle + end) * 0.5f, end }) {
+						fastest_squared = MAX(fastest_squared, float(velocity.length_squared()));
+					}
 				}
 			}
 		}
-		clip_speeds[c] = Math::sqrt(farthest_squared) * fps;
+		clip_speeds[c] = Math::sqrt(fastest_squared) * fps;
 	}
 	for (uint32_t i = 0; i < figures.size(); i++) {
 		_update_speed(i);
@@ -146,6 +160,9 @@ void MultiMeshPoseSchedule::set_instances(const Vector<float> &p_instances) {
 
 void MultiMeshPoseSchedule::set_views(const LocalVector<View> &p_views, float p_threshold) {
 	views = p_views;
+	for (View &view : views) {
+		view.scale = _largest_scale(view.transform.basis);
+	}
 	threshold = p_threshold;
 }
 
@@ -164,40 +181,90 @@ void MultiMeshPoseSchedule::mark_posed(uint32_t p_figure, double p_time) {
 	figure.written = true;
 }
 
-// Whether the view can show the figure or, conservatively, its shadow.
-bool MultiMeshPoseSchedule::_in_sight(const View &p_view, const Vector3 &p_center, float p_radius) {
-	uint32_t outside = 0; // The planes it is wholly behind.
-	float distances[6];
-	for (uint32_t i = 0; i < p_view.plane_count; i++) {
-		distances[i] = p_view.planes[i].distance_to(p_center);
-		if (distances[i] > p_radius) {
-			outside |= 1u << i;
+// The most pixels a point can move on screen for each metre it moves, anywhere in a sphere that goes from one place to
+// another and changes size on the way. Off the middle of the view that is more than at it: a point at depth Z and
+// distance D from the eye moves up to D / Z^2.
+float MultiMeshPoseSchedule::_pixels_between(const View &p_view, const Vector3 &p_from, float p_from_radius, const Vector3 &p_to, float p_to_radius) {
+	if (p_view.orthogonal) {
+		return p_view.pixels;
+	}
+	float nearest = INFINITY;
+	float widest = 0.0f; // Tangent of the angle off the middle.
+	for (int i = 0; i < 2; i++) {
+		const Vector3 offset = (i == 0 ? p_from : p_to) - p_view.eye;
+		const float radius = i == 0 ? p_from_radius : p_to_radius;
+		const float along = offset.dot(p_view.forward);
+		const float depth = along - radius;
+		if (depth <= CMP_EPSILON) {
+			return INFINITY; // Up to the eye.
+		}
+		const float side = (offset - p_view.forward * along).length() + radius;
+		nearest = MIN(nearest, depth);
+		widest = MAX(widest, MIN(side / depth, p_view.corner));
+	}
+	return p_view.pixels * Math::sqrt(1.0f + widest * widest) / nearest;
+}
+
+// The same for the figure's shadow, wherever in the view something may catch it: 0 when it can't reach the view.
+float MultiMeshPoseSchedule::_shadow_pixels(const View &p_view, const Light &p_light, const Vector3 &p_center, float p_radius) {
+	// The shadow is the sphere swept away from the light, wider as it goes.
+	Vector3 direction = p_light.vector;
+	float widening = p_light.size;
+	float from = 0.0f;
+	float to = 1e6f;
+	float nearest_to_light = 0.0f;
+	if (!p_light.directional) {
+		direction = p_center - p_light.vector;
+		const float distance = direction.length();
+		if (distance > p_light.range + p_radius) {
+			return 0.0f;
+		}
+		nearest_to_light = distance - p_radius;
+		if (nearest_to_light <= CMP_EPSILON) {
+			return INFINITY; // Around the light.
+		}
+		direction /= distance;
+		widening = (p_radius + p_light.size) / nearest_to_light;
+		to = p_light.range + p_radius - distance;
+	}
+	// The part of the way on which it is not wholly behind any plane.
+	for (const Plane &plane : p_view.planes) {
+		const float room = p_radius - plane.distance_to(p_center);
+		const float approach = plane.normal.dot(direction) - widening;
+		if (approach > 0.0f) {
+			to = MIN(to, room / approach);
+		} else if (approach < 0.0f) {
+			from = MAX(from, room / approach);
+		} else if (room < 0.0f) {
+			return 0.0f;
 		}
 	}
-	if (outside == 0) {
-		return true;
+	if (from > to) {
+		return 0.0f;
 	}
-	// Its shadow stays out of the view when a plane it is behind has the light on the near side of it, or level: the
-	// shadow then only gets farther from that plane.
-	for (uint32_t l = 0; l < p_view.light_count; l++) {
-		const Light &light = p_view.lights[l];
-		if (!light.directional && light.vector.distance_to(p_center) > light.range + p_radius) {
-			continue;
-		}
-		bool away = false;
-		for (uint32_t i = 0; i < p_view.plane_count && !away; i++) {
-			if ((outside & (1u << i)) == 0) {
-				continue;
-			}
-			const Plane &plane = p_view.planes[i];
-			away = light.directional ? plane.normal.dot(light.vector) >= 0.01f // Past level by more than the sun's own width.
-									 : distances[i] - p_radius >= plane.distance_to(light.vector);
-		}
-		if (!away) {
-			return true;
-		}
+	// A shadow moves farther than what casts it: by how much farther it is from a lamp, and by how flat the light falls
+	// on level ground (up to 10 times).
+	float stretch = 1.0f / MAX(Math::abs(float(direction.y)), 0.1f);
+	if (!p_light.directional) {
+		stretch *= (nearest_to_light + to) / nearest_to_light;
 	}
-	return false;
+	return stretch * _pixels_between(p_view, p_center + direction * from, p_radius + widening * from, p_center + direction * to, p_radius + widening * to);
+}
+
+// The figure's or its shadow's, whichever is more, or the first over p_enough. 0: the view can show neither.
+float MultiMeshPoseSchedule::_pixels_per_metre(const View &p_view, const Vector3 &p_center, float p_radius, float p_enough) {
+	bool inside = true;
+	for (const Plane &plane : p_view.planes) {
+		inside = inside && plane.distance_to(p_center) <= p_radius;
+	}
+	float pixels = inside ? _pixels_between(p_view, p_center, p_radius, p_center, p_radius) : 0.0f;
+	for (const Light &light : p_view.lights) {
+		if (pixels > p_enough) {
+			break;
+		}
+		pixels = MAX(pixels, _shadow_pixels(p_view, light, p_center, p_radius));
+	}
+	return pixels;
 }
 
 bool MultiMeshPoseSchedule::select(double p_time, uint64_t p_frame, bool p_halves, uint32_t p_figures, LocalVector<uint32_t> &r_poses) {
@@ -217,17 +284,23 @@ bool MultiMeshPoseSchedule::select(double p_time, uint64_t p_frame, bool p_halve
 				// Up to a quarter less, by its number: figures that move alike don't all come due on one frame.
 				const float allowed = threshold * (1.0f - 0.25f * float((i * 2654435769u) >> 24) / 255.0f);
 				for (const View &view : views) {
-					const float scale = _largest_scale(view.transform.basis);
 					const Vector3 center = view.transform.xform(figure.center);
-					const float radius = figure.radius * scale;
-					const float distance = view.orthogonal ? 1.0f : MAX(float(center.distance_to(view.eye)) - radius, 0.0f);
-					if (!figure.pending && lag * scale * view.pixels <= allowed * distance) {
-						continue;
-					}
-					shows = true;
-					if (_in_sight(view, center, radius)) {
+					const float radius = figure.radius * view.scale;
+					const float moved = lag * view.scale;
+					// What it takes to show: anything at all for a change the lag doesn't hold.
+					const float enough = figure.pending || moved <= 0.0f ? 0.0f : allowed / moved;
+					if ((figure.pending || moved > 0.0f) && _pixels_per_metre(view, center, radius, enough) > enough) {
 						pose = true;
 						break;
+					}
+					// Out of sight: as if it stood in the middle of the view as far away.
+					const float distance = view.orthogonal ? 1.0f : MAX(float(center.distance_to(view.eye)) - radius, 0.0f);
+					if (figure.pending || moved * view.pixels > allowed * distance) {
+						shows = true;
+						if (view.sees_around) {
+							pose = true;
+							break;
+						}
 					}
 				}
 				pose = pose || (shows && (p_frame + i) % HIDDEN_INTERVAL == 0);

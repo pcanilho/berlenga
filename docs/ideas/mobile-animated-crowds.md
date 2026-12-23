@@ -260,13 +260,16 @@ A distance band knows neither the resolution nor how fast the figure moves: an i
 than a runner far away. Here the test is what shows, as the mesh LOD's is:
 
 - **How far a figure has moved since its last pose, in pixels.** The bake's frames and the box each bone skins give every
-  clip's fastest point. That speed x rate x the clock since, plus how far its placement moved, over its distance, is the
-  most any point of it is off by. Over `rendering/mesh_lod/lod_change/crowd_pose_threshold_pixels` (0.25) in any view, it is
-  posed. 0 poses every figure every frame, and so does the quality ladder's Ultra (mesh LOD quality scale 0).
-- **Out of sight** (its bounding sphere outside the view): every fourth frame at most. It is posed in the frame it comes
-  into sight. If a shadow light could throw its shadow into the view it counts as in sight: a sun that shines away from a
-  plane the figure is behind can't, nor can a lamp nearer to that plane than the figure. A path traced view sees
-  everything: its rays leave the frustum.
+  clip's fastest point, at the peak of the curve between frames. That speed x rate x the clock since, plus how far its
+  placement moved and turned, is the most any point of it is off by. On screen a metre at depth Z and distance D from the
+  eye is up to D / Z^2 as many pixels as one a metre in front of it, taken at the nearest and widest the figure's bounding
+  sphere gets. Over `rendering/mesh_lod/lod_change/crowd_pose_threshold_pixels` (0.25) in any view, it is posed. 0 poses
+  every figure every frame, and so does the quality ladder's Ultra (mesh LOD quality scale 0).
+- **Its shadows too**, which can fall much nearer the camera than the figure. For each shadow light the sphere is swept
+  away from the light, wider as it goes, and clipped to the view. The same test runs on what is left of the way, with the
+  move stretched as on level ground (up to 10 times) and by how much farther from a lamp the shadow is.
+- **Out of sight** (neither the sphere nor a swept shadow in the view): every fourth frame at most, and in the frame it
+  comes into sight. In a path traced view a figure outside the frustum goes by its distance instead: rays reach it.
 - A change of clip, blend, rate, offset, color or custom data poses the figure when next in sight.
 - XR views pose every figure: the headset places the eyes after the poses are written.
 
@@ -284,30 +287,31 @@ Compatibility, `--tick=0.01667`), and the bone data written with 60 bones:
 | 1,024 figures | Mobile | bytes | Compatibility | bytes |
 |---|---|---|---|---|
 | before | 1,024 | 4.92 MB | 1,024 | 2.95 MB |
-| from the front, 1920x1080 | 757 | 3.64 MB | 806 | 2.32 MB |
-| inside the crowd, 1920x1080 | 560 | 2.69 MB | 656 | 1.89 MB |
-| from the front, 640x360 | 709 | 3.40 MB | 802 | 2.31 MB |
-| inside the crowd, 640x360 | 491 | 2.36 MB | 610 | 1.76 MB |
+| from the front, 1920x1080 | 811 | 3.89 MB | 830 | 2.39 MB |
+| inside the crowd, 1920x1080 | 589 | 2.83 MB | 705 | 2.03 MB |
 
-(The 640x360 bytes are worked out from nine-bone runs, which pose the same figures.) Forward+ with TAA writes more, 735 from
-the front at 640x360, for the copies.
+Forward+ with TAA writes more, for the copies: 777 from the front at 640x360, where Mobile writes 731.
 
 The picture against every figure posed every frame, at the same moment, 640x360:
 
-| | Mobile | Compatibility | Forward+ with TAA |
+| | Mobile | Compatibility | Forward+ |
 |---|---|---|---|
-| from the front | 43.88 dB | 43.70 dB | 54.20 dB |
-| inside the crowd | 55.92 dB | 50.01 dB | 56.17 dB, camera turning 5 degrees a frame |
-| two more crowds, half of the figures moving, a lamp, inside | 49.66 dB | 45.05 dB | |
-| the same from the front | 40.50 dB | 37.49 dB | 39.75 dB, without TAA |
+| from the front | 47.18 dB | 43.10 dB | 57.46 dB, TAA |
+| inside the crowd | 78.64 dB | 73.58 dB | 65.98 dB, TAA, camera turning 5 degrees a frame |
+| two more crowds, half of the figures moving, a lamp, from the front | 57.71 dB | 53.60 dB | 56.17 dB |
+| the same inside | 66.32 dB | 64.46 dB | 67.02 dB |
+| all figures turning and walking, camera turning 7 degrees a frame | no pixel differs | no pixel differs | no pixel differs |
 
-Path traced, 256 figures from inside: 47.03 dB, 200 posed a frame. The threshold was picked on these: half a pixel posed
-5 to 9% fewer at 1080p and dropped the last row to 36.22 and 33.48 dB. What differs there is single pixels on the
-outlines of figures that are a few pixels wide, with no antialiasing.
+Path traced, 256 figures from inside: 58.24 dB, 218 posed a frame.
 
-Time, Mobile, 60 bones, 640x360 on the CPU (lavapipe), two runs each: 122-129 ms of GPU work before and 118-127 ms after from
-the front, 225-232 and 204-223 ms inside. That is within the spread of the runs. Picking the figures adds 0.02 to 0.04 ms
-to the render thread's time. What it saves on a real GPU, and on a phone, is not measured yet.
+The first version measured by the distance to the figure alone, with the straight step between frames for the speed. It
+posed 757 and 560 at 1080p, but let the lag pass the threshold off the middle of the view and in shadows: the moving
+crowds from the front came to 40.50, 37.49 and 39.75 dB. The unit test now moves a figure in small steps around the view, with
+and without a low sun, and checks every corner of its box and of its shadow on the ground against the threshold.
+
+Time, Mobile, 60 bones, 640x360 on the CPU (lavapipe): GPU work and frame times stay within the spread of the runs.
+Picking the figures adds 0.04 to 0.06 ms to the render thread's time. What it saves on a real GPU, and on a phone, is not
+measured yet.
 
 ## Import option (23 Dec)
 
