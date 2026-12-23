@@ -46,7 +46,8 @@
 // then the mean RGB and its sample count as floats.
 
 #define RT_RC_BINDING 45
-layout(set = 0, binding = RT_RC_BINDING, std430) coherent buffer RadianceCacheBuffer {
+// Not coherent (RT_TABLE_COHERENT, raytracing_inc.glsl): the means a trace reads are rt_rc_resolve()'s, from before it.
+layout(set = 0, binding = RT_RC_BINDING, std430) RT_TABLE_COHERENT buffer RadianceCacheBuffer {
 	uint data[];
 }
 rt_rc;

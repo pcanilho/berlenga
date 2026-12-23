@@ -78,7 +78,7 @@
 // (bent at a front face; bsdf_pdf 1 when it was), and nothing for any other surface.
 const uint CAUSTIC_PHOTON_FLAG = (1u << 18);
 
-layout(set = 0, binding = RT_CAUSTICS_BINDING, std430) coherent buffer CausticsBuffer {
+layout(set = 0, binding = RT_CAUSTICS_BINDING, std430) RT_TABLE_COHERENT buffer CausticsBuffer {
 	uint data[];
 }
 rt_caustics;
