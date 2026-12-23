@@ -16,6 +16,7 @@ extends Node3D
 #   --variants=N   shapes grown per tree species and form (default 3; 1 for software-renderer previews)
 #   --tree-range=M draw range of whole trees (default: each species' own)
 #   --stream=M     radius trees are placed whole in (default 300; 0 places them all); far trees stand past it
+#   --msaa=0       one sample a pixel (default 8, raster)
 #   --buildings=0  leave out the buildings (swisstopo_buildings.py)
 #   --backdrop=0   leave out the far ground (swisstopo_backdrop.py); --far-trees=0 its trees
 #   --trees=0      leave the surveyed trees out; --lines=0 the breaklines; --paint=0 the road paint (for timing)
@@ -157,6 +158,9 @@ func _ready() -> void:
 		land.breaklines = lines
 	add_child(land)
 
+	# Needles and leaves are thinner than a pixel: with one sample most are missed and conifers read as bare sticks. A
+	# game's TAA or DLSS gathers them; 8x multisampling stands in for it in a still, as in the trees bench.
+	get_viewport().msaa_3d = Viewport.MSAA_8X if kv.get("msaa", "1") != "0" else Viewport.MSAA_DISABLED
 	cam = Camera3D.new()
 	cam.fov = float(kv.get("fov", "50"))
 	cam.far = 12000.0

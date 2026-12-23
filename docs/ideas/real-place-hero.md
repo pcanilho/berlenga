@@ -134,7 +134,8 @@ Open:
   surveyed places with PR 695 (347,898 in this view). Stand-grown crowns are still cut away at that distance: the impostor
   discards below half cover, and a thin crown has almost no texel above it. A per-pixel noise threshold in its place, as a
   probe, brought the forest back along the hills. Handed to the vegetation work.
-- Whole conifers within 300 m also thin to specks at 960x540 on the software renderer. Not yet seen on a GPU.
+- Whole conifers within 300 m thinned to specks in the first frames: the bench drew one sample a pixel. It now uses 8x
+  multisampling, as the trees bench does. The hero frame has not been drawn again with it yet.
 - Buildings: `swisstopo_buildings.py` brings in swissBUILDINGS3D 2.0 (1,724 in the backdrop box, roofs coloured from the
   photo, walls one plain render because the photo does not show them). About 30 stand on the far shore in this view.
 - Against ground-level photos of the shore (torpille.ch, Les Bioux and L'Abbaye, August 2023; comparison only): the beach
