@@ -57,6 +57,9 @@ public:
 	static bool add_ray_cards(const Ref<ArrayMesh> &p_mesh, float p_error, int p_atlas_size = 0);
 	static Dictionary get_bend_bounds(const Ref<Mesh> &p_mesh, float p_wind_speed = 0.0f);
 	static float get_displacement_bound(const Ref<Mesh> &p_mesh);
+	// Works out what both bounds need of the mesh and keeps it as its metadata, so they never read the mesh back from
+	// the GPU: from its surfaces' arrays while the caller still has them, else from one read here.
+	static void prime_sway(const Ref<Mesh> &p_mesh, const TypedArray<Array> *p_arrays = nullptr);
 	// Streamed pages for a plant mesh (geometry streaming on): its foliage hierarchy, with the leaf cards kept out of
 	// the simplification and dropped by the card reduction's own rule while the material runs it.
 	static void set_cluster_foliage(const Ref<Mesh> &p_mesh);

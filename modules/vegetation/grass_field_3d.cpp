@@ -6022,6 +6022,9 @@ void GrassField3D::_lodge_step_cell(int p_i, const Vector3 &p_pos, float p_dt, c
 	const Vector3 w = p_weather->wind_at(p_pos, 2.0f);
 	const Vector2 u(w.x, w.z);
 	const float speed = u.length();
+	if (a <= 0.0f && speed <= p_ucrit * 0.45f) {
+		return; // Standing, in a wind that lays nothing down: most cells, most of the time.
+	}
 	const float wet = CLAMP(p_weather->surface_wetness_at(p_pos), 0.0f, 1.0f);
 	float target = 0.0f;
 	if (speed > p_ucrit * 0.45f) {
