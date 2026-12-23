@@ -2293,6 +2293,7 @@ Ref<ArrayMesh> ArrayMesh::get_shadow_mesh() const {
 }
 
 void ArrayMesh::set_parts(const TypedArray<MultiMesh> &p_parts) {
+	_create_if_empty(); // Parts may come before the first surface, or without any.
 	parts.clear();
 	parts_aabb = AABB();
 	TypedArray<RID> rids;
@@ -2310,6 +2311,7 @@ void ArrayMesh::set_parts(const TypedArray<MultiMesh> &p_parts) {
 }
 
 void ArrayMesh::set_parts_thinning(float p_keep_per_level) {
+	_create_if_empty();
 	parts_thinning = CLAMP(p_keep_per_level, 0.375f, 1.0f);
 	RS::get_singleton()->mesh_set_parts_thinning(mesh, parts_thinning);
 }
@@ -2319,6 +2321,7 @@ float ArrayMesh::get_parts_thinning() const {
 }
 
 void ArrayMesh::_update_ray_planes() {
+	_create_if_empty();
 	if (ray_planes.is_null() || ray_planes_error <= 0.0f) {
 		ray_planes_records.unref();
 		RS::get_singleton()->mesh_set_parts_ray_planes(mesh, RID(), 0.0f);
