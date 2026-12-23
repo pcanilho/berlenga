@@ -132,11 +132,12 @@ Open:
 
 - Trees past a species' visibility range. The far trees come from the field's canopy rules, not from the survey, and
   whole trees drawn at that distance (`--tree-range`) thin to specks, conifers most of all.
-- Black ticks on bare far ground, from the screen-space sun shadows (gone with that pass off).
-- Buildings are not drawn; villages stay out of frame.
+- Buildings: `swisstopo_buildings.py` brings in swissBUILDINGS3D 2.0 (1,724 in the backdrop box, roofs coloured from the
+  photo, walls one plain render because the photo does not show them). About 30 stand on the far shore in this view.
 - Against ground-level photos of the shore (torpille.ch, Les Bioux and L'Abbaye, August 2023; comparison only): the beach
-  is pale limestone shingle, not sand; houses and a clearing stand on the far shore; birch and spruce grow in the shore
-  wood, where the importer has willow, alder and ash only.
+  is pale limestone shingle (`--shingle` now makes the bed gravel to 1 m deep; EAWAG's 2013 habitat map of the lake also
+  lists pebble), houses and a clearing stand on the far shore, and birch grows in the shore wood (now in its mix; its
+  share is not measured).
 
 On the software Vulkan driver a scene with thousands of trees reaches Linux's limit on memory mappings and dies inside
 the driver (signal 11). `sysctl -w vm.max_map_count=1048576` lets it run.

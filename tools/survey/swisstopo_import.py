@@ -35,9 +35,10 @@ SPECIES = {
     "jura": ([("beech", 31143 + 6027), ("sycamore maple", 5564), ("ash", 3992), ("oak", 3321)],
              [("norway spruce", 21669), ("silver fir", 17571), ("scots pine", 2711), ("larch", 343)],
              # Broadleaves within 25 m of the water: the lakeside softwood and alder-ash woods' trees (Delarze,
-             # Gonseth, Eggenberg and Vust 2015, Lebensräume der Schweiz, 6.1.2 and 6.1.4). No stem shares are
-             # published for lake belts: equal shares.
-             [("white willow", 1.0), ("black alder", 1.0), ("ash", 1.0)]),
+             # Gonseth, Eggenberg and Vust 2015, Lebensräume der Schweiz, 6.1.2 and 6.1.4), and the
+             # birch that ground photos of the Lac de Joux shore show among them. No stem shares are published for
+             # lake belts: equal shares.
+             [("white willow", 1.0), ("black alder", 1.0), ("ash", 1.0), ("birch", 1.0)]),
 }
 
 # Class codes in classes.png (the bench maps them to TerrainMaterial3D targets).
@@ -278,6 +279,7 @@ def main():
     ap.add_argument("--mix", action="store_true", help="use FOEN's 10 m forest mix rate for stand leaf type")
     ap.add_argument("--bathy", default="", help="swissBATHY3D lake for the lake bed (e.g. lacleman); swissALTI3D "
                     "holds lakes as flat surfaces")
+    ap.add_argument("--shingle", action="store_true", help="the lake has shingle beaches: gravel bed to 1 m deep")
     a = ap.parse_args()
     b = [float(v) for v in a.bbox.split(",")]
     os.makedirs(a.raw, exist_ok=True)
@@ -452,6 +454,9 @@ def main():
     cls[shore] = CLASS_ROCK
     cls[bld] = CLASS_BUILDING
     cls[water] = CLASS_WATER
+    if a.shingle:
+        # The lit bed by the shore, to 1 m deep, is the beach's own shingle (deeper stays the lake's fine sediment).
+        cls[water & (dtm - a.lake > water_level - 1.0)] = CLASS_GRAVEL
     Image.fromarray(cls).save(os.path.join(a.out, "classes.png"))
 
     # Hay meadows mown when the photo was flown: open grass-class ground of straw colour (the cut sward cures;

@@ -15,6 +15,7 @@ extends Node3D
 #   --fov=DEG      vertical field of view (default 50)
 #   --variants=N   shapes grown per tree species and form (default 3; 1 for software-renderer previews)
 #   --tree-range=M draw the surveyed trees whole out to M (the far trees know nothing of the survey)
+#   --buildings=0  leave out the buildings (swisstopo_buildings.py)
 #   --backdrop=0   leave out the far ground (swisstopo_backdrop.py); --far-trees=0 its trees; --far-tree-range=M
 #   --trees=0      leave the surveyed trees out; --lines=0 the breaklines; --paint=0 the road paint (for timing)
 
@@ -169,6 +170,7 @@ func _ready() -> void:
 	if kv.get("trees", "1") != "0":
 		field = _trees(place["trees"], Rect2(-w * 0.5, -h * 0.5, w, h), land, float(kv.get("tree-range", "0")), 32.0)
 	_backdrop(dir)
+	_buildings(dir)
 	if kv.get("grass", "1") != "0":
 		_grass()
 	for f in 6:
@@ -205,7 +207,7 @@ const PRESETS := {
 	"oak": TreeGenerator.PRESET_OAK, "norway spruce": TreeGenerator.PRESET_NORWAY_SPRUCE,
 	"silver fir": TreeGenerator.PRESET_SILVER_FIR, "scots pine": TreeGenerator.PRESET_SCOTS_PINE,
 	"larch": TreeGenerator.PRESET_LARCH, "white willow": TreeGenerator.PRESET_WHITE_WILLOW,
-	"black alder": TreeGenerator.PRESET_BLACK_ALDER,
+	"black alder": TreeGenerator.PRESET_BLACK_ALDER, "birch": TreeGenerator.PRESET_BIRCH,
 }
 
 func _trees(trees: Array, area: Rect2, ground: Landscape3D, tree_range: float, tile: float) -> VegetationField3D:
@@ -290,6 +292,28 @@ func _backdrop(dir: String) -> void:
 	if kv.get("trees", "1") != "0" and kv.get("far-trees", "1") != "0":
 		far_field = _trees(bd["trees"], area, far_land, float(kv.get("far-tree-range", "9000")), 128.0)
 		maps[far_field].publish_shader_globals = false  # the place's own map serves the scene's shaders
+
+# The buildings (tools/survey/swisstopo_buildings.py), when the data has them: surveyed shapes with roof colours from the
+# photo and one plain wall, for the distance.
+func _buildings(dir: String) -> void:
+	var f := FileAccess.get_file_as_bytes(dir.path_join("buildings.f32")).to_float32_array()
+	if f.is_empty() or kv.get("buildings", "1") == "0":
+		return
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	st.set_smooth_group(-1)
+	for i in range(0, f.size(), 7):
+		st.set_color(Color(f[i + 3], f[i + 4], f[i + 5]))
+		st.add_vertex(Vector3(f[i], f[i + 1], f[i + 2]))
+	st.generate_normals()
+	var m := StandardMaterial3D.new()
+	m.vertex_color_use_as_albedo = true
+	m.roughness = 0.9
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED  # the survey's faces have no agreed winding
+	var mi := MeshInstance3D.new()
+	mi.mesh = st.commit()
+	mi.material_override = m
+	add_child(mi)
 
 # Grass on the grass class only (the class map's sealed and paved ground carries none: TerrainMaterial3D plant
 # shares). A town lawn ("sward": "lawn") is mown to 4-6 cm and grows to about 10 cm between cuts (Grün Stadt Zürich,
