@@ -895,6 +895,8 @@ RenderRaytracing::~RenderRaytracing() {
 		RTClusters::persistent_blas_referenced = nullptr;
 	}
 
+	_free_tlas_scratch();
+
 	// Before the caches: a micromap's BLASes are its surface's and its mesh groups'.
 	_omm_finalize();
 	cleanup_caches();
@@ -10285,8 +10287,11 @@ namespace RendererSceneRenderImplementation {
 // one compute list.
 
 class RTTlasBuilder {
+	friend struct RTTlasScratch;
+
 public:
 	RTTlasBuilder(RenderRaytracing &p_rt, const RenderDataRD *p_render_data, const RTPlanContext &p_ctx, LocalVector<RTCaptureRequest> &r_captures, RTViewportState *p_state);
+	~RTTlasBuilder();
 
 	// Plans the mesh instances into r_arena, adds them and the procedural instances and collects the MultiMesh and particle surfaces.
 	void gather_instances(RTPlanArena &r_arena);
@@ -10505,6 +10510,9 @@ private:
 		}
 	}
 	LocalVector<MMInstanceSurfaces> mm_instances;
+	LocalVector<MergedJob> merged_jobs; // Per pending_mm_surfaces entry.
+	LocalVector<MMFallback> fallbacks;
+	void _swap_scratch(RTTlasScratch &r_scratch);
 	uint32_t pending_surface_count = 0; // Surfaces left out until their hit group or capture is ready.
 
 	const bool collect_render_info = false;
@@ -10639,6 +10647,64 @@ private:
 
 } // namespace RendererSceneRenderImplementation
 
+// The builder's per-surface lists, kept between builds: grown from empty, tens of thousands of surfaces copy themselves
+// through every reallocation and fault fresh pages in each frame. (A frame allocator's reuse, for lists that grow.)
+struct RendererSceneRenderImplementation::RTTlasScratch {
+	// Every so many builds, storage far over the most those builds used is given back.
+	static constexpr uint32_t TRIM_BUILDS = 300;
+	static constexpr uint32_t TRIM_FACTOR = 4;
+	static constexpr uint32_t TRIM_MIN = 1024;
+
+	LocalVector<RTTlasBuilder::InstanceKind> instance_kinds;
+	LocalVector<RTTlasBuilder::PendingMMSurface> pending_mm_surfaces;
+	LocalVector<uint32_t> owner_record_lists;
+	LocalVector<RTTlasBuilder::MMInstanceSurfaces> mm_instances;
+	LocalVector<RTTlasBuilder::MergedJob> merged_jobs;
+	LocalVector<RTTlasBuilder::MMFallback> fallbacks;
+	uint32_t peak_surfaces = 0;
+	uint32_t builds = 0;
+};
+
+void RTTlasBuilder::_swap_scratch(RTTlasScratch &r_scratch) {
+	SWAP(instance_kinds, r_scratch.instance_kinds);
+	SWAP(pending_mm_surfaces, r_scratch.pending_mm_surfaces);
+	SWAP(owner_record_lists, r_scratch.owner_record_lists);
+	SWAP(mm_instances, r_scratch.mm_instances);
+	SWAP(merged_jobs, r_scratch.merged_jobs);
+	SWAP(fallbacks, r_scratch.fallbacks);
+}
+
+RTTlasBuilder::~RTTlasBuilder() {
+	RTTlasScratch &scratch = *rt.tlas_scratch;
+	scratch.peak_surfaces = MAX(scratch.peak_surfaces, pending_mm_surfaces.size());
+	instance_kinds.clear();
+	pending_mm_surfaces.clear();
+	owner_record_lists.clear();
+	mm_instances.clear();
+	merged_jobs.clear();
+	fallbacks.clear();
+	if (++scratch.builds >= RTTlasScratch::TRIM_BUILDS) {
+		if (pending_mm_surfaces.get_capacity() > MAX(scratch.peak_surfaces, RTTlasScratch::TRIM_MIN) * RTTlasScratch::TRIM_FACTOR) {
+			instance_kinds.reset();
+			pending_mm_surfaces.reset();
+			owner_record_lists.reset();
+			mm_instances.reset();
+			merged_jobs.reset();
+			fallbacks.reset();
+		}
+		scratch.peak_surfaces = 0;
+		scratch.builds = 0;
+	}
+	_swap_scratch(scratch);
+}
+
+void RenderRaytracing::_free_tlas_scratch() {
+	if (tlas_scratch) {
+		memdelete(tlas_scratch);
+		tlas_scratch = nullptr;
+	}
+}
+
 RTTlasBuilder::RTTlasBuilder(RenderRaytracing &p_rt, const RenderDataRD *p_render_data, const RTPlanContext &p_ctx, LocalVector<RTCaptureRequest> &r_captures, RTViewportState *p_state) :
 		rt(p_rt),
 		render_data(p_render_data),
@@ -10650,6 +10716,10 @@ RTTlasBuilder::RTTlasBuilder(RenderRaytracing &p_rt, const RenderDataRD *p_rende
 		rt_shader(SceneShaderRaytracing::get_singleton()),
 		collect_render_info(p_render_data->render_info != nullptr),
 		preserve_front_facing(RenderForwardClustered::get_singleton()->is_front_facing_preserved_when_mirrored()) {
+	if (!rt.tlas_scratch) {
+		rt.tlas_scratch = memnew(RTTlasScratch);
+	}
+	_swap_scratch(*rt.tlas_scratch);
 	if (p_render_data->scene_data) {
 		billboard_camera = _rt_billboard_camera(p_render_data->scene_data->cam_transform, p_render_data->scene_data->cam_projection);
 		prev_billboard_camera = _rt_billboard_camera(p_render_data->scene_data->prev_cam_transform, p_render_data->scene_data->prev_cam_projection);
@@ -11267,12 +11337,11 @@ void RTTlasBuilder::add_multimesh_surfaces() {
 	LocalVector<uint32_t> kept_infos;
 	const uint32_t first_kept = pending_mm_surfaces.size();
 	_refresh_kept_merged(kept_infos);
-	LocalVector<MergedJob> jobs;
+	LocalVector<MergedJob> &jobs = merged_jobs;
 	_resolve_merged_jobs(jobs);
 	_reserve_assembly_records();
 
 	mm_phase(0);
-	LocalVector<MMFallback> fallbacks;
 	LocalVector<MMFallback> diced; // Captured merged surfaces, whose records diced on their own are added after the list.
 	// Per instance of mm_instances, its first fallback; the instance stays persistable only if every surface expands.
 	LocalVector<uint32_t> first_fallback;

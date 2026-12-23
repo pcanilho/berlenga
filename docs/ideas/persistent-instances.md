@@ -462,6 +462,14 @@ bytes are the same, so the image is too (slots off at frame 300: 0 px against th
 1.4 ms, MultiMesh step 6.3 to 3.2 ms a frame. Merges that transform vertices still dispatch. Unity's batched compute
 skinning cuts per-renderer dispatches for the same reason.
 
+### The builder's lists keep their storage (23 Dec)
+
+The builder's per-surface lists (`pending_mm_surfaces` and five others) grew from empty every frame. With thousands of
+surfaces, each growth copies the list and touches fresh pages. `RTTlasScratch` now holds them between builds, and gives
+the memory back when 300 builds in a row used less than a quarter of it. 20,000 MultiMeshes with slots off (lavapipe,
+one launch a side, four samples each): gather 12.4-16.3 to 6.6-8.7 ms. The stills are identical. With slots on the
+same lists are filled by the merged surfaces of the kept slots, and the MultiMesh step went from 14.0-17.2 to 9.6-12.7 ms.
+
 ### Checking a step: `BERLENGA_PERSISTENT_VALIDATE=1`
 
 In this dev mode no slot is kept. Each slot that would have been kept is written again by the gather, and
