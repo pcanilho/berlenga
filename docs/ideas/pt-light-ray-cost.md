@@ -64,7 +64,7 @@ indirect ray and lights a hit with a soft, wide source.
 
 ## Lever built: two-state micromaps for the sky's visibility ray
 
-`rendering/pathtracing/opacity_micromap_2state_sky_visibility` (off, per frame). Where
+`rendering/pathtracing/opacity_micromap_2state_sky_visibility` (on since 23 Dec, per frame; the 4090 still has to time it). Where
 `opacity_micromap_2state_indirect` is in effect, the sky's visibility ray (`rt_sky_visibility()` in the megakernel
 and Form A, `rt_wf_sky_blocked()` in the Form B resume pass) traces with RT_INDIRECT_RAY_FLAGS instead of
 RT_RAY_FLAGS: unknown micro-triangles take their promoted state (STATE_UNKNOWN_OPAQUE/TRANSPARENT by the alpha at
@@ -77,6 +77,8 @@ their centre), and micromapped cut-outs run no any-hit for that ray.
 - Sun and light shadow rays are untouched: their silhouette is the one seen on the ground.
 - Image: the sky's sample now agrees with the bounce ray it is weighed against (both two-state). The change is
   where a leaf's edge falls inside a micro-triangle (about 2 texels, `opacity_micromap_scale`), on sky light only.
+  Stand-in on lavapipe, which has no micromaps (omm_foliage, custom leaves, sky only, 64 spp): the sky ray's alpha test
+  snapped to the centres of 32 x 32 micro-triangles a card: 52.5 dB, mean -0.13%.
 
 Lavapipe has no opacity micromaps, so there the switch changes nothing and the proof is byte-identical images on and
 off; the cost and the image change can only be measured on the 4090.

@@ -5140,6 +5140,7 @@ func _time_realtime() -> void:
 		_t("sky_ready")
 		_sky_settled = true
 	var fg_start := _frame_gen_totals()
+	var features_start := RenderingServer.get_perf_feature_counters()
 	var ms := PackedFloat64Array()
 	var last := Time.get_ticks_usec()
 	var tb: Vector3i = grass.get_tile_builds() if grass else Vector3i()
@@ -5170,6 +5171,7 @@ func _time_realtime() -> void:
 	print("GRASS_REALTIME frames=%d scale=%.2f out=%dx%d fg=%s mean_ms=%.2f median_ms=%.2f p95_ms=%.2f dynamic_updated=%d dynamic_held=%d budget_limited=%d worst=%.2f" % [ms.size(), realtime, size.x, size.y, frame_gen, mean, sorted[sorted.size() / 2], sorted[mini(sorted.size() - 1, int(sorted.size() * 0.95))],
 			vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_UPDATED), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_HELD), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_BUDGET_LIMITED), sorted[sorted.size() - 1] if sorted.size() > 0 else 0.0])
 	print(_frame_gen_report(frame_gen, mean, fg_start))
+	print(_perf_features_report(features_start, ms.size()))
 
 # --fg[=N]: DLSS frame generation at N x (2, 3 or 4 frames shown per rendered frame; 0 = the most the GPU allows; plain
 # --fg is 2x). --reflex=M sets Reflex (0 off, 1 low latency, 2 low latency + boost) so a frame generation off run has
@@ -5192,6 +5194,15 @@ static func _frame_gen_totals() -> Vector2i:
 		return Vector2i()
 	var st: Dictionary = Engine.get_singleton("Streamline").get_frame_generation_state()
 	return Vector2i(int(st.get("presented_total", 0)), int(st.get("rendered_total", 0)))
+
+# PERF_FEATURES, after the timed frames: what each speed-up did in the last frame (docs/ideas/perf-feature-audit.md).
+# rt_slot_resets counts over the timed frames, so a value near the frame count means the slots never last a frame.
+static func _perf_features_report(start: Dictionary, frames: int) -> String:
+	var parts := PackedStringArray(["PERF_FEATURES frames=%d" % frames])
+	var now := RenderingServer.get_perf_feature_counters()
+	for k in now:
+		parts.append("%s=%d" % [k, now[k] - start.get(k, 0) if k == "rt_slot_resets" else now[k]])
+	return " ".join(parts)
 
 static func _frame_gen_report(frame_gen: bool, mean_ms: float, start: Vector2i = Vector2i()) -> String:
 	var rendered_fps := 1000.0 / maxf(0.001, mean_ms)
