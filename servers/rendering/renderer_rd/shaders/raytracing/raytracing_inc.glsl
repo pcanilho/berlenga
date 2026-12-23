@@ -685,6 +685,9 @@ const uint FLAG_REST_VARIANT = 4096u;
 const uint FLAG_STREAMED_HIERARCHY = 8192u; // RT_GEOM_FLAG_STREAMED_HIERARCHY.
 // A mesh part under MultiMesh records: instance_data_address is its RTAssemblyRecords (assembly_records()).
 const uint FLAG_ASSEMBLY = 16384u;
+// A dice mesh (raytracing_dice.glsl): its triangles are pieces of base triangles, triangle i of the one at i in the
+// uints at prev_vertex_address. Base triangle t's corners are vertices 3t, 3t + 1 and 3t + 2.
+const uint FLAG_DICED = 32768u;
 
 // ============================================================================
 // RANDOM NUMBER GENERATION - PCG (Permuted Congruential Generator)

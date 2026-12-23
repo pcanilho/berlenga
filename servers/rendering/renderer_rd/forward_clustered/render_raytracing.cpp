@@ -3095,7 +3095,9 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 	const bool has_rest = p_source.captured && p_source.has_rest && !is_2d;
 	uint32_t block_size = per_vertex_bytes * vertex_count;
 	uint32_t full_size = block_size * (has_rest ? 2u : 1u);
-	uint32_t pos_size = position_stride * vertex_count;
+	// A dice mesh's points have no previous positions: the buffer for them holds its triangles' base triangles.
+	const RID triangle_bases = p_source.dice_surface && dicer ? dicer->get_triangle_bases(p_mesh_surface) : RID();
+	const uint32_t pos_size = triangle_bases.is_valid() ? mesh_storage->mesh_surface_get_index_count(p_mesh_surface) / 3u * 4u : position_stride * vertex_count;
 
 	if (vertex_count == 0 || full_size == 0) {
 		return nullptr;
@@ -3154,6 +3156,10 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 		entry.prev_pos_seeded = false;
 		needs_new_blas = true;
 	}
+	if (entry.diced != triangle_bases.is_valid()) {
+		entry.diced = triangle_bases.is_valid();
+		entry.prev_pos_seeded = false;
+	}
 	if (entry.prev_pos_vb_capacity < pos_size) {
 		_free_rid_if_valid(entry.prev_pos_vb);
 		entry.prev_pos_vb = rd->storage_buffer_create(pos_size, Vector<uint8_t>(), 0, prev_flags);
@@ -3186,7 +3192,7 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 	}
 	if (!entry.prev_pos_seeded) {
 		// Seed prev = current so motion vectors are zero on the first frame.
-		rd->buffer_copy(entry.owned_vb_full, entry.prev_pos_vb, 0, 0, pos_size);
+		rd->buffer_copy(entry.diced ? triangle_bases : entry.owned_vb_full, entry.prev_pos_vb, 0, 0, pos_size);
 		entry.prev_pos_seeded = true;
 		entry.prev_pos_current = true;
 	}
@@ -3326,9 +3332,9 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 	}
 
 	if (entry.ptr && entry.ptr->blas.is_valid()) {
-		const uint32_t kept_flags = entry.ptr->geometry.flags & ~uint32_t(RT_GEOM_FLAG_CAPTURED | RT_GEOM_FLAG_REST);
+		const uint32_t kept_flags = entry.ptr->geometry.flags & ~uint32_t(RT_GEOM_FLAG_CAPTURED | RT_GEOM_FLAG_REST | RT_GEOM_FLAG_DICED);
 		entry.ptr->geometry.flags = kept_flags | RT_GEOM_FLAG_DEFORMED | (p_source.captured ? uint32_t(RT_GEOM_FLAG_CAPTURED) : 0u) |
-				(has_rest ? uint32_t(RT_GEOM_FLAG_REST) : 0u);
+				(has_rest ? uint32_t(RT_GEOM_FLAG_REST) : 0u) | (entry.diced ? uint32_t(RT_GEOM_FLAG_DICED) : 0u);
 		entry.ptr->geometry.rest_byte_offset = has_rest ? block_size : RT_OFFSET_NONE;
 		const uint64_t prev_addr = _rt_buffer_address(entry.prev_pos_vb, entry.prev_pos_vb_address, entry.ptr->sources.prev_vertex);
 		entry.ptr->geometry.prev_vertex_buffer_address_lo = static_cast<uint32_t>(prev_addr & 0xFFFFFFFFULL);

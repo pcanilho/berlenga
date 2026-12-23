@@ -847,6 +847,9 @@ enum {
 	// (ASSEMBLY_CUSTOM). The copy index (primitive / instance_data_primitive_divisor) is the part record, or with
 	// RTAssemblyRecords::parts the owner record x parts + the part record (a capture of every record's parts).
 	RT_GEOM_FLAG_ASSEMBLY = 16384u, // 4096 = REST_VARIANT (PR 536), 8192 = streamed hierarchy (geometry streaming).
+	// A dice mesh (RTDisplacementDicer): prev_vertex_buffer_address holds each triangle's base triangle (uint32), not
+	// previous positions, which its points do not have.
+	RT_GEOM_FLAG_DICED = 32768u,
 };
 
 // Must match the hit shaders' read of an RT_GEOM_FLAG_ASSEMBLY entry (raytracing_hit_inc.glsl, assembly_records()).
@@ -1182,6 +1185,7 @@ struct RTDeformedCacheEntry {
 	uint32_t cached_full_size = 0;
 	bool prev_pos_seeded = false; // False until the first owned->prev copy has run.
 	bool prev_pos_current = false; // prev_pos_vb already equals the positions in owned_vb_full.
+	bool diced = false; // prev_pos_vb holds a dice mesh's base triangles instead (RT_GEOM_FLAG_DICED).
 
 	RTCaptureState capture; // Vertex capture held by this entry, for captured mesh surfaces.
 
