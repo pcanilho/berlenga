@@ -31,6 +31,7 @@
 #include "physx_flow_3d.h"
 
 #include "flow_backend.h"
+#include "flow_context_rd.h"
 #include "flow_puffs.h"
 #include "physx_flow_emitter_3d.h"
 #include "physx_flow_render_effect.h"
@@ -251,7 +252,11 @@ void PhysXFlow3D::_start() {
 	RenderingServer::get_singleton()->sync();
 	max_blocks_warned = false;
 	blocks_full = false;
-	device_error = grid != nullptr ? String() : String("Flow couldn't create its grid");
+	device_error = String();
+	if (grid == nullptr) {
+		const char *missing = nullptr;
+		device_error = FlowContextRD::device_supported(rd, &missing) ? String("Flow couldn't create its grid") : vformat("this GPU lacks %s", missing);
+	}
 	update_configuration_warnings();
 	sim_time = 0.0;
 	step_count = 0;
