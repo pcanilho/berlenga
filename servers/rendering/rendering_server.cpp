@@ -4064,6 +4064,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/cheap_camera_hits", true);
 	GLOBAL_DEF("rendering/pathtracing/bounce_light_selection", false);
 	GLOBAL_DEF("rendering/pathtracing/emissive_lights", true);
+	GLOBAL_DEF_RST("rendering/pathtracing/emissive_light_pool", true);
 	GLOBAL_DEF("rendering/pathtracing/light_visibility_memory", true);
 	GLOBAL_DEF("rendering/pathtracing/light_reuse", false);
 	GLOBAL_DEF("rendering/pathtracing/curved_mirror_motion", true);

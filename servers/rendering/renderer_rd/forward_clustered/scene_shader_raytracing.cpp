@@ -1970,6 +1970,11 @@ uint32_t SceneShaderRaytracing::light_grid_flags(uint32_t p_rt_flags) {
 	return path_camera_flags(p_rt_flags) | (3u << RT_SAMPLE_MODE_SHIFT);
 }
 
+bool SceneShaderRaytracing::emissive_pool_enabled() {
+	static const bool enabled = bool(GLOBAL_GET("rendering/pathtracing/emissive_light_pool")); // Read once.
+	return enabled;
+}
+
 bool SceneShaderRaytracing::light_grid_wanted() {
 	return GLOBAL_GET_CACHED(bool, "rendering/pathtracing/transparent_lighting/enabled") &&
 			GLOBAL_GET_CACHED(int, "rendering/pathtracing/max_transparency_layers") == 0;
@@ -2723,6 +2728,9 @@ bool SceneShaderRaytracing::_prepare_variant_sources(uint32_t p_rt_flags, Varian
 	static const bool shadow_single_site = bool(GLOBAL_GET("rendering/pathtracing/shadow_single_site"));
 	if (shadow_single_site) {
 		inject_define(sources, "#define RT_SHADOW_SINGLE_SITE\n");
+	}
+	if (emissive_pool_enabled()) {
+		inject_define(sources, "#define RT_EMISSIVE_POOL\n");
 	}
 	// rendering/pathtracing/shading_normal_adaptation: Iray's shading normal adaption in place of the grazing-angle lerp
 	// (brdf_inc.glsl clampShadingNormal()). Env BERLENGA_PT_SHADING_NORMAL_ADAPT=0/1 overrides it for A/B launches.
