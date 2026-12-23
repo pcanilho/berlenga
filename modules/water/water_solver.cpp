@@ -862,6 +862,9 @@ void WaterSolverGPU::_rt_build_caustics_grid() {
 	Vector<RID> attachments;
 	attachments.push_back(tex_caustics);
 	caustics_framebuffer = rd->framebuffer_create(attachments, framebuffer_format);
+	// Even light until the first draw, which waits for a view that sees the water.
+	rd->draw_list_begin(caustics_framebuffer, RD::DRAW_CLEAR_COLOR_0, Vector<Color>({ Color(0, 0, 0, 1) }));
+	rd->draw_list_end();
 
 	buf_caustics_params = rd->uniform_buffer_create(CAUSTICS_PARAMS_BYTES);
 	Vector<RD::Uniform> uniforms;

@@ -1217,6 +1217,12 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		pt_light_cache.particle_anisotropy = CLAMP((float)GLOBAL_GET_CACHED(float, "rendering/pathtracing/transparent_lighting/particle_anisotropy"), -0.95f, 0.95f);
 	}
 
+	if ((!pt_transparency || pt_overlays) && visible_draws->has_requests(render_scenario)) {
+		// What the pass below reads (the water's caustics map), against the traced depth.
+		const bool depth_resolved = !use_msaa || scene_state.used_depth_texture || scene_state.used_normal_texture || ce_needs_normal_roughness || ce_pre_transparent_resolved_depth;
+		_process_visible_draws(p_render_data, depth_resolved && rb_data.is_valid(), render_size != screen_size ? render_rect : p_render_data->render_region);
+	}
+
 	if (!pt_transparency || pt_overlays) {
 		RENDER_TIMESTAMP("Render 3D Transparent Pass");
 

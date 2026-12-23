@@ -6,6 +6,8 @@ extends Node3D
 #     --always     ask for the map (get_caustics_texture()), which draws it every step: the same still, bit for bit
 #     --off        no caustics: the still must differ, or the test shows nothing
 #     --msaa       4x MSAA
+#     --pt[=N]     path traced with N transparency layers (0: the transparent pass runs after the trace)
+#     --under      the camera goes under the water, with the caustics' shafts on (underwater_caustic_shafts)
 #     --scale=S    3D resolution scale (1)
 #     --hidden=N   frames behind the wall (20)
 #     --shown=N    frames past it before the still (1)
@@ -62,6 +64,10 @@ func _run() -> void:
 	we.environment.background_color = Color(0.5, 0.6, 0.7)
 	we.environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	we.environment.ambient_light_color = Color(0.5, 0.6, 0.7)
+	if args.has("pt"):
+		ProjectSettings.set_setting("rendering/pathtracing/max_transparency_layers", int(args["pt"]))
+		we.environment.pathtracing_enabled = true
+		we.environment.pathtracing_samples_per_pixel = 4
 	add_child(we)
 	_box(Vector3(400, 1, 400), Vector3(0, -2.5, 0), true) # the pool's floor and the ground round it
 	_box(Vector3(400, 60, 1), Vector3(0, 20, 90), false) # the wall
@@ -69,6 +75,7 @@ func _run() -> void:
 	water.domain_size = Vector2(16, 16)
 	water.depth = 2.0
 	water.caustics_enabled = not args.has("off")
+	water.underwater_caustic_shafts = args.has("under")
 	add_child(water)
 	var cam := Camera3D.new()
 	add_child(cam)
@@ -82,7 +89,10 @@ func _run() -> void:
 			water.get_caustics_texture()
 	await _shoot(out + ".hidden.png")
 	print("[water_visible] past the wall")
-	cam.look_at_from_position(Vector3(0, 12, 14), Vector3(0, -1, 0))
+	if args.has("under"):
+		cam.look_at_from_position(Vector3(0, -1.2, 6), Vector3(0, -0.6, 0))
+	else:
+		cam.look_at_from_position(Vector3(0, 12, 14), Vector3(0, -1, 0))
 	for i in int(args.get("shown", "1")) - 1:
 		await get_tree().process_frame
 	await _shoot(out)
