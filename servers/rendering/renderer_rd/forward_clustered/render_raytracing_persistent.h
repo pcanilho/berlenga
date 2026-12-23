@@ -162,7 +162,7 @@ struct RTPersistentInstances {
 	// entry_base is a persistent row: a kept cage holds every level's tet rows, so a level switch only changes the job.
 	struct CageJobInfo {
 		const void *surf = nullptr; // Its surface cache: the cage capture and level key.
-		RenderRaytracing::RTCageSurface *cage = nullptr; // Valid while the slot is kept: a cage in use isn't evicted, and one that goes or lands has its mesh's slots written again.
+		RenderRaytracing::RTCageSurface *cage = nullptr; // Valid while the slot is kept: _persistent_cage_referenced() holds it, and one that goes or lands has its mesh's slots written again.
 		uint64_t key = 0; // RenderRaytracing::cage_lod_levels key.
 		AABB box; // The copy's world box, for its off-view level scale.
 		uint32_t drawn = 0; // Drawn instance.
