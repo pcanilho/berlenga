@@ -1419,6 +1419,7 @@ protected:
 		// triangles per instance, and 1 when its material discards (alpha scissor or discard).
 		LocalVector<uint32_t> stat_command_view;
 		LocalVector<uint32_t> stat_command_tris;
+		HashMap<uint32_t, Pair<uint64_t, uint64_t>> stat_uncut; // per view: draws and triangles of the MultiMeshes without a job
 		LocalVector<uint8_t> stat_command_alpha;
 		LocalVector<String> stat_views;
 		LocalVector<uint32_t> stat_cluster_view; // per cluster job, as stat_command_view
@@ -1587,6 +1588,7 @@ protected:
 	// Step 5: the element's cluster job (1 + index, 0: none), for a mesh with clusters drawn at full detail.
 	uint32_t _mm_cluster_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t p_instance_job, uint32_t p_bands, uint32_t p_band_skip, uint32_t &r_cluster_bands);
 	void _mm_cluster_dispatch(RD::ComputeListID p_list, uint32_t p_from, bool p_occlusion, RID p_occlusion_set, uint32_t p_run);
+	static bool _mm_cull_worth_job(const GeometryInstanceForwardClustered *p_instance, uint32_t p_index_count);
 	bool _mm_cull_record_ranges(const GeometryInstanceForwardClustered *p_instance) const;
 	// p_shadows: the shadow views' jobs (their own --gpu-profile label, "MultiMesh Cull (Shadows)").
 	void _mm_cull_dispatch(bool p_shadows = false);
