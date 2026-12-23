@@ -1894,6 +1894,16 @@
 				Overrides the global shader uniform [param name] with [param value]. Equivalent to the [ShaderGlobalsOverride] node.
 			</description>
 		</method>
+		<method name="global_shader_parameter_set_region">
+			<return type="void" />
+			<param index="0" name="name" type="StringName" />
+			<param index="1" name="region" type="Rect2" />
+			<description>
+				Tells the path tracer that no shader's [code]vertex()[/code] result depends on the global shader uniform [param name] outside [param region], a rectangle in world space whose x is the world's x and whose y is the world's z. Surfaces outside it keep their traced geometry when the uniform changes, or when its texture is rewritten; a surface the region reaches or leaves is updated. A region of size zero reaches nothing. By default a global shader uniform has no region: a change updates every surface whose [code]vertex()[/code] reads it.
+				For fields that lie over a part of the world only, such as footprints around the player.
+				[b]Note:[/b] Set the region together with the uniforms that place the field. It does not change what shaders read, and has no effect outside path tracing.
+			</description>
+		</method>
 		<method name="has_changed" qualifiers="const">
 			<return type="bool" />
 			<description>
