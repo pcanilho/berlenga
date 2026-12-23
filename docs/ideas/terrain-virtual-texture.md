@@ -377,6 +377,36 @@ the plain one at start-up, so the old one's teardown must not clear the newer si
 frames are undrawn (disable_3d), so requests start with the first drawn frame. First S1 readbacks: ~7,900 requests a
 frame (of 8,100 cells at 960 x 540) naming ~200 distinct pages, against 1,529 pages by distance.
 
+### Page requests from the path tracer's camera rays (23 Dec)
+
+Snag: the 4090's path-traced valley (S1 at 1920 x 1080) spends 81 of its 110 ms in the trace, against 33 in the
+meadow. The path tracer draws no colour pass, so PAGE_FEEDBACK was dropped there and the cache filled by the distance
+rule alone: about 5,700 side and 1,250 top pages wanted, 1,370 of them out of view, for 576 slots. A camera hit whose
+page is not resident runs the whole layer blend, the largest hit shader in the scene (above: 25.1 k spilled VGPRs in
+the primary group). Raster in the same view, 4090: opaque 84 to 93 ms with requests, 107 to 111 without, 113 with
+reads off, so without requests the pages do next to nothing there.
+
+Research (latest first):
+- SIGGRAPH 2026 (Advances course list): nothing on terrain or virtual textures under path tracing. Its two talks on
+  tracing cost are ORCA (EA SEED, in the fork already) and variable rate ray tracing (Call of Duty: Modern Warfare 4:
+  a ray budget per pixel, below one sample where history holds), a lever for the ray count, not for the hit.
+- GDC 2026, RE Engine: the primary surface comes from the G-buffer, so its material cost is raster's.
+- Assassin's Creed Shadows (Advances 2025): terrain hits read an atlas filled in patches round the camera, by
+  proximity: right for its bounce hits, which see all round. Our bounces do the same with the coarser pages.
+- Indiana Jones (NVIDIA 2025): the gain was live state held across the trace (222 to 84 bytes, 15%).
+- Call of Duty's terrain (Advances 2023, above): requests from what the view shows, sorted by how many asked.
+No newer shipped path tracer that documents page requests from rays was found. The request itself is the usual one;
+what is ours is that the camera's hit writes it, since here that hit is the primary surface.
+
+Built, on wherever rendering/terrain/virtual_texture/feedback is (its default):
+- The camera ray's closest hit stores PAGE_FEEDBACK into the buffer the raster colour pass writes (PageFeedbackRD,
+  set 0 binding 63 of the path tracer): one pixel of each 8 x 8 cell, a different one each frame, first sample only.
+  Same key, same readback, so TerrainVirtualTexture needs no change.
+- Bounces ask for nothing: they read whatever page is resident. The store folds out of the bounce hit groups, and
+  materials that do not write PAGE_FEEDBACK compile none of it. No any-hit shader or shadow ray writes, so no ray
+  loses its early exit, and the store runs after the reorder, inside the hit.
+- The distance rule stays for what is out of view, as in raster.
+
 ### Cheaper terrain hits for path-traced bounces (8 Dec)
 
 Ask (coordinator, from the register survey docs/ideas/pt-register-survey.md on the inline-shadow branch): the

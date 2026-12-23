@@ -128,7 +128,10 @@ Ref<ArrayMesh> GroundClods3D::make_shape(int p_seed) {
 		cut_n[c] = Vector3(Math::cos(az), r.random(-0.5f, 0.5f), Math::sin(az)).normalized();
 		cut_d[c] = r.random(0.3f, 0.55f);
 	}
-	const Vector3 squash(r.random(0.85f, 1.15f), r.random(0.55f, 0.75f), r.random(0.85f, 1.15f));
+	const float draw_1 = r.random(0.85f, 1.15f);
+	const float draw_2 = r.random(0.55f, 0.75f);
+	const float draw_3 = r.random(0.85f, 1.15f);
+	const Vector3 squash(draw_3, draw_2, draw_1);
 	for (Vector3 &v : verts) {
 		const Vector3 dir = v;
 		const float rad = 1.0f + 0.25f * _lump(dir, uint32_t(p_seed)) + 0.08f * _lump(dir * 3.1f, uint32_t(p_seed) + 77u);
@@ -273,7 +276,9 @@ void GroundClods3D::_scan(GroundSurface3D *p_surface) {
 				col = _clay_at(p_surface, c).darkened(0.08f);
 				have_col = true;
 			}
-			const Vector3 at = c + Vector3(rng.random(-0.5f, 0.5f) * scan.cell, 0.0f, rng.random(-0.5f, 0.5f) * scan.cell);
+			const float draw_1 = rng.random(-0.5f, 0.5f);
+			const float draw_2 = rng.random(-0.5f, 0.5f);
+			const Vector3 at = c + Vector3(draw_2 * scan.cell, 0.0f, draw_1 * scan.cell);
 			_spawn(p_surface, at, g.out, size, MIN(0.1f, 3.0f * size), col);
 		}
 	}
@@ -290,9 +295,15 @@ void GroundClods3D::_spawn(GroundSurface3D *p_surface, const Vector3 &p_at, cons
 	c.relief = scan.relief_at(pos);
 	c.position = Vector3(pos.x, p_surface->get_surface_height_at(pos) + p_size * (0.32f - SINK), pos.z);
 	const Basis yaw(Vector3(0, 1, 0), rng.randf() * float(Math::TAU));
-	const Basis tilt(Vector3(rng.random(-1.0f, 1.0f), 0.0f, rng.random(-1.0f, 1.0f)).normalized(), rng.random(0.0f, 0.6f));
+	const float draw_1 = rng.random(0.0f, 0.6f);
+	const float draw_2 = rng.random(-1.0f, 1.0f);
+	const float draw_3 = rng.random(-1.0f, 1.0f);
+	const Basis tilt(Vector3(draw_3, 0.0f, draw_2).normalized(), draw_1);
 	// Each clod stretched its own way and its clay a shade of its own, so the shared shapes do not read as copies.
-	const Basis stretch = Basis::from_scale(Vector3(rng.random(0.8f, 1.2f), rng.random(0.75f, 1.2f), rng.random(0.8f, 1.2f)));
+	const float draw_4 = rng.random(0.8f, 1.2f);
+	const float draw_5 = rng.random(0.75f, 1.2f);
+	const float draw_6 = rng.random(0.8f, 1.2f);
+	const Basis stretch = Basis::from_scale(Vector3(draw_6, draw_5, draw_4));
 	c.basis = tilt * yaw * stretch;
 	const float shade = rng.random(0.88f, 1.08f);
 	c.color = Color(CLAMP(p_color.r * shade, 0.0f, 1.0f), CLAMP(p_color.g * shade, 0.0f, 1.0f), CLAMP(p_color.b * shade, 0.0f, 1.0f));
@@ -362,7 +373,9 @@ void GroundClods3D::_root(GroundSurface3D *p_surface) {
 			// bare soil as it dries; the sods' turf colour stays the terrain's (it draws them on the ground).
 			const Color bare = _clay_at(p_surface, Vector3(mid.x, 0.0f, mid.y)).srgb_to_linear() * 0.75f;
 			for (int k = 0; k < n && int(rooted.size()) < cap; k++) {
-				const Vector3 at((i + r.randf()) * ROOT_CELL, 0.0f, (j + r.randf()) * ROOT_CELL);
+				const float draw_1 = r.randf();
+				const float draw_2 = r.randf();
+				const Vector3 at((i + draw_2) * ROOT_CELL, 0.0f, (j + draw_1) * ROOT_CELL);
 				const float fresh = Vector2(at.x, at.z).distance_to(c2) > reach ? 0.0f : fresh_at(Vector2(at.x, at.z));
 				if (r.randf() * most >= fresh) {
 					continue; // past the patch's edge, or a less fresh part of the cell
@@ -382,8 +395,14 @@ void GroundClods3D::_root(GroundSurface3D *p_surface) {
 				cl.relief = scan.relief_at(at); // the print field under it as laid, for the crushing test (_check)
 				const Basis yaw(Vector3(0, 1, 0), r.randf() * float(Math::TAU));
 				// Turned over: tipped any way, up to 50 degrees, flattening out as they slump.
-				const Basis tilt(Vector3(r.random(-1.0f, 1.0f), 0.0f, r.random(-1.0f, 1.0f)).normalized(), r.random(0.0f, 0.9f) * (0.4f + 0.6f * fresh));
-				const Basis stretch = Basis::from_scale(Vector3(r.random(0.85f, 1.25f), r.random(0.6f, 1.0f) * (0.7f + 0.3f * fresh), r.random(0.85f, 1.25f)));
+				const float draw_3 = r.random(0.0f, 0.9f);
+				const float draw_4 = r.random(-1.0f, 1.0f);
+				const float draw_5 = r.random(-1.0f, 1.0f);
+				const Basis tilt(Vector3(draw_5, 0.0f, draw_4).normalized(), draw_3 * (0.4f + 0.6f * fresh));
+				const float draw_6 = r.random(0.85f, 1.25f);
+				const float draw_7 = r.random(0.6f, 1.0f);
+				const float draw_8 = r.random(0.85f, 1.25f);
+				const Basis stretch = Basis::from_scale(Vector3(draw_8, draw_7 * (0.7f + 0.3f * fresh), draw_6));
 				cl.basis = tilt * yaw * stretch;
 				const Color humus = Color(0.062f, 0.046f, 0.033f).lerp(Color(0.11f, 0.085f, 0.06f), r.randf()).lerp(bare, (1.0f - fresh) * 0.6f);
 				cl.color = Color(MIN(humus.r, 1.0f), MIN(humus.g, 1.0f), MIN(humus.b, 1.0f)).linear_to_srgb();

@@ -33,6 +33,7 @@
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_device_binds.h"
 #include "servers/rendering/rendering_server.h"
+#include "servers/rendering/rendering_server_globals.h"
 
 namespace {
 enum Mode {
@@ -508,6 +509,7 @@ void StreetWater3D::_rt_frame(int p_n, const PackedByteArray &p_records, const P
 		buffer(4, buf_load, RD::UNIFORM_TYPE_STORAGE_BUFFER);
 		uset = rd->uniform_set_create(uniforms, shader, 0);
 	}
+	RENDER_TIMESTAMP("Street water");
 	RD::ComputeListID cl = rd->compute_list_begin();
 	rd->compute_list_bind_compute_pipeline(cl, pipeline);
 	rd->compute_list_bind_uniform_set(cl, uset, 0);
@@ -524,6 +526,7 @@ void StreetWater3D::_rt_frame(int p_n, const PackedByteArray &p_records, const P
 	if (p_readback) {
 		rd->texture_get_data_async(tex_map, 0, callable_mp(this, &StreetWater3D::_rt_on_readback).bind(p_n, p_origin, p_cell));
 	}
+	RENDER_TIMESTAMP("< Street water");
 }
 
 void StreetWater3D::_rt_free() {

@@ -48,6 +48,8 @@ struct Job {
 	float cull_tan; // Offscreen cull: tangent of the angle, 0 when the copies aren't culled.
 	uint first_group; // Its first workgroup in the pass's dispatch, which runs every job.
 	uvec2 mm_address; // Its MultiMeshRecords.
+	uint ptlas_partition; // Partitioned records: its partition (acceleration_structure_tlas_place_gpu_records()).
+	uint pad[3];
 };
 
 layout(set = 0, binding = 1, std430) restrict readonly buffer Jobs {
@@ -188,7 +190,7 @@ void main() {
 		records.words[w + 20u] = sbt_flags & 0x00FFFFFFu;
 		records.words[w + 21u] = (sbt_flags >> 24u) & 0xFu;
 		records.words[w + 22u] = params.key_base + r;
-		records.words[w + 23u] = 0xFFFFFFFFu; // VK_PARTITIONED_ACCELERATION_STRUCTURE_PARTITION_INDEX_GLOBAL_NV
+		records.words[w + 23u] = job.ptlas_partition;
 		records.words[w + 24u] = address.x;
 		records.words[w + 25u] = address.y;
 	} else {

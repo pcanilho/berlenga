@@ -103,4 +103,6 @@ Same launch, per-frame settings, meadow PT at 0.75 as in next-batch-meadow-shots
 - `ser_termination_hint` 0/1 interleaved x2: PT trace pass ms; image must equal off within the run-to-run floor.
 - Both on, once, for the sum.
 
-Default-on for either needs Paulo's card with the 4090 numbers and crops.
+23 Dec, 4090, meadow PT at 0.75, two launches (base 44.3-44.9 ms): the hint 41.7 and 42.5 ms, the selection 46.6 and
+46.5 ms. Valley PT GPU time 89.5-90.4 ms: hint 87.2, selection 89.7. So the hint is on by default and the selection
+stays off: fewer rays, but the choice costs more than the ray it saves.

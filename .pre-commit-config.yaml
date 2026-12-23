@@ -259,3 +259,10 @@ repos:
         entry: python tools/check_msvc_builtins.py
         pass_filenames: false
         files: \.(cpp|h|hpp|inc)$
+
+      - id: berlenga-rng-order
+        name: no random draws in an order the compiler picks
+        language: python
+        entry: python tools/check_rng_order.py
+        pass_filenames: false
+        files: ^(modules|scene/resources/3d)/.*\.(cpp|h)$

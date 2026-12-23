@@ -648,6 +648,9 @@ void DLSSEffect::_upscale_internal(RDD::CommandBufferID cmdid, const DLSSContext
 
 			StreamlineContext::get().dlssg_viewport = context->viewport;
 			StreamlineContext::get().dlssg_frames_active = frames_wanted;
+			StreamlineContext::get().dlssg_window_presented = 0;
+			StreamlineContext::get().dlssg_window_rendered = 0;
+			StreamlineContext::get().dlssg_frames_missing = false;
 			StreamlineContext::get().dlssg_ui_recomposition = recompose_wanted;
 		}
 

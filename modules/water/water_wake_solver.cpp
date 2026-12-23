@@ -41,6 +41,7 @@
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_device_binds.h"
 #include "servers/rendering/rendering_server.h"
+#include "servers/rendering/rendering_server_globals.h"
 
 namespace {
 constexpr int PARAMS_BYTES = 128; // ivec4 grid, vec4 wave, cell, foam, track, spread, prof_a, prof_b (std140)
@@ -239,6 +240,9 @@ void WaterWakeSolverGPU::rt_step(Ref<WaterWakeSolverGPU> p_self, PackedByteArray
 	if (rd == nullptr || !built.is_set()) {
 		return;
 	}
+	if (!local) {
+		RENDER_TIMESTAMP("Water wakes");
+	}
 	rd->buffer_update(buf_params, 0, PARAMS_BYTES, p_params.ptr());
 	if (!p_sources.is_empty()) {
 		rd->buffer_update(buf_sources, 0, MIN(p_sources.size(), MAX_SOURCES * 8) * 4, p_sources.ptr());
@@ -282,6 +286,8 @@ void WaterWakeSolverGPU::rt_step(Ref<WaterWakeSolverGPU> p_self, PackedByteArray
 	if (local) {
 		rd->submit();
 		rd->sync();
+	} else {
+		RENDER_TIMESTAMP("< Water wakes");
 	}
 }
 

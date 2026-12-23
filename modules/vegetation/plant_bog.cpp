@@ -65,8 +65,12 @@ void PlantGenerator::_build_cottongrass() {
 		l.bend = _rand(0.4f, 1.3f);
 		l.twist = _rand(-0.6f, 0.6f);
 		l.segments = 7;
-		const Vector3 at(_rand(-0.02f, 0.02f), 0.0f, _rand(-0.02f, 0.02f));
-		_add_leaf(SURFACE_LEAF, Transform3D(bog_frame(bog_dir(_rand(0.0f, Math::TAU), _rand(1.0f, 1.45f)), Vector3(0, 1, 0)), at), l, 0.0f, 0.85f);
+		const float draw_1 = _rand(-0.02f, 0.02f);
+		const float draw_2 = _rand(-0.02f, 0.02f);
+		const Vector3 at(draw_2, 0.0f, draw_1);
+		const float draw_3 = _rand(1.0f, 1.45f);
+		const float draw_4 = _rand(0.0f, Math::TAU);
+		_add_leaf(SURFACE_LEAF, Transform3D(bog_frame(bog_dir(draw_4, draw_3), Vector3(0, 1, 0)), at), l, 0.0f, 0.85f);
 	}
 	const int stems = int(_rand(1.0f, 4.99f));
 	Leaf bristle;
@@ -82,12 +86,19 @@ void PlantGenerator::_build_cottongrass() {
 		}
 		const Wither wither(this, dead * 0.6f); // The stems brown; the cotton stays white.
 		const float az = _rand(0.0f, Math::TAU);
-		const Transform3D top = _add_stem(bog_base(az, _rand(1.38f, 1.55f), Vector3(_rand(-0.015f, 0.015f), 0.0f, _rand(-0.015f, 0.015f))), _rand(0.22f, 0.5f), 0.0014f, 0.001f, _rand(-0.2f, 0.2f), 7, 0.0f);
+		const float draw_5 = _rand(-0.2f, 0.2f);
+		const float draw_6 = _rand(0.22f, 0.5f);
+		const float draw_7 = _rand(-0.015f, 0.015f);
+		const float draw_8 = _rand(-0.015f, 0.015f);
+		const float draw_9 = _rand(1.38f, 1.55f);
+		const Transform3D top = _add_stem(bog_base(az, draw_9, Vector3(draw_8, 0.0f, draw_7)), draw_6, 0.0014f, 0.001f, draw_5, 7, 0.0f);
 		const int spikes = int(_rand(2.0f, 5.99f));
 		for (int k = 0; k < spikes; k++) {
 			// Each on a slender stalk, nodding to one side.
 			const float a = az + k * BOG_GOLDEN;
-			const Vector3 d = (bog_dir(a, 0.0f) * _rand(0.5f, 1.0f) + Vector3(0, _rand(-0.1f, 0.5f), 0)).normalized();
+			const float draw_10 = _rand(-0.1f, 0.5f);
+			const float draw_11 = _rand(0.5f, 1.0f);
+			const Vector3 d = (bog_dir(a, 0.0f) * draw_11 + Vector3(0, draw_10, 0)).normalized();
 			const Transform3D st = _add_stem(Transform3D(bog_frame(d, Vector3(0, 1, 0)), top.origin), _rand(0.01f, 0.035f), 0.0005f, 0.0004f, 0.4f, 3, 0.8f);
 			if (bloom != BLOOM_SEED) {
 				_add_head(SURFACE_CENTRE, st, 0.0018f, 0.006f, Color(1, 1, 1), 3, 6);
@@ -102,7 +113,10 @@ void PlantGenerator::_build_cottongrass() {
 			_add_head(SURFACE_PETAL, Transform3D(bog_frame(-hang, Vector3(0, 1, 0)), centre), ball, ball * 0.8f, Color(1, 1, 1), 3, 9);
 			const int n = int(_rand(40.0f, 55.0f));
 			for (int b = 0; b < n; b++) {
-				const Vector3 r = Vector3(_rand(-1.0f, 1.0f), _rand(-1.0f, 1.0f), _rand(-1.0f, 1.0f)).normalized();
+				const float draw_12 = _rand(-1.0f, 1.0f);
+				const float draw_13 = _rand(-1.0f, 1.0f);
+				const float draw_14 = _rand(-1.0f, 1.0f);
+				const Vector3 r = Vector3(draw_14, draw_13, draw_12).normalized();
 				const Vector3 bd = (hang * 0.35f + r).normalized();
 				bristle.length = ball * _rand(0.35f, 0.7f) * (1.0f + 0.5f * MAX(bd.dot(hang), 0.0f));
 				bristle.bend = _rand(-1.6f, 1.6f);
@@ -201,7 +215,9 @@ void PlantGenerator::_build_sundew() {
 	l.segments = 5;
 	for (int i = 0; i < leaves; i++) {
 		const float az = spin + i * BOG_GOLDEN;
-		const Transform3D top = _add_stem(bog_base(az, _rand(0.08f, 0.3f)), _rand(0.012f, 0.028f), 0.0006f, 0.0005f, -0.1f, 3, 0.0f);
+		const float draw_1 = _rand(0.012f, 0.028f);
+		const float draw_2 = _rand(0.08f, 0.3f);
+		const Transform3D top = _add_stem(bog_base(az, draw_2), draw_1, 0.0006f, 0.0005f, -0.1f, 3, 0.0f);
 		const float r = _rand(0.003f, 0.005f);
 		l.length = 2.0f * r;
 		l.width = 2.0f * r;
@@ -241,7 +257,10 @@ void PlantGenerator::_build_sundew() {
 			continue;
 		}
 		const Wither wither(this, dead);
-		const Transform3D top = _add_stem(bog_base(_rand(0.0f, Math::TAU), _rand(1.4f, 1.55f)), _rand(0.06f, 0.16f), 0.0006f, 0.0005f, 0.6f, 6, 0.0f);
+		const float draw_3 = _rand(0.06f, 0.16f);
+		const float draw_4 = _rand(1.4f, 1.55f);
+		const float draw_5 = _rand(0.0f, Math::TAU);
+		const Transform3D top = _add_stem(bog_base(draw_5, draw_4), draw_3, 0.0006f, 0.0005f, 0.6f, 6, 0.0f);
 		// A one-sided spike, the top curled; a few small white five-petalled flowers.
 		for (int k = 0; k < 3; k++) {
 			const Vector3 c = top.origin - top.basis.get_column(2) * 0.006f * k;

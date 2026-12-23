@@ -29,6 +29,9 @@ extends Node3D
 #   --far=R           with --plot: every species ranged R m and streamed (the far tail thins and widens past R/2)
 #   EDGE=1            env, with --plot: the stand with make_edge()'s mantle and edge trees
 #   AGE=y [KIND=k]    env, with --plot: the make_succession() stage at y years after disturbance kind k
+#   --draws[=N]       with --plot --raster: the frame's draws, MultiMeshes and render thread time; with N, FAIL past N draws
+#   --no-lod          with --plot: full detail everywhere, the reference for judging levels of detail
+#   --no-draw-blocks  each tile's plants in MultiMeshes of their own (VegetationField3D.draw_block_size 0), the reference
 #   --inside          with --plot: the view from inside the stand, 70 m deep
 #   --day=N           with --plot: leaves by day of year (main.gd's stand-in climate)
 #   --deep            with --inside: from among the canopy trees, away from the stream
@@ -381,6 +384,8 @@ func _flood_field_check() -> void:
 			continue
 		var fm: Vector2 = mm.mesh.get_meta("tree_flood", Vector2(0.0, -1.0))
 		for k in mm.instance_count:
+			if _hidden_record(mm, k):
+				continue
 			var t: Transform3D = c.global_transform * mm.get_instance_transform(k)
 			var o := t.origin
 			if absf(o.x) < 4.0:
@@ -525,6 +530,8 @@ func _avalanche_check() -> void:
 			if mm == null or not keep[s].meshes.has(mm.mesh):
 				continue
 			for k in mm.instance_count:
+				if _hidden_record(mm, k):
+					continue
 				var t: Transform3D = mmi.global_transform * mm.get_instance_transform(k)
 				var o := t.origin
 				var e := 2.0
@@ -618,6 +625,8 @@ func _browse_field_check() -> void:
 			var mm: MultiMesh = c.multimesh
 			var is_b: bool = mm.mesh.has_meta("tree_browse")
 			for k in mm.instance_count:
+				if _hidden_record(mm, k):
+					continue
 				var o: Vector3 = (c.global_transform * mm.get_instance_transform(k)).origin
 				var d := Vector2(o.x - center.x, o.z - center.z).length()
 				if d >= r0 and d <= r1:
@@ -674,7 +683,8 @@ func _strike_stream_check() -> void:
 		var n := 0
 		for c in f.find_children("*", "MultiMeshInstance3D", true, false):
 			if c is MultiMeshInstance3D and c.multimesh != null and c.multimesh.mesh != null and c.multimesh.mesh.has_meta("tree_lightning_years"):
-				n += c.multimesh.instance_count
+				for k in c.multimesh.instance_count:
+					n += 0 if _hidden_record(c.multimesh, k) else 1
 		return n
 	for k in 600:
 		await get_tree().process_frame
@@ -748,6 +758,8 @@ func _strike_field_check() -> void:
 			var mm: MultiMesh = c.multimesh
 			var is_struck: bool = mm.mesh.has_meta("tree_lightning_years")
 			for k in mm.instance_count:
+				if _hidden_record(mm, k):
+					continue
 				var o: Vector3 = (c.global_transform * mm.get_instance_transform(k)).origin
 				if Vector2(o.x - center.x, o.z - center.z).length() <= radius:
 					n_all += 1
@@ -996,6 +1008,8 @@ func _build_ground() -> void:
 func _field(biome: Biome) -> VegetationField3D:
 	var f := VegetationField3D.new()
 	f.populate_on_ready = false
+	if "--no-draw-blocks" in OS.get_cmdline_user_args():
+		f.draw_block_size = 0.0
 	f.tile_size = 40.0
 	f.biome = biome
 	add_child(f)
@@ -1155,6 +1169,8 @@ func _stand_checks(only := -1) -> void:
 					if vi < 0:
 						continue
 					for k in mm.instance_count:
+						if _hidden_record(mm, k):
+							continue
 						var o3: Vector3 = (mmi.global_transform * mm.get_instance_transform(k)).origin
 						pts.append([Vector2(o3.x, o3.z), vi])
 				var same := 0
@@ -1274,8 +1290,10 @@ func _stand_checks(only := -1) -> void:
 					var mm: MultiMesh = mmi.multimesh
 					if mm == null or not sps[s].meshes.has(mm.mesh):
 						continue
-					checked += mm.instance_count
 					for k in mm.instance_count:
+						if _hidden_record(mm, k):
+							continue
+						checked += 1
 						var x: Vector3 = mm.get_instance_transform(k).basis.x
 						if Vector2(x.x, x.z).normalized().dot(dir) < cos(0.5):
 							off += 1
@@ -1340,6 +1358,8 @@ func _stand_checks(only := -1) -> void:
 					if mm == null or not sps[s].meshes.has(mm.mesh):
 						continue
 					for k in mm.instance_count:
+						if _hidden_record(mm, k):
+							continue
 						var xf: Transform3D = mmi.global_transform * mm.get_instance_transform(k)
 						var o := xf.origin
 						var gx := dm.get_water_distance_at(o + Vector3(1.5, 0, 0)) - dm.get_water_distance_at(o - Vector3(1.5, 0, 0))
@@ -1908,6 +1928,8 @@ func _render_plot(i: int, args: Dictionary) -> void:
 		f.populate_on_ready = false
 		f.tile_size = 20.0
 		f.streaming = true
+		if args.has("no-draw-blocks"):
+			f.draw_block_size = 0.0
 		f.stream_radius = SIZE * 1.5 if OS.get_environment("CAM") == "" else 3000.0
 		f.far_reach = 3.0
 		# Vegetation's draped far shell takes over past 0.6 of the reach; at a bench's ranges it would cover the valley.
@@ -1987,6 +2009,8 @@ func _render_plot(i: int, args: Dictionary) -> void:
 	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-38, 30, 0)
 	sun.light_energy = 1.4
+	if args.has("no-lod"):
+		get_viewport().mesh_lod_threshold = 0.0
 	sun.shadow_enabled = OS.get_environment("NOSHADOW") == ""
 	sun.directional_shadow_max_distance = 400.0
 	add_child(sun)
@@ -2140,15 +2164,17 @@ func _render_plot(i: int, args: Dictionary) -> void:
 				else:
 					drawn += n
 		print("far: %d plants placed, %d drawn instances, %d hull instances (%d triangles in the last), after %d frames" % [f.get_plant_count(), drawn, hulls, hull_quads, waited])
-	if OS.get_environment("NEAR_WAIT") != "":
+	if OS.get_environment("NEAR_WAIT") != "" or args.has("draws"):
 		# NEAR_WAIT=1: near meshes build on workers, a few at a time: wait until every near cell in reach has its own.
 		var nw := 0
+		get_viewport().disable_3d = args.has("draws") # Builds without drawing every step (lavapipe).
 		while nw < 6000 and (nw < 4 or f.get_near_waiting() > 0):
 			await RenderingServer.frame_post_draw
 			nw += 1
+		get_viewport().disable_3d = false
 		var near_cells := 0
 		var shoots := 0
-		for mmi in f.find_children("*_Near", "MultiMeshInstance3D", true, false):
+		for mmi in f.find_children("*_Near", "MultiMeshInstance3D", true, false) + f.find_children("PlantsNear*", "MultiMeshInstance3D", true, false):
 			near_cells += 1
 			shoots += mmi.get_child_count(true)
 		print("near: waited %d frames for near meshes, %d near cells, %d shoot draws" % [nw, near_cells, shoots])
@@ -2163,6 +2189,8 @@ func _render_plot(i: int, args: Dictionary) -> void:
 		for k in 12:
 			await RenderingServer.frame_post_draw
 		print("pt: waited %d draws for pending surfaces" % pw)
+	if args.has("draws"):
+		await _draw_stats(f, args)
 	var out: String = args.get("out", "/tmp/plot.png")
 	get_viewport().get_texture().get_image().save_png(out)
 	print("saved ", out)
@@ -2170,8 +2198,33 @@ func _render_plot(i: int, args: Dictionary) -> void:
 	# their sources (a build cut off by the exit hung it).
 	while TreeGenerator.get_near_builds() > 0:
 		await RenderingServer.frame_post_draw
-	get_tree().quit()
+	get_tree().quit(1 if fails > 0 else 0)
 
+
+# A draw block's unused slot (VegetationField3D.draw_block_size): no extent, not a plant.
+func _hidden_record(mm: MultiMesh, i: int) -> bool:
+	return mm.get_instance_transform(i).basis.determinant() == 0.0
+
+
+# The frame's draws: one per surface of each MultiMesh (and of each of its mesh's parts) a pass draws.
+func _draw_stats(f: VegetationField3D, args: Dictionary) -> void:
+	var vp := get_viewport().get_viewport_rid()
+	RenderingServer.viewport_set_measure_render_time(vp, true)
+	var cpu: Array[float] = []
+	var gpu: Array[float] = []
+	for k in (6 if OS.get_environment("VK_ICD_FILENAMES").contains("lvp") else 24):
+		await RenderingServer.frame_post_draw
+		if k >= 2:
+			cpu.append(RenderingServer.viewport_get_measured_render_time_cpu(vp))
+			gpu.append(RenderingServer.viewport_get_measured_render_time_gpu(vp))
+	cpu.sort()
+	gpu.sort()
+	var visible := RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_VISIBLE, RenderingServer.VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME)
+	var shadow := RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_SHADOW, RenderingServer.VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME)
+	var nodes := f.find_children("*", "MultiMeshInstance3D", true, false).size()
+	print("STAND_DRAWS plants=%d multimeshes=%d draws=%d (visible %d, shadow %d) total=%d cpu_ms=%.2f gpu_ms=%.2f" % [f.get_plant_count(), nodes, visible + shadow, visible, shadow, Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME), cpu[cpu.size() / 2], gpu[gpu.size() / 2]])
+	if int(args["draws"]) > 0:
+		_check(visible + shadow <= int(args["draws"]), "stand draws %d of at most %d" % [visible + shadow, int(args["draws"])])
 
 # --- Region: stands as belts over a generated range ------------------------------------------------
 

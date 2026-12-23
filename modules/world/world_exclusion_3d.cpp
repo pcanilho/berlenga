@@ -86,11 +86,19 @@ float WorldExclusionShape::keep_out(const Vector2 &p_xz) const {
 		}
 		case TYPE_GRID: {
 			const Vector2 l = to_local.xform(p_xz);
-			const int i = int(Math::round(l.x)), j = int(Math::round(l.y));
-			if (i < 0 || j < 0 || i >= grid_size.x || j >= grid_size.y || grid.size() < grid_size.x * grid_size.y) {
+			const int n = grid_size.x * grid_size.y;
+			if (l.x < 0.0 || l.y < 0.0 || l.x > real_t(grid_size.x - 1) || l.y > real_t(grid_size.y - 1) || grid.size() < n || grid_cover.size() < n) {
 				return 0.0f;
 			}
-			return (grid[j * grid_size.x + i] & grid_kind) ? 1.0f : 0.0f;
+			const int i = MIN(int(l.x), grid_size.x - 2), j = MIN(int(l.y), grid_size.y - 2);
+			const float u = float(l.x - i), v = float(l.y - j);
+			auto at = [&](int p_i, int p_j) {
+				const int k = p_j * grid_size.x + p_i;
+				return ((grid[k] & grid_kind) ? MAX(int(grid_cover[k]), 128) : MIN(int(grid_cover[k]), 127)) / 255.0f;
+			};
+			const float c = Math::lerp(Math::lerp(at(i, j), at(i + 1, j), u), Math::lerp(at(i, j + 1), at(i + 1, j + 1), u), v);
+			// The band over which TerrainMaterial3D's turned soil closes (tm_turned_cover), so plants thin as it shows.
+			return Math::smoothstep(0.4f, 0.6f, c);
 		}
 		case TYPE_TRACK: {
 			real_t d = 1e30;
