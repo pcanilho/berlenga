@@ -3551,12 +3551,9 @@ void RenderRaytracing::_update_capture_budget_records(const RenderDataRD *p_rend
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	const RTVertexCapture::Mode mode = read_capture_mode();
 	const RTLodView lod = _rt_lod_view(p_render_data);
-	struct Candidate {
-		float distance_squared = 0.0f;
-		uint64_t bytes = 0;
-		bool operator<(const Candidate &p_other) const { return distance_squared < p_other.distance_squared; }
-	};
-	LocalVector<Candidate> candidates;
+	using Candidate = CaptureBudgetCandidate;
+	LocalVector<Candidate> &candidates = capture_budget_candidates;
+	candidates.clear();
 	uint64_t total = 0;
 	uint64_t reserved = 0;
 	struct ReservedItem {
@@ -3581,15 +3578,21 @@ void RenderRaytracing::_update_capture_budget_records(const RenderDataRD *p_rend
 		// Off view, far-rest surfaces past the rest distance rest already; those within it are candidates in view or
 		// not (they cast the near shadows). Surfaces that never rest are reserved out of the budget first.
 		const bool near = distance_squared <= rest_distance_squared;
-		const bool in_view = _rest_view_sees(aabb);
 		RTInstanceSource source;
 		const bool multimesh = inst->data->base_type == RSE::INSTANCE_MULTIMESH;
-		if (multimesh && !_rt_instance_source(inst->data->base_type, inst->data->base, source)) {
-			continue;
-		}
+		// Most instances have no capture surface: what only those need is worked out at the first one.
+		bool resolved = false;
+		bool in_view = false;
 		for (const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf = inst->surface_caches; surf; surf = surf->next) {
 			if (!surf->shader || !is_capture_surface(surf, mode)) {
 				continue;
+			}
+			if (!resolved) {
+				resolved = true;
+				in_view = near || _rest_view_sees(aabb); // Only asked past the rest distance.
+				if (multimesh && !_rt_instance_source(inst->data->base_type, inst->data->base, source)) {
+					break;
+				}
 			}
 			// The copies a capture holds: one a drawn instance (a rigged plant's bones' records are one instance, as
 			// _plan_capture_instance() counts them; counted a record each, a 47-bone tree weighed 47 trees and its
@@ -4870,21 +4873,27 @@ void RenderRaytracing::_collect_cage_captures(const RenderDataRD *p_render_data,
 	for (uint32_t i = 0; i < (uint32_t)instances.size(); i++) {
 		const RenderForwardClustered::GeometryInstanceForwardClustered *inst =
 				static_cast<const RenderForwardClustered::GeometryInstanceForwardClustered *>(instances[i]);
-		if (!inst || !inst->data || inst->data->base_type == RSE::INSTANCE_PARTICLES || Math::is_zero_approx(inst->transform.basis.determinant())) {
-			continue;
-		}
-		const bool merged = inst->data->base_type != RSE::INSTANCE_MESH;
-		RTInstanceSource source;
-		if (merged && !_rt_instance_source(inst->data->base_type, inst->data->base, source)) {
+		if (!inst || !inst->data || inst->data->base_type == RSE::INSTANCE_PARTICLES) {
 			continue;
 		}
 		if (inst->assembly & RenderForwardClustered::ASSEMBLY_PART_COUNT_MASK) {
 			continue; // Traced from its rest mesh (RTTlasBuilder::_gather_mm_surfaces()).
 		}
-		const Transform3D capture_to_world = merged && source.world_space ? Transform3D() : inst->transform;
+		const bool merged = inst->data->base_type != RSE::INSTANCE_MESH;
+		// Most instances have no caged surface: the source is worked out at the first one.
+		bool resolved = false;
+		RTInstanceSource source;
+		Transform3D capture_to_world;
 		for (const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf = inst->surface_caches; surf; surf = surf->next) {
 			if (!is_cage_animated_surface(surf, p_mode) || !is_rest_surface(surf, true) || cage_captures.has(surf)) {
 				continue;
+			}
+			if (!resolved) {
+				resolved = true;
+				if (Math::is_zero_approx(inst->transform.basis.determinant()) || (merged && !_rt_instance_source(inst->data->base_type, inst->data->base, source))) {
+					break;
+				}
+				capture_to_world = merged && source.world_space ? Transform3D() : inst->transform;
 			}
 			uint32_t key = 0;
 			uint32_t version = 0;

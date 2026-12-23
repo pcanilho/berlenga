@@ -1,0 +1,16 @@
+config_version=5
+
+[application]
+
+config/name="Many instances bench"
+run/main_scene="res://main.tscn"
+
+[display]
+
+window/size/viewport_width=160
+window/size/viewport_height=90
+window/vsync/vsync_mode=0
+
+[rendering]
+
+pathtracing/async_shader_compilation=false
