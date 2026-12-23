@@ -3123,6 +3123,16 @@ void fragment_shader(in SceneData scene_data) {
 	vec2 prev_position_uv = prev_position_clip * vec2(0.5, 0.5);
 
 	motion_vector = vec4(prev_position_uv - position_uv, 0.0, clamp(alpha, 0.0, 1.0));
+
+	// On a sliver (a strand seen almost end on) the varyings can be extrapolated far outside the triangle: its area is
+	// near zero, and they are divided by it. Where this pixel's own position comes back off the pixel, the previous one is
+	// no better, and a vector of screens or infinities would stand for the 3x3 pixels the temporal resolves search.
+	// Such a fragment has no motion to give: blended, it keeps what is under it.
+	vec2 view_uv = FS_FRAG_COORD.xy * implementation_data.frag_coord_scale * scene_data.screen_pixel_size;
+	vec2 off_pixel = abs(screen_position.xy / screen_position.w * 0.5 + 0.5 - view_uv);
+	if (!all(lessThan(off_pixel, 2.0 * implementation_data.frag_coord_scale * scene_data.screen_pixel_size))) { // NaN too
+		motion_vector = vec4(0.0);
+	}
 #endif
 }
 
