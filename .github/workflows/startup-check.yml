@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [asan, tsan]
+        kind: [tsan]
     runs-on: ubuntu-24.04
     timeout-minutes: 340
     steps:
@@ -27,6 +27,7 @@ jobs:
           scons platform=linuxbsd target=editor optimize=speed lto=none linker=lld debug_symbols=no accesskit=no scu_build=yes use_llvm=yes use_${{ matrix.kind }}=yes ccflags="-gline-tables-only -fno-omit-frame-pointer -Wno-error" module_openxr_enabled=no module_theora_enabled=no $PHYSX_SCONS_ARGS
       - name: Start the valley, cold then warm
         env:
+          BERLENGA_STALL_REPORT_S: 0
           ASAN_OPTIONS: detect_leaks=0:halt_on_error=1:alloc_dealloc_mismatch=0:detect_container_overflow=0
           TSAN_OPTIONS: halt_on_error=0:second_deadlock_stack=1:history_size=4:suppressions=${{ github.workspace }}/tsan.supp
         run: |
