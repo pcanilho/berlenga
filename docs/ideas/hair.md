@@ -1259,6 +1259,13 @@ Built (PhysXHair3D.binding_mesh, binding_surface):
 - Not built: RBF global interpolation (for long hair on a large rig; facial hair is short and every
   root is bound) and per-vertex smoothed frames (Epic's cost above; only if clumps show).
 
+- Thick strands (23 Dec): a clump's strand rides the triangle of the bound strand whose root is nearest
+  its own (Unreal's guide-based cards take the nearest guide). Before, only the groom's own strands were
+  bound, so hair small enough on screen to be drawn by its clumps stayed at the node's rest pose.
+- Bounds (23 Dec): with a binding the hair's bounds follow the deformed root vertices, grown by how far
+  the groom reached past them at rest. Culling, the deep shadow maps' centre and the clump switch's
+  pixel size read them; before, they stayed at rest, so a seated character's hair had no self shadow.
+
 Check (cloud, lavapipe; docs/bench/hair_binding): a skinned 10 cm patch with a 3 cm blend shape, a
 25 degree bone turn and the skeleton turned, 400 strands read back from the solver against the
 deformed triangles computed in the script: roots 0.000 mm off (mean and worst), second points 0.00
