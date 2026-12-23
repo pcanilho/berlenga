@@ -358,6 +358,12 @@ void DynamicBVH::_update(Node *leaf, int lookahead) {
 	_insert_leaf(root, leaf);
 }
 
+bool DynamicBVH::needs_update(const ID &p_id, const AABB &p_box) const {
+	ERR_FAIL_COND_V(!p_id.is_valid(), false);
+	const Volume &volume = p_id.node->volume;
+	return !volume.min.is_equal_approx(p_box.position) || !volume.max.is_equal_approx(p_box.position + p_box.size);
+}
+
 bool DynamicBVH::update(const ID &p_id, const AABB &p_box) {
 	ERR_FAIL_COND_V(!p_id.is_valid(), false);
 	Node *leaf = p_id.node;
