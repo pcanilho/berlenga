@@ -1149,7 +1149,7 @@ void WaterSolverGPU::rt_step(Ref<WaterSolverGPU> p_self, PackedFloat64Array p_de
 	// GPU profile labels (--gpu-profile, the visual profiler): main device only.
 	auto stamp = [&](const char *p_name) {
 		if (!local) {
-			rd->capture_timestamp(p_name);
+			RENDER_TIMESTAMP(p_name);
 		}
 	};
 	stamp("Water ripples");
@@ -1708,7 +1708,7 @@ void WaterSolverGPU::rt_render_caustics(Ref<WaterSolverGPU> p_self, Vector3 p_su
 	Vector<Color> clear_colors;
 	clear_colors.push_back(Color(0, 0, 0, 1));
 	if (!local) {
-		rd->capture_timestamp("Water caustics");
+		RENDER_TIMESTAMP("Water caustics");
 	}
 	RD::DrawListID draw_list = rd->draw_list_begin(caustics_framebuffer, RD::DRAW_CLEAR_COLOR_0, clear_colors);
 	rd->draw_list_set_viewport(draw_list, Rect2(0, 0, CAUSTICS_MAP_SIZE, CAUSTICS_MAP_SIZE));
@@ -1720,13 +1720,13 @@ void WaterSolverGPU::rt_render_caustics(Ref<WaterSolverGPU> p_self, Vector3 p_su
 	rd->draw_list_draw(draw_list, true, 2);
 	rd->draw_list_end();
 	if (!local) {
-		rd->capture_timestamp("< Water caustics");
+		RENDER_TIMESTAMP("< Water caustics");
 	}
 }
 
 void WaterSolverGPU::rt_draw_caustics_indirect(RID p_args, uint32_t p_clear_offset, uint32_t p_draw_offset) {
 	ERR_FAIL_COND(uset_caustics.is_null() || caustics_framebuffer.is_null());
-	rd->capture_timestamp("Water caustics");
+	RENDER_TIMESTAMP("Water caustics");
 	RD::DrawListID draw_list = rd->draw_list_begin(caustics_framebuffer);
 	rd->draw_list_set_viewport(draw_list, Rect2(0, 0, CAUSTICS_MAP_SIZE, CAUSTICS_MAP_SIZE));
 	rd->draw_list_bind_render_pipeline(draw_list, pipeline_caustics_clear);
@@ -1738,7 +1738,7 @@ void WaterSolverGPU::rt_draw_caustics_indirect(RID p_args, uint32_t p_clear_offs
 	rd->draw_list_bind_index_array(draw_list, caustics_index_array);
 	rd->draw_list_draw_indirect(draw_list, true, p_args, p_draw_offset);
 	rd->draw_list_end();
-	rd->capture_timestamp(">Water caustics end");
+	RENDER_TIMESTAMP(">Water caustics end");
 }
 
 void WaterSolverGPU::rt_on_ripple_height(const PackedByteArray &p_data, double p_time, Ref<WaterSolverGPU> p_self, int64_t p_serial) {

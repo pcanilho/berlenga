@@ -1900,7 +1900,7 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 	_rt_gi_ensure_gi_buffers(rb.ptr(), false);
 
 	RD::get_singleton()->draw_command_begin_label("Ray-Traced GI");
-	rd->capture_timestamp("RTGI Begin");
+	RENDER_TIMESTAMP_MEASURED("RTGI Begin");
 	_record_rt_captures(p_render_data, flags, p_samplers, p_uniform_buffer_index);
 	RTViewportState *rt_state = raytracing->build_tlas(p_render_data, flags, rt_capture_requests);
 	if (!rt_state) {
@@ -1924,7 +1924,7 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 		_rt_gi_ensure_gi_buffers(rb.ptr(), true);
 		return false;
 	}
-	rd->capture_timestamp("RTGI Build");
+	RENDER_TIMESTAMP_MEASURED("RTGI Build");
 
 	{
 		RID bindless_set = raytracing->get_bindless_uniform_set();
@@ -1970,7 +1970,7 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 		rd->raytracing_list_trace_rays(list, 0, rt_shader->get_hit_sbt(flags), (uint32_t)extent.x, (uint32_t)extent.y, 1);
 		rd->raytracing_list_end();
 	}
-	rd->capture_timestamp("RTGI Gather");
+	RENDER_TIMESTAMP_MEASURED("RTGI Gather");
 	// The path tracer's barrier after its trace (phase 3's end, top of this file), which the gather lacked: the
 	// captures and merges of later views and the plants' MultiMesh updates and BLAS builds of the next frame rewrite
 	// the vertex buffers and BLASes the gather's hits read through device addresses, which the graph cannot see.
@@ -2103,7 +2103,7 @@ void RenderForwardClusteredPT::_rt_gi_denoise_and_resolve(const RenderDataRD *p_
 	// The block passes cover the reflection half too (the shader keeps each pass to its own half).
 	const Size2i extent(p_blocks.x, p_blocks.y * (p_reflections ? 2 : 1));
 	run(Pass{ 0, 0, 1, 0 }, raw0, raw1, prev0, prev1, cur0, cur1, extent);
-	rd->capture_timestamp("RTGI Temporal");
+	RENDER_TIMESTAMP_MEASURED("RTGI Temporal");
 	// Anti-firefly into the raw images (read already), then spatial: horizontal into temp, vertical back into the raw
 	// images. The history stays unclamped and unblurred, so it keeps the samples' whole energy.
 	run(Pass{ 3, 0, 1, 0 }, cur0, cur1, cur0, cur1, raw0, raw1, extent);
@@ -2114,10 +2114,10 @@ void RenderForwardClusteredPT::_rt_gi_denoise_and_resolve(const RenderDataRD *p_
 		run(Pass{ 1, 0, 1 << i, 0 }, final0, final1, final0, final1, temp0, temp1, extent);
 		run(Pass{ 1, 1, 1 << i, 0 }, temp0, temp1, temp0, temp1, raw0, raw1, extent);
 	}
-	rd->capture_timestamp("RTGI Spatial");
+	RENDER_TIMESTAMP_MEASURED("RTGI Spatial");
 	// Resolve over the drawn part (the internal size without dynamic resolution) into the GI ambient and reflection buffers.
 	run(Pass{ 2, 0, 1, 0 }, final0, final1, final0, final1, ambient, rb->get_texture(RB_SCOPE_GI, RB_TEX_REFLECTION), p_full);
-	rd->capture_timestamp("RTGI Resolve");
+	RENDER_TIMESTAMP_MEASURED("RTGI Resolve");
 }
 
 void RenderForwardClusteredPT::_composite_transparency(const RenderDataRD *p_render_data, bool p_particles_at_output) {
