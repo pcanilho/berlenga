@@ -166,7 +166,6 @@ void GeometryPageRaster::begin_frame(GeometryStreaming *p_streaming) {
 	last_stats = stats;
 	stats = Stats();
 
-
 	// Requests and touches the traversal wrote a frame or two ago.
 	for (const PackedByteArray &data : readbacks) {
 		if (!p_streaming || data.size() < 16) {
