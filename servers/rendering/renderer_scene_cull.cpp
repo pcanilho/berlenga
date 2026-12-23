@@ -5437,6 +5437,11 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 				rsd.receiver_near = c.receiver_near;
 				rsd.receiver_far = c.receiver_far;
 				rsd.soft_expand = c.soft_expand;
+				rsd.caster_planes.clear();
+				for (const Plane &plane : c.frustum.planes) {
+					rsd.caster_planes.push_back(plane);
+				}
+				light_culler->get_directional_cull_planes(i, j, rsd.caster_planes);
 				rsd.instances.merge_unordered(scene_cull_result.directional_shadows[i].cascade_geometry_instances[j]);
 				if (c.cached && light && cull.rt_enabled) {
 					// Path tracing draws no shadow map: the layer is not kept up to date, so it starts over after.

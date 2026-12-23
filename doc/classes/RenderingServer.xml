@@ -3240,7 +3240,7 @@
 			<param index="3" name="clips" type="PackedFloat32Array" />
 			<param index="4" name="bounds" type="AABB" />
 			<description>
-				Gives a MultiMesh baked bone animation for animated crowds (see [BakedBoneAnimation] for the layout of [param frames] and [param clips]; [param bounds] holds the mesh in every baked pose). Then set its instances with [method multimesh_set_animated_instances]. A [param bone_count] of [code]0[/code] removes the animation. Forward+ and Mobile renderers only.
+				Gives a MultiMesh baked bone animation for animated crowds (see [BakedBoneAnimation] for the layout of [param frames] and [param clips]; [param bounds] holds the mesh in every baked pose). Then set its instances with [method multimesh_set_animated_instances]. A [param bone_count] of [code]0[/code] removes the animation.
 			</description>
 		</method>
 		<method name="multimesh_set_bones_per_instance">

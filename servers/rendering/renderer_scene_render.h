@@ -340,6 +340,9 @@ public:
 		float receiver_near = 0.0;
 		float receiver_far = 0.0;
 		float soft_expand = 0.0;
+		// A directional cascade: what an instance was culled against (outward normals). A renderer that culls inside an
+		// instance on the CPU (Compatibility's animated MultiMeshes) uses the same.
+		LocalVector<Plane> caster_planes;
 		// A directional cascade's still part kept in a texture of the light's pool (docs/ideas/shadow-caching.md):
 		// it is in `cache_layer` (0 to 7). With `static_redraw` the whole layer is drawn with `instances`;
 		// otherwise, with `scroll`, the layer last drawn (`copy_layer`, the same one) is first copied across by the
