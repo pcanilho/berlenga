@@ -3775,7 +3775,7 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		actions.renames["BAKE_OUTPUT2"] = "bake_output_unused";
 		actions.renames["BAKE_OUTPUT3"] = "bake_output_unused";
 		actions.renames["BAKE_OUTPUT4"] = "bake_output_unused.x";
-		actions.renames["PAGE_FEEDBACK"] = "page_feedback_unused";
+		actions.renames["PAGE_FEEDBACK"] = "page_feedback";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "false";
 		actions.renames["IN_ANY_HIT"] = "rt_in_any_hit"; // raytracing_custom_globals_inc.glsl
 		// Every path tracer sample is already a random estimate averaged by the sample count and the denoiser, so a
@@ -3913,6 +3913,7 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		actions.usage_defines["IRRADIANCE"] = "#define CUSTOM_IRRADIANCE_USED\n";
 
 		actions.usage_defines["MODEL_MATRIX"] = "#define MODEL_MATRIX_USED\n";
+		actions.usage_defines["PAGE_FEEDBACK"] = "#define PAGE_FEEDBACK_USED\n"; // Virtual textures: the camera's hits ask for pages.
 
 		actions.render_mode_defines["skip_vertex_transform"] = "#define SKIP_TRANSFORM_USED\n";
 		actions.render_mode_defines["world_vertex_coords"] = "#define VERTEX_WORLD_COORDS_USED\n";

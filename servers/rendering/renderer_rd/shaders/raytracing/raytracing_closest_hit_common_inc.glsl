@@ -300,6 +300,15 @@ layout(set = 0, binding = 62, std430) buffer restrict RTCoverage {
 }
 rt_coverage;
 
+// Page feedback for virtual textures (PageFeedbackRD), the buffer the raster colour pass writes: one request per 8 x 8
+// pixel cell, up to 3840 x 2160. Only materials that write PAGE_FEEDBACK store to it (raytracing_custom_fragment_inc.glsl);
+// declared here so the default hit group, whose layout every pipeline takes, holds the binding.
+#define RT_PAGE_FEEDBACK_CELLS (480u * 270u)
+layout(set = 0, binding = 63, std430) buffer restrict writeonly RTPageFeedback {
+	uvec2 data[RT_PAGE_FEEDBACK_CELLS];
+}
+rt_page_feedback;
+
 void rt_count_primary_coverage(uint p_geometry_idx, uint p_primitive) {
 	if (rt_hit_bounces(payload.packed_bounces_flags) > 1u || !is_sample_zero(payload.packed_bounces_flags) ||
 			(payload.packed_bounces_flags & PEEL_RAY_FLAG) != 0u || ((RT_LAUNCH_ID.x | RT_LAUNCH_ID.y) & 1u) != 0u) {
