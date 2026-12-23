@@ -68,7 +68,11 @@ void PlantGenerator::_build_grazed_lawn() {
 			l.length = crop * _rand(0.6f, 1.5f) / Math::sin(el); // Young leaves come up between the bitten ones.
 		}
 		// A 24 cm cell, thinning over its rim so neighbouring cells (placed about 20 cm apart) knit together.
-		const Vector3 at(_rand(-0.12f, 0.12f) * _rand(0.7f, 1.0f), 0.0f, _rand(-0.12f, 0.12f) * _rand(0.7f, 1.0f));
+		const float draw_1 = _rand(-0.12f, 0.12f);
+		const float draw_2 = _rand(0.7f, 1.0f);
+		const float draw_3 = _rand(-0.12f, 0.12f);
+		const float draw_4 = _rand(0.7f, 1.0f);
+		const Vector3 at(draw_3 * draw_4, 0.0f, draw_1 * draw_2);
 		const float az = _rand(0.0f, Math::TAU);
 		const Vector3 d(Math::cos(az) * Math::cos(el), Math::sin(el), Math::sin(az) * Math::cos(el));
 		const float shade = grazed ? _rand(0.8f, 0.95f) : _rand(1.0f, 1.15f);

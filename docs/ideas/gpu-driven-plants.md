@@ -643,7 +643,7 @@ still gets few draws. A block is rebuilt as a new MultiMesh when its tiles chang
 another's previous transform for one frame's motion vectors). Kept in cells: species that swap near and far forms
 (below), near meshes on demand (built by the far cell's centre), crown hulls, heavy meshes (a cell picks their LOD by
 its nearest point), and everything under the path tracer, whose merged BLASes are sized by the cells (switching path
-tracing recommits the tiles). Blocks only while `rendering/gpu_driven/multimesh_culling`, `multimesh_lod` and
+tracing recommits the tiles). (Swap, on-demand, hull and heavy species joined the blocks on 23 Dec: docs/ideas/tree-draw-blocks.md.) Blocks only while `rendering/gpu_driven/multimesh_culling`, `multimesh_lod` and
 `multimesh_visibility_range` are on. Property `VegetationField3D.draw_block_size` (0: off); bench flag
 `--no-draw-blocks` (grass).
 
@@ -665,11 +665,38 @@ Why (found 8 Dec, vegetation owner's review): with every plant held in its near 
 whole frame). The gap is therefore only where each plant changes form. A cell under 64 records is faded whole by the
 CPU, at its 4 m tile's centre, while a block swaps each plant on the GPU at the plant's own distance (step 4). The
 block is closer to `near_range` as authored, but it is a different frame, so taking the swap species into blocks is a
-look call for the vegetation owner. It is not a loss in the blocks.
+look call for the vegetation owner. It is not a loss in the blocks. (Taken on 23 Dec, for the swap at each plant's own
+distance: docs/ideas/tree-draw-blocks.md.)
 
 Moving camera: the main thread rebuilds a block (32 m) or a parent (128 m) MultiMesh when one of its tiles changes.
 The grass bench's walking camera (`--far-grass --dolly`) prints `VEG_DOLLY stream_ms blocks_ms block_nodes` per frame
 (`VegetationField3D.get_stream_frame_stats()`) for an on/off comparison, average and worst frames.
+
+### Step 5m: few but heavy records get a cull job too (23 Dec)
+
+Heavy meshes and near/far swap species stay in 4 m cells (step 5k), so a bamboo grove's culms are MultiMeshes of a few
+records each: tens of thousands of triangles a culm, hundreds of thousands with its instanced twigs. Under 64 records
+they got no job, so every culm of a cell in view was drawn, at the level of detail of the cell's nearest point, with no
+frustum, occlusion or per-record LOD test. The 64 counted records and ignored what a record weighs.
+
+Engines with GPU scenes test every instance: Capcom's RE Engine culls each instance against the frustum and a depth
+pyramid in two phases before its clusters, with no minimum count (REAC 2025), as do Unreal's and Unity's (step 5k).
+Here a job costs the same whatever it draws, so a MultiMesh now gets one with 64 records, or when its draw holds at
+least `rendering/gpu_driven/multimesh_culling_min_triangles` (4096) triangles: index count at its LOD x records x part
+records. Its visibility range still fades it whole (`_mm_cull_record_ranges()` and `_visibility_record_slack()` keep 64),
+so the near/far swap frame does not change. Per-record LOD does change: a record takes the level a lone instance would.
+
+Lavapipe, grass bamboo shot (960x540, raster, wind 7 m/s, with PR 686), camera view, one launch, setting off then on
+(`BERLENGA_MM_CULL_STATS=1`, which now counts part records and prints `MM_UNCUT_VIEW`: what draws without a job):
+
+| Camera MultiMesh triangles | Off | On |
+| --- | --- | --- |
+| Without a job (draws) | 41.9 M (7,232) | 3.0 M (4,328) |
+| Kept by jobs | 2.2 M | 25.8 M |
+
+35% fewer in all. The depth prepass took 38 to 41 s either way, so lavapipe shows no gain in time; the 4090 on/off
+decides. A 100-culm grove of 4-culm cells, still: 0.47% of pixels differ by more than 8 levels off to on; against the
+same culms as lone mesh instances, 0.83% differ with it off and 0.36% with it on.
 
 ### Step 5l: no cut-outs in the colour pass after the prepass (built, 8 Dec)
 

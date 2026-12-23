@@ -1,0 +1,48 @@
+--- a/src/ommlod_simplifier.cpp	2026-12-21 01:20:17.897280187 +0000
++++ b/src/ommlod_simplifier.cpp	2026-12-21 01:20:17.917197615 +0000
+@@ -49,6 +49,16 @@
+ #include "ommlod_internal.h"
+ #include <meshoptimizer.h>
+ 
++/* Built without exceptions (Godot): an allocation failure aborts as the rest
++   of the engine does, and the catch blocks are left out. */
++#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
++#define OMMLOD_TRY try
++#define OMMLOD_CATCH catch(...)
++#else
++#define OMMLOD_TRY if(true)
++#define OMMLOD_CATCH else
++#endif
++
+ // The seam handling below needs one collapse record per wedge, which upstream
+ // meshoptimizer and earlier versions of the NVIDIA patch do not produce.
+ #if !defined(MESHOPT_NVIDIA_RECORD_VERSION) || MESHOPT_NVIDIA_RECORD_VERSION < 2
+@@ -268,11 +278,11 @@
+       return nullptr;
+   }
+ 
+-  try
++  OMMLOD_TRY
+   {
+     return createSimplifierUnchecked(indices, indexCount, vertexPositions, vertexCount, vertexPositionsStride);
+   }
+-  catch(...)
++  OMMLOD_CATCH
+   {
+     return nullptr;
+   }
+@@ -522,12 +532,12 @@
+       return 0;
+   }
+ 
+-  try
++  OMMLOD_TRY
+   {
+     return simplifyUnchecked(destination, destinationMaterials, vertexRemap, simplifier->weld, indices, numTriangles,
+                              materialIds, targetError);
+   }
+-  catch(...)
++  OMMLOD_CATCH
+   {
+     return 0;
+   }

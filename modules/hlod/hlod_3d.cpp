@@ -113,7 +113,11 @@ void HLOD3D::_collect(Node *p_node, LocalVector<Source> &r_sources, int &r_skipp
 			const int n = mm->get_visible_instance_count() < 0 ? mm->get_instance_count() : mm->get_visible_instance_count();
 			const Transform3D g = mmi->get_global_transform();
 			for (int k = 0; k < n; k++) {
-				s.xforms.push_back(g * mm->get_instance_transform(k));
+				const Transform3D t = mm->get_instance_transform(k);
+				if (t.basis.determinant() == 0) {
+					continue; // No extent: an unused slot of a VegetationField3D draw block.
+				}
+				s.xforms.push_back(g * t);
 			}
 			if (s.xforms.is_empty()) {
 				continue;

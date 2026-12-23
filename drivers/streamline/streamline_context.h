@@ -31,11 +31,11 @@
 #pragma once
 
 #ifdef STREAMLINE_ENABLED
-#include "drivers/streamline/streamline_data.h"
-#include "drivers/streamline/streamline_headers.h"
-
 #include "core/math/vector2i.h"
 #include "core/string/ustring.h"
+#include "drivers/streamline/nvidia_driver_profile.h"
+#include "drivers/streamline/streamline_data.h"
+#include "drivers/streamline/streamline_headers.h"
 
 class StreamlineContext {
 public:
@@ -172,6 +172,19 @@ public:
 	// Last reported DLSSGStatus bitmask, used to only log status changes.
 	uint32_t dlssg_last_status = 0;
 	void dlssg_report_status(const sl::ViewportHandle &p_viewport);
+
+	// The executable's own profile in the NVIDIA driver (rendering/streamline/frame_generation_driver_profile): a
+	// driver setting for all programs, Smooth Motion above all, otherwise keeps generated frames from showing.
+	NvidiaDriverProfile::Report driver_profile;
+	bool driver_profile_blocks = false; // What is in force after it can still do so.
+	void apply_driver_profile(bool p_d3d12);
+	static bool smooth_motion_loaded(); // The driver's Smooth Motion library is in this process.
+	// Whether frame generation runs without its frames being shown, judged over windows of rendered frames.
+	bool dlssg_frames_missing = false;
+	bool dlssg_frames_missing_warned = false;
+	uint32_t dlssg_window_presented = 0;
+	uint32_t dlssg_window_rendered = 0;
+	void dlssg_check_frames_shown(uint32_t p_presented);
 	// Tags for this frame's token: the deprecated slSetTag ties a tag to Streamline's own
 	// frame count, which frame generation, reading the tags at present, may not match.
 	sl::Result set_tags(const sl::ViewportHandle &p_viewport, const sl::ResourceTag *p_tags, uint32_t p_count, sl::CommandBuffer *p_cmd);

@@ -43,7 +43,7 @@ public:
 
 private:
 	// Reprojection on/off x atmosphere model.
-	static Ref<Shader> shared_shaders[4];
+	static Ref<Shader> shared_shaders[8];
 	static Ref<ImageTexture> atmo_transmittance_tex;
 	static Ref<ImageTexture> atmo_multiscatter_tex;
 	static Ref<ImageTexture> atmo_sky_irradiance_tex;
@@ -54,6 +54,7 @@ private:
 	static void _bake_stars();
 
 	bool cloud_reprojection = true;
+	bool cloud_merged_march = true;
 	AtmosphereModel atmosphere_model = ATMOSPHERE_SCATTERING;
 	RID cloud_shadow_map; // the last one given, so a moving corner does not rebind the texture
 	RID cloud_light_grid; // likewise
@@ -97,6 +98,8 @@ public:
 	// (render_mode half_res_reprojection); off: every half resolution pixel every frame.
 	void set_cloud_reprojection(bool p_enabled);
 	bool is_cloud_reprojection_enabled() const;
+	void set_cloud_merged_march(bool p_enabled);
+	bool is_cloud_merged_march_enabled() const;
 
 	void set_atmosphere_model(AtmosphereModel p_model);
 	AtmosphereModel get_atmosphere_model() const;

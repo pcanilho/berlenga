@@ -2009,6 +2009,14 @@
 				Sets the level of detail bias to use when rendering the specified 3D geometry instance. Higher values result in higher detail from further away. Equivalent to [member GeometryInstance3D.lod_bias].
 			</description>
 		</method>
+		<method name="instance_geometry_set_lod_record_scale">
+			<return type="void" />
+			<param index="0" name="instance" type="RID" />
+			<param index="1" name="scale" type="float" />
+			<description>
+				Sets the largest scale among the instances of the MultiMesh the instance draws. Equivalent to [member MultiMeshInstance3D.lod_record_scale].
+			</description>
+		</method>
 		<method name="instance_geometry_set_material_overlay">
 			<return type="void" />
 			<param index="0" name="instance" type="RID" />
@@ -2756,6 +2764,15 @@
 				Sets parts of [param mesh]: multimeshes whose instances are placed in the mesh's own space, such as the leafy shoots of a tree or the leaves of a plant built from a few shared shapes (an assembly). Every instance of the mesh draws its parts with its own transform, layers, visibility, shadow casting, visibility range, level of detail bias and instance shader parameters, in raster and in the path tracer, without extra nodes. A multimesh of the mesh draws its parts under each of its instances: every instance draws every part instance, in one draw per part that is culled and given its level of detail per instance on the GPU (Forward+ only; the Mobile and Compatibility renderers draw parts of mesh instances only). A part shader reads the instance that owns it with the vertex built-ins [code]ASSEMBLY_MATRIX[/code] (the owner's transform, times its multimesh instance's) and [code]ASSEMBLY_CUSTOM[/code] (that multimesh instance's custom data), since a part's [code]MODEL_MATRIX[/code] includes its own part instance's transform and [code]INSTANCE_CUSTOM[/code] is the part instance's. Instance shader parameters set on the owner are passed to its parts as well. The mesh's bounds include its parts' as they are when this is called, so set the parts after their instances. For the path tracer, set each part multimesh with [method multimesh_set_rt_merged] so all instances of the mesh share one baked structure per part. An empty array removes the parts.
 			</description>
 		</method>
+		<method name="mesh_set_parts_ray_cards">
+			<return type="void" />
+			<param index="0" name="mesh" type="RID" />
+			<param index="1" name="cards" type="RID" />
+			<param index="2" name="error" type="float" />
+			<description>
+				Sets [param cards], a multimesh placed in the mesh's space like a part, as what the path tracer traces in place of every part of [param mesh] (see [method mesh_set_parts]) for each instance of a multimesh of the mesh where [param error] passes the test of [method mesh_set_parts_ray_planes] and the planes' own error does not: the level between a plant's parts and its planes, such as crossed alpha-scissor cards in each of a tree of boxes over its leaves. Raster never draws it. Taken under the same conditions as the planes, with [code]rendering/pathtracing/mesh_lod_ray_cards[/code] on. An invalid [param cards] or an [param error] of 0 removes them.
+			</description>
+		</method>
 		<method name="mesh_set_parts_ray_planes">
 			<return type="void" />
 			<param index="0" name="mesh" type="RID" />
@@ -2763,6 +2780,14 @@
 			<param index="2" name="error" type="float" />
 			<description>
 				Sets [param planes], a multimesh placed in the mesh's space like a part, as what the path tracer traces in place of every part of [param mesh] (see [method mesh_set_parts]) for each instance of a multimesh of the mesh where [param error], in the mesh's units and scaled by the instance, is under four times the mesh LOD threshold in pixels (Forward+): the last level of detail of a plant, such as three crossed alpha-scissor planes of its crown, whose opacity micromaps then do the alpha test (van Antwerpen et al., "Real-time Path Tracing of Massive Dynamic Foliage", 2026). Raster never draws it. The path tracer takes the planes only with its mesh levels of detail on ([code]rendering/pathtracing/mesh_lod[/code] and [code]rendering/pathtracing/mesh_lod_ray_planes[/code]), never while the other parts are captured (wind), nor when the mesh LOD threshold is 0 or the camera is orthogonal. An invalid [param planes] or an [param error] of 0 removes them.
+			</description>
+		</method>
+		<method name="mesh_set_rt_bone_parts">
+			<return type="void" />
+			<param index="0" name="mesh" type="RID" />
+			<param index="1" name="enable" type="bool" />
+			<description>
+				If [param enable] is [code]true[/code], the path tracer may trace the mesh's skinned surfaces as rigid bone parts: each triangle goes to the bone carrying most of its vertices' weight, every part is traced from one acceleration structure in the bind pose shared by all instances, and a [MultiMesh] instance with bones ([member MultiMesh.bones_per_instance]) places each part at its bone's pose, so a swaying instance needs no per-frame capture. The nearest instances, where a rigid joint could open by a pixel, are still captured skinned. Raster drawing is unchanged.
 			</description>
 		</method>
 		<method name="mesh_set_parts_thinning">
@@ -3215,7 +3240,7 @@
 			<param index="3" name="clips" type="PackedFloat32Array" />
 			<param index="4" name="bounds" type="AABB" />
 			<description>
-				Gives a MultiMesh baked bone animation for animated crowds (see [BakedBoneAnimation] for the layout of [param frames] and [param clips]; [param bounds] holds the mesh in every baked pose). Then set its instances with [method multimesh_set_animated_instances]. A [param bone_count] of [code]0[/code] removes the animation. Forward+ and Mobile renderers only.
+				Gives a MultiMesh baked bone animation for animated crowds (see [BakedBoneAnimation] for the layout of [param frames] and [param clips]; [param bounds] holds the mesh in every baked pose). Then set its instances with [method multimesh_set_animated_instances]. A [param bone_count] of [code]0[/code] removes the animation.
 			</description>
 		</method>
 		<method name="multimesh_set_bones_per_instance">
@@ -3316,6 +3341,23 @@
 			<param index="1" name="merged" type="bool" />
 			<description>
 				If [code]true[/code], the path tracer bakes all instances of [param multimesh] into one structure even above [member ProjectSettings.rendering/pathtracing/multimesh_merged_blas_max_triangles], and every node drawing the multimesh shares it as one top-level entry. Use it for a multimesh of many parts that make up one object drawn many times, such as the leafy shoots of a tree variant: as separate entries, each copy of the object would add every part. [method multimesh_set_rt_instanced] takes precedence.
+			</description>
+		</method>
+		<method name="multimesh_set_rt_bone_part_error">
+			<return type="void" />
+			<param index="0" name="multimesh" type="RID" />
+			<param index="1" name="metres" type="float" />
+			<description>
+				Sets how wide, in metres, a joint of the multimesh's plants opens at most in their current poses when the path tracer traces them as rigid bone parts (see [method mesh_set_rt_bone_parts]): a bone's wood radius times its turn from its parent's, plus whatever its material moves a vertex that the parts do not carry. A plant whose opening looks under half a pixel is traced as posed parts instead of a per-plant capture. A negative value (the default) means unknown: only plants that rest for the capture budget are posed.
+			</description>
+		</method>
+		<method name="multimesh_set_rt_bone_merges">
+			<return type="void" />
+			<param index="0" name="multimesh" type="RID" />
+			<param index="1" name="representatives" type="PackedInt32Array" />
+			<param index="2" name="errors" type="PackedFloat32Array" />
+			<description>
+				Sets merge levels for the path tracer's rigid bone parts of the multimesh's plants (see [method mesh_set_rt_bone_parts]), used when [member ProjectSettings.rendering/pathtracing/bone_part_merge] is on. [param representatives] holds, for each level in turn, the bone each bone is posed by at that level (the bone it merged into, or itself); parts posed by the same bone are traced as one structure, so a plant needs fewer top-level entries. [param errors] holds, per level, the furthest any vertex of the multimesh's plants moves from its own pose at that level, in metres (a negative value: unknown, never taken). A plant takes the coarsest level whose error looks under the motion rest's pixel bound, and blends its parts toward the next level's poses before it switches. An empty [param errors] removes the levels.
 			</description>
 		</method>
 		<method name="multimesh_set_rt_offscreen_cull">

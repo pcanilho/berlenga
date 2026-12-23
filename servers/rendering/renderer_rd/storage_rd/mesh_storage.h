@@ -117,7 +117,6 @@ public:
 		uint32_t card_clusters = 0;
 	};
 
-
 	enum DefaultRDBuffer {
 		DEFAULT_RD_BUFFER_VERTEX,
 		DEFAULT_RD_BUFFER_NORMAL,
@@ -201,6 +200,12 @@ private:
 			uint32_t index_buffer_size = 0;
 			RID index_array;
 			uint32_t index_count = 0;
+
+			// mesh_set_rt_bone_parts(): the surface's triangles grouped by the bone that carries most of their weight,
+			// for the path tracer's rigid bone parts (docs/ideas/rigid-part-trees.md). The index buffer holds the same
+			// indices, in the index buffer's format, reordered part by part; each part is (bone, first index, count).
+			RID rt_bone_part_index_buffer;
+			LocalVector<Vector3i> rt_bone_parts;
 
 			struct LOD {
 				float edge_length = 0.0;
@@ -308,8 +313,14 @@ private:
 		uint32_t parts_thin_step = 0; // mesh_set_parts_thinning(): 0 none, 1-3 keep 3/4, 1/2, 3/8 per level
 		RID ray_planes; // mesh_set_parts_ray_planes(): the part MultiMesh the path tracer draws in place of far parts
 		float ray_planes_error = 0.0f; // Its error in mesh units, tested as a level's edge length is (ray_planes_take())
+		RID ray_cards; // mesh_set_parts_ray_cards(): the part MultiMesh the path tracer draws in place of parts nearer the planes
+		float ray_cards_error = 0.0f; // Its error, tested alike
 		// No cluster LOD hierarchy (step 5c) for this mesh's surfaces (mesh_set_cluster_lod()).
 		bool cluster_lod_off = false;
+		// No clusters at all for surfaces added from now on (mesh_set_no_clusters()).
+		bool clusters_off = false;
+		// Bone parts for the path tracer on every skinned surface (mesh_set_rt_bone_parts()).
+		bool rt_bone_parts = false;
 		// mesh_set_cluster_lod(true) was called: the hierarchy holds for materials that move the vertices too
 		// (mesh_surface_cluster_lod_holds()).
 		bool cluster_lod_asked = false;
@@ -456,6 +467,11 @@ private:
 		bool rt_instanced = false; // Path tracing: one TLAS entry per record even under the merged BLAS triangle cap.
 		bool rt_merged = false; // Path tracing: one merged BLAS of all records even over the cap (multimesh_set_rt_merged).
 		float rt_offscreen_cull = 0.0f; // Path tracing, rt_instanced: records outside the view under this angle (degrees) are left out; 0 off.
+		float rt_bone_part_error = -1.0f; // multimesh_set_rt_bone_part_error(): metres, -1 unknown.
+		// multimesh_set_rt_bone_merges(): per merge level, each bone's representative (levels x bones), and per level the
+		// most any plant's vertex moves off its own pose there (metres). Empty: no merges.
+		LocalVector<int32_t> rt_bone_merge_reps;
+		LocalVector<float> rt_bone_merge_errors;
 		uint64_t records_version = 0; // Bumped with every DEPENDENCY_CHANGED_MULTIMESH_DATA, motion vectors or not.
 		// multimesh_mark_buffer_rd_changed(): one GPU->CPU copy of the records in flight at a time.
 		uint32_t rd_readback_ticket = 0; // Bumped by every allocation and every readback issued.
@@ -677,6 +693,22 @@ public:
 	virtual void mesh_set_custom_aabb(RID p_mesh, const AABB &p_aabb) override;
 	virtual AABB mesh_get_custom_aabb(RID p_mesh) const override;
 	virtual void mesh_set_cluster_lod(RID p_mesh, bool p_enable) override;
+	// Renderer-internal meshes the GPU writes (a path tracer dice mesh): their arrays are zeros when added, so a
+	// cluster build would cluster nothing, and on a small CPU it holds the low-priority workers pipeline compiles wait on.
+	void mesh_set_no_clusters(RID p_mesh);
+	// The path tracer may trace this mesh's skinned surfaces as rigid bone parts, one shared BLAS per part posed by its
+	// bone (docs/ideas/rigid-part-trees.md): each triangle goes to the bone with the largest summed weight over its
+	// vertices. Existing surfaces are grouped from a read-back of their buffers, surfaces added later as they come.
+	virtual void mesh_set_rt_bone_parts(RID p_mesh, bool p_enable) override;
+	// The surface's bone parts (mesh_set_rt_bone_parts()): the reordered index buffer and its parts (bone, first
+	// index, index count); RID() and no parts when it has none.
+	_FORCE_INLINE_ RID mesh_surface_get_rt_bone_parts(void *p_surface, const Vector3i *&r_parts, uint32_t &r_count) const {
+		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
+		r_parts = s->rt_bone_parts.ptr();
+		r_count = s->rt_bone_parts.size();
+		return s->rt_bone_part_index_buffer;
+	}
+	static void group_rt_bone_parts(const uint8_t *p_skin, uint32_t p_skin_stride, bool p_eight_weights, const uint8_t *p_indices, uint32_t p_index_count, bool p_index_16, Vector<uint8_t> &r_indices, LocalVector<Vector3i> &r_parts);
 	virtual void mesh_set_cluster_foliage(RID p_mesh, bool p_enable) override;
 	virtual void mesh_set_cluster_foliage_cards(RID p_mesh, float p_reach, float p_min_rank) override;
 	virtual PackedStringArray mesh_bake_geometry_pages(RID p_mesh, const String &p_dir) override;
@@ -712,6 +744,9 @@ public:
 	virtual void mesh_set_parts_ray_planes(RID p_mesh, RID p_planes, float p_error) override;
 	// The MultiMesh of the mesh's parts' far planes, and in r_error their error (mesh_set_parts_ray_planes()); RID() for none.
 	RID mesh_get_parts_ray_planes(RID p_mesh, float &r_error) const;
+	virtual void mesh_set_parts_ray_cards(RID p_mesh, RID p_cards, float p_error) override;
+	// The same for the cards (mesh_set_parts_ray_cards()), the level before the planes.
+	RID mesh_get_parts_ray_cards(RID p_mesh, float &r_error) const;
 	// Whether a record of a mesh whose parts have far planes takes the planes in place of its parts: the planes' error,
 	// scaled by the record as a level's edge length is (mesh_surface_get_lod()), against the screen-space threshold times
 	// RAY_PLANES_PIXELS. The record's parts and its planes test it alike, so exactly one of them traces it.
@@ -724,6 +759,13 @@ public:
 	// tolerance, as the far planes and the paper's instance merging (NVIDIA, massive dynamic foliage, HPG 2026).
 	static _FORCE_INLINE_ bool motion_rests(float p_bound, float p_lod_bias, float p_distance_threshold, float p_mesh_lod_threshold) {
 		return p_bound >= 0.0f && p_mesh_lod_threshold > 0.0f && p_bound * p_lod_bias <= p_distance_threshold * p_mesh_lod_threshold * RAY_PLANES_PIXELS;
+	}
+	// Whether a plant whose joints open at most p_error metres as rigid bone parts (multimesh_set_rt_bone_part_error())
+	// is posed as parts rather than captured: the opening under half a pixel, the motion test's screen model
+	// (docs/ideas/rigid-part-trees.md).
+	static constexpr float BONE_PARTS_PIXELS = 0.5f;
+	static _FORCE_INLINE_ bool bone_parts_take(float p_error, float p_lod_bias, float p_distance_threshold, float p_mesh_lod_threshold) {
+		return p_error >= 0.0f && p_mesh_lod_threshold > 0.0f && p_error * p_lod_bias <= p_distance_threshold * p_mesh_lod_threshold * BONE_PARTS_PIXELS;
 	}
 	AABB _mesh_get_own_aabb(RID p_mesh, RID p_skeleton);
 	// The rest pose's box, without the custom AABB a vertex-moving shader's owner declares (mesh_get_aabb() returns that
@@ -1474,9 +1516,42 @@ public:
 		return mm->data_cache.is_empty() ? nullptr : mm->data_cache.ptr();
 	}
 
+	_FORCE_INLINE_ bool multimesh_is_animated(RID p_multimesh) const {
+		const MultiMesh *mm = multimesh_owner.get_or_null(p_multimesh);
+		return mm && mm->animation;
+	}
+
+	// Baked bone animation whose clock runs: every frame differs, as with a shader that uses TIME.
+	_FORCE_INLINE_ bool multimesh_is_animation_playing(RID p_multimesh) const {
+		const MultiMesh *mm = multimesh_owner.get_or_null(p_multimesh);
+		return mm && mm->animation && mm->animation->speed != 0.0f && mm->animation->instance_count > 0;
+	}
+
 	_FORCE_INLINE_ uint32_t multimesh_bones_per_instance(RID p_multimesh) const {
 		MultiMesh *mm = multimesh_owner.get_or_null(p_multimesh);
 		return mm ? mm->bones_per_instance : 1;
+	}
+
+	virtual void multimesh_set_rt_bone_part_error(RID p_multimesh, float p_metres) override;
+	// The widest a joint of its plants opens when traced as rigid bone parts (multimesh_set_rt_bone_part_error()); -1
+	// unknown.
+	_FORCE_INLINE_ float multimesh_rt_bone_part_error(RID p_multimesh) const {
+		MultiMesh *mm = multimesh_owner.get_or_null(p_multimesh);
+		return mm ? mm->rt_bone_part_error : -1.0f;
+	}
+	virtual void multimesh_set_rt_bone_merges(RID p_multimesh, const PackedInt32Array &p_representatives, const PackedFloat32Array &p_errors) override;
+	// Its plants' bone merge levels (multimesh_set_rt_bone_merges()): the level count, the bones a level, each level's
+	// representatives (levels x bones, level-major) and errors (metres). 0 levels when there are none.
+	_FORCE_INLINE_ uint32_t multimesh_rt_bone_merges(RID p_multimesh, const int32_t *&r_representatives, const float *&r_errors, uint32_t &r_bones) const {
+		MultiMesh *mm = multimesh_owner.get_or_null(p_multimesh);
+		if (!mm || mm->rt_bone_merge_errors.is_empty()) {
+			return 0;
+		}
+		const uint32_t levels = mm->rt_bone_merge_errors.size();
+		r_bones = mm->rt_bone_merge_reps.size() / levels;
+		r_representatives = mm->rt_bone_merge_reps.ptr();
+		r_errors = mm->rt_bone_merge_errors.ptr();
+		return r_bones > 0 ? levels : 0;
 	}
 
 	_FORCE_INLINE_ float multimesh_rt_offscreen_cull(RID p_multimesh) const {

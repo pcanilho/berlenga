@@ -193,3 +193,315 @@ Expected, from Valence's numbers:
 - NVIDIA, *UE 5.4 Raytracing Guideline* (2024); Epic, *Ray Tracing Performance Guide in
   Unreal Engine*.
 - Maven Kim, *Interactive Moana, part 2*, 9 Nov 2025.
+
+## Stage C: one retained instance model for every kind (22 Dec, design)
+
+Paulo, 22 Dec: "Make sure that we fix this right. We have been having similar issues often." Per-frame CPU rebuilds
+keep coming back (open world 8 Nov, tet cages 22 Dec, now the meadow's MultiMeshes), each time for a kind that stage A
+left on the per-frame path. So stage C is not one more kind given a slot: it makes the slot the only path, for every
+kind, with dependency tracking that says when a kept slot is stale, and a Precheck gate that fails when steady-state
+work per frame climbs again.
+
+### Why
+
+A12 (f755e83f) bamboo meadow PT, 2560x1440, still camera: the frame is 103 ms at render scale 0.67 and 105 ms at
+0.33, so pixels don't bound it. `BERLENGA_TLAS_CPU_STATS=60` puts 76 ms of it in the render thread's TLAS fill:
+MultiMesh step 28.9 ms, gather 17.3, geometry rows 21.3 (962 k rows uploaded whole every frame), AS recording 6.6,
+cages 1.6. Slots kept: 4 of about 12,000 written each frame.
+
+On the lavapipe grass bench (`RT_TLAS_KEEP`), 2,370 of 2,374 listed instances are MultiMeshes and none has a slot.
+Stage A gives slots only to MultiMeshes whose copies the CPU writes. A MultiMesh that is captured (wind), merged into
+one BLAS, rested on rest variants, cut into tet cages or written by the GPU record pass (`gpu_tlas_records`) is
+gathered and expanded again every frame: about 3 µs per instance in `_gather_mm_surfaces()` and its expansion in
+`add_multimesh_surfaces()`, with all its rows pushed and uploaded again.
+
+### What shipped engines and the 2025-2026 work do
+
+- **Unreal Engine 5** (5.4-5.7 API docs):
+  - Proxies declare how their ray tracing instances behave (`ERayTracingPrimitiveFlags`). `CacheInstances`: the
+    instances are cached and reused while the primitive is clean. `Dynamic`: polled every frame. `ComputeLOD`: the LOD
+    is picked per frame. The three exclude each other.
+  - A change marks the primitive dirty by scope (`EPrimitiveDirtyRayTracingState`: mesh commands and instances, draw
+    in game, lighting channels), and only dirty primitives are cached again.
+  - GPU Scene keeps every primitive's and instance's data on the GPU and uploads only what is marked dirty
+    (`FPrimitiveSceneInfo::MarkGPUStateDirty`).
+  - The TLAS itself is still rebuilt every frame from the instance list (Ray Tracing Performance Guide). The
+    render-thread gather (`GatherRayTracingWorldInstances`) is the cost Epic tells users to watch, with a budget of
+    about 100,000 instances after culling for 30 fps on consoles.
+  - Lesson for us: cached by default, per-frame only by declared exception, and invalidation pushed by the thing that
+    changed, not found by comparing every frame.
+- **NVIDIA, *Real-time Path Tracing of Massive Dynamic Foliage*** (van Antwerpen, Gautron, Biddulph, Kubisch,
+  Schmid, Stich; ACM, 2026; DOI 10.1145/3820021) and its sample `vk_forest_ray_tracing`:
+  - All plant state stays in persistent GPU item slots. The write pass (`forest_6_write_instances.comp.glsl`) sorts
+    each slot into one of seven paths: inactive, removal, invalid, three skip paths (only pixel counters are touched
+    for plants that didn't move, animate or change bounds), and a full write.
+  - Only full writes emit PTLAS write records. A partition that got a new index forces its plants onto the write path.
+  - The CPU records a fixed set of dispatches per frame, whatever the plant count.
+- **Microsoft DXR partitioned TLAS** (DirectX blog, preview):
+  - An instance has a stable index. Records that aren't written stay as they were.
+  - `WRITE_INSTANCE` writes a transform or partition. `UPDATE_INSTANCE` swaps only the BLAS and hit group (a LOD
+    switch). `TRANSLATE_PARTITION` moves an origin.
+  - The build cost follows what changed, not the scene size.
+- **Assassin's Creed Shadows** (SIGGRAPH 2025 Advances):
+  - The BVH persists, with instances added and removed as they stream, and only dynamic objects get transform
+    updates.
+  - The TLAS is rebuilt every frame on the async queue: about 30,000 instances on Series X.
+  - Culling is time-sliced over about a second.
+- **Valence** (stage A sources): per-instance slot shadows, rows in slot-indexed buffers, and a scatter of changed
+  rows. CPU p50 went from 23.9 to 0.15 ms on 302,801 foliage instances.
+
+Common rule across all of them: an instance's contribution is stored, and the frame touches only instances that
+something marked changed. Per-frame work is a declared exception (animation on the GPU, LOD on the GPU), not the
+default.
+
+### What we have, and why it keeps breaking
+
+- Stage A's slot holds CPU-written TLAS entries and geometry rows. Its keep test is the instance's `rt_generation`,
+  the LOD camera margin and the materials.
+- Anything the slot can't describe falls to the per-frame path, which is correct, so nothing fails. It just gets
+  slower:
+  - GPU record jobs and tet cage jobs, whose record block positions are allocated afresh every frame.
+  - Merged MultiMesh entries, captures, rest variants and dice records, whose state lives outside the instance.
+- Each new feature added another per-frame kind. The tet cage rows (+48 ms on A9) and this meadow are the same
+  failure: no tool notices when steady-state work grows.
+
+### What to build
+
+**1. The slot holds everything an instance puts in the frame.** A slot's payload is:
+- CPU TLAS entries, as today.
+- Geometry rows, motion and emissive candidates, as today.
+- GPU record jobs (`MMRecordJob`) and tet cage jobs (`CageJob`), each with a record range that the slot owns in the
+  record block. That is the same `Range` and `place()` as the TLAS entries, so `record_first` stays put while the
+  slot is kept.
+- The per-frame state each job reads but the slot doesn't own (cull band, LOD camera, `trace_origin`) is already
+  passed in `MMRecordView` and the cage view, not baked into the job.
+- A kept slot's jobs are copied into this frame's job list as stored. That is a memcpy, not a gather. The GPU still
+  writes their records every frame: that is GPU work, about 0.1 ms for the grass bench. Writing only changed records
+  is phase B of the PTLAS port.
+
+**2. Dependencies say when a kept slot is stale.** Everything a payload reads from outside its instance gets an epoch
+in one table (`RTDependencyEpochs`: an id per source, a 32-bit epoch, bumped by the source when what it hands out
+changes). While a payload is produced, the builder records each source it read, as `(id, epoch)` pairs on the slot
+(1-4 for most instances). The keep test is `rt_generation`, then one compare per pair. Sources:
+- **Capture entry:** bumped on a rebuild, on a relocation, or on a change of the records it holds. A refit in place
+  writes the same BLAS at the same address with the same records, so it doesn't bump.
+- **Merged MultiMesh entry:** its BLAS is rebuilt.
+- **Rest set:** ready, or changed.
+- **Record split:** the set of captured and rested records changed.
+- **Opacity micromap:** built for a surface.
+- **Hit group bundle:** a material's hit group became ready (today's `_hit_group_ready()`, which parks a surface as
+  pending).
+- **BLAS relocation serial:** the address words a job holds.
+- **Tet cage level:** the CPU's per-copy level pick changed, from readbacks. `_apply_cage_lod_readbacks` bumps the
+  copy's epoch only when the level moves.
+- **Assembly records buffer** and **dice records:** each owns an epoch.
+- Global inputs stay as stage A has them, as a reset of every slot: global key, origin, caster masks, material scan.
+
+What doesn't fit, such as particles, camera-facing billboards and the cull band's CPU-side picks, stays per frame on
+purpose, by declaration (`RT_KEEP_DYNAMIC_*` reason). The stats line then names it.
+
+**3. Only dirty rows are uploaded.**
+- Per-frame rows shrink to the declared dynamic kinds.
+- `finalize_buffers()` uploads persistent dirty rows in runs, as stage A does for its slots. It no longer uploads the
+  whole 962k-row array.
+
+**4. The gather skips kept MultiMeshes the way it skips kept meshes.** `_open_plan_arena`'s clean test already marks
+kept instances `INSTANCE_PERSISTENT`, before `_gather_mm_surfaces()`. Stage C makes MultiMeshes pass it.
+
+**5. The gate** (`tools/tlas_cpu_gate.py`, in the Precheck memory stage's grass launch, which adds
+`BERLENGA_TLAS_CPU_STATS=20`):
+- From the settled `RT_TLAS_*` lines (no pending surface), it reads:
+  - rows rebuilt per frame (`frame_rows`);
+  - instances written per frame (`per_frame_instances` + `slot_written`);
+  - MultiMesh instances not kept (`RT_TLAS_KEEP` columns 2-8).
+- It fails when any of them is over its budget in `tools/tlas_cpu_budget.json`. These are counts on a fixed scene and
+  fixed frames, so they are exact on any machine: lavapipe's milliseconds aren't trustworthy (lessons 24 and 33), so
+  ms are printed and never judged.
+- The budget is a ratchet. It starts at today's measured counts plus a small margin, so a regression of the cage kind
+  (+370k rows) fails today. Each stage C step lowers it to what that step measured. A change that needs more per-frame
+  work must raise the budget in the same commit, which a reviewer sees.
+- On the 4090, the meadow line of every GPU tree prints the same lines. The grouping thread's `run_batch.ps1` WARNs
+  when steady `frame_rows` is over 2% of the meadow's instance rows.
+
+### Order of work
+
+Each step must keep stills identical (0 px on lavapipe against the per-frame path, same binary, setting off) and
+lowers the gate's budget.
+
+- **C0:** the gate, at today's counts (this commit).
+- **C1:** slot payload with GPU jobs and owned record ranges, the dependency table, and keep for GPU-record
+  MultiMeshes (the grass bench's 2,364 surfaces). Setting `rendering/pathtracing/persistent_instances` covers it: no
+  new switch.
+- **C2:** rested stand-ins, then rest variants and merged MultiMeshes (merged entry and rest set epochs).
+- **C3:** captured surfaces, including assembly parts and record splits (capture epochs, split epochs).
+- **C4:** tet cage jobs (cage level epochs). The rows already follow the level picked since 6b411097.
+
+The grass bench's own split (wind, settled, `RT_TLAS_MM`, 22 Dec) reordered the work after C1. Its MultiMesh step is
+12.5 ms on lavapipe: CPU-expanded copies 6.1 ms (1,555 surfaces, 11,985 copies, nearly all animated tet cages), merges
+4.1 ms (captured and merged stand-ins), GPU record jobs 1.4 ms, rest variant tiles 0.2 ms (195 tiles). So C2 does the
+rested stand-ins first and leaves rest variant tiles for later, and C4 comes before C3.
+- **C5:** dirty-only row upload for all persistent rows, and the per-frame row array cut to declared dynamic kinds.
+  Not built: after C3 the grass bench writes 512 rows a frame (the rest variants and their tiles), and listing them takes
+  0.17 ms of a 14.5 ms fill (39.2 ms with the slots off, same settled frames). What is left there is the driver's
+  build call (7.7 ms on lavapipe), queueing the kept jobs (2.1) and the gather (1.1). The meadow's own split on the 4090
+  says whether any of these is worth a step.
+- **4090:** the meadow line of next-batch-ptlas.md section 11, with RT_TLAS_* lines, frame time and stills against
+  A13.
+
+Expected: the meadow's MultiMesh step (28.9 ms), most of the gather (17.3) and most of finalize (21.3) only run for
+what changed. That is about 60 of the 76 ms on a still camera. It's an estimate until the 4090 line, and the next
+GPU day's split says which kind dominates (lesson 33).
+
+### C1 as built (22 Dec)
+
+- `RTPersistentInstances` slots own a range of GPU record jobs (`jobs`, `job_buffers`, `job_blas`, `job_owner`,
+  `job_live`). `_persistent_store()` moves the jobs an instance queued into its slot, with entries turned into
+  persistent row indices. `_persistent_queue_jobs()` (in `_persistent_finish()`) queues every live slot's jobs again
+  each frame, with entries less `rows_end`, because the record pass adds it. It encodes BLAS address words again when
+  `acceleration_structure_get_relocation_serial()` moves.
+- A slot isn't stored while a job stands in level 0 for a level whose BLAS isn't built yet, or when the instance
+  queued tet cage jobs (C4). A trace-origin shift frees slots holding jobs, so their float node transforms are rebuilt
+  exactly. A freed job BLAS drops its slot, as it does for CPU entries.
+- `RT_TLAS_MM_REFUSE` names the first reason each gathered MultiMesh wasn't stored.
+- Lavapipe, open-world bench, 3,000 objects as MultiMeshes in 64 m tiles, 160x90:
+  - still camera: 964 MultiMeshes kept, rows a frame 2,002 to 73, MultiMesh step 0.91 to 0.04 ms;
+  - `--fly=600 --mmmove=20`: across origin cells with moving records.
+  - Both are 0 px against `persistent_instances` off.
+- Grass bench (wind, settled): 0 of 2,370 kept. `RT_TLAS_MM_REFUSE`: 1,465 rest on rest variants (`waits capture`, the
+  far-rest stand-ins), 905 captured. Those are C2 and C3, so the gate's grass budget is unchanged by C1.
+
+### C2 as built (22 Dec): rested stand-ins
+
+- A captured surface traced from its rest mesh because it rests (`is_rest_surface(surf, true)`: past the rest
+  distance, or out of view past the capture budget's distance) used to refuse its slot (`waits capture`). Now the
+  gather records it in `MMInstanceSurfaces::rest_mask` (bit per position in the surface list), and the slot keeps it
+  (`SLOT_RESTS`, `Slot::rest_mask`).
+- The dependency is checked where the keep test runs, before the capture plan (`_open_plan_arena`'s parallel pass):
+  `slot_rests_hold()` asks again, for each rested surface, whether it still rests and has no capture binding. If the
+  camera turns or the capture budget's distance moves, the slot is written again that same frame, as the gather would
+  write it. A kept instance gets no capture plan, so this check must be exact.
+- Surfaces in view that wait for their first capture (pending) and tiles on rest variants still refuse their slot
+  (`waits capture` and the new `rest variants` column).
+- `RT_TLAS_KEEP` gets a `rest woke` column.
+- Grass bench (wind, settled): 486 MultiMeshes kept (was 0), GPU record rows a frame 3,820 to 952.
+
+### C4 as built (22 Dec): animated tet cages
+
+- A cage copy's job (`CageJob`) goes into the slot with what's needed to queue it again
+  (`RTPersistentInstances::CageJobInfo`: surface, cage, level key, world box, drawn instance, off-view scale).
+- `_persistent_queue_cage_jobs()` queues each kept job every frame:
+  - the corner word from this frame's cage capture (the corners move in the arena every frame);
+  - the level from the read-backs, using only the keys they changed (`cage_lod_changed`, with a cursor for each
+    view; a view that missed changes looks every job up);
+  - the off-view scale, worked out again when the rest view moves;
+  - record offsets after this frame's other records.
+- A MultiMesh going into a slot pushes every level's shared tet rows once, so a level switch changes the job alone.
+  Cage pass index: `entry_base + level offset + tet`.
+- `slot_rests_hold()` also checks that each animated cage's corners are captured this frame and that no other rested
+  surface starts animating. It matches `_collect_cage_captures()`, which runs after it with the same rest view.
+- Moving copies keep their own rows at their picked level (`fixed_level`) and are written again each frame anyway.
+- Origin shifts free slots with cage jobs. `cage_version` is in the global key, so cages landing or going reset all
+  slots.
+- A kept cage is marked used each frame at queue time (`last_used_frame`). Without that, `_evict_cage_surfaces()`
+  freed kept cages after 120 frames, which bumped `cage_version`, reset every slot and left 1,000 surfaces pending.
+- Grass bench, wind, settled (lavapipe): 909 MultiMeshes kept (from 486 with C1 alone), rows a frame 8,629 to 3,668,
+  cage shared rows 2,359 to 223, MultiMesh step 12.5 to about 7 ms. Validation mode: 0 mismatches over 160 frames.
+  Still at frame 160: 0 px against `persistent_instances` off.
+- A rested surface whose tet cage is still building traces its plain mesh, then its cage once it lands, and the keep
+  test can't see it land. So no slot is stored while a cage is pending (`MM_CAGE_PENDING`). The validation mode found
+  this at frame 9 of the grass bench (10 slots).
+  Before the fix, the still at frame 300 differed from slots off in 1 pixel. With it, the still is 0 px at frame 300
+  (past the caches' 120-frame lifetimes).
+
+### C3 as built (23 Dec): merged and captured surfaces
+
+- A slot also holds a MultiMesh's merged surfaces, static or captured: the TLAS entry, its row, and what the bake needs
+  to run again (`MergedInfo`). Transparent ones, record splits, mesh parts, particles, camera-facing billboards and
+  surfaces with records diced on their own stay per frame.
+- The bake still runs every frame, through the same code as the gather's (`_resolve_merged_jobs()`,
+  `_build_merged_mm_blas()`), with this frame's capture, level and micromap. `patch_merged()` then writes the entry
+  only if the BLAS changed, and the row only where the bake's words changed (a capture frame's previous positions, a
+  new level's indices).
+- Captures are still planned for a kept instance (`CLEAN_KEPT_PLANNED`), so it keeps its plan range. Once they are
+  recorded, `slot_captures_hold()` checks that each captured surface has a capture and no other surface got one. If
+  not, the instance is gathered again in the same frame.
+- A resting surface can be merged too (few triangles over all copies), and then takes no cage. The slot names those
+  (`rest_merged_mask`), so the keep test doesn't ask whether their cage corners are captured (it did at first: 73
+  MultiMeshes a frame in the grass bench were written again for nothing).
+- Open, not from the slots: those merged surfaces stand still while the same plant's caged copies sway, and their
+  corners are captured for nothing. Whether a rested surface with a cage should stay unmerged is a cost to measure on
+  the 4090.
+- Grass bench (lavapipe, 160 frames, settled, wind): MultiMeshes kept a frame 909 to 1,855 of 2,370, rows written 3,709 to
+  512, TLAS instances written 1,981 to 0; 0 px against slots off. What stays per frame: 195 tiles on rest variants and
+  the 320 variants themselves.
+- An edited material: MultiMesh rows had no material slot, so a kept MultiMesh went on with the old parameters after an
+  edit (since stage A, for expanded ones). The rows name their material now, and `can_keep()` refuses them that frame.
+- Found after C4 was pushed (0c00d1b7): slots that held cage jobs and no GPU record job never queued them again
+  (`_persistent_queue_jobs()` returned first), so every caged copy left the path tracer after its first frame. Every
+  bench had both kinds, and validation mode writes each slot again, so neither saw it. `docs/bench/persistent_mm
+  --scene=cages` has caged copies alone.
+- `docs/bench/persistent_mm` covers these in about a minute: merged, expanded and captured MultiMeshes with edited
+  materials, one hidden and shown again, and a moved camera. 0 px against slots off, 0 mismatches. The Precheck's smoke
+  stage runs both scenes with the slots on and off and fails on any differing pixel. The scene starts only when path
+  tracing is ready, in a new viewport state and without the automatic switch to inline shadow rays: with an empty shader
+  cache the first launch used to differ from the later ones (141 and 221 px), as the frames that compiles take were
+  counted. The grass bench has the same dependency, so its pairs need a warm cache on both sides.
+- After the merge with main (shadow roulette on by default), grass stills with slots on and off differ in 379 of 14,400
+  pixels at frame 160, though each side repeats exactly: the roulette's draw hashes the TLAS instance index, and slots
+  give copies other indices. With `shadow_transmittance_roulette` 0 on both sides: 0 px, and 0 mismatches in
+  validation mode with it on. So on/off stills need the roulette off; `docs/bench/persistent_mm` sets that.
+
+### Captured merges are copies (22 Dec)
+
+The `RT_TLAS_MERGE` line splits `_build_merged_mm_blas()`. On the grass bench (wind, settled, lavapipe), there are
+2,332 calls a frame. 273 rebake. Recording those 273 merge dispatches took 3.4 of the 3.9 ms, mostly a descriptor
+set per dispatch. Every one was a captured merge. That merge only copies: `copy_captured()` writes each word of the
+merged vertex buffer from the capture's word at the same place. So a captured rebake is now one `buffer_copy` from
+the capture arena, recorded after the merge compute list (`flush_merged_capture_copies()`). The merged buffer's
+bytes are the same, so the image is too (slots off at frame 300: 0 px against the dispatch). Merge step 5.3 to
+1.4 ms, MultiMesh step 6.3 to 3.2 ms a frame. Merges that transform vertices still dispatch. Unity's batched compute
+skinning cuts per-renderer dispatches for the same reason.
+
+### The builder's lists keep their storage (23 Dec)
+
+The builder's per-surface lists (`pending_mm_surfaces` and five others) grew from empty every frame. With thousands of
+surfaces, each growth copies the list and touches fresh pages. `RTTlasScratch` now holds them between builds, and gives
+the memory back when 300 builds in a row used less than a quarter of it. 20,000 MultiMeshes with slots off (lavapipe,
+one launch a side, four samples each): gather 12.4-16.3 to 6.6-8.7 ms. The stills are identical. With slots on the
+same lists are filled by the merged surfaces of the kept slots, and the MultiMesh step went from 14.0-17.2 to 9.6-12.7 ms.
+
+### Moved BLASes (23 Dec, found on a 4090)
+
+Kept GPU record jobs hold BLAS addresses, encoded again whenever compaction moves a BLAS. That encode was given no hit
+group range, so it failed, and each job kept address 0: the copies left the path tracer until their slot was written again
+(since C1, 5593000c). A path traced meadow measured on such a build is void: it traced less than the scene.
+
+No cloud check saw it, because on lavapipe no BLAS gets smaller when compacted, so none moves.
+`RD_BLAS_COMPACTION_MOVE_ALL=1` forces the moves. The Precheck's slot smoke now sets it and fails on any `ERROR:` line,
+and the mixed scene of `docs/bench/persistent_mm` ends with a mesh that joins after the last edit, whose move makes every
+kept slot encode again. Old code: 5 errors, 232 pixels. Fixed: none. `docs/bench/record_lod` with GPU records and a moving
+camera: 471 pixels before, 0 after. A slot whose BLAS can't be encoded is now dropped and written again.
+
+### Checking a step: `BERLENGA_PERSISTENT_VALIDATE=1`
+
+In this dev mode no slot is kept. Each slot that would have been kept is written again by the gather, and
+`_persistent_validate()` compares the result with what the slot held: TLAS entries, rows (word by word), material
+slots, GPU jobs and cage jobs. The per-frame words patched at queue time are left out of the comparison. The first
+difference is printed as an `RT_PERSISTENT_MISMATCH` line. It catches dependencies the keep test misses in slot
+contents. Side effects that a kept slot skips, such as cache use marks, need the pixel A/B against
+`persistent_instances` off, run past the caches' 120-frame lifetimes.
+
+## Sources (stage C)
+
+- Unity, Batched Compute Skinning (Skinned Mesh Renderer mode, released):
+  https://activation.unity3d.com/roadmap/1969-batched-compute-skinning
+
+- Epic, `ERayTracingPrimitiveFlags` and `EPrimitiveDirtyRayTracingState` (UE 5 API reference), `FPrimitiveSceneInfo`
+  (`MarkGPUStateDirty`), *Ray Tracing Performance Guide in Unreal Engine*.
+- D. van Antwerpen, P. Gautron, E. Biddulph, C. Kubisch, J. Schmid, M. Stich, *Real-time Path Tracing of Massive
+  Dynamic Foliage*, ACM 2026, DOI 10.1145/3820021; nvpro-samples/vk_forest_ray_tracing,
+  `shaders/forest/forest_6_write_instances.comp.glsl`.
+- Microsoft DirectX blog, *Raytracing: Clustered Geometry, Partitioned TLAS, Indirect Acceleration Structure Builds*
+  (preview).
+- L. Leblanc, M. Conte, *Ray Tracing the World of Assassin's Creed Shadows*, SIGGRAPH 2025 Advances in Real-Time
+  Rendering.

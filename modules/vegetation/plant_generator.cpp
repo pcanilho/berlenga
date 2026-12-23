@@ -47,6 +47,8 @@
 #include "modules/weather/weather_map_3d.h"
 #include "modules/world/world_contracts.h"
 
+#include <ommlod.h>
+
 static const float GOLDEN_ANGLE = 2.39996323f; // 137.5 degrees, Vogel (1979).
 
 // Frame for an organ growing along p_forward: z forward, y its upper face, x across.
@@ -155,7 +157,11 @@ void PlantGenerator::_add_leaf(Surface p_surface, const Transform3D &p_base, con
 		const float low = 1.0f - CLAMP(p_wind_base, 0.0f, 1.0f);
 		age = wr() < leaf_wear * 0.3f * (0.3f + 0.7f * low) ? Math::lerp(0.2f, 0.9f, wr()) : 0.0f;
 		if (narrow) {
-			dieback = wr() < leaf_wear * 0.6f ? Math::lerp(0.05f, 0.35f, wr() * wr()) : 0.0f;
+			if (wr() < leaf_wear * 0.6f) {
+				const float draw_a = wr();
+				const float draw_b = wr();
+				dieback = Math::lerp(0.05f, 0.35f, draw_a * draw_b);
+			}
 		} else if (wr() < leaf_wear * 0.55f && p_leaf.length > 0.04f && p_leaf.width > 0.015f) {
 			// Only on leaves big enough to show a bite: the extra rows cost triangles.
 			// About 7% of the leaf area of temperate plants goes to insects (Kozlov et al. 2015),
@@ -248,6 +254,11 @@ Transform3D PlantGenerator::_add_stem(const Transform3D &p_base, float p_length,
 	const int sides = 5;
 	const int n = MAX(p_segments, 1);
 	const int first = b.verts.size();
+	Builder::Tube tube;
+	tube.first_vertex = first;
+	tube.rings = n + 1;
+	tube.sides = sides;
+	tube.first_index = b.indices.size();
 	Basis f = p_base.basis.orthonormalized();
 	Vector3 p = p_base.origin;
 	for (int i = 0; i <= n; i++) {
@@ -275,6 +286,8 @@ Transform3D PlantGenerator::_add_stem(const Transform3D &p_base, float p_length,
 			b.indices.append_array(PackedInt32Array({ a, c, a + sides, c, c + sides, a + sides }));
 		}
 	}
+	tube.index_count = b.indices.size() - tube.first_index;
+	b.tubes.push_back(tube);
 	_tag_organ(b);
 	plant_height = MAX(plant_height, p.y);
 	return Transform3D(f, p);
@@ -1356,7 +1369,11 @@ void PlantGenerator::_build_dandelion() {
 		if (bloom == BLOOM_NONE) {
 			continue;
 		}
-		const Transform3D top = _add_stem(stem_base(_rand(0.0f, Math::TAU), _rand(1.3f, 1.5f)), _rand(0.16f, 0.3f), 0.0025f, 0.002f, _rand(-0.25f, 0.25f), 6, 0.0f);
+		const float draw_1 = _rand(-0.25f, 0.25f);
+		const float draw_2 = _rand(0.16f, 0.3f);
+		const float draw_3 = _rand(1.3f, 1.5f);
+		const float draw_4 = _rand(0.0f, Math::TAU);
+		const Transform3D top = _add_stem(stem_base(draw_4, draw_3), draw_2, 0.0025f, 0.002f, draw_1, 6, 0.0f);
 		if (bloom == BLOOM_SEED) {
 			// The clock: achenes on a small receptacle, each a long beak ending in a parachute of
 			// fine pappus hairs, a ball about 3.5 cm across (achenes on a Fibonacci sphere).
@@ -1416,7 +1433,11 @@ void PlantGenerator::_build_plantain() {
 	}
 	const int stalks = int(_rand(2.0f, 5.0f));
 	for (int s = 0; s < stalks; s++) {
-		const Transform3D top = _add_stem(stem_base(_rand(0.0f, Math::TAU), _rand(1.25f, 1.5f)), _rand(0.22f, 0.4f), 0.0018f, 0.0014f, _rand(-0.2f, 0.2f), 6, 0.0f);
+		const float draw_1 = _rand(-0.2f, 0.2f);
+		const float draw_2 = _rand(0.22f, 0.4f);
+		const float draw_3 = _rand(1.25f, 1.5f);
+		const float draw_4 = _rand(0.0f, Math::TAU);
+		const Transform3D top = _add_stem(stem_base(draw_4, draw_3), draw_2, 0.0018f, 0.0014f, draw_1, 6, 0.0f);
 		// The flower spike: a short dark cylinder with a ring of pale stamens.
 		const Transform3D spike = _add_stem(top, 0.025f, 0.0045f, 0.0035f, 0.0f, 2, 1.0f, SURFACE_CENTRE);
 		Leaf st;
@@ -1438,10 +1459,16 @@ void PlantGenerator::_build_clover() {
 	// leaflets; sometimes a globe flower head (a "phi-ball": florets on a Fibonacci sphere).
 	const int petioles = int(_rand(4.0f, 9.0f));
 	for (int i = 0; i < petioles; i++) {
-		const Vector3 at(_rand(-0.04f, 0.04f), 0.0f, _rand(-0.04f, 0.04f));
-		Transform3D base = stem_base(_rand(0.0f, Math::TAU), _rand(1.0f, 1.4f));
+		const float draw_1 = _rand(-0.04f, 0.04f);
+		const float draw_2 = _rand(-0.04f, 0.04f);
+		const Vector3 at(draw_2, 0.0f, draw_1);
+		const float draw_3 = _rand(1.0f, 1.4f);
+		const float draw_4 = _rand(0.0f, Math::TAU);
+		Transform3D base = stem_base(draw_4, draw_3);
 		base.origin = at;
-		const Transform3D top = _add_stem(base, _rand(0.04f, 0.11f), 0.0012f, 0.001f, _rand(0.2f, 0.7f), 4, 0.0f);
+		const float draw_5 = _rand(0.2f, 0.7f);
+		const float draw_6 = _rand(0.04f, 0.11f);
+		const Transform3D top = _add_stem(base, draw_6, 0.0012f, 0.001f, draw_5, 4, 0.0f);
 		const float spin = _rand(0.0f, Math::TAU);
 		Leaf l;
 		l.shape = LEAF_ROUND;
@@ -1459,7 +1486,10 @@ void PlantGenerator::_build_clover() {
 	if (bloom != BLOOM_NONE) {
 		// Spent florets turn brown and hang down around the pods.
 		const Color tint = bloom == BLOOM_SEED ? Color(0.55f, 0.45f, 0.32f) : Color(1, 1, 1);
-		const Transform3D top = _add_stem(stem_base(_rand(0.0f, Math::TAU), _rand(1.3f, 1.5f)), _rand(0.09f, 0.15f), 0.0012f, 0.001f, 0.0f, 4, 0.0f);
+		const float draw_7 = _rand(0.09f, 0.15f);
+		const float draw_8 = _rand(1.3f, 1.5f);
+		const float draw_9 = _rand(0.0f, Math::TAU);
+		const Transform3D top = _add_stem(stem_base(draw_9, draw_8), draw_7, 0.0012f, 0.001f, 0.0f, 4, 0.0f);
 		Leaf fl;
 		fl.shape = LEAF_LINEAR;
 		fl.length = 0.007f;
@@ -1556,12 +1586,20 @@ void PlantGenerator::_build_sedge() {
 		l.bend = _rand(0.6f, 1.8f);
 		l.twist = _rand(-0.8f, 0.8f);
 		l.segments = 8;
-		const Vector3 at(_rand(-0.015f, 0.015f), 0.0f, _rand(-0.015f, 0.015f));
-		_add_leaf(SURFACE_LEAF, Transform3D(organ_frame(polar_dir(_rand(0.0f, Math::TAU), _rand(1.0f, 1.45f)), Vector3(0, 1, 0)), at), l, 0.0f, 0.85f);
+		const float draw_1 = _rand(-0.015f, 0.015f);
+		const float draw_2 = _rand(-0.015f, 0.015f);
+		const Vector3 at(draw_2, 0.0f, draw_1);
+		const float draw_3 = _rand(1.0f, 1.45f);
+		const float draw_4 = _rand(0.0f, Math::TAU);
+		_add_leaf(SURFACE_LEAF, Transform3D(organ_frame(polar_dir(draw_4, draw_3), Vector3(0, 1, 0)), at), l, 0.0f, 0.85f);
 	}
 	const int culms = int(_rand(0.0f, 3.0f));
 	for (int c = 0; c < culms; c++) {
-		const Transform3D top = _add_stem(stem_base(_rand(0.0f, Math::TAU), _rand(1.35f, 1.55f)), _rand(0.28f, 0.45f), 0.0015f, 0.001f, _rand(-0.3f, 0.3f), 6, 0.0f);
+		const float draw_5 = _rand(-0.3f, 0.3f);
+		const float draw_6 = _rand(0.28f, 0.45f);
+		const float draw_7 = _rand(1.35f, 1.55f);
+		const float draw_8 = _rand(0.0f, Math::TAU);
+		const Transform3D top = _add_stem(stem_base(draw_8, draw_7), draw_6, 0.0015f, 0.001f, draw_5, 6, 0.0f);
 		for (int k = 0; k < 3; k++) {
 			const Vector3 d = top.basis.xform(Vector3(Math::cos(k * 2.1f) * 0.5f, Math::sin(k * 2.1f) * 0.5f, 1.0f)).normalized();
 			_add_head(SURFACE_CENTRE, Transform3D(organ_frame(d, Vector3(0, 1, 0)), top.origin + d * 0.004f * k), 0.0025f, 0.012f);
@@ -1591,7 +1629,9 @@ void PlantGenerator::_build_daisy() {
 		if (bloom == BLOOM_NONE) {
 			continue;
 		}
-		const Transform3D base = stem_base(_rand(0.0f, Math::TAU), _rand(1.35f, 1.52f));
+		const float draw_1 = _rand(1.35f, 1.52f);
+		const float draw_2 = _rand(0.0f, Math::TAU);
+		const Transform3D base = stem_base(draw_2, draw_1);
 		const float len = _rand(0.25f, 0.45f);
 		const float bend = _rand(-0.2f, 0.2f);
 		const Transform3D top = _add_stem(base, len, 0.0018f, 0.0014f, bend, 8, 0.0f);
@@ -1655,8 +1695,12 @@ void PlantGenerator::_build_buttercup() {
 				_add_cup_flower(p_top, p_radius);
 			}
 		};
-		const Transform3D base = stem_base(_rand(0.0f, Math::TAU), _rand(1.35f, 1.52f));
-		const Transform3D top = _add_stem(base, _rand(0.28f, 0.48f), 0.0018f, 0.0013f, _rand(-0.2f, 0.2f), 8, 0.0f);
+		const float draw_1 = _rand(1.35f, 1.52f);
+		const float draw_2 = _rand(0.0f, Math::TAU);
+		const Transform3D base = stem_base(draw_2, draw_1);
+		const float draw_3 = _rand(-0.2f, 0.2f);
+		const float draw_4 = _rand(0.28f, 0.48f);
+		const Transform3D top = _add_stem(base, draw_4, 0.0018f, 0.0013f, draw_3, 8, 0.0f);
 		flower(top, _rand(0.012f, 0.016f));
 		// A branch with a second flower, from two thirds up.
 		if (rng.randf() < 0.7f) {
@@ -1696,6 +1740,11 @@ void PlantGenerator::_add_stem_along(const LocalVector<Transform3D> &p_frames, f
 	const int sides = 5;
 	const int n = int(p_frames.size()) - 1;
 	const int first = b.verts.size();
+	Builder::Tube tube;
+	tube.first_vertex = first;
+	tube.rings = n + 1;
+	tube.sides = sides;
+	tube.first_index = b.indices.size();
 	for (int i = 0; i <= n; i++) {
 		const float t = float(i) / n;
 		const float r = Math::lerp(p_r0, p_r1, t);
@@ -1718,6 +1767,8 @@ void PlantGenerator::_add_stem_along(const LocalVector<Transform3D> &p_frames, f
 			b.indices.append_array(PackedInt32Array({ a, c, a + sides, c, c + sides, a + sides }));
 		}
 	}
+	tube.index_count = b.indices.size() - tube.first_index;
+	b.tubes.push_back(tube);
 	_tag_organ(b);
 }
 
@@ -1775,9 +1826,13 @@ void PlantGenerator::_add_grass_tuft(int p_blades, float p_length_min, float p_l
 		l.bend = _rand(0.5f, 1.6f);
 		l.twist = _rand(-0.6f, 0.6f);
 		l.segments = 7;
-		const Vector3 at(_rand(-p_spread, p_spread), 0.0f, _rand(-p_spread, p_spread));
+		const float draw_1 = _rand(-p_spread, p_spread);
+		const float draw_2 = _rand(-p_spread, p_spread);
+		const Vector3 at(draw_2, 0.0f, draw_1);
 		const float shade = _rand(0.85f, 1.1f);
-		_add_leaf(SURFACE_LEAF, Transform3D(organ_frame(polar_dir(_rand(0.0f, Math::TAU), _rand(1.05f, 1.45f)), Vector3(0, 1, 0)), at), l, 0.0f, 0.85f, Color(shade, shade, shade * 0.95f));
+		const float draw_3 = _rand(1.05f, 1.45f);
+		const float draw_4 = _rand(0.0f, Math::TAU);
+		_add_leaf(SURFACE_LEAF, Transform3D(organ_frame(polar_dir(draw_4, draw_3), Vector3(0, 1, 0)), at), l, 0.0f, 0.85f, Color(shade, shade, shade * 0.95f));
 	}
 }
 
@@ -1787,8 +1842,12 @@ void PlantGenerator::_add_grass_tuft(int p_blades, float p_length_min, float p_l
 void PlantGenerator::_build_nettle() {
 	const int stems = int(_rand(3.0f, 7.0f));
 	for (int s = 0; s < stems; s++) {
-		Transform3D base = stem_base(_rand(0.0f, Math::TAU), _rand(1.38f, 1.55f));
-		base.origin = Vector3(_rand(-0.08f, 0.08f), 0.0f, _rand(-0.08f, 0.08f));
+		const float draw_1 = _rand(1.38f, 1.55f);
+		const float draw_2 = _rand(0.0f, Math::TAU);
+		Transform3D base = stem_base(draw_2, draw_1);
+		const float draw_3 = _rand(-0.08f, 0.08f);
+		const float draw_4 = _rand(-0.08f, 0.08f);
+		base.origin = Vector3(draw_4, 0.0f, draw_3);
 		const float len = _rand(0.4f, 0.85f);
 		const float bend = _rand(-0.2f, 0.2f);
 		const LocalVector<Transform3D> frames = _stem_frames(base, len, bend, 10);
@@ -1855,7 +1914,9 @@ void PlantGenerator::_build_thistle() {
 		return; // The stem bolts with the flowering.
 	}
 	const Wither wither(this, dead);
-	const Transform3D base = stem_base(_rand(0.0f, Math::TAU), _rand(1.42f, 1.56f));
+	const float draw_1 = _rand(1.42f, 1.56f);
+	const float draw_2 = _rand(0.0f, Math::TAU);
+	const Transform3D base = stem_base(draw_2, draw_1);
 	const float len = _rand(0.4f, 0.75f);
 	const LocalVector<Transform3D> frames = _stem_frames(base, len, 0.1f, 10);
 	const Transform3D top = _add_stem(base, len, 0.004f, 0.0022f, 0.1f, 10, 0.0f);
@@ -1957,7 +2018,9 @@ void PlantGenerator::_build_yarrow() {
 	const float spin = _rand(0.0f, Math::TAU);
 	for (int i = 0; i < basal; i++) {
 		const float u = float(i) / basal;
-		feather(Transform3D(organ_frame(polar_dir(spin + i * GOLDEN_ANGLE, Math::lerp(0.4f, 1.0f, u)), Vector3(0, 1, 0)), Vector3(0, 0.003f, 0)), _rand(0.07f, 0.14f), 0.0f, _rand(0.4f, 0.9f));
+		const float draw_1 = _rand(0.4f, 0.9f);
+		const float draw_2 = _rand(0.07f, 0.14f);
+		feather(Transform3D(organ_frame(polar_dir(spin + i * GOLDEN_ANGLE, Math::lerp(0.4f, 1.0f, u)), Vector3(0, 1, 0)), Vector3(0, 0.003f, 0)), draw_2, 0.0f, draw_1);
 	}
 	const int stems = int(_rand(1.0f, 3.0f));
 	for (int s = 0; s < stems; s++) {
@@ -1969,7 +2032,9 @@ void PlantGenerator::_build_yarrow() {
 		const Wither wither(this, dead);
 		// Dead corymbs stand brown through winter.
 		const Color head_tint = bloom == BLOOM_SEED ? Color(0.45f, 0.38f, 0.28f) : Color(1, 1, 1);
-		const Transform3D base = stem_base(_rand(0.0f, Math::TAU), _rand(1.42f, 1.56f));
+		const float draw_3 = _rand(1.42f, 1.56f);
+		const float draw_4 = _rand(0.0f, Math::TAU);
+		const Transform3D base = stem_base(draw_4, draw_3);
 		const float len = _rand(0.3f, 0.55f);
 		const LocalVector<Transform3D> frames = _stem_frames(base, len, 0.0f, 8);
 		const Transform3D top = _add_stem(base, len, 0.0022f, 0.0015f, 0.0f, 8, 0.0f);
@@ -2031,7 +2096,9 @@ void PlantGenerator::_build_dock() {
 	if (rng.randf() < 0.3f) {
 		return;
 	}
-	const Transform3D base = stem_base(_rand(0.0f, Math::TAU), _rand(1.45f, 1.56f));
+	const float draw_1 = _rand(1.45f, 1.56f);
+	const float draw_2 = _rand(0.0f, Math::TAU);
+	const Transform3D base = stem_base(draw_2, draw_1);
 	const float len = _rand(0.5f, 0.8f);
 	const LocalVector<Transform3D> frames = _stem_frames(base, len, 0.0f, 10);
 	(void)_add_stem(base, len, 0.0045f, 0.002f, 0.0f, 10, 0.0f, SURFACE_CENTRE);
@@ -2053,7 +2120,9 @@ void PlantGenerator::_build_dock() {
 			for (int j = 0; j < m; j++) {
 				const float a = a0 + j * Math::TAU / m + _rand(-0.5f, 0.5f);
 				const Vector3 radial = at.basis.get_column(0) * Math::cos(a) + at.basis.get_column(1) * Math::sin(a);
-				const Vector3 droop = (radial * _rand(0.4f, 1.0f) - at.basis.get_column(2) * _rand(0.3f, 1.2f)).normalized();
+				const float draw_3 = _rand(0.3f, 1.2f);
+				const float draw_4 = _rand(0.4f, 1.0f);
+				const Vector3 droop = (radial * draw_4 - at.basis.get_column(2) * draw_3).normalized();
 				Leaf f = seed;
 				f.length = f.width = _rand(0.003f, 0.0045f);
 				const Color tint = Color(1, 1, 1).lerp(Color(0.75f, 0.62f, 0.48f), _rand(0.0f, 0.7f));
@@ -2088,14 +2157,18 @@ void PlantGenerator::_build_cocksfoot() {
 	spk.bend = 0.1f;
 	spk.segments = 2;
 	for (int c = 0; c < culms; c++) {
-		const Transform3D base = stem_base(_rand(0.0f, Math::TAU), _rand(1.3f, 1.5f));
+		const float draw_1 = _rand(1.3f, 1.5f);
+		const float draw_2 = _rand(0.0f, Math::TAU);
+		const Transform3D base = stem_base(draw_2, draw_1);
 		const float len = _rand(0.45f, 0.8f);
 		const float bend = _rand(0.1f, 0.4f);
 		const LocalVector<Transform3D> fr = _stem_frames(base, len, bend, 9);
 		const Transform3D top = _add_stem(base, len, 0.0018f, 0.0011f, bend, 9, 0.0f);
 		auto cluster = [&](const Transform3D &p_at, int p_n, float p_wind) {
 			for (int k = 0; k < p_n; k++) {
-				const Vector3 d = p_at.basis.xform(Vector3(_rand(-0.6f, 0.6f), _rand(-0.6f, 0.6f), 1.0f)).normalized();
+				const float draw_3 = _rand(-0.6f, 0.6f);
+				const float draw_4 = _rand(-0.6f, 0.6f);
+				const Vector3 d = p_at.basis.xform(Vector3(draw_4, draw_3, 1.0f)).normalized();
 				_add_leaf(SURFACE_PETAL, Transform3D(organ_frame(d, Vector3(0, 1, 0)), p_at.origin + d * 0.002f), spk, p_wind);
 			}
 		};
@@ -2117,8 +2190,12 @@ void PlantGenerator::_build_timothy() {
 	_add_grass_tuft(int(_rand(12.0f, 22.0f)), 0.15f, 0.32f, 0.004f, 0.007f, 0.02f);
 	const int culms = int(_rand(2.0f, 6.0f));
 	for (int c = 0; c < culms; c++) {
-		const Transform3D base = stem_base(_rand(0.0f, Math::TAU), _rand(1.38f, 1.54f));
-		const Transform3D top = _add_stem(base, _rand(0.45f, 0.8f), 0.0016f, 0.0012f, _rand(-0.15f, 0.15f), 9, 0.0f);
+		const float draw_1 = _rand(1.38f, 1.54f);
+		const float draw_2 = _rand(0.0f, Math::TAU);
+		const Transform3D base = stem_base(draw_2, draw_1);
+		const float draw_3 = _rand(-0.15f, 0.15f);
+		const float draw_4 = _rand(0.45f, 0.8f);
+		const Transform3D top = _add_stem(base, draw_4, 0.0016f, 0.0012f, draw_3, 9, 0.0f);
 		(void)_add_stem(top, _rand(0.05f, 0.1f), 0.0032f, 0.0026f, 0.0f, 3, 1.0f, SURFACE_CENTRE);
 	}
 }
@@ -2150,7 +2227,9 @@ void PlantGenerator::_build_yorkshire_fog() {
 		const bool seed = bloom == BLOOM_SEED;
 		// Open in flower (the branches spread at anthesis), contracted before and after.
 		const float open = seed ? 0.25f : (progress < 0.0f ? 0.8f : Math::lerp(0.35f, 1.0f, Math::sin(float(Math::PI) * CLAMP(progress, 0.0f, 1.0f))));
-		const Transform3D base = stem_base(spin + c * GOLDEN_ANGLE + _rand(-0.3f, 0.3f), _rand(1.38f, 1.54f));
+		const float draw_1 = _rand(1.38f, 1.54f);
+		const float draw_2 = _rand(-0.3f, 0.3f);
+		const Transform3D base = stem_base(spin + c * GOLDEN_ANGLE + draw_2, draw_1);
 		const float len = _rand(0.3f, 0.9f); // Culms 20 to 100 cm with the head (Woodland Trust), standing over the leafy sward.
 		const float bend = _rand(-0.15f, 0.2f);
 		const Transform3D top = _add_stem(base, len, 0.0016f, 0.001f, bend, 9, 0.0f);
@@ -2181,7 +2260,10 @@ void PlantGenerator::_build_yorkshire_fog() {
 					const Vector3 o = at.origin + dir * blen * t;
 					// Spikelets lie close along the branch toward its tip; each is a pair of keeled glumes face to face,
 					// which gives the head its soft, lumpy volume instead of loose scales.
-					const Vector3 sd = (dir * 0.6f + at.basis.get_column(2) * 0.8f + Vector3(_rand(-0.15f, 0.15f), _rand(-0.15f, 0.15f), _rand(-0.15f, 0.15f))).normalized();
+					const float draw_3 = _rand(-0.15f, 0.15f);
+					const float draw_4 = _rand(-0.15f, 0.15f);
+					const float draw_5 = _rand(-0.15f, 0.15f);
+					const Vector3 sd = (dir * 0.6f + at.basis.get_column(2) * 0.8f + Vector3(draw_5, draw_4, draw_3)).normalized();
 					Leaf f = spk;
 					f.length = _rand(0.0034f, 0.0046f);
 					const float k_t = _rand(0.85f, 1.1f);
@@ -2248,8 +2330,12 @@ void PlantGenerator::_build_false_oat_grass() {
 		const Wither wither(this, dead);
 		const bool seed = bloom == BLOOM_SEED;
 		const float open = seed ? 0.45f : (progress <= -0.5f ? 0.15f : (progress < 0.0f ? 0.8f : Math::lerp(0.5f, 1.0f, Math::sin(float(Math::PI) * CLAMP(progress, 0.0f, 1.0f)))));
-		Transform3D base = stem_base(spin + c * GOLDEN_ANGLE + _rand(-0.3f, 0.3f), _rand(1.4f, 1.53f));
-		base.origin = Vector3(_rand(-0.025f, 0.025f), 0.0f, _rand(-0.025f, 0.025f));
+		const float draw_1 = _rand(1.4f, 1.53f);
+		const float draw_2 = _rand(-0.3f, 0.3f);
+		Transform3D base = stem_base(spin + c * GOLDEN_ANGLE + draw_2, draw_1);
+		const float draw_3 = _rand(-0.025f, 0.025f);
+		const float draw_4 = _rand(-0.025f, 0.025f);
+		base.origin = Vector3(draw_4, 0.0f, draw_3);
 		const float len = _rand(0.55f, 1.15f);
 		const float bend = _rand(-0.1f, 0.15f);
 		const Transform3D top = _add_stem(base, len, 0.0022f, 0.0014f, bend, 10, 0.0f);
@@ -2277,7 +2363,10 @@ void PlantGenerator::_build_false_oat_grass() {
 				const int n = int(_rand(2.0f, 5.99f));
 				for (int k = 0; k < n; k++) {
 					const Transform3D sf = _frame_at(bf, 1.0f - 0.6f * float(k) / float(n));
-					const Vector3 sd = (sf.basis.get_column(2) * 0.5f + Vector3(0, -0.6f, 0) + Vector3(_rand(-0.2f, 0.2f), _rand(-0.1f, 0.1f), _rand(-0.2f, 0.2f))).normalized();
+					const float draw_5 = _rand(-0.2f, 0.2f);
+					const float draw_6 = _rand(-0.1f, 0.1f);
+					const float draw_7 = _rand(-0.2f, 0.2f);
+					const Vector3 sd = (sf.basis.get_column(2) * 0.5f + Vector3(0, -0.6f, 0) + Vector3(draw_7, draw_6, draw_5)).normalized();
 					const float k_t = _rand(0.88f, 1.1f);
 					const Color tint(head.r * k_t, head.g * k_t, head.b * k_t);
 					const float sl = _rand(0.008f, 0.011f);
@@ -2312,8 +2401,12 @@ void PlantGenerator::_build_meadow_foxtail() {
 		}
 		const Wither wither(this, dead);
 		const bool seed = bloom == BLOOM_SEED;
-		Transform3D base = stem_base(spin + c * GOLDEN_ANGLE + _rand(-0.3f, 0.3f), _rand(1.4f, 1.54f));
-		base.origin = Vector3(_rand(-0.02f, 0.02f), 0.0f, _rand(-0.02f, 0.02f));
+		const float draw_1 = _rand(1.4f, 1.54f);
+		const float draw_2 = _rand(-0.3f, 0.3f);
+		Transform3D base = stem_base(spin + c * GOLDEN_ANGLE + draw_2, draw_1);
+		const float draw_3 = _rand(-0.02f, 0.02f);
+		const float draw_4 = _rand(-0.02f, 0.02f);
+		base.origin = Vector3(draw_4, 0.0f, draw_3);
 		const float len = _rand(0.35f, 0.85f);
 		const Transform3D top = _add_stem(base, len, 0.0018f, 0.0012f, _rand(-0.1f, 0.18f), 9, 0.0f);
 		const float plen = _rand(0.035f, 0.1f) * Math::lerp(0.7f, 1.0f, len / 0.85f);
@@ -2361,8 +2454,12 @@ void PlantGenerator::_build_tufted_hair_grass() {
 		}
 		const Wither wither(this, MIN(dead, 0.75f)); // Bleached, not rotten: the heads stand through winter.
 		const bool seed = bloom == BLOOM_SEED;
-		Transform3D base = stem_base(spin + c * GOLDEN_ANGLE + _rand(-0.3f, 0.3f), _rand(1.25f, 1.5f)); // Splaying from the tussock.
-		base.origin = Vector3(_rand(-0.05f, 0.05f), 0.0f, _rand(-0.05f, 0.05f));
+		const float draw_1 = _rand(1.25f, 1.5f);
+		const float draw_2 = _rand(-0.3f, 0.3f);
+		Transform3D base = stem_base(spin + c * GOLDEN_ANGLE + draw_2, draw_1); // Splaying from the tussock.
+		const float draw_3 = _rand(-0.05f, 0.05f);
+		const float draw_4 = _rand(-0.05f, 0.05f);
+		base.origin = Vector3(draw_4, 0.0f, draw_3);
 		const float len = _rand(0.45f, 1.05f);
 		const Transform3D top = _add_stem(base, len, 0.0016f, 0.001f, _rand(0.0f, 0.25f), 10, 0.0f);
 		const float plen = _rand(0.12f, 0.35f) * Math::lerp(0.7f, 1.0f, len / 1.05f);
@@ -2390,7 +2487,10 @@ void PlantGenerator::_build_tufted_hair_grass() {
 				const int n = int(_rand(9.0f, 15.99f));
 				for (int k = 0; k < n; k++) {
 					const Transform3D sf = _frame_at(bf, _rand(0.35f, 1.0f));
-					const Vector3 sd = (sf.basis.get_column(2) + Vector3(_rand(-0.4f, 0.4f), _rand(-0.2f, 0.3f), _rand(-0.4f, 0.4f))).normalized();
+					const float draw_5 = _rand(-0.4f, 0.4f);
+					const float draw_6 = _rand(-0.2f, 0.3f);
+					const float draw_7 = _rand(-0.4f, 0.4f);
+					const Vector3 sd = (sf.basis.get_column(2) + Vector3(draw_7, draw_6, draw_5)).normalized();
 					const float k_t = _rand(0.85f, 1.12f);
 					_add_spikelet(sf.origin + sd * 0.002f, sd, radial, _rand(0.0035f, 0.005f), 0.0017f, Color(head.r * k_t, head.g * k_t, head.b * k_t));
 				}
@@ -2434,7 +2534,9 @@ LocalVector<Transform3D> PlantGenerator::_tall_herb_stem(const Transform3D &p_ba
 		const Vector3 radial = top.basis.get_column(0) * Math::cos(a) + top.basis.get_column(1) * Math::sin(a);
 		const Transform3D at = _frame_at(fr, 1.0f - 0.08f * h);
 		const Transform3D sb(organ_frame((at.basis.get_column(2) + radial * _rand(0.5f, 0.9f)).normalized(), radial), at.origin);
-		tips.push_back(_add_stem(sb, p_stalk * _rand(0.7f, 1.2f), p_r0 * 0.45f, p_r0 * 0.3f, _rand(-0.3f, 0.1f), 4, 0.7f));
+		const float draw_1 = _rand(-0.3f, 0.1f);
+		const float draw_2 = _rand(0.7f, 1.2f);
+		tips.push_back(_add_stem(sb, p_stalk * draw_2, p_r0 * 0.45f, p_r0 * 0.3f, draw_1, 4, 0.7f));
 	}
 	return tips;
 }
@@ -2485,8 +2587,13 @@ void PlantGenerator::_build_ox_eye_daisy() {
 			continue;
 		}
 		Transform3D base = stem_base(spin + st * 2.3f, _rand(1.38f, 1.53f));
-		base.origin = Vector3(_rand(-0.02f, 0.02f), 0.0f, _rand(-0.02f, 0.02f));
-		const LocalVector<Transform3D> tips = _tall_herb_stem(base, _rand(0.35f, 0.7f), 0.0022f, int(_rand(4.0f, 7.99f)), false, stem_leaf, rng.randf() < 0.2f ? 2 : 1, 0.1f);
+		const float draw_1 = _rand(-0.02f, 0.02f);
+		const float draw_2 = _rand(-0.02f, 0.02f);
+		base.origin = Vector3(draw_2, 0.0f, draw_1);
+		const float draw_3 = rng.randf();
+		const float draw_4 = _rand(4.0f, 7.99f);
+		const float draw_5 = _rand(0.35f, 0.7f);
+		const LocalVector<Transform3D> tips = _tall_herb_stem(base, draw_5, 0.0022f, int(draw_4), false, stem_leaf, draw_3 < 0.2f ? 2 : 1, 0.1f);
 		for (const Transform3D &tip : tips) {
 			// The head faces up and a little out, to the light.
 			const Transform3D top(organ_frame(flower_facing(tip, _rand(0.8f, 1.6f)), Vector3(0, 1, 0)), tip.origin);
@@ -2501,7 +2608,9 @@ void PlantGenerator::_build_ox_eye_daisy() {
 			ray.fold = 0.05f;
 			ray.bend = 0.2f;
 			ray.segments = 4;
-			_add_ray_flower(top, _rand(0.007f, 0.009f), int(_rand(15.0f, 25.99f)), ray);
+			const float draw_7 = _rand(15.0f, 25.99f);
+			const float draw_8 = _rand(0.007f, 0.009f);
+			_add_ray_flower(top, draw_8, int(draw_7), ray);
 		}
 	}
 }
@@ -2543,8 +2652,13 @@ void PlantGenerator::_build_meadow_cranesbill() {
 			continue;
 		}
 		Transform3D base = stem_base(spin + st * 2.1f, _rand(1.3f, 1.5f));
-		base.origin = Vector3(_rand(-0.03f, 0.03f), 0.0f, _rand(-0.03f, 0.03f));
-		const LocalVector<Transform3D> tips = _tall_herb_stem(base, _rand(0.3f, 0.62f), 0.0024f, int(_rand(2.0f, 3.99f)), true, stem_leaf, int(_rand(3.0f, 6.99f)), 0.07f);
+		const float draw_1 = _rand(-0.03f, 0.03f);
+		const float draw_2 = _rand(-0.03f, 0.03f);
+		base.origin = Vector3(draw_2, 0.0f, draw_1);
+		const float draw_3 = _rand(3.0f, 6.99f);
+		const float draw_4 = _rand(2.0f, 3.99f);
+		const float draw_5 = _rand(0.3f, 0.62f);
+		const LocalVector<Transform3D> tips = _tall_herb_stem(base, draw_5, 0.0024f, int(draw_4), true, stem_leaf, int(draw_3), 0.07f);
 		for (const Transform3D &tip : tips) {
 			// Each stalk ends in a pair.
 			for (int f = 0; f < 2; f++) {
@@ -2612,8 +2726,13 @@ void PlantGenerator::_build_red_campion() {
 			continue;
 		}
 		Transform3D base = stem_base(spin + st * 2.4f, _rand(1.35f, 1.52f));
-		base.origin = Vector3(_rand(-0.025f, 0.025f), 0.0f, _rand(-0.025f, 0.025f));
-		const LocalVector<Transform3D> tips = _tall_herb_stem(base, _rand(0.3f, 0.65f), 0.0022f, int(_rand(3.0f, 4.99f)), true, stem_leaf, int(_rand(3.0f, 6.99f)), 0.05f);
+		const float draw_1 = _rand(-0.025f, 0.025f);
+		const float draw_2 = _rand(-0.025f, 0.025f);
+		base.origin = Vector3(draw_2, 0.0f, draw_1);
+		const float draw_3 = _rand(3.0f, 6.99f);
+		const float draw_4 = _rand(3.0f, 4.99f);
+		const float draw_5 = _rand(0.3f, 0.65f);
+		const LocalVector<Transform3D> tips = _tall_herb_stem(base, draw_5, 0.0022f, int(draw_4), true, stem_leaf, int(draw_3), 0.05f);
 		for (const Transform3D &tip : tips) {
 			const bool fruit = bloom == BLOOM_SEED || rng.randf() < 0.2f;
 			const Transform3D up(organ_frame(flower_facing(tip, _rand(0.4f, 1.0f)), Vector3(0, 1, 0)), tip.origin);
@@ -2660,10 +2779,17 @@ void PlantGenerator::_build_dry_grass() {
 		l.bend = lodged ? _rand(0.05f, 0.4f) : _rand(0.3f, 1.0f);
 		l.twist = _rand(-1.2f, 1.2f);
 		l.segments = 6;
-		const Vector3 at(_rand(-0.04f, 0.04f), 0.0f, _rand(-0.04f, 0.04f));
+		const float draw_1 = _rand(-0.04f, 0.04f);
+		const float draw_2 = _rand(-0.04f, 0.04f);
+		const Vector3 at(draw_2, 0.0f, draw_1);
 		const float elev = lodged ? _rand(0.1f, 0.35f) : _rand(0.9f, 1.4f);
 		const float k = _rand(0.75f, 1.2f);
-		const Color tint = rng.randf() < 0.15f ? Color(0.75f, 1.05f, 0.7f) : Color(k, k * _rand(0.92f, 1.02f), k * _rand(0.85f, 1.0f));
+		Color tint(0.75f, 1.05f, 0.7f);
+		if (!(rng.randf() < 0.15f)) {
+			const float blue = _rand(0.85f, 1.0f);
+			const float green = _rand(0.92f, 1.02f);
+			tint = Color(k, k * green, k * blue);
+		}
 		_add_leaf(SURFACE_LEAF, Transform3D(organ_frame(polar_dir(_rand(0.0f, Math::TAU), elev), Vector3(0, 1, 0)), at), l, 0.0f, 0.8f, tint);
 	}
 }
@@ -2694,7 +2820,9 @@ void PlantGenerator::_build_leaf_litter() {
 			const float hue = rng.randf();
 			const Color tint = hue < 0.15f ? Color(1.5f, 1.3f, 0.5f) : (hue < 0.35f ? Color(1.3f, 0.8f, 0.5f) : Color(k, k * 0.95f, k * 0.9f));
 			// Lying nearly flat, tilted a little; upper or under side up.
-			Vector3 fwd = polar_dir(_rand(0.0f, Math::TAU), _rand(-0.12f, 0.12f));
+			const float draw_1 = _rand(-0.12f, 0.12f);
+			const float draw_2 = _rand(0.0f, Math::TAU);
+			Vector3 fwd = polar_dir(draw_2, draw_1);
 			if (litter_heap.y > 0.0f) {
 				fwd = (fwd - n * fwd.dot(n)).normalized() + n * fwd.y;
 			}
@@ -2712,8 +2840,14 @@ void PlantGenerator::_build_leaf_litter() {
 	const int twig_draw = int(_rand(0.0f, 4.0f));
 	const int twigs = litter_heap.y > 0.0f ? 0 : twig_draw;
 	for (int t = 0; t < twigs; t++) {
-		Transform3D b(organ_frame(polar_dir(_rand(0.0f, Math::TAU), _rand(-0.05f, 0.05f)), Vector3(0, 1, 0)), Vector3(_rand(-0.1f, 0.1f), 0.003f, _rand(-0.1f, 0.1f)));
-		const Transform3D e = _add_stem(b, _rand(0.06f, 0.18f), 0.0025f, 0.0012f, _rand(-0.3f, 0.3f), 3, 0.05f);
+		const float draw_3 = _rand(-0.1f, 0.1f);
+		const float draw_4 = _rand(-0.1f, 0.1f);
+		const float draw_5 = _rand(-0.05f, 0.05f);
+		const float draw_6 = _rand(0.0f, Math::TAU);
+		Transform3D b(organ_frame(polar_dir(draw_6, draw_5), Vector3(0, 1, 0)), Vector3(draw_4, 0.003f, draw_3));
+		const float draw_7 = _rand(-0.3f, 0.3f);
+		const float draw_8 = _rand(0.06f, 0.18f);
+		const Transform3D e = _add_stem(b, draw_8, 0.0025f, 0.0012f, draw_7, 3, 0.05f);
 		if (rng.randf() < 0.6f) {
 			Transform3D side(organ_frame(e.basis.get_column(2) + e.basis.get_column(0) * 0.7f, Vector3(0, 1, 0)), b.origin.lerp(e.origin, 0.6f));
 			(void)_add_stem(side, _rand(0.03f, 0.06f), 0.0012f, 0.0007f, 0.0f, 2, 0.05f);
@@ -2739,8 +2873,13 @@ void PlantGenerator::_add_twig_ends(int p_count, float p_lift) {
 	for (int t = 0; t < p_count; t++) {
 		const float r = 0.12f * Math::sqrt(rng.randf());
 		const float a = _rand(0.0f, Math::TAU);
-		Transform3D b(organ_frame(polar_dir(_rand(0.0f, Math::TAU), _rand(-0.06f, 0.06f)), Vector3(0, 1, 0)), Vector3(Math::cos(a) * r, p_lift + 0.0015f, Math::sin(a) * r));
-		const Transform3D e = _add_stem(b, _rand(0.02f, 0.06f), _rand(0.0012f, 0.0025f), 0.0009f, _rand(-0.2f, 0.2f), 2, 0.05f);
+		const float draw_1 = _rand(-0.06f, 0.06f);
+		const float draw_2 = _rand(0.0f, Math::TAU);
+		Transform3D b(organ_frame(polar_dir(draw_2, draw_1), Vector3(0, 1, 0)), Vector3(Math::cos(a) * r, p_lift + 0.0015f, Math::sin(a) * r));
+		const float draw_3 = _rand(-0.2f, 0.2f);
+		const float draw_4 = _rand(0.0012f, 0.0025f);
+		const float draw_5 = _rand(0.02f, 0.06f);
+		const Transform3D e = _add_stem(b, draw_5, draw_4, 0.0009f, draw_3, 2, 0.05f);
 		if (rng.randf() < 0.3f) {
 			// A bud or a short fork at the tip.
 			Transform3D side(organ_frame(e.basis.get_column(2) + e.basis.get_column(0) * 0.8f, Vector3(0, 1, 0)), e.origin);
@@ -2794,7 +2933,9 @@ void PlantGenerator::_build_stand_litter(float p_layers, float p_lift) {
 		Color tint(c.r / MAX(leaf_color.r, 0.01f), c.g / MAX(leaf_color.g, 0.01f), c.b / MAX(leaf_color.b, 0.01f));
 		Vector3 up;
 		const Vector3 at = _litter_spot(p_lift, up);
-		Vector3 fwd = polar_dir(_rand(0.0f, Math::TAU), _rand(-0.12f, 0.12f));
+		const float draw_1 = _rand(-0.12f, 0.12f);
+		const float draw_2 = _rand(0.0f, Math::TAU);
+		Vector3 fwd = polar_dir(draw_2, draw_1);
 		if (litter_heap.y > 0.0f) {
 			fwd = (fwd - up * fwd.dot(up)).normalized() + up * fwd.y; // Lying along the heap's face.
 		}
@@ -3068,7 +3209,9 @@ void PlantGenerator::_build_reindeer_lichen() {
 		const float y = height * Math::pow(MAX(0.0f, 1.0f - u * u), 0.6f) * lump(x, z) - (edge ? 0.012f : 0.006f);
 		const Vector3 up = Vector3(Math::cos(a) * u * 0.9f, 1.0f, Math::sin(a) * u * 0.9f).normalized();
 		const Transform3D base(organ_frame(up, Vector3(1, 0, 0)), Vector3(x, MAX(y, 0.0f), z));
-		fork(fork, base, _rand(0.006f, 0.011f), 0.0011f, int(_rand(2.0f, 3.99f)));
+		const float draw_1 = _rand(2.0f, 3.99f);
+		const float draw_2 = _rand(0.006f, 0.011f);
+		fork(fork, base, draw_2, 0.0011f, int(draw_1));
 	}
 }
 
@@ -3104,8 +3247,12 @@ void PlantGenerator::_build_bilberry() {
 		}
 	};
 	for (int s = 0; s < stems; s++) {
-		Transform3D base = stem_base(_rand(0.0f, Math::TAU), _rand(1.1f, 1.45f));
-		base.origin = Vector3(_rand(-0.06f, 0.06f), 0.0f, _rand(-0.06f, 0.06f));
+		const float draw_1 = _rand(1.1f, 1.45f);
+		const float draw_2 = _rand(0.0f, Math::TAU);
+		Transform3D base = stem_base(draw_2, draw_1);
+		const float draw_3 = _rand(-0.06f, 0.06f);
+		const float draw_4 = _rand(-0.06f, 0.06f);
+		base.origin = Vector3(draw_4, 0.0f, draw_3);
 		const float len = _rand(0.12f, 0.28f);
 		const LocalVector<Transform3D> fr = _stem_frames(base, len, 0.0f, 4);
 		branch(base, len, 0.0018f, 1, 0.0f);
@@ -3134,8 +3281,12 @@ void PlantGenerator::_build_bracken() {
 		// Lodged fronds (dead, storm, snow) bow over: the stipe arches down from a lower start and
 		// the blade drapes from it onto the ground and lies there (ground_follow), never standing
 		// on a bare straight stalk.
-		Transform3D base = stem_base(_rand(0.0f, Math::TAU), Math::lerp(_rand(1.35f, 1.52f), 0.4f, p_lodge));
-		base.origin = Vector3(_rand(-0.25f, 0.25f), 0.0f, _rand(-0.25f, 0.25f));
+		const float draw_1 = _rand(1.35f, 1.52f);
+		const float draw_2 = _rand(0.0f, Math::TAU);
+		Transform3D base = stem_base(draw_2, Math::lerp(draw_1, 0.4f, p_lodge));
+		const float draw_3 = _rand(-0.25f, 0.25f);
+		const float draw_4 = _rand(-0.25f, 0.25f);
+		base.origin = Vector3(draw_4, 0.0f, draw_3);
 		// The stipe lengthens first, then the blade unrolls from its crook.
 		const float stipe = _rand(0.35f, 0.75f) * MIN(1.0f, 0.25f + 1.4f * p_unfurl);
 		const float stipe_bend = _rand(0.05f, 0.2f) + 1.7f * p_lodge;
@@ -3268,7 +3419,9 @@ void PlantGenerator::_build_bramble() {
 		const float cane_az = _rand(0.0f, Math::TAU);
 		// Browsed canes spread low from the stool instead of arching up.
 		Transform3D base = stem_base(cane_az, browse > 0.0f ? Math::lerp(cane_el, cane_el * 0.55f, browse) : cane_el);
-		base.origin = Vector3(_rand(-0.1f, 0.1f), 0.0f, _rand(-0.1f, 0.1f));
+		const float draw_1 = _rand(-0.1f, 0.1f);
+		const float draw_2 = _rand(-0.1f, 0.1f);
+		base.origin = Vector3(draw_2, 0.0f, draw_1);
 		float len = _rand(0.9f, 1.9f);
 		float arch = _rand(1.7f, 2.3f);
 		// The cane ends where its tip comes back down to the ground (where it would root).
@@ -3338,9 +3491,14 @@ void PlantGenerator::_build_bramble() {
 			if (s > 0.35f && s < 0.75f && rng.randf() < 0.35f * (1.0f - browse)) {
 				const int berries = int(_rand(3.0f, 8.0f));
 				for (int q = 0; q < berries; q++) {
-					const Vector3 o = at.origin + radial * 0.02f + Vector3(_rand(-0.02f, 0.02f), _rand(-0.03f, 0.0f), _rand(-0.02f, 0.02f));
+					const float draw_3 = _rand(-0.02f, 0.02f);
+					const float draw_4 = _rand(-0.03f, 0.0f);
+					const float draw_5 = _rand(-0.02f, 0.02f);
+					const Vector3 o = at.origin + radial * 0.02f + Vector3(draw_5, draw_4, draw_3);
 					// A drupelet cluster: a small dome (berry colour on the petal surface).
-					_add_head(SURFACE_PETAL, Transform3D(organ_frame(Vector3(0, -1, 0), Vector3(1, 0, 0)), o), _rand(0.006f, 0.009f), _rand(0.009f, 0.013f));
+					const float draw_6 = _rand(0.009f, 0.013f);
+					const float draw_7 = _rand(0.006f, 0.009f);
+					_add_head(SURFACE_PETAL, Transform3D(organ_frame(Vector3(0, -1, 0), Vector3(1, 0, 0)), o), draw_7, draw_6);
 				}
 			}
 		}
@@ -3414,8 +3572,13 @@ void PlantGenerator::_build_jute_raspberry() {
 				}
 				if (fruiting && !sterile && rng.randf() < 0.5f * (1.0f - browse)) {
 					const Transform3D end = _frame_at(lf, 1.0f);
-					const Vector3 o = end.origin + Vector3(_rand(-0.015f, 0.015f), _rand(-0.03f, -0.01f), _rand(-0.015f, 0.015f));
-					_add_head(SURFACE_PETAL, Transform3D(organ_frame(Vector3(0, -1, 0), Vector3(1, 0, 0)), o), _rand(0.005f, 0.006f), _rand(0.005f, 0.006f)); // 1-1.2 cm.
+					const float draw_1 = _rand(-0.015f, 0.015f);
+					const float draw_2 = _rand(-0.03f, -0.01f);
+					const float draw_3 = _rand(-0.015f, 0.015f);
+					const Vector3 o = end.origin + Vector3(draw_3, draw_2, draw_1);
+					const float draw_4 = _rand(0.005f, 0.006f);
+					const float draw_5 = _rand(0.005f, 0.006f);
+					_add_head(SURFACE_PETAL, Transform3D(organ_frame(Vector3(0, -1, 0), Vector3(1, 0, 0)), o), draw_5, draw_4); // 1-1.2 cm.
 				}
 			}
 			s += _rand(0.03f, 0.05f) / len;
@@ -3531,8 +3694,13 @@ void PlantGenerator::_build_raspberry() {
 				const Transform3D end = _frame_at(lf, 1.0f);
 				const int fruit = int(_rand(1.0f, 3.0f));
 				for (int q = 0; q < fruit; q++) {
-					const Vector3 o = end.origin + Vector3(_rand(-0.02f, 0.02f), _rand(-0.04f, -0.01f), _rand(-0.02f, 0.02f));
-					_add_head(SURFACE_PETAL, Transform3D(organ_frame(Vector3(0, -1, 0), Vector3(1, 0, 0)), o), _rand(0.007f, 0.009f), _rand(0.009f, 0.012f));
+					const float draw_1 = _rand(-0.02f, 0.02f);
+					const float draw_2 = _rand(-0.04f, -0.01f);
+					const float draw_3 = _rand(-0.02f, 0.02f);
+					const Vector3 o = end.origin + Vector3(draw_3, draw_2, draw_1);
+					const float draw_4 = _rand(0.009f, 0.012f);
+					const float draw_5 = _rand(0.007f, 0.009f);
+					_add_head(SURFACE_PETAL, Transform3D(organ_frame(Vector3(0, -1, 0), Vector3(1, 0, 0)), o), draw_5, draw_4);
 				}
 			}
 		}
@@ -3571,7 +3739,9 @@ void PlantGenerator::_build_foxglove() {
 	if (bloom == BLOOM_SEED) {
 		progress = 1.2f;
 	}
-	Transform3D base = stem_base(_rand(0.0f, Math::TAU), _rand(1.48f, 1.57f));
+	const float draw_1 = _rand(1.48f, 1.57f);
+	const float draw_2 = _rand(0.0f, Math::TAU);
+	Transform3D base = stem_base(draw_2, draw_1);
 	const float len = _rand(0.6f, 1.2f);
 	const float bend = _rand(-0.12f, 0.12f);
 	const LocalVector<Transform3D> fr = _stem_frames(base, len, bend, 12);
@@ -3678,12 +3848,18 @@ void PlantGenerator::_build_needle_litter() {
 		const float lift = 0.0f;
 		const Vector3 at(Math::cos(a) * r, lift + 0.001f + 0.003f * rng.randf(), Math::sin(a) * r);
 		const float k = _rand(0.7f, 1.3f);
-		_add_leaf(SURFACE_LEAF, Transform3D(organ_frame(polar_dir(_rand(0.0f, Math::TAU), _rand(-0.15f, 0.15f)), Vector3(0, 1, 0)), at), n, 0.0f, 0.9f, Color(k, k * 0.9f, k * 0.8f));
+		const float draw_1 = _rand(-0.15f, 0.15f);
+		const float draw_2 = _rand(0.0f, Math::TAU);
+		_add_leaf(SURFACE_LEAF, Transform3D(organ_frame(polar_dir(draw_2, draw_1), Vector3(0, 1, 0)), at), n, 0.0f, 0.9f, Color(k, k * 0.9f, k * 0.8f));
 	}
 	const int cones = int(_rand(0.0f, 3.0f));
 	for (int i = 0; i < cones; i++) {
 		const float len = _rand(0.04f, 0.12f);
-		Transform3D cb(organ_frame(polar_dir(_rand(0.0f, Math::TAU), _rand(-0.1f, 0.1f)), Vector3(0, 1, 0)), Vector3(_rand(-radius, radius) * 0.7f, len * 0.16f, _rand(-radius, radius) * 0.7f));
+		const float draw_3 = _rand(-radius, radius);
+		const float draw_4 = _rand(-radius, radius);
+		const float draw_5 = _rand(-0.1f, 0.1f);
+		const float draw_6 = _rand(0.0f, Math::TAU);
+		Transform3D cb(organ_frame(polar_dir(draw_6, draw_5), Vector3(0, 1, 0)), Vector3(draw_4 * 0.7f, len * 0.16f, draw_3 * 0.7f));
 		const Transform3D mid = _add_stem(cb, len * 0.6f, len * 0.12f, len * 0.16f, 0.0f, 3, 0.0f, SURFACE_PETAL);
 		(void)_add_stem(mid, len * 0.4f, len * 0.16f, len * 0.03f, 0.0f, 3, 0.0f, SURFACE_PETAL);
 	}
@@ -3697,7 +3873,9 @@ void PlantGenerator::_build_needle_litter() {
 			const float a = _rand(0.0f, Math::TAU);
 			const Vector3 at(Math::cos(a) * r, 0.003f + 0.004f * rng.randf(), Math::sin(a) * r);
 			const float k = _rand(0.7f, 1.3f);
-			_add_leaf(SURFACE_LEAF, Transform3D(organ_frame(polar_dir(_rand(0.0f, Math::TAU), _rand(-0.15f, 0.15f)), Vector3(0, 1, 0)), at), n, 0.0f, 0.9f, Color(k, k * 0.9f, k * 0.8f));
+			const float draw_7 = _rand(-0.15f, 0.15f);
+			const float draw_8 = _rand(0.0f, Math::TAU);
+			_add_leaf(SURFACE_LEAF, Transform3D(organ_frame(polar_dir(draw_8, draw_7), Vector3(0, 1, 0)), at), n, 0.0f, 0.9f, Color(k, k * 0.9f, k * 0.8f));
 		}
 		_add_twig_ends(int(_rand(1.0f, 3.0f) * (litter_deposit - 1.0f)), 0.004f);
 	}
@@ -3714,7 +3892,11 @@ void PlantGenerator::_build_twigs() {
 		const float u = rng.randf();
 		const float len = Math::lerp(0.05f, 0.35f, u * u);
 		const float r0 = Math::lerp(0.001f, 0.0045f, rng.randf() * (0.4f + 0.6f * u)); // 2 to 9 mm thick.
-		Transform3D b(organ_frame(polar_dir(_rand(0.0f, Math::TAU), _rand(-0.03f, 0.05f)), Vector3(0, 1, 0)), Vector3(_rand(-0.25f, 0.25f), r0 * 0.6f, _rand(-0.25f, 0.25f)));
+		const float draw_1 = _rand(-0.25f, 0.25f);
+		const float draw_2 = _rand(-0.25f, 0.25f);
+		const float draw_3 = _rand(-0.03f, 0.05f);
+		const float draw_4 = _rand(0.0f, Math::TAU);
+		Transform3D b(organ_frame(polar_dir(draw_4, draw_3), Vector3(0, 1, 0)), Vector3(draw_2, r0 * 0.6f, draw_1));
 		const float bend = _rand(-0.35f, 0.35f);
 		const LocalVector<Transform3D> fr = _stem_frames(b, len, bend, 4);
 		(void)_add_stem(b, len, r0, r0 * _rand(0.45f, 0.8f), bend, 4, 0.0f);
@@ -3723,8 +3905,12 @@ void PlantGenerator::_build_twigs() {
 		for (int k = 0; k < sides; k++) {
 			const Transform3D at = _frame_at(fr, _rand(0.25f, 0.85f));
 			const float sgn = rng.randf() < 0.5f ? -1.0f : 1.0f;
-			const Vector3 d = (at.basis.get_column(2) + at.basis.get_column(0) * sgn * _rand(0.6f, 1.2f) + Vector3(0, _rand(-0.05f, 0.2f), 0)).normalized();
-			(void)_add_stem(Transform3D(organ_frame(d, Vector3(0, 1, 0)), at.origin), len * _rand(0.15f, 0.4f), r0 * 0.5f, r0 * 0.25f, _rand(-0.4f, 0.4f), 2, 0.0f);
+			const float draw_5 = _rand(-0.05f, 0.2f);
+			const float draw_6 = _rand(0.6f, 1.2f);
+			const Vector3 d = (at.basis.get_column(2) + at.basis.get_column(0) * sgn * draw_6 + Vector3(0, draw_5, 0)).normalized();
+			const float draw_7 = _rand(-0.4f, 0.4f);
+			const float draw_8 = _rand(0.15f, 0.4f);
+			(void)_add_stem(Transform3D(organ_frame(d, Vector3(0, 1, 0)), at.origin), len * draw_8, r0 * 0.5f, r0 * 0.25f, draw_7, 2, 0.0f);
 		}
 	}
 }
@@ -3735,9 +3921,15 @@ void PlantGenerator::_build_wood_sorrel() {
 	// Leaves rise singly from a creeping rhizome, so they spread as a patch, held level 5 to 9 cm up.
 	const int leaves = int(_rand(10.0f, 20.0f));
 	for (int i = 0; i < leaves; i++) {
-		Transform3D base = stem_base(_rand(0.0f, Math::TAU), _rand(1.35f, 1.55f));
-		base.origin = Vector3(_rand(-0.09f, 0.09f), 0.0f, _rand(-0.09f, 0.09f));
-		const Transform3D top = _add_stem(base, _rand(0.05f, 0.09f), 0.0009f, 0.0007f, _rand(0.05f, 0.25f), 4, 0.0f);
+		const float draw_1 = _rand(1.35f, 1.55f);
+		const float draw_2 = _rand(0.0f, Math::TAU);
+		Transform3D base = stem_base(draw_2, draw_1);
+		const float draw_3 = _rand(-0.09f, 0.09f);
+		const float draw_4 = _rand(-0.09f, 0.09f);
+		base.origin = Vector3(draw_4, 0.0f, draw_3);
+		const float draw_5 = _rand(0.05f, 0.25f);
+		const float draw_6 = _rand(0.05f, 0.09f);
+		const Transform3D top = _add_stem(base, draw_6, 0.0009f, 0.0007f, draw_5, 4, 0.0f);
 		const float spin = _rand(0.0f, Math::TAU);
 		Leaf l;
 		l.shape = LEAF_SPATULATE; // Obcordate: widest at the notched tip.
@@ -3759,7 +3951,11 @@ void PlantGenerator::_build_wood_sorrel() {
 		if (bloom == BLOOM_NONE) {
 			continue;
 		}
-		const Transform3D top = _add_stem(stem_base(_rand(0.0f, Math::TAU), _rand(1.3f, 1.5f)), _rand(0.06f, 0.1f), 0.0008f, 0.0006f, _rand(0.3f, 0.8f), 4, 0.0f);
+		const float draw_7 = _rand(0.3f, 0.8f);
+		const float draw_8 = _rand(0.06f, 0.1f);
+		const float draw_9 = _rand(1.3f, 1.5f);
+		const float draw_10 = _rand(0.0f, Math::TAU);
+		const Transform3D top = _add_stem(stem_base(draw_10, draw_9), draw_8, 0.0008f, 0.0006f, draw_7, 4, 0.0f);
 		if (bloom == BLOOM_SEED) {
 			_add_head(SURFACE_STEM, top, 0.002f, 0.005f); // The capsule that flings the seeds.
 			continue;
@@ -3812,7 +4008,9 @@ void PlantGenerator::_build_seedling() {
 	}
 	const float len = _rand(0.08f, 0.75f);
 	const float age = CLAMP((len - 0.15f) / 0.5f, 0.0f, 1.0f);
-	const Transform3D base = stem_base(_rand(0.0f, Math::TAU), _rand(1.4f, 1.55f));
+	const float draw_1 = _rand(1.4f, 1.55f);
+	const float draw_2 = _rand(0.0f, Math::TAU);
+	const Transform3D base = stem_base(draw_2, draw_1);
 	const int nodes = MAX(3, int(2.0f + len * 15.0f));
 	const float r_base = 0.0015f + 0.004f * len;
 	Leaf l;
@@ -3995,8 +4193,12 @@ void PlantGenerator::_build_woodruff() {
 	p.bend = 0.0f;
 	p.segments = 2;
 	for (int i = 0; i < stems; i++) {
-		Transform3D base = stem_base(_rand(0.0f, Math::TAU), _rand(1.38f, 1.55f));
-		base.origin = Vector3(_rand(-0.1f, 0.1f), 0.0f, _rand(-0.1f, 0.1f));
+		const float draw_1 = _rand(1.38f, 1.55f);
+		const float draw_2 = _rand(0.0f, Math::TAU);
+		Transform3D base = stem_base(draw_2, draw_1);
+		const float draw_3 = _rand(-0.1f, 0.1f);
+		const float draw_4 = _rand(-0.1f, 0.1f);
+		base.origin = Vector3(draw_4, 0.0f, draw_3);
 		const float len = _rand(0.12f, 0.28f);
 		const float bend = _rand(-0.2f, 0.2f);
 		const LocalVector<Transform3D> fr = _stem_frames(base, len, bend, 5);
@@ -4020,14 +4222,20 @@ void PlantGenerator::_build_woodruff() {
 			// Small bristly fruits, green, in the old flower heads' place.
 			const Transform3D top = fr[fr.size() - 1];
 			for (int f = 0; f < 4; f++) {
-				const Vector3 off = polar_dir(_rand(0.0f, Math::TAU), _rand(0.6f, 1.2f)) * _rand(0.004f, 0.01f);
+				const float draw_5 = _rand(0.004f, 0.01f);
+				const float draw_6 = _rand(0.6f, 1.2f);
+				const float draw_7 = _rand(0.0f, Math::TAU);
+				const Vector3 off = polar_dir(draw_7, draw_6) * draw_5;
 				_add_head(SURFACE_STEM, Transform3D(organ_frame(Vector3(0, 1, 0), Vector3(1, 0, 0)), top.origin + off), 0.0016f, 0.002f);
 			}
 		} else if (bloom == BLOOM_FLOWER) {
 			const Transform3D top = fr[fr.size() - 1];
 			const int flowers = int(_rand(4.0f, 9.0f));
 			for (int f = 0; f < flowers; f++) {
-				const Vector3 off = polar_dir(_rand(0.0f, Math::TAU), _rand(0.6f, 1.2f)) * _rand(0.006f, 0.016f);
+				const float draw_8 = _rand(0.006f, 0.016f);
+				const float draw_9 = _rand(0.6f, 1.2f);
+				const float draw_10 = _rand(0.0f, Math::TAU);
+				const Vector3 off = polar_dir(draw_10, draw_9) * draw_8;
 				const Vector3 c = top.origin + off;
 				const Vector3 face = (off.normalized() + Vector3(0, 1.5f, 0)).normalized();
 				const Basis fb = organ_frame(face, Vector3(1, 0, 0));
@@ -4062,8 +4270,12 @@ void PlantGenerator::_build_wood_anemone() {
 	t.bend = -0.4f;
 	t.segments = 3;
 	for (int i = 0; i < stems; i++) {
-		Transform3D base = stem_base(_rand(0.0f, Math::TAU), _rand(1.35f, 1.55f));
-		base.origin = Vector3(_rand(-0.08f, 0.08f), 0.0f, _rand(-0.08f, 0.08f));
+		const float draw_1 = _rand(1.35f, 1.55f);
+		const float draw_2 = _rand(0.0f, Math::TAU);
+		Transform3D base = stem_base(draw_2, draw_1);
+		const float draw_3 = _rand(-0.08f, 0.08f);
+		const float draw_4 = _rand(-0.08f, 0.08f);
+		base.origin = Vector3(draw_4, 0.0f, draw_3);
 		const float len = _rand(0.1f, 0.22f);
 		const float bend = _rand(0.1f, 0.35f);
 		const LocalVector<Transform3D> fr = _stem_frames(base, len, bend, 5);
@@ -4114,7 +4326,9 @@ void PlantGenerator::_build_bluebell() {
 	t.fold = 0.6f; // Tepals cupped into the bell.
 	t.segments = 4;
 	for (int u = 0; u < tufts; u++) {
-		const Vector3 at(_rand(-0.05f, 0.05f), 0.0f, _rand(-0.05f, 0.05f));
+		const float draw_1 = _rand(-0.05f, 0.05f);
+		const float draw_2 = _rand(-0.05f, 0.05f);
+		const Vector3 at(draw_2, 0.0f, draw_1);
 		const int leaves = int(_rand(3.0f, 6.5f));
 		const float spin = _rand(0.0f, Math::TAU);
 		for (int i = 0; i < leaves; i++) {
@@ -4122,7 +4336,9 @@ void PlantGenerator::_build_bluebell() {
 			l.width = _rand(0.007f, 0.014f);
 			l.bend = _rand(0.6f, 1.2f); // Arching over.
 			l.twist = _rand(-0.4f, 0.4f);
-			const Vector3 d = polar_dir(spin + i * Math::TAU / leaves + _rand(-0.3f, 0.3f), _rand(0.9f, 1.25f));
+			const float draw_3 = _rand(0.9f, 1.25f);
+			const float draw_4 = _rand(-0.3f, 0.3f);
+			const Vector3 d = polar_dir(spin + i * Math::TAU / leaves + draw_4, draw_3);
 			_add_leaf(SURFACE_LEAF, Transform3D(organ_frame(d, Vector3(0, 1, 0)), at), l, 0.0f);
 		}
 		const Bloom stage = _bloom();
@@ -4179,7 +4395,9 @@ void PlantGenerator::_build_wild_garlic() {
 	t.bend = -0.15f;
 	t.segments = 3;
 	for (int u = 0; u < bulbs; u++) {
-		const Vector3 at(_rand(-0.07f, 0.07f), 0.0f, _rand(-0.07f, 0.07f));
+		const float draw_1 = _rand(-0.07f, 0.07f);
+		const float draw_2 = _rand(-0.07f, 0.07f);
+		const Vector3 at(draw_2, 0.0f, draw_1);
 		const int leaves = rng.randf() < 0.5f ? 2 : 3;
 		const float spin = _rand(0.0f, Math::TAU);
 		for (int i = 0; i < leaves; i++) {
@@ -4188,16 +4406,22 @@ void PlantGenerator::_build_wild_garlic() {
 			l.petiole = _rand(0.25f, 0.4f);
 			l.bend = _rand(0.6f, 1.1f);
 			l.twist = _rand(-0.9f, 0.9f); // The stalks twisted, blades turned.
-			const Vector3 d = polar_dir(spin + i * Math::TAU / leaves + _rand(-0.4f, 0.4f), _rand(0.6f, 1.0f));
+			const float draw_3 = _rand(0.6f, 1.0f);
+			const float draw_4 = _rand(-0.4f, 0.4f);
+			const Vector3 d = polar_dir(spin + i * Math::TAU / leaves + draw_4, draw_3);
 			_add_leaf(SURFACE_LEAF, Transform3D(organ_frame(d, Vector3(0, 1, 0)), at), l, 0.0f);
 		}
 		const Bloom stage = _bloom();
 		if (stage == BLOOM_NONE || rng.randf() > 0.8f) {
 			continue;
 		}
-		Transform3D base = stem_base(_rand(0.0f, Math::TAU), _rand(1.45f, 1.55f));
+		const float draw_5 = _rand(1.45f, 1.55f);
+		const float draw_6 = _rand(0.0f, Math::TAU);
+		Transform3D base = stem_base(draw_6, draw_5);
 		base.origin = at;
-		const Transform3D top = _add_stem(base, _rand(0.14f, 0.36f), 0.0018f, 0.0013f, _rand(0.05f, 0.2f), 6, 0.0f);
+		const float draw_7 = _rand(0.05f, 0.2f);
+		const float draw_8 = _rand(0.14f, 0.36f);
+		const Transform3D top = _add_stem(base, draw_8, 0.0018f, 0.0013f, draw_7, 6, 0.0f);
 		const int flowers = int(_rand(6.0f, 18.0f));
 		for (int k = 0; k < flowers; k++) {
 			// A loose hemispherical umbel: pedicels 1 to 2 cm, spreading 20 to 80 degrees from the stem's line.
@@ -4244,7 +4468,10 @@ void PlantGenerator::_build_violet() {
 	for (int i = 0; i < leaves; i++) {
 		const float az = _rand(0.0f, Math::TAU);
 		const float young = _rand(0.0f, 1.0f);
-		const Transform3D top = _add_stem(stem_base(az, _rand(0.9f, 1.35f)), _rand(0.03f, 0.07f), 0.0011f, 0.0008f, _rand(0.3f, 0.7f), 4, 0.0f);
+		const float draw_1 = _rand(0.3f, 0.7f);
+		const float draw_2 = _rand(0.03f, 0.07f);
+		const float draw_3 = _rand(0.9f, 1.35f);
+		const Transform3D top = _add_stem(stem_base(az, draw_3), draw_2, 0.0011f, 0.0008f, draw_1, 4, 0.0f);
 		l.length = _rand(0.02f, 0.04f) * (0.7f + 0.3f * young);
 		l.width = l.length * _rand(0.9f, 1.05f);
 		const Vector3 d = (polar_dir(az, 0.0f) + Vector3(0, _rand(0.0f, 0.35f), 0)).normalized();
@@ -4263,12 +4490,20 @@ void PlantGenerator::_build_violet() {
 		}
 		if (bloom == BLOOM_SEED) {
 			// The capsule stands up on its straightened stalk, three-valved, green.
-			const Transform3D ct = _add_stem(stem_base(_rand(0.0f, Math::TAU), _rand(1.25f, 1.5f)), _rand(0.05f, 0.1f), 0.0008f, 0.0006f, _rand(0.0f, 0.3f), 4, 0.0f);
+			const float draw_4 = _rand(0.0f, 0.3f);
+			const float draw_5 = _rand(0.05f, 0.1f);
+			const float draw_6 = _rand(1.25f, 1.5f);
+			const float draw_7 = _rand(0.0f, Math::TAU);
+			const Transform3D ct = _add_stem(stem_base(draw_7, draw_6), draw_5, 0.0008f, 0.0006f, draw_4, 4, 0.0f);
 			_add_head(SURFACE_STEM, ct, 0.003f, 0.009f);
 			continue;
 		}
 		// The stalk arches over so the flower faces sideways and a little down.
-		const Transform3D top = _add_stem(stem_base(_rand(0.0f, Math::TAU), _rand(1.0f, 1.35f)), _rand(0.06f, 0.12f), 0.0008f, 0.0006f, _rand(0.8f, 1.3f), 5, 0.0f);
+		const float draw_8 = _rand(0.8f, 1.3f);
+		const float draw_9 = _rand(0.06f, 0.12f);
+		const float draw_10 = _rand(1.0f, 1.35f);
+		const float draw_11 = _rand(0.0f, Math::TAU);
+		const Transform3D top = _add_stem(stem_base(draw_11, draw_10), draw_9, 0.0008f, 0.0006f, draw_8, 5, 0.0f);
 		const Vector3 face = (top.basis.get_column(2) * Vector3(1, 0, 1) + Vector3(0, -0.15f, 0)).normalized();
 		const Basis fb = organ_frame(face, Vector3(0, 1, 0));
 		const float sz = _rand(0.008f, 0.011f);
@@ -4309,7 +4544,9 @@ void PlantGenerator::_build_ground_ivy() {
 			const Vector3 out = side * (k == 0 ? 1.0f : -1.0f);
 			// The stalk leans out from the runner and arches, so the blade lies spread over the mat beside it.
 			const Transform3D stalk(organ_frame((out * 1.1f + Vector3(0, 0.8f, 0) + along * _rand(-0.3f, 0.5f)).normalized(), Vector3(0, 1, 0)), p_node.origin);
-			const Transform3D top = _add_stem(stalk, p_stalk * _rand(0.8f, 1.2f), 0.0006f, 0.0005f, _rand(0.6f, 1.0f), 3, p_wind);
+			const float draw_1 = _rand(0.6f, 1.0f);
+			const float draw_2 = _rand(0.8f, 1.2f);
+			const Transform3D top = _add_stem(stalk, p_stalk * draw_2, 0.0006f, 0.0005f, draw_1, 3, p_wind);
 			l.length = p_size * _rand(0.85f, 1.1f);
 			l.width = l.length * _rand(1.15f, 1.35f); // Kidney-shaped: wider than long.
 			const Vector3 d = (out + Vector3(0, _rand(0.1f, 0.4f), 0) + along * 0.3f).normalized();
@@ -4319,7 +4556,9 @@ void PlantGenerator::_build_ground_ivy() {
 	const int runners = int(_rand(2.0f, 5.0f));
 	for (int r = 0; r < runners; r++) {
 		const float az = _rand(0.0f, Math::TAU);
-		Transform3D base(organ_frame(polar_dir(az, -0.02f), Vector3(0, 1, 0)), Vector3(_rand(-0.02f, 0.02f), 0.002f, _rand(-0.02f, 0.02f)));
+		const float draw_3 = _rand(-0.02f, 0.02f);
+		const float draw_4 = _rand(-0.02f, 0.02f);
+		Transform3D base(organ_frame(polar_dir(az, -0.02f), Vector3(0, 1, 0)), Vector3(draw_4, 0.002f, draw_3));
 		const float len = _rand(0.12f, 0.3f);
 		const float bend = 0.0f; // Rooting at the nodes, the runner stays down.
 		const LocalVector<Transform3D> fr = _stem_frames(base, len, bend, 6);
@@ -4345,7 +4584,9 @@ void PlantGenerator::_build_ground_ivy() {
 		if (bloom == BLOOM_NONE) {
 			continue;
 		}
-		const Transform3D base = stem_base(_rand(0.0f, Math::TAU), _rand(1.25f, 1.5f));
+		const float draw_5 = _rand(1.25f, 1.5f);
+		const float draw_6 = _rand(0.0f, Math::TAU);
+		const Transform3D base = stem_base(draw_6, draw_5);
 		const float len = _rand(0.05f, 0.14f);
 		const LocalVector<Transform3D> fr = _stem_frames(base, len, _rand(0.0f, 0.3f), 4);
 		(void)_add_stem(base, len, 0.001f, 0.0007f, 0.0f, 4, 0.0f);
@@ -4496,7 +4737,9 @@ void PlantGenerator::_build_knapweed() {
 		}
 		const Wither wither(this, dead);
 		in_seed = bloom == BLOOM_SEED;
-		const Transform3D base = stem_base(_rand(0.0f, Math::TAU), _rand(1.38f, 1.55f));
+		const float draw_1 = _rand(1.38f, 1.55f);
+		const float draw_2 = _rand(0.0f, Math::TAU);
+		const Transform3D base = stem_base(draw_2, draw_1);
 		const float len = _rand(0.35f, 0.75f);
 		const float bend = _rand(-0.15f, 0.15f);
 		const LocalVector<Transform3D> frames = _stem_frames(base, len, bend, 10);
@@ -4585,7 +4828,9 @@ void PlantGenerator::_build_scabious() {
 		}
 		const Wither wither(this, dead);
 		in_seed = bloom == BLOOM_SEED;
-		const Transform3D base = stem_base(_rand(0.0f, Math::TAU), _rand(1.35f, 1.52f));
+		const float draw_1 = _rand(1.35f, 1.52f);
+		const float draw_2 = _rand(0.0f, Math::TAU);
+		const Transform3D base = stem_base(draw_2, draw_1);
 		const float len = _rand(0.4f, 0.85f);
 		const float bend = _rand(-0.2f, 0.2f);
 		const LocalVector<Transform3D> frames = _stem_frames(base, len, bend, 10);
@@ -4650,7 +4895,9 @@ void PlantGenerator::_build_wild_carrot() {
 	const float spin = _rand(0.0f, Math::TAU);
 	for (int i = 0; i < basal; i++) {
 		const float u = float(i) / basal;
-		feather(Transform3D(organ_frame(polar_dir(spin + i * GOLDEN_ANGLE, Math::lerp(0.35f, 0.85f, u)), Vector3(0, 1, 0)), Vector3(0, 0.003f, 0)), _rand(0.1f, 0.18f), 0.0f, _rand(0.4f, 0.8f));
+		const float draw_1 = _rand(0.4f, 0.8f);
+		const float draw_2 = _rand(0.1f, 0.18f);
+		feather(Transform3D(organ_frame(polar_dir(spin + i * GOLDEN_ANGLE, Math::lerp(0.35f, 0.85f, u)), Vector3(0, 1, 0)), Vector3(0, 0.003f, 0)), draw_2, 0.0f, draw_1);
 	}
 	// Seeds: the white florets' place, browned through the vertex colour.
 	const Color seed_tint(0.42f, 0.38f, 0.26f);
@@ -4715,7 +4962,9 @@ void PlantGenerator::_build_wild_carrot() {
 		}
 		const Wither wither(this, dead);
 		in_seed = bloom == BLOOM_SEED;
-		const Transform3D base = stem_base(_rand(0.0f, Math::TAU), _rand(1.4f, 1.55f));
+		const float draw_3 = _rand(1.4f, 1.55f);
+		const float draw_4 = _rand(0.0f, Math::TAU);
+		const Transform3D base = stem_base(draw_4, draw_3);
 		const float len = _rand(0.4f, 0.9f);
 		const float bend = _rand(-0.12f, 0.12f);
 		const LocalVector<Transform3D> frames = _stem_frames(base, len, bend, 10);
@@ -4726,7 +4975,9 @@ void PlantGenerator::_build_wild_carrot() {
 			const Vector3 radial = at.basis.get_column(0) * Math::cos(a) + at.basis.get_column(1) * Math::sin(a);
 			feather(Transform3D(organ_frame((radial + at.basis.get_column(2) * 0.7f).normalized(), at.basis.get_column(2)), at.origin), _rand(0.04f, 0.08f) * (1.0f - 0.25f * k), 0.3f + 0.15f * k, 0.3f);
 		}
-		umbel(top, _rand(0.022f, 0.035f), rng.randf() < 0.6f);
+		const float draw_5 = rng.randf();
+		const float draw_6 = _rand(0.022f, 0.035f);
+		umbel(top, draw_6, draw_5 < 0.6f);
 		const int branches = int(_rand(0.0f, 2.99f));
 		for (int b = 0; b < branches; b++) {
 			Transform3D at = _frame_at(frames, _rand(0.6f, 0.82f));
@@ -4779,7 +5030,9 @@ void PlantGenerator::_build_sorrel() {
 			for (int j = 0; j < MAX(m, 2); j++) {
 				const float a = a0 + j * Math::TAU / MAX(m, 2) + _rand(-0.5f, 0.5f);
 				const Vector3 radial = at.basis.get_column(0) * Math::cos(a) + at.basis.get_column(1) * Math::sin(a);
-				const Vector3 droop = (radial * _rand(0.4f, 1.0f) - at.basis.get_column(2) * _rand(0.3f, 1.2f)).normalized();
+				const float draw_1 = _rand(0.3f, 1.2f);
+				const float draw_2 = _rand(0.4f, 1.0f);
+				const Vector3 droop = (radial * draw_2 - at.basis.get_column(2) * draw_1).normalized();
 				const float stalk = _rand(0.001f, 0.004f);
 				Leaf f = fl;
 				f.length = f.width = _rand(0.0022f, 0.0036f);
@@ -4800,7 +5053,9 @@ void PlantGenerator::_build_sorrel() {
 		}
 		const Wither wither(this, dead);
 		in_seed = bloom == BLOOM_SEED;
-		const Transform3D base = stem_base(_rand(0.0f, Math::TAU), _rand(1.42f, 1.56f));
+		const float draw_3 = _rand(1.42f, 1.56f);
+		const float draw_4 = _rand(0.0f, Math::TAU);
+		const Transform3D base = stem_base(draw_4, draw_3);
 		const float len = _rand(0.35f, 0.8f);
 		const float bend = _rand(-0.15f, 0.15f);
 		const LocalVector<Transform3D> frames = _stem_frames(base, len, bend, 10);
@@ -4969,7 +5224,9 @@ void PlantGenerator::_build_stonecrop() {
 		// Creeping from the base, then turning up (a negative bend curls towards the sky).
 		const float len = _rand(0.02f, 0.06f);
 		const float bend = _rand(-0.6f, -0.2f);
-		const Transform3D base(organ_frame(polar_dir(_rand(0.0f, Math::TAU), _rand(0.35f, 0.9f)), Vector3(0, 1, 0)), at);
+		const float draw_1 = _rand(0.35f, 0.9f);
+		const float draw_2 = _rand(0.0f, Math::TAU);
+		const Transform3D base(organ_frame(polar_dir(draw_2, draw_1), Vector3(0, 1, 0)), at);
 		const int segs = 4;
 		const LocalVector<Transform3D> fr = _stem_frames(base, len, bend, segs);
 		(void)_add_stem(base, len, 0.0012f, 0.001f, bend, segs, 0.0f);
@@ -5063,7 +5320,9 @@ void PlantGenerator::_build_saxifrage() {
 		const float a = _rand(0.0f, Math::TAU);
 		const float r = cushion * _rand(0.0f, 0.6f);
 		const Transform3D base(organ_frame(polar_dir(a, _rand(1.25f, 1.5f)), Vector3(0, 1, 0)), Vector3(Math::cos(a) * r, cushion * 0.3f, Math::sin(a) * r));
-		const Transform3D top = _add_stem(base, _rand(0.05f, 0.14f), 0.0007f, 0.0005f, _rand(-0.2f, 0.3f), 6, 0.0f);
+		const float draw_1 = _rand(-0.2f, 0.3f);
+		const float draw_2 = _rand(0.05f, 0.14f);
+		const Transform3D top = _add_stem(base, draw_2, 0.0007f, 0.0005f, draw_1, 6, 0.0f);
 		const int heads = int(_rand(1.0f, 3.99f));
 		for (int h = 0; h < heads; h++) {
 			const float ha = _rand(0.0f, Math::TAU);
@@ -5128,7 +5387,10 @@ void PlantGenerator::_build_thrift() {
 		}
 		const float a = _rand(0.0f, Math::TAU);
 		const Vector3 at(Math::cos(a) * cushion * 0.5f, 0.0f, Math::sin(a) * cushion * 0.5f);
-		const Transform3D top = _add_stem(Transform3D(organ_frame(polar_dir(a, _rand(1.3f, 1.5f)), Vector3(0, 1, 0)), at), _rand(0.08f, 0.22f), 0.0009f, 0.0007f, _rand(-0.15f, 0.25f), 6, 0.0f);
+		const float draw_1 = _rand(-0.15f, 0.25f);
+		const float draw_2 = _rand(0.08f, 0.22f);
+		const float draw_3 = _rand(1.3f, 1.5f);
+		const Transform3D top = _add_stem(Transform3D(organ_frame(polar_dir(a, draw_3), Vector3(0, 1, 0)), at), draw_2, 0.0009f, 0.0007f, draw_1, 6, 0.0f);
 		const Basis hb = top.basis.orthonormalized();
 		const Wither wither(this, bloom == BLOOM_SEED ? MAX(dead, 0.8f) : 0.0f);
 		// The papery involucre cupping the head, then the florets packed over it.
@@ -5149,7 +5411,9 @@ void PlantGenerator::_build_ivy() {
 	Leaf petiole_leaf = l;
 	for (int r = 0; r < runners; r++) {
 		const float heading = _rand(0.0f, Math::TAU);
-		Vector3 at(_rand(-0.05f, 0.05f), 0.006f, _rand(-0.05f, 0.05f));
+		const float draw_1 = _rand(-0.05f, 0.05f);
+		const float draw_2 = _rand(-0.05f, 0.05f);
+		Vector3 at(draw_2, 0.006f, draw_1);
 		float dir = heading;
 		const float len = _rand(0.35f, 0.7f);
 		const int nodes = int(len / 0.035f);
@@ -5220,8 +5484,12 @@ void PlantGenerator::_build_heather() {
 		}
 	};
 	for (int i = 0; i < stems; i++) {
-		Transform3D base = stem_base(_rand(0.0f, Math::TAU), _rand(0.8f, 1.35f));
-		base.origin = Vector3(_rand(-0.05f, 0.05f), 0.0f, _rand(-0.05f, 0.05f));
+		const float draw_1 = _rand(0.8f, 1.35f);
+		const float draw_2 = _rand(0.0f, Math::TAU);
+		Transform3D base = stem_base(draw_2, draw_1);
+		const float draw_3 = _rand(-0.05f, 0.05f);
+		const float draw_4 = _rand(-0.05f, 0.05f);
+		base.origin = Vector3(draw_4, 0.0f, draw_3);
 		const float len = _rand(0.1f, 0.24f);
 		const float bend = _rand(-0.5f, 0.0f);
 		const LocalVector<Transform3D> fr = _stem_frames(base, len, bend, 4);
@@ -5254,7 +5522,10 @@ void PlantGenerator::_build_silver_grass() {
 		const float out_t = CLAMP(off.length() / 0.25f, 0.0f, 1.0f);
 		const float az = off.length_squared() > 1e-6f ? Math::atan2(off.y, off.x) : _rand(0.0f, Math::TAU);
 		// Outer culms lean out further and arch over more (as in the reed's clump).
-		Transform3D base = stem_base(az + _rand(-0.4f, 0.4f), Math::lerp(_rand(1.45f, 1.55f), _rand(1.2f, 1.35f), out_t));
+		const float draw_1 = _rand(1.2f, 1.35f);
+		const float draw_2 = _rand(1.45f, 1.55f);
+		const float draw_3 = _rand(-0.4f, 0.4f);
+		Transform3D base = stem_base(az + draw_3, Math::lerp(draw_2, draw_1, out_t));
 		base.origin = Vector3(off.x, 0.0f, off.y);
 		const float len = _rand(1.1f, 2.4f) * (1.0f - 0.15f * out_t); // In leaf: the culm under its plume.
 		const float bend = _rand(0.1f, 0.25f) + 0.2f * out_t;
@@ -5291,8 +5562,12 @@ void PlantGenerator::_build_silver_grass() {
 void PlantGenerator::_build_mugwort() {
 	const int stems = int(_rand(2.0f, 4.99f));
 	for (int s = 0; s < stems; s++) {
-		Transform3D base = stem_base(_rand(0.0f, Math::TAU), _rand(1.42f, 1.56f));
-		base.origin = Vector3(_rand(-0.15f, 0.15f), 0.0f, _rand(-0.15f, 0.15f));
+		const float draw_1 = _rand(1.42f, 1.56f);
+		const float draw_2 = _rand(0.0f, Math::TAU);
+		Transform3D base = stem_base(draw_2, draw_1);
+		const float draw_3 = _rand(-0.15f, 0.15f);
+		const float draw_4 = _rand(-0.15f, 0.15f);
+		base.origin = Vector3(draw_4, 0.0f, draw_3);
 		const float len = _rand(0.6f, 1.9f);
 		const float bend = _rand(-0.15f, 0.15f);
 		const LocalVector<Transform3D> frames = _stem_frames(base, len, bend, 12);
@@ -5351,8 +5626,12 @@ void PlantGenerator::_build_mugwort() {
 void PlantGenerator::_build_horsetail() {
 	const int shoots = int(_rand(1.0f, 3.99f));
 	for (int s = 0; s < shoots; s++) {
-		Transform3D base = stem_base(_rand(0.0f, Math::TAU), _rand(1.48f, 1.57f));
-		base.origin = Vector3(_rand(-0.06f, 0.06f), 0.0f, _rand(-0.06f, 0.06f));
+		const float draw_1 = _rand(1.48f, 1.57f);
+		const float draw_2 = _rand(0.0f, Math::TAU);
+		Transform3D base = stem_base(draw_2, draw_1);
+		const float draw_3 = _rand(-0.06f, 0.06f);
+		const float draw_4 = _rand(-0.06f, 0.06f);
+		base.origin = Vector3(draw_4, 0.0f, draw_3);
 		const float len = _rand(0.15f, 0.6f);
 		const float r0 = _rand(0.00055f, 0.0015f);
 		const float bend = _rand(-0.1f, 0.1f);
@@ -5375,7 +5654,9 @@ void PlantGenerator::_build_horsetail() {
 				const float rise = _rand(-0.35f, 0.25f);
 				const Vector3 dir = (radial + Vector3(0, Math::tan(rise), 0)).normalized();
 				const Transform3D bb(organ_frame(dir, Vector3(0, 1, 0)), at.origin);
-				(void)_add_stem(bb, blen * _rand(0.85f, 1.1f), 0.0005f, 0.0003f, _rand(0.2f, 0.5f), 3, u);
+				const float draw_5 = _rand(0.2f, 0.5f);
+				const float draw_6 = _rand(0.85f, 1.1f);
+				(void)_add_stem(bb, blen * draw_6, 0.0005f, 0.0003f, draw_5, 3, u);
 			}
 		}
 	}
@@ -5408,8 +5689,12 @@ void PlantGenerator::_build_loosestrife() {
 	const int stems = int(_rand(3.0f, 6.99f));
 	const float spin0 = _rand(0.0f, Math::TAU);
 	for (int s = 0; s < stems; s++) {
-		const Transform3D base = stem_base(spin0 + s * Math::TAU / stems + _rand(-0.3f, 0.3f), _rand(0.12f, 0.45f));
-		const float len = _rand(0.07f, 0.15f) * (rng.randf() < 0.15f ? 2.0f : 1.0f);
+		const float draw_1 = _rand(0.12f, 0.45f);
+		const float draw_2 = _rand(-0.3f, 0.3f);
+		const Transform3D base = stem_base(spin0 + s * Math::TAU / stems + draw_2, draw_1);
+		const float draw_3 = _rand(0.07f, 0.15f);
+		const float draw_4 = rng.randf();
+		const float len = draw_3 * (draw_4 < 0.15f ? 2.0f : 1.0f);
 		const LocalVector<Transform3D> fr = _stem_frames(base, len, 0.05f, 6);
 		(void)_add_stem(base, len, 0.0011f, 0.0008f, 0.05f, 6, 0.0f);
 		const int nodes = MAX(2, int(len / _rand(0.02f, 0.05f)));
@@ -5471,7 +5756,9 @@ void PlantGenerator::_build_cinquefoil() {
 		if (bloom != BLOOM_FLOWER) {
 			continue;
 		}
-		const Transform3D base = stem_base(_rand(0.0f, Math::TAU), _rand(1.0f, 1.4f));
+		const float draw_1 = _rand(1.0f, 1.4f);
+		const float draw_2 = _rand(0.0f, Math::TAU);
+		const Transform3D base = stem_base(draw_2, draw_1);
 		const float len = _rand(0.08f, 0.25f);
 		const LocalVector<Transform3D> fr = _stem_frames(base, len, 0.3f, 6);
 		const Transform3D top = _add_stem(base, len, 0.001f, 0.0006f, 0.3f, 6, 0.0f);
@@ -5486,7 +5773,9 @@ void PlantGenerator::_build_cinquefoil() {
 	}
 	const int stolons = int(_rand(0.0f, 2.99f));
 	for (int k = 0; k < stolons; k++) {
-		(void)_add_stem(stem_base(_rand(0.0f, Math::TAU), 0.05f), _rand(0.1f, 0.3f), 0.0007f, 0.0005f, -0.05f, 6, 0.0f);
+		const float draw_3 = _rand(0.1f, 0.3f);
+		const float draw_4 = _rand(0.0f, Math::TAU);
+		(void)_add_stem(stem_base(draw_4, 0.05f), draw_3, 0.0007f, 0.0005f, -0.05f, 6, 0.0f);
 	}
 }
 
@@ -5497,7 +5786,9 @@ void PlantGenerator::_build_paspalum() {
 	const int culms = int(_rand(4.0f, 10.99f));
 	for (int c = 0; c < culms; c++) {
 		const Vector2 off = Vector2(_rand(0.0f, 0.05f), 0.0f).rotated(_rand(0.0f, Math::TAU));
-		Transform3D base = stem_base(_rand(0.0f, Math::TAU), _rand(1.35f, 1.55f));
+		const float draw_1 = _rand(1.35f, 1.55f);
+		const float draw_2 = _rand(0.0f, Math::TAU);
+		Transform3D base = stem_base(draw_2, draw_1);
 		base.origin = Vector3(off.x, 0.0f, off.y);
 		const float len = _rand(0.5f, 1.0f);
 		const float bend = _rand(0.05f, 0.2f);
@@ -5542,7 +5833,9 @@ void PlantGenerator::_build_paspalum() {
 void PlantGenerator::_build_yellow_sorrel() {
 	const int stems = int(_rand(3.0f, 6.99f));
 	for (int s = 0; s < stems; s++) {
-		const Transform3D base = stem_base(_rand(0.0f, Math::TAU), _rand(0.1f, 0.35f));
+		const float draw_1 = _rand(0.1f, 0.35f);
+		const float draw_2 = _rand(0.0f, Math::TAU);
+		const Transform3D base = stem_base(draw_2, draw_1);
 		const float len = _rand(0.1f, 0.3f);
 		const LocalVector<Transform3D> fr = _stem_frames(base, len, 0.05f, 6);
 		(void)_add_stem(base, len, 0.0009f, 0.0007f, 0.05f, 6, 0.0f);
@@ -5550,7 +5843,9 @@ void PlantGenerator::_build_yellow_sorrel() {
 		for (int k = 0; k < nodes; k++) {
 			const float u = (k + 0.7f) / MAX(nodes, 1);
 			const Transform3D at = _frame_at(fr, MIN(u, 1.0f));
-			const Transform3D top = _add_stem(Transform3D(organ_frame((Vector3(0, 1, 0) + polar_dir(_rand(0.0f, Math::TAU), 0.0f) * 0.3f).normalized(), Vector3(0, 1, 0)), at.origin), _rand(0.01f, 0.08f), 0.0005f, 0.0004f, 0.15f, 3, 0.5f);
+			const float draw_3 = _rand(0.01f, 0.08f);
+			const float draw_4 = _rand(0.0f, Math::TAU);
+			const Transform3D top = _add_stem(Transform3D(organ_frame((Vector3(0, 1, 0) + polar_dir(draw_4, 0.0f) * 0.3f).normalized(), Vector3(0, 1, 0)), at.origin), draw_3, 0.0005f, 0.0004f, 0.15f, 3, 0.5f);
 			Leaf l;
 			l.shape = LEAF_SPATULATE; // Obcordate: widest at the notched tip.
 			l.lobes = 1;
@@ -5584,8 +5879,12 @@ void PlantGenerator::_build_yellow_sorrel() {
 void PlantGenerator::_build_goldenrod() {
 	const int stems = int(_rand(1.0f, 3.99f));
 	for (int s = 0; s < stems; s++) {
-		Transform3D base = stem_base(_rand(0.0f, Math::TAU), _rand(1.45f, 1.57f));
-		base.origin = Vector3(_rand(-0.05f, 0.05f), 0.0f, _rand(-0.05f, 0.05f));
+		const float draw_1 = _rand(1.45f, 1.57f);
+		const float draw_2 = _rand(0.0f, Math::TAU);
+		Transform3D base = stem_base(draw_2, draw_1);
+		const float draw_3 = _rand(-0.05f, 0.05f);
+		const float draw_4 = _rand(-0.05f, 0.05f);
+		base.origin = Vector3(draw_4, 0.0f, draw_3);
 		const float len = _rand(0.4f, 1.12f);
 		const float r = _rand(0.00075f, 0.00235f);
 		const LocalVector<Transform3D> fr = _stem_frames(base, len, 0.05f, 10);
@@ -5621,7 +5920,9 @@ void PlantGenerator::_build_goldenrod() {
 			const Transform3D at = _frame_at(fr, u);
 			const Vector3 d = (Vector3(0, 1.0f, 0) + polar_dir(_rand(0.0f, Math::TAU), 0.0f) * 0.7f).normalized();
 			const Transform3D ft = _add_stem(Transform3D(organ_frame(d, Vector3(0, 1, 0)), at.origin), _rand(0.005f, 0.015f), 0.0004f, 0.0004f, 0.1f, 2, u);
-			_add_star_flower(ft, int(_rand(5.0f, 7.99f)), _rand(0.0035f, 0.006f), 0.0015f, u, 0.15f);
+			const float draw_5 = _rand(0.0035f, 0.006f);
+			const float draw_6 = _rand(5.0f, 7.99f);
+			_add_star_flower(ft, int(draw_6), draw_5, 0.0015f, u, 0.15f);
 		}
 	}
 }
@@ -5648,13 +5949,19 @@ void PlantGenerator::_build_nodding_sedge() {
 		l.bend = _rand(2.0f, 3.2f); // Long and narrow: arched over, the tips hanging.
 		l.twist = _rand(-0.5f, 0.5f);
 		l.segments = 12;
-		const Vector3 at(_rand(-0.04f, 0.04f), 0.0f, _rand(-0.04f, 0.04f));
+		const float draw_1 = _rand(-0.04f, 0.04f);
+		const float draw_2 = _rand(-0.04f, 0.04f);
+		const Vector3 at(draw_2, 0.0f, draw_1);
 		_add_leaf(SURFACE_LEAF, Transform3D(organ_frame(polar_dir(spin + i * GOLDEN_ANGLE, _rand(1.05f, 1.4f)), Vector3(0, 1, 0)), at), l, 0.0f, 0.9f);
 	}
 	const int culms = int(_rand(2.0f, 6.99f)); // Drawn.
 	for (int c = 0; c < culms; c++) {
-		Transform3D base = stem_base(_rand(0.0f, Math::TAU), _rand(1.3f, 1.5f));
-		base.origin = Vector3(_rand(-0.03f, 0.03f), 0.0f, _rand(-0.03f, 0.03f));
+		const float draw_3 = _rand(1.3f, 1.5f);
+		const float draw_4 = _rand(0.0f, Math::TAU);
+		Transform3D base = stem_base(draw_4, draw_3);
+		const float draw_5 = _rand(-0.03f, 0.03f);
+		const float draw_6 = _rand(-0.03f, 0.03f);
+		base.origin = Vector3(draw_6, 0.0f, draw_5);
 		const float len = _rand(0.3f, 0.9f);
 		const float bend = _rand(0.1f, 0.35f);
 		const LocalVector<Transform3D> fr = _stem_frames(base, len, bend, 10);
@@ -5689,7 +5996,9 @@ void PlantGenerator::_build_nodding_sedge() {
 void PlantGenerator::_build_bush_clover() {
 	const int stems = int(_rand(2.0f, 4.99f));
 	for (int s = 0; s < stems; s++) {
-		const Transform3D base = stem_base(_rand(0.0f, Math::TAU), _rand(0.15f, 0.4f));
+		const float draw_1 = _rand(0.15f, 0.4f);
+		const float draw_2 = _rand(0.0f, Math::TAU);
+		const Transform3D base = stem_base(draw_2, draw_1);
 		const float len = _rand(0.6f, 1.0f);
 		const LocalVector<Transform3D> fr = _stem_frames(base, len, 0.12f, 10);
 		(void)_add_stem(base, len, 0.0012f, 0.0007f, 0.12f, 10, 0.0f);
@@ -5742,11 +6051,16 @@ void PlantGenerator::_build_reed() {
 	spk.bend = 0.2f;
 	spk.segments = 2;
 	for (int c = 0; c < culms; c++) {
-		const Vector2 off(_rand(-0.3f, 0.3f), _rand(-0.3f, 0.3f));
+		const float draw_1 = _rand(-0.3f, 0.3f);
+		const float draw_2 = _rand(-0.3f, 0.3f);
+		const Vector2 off(draw_2, draw_1);
 		// Outer culms lean out further from the clump's middle (up to about 20 degrees) and arch over more.
 		const float out_t = CLAMP(off.length() / 0.42f, 0.0f, 1.0f);
 		const float az = off.length_squared() > 1e-6f ? Math::atan2(off.y, off.x) : _rand(0.0f, Math::TAU);
-		Transform3D base = stem_base(az + _rand(-0.4f, 0.4f), Math::lerp(_rand(1.42f, 1.55f), _rand(1.22f, 1.36f), out_t));
+		const float draw_3 = _rand(1.22f, 1.36f);
+		const float draw_4 = _rand(1.42f, 1.55f);
+		const float draw_5 = _rand(-0.4f, 0.4f);
+		Transform3D base = stem_base(az + draw_5, Math::lerp(draw_4, draw_3, out_t));
 		base.origin = Vector3(off.x, 0.0f, off.y);
 		const float len = _rand(1.4f, 2.4f) * (1.0f - 0.15f * out_t);
 		const float bend = _rand(0.12f, 0.3f) + 0.25f * out_t;
@@ -5805,7 +6119,9 @@ void PlantGenerator::_build_reed() {
 void PlantGenerator::_build_cattail() {
 	const int shoots = int(_rand(3.0f, 6.0f));
 	for (int s = 0; s < shoots; s++) {
-		const Vector3 at(_rand(-0.18f, 0.18f), 0.0f, _rand(-0.18f, 0.18f));
+		const float draw_1 = _rand(-0.18f, 0.18f);
+		const float draw_2 = _rand(-0.18f, 0.18f);
+		const Vector3 at(draw_2, 0.0f, draw_1);
 		const float fan = _rand(0.0f, Math::PI);
 		const int leaves = int(_rand(6.0f, 10.0f));
 		for (int i = 0; i < leaves; i++) {
@@ -5823,7 +6139,9 @@ void PlantGenerator::_build_cattail() {
 			_add_leaf(SURFACE_LEAF, Transform3D(organ_frame(d, Vector3(Math::cos(fan), 0.0f, Math::sin(fan))), at + Vector3(0, 0.01f * i, 0)), l, 0.0f, 0.85f);
 		}
 		if (_rand(0.0f, 1.0f) < 0.6f) {
-			Transform3D base = stem_base(_rand(0.0f, Math::TAU), _rand(1.5f, 1.56f));
+			const float draw_3 = _rand(1.5f, 1.56f);
+			const float draw_4 = _rand(0.0f, Math::TAU);
+			Transform3D base = stem_base(draw_4, draw_3);
 			base.origin = at;
 			const float len = _rand(1.2f, 1.7f);
 			const Transform3D top = _add_stem(base, len, 0.004f, 0.003f, _rand(-0.05f, 0.05f), 10, 0.0f);
@@ -5860,7 +6178,10 @@ void PlantGenerator::_build_rush() {
 			const Transform3D at = _frame_at(fr, _rand(0.6f, 0.75f));
 			const int n = int(_rand(8.0f, 16.0f));
 			for (int k = 0; k < n; k++) {
-				const Vector3 d = (at.basis.get_column(0) * _rand(0.3f, 1.0f) + at.basis.get_column(2) * _rand(-0.3f, 0.8f) + at.basis.get_column(1) * _rand(-0.6f, 0.6f)).normalized();
+				const float draw_1 = _rand(-0.6f, 0.6f);
+				const float draw_2 = _rand(-0.3f, 0.8f);
+				const float draw_3 = _rand(0.3f, 1.0f);
+				const Vector3 d = (at.basis.get_column(0) * draw_3 + at.basis.get_column(2) * draw_2 + at.basis.get_column(1) * draw_1).normalized();
 				const float reach = _rand(0.005f, 0.03f);
 				_add_leaf(SURFACE_PETAL, Transform3D(organ_frame(d, Vector3(0, 1, 0)), at.origin + d * reach), fl, 1.0f);
 			}
@@ -5917,7 +6238,9 @@ void PlantGenerator::_build_water_lily() {
 		const float a = i * GOLDEN_ANGLE + _rand(-0.3f, 0.3f);
 		const float r = spread * Math::sqrt((i + 0.5f) / pads);
 		const Vector3 c(Math::cos(a) * r, 0.0f, Math::sin(a) * r);
-		_add_pad(c, _rand(0.09f, 0.15f), _rand(0.0f, Math::TAU));
+		const float draw_1 = _rand(0.0f, Math::TAU);
+		const float draw_2 = _rand(0.09f, 0.15f);
+		_add_pad(c, draw_2, draw_1);
 	}
 	const int flowers = int(_rand(0.0f, 3.0f));
 	for (int f = 0; f < flowers; f++) {
@@ -6834,7 +7157,9 @@ PlantGenerator::TextureSet PlantGenerator::_bake_leaf_texture(const LeafTexture 
 		// Runions open venation: sources inside the blade, each pulling its nearest vein node.
 		LocalVector<Vector2> sources;
 		for (int tries = 0; tries < 20000 && sources.size() < 600; tries++) {
-			const Vector2 s((r.randf() - 0.5f) * aspect, r.randf());
+			const float draw_1 = r.randf();
+			const float draw_2 = r.randf();
+			const Vector2 s((draw_2 - 0.5f) * aspect, draw_1);
 			if (Math::abs(s.x) < hw(s.y) * 0.95f && s.y > base) {
 				sources.push_back(s);
 			}
@@ -7926,11 +8251,11 @@ struct MakeSetJob {
 // a later launch loads the same meshes, textures and species instead of growing them again. A set is stored as a
 // binary resource file (the engine's own .res: shared sub-resources once, images and mesh arrays as raw bytes), its
 // bytes kept by the cache, compressed. Bump the stage name when what a set holds changes shape without a rebuild.
-const char *SET_STAGE = "plant_sets_v22"; // v22: impostors with coverage-weighted colour mips and a hashed cut (v19 to v21 and v16 to v18 taken by branches); v18: tree crowns by measured light and outline (trees.md 8n); v17: bamboo twig parts read their owner record's instance state; v16 taken by a branch; v15: ray planes two-sided with the crown's own shade, crown tone from shader defaults (v13 on that branch); v14: tree rigs carry RIG_ATTACH (branches ride their parent's bend as far as the fork); v13 taken by a branch; v12: rigged trees carry tree_bone_reach (TreeWind3D motion bounds); v11: bamboo twigs as instanced parts by default; v10: part MultiMeshes keep rt_merged (MultiMesh.rt_merged); v9: tree far meshes as instanced shoots, thinned with distance; v8: part shaders read ASSEMBLY_MATRIX (mesh parts under MultiMesh records); v7: tree far meshes carry the shoots' part materials (trees.md 9j); v6: tree shaders keyed for sharing, TreeGenerator stands (v5: mesh stats metadata; v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
+const char *SET_STAGE = "plant_sets_v23"; // v23: impostors with coverage-weighted colour mips and a hashed cut; v22: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v21 on its own branch); v20: six evergreens to measured crowns (trees.md 8o); v19: tree crowns by measured light and outline (trees.md 8n; v18 on main); v18: bamboo twig parts read their owner record's instance state (v17 on main); v17: plant levels keep their cover (width-keeping stems, forest-followups-dx12-hpg-mlas.md proposal 1); v16: ray cards between the shoots and the planes (mega-geometry-forest.md step 5d); v15: ray planes two-sided with the crown's own shade, crown tone from shader defaults (v13 on that branch); v14: tree rigs carry RIG_ATTACH (branches ride their parent's bend as far as the fork); v13 taken by a branch; v12: rigged trees carry tree_bone_reach (TreeWind3D motion bounds); v11: bamboo twigs as instanced parts by default; v10: part MultiMeshes keep rt_merged (MultiMesh.rt_merged); v9: tree far meshes as instanced shoots, thinned with distance; v8: part shaders read ASSEMBLY_MATRIX (mesh parts under MultiMesh records); v7: tree far meshes carry the shoots' part materials (trees.md 9j); v6: tree shaders keyed for sharing, TreeGenerator stands (v5: mesh stats metadata; v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
 // One generator's variants (generate_variants called on its own, as scenes and benches build their species), keyed by
 // the generator's stored properties and the count (docs/ideas/scene-cache.md). Not inside a set job: the set is the
 // piece there.
-const char *VARIANTS_STAGE = "plant_variants_v19"; // v19: impostors with coverage-weighted colour mips and a hashed cut (v19 to v21 and v16 to v18 taken by branches); v15: tree crowns by measured light and outline (trees.md 8n); v14: bamboo twig parts read their owner record's instance state; v13 taken by a branch; v12: ray planes two-sided with the crown's own shade (v10 on that branch); v11: tree rigs carry RIG_ATTACH; v10 taken by a branch; v9: rigged trees carry tree_bone_reach; v8: bamboo twigs as instanced parts by default; v7: part MultiMeshes keep rt_merged; v6: tree far meshes as instanced shoots; v5: part shaders read ASSEMBLY_MATRIX; v4: mesh stats metadata (v3: stored tree sources; v2: shadow texel levels).
+const char *VARIANTS_STAGE = "plant_variants_v20"; // v20: impostors with coverage-weighted colour mips and a hashed cut; v19: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v18 on its own branch); v17: six evergreens to measured crowns (trees.md 8o); v16: tree crowns by measured light and outline (trees.md 8n; v15 on main); v15: bamboo twig parts read their owner record's instance state (v14 on main); v14: plant levels keep their cover; v13: ray cards; v12: ray planes two-sided with the crown's own shade (v10 on that branch); v11: tree rigs carry RIG_ATTACH; v10 taken by a branch; v9: rigged trees carry tree_bone_reach; v8: bamboo twigs as instanced parts by default; v7: part MultiMeshes keep rt_merged; v6: tree far meshes as instanced shoots; v5: part shaders read ASSEMBLY_MATRIX; v4: mesh stats metadata (v3: stored tree sources; v2: shadow texel levels).
 thread_local bool in_set_job = false;
 BinaryMutex set_save_mutex; // The saver names shared sub-resources (the plant shaders) as it writes: one at a time.
 
@@ -8105,9 +8430,10 @@ void set_share_shaders(const Variant &p_value, HashMap<String, Ref<Shader>> &r_b
 				}
 				if (ArrayMesh *am = Object::cast_to<ArrayMesh>(o)) {
 					set_share_shaders(am->get_shadow_mesh(), r_by_code, p_replace, r_seen);
-					// The far mesh's ray planes (their shader is one per process, like the plant shaders) and its
-					// instanced parts.
+					// The far mesh's ray planes and cards (their shader is one per process, like the plant shaders) and
+					// its instanced parts.
 					set_share_shaders(am->get_ray_planes(), r_by_code, p_replace, r_seen);
+					set_share_shaders(am->get_ray_cards(), r_by_code, p_replace, r_seen);
 					set_share_shaders(am->get_parts(), r_by_code, p_replace, r_seen);
 				}
 				// Materials kept on the mesh (the far tree's shoot bark, tree_shoot_bark).
@@ -10462,6 +10788,7 @@ Ref<ArrayMesh> PlantGenerator::_assemble_mesh(TypedArray<Array> *r_arrays) {
 	Ref<ImporterMesh> im;
 	im.instantiate();
 	LocalVector<CardSurface> card_surfaces;
+	LocalVector<int> surface_builder; // Per ImporterMesh surface: its builder.
 	const Color colors[SURFACE_MAX] = { leaf_color, stem_color, petal_color, centre_color };
 	// Lily pads: waxy, shed water. Marsh marigold's leaves and sepals shine; liverworts and aquatic
 	// mosses are wet.
@@ -10689,13 +11016,19 @@ Ref<ArrayMesh> PlantGenerator::_assemble_mesh(TypedArray<Array> *r_arrays) {
 		// Trample and snow (not the wind): stiffer the bigger and woodier, bramble canes and bracken stipes.
 		mat->set_shader_parameter("stiffness", preset == PRESET_BAMBOO ? 10.0f : (preset == PRESET_BRAMBLE ? 4.0f : (preset == PRESET_RASPBERRY || preset == PRESET_JUTE_RASPBERRY ? 3.0f : (preset == PRESET_BRACKEN || preset == PRESET_CATTAIL || preset == PRESET_MARRAM || preset == PRESET_SEA_HOLLY || preset == PRESET_CORD_GRASS || preset == PRESET_GLASSWORT ? 2.5f : (preset == PRESET_MOSS || preset == PRESET_FEATHER_MOSS || preset == PRESET_PINCUSHION_MOSS || preset == PRESET_SOIL_CRUST || preset == PRESET_FIRE_MOSS || preset == PRESET_CHARRED_STEMS || preset == PRESET_LEAF_LITTER || preset == PRESET_NEEDLE_LITTER || preset == PRESET_TWIGS || preset == PRESET_WATER_LILY || preset == PRESET_STONECROP || preset == PRESET_RIVER_MOSS || preset == PRESET_LIVERWORT || preset == PRESET_SPHAGNUM || is_mushroom(preset) ? 50.0f : 1.5f)))));
 		im->add_surface(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), Dictionary(), mat, names[s]);
+		surface_builder.push_back(s);
 	}
 	// Distance LODs (meshoptimizer simplification, as the scene importer does): a meadow holds
 	// thousands of these, and from a few metres a plant needs a fraction of its triangles.
-	if (lods && im->get_surface_count() > 0) {
+	// Feature-preserving levels (docs/ideas/forest-followups-dx12-hpg-mlas.md, proposal 1): NVIDIA's ommlod simplifier
+	// (HPG 2026, "Real-time Path Tracing of Massive Dynamic Foliage"; nvpro-samples/vk_forest_ray_tracing libs/ommlod)
+	// in place of the importer's chain. BERLENGA_PLANT_LODS=meshopt keeps the importer's chain (A/B).
+	static const bool importer_lods = OS::get_singleton()->get_environment("BERLENGA_PLANT_LODS") == "meshopt";
+	const bool feature_lods = lods && !importer_lods && im->get_surface_count() > 0;
+	if (lods && !feature_lods && im->get_surface_count() > 0) {
 		im->generate_lods(60.0f, Array());
 	}
-	if (!card_surfaces.is_empty()) {
+	if (!card_surfaces.is_empty() || feature_lods) {
 		// Rebuild with the card surfaces' own chains in place of meshoptimizer's (which drop
 		// cards in no fixed order, so the shader could not have shrunk them first).
 		Ref<ImporterMesh> out;
@@ -10711,13 +11044,22 @@ Ref<ArrayMesh> PlantGenerator::_assemble_mesh(TypedArray<Array> *r_arrays) {
 				const uint64_t flags = uint64_t(Mesh::ARRAY_CUSTOM_RGBA_FLOAT) << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT;
 				out->add_surface(Mesh::PRIMITIVE_TRIANGLES, cs->arrays, TypedArray<Array>(), cs->lods, im->get_surface_material(i), im->get_surface_name(i), flags);
 			} else {
-				Dictionary lod_map;
-				for (int l = 0; l < im->get_surface_lod_count(i); l++) {
-					lod_map[im->get_surface_lod_size(i, l)] = im->get_surface_lod_indices(i, l);
-				}
 				Array arr = im->get_surface_arrays(i);
-				arr[Mesh::ARRAY_CUSTOM0] = Variant(); // A card surface that kept meshoptimizer's chain.
-				out->add_surface(Mesh::PRIMITIVE_TRIANGLES, arr, TypedArray<Array>(), lod_map, im->get_surface_material(i), im->get_surface_name(i));
+				Dictionary lod_map;
+				if (feature_lods) {
+					static const LocalVector<Builder::Tube> no_tubes;
+					lod_map = _feature_lods(arr, i < int(surface_builder.size()) ? builders[surface_builder[i]].tubes : no_tubes);
+				} else {
+					for (int l = 0; l < im->get_surface_lod_count(i); l++) {
+						lod_map[im->get_surface_lod_size(i, l)] = im->get_surface_lod_indices(i, l);
+					}
+				}
+				uint64_t flags = im->get_surface_format(i);
+				if (!card_surfaces.is_empty()) {
+					arr[Mesh::ARRAY_CUSTOM0] = Variant(); // A card surface that kept meshoptimizer's chain.
+					flags = 0;
+				}
+				out->add_surface(Mesh::PRIMITIVE_TRIANGLES, arr, TypedArray<Array>(), lod_map, im->get_surface_material(i), im->get_surface_name(i), flags);
 			}
 		}
 		im = out;
@@ -10786,6 +11128,350 @@ Ref<ArrayMesh> PlantGenerator::_assemble_mesh(TypedArray<Array> *r_arrays) {
 		b = Builder();
 	}
 	return mesh;
+}
+
+// A surface's distance levels that keep each piece's coverage (docs/ideas/forest-followups-dx12-hpg-mlas.md,
+// proposal 1). The importer's chain (ImporterMesh::generate_lods, meshoptimizer with "prune") dropped whole pieces
+// under the level's error and contracted thin stems towards lines: each is under a pixel where its level comes in,
+// but a plant's hundreds of them were its cover. Measured at each level's own switch distance (1 px = its error,
+// 4x4 samples, three axes), horsetail stems kept 74% of their cover at the first level and none at the last, fern
+// stems 82% down to 5%, bracken stems 88% down to 12%.
+// - Stems (the tubes _add_stem() and _add_stem_along() built): rings dropped along the axis where the stem's centre line and radius
+//   stay within the level's error (Douglas-Peucker), and five sides become three once the error reaches half the
+//   stem's radius (TreeGenerator's rule for wood: at most half the radius). The three-sided stem is widened to the
+//   five-sided one's mean width, which for a convex section is its perimeter over pi (Cauchy's formula), so its
+//   cover seen from around the stem is the same; its vertices are added to the surface, used by those levels only.
+// - Everything else: NVIDIA's feature-preserving edge contraction (HPG 2026, "Real-time Path Tracing of Massive
+//   Dynamic Foliage"; ommlod_simplifier.cpp in nvpro-samples/vk_forest_ray_tracing): meshoptimizer runs once to its
+//   end, recording every collapse; a first walk of each triangle's collapse chain finds the error at which each
+//   connected piece would vanish, and every collapse above 3% of that is undone, so a petal keeps its outline;
+//   or the importer's own simplification (meshoptimizer with the normals weighed, copies of a position welded where
+//   their normals are within 60 degrees) at the same error without pruning, where that keeps the area with fewer
+//   triangles. No level keeps under 95% of the rest's area.
+// Levels as the importer cuts them, absolute error in the mesh's units, each kept when it has at most three quarters
+// of the triangles of the last.
+Dictionary PlantGenerator::_feature_lods(Array &r_arrays, const LocalVector<Builder::Tube> &p_tubes) {
+	Dictionary lods;
+	const PackedVector3Array verts = r_arrays[Mesh::ARRAY_VERTEX];
+	const PackedInt32Array indices = r_arrays[Mesh::ARRAY_INDEX];
+	if (verts.is_empty() || indices.size() < 36 || indices.size() % 3 != 0) {
+		return lods;
+	}
+	const int vcount = verts.size();
+	const int full = indices.size() / 3;
+	LocalVector<uint8_t> tube_tri;
+	tube_tri.resize(full);
+	memset(tube_tri.ptr(), 0, full);
+	// Only stems whose rings and triangles are still where the builder put them (a preset that edits its builder
+	// afterwards leaves them to the edge contraction below).
+	LocalVector<Builder::Tube> tubes;
+	for (const Builder::Tube &t : p_tubes) {
+		const bool intact = t.rings >= 2 && t.sides >= 3 && t.first_vertex + t.rings * t.sides <= vcount && t.index_count == (t.rings - 1) * t.sides * 6 && t.first_index + t.index_count <= indices.size() && indices[t.first_index] == t.first_vertex && indices[t.first_index + t.index_count - 1] == t.first_vertex + (t.rings - 1) * t.sides;
+		if (!intact) {
+			continue;
+		}
+		tubes.push_back(t);
+		for (int i = t.first_index / 3; i < (t.first_index + t.index_count) / 3; i++) {
+			tube_tri[i] = 1;
+		}
+	}
+	// The rest, simplified on its own (indices into the whole vertex buffer).
+	LocalVector<uint32_t> rest;
+	for (int i = 0; i < full; i++) {
+		if (!tube_tri[i]) {
+			rest.push_back(uint32_t(indices[i * 3 + 0]));
+			rest.push_back(uint32_t(indices[i * 3 + 1]));
+			rest.push_back(uint32_t(indices[i * 3 + 2]));
+		}
+	}
+	LocalVector<float> positions;
+	positions.resize(vcount * 3);
+	for (int v = 0; v < vcount; v++) {
+		positions[v * 3 + 0] = float(verts[v].x);
+		positions[v * 3 + 1] = float(verts[v].y);
+		positions[v * 3 + 2] = float(verts[v].z);
+	}
+	ommlod_Simplifier simplifier = rest.size() >= 36 ? ommlod_createSimplifier(rest.ptr(), rest.size(), positions.ptr(), vcount, sizeof(float) * 3) : nullptr;
+	LocalVector<uint32_t> rest_out;
+	rest_out.resize(rest.size());
+
+	// Each stem's rings: centre, frame and radius, as _add_stem() laid them out.
+	struct Ring {
+		Vector3 c, x, y;
+		float r = 0.0f;
+	};
+	LocalVector<LocalVector<Ring>> rings;
+	LocalVector<float> tube_radius;
+	rings.resize(tubes.size());
+	tube_radius.resize(tubes.size());
+	for (uint32_t t = 0; t < tubes.size(); t++) {
+		const Builder::Tube &tube = tubes[t];
+		rings[t].resize(tube.rings);
+		float rmax = 0.0f;
+		Vector3 last_x(1, 0, 0), last_y(0, 0, 1);
+		for (int k = 0; k < tube.rings; k++) {
+			Ring &ring = rings[t][k];
+			const int base = tube.first_vertex + k * tube.sides;
+			for (int s2 = 0; s2 < tube.sides; s2++) {
+				ring.c += verts[base + s2];
+			}
+			ring.c /= tube.sides;
+			const Vector3 d0 = verts[base] - ring.c;
+			ring.r = d0.length();
+			const Vector3 axis = d0.cross(verts[base + 1] - ring.c);
+			if (ring.r > 1e-7f && axis.length_squared() > 1e-20f) {
+				ring.x = d0 / ring.r;
+				ring.y = axis.normalized().cross(ring.x);
+				last_x = ring.x;
+				last_y = ring.y;
+			} else {
+				ring.x = last_x;
+				ring.y = last_y;
+			}
+			rmax = MAX(rmax, ring.r);
+		}
+		tube_radius[t] = rmax;
+	}
+	// The three-sided rings' vertices, made when a level first needs them.
+	const PackedVector3Array normals = r_arrays[Mesh::ARRAY_NORMAL];
+	const PackedVector2Array uvs = r_arrays[Mesh::ARRAY_TEX_UV];
+	const PackedVector2Array uv2s = r_arrays[Mesh::ARRAY_TEX_UV2];
+	const PackedColorArray colors = r_arrays[Mesh::ARRAY_COLOR];
+	PackedVector3Array add_v, add_n;
+	PackedVector2Array add_uv, add_uv2;
+	PackedColorArray add_c;
+	LocalVector<LocalVector<int>> prism;
+	prism.resize(tubes.size());
+	auto prism_ring = [&](uint32_t p_t, int p_k) -> int {
+		LocalVector<int> &pr = prism[p_t];
+		if (pr.is_empty()) {
+			pr.resize(tubes[p_t].rings);
+			for (int &v : pr) {
+				v = -1;
+			}
+		}
+		if (pr[p_k] >= 0) {
+			return pr[p_k];
+		}
+		const Builder::Tube &tube = tubes[p_t];
+		const Ring &ring = rings[p_t][p_k];
+		const int src = tube.first_vertex + p_k * tube.sides;
+		// Equal perimeters: n r sin(pi/n) = 3 R sin(pi/3).
+		const float n = float(tube.sides);
+		const float grow = n * Math::sin(Math::PI / n) / (3.0f * Math::sin(Math::PI / 3.0f));
+		pr[p_k] = vcount + add_v.size();
+		for (int s2 = 0; s2 < 3; s2++) {
+			const float a = s2 * Math::TAU / 3.0f;
+			const Vector3 dir = ring.x * Math::cos(a) + ring.y * Math::sin(a);
+			add_v.push_back(ring.c + dir * ring.r * grow);
+			add_n.push_back(dir.length_squared() > 0.0f ? dir.normalized() : (normals.size() > src ? normals[src] : Vector3(0, 1, 0)));
+			add_uv.push_back(Vector2(float(s2) / 3.0f, uvs.size() > src ? uvs[src].y : 0.0f));
+			add_uv2.push_back(uv2s.size() > src ? uv2s[src] : Vector2());
+			add_c.push_back(colors.size() > src ? colors[src] : Color(1, 1, 1));
+		}
+		return pr[p_k];
+	};
+	// Rings kept within p_error: the stem's centre line and radius by Douglas-Peucker.
+	auto keep_rings = [&](uint32_t p_t, float p_error, LocalVector<int> &r_keep) {
+		const LocalVector<Ring> &rs = rings[p_t];
+		const int n = rs.size();
+		LocalVector<uint8_t> keep;
+		keep.resize(n);
+		memset(keep.ptr(), 0, n);
+		keep[0] = 1;
+		keep[n - 1] = 1;
+		LocalVector<Vector2i> stack;
+		stack.push_back(Vector2i(0, n - 1));
+		while (!stack.is_empty()) {
+			const Vector2i span = stack[stack.size() - 1];
+			stack.resize(stack.size() - 1);
+			float worst = -1.0f;
+			int at = -1;
+			for (int k = span.x + 1; k < span.y; k++) {
+				const float t = float(k - span.x) / float(span.y - span.x);
+				const Vector3 on = Geometry3D::get_closest_point_to_segment(rs[k].c, rs[span.x].c, rs[span.y].c);
+				const float d = rs[k].c.distance_to(on) + Math::abs(rs[k].r - Math::lerp(rs[span.x].r, rs[span.y].r, t));
+				if (d > worst) {
+					worst = d;
+					at = k;
+				}
+			}
+			if (at >= 0 && worst > p_error) {
+				keep[at] = 1;
+				stack.push_back(Vector2i(span.x, at));
+				stack.push_back(Vector2i(at, span.y));
+			}
+		}
+		r_keep.clear();
+		for (int k = 0; k < n; k++) {
+			if (keep[k]) {
+				r_keep.push_back(k);
+			}
+		}
+	};
+
+	AABB box;
+	box.position = verts[0];
+	for (const Vector3 &v : verts) {
+		box.expand_to(v);
+	}
+	const float max_error = box.get_longest_axis_size(); // The importer's max_mesh_error 1 of its scale.
+	int last = full;
+	LocalVector<int> keep;
+	auto area_of = [&](const uint32_t *p_idx, size_t p_count) {
+		float area = 0.0f;
+		for (size_t i = 0; i + 2 < p_count; i += 3) {
+			area += 0.5f * (verts[p_idx[i + 1]] - verts[p_idx[i]]).cross(verts[p_idx[i + 2]] - verts[p_idx[i]]).length();
+		}
+		return area;
+	};
+	const float rest_area = area_of(rest.ptr(), rest.size());
+	// For meshoptimizer the rest's copies of a position welded where their normals are within 60 degrees, as the
+	// importer does before it simplifies (ImporterMesh::generate_lods): split copies are seams it will not move.
+	LocalVector<uint32_t> rest_welded;
+	LocalVector<float> welded_normals;
+	{
+		const PackedVector3Array nrm = r_arrays[Mesh::ARRAY_NORMAL];
+		const float merge = Math::cos(Math::deg_to_rad(60.0f));
+		HashMap<Vector3, LocalVector<int>> at;
+		LocalVector<uint32_t> weld;
+		weld.resize(vcount);
+		for (int v = 0; v < vcount; v++) {
+			weld[v] = uint32_t(v);
+			LocalVector<int> &same = at[verts[v]];
+			for (int o : same) {
+				if (nrm.size() != vcount || nrm[o].dot(nrm[v]) > merge) {
+					weld[v] = uint32_t(o);
+					break;
+				}
+			}
+			if (weld[v] == uint32_t(v)) {
+				same.push_back(v);
+			}
+		}
+		rest_welded.resize(rest.size());
+		for (uint32_t i = 0; i < rest.size(); i++) {
+			rest_welded[i] = weld[rest[i]];
+		}
+		// The welded copies' mean normal, weighted as the importer weighs it (1 per component).
+		welded_normals.resize(vcount * 3);
+		memset(welded_normals.ptr(), 0, sizeof(float) * vcount * 3);
+		if (nrm.size() == vcount) {
+			for (int v = 0; v < vcount; v++) {
+				welded_normals[weld[v] * 3 + 0] += nrm[v].x;
+				welded_normals[weld[v] * 3 + 1] += nrm[v].y;
+				welded_normals[weld[v] * 3 + 2] += nrm[v].z;
+			}
+			for (int v = 0; v < vcount; v++) {
+				const Vector3 n(welded_normals[v * 3 + 0], welded_normals[v * 3 + 1], welded_normals[v * 3 + 2]);
+				const Vector3 u = n.length_squared() > 0.0f ? n.normalized() : Vector3();
+				welded_normals[v * 3 + 0] = u.x;
+				welded_normals[v * 3 + 1] = u.y;
+				welded_normals[v * 3 + 2] = u.z;
+			}
+		}
+	}
+	LocalVector<int> rest_level;
+	rest_level.resize(rest.size());
+	for (uint32_t i = 0; i < rest.size(); i++) {
+		rest_level[i] = int(rest[i]);
+	}
+	for (float error = max_error / 8192.0f; error <= max_error; error *= 1.5f) {
+		PackedInt32Array level;
+		if (rest.size() >= 36) {
+			// No level may take area away: where one keeps under 95% of the rest's area the rest stays at its last
+			// level that kept it. NVIDIA's contraction lost area on heather and wild carrot petals (78% and 81% at a
+			// few hundredths of a millimetre), where the importer's simplification at the same absolute error (no
+			// pruning) kept it, so each level takes whichever of the two keeps the area with fewer triangles.
+			size_t best = rest_level.size() / 3;
+			if (simplifier) {
+				const size_t tris = ommlod_simplify(rest_out.ptr(), nullptr, simplifier, rest.ptr(), rest.size(), nullptr, error);
+				if (tris < best && area_of(rest_out.ptr(), tris * 3) >= 0.95f * rest_area) {
+					best = tris;
+					rest_level.resize(tris * 3);
+					for (size_t i = 0; i < tris * 3; i++) {
+						rest_level[i] = int(rest_out[i]);
+					}
+				}
+			}
+			if (SurfaceTool::simplify_with_attrib_func) {
+				float got = 0.0f;
+				const float weights[3] = { 1.0f, 1.0f, 1.0f };
+				const size_t n = SurfaceTool::simplify_with_attrib_func(rest_out.ptr(), rest_welded.ptr(), rest_welded.size(), positions.ptr(), vcount, sizeof(float) * 3, welded_normals.ptr(), sizeof(float) * 3, weights, 3, nullptr, 0, error, SurfaceTool::SIMPLIFY_SPARSE | SurfaceTool::SIMPLIFY_LOCK_BORDER | SurfaceTool::SIMPLIFY_ERROR_ABSOLUTE, &got);
+				if (n >= 3 && n / 3 < best && area_of(rest_out.ptr(), n) >= 0.95f * rest_area) {
+					rest_level.resize(n);
+					for (size_t i = 0; i < n; i++) {
+						rest_level[i] = int(rest_out[i]);
+					}
+				}
+			}
+		}
+		level.resize(rest_level.size());
+		memcpy(level.ptrw(), rest_level.ptr(), sizeof(int32_t) * rest_level.size());
+		for (uint32_t t = 0; t < tubes.size(); t++) {
+			const Builder::Tube &tube = tubes[t];
+			keep_rings(t, 0.5f * error, keep);
+			const bool three = error >= 0.5f * tube_radius[t] && tube.sides > 3;
+			if (!three && int(keep.size()) == tube.rings) {
+				const int at = level.size();
+				level.resize(at + tube.index_count);
+				memcpy(level.ptrw() + at, indices.ptr() + tube.first_index, sizeof(int32_t) * tube.index_count);
+				continue;
+			}
+			const int sides = three ? 3 : tube.sides;
+			for (uint32_t k = 0; k + 1 < keep.size(); k++) {
+				const int b0 = three ? prism_ring(t, keep[k]) : tube.first_vertex + keep[k] * tube.sides;
+				const int b1 = three ? prism_ring(t, keep[k + 1]) : tube.first_vertex + keep[k + 1] * tube.sides;
+				for (int s2 = 0; s2 < sides; s2++) {
+					const int a0 = b0 + s2, c0 = b0 + (s2 + 1) % sides;
+					const int a1 = b1 + s2, c1 = b1 + (s2 + 1) % sides;
+					// generate()'s winding (the builders' triangles flipped for Godot's clockwise front faces).
+					level.append_array(PackedInt32Array({ a0, a1, c0, c0, a1, c1 }));
+				}
+			}
+		}
+		const int tris = level.size() / 3;
+		if (tris * 4 <= last * 3) {
+			lods[error] = level;
+			last = tris;
+		}
+		if (tris <= 4) {
+			break;
+		}
+	}
+	if (simplifier) {
+		ommlod_destroySimplifier(simplifier);
+	}
+	if (!add_v.is_empty()) {
+		PackedVector3Array v2 = verts;
+		v2.append_array(add_v);
+		r_arrays[Mesh::ARRAY_VERTEX] = v2;
+		PackedVector3Array n2 = normals;
+		n2.append_array(add_n);
+		r_arrays[Mesh::ARRAY_NORMAL] = n2;
+		if (!uvs.is_empty()) {
+			PackedVector2Array u2 = uvs;
+			u2.append_array(add_uv);
+			r_arrays[Mesh::ARRAY_TEX_UV] = u2;
+		}
+		if (!uv2s.is_empty()) {
+			PackedVector2Array w2 = uv2s;
+			w2.append_array(add_uv2);
+			r_arrays[Mesh::ARRAY_TEX_UV2] = w2;
+		}
+		if (!colors.is_empty()) {
+			PackedColorArray c2 = colors;
+			c2.append_array(add_c);
+			r_arrays[Mesh::ARRAY_COLOR] = c2;
+		}
+		PackedFloat32Array custom = r_arrays[Mesh::ARRAY_CUSTOM0];
+		if (custom.size() == vcount * 4) {
+			custom.resize((vcount + add_v.size()) * 4); // Not a card (w 0).
+			memset(custom.ptrw() + vcount * 4, 0, sizeof(float) * add_v.size() * 4);
+			r_arrays[Mesh::ARRAY_CUSTOM0] = custom;
+		}
+	}
+	return lods;
 }
 
 // The plant's stand-in for wide secondary rays (docs/ideas/plant-ray-proxies.md): static, made once, shared by every
@@ -12562,6 +13248,7 @@ void PlantGenerator::_bind_methods() {
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("make_impostor", "mesh", "frames", "frame_size"), &PlantGenerator::make_impostor, DEFVAL(8), DEFVAL(64));
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("flatten_parts", "mesh"), &PlantGenerator::flatten_parts);
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("add_ray_planes", "mesh", "size"), &PlantGenerator::add_ray_planes, DEFVAL(256));
+	ClassDB::bind_static_method("PlantGenerator", D_METHOD("add_ray_cards", "mesh", "error", "atlas_size"), &PlantGenerator::add_ray_cards, DEFVAL(0));
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("get_bend_bounds", "mesh", "wind_speed"), &PlantGenerator::get_bend_bounds, DEFVAL(0.0f));
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("get_displacement_bound", "mesh"), &PlantGenerator::get_displacement_bound);
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("set_cluster_foliage", "mesh"), &PlantGenerator::set_cluster_foliage);

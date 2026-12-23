@@ -67,11 +67,13 @@ if ((rt_geom.flags & FLAG_REST_VARIANT) != 0u) {
 GeometryData rt_geom_owner = rt_geom;
 uint rt_owner_record = rt_instance_record;
 float rt_part_scale = 1.0;
+mat4 rt_assembly_owner = mat4(1.0); // The owner record when the copy holds it (assembly_owner_transform()).
 if ((rt_geom.flags & FLAG_ASSEMBLY) != 0u) {
 	GeometryData rt_geom_part;
 	uint rt_part_record;
 	rt_part_scale = assembly_part_scale(rt_geom);
 	assembly_records(rt_geom, rt_instance_record, rt_geom_part, rt_part_record, rt_geom_owner, rt_owner_record);
+	rt_assembly_owner = assembly_owner_transform(rt_geom, rt_geom_owner, rt_owner_record);
 	rt_geom.instance_data_address = rt_geom_part.instance_data_address;
 	rt_geom.instance_data_layout = rt_geom_part.instance_data_layout;
 	rt_instance_record = rt_part_record;
@@ -92,7 +94,7 @@ inv_view_matrix = transpose(mat4(scene_data_block.data.inv_view_matrix[0],
 // The trace runs in world minus rt_origin; user code gets the absolute matrices it expects
 // (view_abs = view_rel * translate(-rt_origin)). Their product, MODELVIEW, is unchanged.
 read_model_matrix[3].xyz += rt_origin.xyz;
-assembly_matrix = read_model_matrix;
+assembly_matrix = read_model_matrix * rt_assembly_owner;
 inv_view_matrix[3].xyz += rt_origin.xyz;
 read_view_matrix[3].xyz -= mat3(read_view_matrix) * rt_origin.xyz;
 projection_matrix = scene_data_block.data.projection_matrix;
@@ -158,11 +160,13 @@ vec3 rt_node_normal = normal;
 vec3 rt_node_tangent = tangent;
 vec3 rt_node_binormal = binormal;
 if ((rt_geom.flags & FLAG_INSTANCE_XFORM) != 0u) {
-	rt_ixf = fetch_instance_transform(rt_geom, uint(RT_HIT_PRIMITIVE_ID));
+	// A part's copy: its part record (in the owner record when the copy holds that too); else the copy's record.
+	rt_ixf = (rt_geom.flags & FLAG_ASSEMBLY) != 0u ? fetch_record_transform(rt_geom, rt_instance_record) : fetch_instance_transform(rt_geom, uint(RT_HIT_PRIMITIVE_ID));
 	// A thinned part record grows about its origin, as raster's part rows do (assembly_part_rows()).
 	rt_ixf[0].xyz *= rt_part_scale;
 	rt_ixf[1].xyz *= rt_part_scale;
 	rt_ixf[2].xyz *= rt_part_scale;
+	rt_ixf = rt_assembly_owner * rt_ixf;
 	rt_ixf_inv3 = inverse(mat3(rt_ixf));
 	vertex = rt_ixf_inv3 * (vertex - rt_ixf[3].xyz);
 	// Normals by the inverse transpose of the instance's 3x3 (its own normal matrix), inverted.

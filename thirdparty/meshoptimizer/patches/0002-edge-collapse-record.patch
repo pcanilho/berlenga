@@ -1,0 +1,324 @@
+diff --git a/thirdparty/meshoptimizer/meshoptimizer.h b/thirdparty/meshoptimizer/meshoptimizer.h
+index ff69785b52..2c19a4c123 100644
+--- a/thirdparty/meshoptimizer/meshoptimizer.h
++++ b/thirdparty/meshoptimizer/meshoptimizer.h
+@@ -498,6 +498,29 @@ enum
+ 	meshopt_SimplifyVertex_Priority = 1 << 2,
+ };
+ 
++/* NVIDIA BEGIN */
++/**
++ * Version of the edge collapse record patch; 2 records each wedge of a seam or complex vertex.
++ * Consumers that rely on the per-wedge records check it at compile time.
++ */
++#define MESHOPT_NVIDIA_RECORD_VERSION 2
++
++/**
++ * Edge collapse record for simplification.
++ * When requested via specific APIs, simplification can fill an array of these records
++ * to describe which edges contracted and their corresponding simplification error.
++ * Indices are in the input vertex space, with meshopt_SimplifySparse as well: each wedge of a seam or complex vertex gets its own record,
++ * and position duplicates are never merged by a record of their own.
++ * v1 can be ~0u to indicate a vertex pruned as part of a component removal.
++ */
++struct meshopt_EdgeCollapseRecord
++{
++    unsigned int v0;
++    unsigned int v1;
++    float error;
++};
++/* NVIDIA END */
++
+ /**
+  * Mesh simplifier
+  * Reduces the number of triangles in the mesh, attempting to preserve mesh appearance as much as possible
+@@ -516,6 +539,16 @@ enum
+  */
+ MESHOPTIMIZER_API size_t meshopt_simplify(unsigned int* destination, const unsigned int* indices, size_t index_count, const float* vertex_positions, size_t vertex_count, size_t vertex_positions_stride, size_t target_index_count, float target_error, unsigned int options, float* result_error);
+ 
++/* NVIDIA BEGIN */
++/**
++ * Experimental: Mesh simplifier with edge collapse recording
++ * Same as meshopt_simplify, but also outputs per-collapse/pruned records into out_records if provided
++ * out_records can be NULL; when it's not NULL, out_records_count will contain the number of records written
++ * out_records_capacity of vertex_count always suffices (each vertex is recorded at most once); records past the capacity are dropped
++ */
++MESHOPTIMIZER_EXPERIMENTAL size_t meshopt_simplifyWithRecord(unsigned int* destination, const unsigned int* indices, size_t index_count, const float* vertex_positions, size_t vertex_count, size_t vertex_positions_stride, size_t target_index_count, float target_error, unsigned int options, float* result_error, struct meshopt_EdgeCollapseRecord* out_records, size_t out_records_capacity, size_t* out_records_count);
++/* NVIDIA END */
++
+ /**
+  * Mesh simplifier with attribute metric
+  * Reduces the number of triangles in the mesh, attempting to preserve mesh appearance as much as possible.
+@@ -1522,6 +1555,17 @@ inline size_t meshopt_simplify(T* destination, const T* indices, size_t index_co
+ 	return meshopt_simplify(out.data, in.data, index_count, vertex_positions, vertex_count, vertex_positions_stride, target_index_count, target_error, options, result_error);
+ }
+ 
++/* NVIDIA BEGIN */
++template <typename T>
++inline size_t meshopt_simplifyWithRecord(T* destination, const T* indices, size_t index_count, const float* vertex_positions, size_t vertex_count, size_t vertex_positions_stride, size_t target_index_count, float target_error, unsigned int options, float* result_error, meshopt_EdgeCollapseRecord* out_records, size_t out_records_capacity, size_t* out_records_count)
++{
++    meshopt_IndexAdapter<T> in(NULL, indices, index_count);
++    meshopt_IndexAdapter<T> out(destination, NULL, index_count);
++
++    return meshopt_simplifyWithRecord(out.data, in.data, index_count, vertex_positions, vertex_count, vertex_positions_stride, target_index_count, target_error, options, result_error, out_records, out_records_capacity, out_records_count);
++}
++/* NVIDIA END */
++
+ template <typename T>
+ inline size_t meshopt_simplifyWithAttributes(T* destination, const T* indices, size_t index_count, const float* vertex_positions, size_t vertex_count, size_t vertex_positions_stride, const float* vertex_attributes, size_t vertex_attributes_stride, const float* attribute_weights, size_t attribute_count, const unsigned char* vertex_lock, size_t target_index_count, float target_error, unsigned int options, float* result_error)
+ {
+@@ -1700,6 +1744,7 @@ inline size_t meshopt_remesh(float* destination, size_t max_triangle_count, cons
+ 
+ /**
+  * Copyright (c) 2016-2026 Arseny Kapoulkine
++ * Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES.
+  *
+  * Permission is hereby granted, free of charge, to any person
+  * obtaining a copy of this software and associated documentation
+@@ -1721,4 +1766,11 @@ inline size_t meshopt_remesh(float* destination, size_t max_triangle_count, cons
+  * WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+  * FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+  * OTHER DEALINGS IN THE SOFTWARE.
++ *
++ * SPDX-FileCopyrightText: Copyright (c) 2016-2026 Arseny Kapoulkine
++ * SPDX-License-Identifier: MIT
++ *
++ * Modifications by NVIDIA are licensed Apache 2.0:
++ * SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
++ * SPDX-License-Identifier: Apache-2.0
+  */
+diff --git a/thirdparty/meshoptimizer/simplifier.cpp b/thirdparty/meshoptimizer/simplifier.cpp
+index 85c502524f..8a37b01e68 100644
+--- a/thirdparty/meshoptimizer/simplifier.cpp
++++ b/thirdparty/meshoptimizer/simplifier.cpp
+@@ -1524,7 +1524,9 @@ static void sortEdgeCollapses(unsigned int* sort_order, const Collapse* collapse
+ 	}
+ }
+ 
+-static size_t performEdgeCollapses(unsigned int* collapse_remap, unsigned char* collapse_locked, const Collapse* collapses, size_t collapse_count, const unsigned int* collapse_order, const unsigned int* remap, const unsigned int* wedge, const unsigned char* vertex_kind, const unsigned int* loop, const unsigned int* loopback, const Vector3* vertex_positions, const EdgeAdjacency& adjacency, size_t triangle_collapse_goal, float error_limit, float& result_error)
++/* NVIDIA BEGIN */
++static size_t performEdgeCollapses(unsigned int* collapse_remap, unsigned char* collapse_locked, const Collapse* collapses, size_t collapse_count, const unsigned int* collapse_order, const unsigned int* remap, const unsigned int* wedge, const unsigned char* vertex_kind, const unsigned int* loop, const unsigned int* loopback, const Vector3* vertex_positions, const EdgeAdjacency& adjacency, size_t triangle_collapse_goal, float error_limit, float error_scale, float& result_error, ::meshopt_EdgeCollapseRecord* out_records, size_t out_records_capacity, size_t* out_records_count)
++/* NVIDIA END */
+ {
+ 	size_t edge_collapses = 0;
+ 	size_t triangle_collapses = 0;
+@@ -1596,13 +1598,30 @@ static size_t performEdgeCollapses(unsigned int* collapse_remap, unsigned char*
+ 		assert(collapse_remap[r0] == r0);
+ 		assert(collapse_remap[r1] == r1);
+ 
++		/* NVIDIA BEGIN */
++		// record each moved vertex with its own target, so every wedge of a seam or complex vertex keeps its attributes
++		auto recordCollapse = [&](unsigned int v, unsigned int t)
++		{
++			if (out_records && out_records_count && *out_records_count < out_records_capacity)
++			{
++				::meshopt_EdgeCollapseRecord rec = {v, t, sqrtf(c.error) * error_scale};
++				out_records[*out_records_count] = rec;
++				(*out_records_count)++;
++			}
++		};
++		/* NVIDIA END */
++
+ 		if (kind == Kind_Complex || kind == Kind_Fringe)
+ 		{
+ 			collapse_remap[i0] = i1;
++			recordCollapse(i0, i1); // NVIDIA
+ 
+ 			// remap all vertices in the complex to the target vertex, using the same ranking that we used to evaluate the collapses
+ 			for (unsigned int v = wedge[i0]; v != i0; v = wedge[v])
++			{
+ 				collapse_remap[v] = getComplexTarget(v, i1, remap, loop, loopback);
++				recordCollapse(v, collapse_remap[v]); // NVIDIA
++			}
+ 		}
+ 		else if (kind == Kind_Seam)
+ 		{
+@@ -1622,12 +1641,18 @@ static size_t performEdgeCollapses(unsigned int* collapse_remap, unsigned char*
+ 
+ 			collapse_remap[i0] = i1;
+ 			collapse_remap[s0] = s1;
++			/* NVIDIA BEGIN */
++			recordCollapse(i0, i1);
++			if (s0 != i0)
++				recordCollapse(s0, s1);
++			/* NVIDIA END */
+ 		}
+ 		else
+ 		{
+ 			assert(wedge[i0] == i0);
+ 
+ 			collapse_remap[i0] = i1;
++			recordCollapse(i0, i1); // NVIDIA
+ 		}
+ 
+ 		// note: we technically don't need to lock r1 if it's a locked vertex, as it can't move and its quadric won't be used
+@@ -2001,7 +2026,9 @@ static void measureComponents(float* component_errors, size_t component_count, c
+ 		component_errors[i] = component_errors[i * 4 + 3];
+ }
+ 
+-static size_t pruneComponents(unsigned int* indices, size_t index_count, const unsigned int* components, const float* component_errors, size_t component_count, float error_cutoff, float& nexterror)
++/* NVIDIA BEGIN */
++static size_t pruneComponents(unsigned int* indices, size_t index_count, const unsigned int* components, const float* component_errors, size_t component_count, float error_cutoff, float error_scale, float& nexterror, ::meshopt_EdgeCollapseRecord* out_records, size_t out_records_capacity, size_t* out_records_count, unsigned char* pruned_recorded)
++/* NVIDIA END */
+ {
+ 	(void)component_count;
+ 
+@@ -2023,6 +2050,28 @@ static size_t pruneComponents(unsigned int* indices, size_t index_count, const u
+ 			indices[write + 2] = v2;
+ 			write += 3;
+ 		}
++		/* NVIDIA BEGIN */
++		else if (out_records && out_records_count && pruned_recorded)
++		{
++			auto pruneVertex = [&](size_t v)
++			{
++				if (!pruned_recorded[v])
++				{
++					if (*out_records_count < out_records_capacity)
++					{
++						::meshopt_EdgeCollapseRecord rec = {unsigned(v), ~0u, sqrtf(component_errors[c]) * error_scale};
++						out_records[*out_records_count] = rec;
++						(*out_records_count)++;
++					}
++					pruned_recorded[v] = 1;
++				}
++			};
++
++			pruneVertex(v0);
++			pruneVertex(v1);
++			pruneVertex(v2);
++		}
++		/* NVIDIA END */
+ 	}
+ 
+ #if TRACE
+@@ -2337,7 +2386,9 @@ enum
+ 	meshopt_SimplifyInternalDebug = 1 << 30
+ };
+ 
+-size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indices, size_t index_count, const float* vertex_positions_data, size_t vertex_count, size_t vertex_positions_stride, const float* vertex_attributes_data, size_t vertex_attributes_stride, const float* attribute_weights, size_t attribute_count, const unsigned char* vertex_lock, size_t target_index_count, float target_error, unsigned int options, float* out_result_error)
++/* NVIDIA BEGIN */
++size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indices, size_t index_count, const float* vertex_positions_data, size_t vertex_count, size_t vertex_positions_stride, const float* vertex_attributes_data, size_t vertex_attributes_stride, const float* attribute_weights, size_t attribute_count, const unsigned char* vertex_lock, size_t target_index_count, float target_error, unsigned int options, float* out_result_error, struct meshopt_EdgeCollapseRecord* out_records, size_t out_records_capacity, size_t* out_records_count)
++/* NVIDIA END */
+ {
+ 	using namespace meshopt;
+ 
+@@ -2489,6 +2540,17 @@ size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indic
+ 	float error_scale = (options & meshopt_SimplifyErrorAbsolute) ? vertex_scale : 1.f;
+ 	float error_limit = (target_error * target_error) / (error_scale * error_scale);
+ 
++	/* NVIDIA BEGIN */
++	// initialize record count if recording is requested
++	unsigned char* pruned_recorded = NULL;
++	if (out_records && out_records_count)
++	{
++		*out_records_count = 0;
++		pruned_recorded = allocator.allocate<unsigned char>(vertex_count);
++		memset(pruned_recorded, 0, vertex_count);
++	}
++	/* NVIDIA END */
++
+ 	while (result_count > target_index_count)
+ 	{
+ 		// note: throughout the simplification process adjacency structure reflects welded topology for result-in-progress
+@@ -2516,7 +2578,9 @@ size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indic
+ 
+ 		memset(collapse_locked, 0, vertex_count);
+ 
+-		size_t collapses = performEdgeCollapses(collapse_remap, collapse_locked, edge_collapses, edge_collapse_count, collapse_order, remap, wedge, vertex_kind, loop, loopback, vertex_positions, adjacency, triangle_collapse_goal, error_limit, result_error);
++		/* NVIDIA BEGIN */
++		size_t collapses = performEdgeCollapses(collapse_remap, collapse_locked, edge_collapses, edge_collapse_count, collapse_order, remap, wedge, vertex_kind, loop, loopback, vertex_positions, adjacency, triangle_collapse_goal, error_limit, error_scale, result_error, out_records, out_records_capacity, out_records_count);
++		/* NVIDIA END */
+ 
+ 		// no edges can be collapsed any more due to hitting the error limit or triangle collapse limit
+ 		if (collapses == 0)
+@@ -2536,7 +2600,9 @@ size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indic
+ 		result_count = remapIndexBuffer(result, result_count, collapse_remap, remap);
+ 
+ 		if ((options & meshopt_SimplifyPrune) && result_count > target_index_count && component_nexterror <= vertex_error)
+-			result_count = pruneComponents(result, result_count, components, component_errors, component_count, vertex_error, component_nexterror);
++			/* NVIDIA BEGIN */
++			result_count = pruneComponents(result, result_count, components, component_errors, component_count, vertex_error, error_scale, component_nexterror, out_records, out_records_capacity, out_records_count, pruned_recorded);
++			/* NVIDIA END */
+ 	}
+ 
+ 	// at this point, component_nexterror might be stale: component it references may have been removed through a series of edge collapses
+@@ -2557,7 +2623,9 @@ size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indic
+ 			if (component_errors[i] > component_maxerror && component_errors[i] <= component_cutoff)
+ 				component_maxerror = component_errors[i];
+ 
+-		size_t new_count = pruneComponents(result, result_count, components, component_errors, component_count, component_cutoff, component_nexterror);
++		/* NVIDIA BEGIN */
++		size_t new_count = pruneComponents(result, result_count, components, component_errors, component_count, component_cutoff, error_scale, component_nexterror, out_records, out_records_capacity, out_records_count, pruned_recorded);
++		/* NVIDIA END */
+ 		if (new_count == result_count && !component_nextstale)
+ 			break;
+ 
+@@ -2617,6 +2685,17 @@ size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indic
+ 		for (size_t i = 0; i < result_count; ++i)
+ 			result[i] = sparse_remap[result[i]];
+ 
++	/* NVIDIA BEGIN */
++	// the collapse records index the input vertex buffer as well
++	if (sparse_remap && out_records && out_records_count)
++		for (size_t i = 0; i < *out_records_count; ++i)
++		{
++			out_records[i].v0 = sparse_remap[out_records[i].v0];
++			if (out_records[i].v1 != ~0u)
++				out_records[i].v1 = sparse_remap[out_records[i].v1];
++		}
++	/* NVIDIA END */
++
+ 	// result_error is quadratic; we need to remap it back to linear
+ 	if (out_result_error)
+ 		*out_result_error = sqrtf(result_error) * error_scale;
+@@ -2628,20 +2707,35 @@ size_t meshopt_simplify(unsigned int* destination, const unsigned int* indices,
+ {
+ 	assert((options & meshopt_SimplifyInternalSolve) == 0); // use meshopt_simplifyWithUpdate instead
+ 
+-	return meshopt_simplifyEdge(destination, indices, index_count, vertex_positions_data, vertex_count, vertex_positions_stride, NULL, 0, NULL, 0, NULL, target_index_count, target_error, options, out_result_error);
++	/* NVIDIA BEGIN */
++	return meshopt_simplifyEdge(destination, indices, index_count, vertex_positions_data, vertex_count, vertex_positions_stride, NULL, 0, NULL, 0, NULL, target_index_count, target_error, options, out_result_error, NULL, 0, NULL);
++	/* NVIDIA END */
+ }
+ 
+ size_t meshopt_simplifyWithAttributes(unsigned int* destination, const unsigned int* indices, size_t index_count, const float* vertex_positions_data, size_t vertex_count, size_t vertex_positions_stride, const float* vertex_attributes_data, size_t vertex_attributes_stride, const float* attribute_weights, size_t attribute_count, const unsigned char* vertex_lock, size_t target_index_count, float target_error, unsigned int options, float* out_result_error)
+ {
+ 	assert((options & meshopt_SimplifyInternalSolve) == 0); // use meshopt_simplifyWithUpdate instead
+ 
+-	return meshopt_simplifyEdge(destination, indices, index_count, vertex_positions_data, vertex_count, vertex_positions_stride, vertex_attributes_data, vertex_attributes_stride, attribute_weights, attribute_count, vertex_lock, target_index_count, target_error, options, out_result_error);
++	/* NVIDIA BEGIN */
++	return meshopt_simplifyEdge(destination, indices, index_count, vertex_positions_data, vertex_count, vertex_positions_stride, vertex_attributes_data, vertex_attributes_stride, attribute_weights, attribute_count, vertex_lock, target_index_count, target_error, options, out_result_error, NULL, 0, NULL);
++	/* NVIDIA END */
+ }
+ 
+ size_t meshopt_simplifyWithUpdate(unsigned int* indices, size_t index_count, float* vertex_positions_data, size_t vertex_count, size_t vertex_positions_stride, float* vertex_attributes_data, size_t vertex_attributes_stride, const float* attribute_weights, size_t attribute_count, const unsigned char* vertex_lock, size_t target_index_count, float target_error, unsigned int options, float* out_result_error)
+ {
+-	return meshopt_simplifyEdge(indices, indices, index_count, vertex_positions_data, vertex_count, vertex_positions_stride, vertex_attributes_data, vertex_attributes_stride, attribute_weights, attribute_count, vertex_lock, target_index_count, target_error, options | meshopt_SimplifyInternalSolve, out_result_error);
++	/* NVIDIA BEGIN */
++	return meshopt_simplifyEdge(indices, indices, index_count, vertex_positions_data, vertex_count, vertex_positions_stride, vertex_attributes_data, vertex_attributes_stride, attribute_weights, attribute_count, vertex_lock, target_index_count, target_error, options | meshopt_SimplifyInternalSolve, out_result_error, NULL, 0, NULL);
++	/* NVIDIA END */
++}
++
++/* NVIDIA BEGIN */
++size_t meshopt_simplifyWithRecord(unsigned int* destination, const unsigned int* indices, size_t index_count, const float* vertex_positions_data, size_t vertex_count, size_t vertex_positions_stride, size_t target_index_count, float target_error, unsigned int options, float* out_result_error, struct meshopt_EdgeCollapseRecord* out_records, size_t out_records_capacity, size_t* out_records_count)
++{
++	assert((options & meshopt_SimplifyInternalSolve) == 0); // use meshopt_simplifyWithUpdate instead
++
++	return meshopt_simplifyEdge(destination, indices, index_count, vertex_positions_data, vertex_count, vertex_positions_stride, NULL, 0, NULL, 0, NULL, target_index_count, target_error, options, out_result_error, out_records, out_records_capacity, out_records_count);
+ }
++/* NVIDIA END */
+ 
+ size_t meshopt_simplifySloppy(unsigned int* destination, const unsigned int* indices, size_t index_count, const float* vertex_positions_data, size_t vertex_count, size_t vertex_positions_stride, const unsigned char* vertex_lock, size_t target_index_count, float target_error, float* out_result_error)
+ {
+@@ -2805,7 +2899,9 @@ size_t meshopt_simplifyPrune(unsigned int* destination, const unsigned int* indi
+ 	measureComponents(component_errors, component_count, components, vertex_positions, vertex_count);
+ 
+ 	float component_nexterror = 0;
+-	size_t result_count = pruneComponents(result, index_count, components, component_errors, component_count, target_error * target_error, component_nexterror);
++	/* NVIDIA BEGIN */
++	size_t result_count = pruneComponents(result, index_count, components, component_errors, component_count, target_error * target_error, /*error_scale=*/1.f, component_nexterror, /*out_records*/ NULL, /*capacity*/ 0, /*count*/ NULL, /*pruned_recorded*/ NULL);
++	/* NVIDIA END */
+ 
+ 	return result_count;
+ }

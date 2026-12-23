@@ -29,8 +29,12 @@
 #include "modules/weather/weather_map_3d.h"
 
 #include "core/object/worker_thread_pool.h"
+#include "core/templates/sort_array.h"
 #include "core/os/mutex.h"
+#include "scene/resources/multimesh.h"
 #include "servers/rendering/rendering_server.h"
+
+#include <ommlod.h>
 
 namespace {
 
@@ -570,6 +574,121 @@ template <typename F>
 void call_frame(void *p_userdata, uint32_t p_index) {
 	(*static_cast<F *>(p_userdata))(p_index);
 }
+
+// The leaves' own light over the sky, for baking shade into proxies of a crown (add_ray_planes(), add_ray_cards()): 13
+// directions over the sky weighted by their cosine to the zenith, and the plant's parts drawn into a depth map seen
+// from each (a shadow map, as bakers take ambient occlusion), a leaf lit along one where nothing of the parts lies above.
+struct CrownLight {
+	static constexpr int DIRS = 13;
+	static constexpr int SM = 1024; // 3 cm texels on a 30 m tree: visibilities settle (512 lit leaves 3-10% more)
+	Vector3 dirs[DIRS];
+	float wts[DIRS];
+	Vector3 sm_r[DIRS];
+	Vector3 sm_u[DIRS];
+	Vector3 centre;
+	float sm_radius = 1.0f;
+	float sm_bias = 0.0f;
+	LocalVector<float> sm_depth;
+
+	void build(const LocalVector<BakeSurface> &p_surfaces, const Vector3 &p_centre, const Vector3 &p_half, const StringName &p_task) {
+		centre = p_centre;
+		int nd = 0;
+		dirs[nd] = Vector3(0, 1, 0);
+		wts[nd++] = 0.12f;
+		const float elev[3] = { 70.0f, 45.0f, 20.0f };
+		const float ring_w[3] = { 0.26f, 0.34f, 0.28f };
+		for (int r = 0; r < 3; r++) {
+			const float e = Math::deg_to_rad(elev[r]);
+			for (int k = 0; k < 4; k++) {
+				const float az = Math::TAU * (float(k) + 0.5f * float(r & 1)) / 4.0f;
+				dirs[nd] = Vector3(Math::cos(e) * Math::cos(az), Math::sin(e), Math::cos(e) * Math::sin(az));
+				wts[nd++] = Math::sin(e) * ring_w[r] / 4.0f;
+			}
+		}
+		float wsum = 0.0f;
+		for (int d = 0; d < DIRS; d++) {
+			wsum += wts[d];
+		}
+		for (int d = 0; d < DIRS; d++) {
+			wts[d] /= wsum;
+		}
+		sm_radius = MAX(p_half.length(), 0.01f);
+		const float sm_texel = 2.0f * sm_radius / SM;
+		// Lit along a direction within two texels of the top (the depth map's slope over a texel, a leaf's own card).
+		sm_bias = 2.0f * sm_texel;
+		sm_depth.resize(DIRS * SM * SM);
+		for (int d = 0; d < DIRS; d++) {
+			sm_r[d] = Math::abs(dirs[d].y) > 0.999f ? Vector3(1, 0, 0) : Vector3(0, 1, 0).cross(dirs[d]).normalized();
+			sm_u[d] = dirs[d].cross(sm_r[d]);
+		}
+		auto draw_shadow = [&](uint32_t p_d) {
+			float *depth = sm_depth.ptr() + p_d * SM * SM;
+			for (int i = 0; i < SM * SM; i++) {
+				depth[i] = -1e30f;
+			}
+			for (const BakeSurface &s : p_surfaces) {
+				for (int t = 0; t + 2 < s.indices.size(); t += 3) {
+					const int i0 = s.indices[t];
+					const int i1 = s.indices[t + 1];
+					const int i2 = s.indices[t + 2];
+					const Vector3 a = project(s.verts[i0], p_d);
+					const Vector3 b = project(s.verts[i1], p_d);
+					const Vector3 c = project(s.verts[i2], p_d);
+					const float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+					if (Math::abs(area) < 1e-12f) {
+						continue;
+					}
+					const int x0 = MAX(int(Math::floor(MIN(a.x, MIN(b.x, c.x)))), 0);
+					const int x1 = MIN(int(Math::ceil(MAX(a.x, MAX(b.x, c.x)))), SM - 1);
+					const int y0 = MAX(int(Math::floor(MIN(a.y, MIN(b.y, c.y)))), 0);
+					const int y1 = MIN(int(Math::ceil(MAX(a.y, MAX(b.y, c.y)))), SM - 1);
+					for (int y = y0; y <= y1; y++) {
+						for (int x = x0; x <= x1; x++) {
+							const float px = x + 0.5f;
+							const float py = y + 0.5f;
+							const float w0 = ((b.x - px) * (c.y - py) - (b.y - py) * (c.x - px)) / area;
+							const float w1 = ((c.x - px) * (a.y - py) - (c.y - py) * (a.x - px)) / area;
+							const float w2 = 1.0f - w0 - w1;
+							if (w0 < 0.0f || w1 < 0.0f || w2 < 0.0f) {
+								continue;
+							}
+							const float z = a.z * w0 + b.z * w1 + c.z * w2;
+							float &out = depth[y * SM + x];
+							if (z <= out) {
+								continue;
+							}
+							const float ign = 0.06711056f * px + 0.00583715f * py;
+							const float ign2 = 52.9829189f * (ign - Math::floor(ign));
+							BakeSample unused;
+							if (!shade(s, Vector3(w0, w1, w2), i0, i1, i2, dirs[p_d], ign2 - Math::floor(ign2), unused)) {
+								continue;
+							}
+							out = z;
+						}
+					}
+				}
+			}
+		};
+		WorkerThreadPool::GroupID group = WorkerThreadPool::get_singleton()->add_native_group_task(&call_frame<decltype(draw_shadow)>, &draw_shadow, DIRS, -1, true, p_task);
+		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group);
+	}
+	// p_v: object space. x, y: depth map texels; z: along the direction (towards the light).
+	Vector3 project(const Vector3 &p_v, int p_d) const {
+		const Vector3 q = p_v - centre;
+		return Vector3((q.dot(sm_r[p_d]) / sm_radius * 0.5f + 0.5f) * SM, (q.dot(sm_u[p_d]) / sm_radius * 0.5f + 0.5f) * SM, q.dot(dirs[p_d]));
+	}
+	// p_q: from the centre.
+	bool leaf_lit(const Vector3 &p_q, int p_d) const {
+		const int x = CLAMP(int((p_q.dot(sm_r[p_d]) / sm_radius * 0.5f + 0.5f) * SM), 0, SM - 1);
+		const int y = CLAMP(int((p_q.dot(sm_u[p_d]) / sm_radius * 0.5f + 0.5f) * SM), 0, SM - 1);
+		return p_q.dot(dirs[p_d]) >= sm_depth[p_d * SM * SM + y * SM + x] - sm_bias;
+	}
+	// A direction's weight on a side facing p_n: the sky's (its cosine to the zenith, wts) times Lambert's to the side.
+	// Zero for a direction behind the side.
+	float side_weight(int p_d, const Vector3 &p_n) const {
+		return wts[p_d] * MAX(dirs[p_d].dot(p_n), 0.0f);
+	}
+};
 
 } // namespace
 
@@ -1398,6 +1517,53 @@ void light() {
 // the coverage into each plane's micromap. The error the planes are switched at (ArrayMesh.ray_planes_error) is the
 // area-weighted mean distance of the parts' triangles to their nearest plane. False when the mesh has no parts or the
 // bake can't read their materials.
+// add_ray_planes()' and add_ray_cards()' material: the atlases (BC7 where the build can encode it, else RGBA8; the
+// faces seen from +n over those seen from -n)
+// on _ray_planes_shader(), with the leaves' own roughness and crown tone.
+Ref<ShaderMaterial> PlantGenerator::_ray_proxy_material(const Ref<Mesh> &p_leaves, float p_tint, bool p_back, int p_width, int p_height, const Vector<uint8_t> &p_albedo, const Vector<uint8_t> &p_normal, const Vector<uint8_t> &p_back_data) {
+	// Block compression where this build has an encoder (editor builds: BC7 by cvtt), as Hlod3D compresses its
+	// impostor atlases: a quarter of RGBA8's memory, mips (the albedo's with their coverage kept) included. BC7 keeps
+	// the dithered two-state alpha the opacity micromap bake reads (each 4 x 4 block's alpha endpoints 0 and 255).
+	auto compressed = [](const Ref<Image> &p_img, bool p_srgb) {
+		if (Image::_image_compress_bptc_func) {
+			Ref<Image> c = p_img->duplicate();
+			if (c->compress(Image::COMPRESS_BPTC, p_srgb ? Image::COMPRESS_SOURCE_SRGB : Image::COMPRESS_SOURCE_GENERIC) == OK) {
+				return c;
+			}
+		}
+		return p_img;
+	};
+	Ref<Image> albedo_img = Image::create_from_data(p_width, p_height, false, Image::FORMAT_RGBA8, p_albedo);
+	albedo_img->generate_mipmaps();
+	keep_coverage(albedo_img, 0.5f);
+	Ref<Image> normal_img = Image::create_from_data(p_width, p_height, false, Image::FORMAT_RGBA8, p_normal);
+	normal_img->generate_mipmaps();
+	Ref<ShaderMaterial> mat;
+	mat.instantiate();
+	mat->set_shader(_ray_planes_shader());
+	mat->set_shader_parameter("texture_albedo", ImageTexture::create_from_image(compressed(albedo_img, true)));
+	mat->set_shader_parameter("texture_normal", ImageTexture::create_from_image(compressed(normal_img, false)));
+	if (p_back) {
+		Ref<Image> back_img = Image::create_from_data(p_width, p_height, false, Image::FORMAT_RGBA8, p_back_data);
+		back_img->generate_mipmaps();
+		mat->set_shader_parameter("texture_backlight", ImageTexture::create_from_image(compressed(back_img, true)));
+		mat->set_shader_parameter("has_backlight", true);
+	}
+	// The leaves' own roughness and per-tree crown tone (TreeGenerator's leaf shader, or a BaseMaterial3D's roughness).
+	const Ref<Material> leaf = p_leaves->surface_get_material(0);
+	const Ref<BaseMaterial3D> leaf_std = leaf;
+	const Ref<ShaderMaterial> leaf_sm = leaf;
+	float roughness = 0.8f;
+	if (leaf_std.is_valid()) {
+		roughness = leaf_std->get_roughness();
+	} else if (leaf_sm.is_valid()) {
+		roughness = param_float(leaf_sm, SNAME("roughness"), roughness);
+	}
+	mat->set_shader_parameter("roughness", roughness);
+	mat->set_shader_parameter("crown_tint_variation", p_tint);
+	return mat;
+}
+
 bool PlantGenerator::add_ray_planes(const Ref<ArrayMesh> &p_mesh, int p_size) {
 	ERR_FAIL_COND_V(p_mesh.is_null(), false);
 	if (p_mesh->get_parts().is_empty()) {
@@ -1444,104 +1610,11 @@ bool PlantGenerator::add_ray_planes(const Ref<ArrayMesh> &p_mesh, int p_size) {
 	// light). The planes' own visibility there (the other two planes' coverage along the same directions) is traced
 	// again at render time, so the face takes the ratio of the two, not the leaves' visibility itself (which would
 	// count the planes' shade twice).
-	Vector3 dirs[13];
-	float wts[13];
-	{
-		int nd = 0;
-		dirs[nd] = Vector3(0, 1, 0);
-		wts[nd++] = 0.12f;
-		const float elev[3] = { 70.0f, 45.0f, 20.0f };
-		const float ring_w[3] = { 0.26f, 0.34f, 0.28f };
-		for (int r = 0; r < 3; r++) {
-			const float e = Math::deg_to_rad(elev[r]);
-			for (int k = 0; k < 4; k++) {
-				const float az = Math::TAU * (float(k) + 0.5f * float(r & 1)) / 4.0f;
-				dirs[nd] = Vector3(Math::cos(e) * Math::cos(az), Math::sin(e), Math::cos(e) * Math::sin(az));
-				wts[nd++] = Math::sin(e) * ring_w[r] / 4.0f;
-			}
-		}
-		float wsum = 0.0f;
-		for (int d = 0; d < 13; d++) {
-			wsum += wts[d];
-		}
-		for (int d = 0; d < 13; d++) {
-			wts[d] /= wsum;
-		}
-	}
-	// The leaves' own visibility along each direction, exactly: the parts drawn into a depth map seen from it (a
-	// shadow map, as bakers take ambient occlusion), a leaf lit along it where nothing of the parts lies above.
-	constexpr int SM = 1024; // 3 cm texels on a 30 m tree: visibilities settle (512 lit leaves 3-10% more)
-	const float sm_radius = MAX(half.length(), 0.01f);
-	const float sm_texel = 2.0f * sm_radius / SM;
-	LocalVector<float> sm_depth;
-	sm_depth.resize(13 * SM * SM);
-	Vector3 sm_r[13];
-	Vector3 sm_u[13];
-	for (int d = 0; d < 13; d++) {
-		sm_r[d] = Math::abs(dirs[d].y) > 0.999f ? Vector3(1, 0, 0) : Vector3(0, 1, 0).cross(dirs[d]).normalized();
-		sm_u[d] = dirs[d].cross(sm_r[d]);
-	}
-	auto draw_shadow = [&](uint32_t p_d) {
-		float *depth = sm_depth.ptr() + p_d * SM * SM;
-		for (int i = 0; i < SM * SM; i++) {
-			depth[i] = -1e30f;
-		}
-		auto project = [&](const Vector3 &p_v) {
-			const Vector3 q = p_v - centre;
-			return Vector3((q.dot(sm_r[p_d]) / sm_radius * 0.5f + 0.5f) * SM, (q.dot(sm_u[p_d]) / sm_radius * 0.5f + 0.5f) * SM, q.dot(dirs[p_d]));
-		};
-		for (const BakeSurface &s : surfaces) {
-			for (int t = 0; t + 2 < s.indices.size(); t += 3) {
-				const int i0 = s.indices[t];
-				const int i1 = s.indices[t + 1];
-				const int i2 = s.indices[t + 2];
-				const Vector3 a = project(s.verts[i0]);
-				const Vector3 b = project(s.verts[i1]);
-				const Vector3 c = project(s.verts[i2]);
-				const float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
-				if (Math::abs(area) < 1e-12f) {
-					continue;
-				}
-				const int x0 = MAX(int(Math::floor(MIN(a.x, MIN(b.x, c.x)))), 0);
-				const int x1 = MIN(int(Math::ceil(MAX(a.x, MAX(b.x, c.x)))), SM - 1);
-				const int y0 = MAX(int(Math::floor(MIN(a.y, MIN(b.y, c.y)))), 0);
-				const int y1 = MIN(int(Math::ceil(MAX(a.y, MAX(b.y, c.y)))), SM - 1);
-				for (int y = y0; y <= y1; y++) {
-					for (int x = x0; x <= x1; x++) {
-						const float px = x + 0.5f;
-						const float py = y + 0.5f;
-						const float w0 = ((b.x - px) * (c.y - py) - (b.y - py) * (c.x - px)) / area;
-						const float w1 = ((c.x - px) * (a.y - py) - (c.y - py) * (a.x - px)) / area;
-						const float w2 = 1.0f - w0 - w1;
-						if (w0 < 0.0f || w1 < 0.0f || w2 < 0.0f) {
-							continue;
-						}
-						const float z = a.z * w0 + b.z * w1 + c.z * w2;
-						float &out = depth[y * SM + x];
-						if (z <= out) {
-							continue;
-						}
-						const float ign = 0.06711056f * px + 0.00583715f * py;
-						const float ign2 = 52.9829189f * (ign - Math::floor(ign));
-						BakeSample unused;
-						if (!shade(s, Vector3(w0, w1, w2), i0, i1, i2, dirs[p_d], ign2 - Math::floor(ign2), unused)) {
-							continue;
-						}
-						out = z;
-					}
-				}
-			}
-		}
-	};
-	WorkerThreadPool::GroupID sm_group = WorkerThreadPool::get_singleton()->add_native_group_task(&call_frame<decltype(draw_shadow)>, &draw_shadow, 13, -1, true, SNAME("Bake plant ray planes"));
-	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(sm_group);
-	// Lit along a direction within two texels of the top (the depth map's slope over a texel, a leaf's own card).
-	const float sm_bias = 2.0f * sm_texel;
-	// p_q: from the centre.
+	CrownLight crown;
+	crown.build(surfaces, centre, half, SNAME("Bake plant ray planes"));
+	const Vector3 *dirs = crown.dirs;
 	auto leaf_lit = [&](const Vector3 &p_q, int p_d) {
-		const int x = CLAMP(int((p_q.dot(sm_r[p_d]) / sm_radius * 0.5f + 0.5f) * SM), 0, SM - 1);
-		const int y = CLAMP(int((p_q.dot(sm_u[p_d]) / sm_radius * 0.5f + 0.5f) * SM), 0, SM - 1);
-		return p_q.dot(dirs[p_d]) >= sm_depth[p_d * SM * SM + y * SM + x] - sm_bias;
+		return crown.leaf_lit(p_q, p_d);
 	};
 	// Per side of each plane (0: seen from +n, its front faces; 1: from -n) and texel: the leaves seen from that side
 	// (albedo, normal, back light), their visibility to the lights the side reflects (its own half of the sky) and
@@ -1574,10 +1647,8 @@ bool PlantGenerator::add_ray_planes(const Ref<ArrayMesh> &p_mesh, int p_size) {
 		r_hr = MAX(Math::abs(half.dot(axes_r[p_k])), 1e-4f);
 		r_hu = MAX(Math::abs(half.dot(axes_u[p_k])), 1e-4f);
 	};
-	// A direction's weight on a side facing p_n: the sky's (its cosine to the zenith, wts) times Lambert's to the side.
-	// Zero for a direction behind the side.
 	auto side_weight = [&](int p_d, const Vector3 &p_n) {
-		return wts[p_d] * MAX(dirs[p_d].dot(p_n), 0.0f);
+		return crown.side_weight(p_d, p_n);
 	};
 
 	auto bake_plane = [&](uint32_t p_k) {
@@ -1833,38 +1904,11 @@ bool PlantGenerator::add_ray_planes(const Ref<ArrayMesh> &p_mesh, int p_size) {
 		return false;
 	}
 
-	Ref<Image> albedo_img = Image::create_from_data(atlas_w, size * 2, false, Image::FORMAT_RGBA8, albedo_data);
-	albedo_img->generate_mipmaps();
-	keep_coverage(albedo_img, 0.5f);
-	Ref<Image> normal_img = Image::create_from_data(atlas_w, size * 2, false, Image::FORMAT_RGBA8, normal_data);
-	normal_img->generate_mipmaps();
-	Ref<ShaderMaterial> mat;
-	mat.instantiate();
-	mat->set_shader(_ray_planes_shader());
-	mat->set_shader_parameter("texture_albedo", ImageTexture::create_from_image(albedo_img));
-	mat->set_shader_parameter("texture_normal", ImageTexture::create_from_image(normal_img));
-	if (any_back) {
-		Ref<Image> back_img = Image::create_from_data(atlas_w, size * 2, false, Image::FORMAT_RGBA8, back_data);
-		back_img->generate_mipmaps();
-		mat->set_shader_parameter("texture_backlight", ImageTexture::create_from_image(back_img));
-		mat->set_shader_parameter("has_backlight", true);
-	}
-	// The leaves' own roughness and per-tree crown tone (TreeGenerator's leaf shader, or a BaseMaterial3D's roughness).
-	const Ref<Material> leaf = flat->surface_get_material(0);
-	const Ref<BaseMaterial3D> leaf_std = leaf;
-	const Ref<ShaderMaterial> leaf_sm = leaf;
-	float roughness = 0.8f;
-	if (leaf_std.is_valid()) {
-		roughness = leaf_std->get_roughness();
-	} else if (leaf_sm.is_valid()) {
-		roughness = param_float(leaf_sm, SNAME("roughness"), roughness);
-	}
-	mat->set_shader_parameter("roughness", roughness);
 	float tint = 0.0f;
 	for (const BakeSurface &s : surfaces) {
 		tint = MAX(tint, s.tint);
 	}
-	mat->set_shader_parameter("crown_tint_variation", tint);
+	const Ref<ShaderMaterial> mat = _ray_proxy_material(flat, tint, any_back, atlas_w, size * 2, albedo_data, normal_data, back_data);
 
 	PackedVector3Array verts;
 	PackedVector3Array normals;
@@ -1906,5 +1950,657 @@ bool PlantGenerator::add_ray_planes(const Ref<ArrayMesh> &p_mesh, int p_size) {
 	planes->surface_set_name(0, "ray_planes");
 	p_mesh->set_ray_planes(planes);
 	p_mesh->set_ray_planes_error(error);
+	return true;
+}
+
+// Step 5d of docs/ideas/mega-geometry-forest.md (items 6-7): the level between a plant's parts and its three planes.
+// The RTX Mega Geometry forest demo (nvpro-samples/vk_forest_ray_tracing, libs/ommlod) splits each plant's triangles
+// into an OBB tree (principal axes, surface-area split) whose leaves are about targetOmmScale (5 in the demo) times the
+// level's error across, and stands three crossed cards in each leaf whose opacity micromaps cut the leaves out. Here
+// ommlod cuts the tree (its quads, one per pair of the leaf's axes), and each leaf's three cards are baked as
+// add_ray_planes() bakes a crown's: the nearest leaf's albedo, normal and back light from either side, the two-state
+// coverage the runtime micromap bake reads, and the leaves' own shade among the shoots over the cards' shade among
+// themselves (Lacewell et al. 2008's prefiltered occlusion), so a card shades as the leaves it stands for.
+bool PlantGenerator::add_ray_cards(const Ref<ArrayMesh> &p_mesh, float p_error, int p_atlas_size) {
+	ERR_FAIL_COND_V(p_mesh.is_null(), false);
+	ERR_FAIL_COND_V(!(p_error > 0.0f), false);
+	if (p_mesh->get_parts().is_empty()) {
+		return false;
+	}
+	Ref<ArrayMesh> parts_only;
+	parts_only.instantiate();
+	parts_only->set_parts(p_mesh->get_parts());
+	const Ref<ArrayMesh> flat = flatten_parts(parts_only);
+	if (flat.is_null() || flat->get_surface_count() == 0 || !can_make_impostor(flat)) {
+		return false;
+	}
+	LocalVector<BakeSurface> surfaces;
+	gather_bake_surfaces(flat, surfaces);
+	ERR_FAIL_COND_V(surfaces.is_empty(), false);
+	// 0: 2048 where this build can block-compress the atlases (_ray_proxy_material(): BC7 is a quarter of RGBA8, so
+	// 2048 costs what 1024 did uncompressed and halves the texel), else 1024.
+	const int atlas_w = CLAMP(p_atlas_size > 0 ? p_atlas_size : (Image::_image_compress_bptc_func ? 2048 : 1024), 64, 8192);
+
+	// The shoots: each flat surface is one part's surface repeated at every record (flatten_parts()), unit_tris
+	// triangles a record.
+	LocalVector<uint32_t> unit_tris;
+	{
+		const TypedArray<MultiMesh> parts = p_mesh->get_parts();
+		for (int k = 0; k < parts.size(); k++) {
+			const Ref<MultiMesh> mm = parts[k];
+			const Ref<Mesh> pm = mm.is_valid() ? mm->get_mesh() : Ref<Mesh>();
+			if (pm.is_null() || mm->get_transform_format() != MultiMesh::TRANSFORM_3D || mm->get_instance_count() == 0) {
+				continue;
+			}
+			for (int si = 0; si < pm->get_surface_count(); si++) {
+				const Array a = pm->surface_get_arrays(si);
+				const PackedInt32Array pi = a[Mesh::ARRAY_INDEX];
+				if (!PackedVector3Array(a[Mesh::ARRAY_VERTEX]).is_empty()) {
+					unit_tris.push_back(uint32_t(pi.size() / 3));
+				}
+			}
+		}
+	}
+	ERR_FAIL_COND_V(unit_tris.size() != surfaces.size(), false);
+	// The OBB tree over the shoots, not every leaf triangle (a beech's 7 million took ommlod 17 s on four cores, all on
+	// one): each shoot stands in by SAMPLES of its triangles spread over it, and goes whole to the leaf most of them
+	// land in. A shoot is a fraction of a leaf (leaves five times the error across), so leaves stay as ommlod cuts them.
+	constexpr uint32_t SAMPLES = 4;
+	LocalVector<LocalVector<float>> positions;
+	LocalVector<LocalVector<uint32_t>> tri_indices;
+	LocalVector<ommlod_MeshDesc> meshes;
+	LocalVector<ommlod_OmmSourceEntry> sources;
+	positions.resize(surfaces.size());
+	tri_indices.resize(surfaces.size());
+	uint32_t source_tris = 0;
+	for (uint32_t s = 0; s < surfaces.size(); s++) {
+		const BakeSurface &bs = surfaces[s];
+		positions[s].resize(bs.verts.size() * 3);
+		for (int v = 0; v < bs.verts.size(); v++) {
+			positions[s][v * 3 + 0] = float(bs.verts[v].x);
+			positions[s][v * 3 + 1] = float(bs.verts[v].y);
+			positions[s][v * 3 + 2] = float(bs.verts[v].z);
+		}
+		const uint32_t tris = bs.indices.size() / 3;
+		const uint32_t unit = MAX(unit_tris[s], 1u);
+		ERR_FAIL_COND_V(tris % unit != 0, false);
+		const uint32_t samples = MIN(unit, SAMPLES);
+		for (uint32_t first = 0; first < tris; first += unit) {
+			for (uint32_t k = 0; k < samples; k++) {
+				const uint32_t tri = first + (k * unit + unit / 2) / samples;
+				for (int c = 0; c < 3; c++) {
+					tri_indices[s].push_back(uint32_t(bs.indices[tri * 3 + c]));
+				}
+			}
+		}
+		source_tris += tris;
+		ommlod_MeshDesc desc = {};
+		desc.vertexPositions = positions[s].ptr();
+		desc.vertexCount = bs.verts.size();
+		desc.vertexPositionsStride = sizeof(float) * 3;
+		desc.indices = tri_indices[s].ptr();
+		desc.triangleCount = tri_indices[s].size() / 3;
+		meshes.push_back(desc);
+		ommlod_OmmSourceEntry entry = {};
+		entry.meshIndex = s;
+		sources.push_back(entry);
+	}
+	if (source_tris == 0) {
+		return false;
+	}
+	ommlod_OmmOptions options = ommlod_getDefaultOmmOptions();
+	options.targetError = p_error;
+	options.targetOmmScale = 5.0f; // The demo's (kOmmScale): leaves five times the error across.
+	options.flags = ommlod_OmmFlagQuad; // Every leaf baked (the cards' own triangles are the point here, not bytes).
+	ommlod_OmmResult result = {};
+	if (ommlod_createOmmProxies(&result, meshes.ptr(), meshes.size(), sources.ptr(), sources.size(), &options) != 0 || result.ommCount == 0) {
+		ommlod_destroyOmmResult(&result);
+		return false;
+	}
+	// The leaves' axes, from their quads: per leaf six card triangles in emission order, two per quad, the quads over
+	// the leaf's axes (x, y), (x, z), (y, z), a quad's first triangle running (-x -y), (+x -y), (+x +y).
+	uint32_t groups = 0;
+	for (size_t i = 0; i < result.ommCount; i++) {
+		groups = MAX(groups, result.ommDescs[i].groupIndex + 1);
+	}
+	struct Leaf {
+		Vector3 axis[3];
+		uint32_t quads = 0;
+		Vector3 centre;
+		Vector3 half;
+		LocalVector<Vector2i> tris; // (surface, first index)
+	};
+	LocalVector<Leaf> leaves;
+	leaves.resize(groups);
+	auto out_vertex = [&](uint32_t p_tri, int p_corner) {
+		const uint32_t v = result.indices[p_tri * 3 + p_corner];
+		return Vector3(result.vertexPositions[v * 3], result.vertexPositions[v * 3 + 1], result.vertexPositions[v * 3 + 2]);
+	};
+	for (size_t i = 0; i < result.ommCount; i++) {
+		const ommlod_OmmDesc &d = result.ommDescs[i];
+		Leaf &leaf = leaves[d.groupIndex];
+		const uint32_t q = leaf.quads++;
+		if (q != 0 && q != 2) {
+			continue; // A quad's second triangle.
+		}
+		const Vector3 a = out_vertex(d.geometryTriangleIndex, 0);
+		const Vector3 b = out_vertex(d.geometryTriangleIndex, 1);
+		const Vector3 c = out_vertex(d.geometryTriangleIndex, 2);
+		if (q == 0) {
+			leaf.axis[0] = (b - a).normalized();
+			leaf.axis[1] = (c - b).normalized();
+		} else {
+			leaf.axis[2] = (c - b).normalized();
+		}
+	}
+	for (uint32_t s = 0, sample = 0; s < surfaces.size(); s++) {
+		const uint32_t tris = surfaces[s].indices.size() / 3;
+		const uint32_t unit = MAX(unit_tris[s], 1u);
+		const uint32_t samples = MIN(unit, SAMPLES);
+		for (uint32_t first = 0; first < tris; first += unit, sample += samples) {
+			// The leaf most of the shoot's samples land in (the first of them on a tie).
+			uint32_t best = UINT32_MAX;
+			uint32_t best_votes = 0;
+			for (uint32_t k = 0; k < samples; k++) {
+				const uint32_t g = result.perSourceTriangleGroup[sample + k];
+				uint32_t votes = 0;
+				for (uint32_t j = 0; j < samples; j++) {
+					votes += result.perSourceTriangleGroup[sample + j] == g ? 1 : 0;
+				}
+				if (g < groups && votes > best_votes) {
+					best = g;
+					best_votes = votes;
+				}
+			}
+			if (best == UINT32_MAX) {
+				continue;
+			}
+			for (uint32_t t = first; t < first + unit; t++) {
+				leaves[best].tris.push_back(Vector2i(s, t * 3));
+			}
+		}
+	}
+	ommlod_destroyOmmResult(&result);
+
+	// Each leaf's box on its axes, fitted to its own triangles (right-handed: z = x cross y, as the tree's quads are).
+	uint32_t kept_leaves = 0;
+	for (Leaf &leaf : leaves) {
+		if (leaf.tris.is_empty() || leaf.quads != 6) {
+			leaf.tris.clear();
+			continue;
+		}
+		leaf.axis[2] = leaf.axis[0].cross(leaf.axis[1]).normalized();
+		leaf.axis[1] = leaf.axis[2].cross(leaf.axis[0]).normalized();
+		Vector3 lo(1e30f, 1e30f, 1e30f);
+		Vector3 hi(-1e30f, -1e30f, -1e30f);
+		for (const Vector2i &tri : leaf.tris) {
+			const BakeSurface &bs = surfaces[tri.x];
+			for (int c = 0; c < 3; c++) {
+				const Vector3 v = bs.verts[bs.indices[tri.y + c]];
+				const Vector3 l(v.dot(leaf.axis[0]), v.dot(leaf.axis[1]), v.dot(leaf.axis[2]));
+				lo = lo.min(l);
+				hi = hi.max(l);
+			}
+		}
+		const Vector3 mid = (lo + hi) * 0.5f;
+		leaf.centre = leaf.axis[0] * mid.x + leaf.axis[1] * mid.y + leaf.axis[2] * mid.z;
+		leaf.half = ((hi - lo) * 0.5f).max(Vector3(1e-4f, 1e-4f, 1e-4f));
+		kept_leaves++;
+	}
+	// Six triangles a leaf: worth a level only where they trace under half of the parts' triangles.
+	if (kept_leaves == 0 || kept_leaves * 6 * 2 > source_tris) {
+		return false;
+	}
+
+	// The cards: plane k of a leaf has normal axis k, right r and up u with n = r x u (the planes' convention, so a
+	// tangent r with binormal u unpacks the normal map).
+	struct Card {
+		uint32_t leaf = 0;
+		Vector3 n, r, u;
+		float hr = 0.0f, hu = 0.0f;
+		int w = 0, h = 0; // texels
+		int x = 0, y = 0; // the front face's texels in the atlas (the back face's are Hf lower)
+	};
+	LocalVector<Card> cards;
+	double area = 0.0;
+	for (uint32_t l = 0; l < leaves.size(); l++) {
+		const Leaf &leaf = leaves[l];
+		if (leaf.tris.is_empty()) {
+			continue;
+		}
+		const float hs[3] = { float(leaf.half.x), float(leaf.half.y), float(leaf.half.z) };
+		for (int k = 0; k < 3; k++) {
+			Card c;
+			c.leaf = l;
+			c.n = leaf.axis[k];
+			c.r = leaf.axis[(k + 1) % 3];
+			c.u = leaf.axis[(k + 2) % 3];
+			c.hr = hs[(k + 1) % 3];
+			c.hu = hs[(k + 2) % 3];
+			area += 4.0 * c.hr * c.hu;
+			cards.push_back(c);
+		}
+	}
+	// The texel: a pixel where the cards are first taken (their error under RAY_PLANES_PIXELS = 4 pixels, MeshStorage::
+	// ray_planes_take()), coarser only if the front faces would overflow three quarters of the atlas' upper half; then
+	// shelves of tiles, tallest first, a gutter of G texels round each.
+	constexpr int G = 2;
+	float texel = MAX(p_error * 0.25f, float(Math::sqrt(area / (0.75 * atlas_w * atlas_w * 0.5))));
+	LocalVector<uint32_t> order;
+	order.resize(cards.size());
+	int front_h = 0;
+	for (int attempt = 0; attempt < 16; attempt++) {
+		for (Card &c : cards) {
+			c.w = MAX(2, int(Math::ceil(2.0f * c.hr / texel)));
+			c.h = MAX(2, int(Math::ceil(2.0f * c.hu / texel)));
+		}
+		for (uint32_t i = 0; i < order.size(); i++) {
+			order[i] = i;
+		}
+		struct TallerFirst {
+			const Card *cards = nullptr;
+			bool operator()(uint32_t a, uint32_t b) const { return cards[a].h > cards[b].h || (cards[a].h == cards[b].h && a < b); }
+		};
+		SortArray<uint32_t, TallerFirst> sorter;
+		sorter.compare.cards = cards.ptr();
+		sorter.sort(order.ptr(), order.size());
+		int x = 0, y = 0, shelf = 0;
+		bool fits = true;
+		for (uint32_t i : order) {
+			Card &c = cards[i];
+			const int tw = c.w + 2 * G;
+			if (tw > atlas_w) {
+				fits = false;
+				break;
+			}
+			if (x + tw > atlas_w) {
+				y += shelf;
+				x = 0;
+				shelf = 0;
+			}
+			c.x = x + G;
+			c.y = y + G;
+			x += tw;
+			shelf = MAX(shelf, c.h + 2 * G);
+		}
+		front_h = (y + shelf + 3) & ~3;
+		if (fits && front_h <= atlas_w / 2) {
+			break;
+		}
+		texel *= 1.15f;
+		front_h = 0;
+	}
+	ERR_FAIL_COND_V_MSG(front_h == 0, false, "The plant's ray cards don't fit their atlas.");
+	const int atlas_h = front_h * 2;
+
+	AABB box = flat->get_aabb();
+	CrownLight crown;
+	crown.build(surfaces, box.get_center(), box.size * 0.5f, SNAME("Bake plant ray cards"));
+
+	// Per card and side, each texel: as add_ray_planes() bakes a plane, with the leaf's triangles only.
+	constexpr int SS = 4;
+	LocalVector<uint32_t> card_first; // first texel of a card's front face in the per-texel arrays (back face after it)
+	card_first.resize(cards.size());
+	uint32_t texels = 0;
+	for (uint32_t i = 0; i < cards.size(); i++) {
+		card_first[i] = texels;
+		texels += uint32_t(cards[i].w * cards[i].h) * 2;
+	}
+	LocalVector<Vector3> t_albedo;
+	LocalVector<Vector3> t_normal;
+	LocalVector<Vector3> t_back;
+	LocalVector<float> t_vis_refl;
+	LocalVector<float> t_vis_trans;
+	LocalVector<float> t_cov;
+	t_albedo.resize(texels);
+	t_normal.resize(texels);
+	t_back.resize(texels);
+	t_vis_refl.resize(texels);
+	t_vis_trans.resize(texels);
+	t_cov.resize(texels / 2 + 1);
+	auto bake_card = [&](uint32_t p_i) {
+		const Card &card = cards[p_i];
+		const Leaf &leaf = leaves[card.leaf];
+		const int hw = card.w * SS;
+		const int hh = card.h * SS;
+		LocalVector<BakeSample> samples;
+		samples.resize(hw * hh);
+		LocalVector<Vector3> back_samples;
+		back_samples.resize(hw * hh);
+		const int face = card.w * card.h;
+		const uint32_t cov_first = card_first[p_i] / 2;
+		for (int i = 0; i < face; i++) {
+			t_cov[cov_first + i] = 0.0f;
+		}
+		for (int side = 0; side < 2; side++) {
+			const Vector3 n = side == 0 ? card.n : -card.n;
+			for (BakeSample &b : samples) {
+				b = BakeSample();
+			}
+			auto project = [&](const Vector3 &p_v) {
+				const Vector3 q = p_v - leaf.centre;
+				return Vector3((q.dot(card.r) / card.hr * 0.5f + 0.5f) * hw, (0.5f - q.dot(card.u) / card.hu * 0.5f) * hh, q.dot(n));
+			};
+			for (const Vector2i &tri : leaf.tris) {
+				const BakeSurface &s = surfaces[tri.x];
+				const int i0 = s.indices[tri.y];
+				const int i1 = s.indices[tri.y + 1];
+				const int i2 = s.indices[tri.y + 2];
+				const Vector3 a = project(s.verts[i0]);
+				const Vector3 b = project(s.verts[i1]);
+				const Vector3 c = project(s.verts[i2]);
+				const float tri_area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+				if (Math::abs(tri_area) < 1e-12f) {
+					continue;
+				}
+				const int x0 = MAX(int(Math::floor(MIN(a.x, MIN(b.x, c.x)))), 0);
+				const int x1 = MIN(int(Math::ceil(MAX(a.x, MAX(b.x, c.x)))), hw - 1);
+				const int y0 = MAX(int(Math::floor(MIN(a.y, MIN(b.y, c.y)))), 0);
+				const int y1 = MIN(int(Math::ceil(MAX(a.y, MAX(b.y, c.y)))), hh - 1);
+				for (int y = y0; y <= y1; y++) {
+					for (int x = x0; x <= x1; x++) {
+						const float px = x + 0.5f;
+						const float py = y + 0.5f;
+						const float w0 = ((b.x - px) * (c.y - py) - (b.y - py) * (c.x - px)) / tri_area;
+						const float w1 = ((c.x - px) * (a.y - py) - (c.y - py) * (a.x - px)) / tri_area;
+						const float w2 = 1.0f - w0 - w1;
+						if (w0 < 0.0f || w1 < 0.0f || w2 < 0.0f) {
+							continue;
+						}
+						const float z = a.z * w0 + b.z * w1 + c.z * w2;
+						BakeSample &out = samples[y * hw + x];
+						if (z <= out.depth) {
+							continue;
+						}
+						const float ign = 0.06711056f * px + 0.00583715f * py;
+						const float ign2 = 52.9829189f * (ign - Math::floor(ign));
+						BakeSample hit;
+						if (!shade(s, Vector3(w0, w1, w2), i0, i1, i2, n, ign2 - Math::floor(ign2), hit)) {
+							continue;
+						}
+						hit.depth = z;
+						out = hit;
+						back_samples[y * hw + x] = hit.albedo * hit.back;
+					}
+				}
+			}
+			for (int y = 0; y < card.h; y++) {
+				for (int x = 0; x < card.w; x++) {
+					Vector3 alb;
+					Vector3 nrm;
+					Vector3 back;
+					float lit_refl = 0.0f;
+					float lit_trans = 0.0f;
+					int hits = 0;
+					for (int sy = 0; sy < SS; sy++) {
+						for (int sx = 0; sx < SS; sx++) {
+							const int si = (y * SS + sy) * hw + x * SS + sx;
+							const BakeSample &b = samples[si];
+							if (b.depth <= -1e29f) {
+								continue;
+							}
+							alb += b.albedo;
+							nrm += b.normal;
+							back += back_samples[si];
+							const float qr = ((x * SS + sx + 0.5f) / hw - 0.5f) * 2.0f * card.hr;
+							const float qu = (0.5f - (y * SS + sy + 0.5f) / hh) * 2.0f * card.hu;
+							const Vector3 q = leaf.centre + card.r * qr + card.u * qu + n * b.depth - crown.centre;
+							for (int d = 0; d < CrownLight::DIRS; d++) {
+								if (!crown.leaf_lit(q, d)) {
+									continue;
+								}
+								lit_refl += crown.side_weight(d, n);
+								lit_trans += crown.side_weight(d, -n);
+							}
+							hits++;
+						}
+					}
+					const uint32_t ti = card_first[p_i] + side * face + y * card.w + x;
+					if (hits == 0) {
+						t_albedo[ti] = Vector3();
+						t_normal[ti] = Vector3();
+						t_back[ti] = Vector3();
+						t_vis_refl[ti] = 1.0f;
+						t_vis_trans[ti] = 1.0f;
+						continue;
+					}
+					t_albedo[ti] = alb / float(hits);
+					t_back[ti] = back / float(hits);
+					t_normal[ti] = nrm;
+					t_vis_refl[ti] = lit_refl / float(hits);
+					t_vis_trans[ti] = lit_trans / float(hits);
+					if (side == 0) {
+						t_cov[cov_first + y * card.w + x] = float(hits) / float(SS * SS);
+					}
+				}
+			}
+		}
+	};
+	WorkerThreadPool::GroupID group = WorkerThreadPool::get_singleton()->add_native_group_task(&call_frame<decltype(bake_card)>, &bake_card, cards.size(), -1, true, SNAME("Bake plant ray cards"));
+	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group);
+
+	static const uint8_t bayer[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
+	// A texel's two-state alpha: its coverage over the atlas' Bayer threshold (the same test the atlas' alpha keeps).
+	auto opaque = [&](uint32_t p_i, int p_x, int p_y) {
+		const Card &c = cards[p_i];
+		const float threshold = (bayer[((c.y + p_y) & 3) * 4 + ((c.x + p_x) & 3)] + 0.5f) / 16.0f;
+		return t_cov[card_first[p_i] / 2 + p_y * c.w + p_x] > threshold;
+	};
+	// The cards' own shade among themselves, as traced: every card's opaque texels drawn into a depth map along each
+	// direction (the crown's maps' projection), and a card texel lit along one where no card lies above it.
+	LocalVector<float> own_depth;
+	own_depth.resize(CrownLight::DIRS * CrownLight::SM * CrownLight::SM);
+	auto draw_cards = [&](uint32_t p_d) {
+		constexpr int SM = CrownLight::SM;
+		float *depth = own_depth.ptr() + p_d * SM * SM;
+		for (int i = 0; i < SM * SM; i++) {
+			depth[i] = -1e30f;
+		}
+		for (uint32_t i = 0; i < cards.size(); i++) {
+			const Card &c = cards[i];
+			const Vector3 centre = leaves[c.leaf].centre;
+			const Vector3 corner = crown.project(centre - c.r * c.hr + c.u * c.hu, p_d); // texel (0, 0)'s corner
+			const Vector3 step_x = crown.project(centre + c.r * (2.0f * c.hr / c.w - c.hr) + c.u * c.hu, p_d) - corner;
+			const Vector3 step_y = crown.project(centre - c.r * c.hr + c.u * (c.hu - 2.0f * c.hu / c.h), p_d) - corner;
+			const float det = step_x.x * step_y.y - step_x.y * step_y.x;
+			if (Math::abs(det) < 1e-9f) {
+				continue; // Edge-on along this direction.
+			}
+			Vector3 lo = corner;
+			Vector3 hi = corner;
+			const Vector3 far_corners[3] = { corner + step_x * c.w, corner + step_y * c.h, corner + step_x * c.w + step_y * c.h };
+			for (const Vector3 &v : far_corners) {
+				lo = lo.min(v);
+				hi = hi.max(v);
+			}
+			const int x0 = MAX(int(Math::floor(lo.x)), 0);
+			const int x1 = MIN(int(Math::ceil(hi.x)), SM - 1);
+			const int y0 = MAX(int(Math::floor(lo.y)), 0);
+			const int y1 = MIN(int(Math::ceil(hi.y)), SM - 1);
+			for (int y = y0; y <= y1; y++) {
+				for (int x = x0; x <= x1; x++) {
+					const float px = x + 0.5f - corner.x;
+					const float py = y + 0.5f - corner.y;
+					const float fx = (px * step_y.y - py * step_y.x) / det;
+					const float fy = (step_x.x * py - step_x.y * px) / det;
+					const int tx = int(Math::floor(fx));
+					const int ty = int(Math::floor(fy));
+					if (tx < 0 || ty < 0 || tx >= c.w || ty >= c.h || !opaque(i, tx, ty)) {
+						continue;
+					}
+					const float z = corner.z + step_x.z * fx + step_y.z * fy;
+					float &out = depth[y * SM + x];
+					out = MAX(out, z);
+				}
+			}
+		}
+	};
+	group = WorkerThreadPool::get_singleton()->add_native_group_task(&call_frame<decltype(draw_cards)>, &draw_cards, CrownLight::DIRS, -1, true, SNAME("Bake plant ray cards"));
+	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group);
+	auto card_lit = [&](const Vector3 &p_q, int p_d) {
+		constexpr int SM = CrownLight::SM;
+		const Vector3 p = crown.project(p_q + crown.centre, p_d);
+		const int x = CLAMP(int(p.x), 0, SM - 1);
+		const int y = CLAMP(int(p.y), 0, SM - 1);
+		return p.z >= own_depth[p_d * SM * SM + y * SM + x] - crown.sm_bias;
+	};
+
+	// The atlas, as add_ray_planes()' (the faces seen from +n over those seen from -n), each tile's gutter its edge's
+	// colour with no coverage, so filtering at a tile's edge reads its own leaves.
+	Vector<uint8_t> albedo_data;
+	Vector<uint8_t> normal_data;
+	Vector<uint8_t> back_data;
+	albedo_data.resize(atlas_w * atlas_h * 4);
+	normal_data.resize(atlas_w * atlas_h * 4);
+	back_data.resize(atlas_w * atlas_h * 4);
+	memset(albedo_data.ptrw(), 0, albedo_data.size());
+	memset(back_data.ptrw(), 0, back_data.size());
+	uint8_t *ad_ptr = albedo_data.ptrw();
+	uint8_t *nd_ptr = normal_data.ptrw();
+	uint8_t *bd_ptr = back_data.ptrw();
+	for (int i = 0; i < normal_data.size(); i += 4) {
+		nd_ptr[i] = 128;
+		nd_ptr[i + 1] = 128;
+		nd_ptr[i + 2] = 255;
+		nd_ptr[i + 3] = 255;
+	}
+	bool any_back = false;
+	float tint = 0.0f;
+	for (const BakeSurface &s : surfaces) {
+		any_back = any_back || s.back != Vector3() || s.backlight.is_valid();
+		tint = MAX(tint, s.tint);
+	}
+	auto to_srgb8 = [](float p_v) {
+		return uint8_t(Math::round(linear_to_srgb(CLAMP(p_v, 0.0f, 1.0f)) * 255.0f));
+	};
+	auto write_card = [&](uint32_t p_i) {
+		const Card &card = cards[p_i];
+		const Vector3 centre = leaves[card.leaf].centre - crown.centre;
+		const int face = card.w * card.h;
+		for (int y = 0; y < card.h; y++) {
+			for (int x = 0; x < card.w; x++) {
+				const float coverage = t_cov[card_first[p_i] / 2 + y * card.w + x];
+				if (coverage <= 0.0f) {
+					continue;
+				}
+				const float qr = ((x + 0.5f) / card.w - 0.5f) * 2.0f * card.hr;
+				const float qu = (0.5f - (y + 0.5f) / card.h) * 2.0f * card.hu;
+				const Vector3 q = centre + card.r * qr + card.u * qu;
+				float own[2] = { 0.0f, 0.0f };
+				float sky[2] = { 0.0f, 0.0f };
+				for (int d = 0; d < CrownLight::DIRS; d++) {
+					const bool lit = card_lit(q, d);
+					for (int side = 0; side < 2; side++) {
+						const float w = crown.side_weight(d, side == 0 ? card.n : -card.n);
+						own[side] += lit ? w : 0.0f;
+						sky[side] += w;
+					}
+				}
+				const bool alpha = opaque(p_i, x, y);
+				for (int side = 0; side < 2; side++) {
+					const uint32_t ti = card_first[p_i] + side * face + y * card.w + x;
+					const int refl = side;
+					const int trans = 1 - side;
+					const float ratio_refl = sky[refl] > 1e-6f ? CLAMP(t_vis_refl[ti] / MAX(own[refl], 1e-3f), 0.0f, 4.0f) : 1.0f;
+					const float ratio_trans = sky[trans] > 1e-6f ? CLAMP(t_vis_trans[ti] / MAX(own[trans], 1e-3f), 0.0f, 4.0f) : 1.0f;
+					// Goudriaan 1977's scattering exponent, as add_ray_planes() takes it.
+					const Vector3 sigma = (t_albedo[ti] + t_back[ti]).clamp(Vector3(), Vector3(0.95f, 0.95f, 0.95f));
+					const Vector3 ex(Math::sqrt(1.0f - sigma.x), Math::sqrt(1.0f - sigma.y), Math::sqrt(1.0f - sigma.z));
+					auto scatter = [&](float p_ratio) {
+						return Vector3(Math::pow(p_ratio, float(ex.x)), Math::pow(p_ratio, float(ex.y)), Math::pow(p_ratio, float(ex.z)));
+					};
+					const Vector3 alb = t_albedo[ti] * scatter(ratio_refl);
+					const Vector3 back = t_back[ti] * scatter(ratio_trans);
+					const Vector3 n = side == 0 ? card.n : -card.n;
+					const Vector3 nrm = t_normal[ti];
+					const Vector3 nt = nrm.length_squared() > 1e-12f ? nrm.normalized() : n;
+					const uint8_t albedo8[4] = { to_srgb8(alb.x), to_srgb8(alb.y), to_srgb8(alb.z), uint8_t(alpha ? 255 : 0) };
+					const uint8_t normal8[4] = { uint8_t(Math::round(CLAMP(nt.dot(card.r) * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f)), uint8_t(Math::round(CLAMP(nt.dot(card.u) * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f)), uint8_t(Math::round(CLAMP(nt.dot(n) * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f)), 255 };
+					const uint8_t back8[4] = { to_srgb8(back.x), to_srgb8(back.y), to_srgb8(back.z), 255 };
+					// The texel, and along the tile's edges its gutter (colour only).
+					const int gx0 = x == 0 ? -G : 0;
+					const int gx1 = x == card.w - 1 ? G : 0;
+					const int gy0 = y == 0 ? -G : 0;
+					const int gy1 = y == card.h - 1 ? G : 0;
+					for (int oy = gy0; oy <= gy1; oy++) {
+						for (int ox = gx0; ox <= gx1; ox++) {
+							const int64_t o = (int64_t(side * front_h + card.y + y + oy) * atlas_w + card.x + x + ox) * 4;
+							const bool own_texel = ox == 0 && oy == 0;
+							memcpy(ad_ptr + o, albedo8, 3);
+							ad_ptr[o + 3] = own_texel ? albedo8[3] : 0;
+							memcpy(nd_ptr + o, normal8, 4);
+							memcpy(bd_ptr + o, back8, 4);
+						}
+					}
+				}
+			}
+		}
+	};
+	group = WorkerThreadPool::get_singleton()->add_native_group_task(&call_frame<decltype(write_card)>, &write_card, cards.size(), -1, true, SNAME("Bake plant ray cards"));
+	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group);
+
+	// The error: the parts' area-weighted mean distance to their leaf's nearest card.
+	double weighted = 0.0;
+	double total = 0.0;
+	for (const Leaf &leaf : leaves) {
+		for (const Vector2i &tri : leaf.tris) {
+			const BakeSurface &s = surfaces[tri.x];
+			const Vector3 a = s.verts[s.indices[tri.y]];
+			const Vector3 b = s.verts[s.indices[tri.y + 1]];
+			const Vector3 c = s.verts[s.indices[tri.y + 2]];
+			const float tri_area = (b - a).cross(c - a).length() * 0.5f;
+			const Vector3 q = (a + b + c) / 3.0f - leaf.centre;
+			weighted += double(tri_area) * MIN(Math::abs(q.dot(leaf.axis[0])), MIN(Math::abs(q.dot(leaf.axis[1])), Math::abs(q.dot(leaf.axis[2]))));
+			total += tri_area;
+		}
+	}
+	// The level's error is that, or four texels where the atlas came out coarser: the level is taken at four pixels of
+	// error, where a texel is then one pixel (a texel of a quarter of p_error, as it is laid out above).
+	const float error = total > 0.0 ? MAX(float(weighted / total), 4.0f * texel) : 0.0f;
+	if (error <= 0.0f) {
+		return false;
+	}
+
+	const Ref<ShaderMaterial> mat = _ray_proxy_material(flat, tint, any_back, atlas_w, atlas_h, albedo_data, normal_data, back_data);
+	PackedVector3Array verts;
+	PackedVector3Array normals;
+	PackedFloat32Array tangents;
+	PackedVector2Array uvs;
+	PackedInt32Array indices;
+	for (const Card &card : cards) {
+		const Vector3 centre = leaves[card.leaf].centre;
+		const Vector3 r = card.r * card.hr;
+		const Vector3 u = card.u * card.hu;
+		const int base = verts.size();
+		const Vector3 corners[4] = { centre - r + u, centre + r + u, centre + r - u, centre - r - u };
+		const Vector2 corner_uv[4] = { Vector2(0, 0), Vector2(card.w, 0), Vector2(card.w, card.h), Vector2(0, card.h) };
+		for (int c = 0; c < 4; c++) {
+			verts.push_back(corners[c]);
+			normals.push_back(card.n);
+			uvs.push_back(Vector2((card.x + corner_uv[c].x) / atlas_w, (card.y + corner_uv[c].y) / atlas_h)); // the front faces' half
+			tangents.push_back(card.r.x);
+			tangents.push_back(card.r.y);
+			tangents.push_back(card.r.z);
+			tangents.push_back(1.0f);
+		}
+		const int tri[6] = { 0, 1, 2, 0, 2, 3 }; // clockwise seen from +n, Godot's front
+		for (int t = 0; t < 6; t++) {
+			indices.push_back(base + tri[t]);
+		}
+	}
+	Array arrays;
+	arrays.resize(Mesh::ARRAY_MAX);
+	arrays[Mesh::ARRAY_VERTEX] = verts;
+	arrays[Mesh::ARRAY_NORMAL] = normals;
+	arrays[Mesh::ARRAY_TANGENT] = tangents;
+	arrays[Mesh::ARRAY_TEX_UV] = uvs;
+	arrays[Mesh::ARRAY_INDEX] = indices;
+	Ref<ArrayMesh> out;
+	out.instantiate();
+	out->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
+	out->surface_set_material(0, mat);
+	out->surface_set_name(0, "ray_cards");
+	p_mesh->set_ray_cards(out);
+	p_mesh->set_ray_cards_error(error);
 	return true;
 }

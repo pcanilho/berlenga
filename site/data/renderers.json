@@ -316,6 +316,8 @@
 "sky-and-clouds#clouds-that-never-repeat": "YYYY",
 "sky-and-clouds#evolving-clouds": "YYYY",
 "sky-and-clouds#cloud-reprojection": "YYYN",
+"sky-and-clouds#merged-cloud-march": "YYY?",
+"sky-and-clouds#specialized-sky-shaders": "YYYN",
 "sky-and-clouds#cloud-shadows": "YYYN",
 "sky-and-clouds#sky-light-under-clouds": "YYYY",
 "sky-and-clouds#sun-projector": "YYYN",
@@ -2734,6 +2736,20 @@
 "title": "Sky and clouds",
 "name": "Cloud reprojection",
 "id": "cloud-reprojection",
+"r": "YYYN"
+},
+{
+"page": "sky-and-clouds",
+"title": "Sky and clouds",
+"name": "Merged cloud march",
+"id": "merged-cloud-march",
+"r": "YYY?"
+},
+{
+"page": "sky-and-clouds",
+"title": "Sky and clouds",
+"name": "Specialized sky shaders",
+"id": "specialized-sky-shaders",
 "r": "YYYN"
 },
 {

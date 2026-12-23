@@ -78,11 +78,14 @@ class RenderForwardClustered : public RendererSceneRenderRD {
 	friend SceneShaderForwardClustered;
 	friend SceneShaderRaytracing;
 	friend class RenderRaytracing;
+	friend class RTDisplacementDicer;
 	friend class RTTlasBuilder;
 
 protected:
 	// Push constant assembly word (scene shaders' draw_call.assembly, MeshStorage::multimesh_get_assembly_word()).
 	static constexpr uint32_t ASSEMBLY_PART_COUNT_MASK = 0xFFFFFF;
+	// PushConstant::assembly_band_base of a MultiMesh copy's dice mesh draw (as in scene_forward_clustered_inc.glsl).
+	static constexpr uint32_t ASSEMBLY_BAND_BASE_DICED = 0xFFFFFFFF;
 	static constexpr uint32_t ASSEMBLY_SINGLE_OWNER = 1u << 29;
 	static constexpr uint32_t ASSEMBLY_THIN_SHIFT = 30; // bits 30-31: the parts' thinning step (mesh_set_parts_thinning())
 	// A multi-view job's most views (Job.views, _mm_cull_job_views_add()).
@@ -129,6 +132,7 @@ protected:
 public:
 	virtual bool supports_cached_shadows() const override { return true; }
 	virtual bool supports_multimesh_record_ranges() const override { return true; }
+	virtual void set_shadow_record_eye(const Vector3 &p_eye) override { mm_cull.shadow_record_eye = p_eye; }
 
 	/* Framebuffer */
 
@@ -410,6 +414,9 @@ protected:
 		INSTANCE_DATA_FLAG_SHADOW_VIEW_FROM_CULL = 1 << 16,
 		// A lone mesh's cluster draws carry their first triangle as their first instance (INSTANCE_FLAGS_CLUSTER_TRIANGLE_BASE).
 		INSTANCE_DATA_FLAG_CLUSTER_TRIANGLE_BASE = 1 << 17,
+		// A raster dice mesh's draw (DISPLACEMENT_SPACING from the scene's dice spacing). Never on particles, whose
+		// trail bits these share (as SHADOW_VIEW_FROM_CULL).
+		INSTANCE_DATA_FLAG_DICED = 1 << 18, // 17: CLUSTER_TRIANGLE_BASE (PR 564)
 		INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT = 1 << 2,
 		INSTANCE_DATA_FLAGS_DYNAMIC = 1 << 3,
 		INSTANCE_DATA_FLAGS_NON_UNIFORM_SCALE = 1 << 4,
@@ -730,6 +737,23 @@ protected:
 	};
 
 	// Cached data for drawing surfaces
+	// The diced copies of a MultiMesh surface in raster: indexed indirect draws of the undiced ranges of copies (per
+	// mesh surface drawn, the surface then its shadow surface, per LOD level), then each diced copy's dice mesh.
+	struct RasterDiceCopies {
+		uint64_t frame = UINT64_MAX;
+		RID range_args;
+		uint32_t range_args_bytes = 0;
+		uint32_t range_count = 0;
+		uint32_t lod_levels = 0; // LOD levels of the surface (its own level 0 included).
+		uint32_t shadow_levels = 0; // LOD levels of the shadow surface, when it is another surface; else 0.
+		struct Copy {
+			void *dice_surface = nullptr;
+			RID args;
+			uint32_t args_offset = 0;
+		};
+		LocalVector<Copy> copies;
+	};
+
 	struct GeometryInstanceSurfaceDataCache {
 		enum {
 			FLAG_PASS_DEPTH = 1,
@@ -805,6 +829,18 @@ protected:
 		// Index into RenderRaytracing::capture_bindings, valid while rt_capture_view is that view's number.
 		mutable uint32_t rt_capture_binding = 0;
 		mutable uint64_t rt_capture_view = 0;
+		// Tessellated displacement in raster: the dice mesh drawn in place of the surface (indexed indirect draw from
+		// raster_dice_args), valid while raster_dice_frame is the frame number. Set by RenderForwardClusteredPT.
+		void *raster_dice_surface = nullptr;
+		RID raster_dice_args;
+		uint32_t raster_dice_args_offset = 0;
+		uint64_t raster_dice_frame = UINT64_MAX;
+		bool is_raster_diced() const;
+		// A MultiMesh surface whose nearest copies are diced (RenderForwardClusteredPT::_prepare_raster_dicing): the
+		// other copies are drawn by ranges, the diced ones from their dice meshes. Valid while its frame is current.
+		RasterDiceCopies *raster_dice_copies = nullptr;
+		uint64_t raster_dice_copies_frame = UINT64_MAX; // raster_dice_copies is only read while this is the frame.
+		bool has_raster_dice_copies() const;
 
 		GeometryInstanceSurfaceDataCache *next = nullptr;
 		GeometryInstanceForwardClustered *owner = nullptr;
@@ -937,6 +973,10 @@ public:
 	void age_out_moved_instances(uint64_t p_frame);
 
 protected:
+	// The main view's dice spacing (RenderSceneDataRD::dice_spacing_per_metre / dice_spacing), for the shadow views,
+	// which draw the camera's dice meshes. Set by RenderForwardClusteredPT::_prepare_raster_dicing().
+	float raster_dice_spacing_per_metre = 0.0f;
+	float raster_dice_spacing = 0.0f;
 	uint32_t geometry_instance_rt_index_count = 0;
 	uint64_t geometry_instance_rt_surfaces_version = 0;
 	PagedAllocator<GeometryInstanceLightmapSH> geometry_instance_lightmap_sh;
@@ -1261,6 +1301,7 @@ protected:
 		HashMap<const GeometryInstanceSurfaceDataCache *, uint32_t> forced_job;
 		uint32_t forced_commands = 0; // draw commands the forced jobs' elements still need (held back from the others)
 		bool element_multi_view = false;
+		bool list_blended = false; // _fill_instance_data() is filling the alpha list: its jobs keep record order
 		uint32_t job_view_capacity = 0;
 		uint32_t job_view_needed = 0;
 		uint32_t job_views_uploaded = 0;
@@ -1383,6 +1424,7 @@ protected:
 		// triangles per instance, and 1 when its material discards (alpha scissor or discard).
 		LocalVector<uint32_t> stat_command_view;
 		LocalVector<uint32_t> stat_command_tris;
+		HashMap<uint32_t, Pair<uint64_t, uint64_t>> stat_uncut; // per view: draws and triangles of the MultiMeshes without a job
 		LocalVector<uint8_t> stat_command_alpha;
 		LocalVector<String> stat_views;
 		LocalVector<uint32_t> stat_cluster_view; // per cluster job, as stat_command_view
@@ -1472,6 +1514,8 @@ protected:
 		// A shadow layer drawn for a cache (lod_distance_multiplier 0, PR 443's whole, rect and band layer draws): what
 		// it draws must not depend on the camera, or pages drawn at different times disagree and never update.
 		bool view_camera_free = false;
+		bool view_ranges = true; // the records' visibility ranges, from view_eye
+		Vector3 shadow_record_eye; // view_eye in a directional light's kept shadow layers
 		Vector3 view_origin; // the view's own position (the light's, in a shadow)
 		bool cluster_supported = false;
 		// Software rasterizer (docs/ideas/software-raster.md): the clusters the camera's prepass culls append
@@ -1510,6 +1554,7 @@ protected:
 		float lod_threshold = 0.0f;
 		float lod_floor = 0.0f;
 		bool camera_free = false;
+		bool ranges = true;
 		uint32_t receiver_mask = 0xFFFFFFFF;
 		float shadow_texel = 0.0f; // MultiMeshCull::view_shadow_texel (JobView.texel.x)
 	};
@@ -1551,6 +1596,7 @@ protected:
 	// Step 5: the element's cluster job (1 + index, 0: none), for a mesh with clusters drawn at full detail.
 	uint32_t _mm_cluster_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t p_instance_job, uint32_t p_bands, uint32_t p_band_skip, uint32_t &r_cluster_bands);
 	void _mm_cluster_dispatch(RD::ComputeListID p_list, uint32_t p_from, bool p_occlusion, RID p_occlusion_set, uint32_t p_run);
+	static bool _mm_cull_worth_job(const GeometryInstanceForwardClustered *p_instance, uint32_t p_index_count);
 	bool _mm_cull_record_ranges(const GeometryInstanceForwardClustered *p_instance) const;
 	// p_shadows: the shadow views' jobs (their own --gpu-profile label, "MultiMesh Cull (Shadows)").
 	void _mm_cull_dispatch(bool p_shadows = false);

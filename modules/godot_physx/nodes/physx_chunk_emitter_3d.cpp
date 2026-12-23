@@ -171,7 +171,11 @@ void PhysXChunkEmitter3D::_spawn_one(const Vector3 &p_world_pos, const Vector3 &
 	const float size = Math::random(chunk_size_min, chunk_size_max);
 	const float speed = Math::random(impulse_min, impulse_max);
 	Basis rand_basis;
-	rand_basis.rotate(Vector3(Math::randf(), Math::randf(), Math::randf()).normalized(), Math::random(0.0f, (float)Math::TAU));
+	const float draw_1 = Math::random(0.0f, (float)Math::TAU);
+	const float draw_2 = Math::randf();
+	const float draw_3 = Math::randf();
+	const float draw_4 = Math::randf();
+	rand_basis.rotate(Vector3(draw_4, draw_3, draw_2).normalized(), draw_1);
 
 	RID body = ps->body_create();
 	ps->body_set_mode(body, PhysicsServer3D::BODY_MODE_RIGID);
@@ -199,7 +203,10 @@ void PhysXChunkEmitter3D::_spawn_one(const Vector3 &p_world_pos, const Vector3 &
 	ps->body_set_param(body, PhysicsServer3D::BODY_PARAM_ANGULAR_DAMP, angular_damp);
 	ps->body_set_state(body, PhysicsServer3D::BODY_STATE_TRANSFORM, Transform3D(rand_basis, p_world_pos));
 	ps->body_set_state(body, PhysicsServer3D::BODY_STATE_LINEAR_VELOCITY, p_dir * speed);
-	Vector3 spin = Vector3(Math::random(-1.0f, 1.0f), Math::random(-1.0f, 1.0f), Math::random(-1.0f, 1.0f)) * spin_impulse;
+	const float draw_5 = Math::random(-1.0f, 1.0f);
+	const float draw_6 = Math::random(-1.0f, 1.0f);
+	const float draw_7 = Math::random(-1.0f, 1.0f);
+	Vector3 spin = Vector3(draw_7, draw_6, draw_5) * spin_impulse;
 	ps->body_set_state(body, PhysicsServer3D::BODY_STATE_ANGULAR_VELOCITY, spin);
 	ps->body_set_space(body, p_space);
 
