@@ -230,6 +230,15 @@ private:
 			Variant override;
 			int32_t buffer_index; //for vectors
 			int32_t buffer_elements; //for vectors
+			// Textures: the one materials are built with. value and override may change any number of times in a
+			// frame; _apply_global_textures() settles them once and only requeues materials if this one changed.
+			RID applied_texture;
+			bool texture_dirty = false;
+
+			RID get_texture() const {
+				const RID override_rid = override;
+				return override_rid.is_valid() ? override_rid : RID(value);
+			}
 		};
 
 		HashMap<StringName, Variable> variables;
@@ -261,6 +270,7 @@ private:
 
 		List<RID> materials_using_buffer;
 		List<RID> materials_using_texture;
+		LocalVector<StringName> dirty_textures; // Variables whose texture was set since _apply_global_textures().
 
 		RID buffer;
 		Value *buffer_values = nullptr;
@@ -538,6 +548,8 @@ public:
 
 	void _material_queue_update(Material *material, bool p_uniform, bool p_texture);
 	void _update_queued_materials();
+	void _global_texture_mark_dirty(const StringName &p_name, GlobalShaderUniforms::Variable &r_variable);
+	void _apply_global_textures();
 
 	virtual RID material_allocate() override;
 	virtual void material_initialize(RID p_material) override;
