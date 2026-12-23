@@ -320,6 +320,22 @@ func _initialize() -> void:
 			break
 	check(shell > 0 and g.get_shell_column_count() < shell, "the far shell leaves a crater bare (%d columns, then %d)" % [shell, g.get_shell_column_count()])
 	check(stand_ins > 0 and g.get_ray_shell_triangles() < stand_ins, "the path tracer's grass stand-ins do too (%d triangles, then %d)" % [stand_ins, g.get_ray_shell_triangles()])
+	# An opening in the terrain (a cave mouth) as well: found through the data map's generator.
+	g.data_map = g.get_path_to(dm)
+	g.still_shot = false
+	g.still_shot = true
+	for i in 400:
+		g.update_at(Vector3.ZERO)
+		if g.is_still_frozen() and i > 0:
+			break
+	shell = g.get_shell_column_count()
+	gen.add_hole(Transform3D(Basis().scaled(Vector3(12.0, 500.0, 12.0)), Vector3(160.0, 0, 0)))
+	for i in 400:
+		g.update_at(Vector3.ZERO)
+		if g.is_still_frozen():
+			break
+	check(shell > 0 and g.get_shell_column_count() < shell, "the far shell leaves an opening in the terrain bare (%d columns, then %d)" % [shell, g.get_shell_column_count()])
+	gen.clear_holes()
 	g.queue_free()
 	land.clear_edits()
 
