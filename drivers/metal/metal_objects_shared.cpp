@@ -146,8 +146,16 @@ void MDTimestampPool::_start(uint32_t p_segment, bool p_sampled) {
 }
 
 bool MDTimestampPool::reset(uint32_t p_segment) {
+	const bool was_sampled = frame_sampled;
 	_start(p_segment, results_read && counter_set && !buffer_failed);
 	results_read = false;
+	if (frame_sampled && !was_sampled) {
+		// Samples may be left from a frame whose results nobody read.
+		MTL::Timestamp cpu = 0;
+		MTL::Timestamp gpu = 0;
+		device->sampleTimestamps(&cpu, &gpu);
+		last_end = MAX(last_end, gpu);
+	}
 	return frame_sampled;
 }
 
