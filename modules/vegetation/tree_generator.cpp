@@ -5483,6 +5483,11 @@ void TreeGenerator::_add_blade(Builder &r_b, const Vector3 &p_start, const Vecto
 	auto bu = [&](float p_u) {
 		return cols > 1 ? (float(blade_col % cols) + 0.03f + 0.94f * p_u) / float(cols) : p_u;
 	};
+	// The upper face is Godot's front (clockwise seen from p_n's side). The triangles below run counter-clockwise for a
+	// side axis of n x along. Unswapped, a leaf seen from above was a back face: its normal turned away from the sun it
+	// lay in, so it reflected none of it and showed only the light through it, and its upper face took the underside's
+	// colour.
+	const bool front = p_n.cross(p_along).dot(p_side) > 0.0f;
 	// The row's half-width: the lens, with lobes as sinus and shoulder rows.
 	auto row_width = [&](int i) {
 		if (blade_card) {
@@ -5564,8 +5569,8 @@ void TreeGenerator::_add_blade(Builder &r_b, const Vector3 &p_start, const Vecto
 		}
 		auto tri = [&](int a, int b, int c) {
 			r_b.indices.push_back(a);
-			r_b.indices.push_back(b);
-			r_b.indices.push_back(c);
+			r_b.indices.push_back(front ? c : b);
+			r_b.indices.push_back(front ? b : c);
 		};
 		// Wound as the coarse blade: (lower k, upper k, lower k+1), (lower k+1, upper k, upper k+1), u increasing.
 		for (int j = 0; j < rows_n; j++) {
@@ -5608,8 +5613,8 @@ void TreeGenerator::_add_blade(Builder &r_b, const Vector3 &p_start, const Vecto
 	}
 	auto tri = [&](int a, int b, int c) {
 		r_b.indices.push_back(a);
-		r_b.indices.push_back(b);
-		r_b.indices.push_back(c);
+		r_b.indices.push_back(front ? c : b);
+		r_b.indices.push_back(front ? b : c);
 	};
 	for (int i = 0; i < p_steps; i++) {
 		const int m0 = row[i], m1 = row[i + 1];
@@ -23810,11 +23815,10 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 		// Clump normals (above) on the grown leaves.
 		for (int v = leaf_v_start; v < int(leaves.verts.size()) && v < int(leaves.normals.size()); v++) {
 			const Vector3 out = clump_out(leaves.verts[v]);
-			Vector3 n = leaves.normals[v];
-			if (n.dot(out) < 0.0f) {
-				n = -n; // A leaf is seen from either side: lean the side that faces out.
-			}
-			leaves.normals.write[v] = n.lerp(out, 0.55f).normalized();
+			// A leaf is seen from either side: lean the side that faces out. The normal stays on the leaf's front (a leaf
+			// whose underside faces out leans the other way), or the shader's back face flip would turn it inward again.
+			const Vector3 n = leaves.normals[v];
+			leaves.normals.write[v] = n.lerp(n.dot(out) < 0.0f ? -out : out, 0.55f).normalized();
 		}
 	}
 	if (palm_preset(preset)) {
@@ -25819,7 +25823,7 @@ vec3 plant_wind(vec3 wp, float h) {
 	// leaves' normals are baked: toward INSTANCE_CUSTOM.rgb, the shoot's own space (zero on trees: no bend).
 	if (shoot_parts > 0.5 && dot(INSTANCE_CUSTOM.rgb, INSTANCE_CUSTOM.rgb) > 0.25) {
 		vec3 clump_out = normalize(INSTANCE_CUSTOM.rgb);
-		NORMAL = normalize(mix(dot(NORMAL, clump_out) < 0.0 ? -NORMAL : NORMAL, clump_out, 0.55));
+		NORMAL = normalize(mix(NORMAL, dot(NORMAL, clump_out) < 0.0 ? -clump_out : clump_out, 0.55));
 	}
 	// The tree's foot and scale for the fire, from the vertex stage (a MultiMesh instance's transform is in
 	// MODEL_MATRIX only here). A shoot takes the tree's foot from its owner (ASSEMBLY_MATRIX, one value for all of

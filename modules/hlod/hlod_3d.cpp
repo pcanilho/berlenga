@@ -715,7 +715,7 @@ bool HLOD3D::_impostor_candidate(const Source &p_source) const {
 uint64_t HLOD3D::_mesh_hash(const Ref<Mesh> &p_mesh, int p_frames, int p_size) {
 	uint32_t h = hash_murmur3_one_32(uint32_t(p_frames));
 	h = hash_murmur3_one_32(uint32_t(p_size), h);
-	h = hash_murmur3_one_32(Image::_image_compress_bptc_func ? 18 : 17, h); // the impostor baker's version here: bump when its output changes
+	h = hash_murmur3_one_32(Image::_image_compress_bptc_func ? 20 : 19, h); // the impostor baker's version here: bump when its output changes
 	h = hash_murmur3_one_32(bool(GLOBAL_GET("rendering/textures/streaming/enabled")) ? 1 : 0, h); // streamed or resident atlases
 	for (int s = 0; s < p_mesh->get_surface_count(); s++) {
 		const Array a = p_mesh->surface_get_arrays(s);
@@ -799,7 +799,7 @@ Ref<Mesh> HLOD3D::_impostor_for(const Ref<Mesh> &p_mesh, int p_size, int &r_cach
 	// Block compression where this build has an encoder (editor builds: BC7 by cvtt): a quarter of RGBA8's memory.
 	// The atlases already carry their mips (the albedo's keep their coverage), which compress() keeps.
 	if (im.is_valid() && Image::_image_compress_bptc_func) {
-		static const char *atlases[] = { "impostor_albedo", "impostor_normal", "impostor_shade" };
+		static const char *atlases[] = { "impostor_albedo", "impostor_normal", "impostor_shade", "impostor_sun", "impostor_sun_facing" };
 		for (const char *name : atlases) {
 			const Ref<Texture2D> tex = im->get_shader_parameter(StringName(name));
 			Ref<Image> img = tex.is_valid() ? tex->get_image() : Ref<Image>();
@@ -817,7 +817,7 @@ Ref<Mesh> HLOD3D::_impostor_for(const Ref<Mesh> &p_mesh, int p_size, int &r_cach
 	// kinds keep only the mips they draw, so many species cost what the screen shows, not 16 MB each.
 	// The .stex holds the same mips and blocks, so a settled frame matches the resident one.
 	if (im.is_valid() && !bake_path.is_empty() && bool(GLOBAL_GET("rendering/textures/streaming/enabled"))) {
-		static const char *atlases[] = { "impostor_albedo", "impostor_normal", "impostor_shade" };
+		static const char *atlases[] = { "impostor_albedo", "impostor_normal", "impostor_shade", "impostor_sun", "impostor_sun_facing" };
 		DirAccess::make_dir_recursive_absolute(ProjectSettings::get_singleton()->globalize_path(bake_path));
 		for (const char *name : atlases) {
 			const Ref<Texture2D> tex = im->get_shader_parameter(StringName(name));
