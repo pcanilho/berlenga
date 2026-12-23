@@ -297,19 +297,23 @@ void lights_vis_record(uint region, uint light, bool p_lit) {
 		if (!mine && k == 0u) {
 			uint prev = atomicCompSwap(rt_light_vis.data[2u * s], 0u, key);
 			mine = prev == 0u || prev == key;
-			k = prev;
 			if (prev == 0u) {
 				atomicExchange(rt_light_vis.data[2u * s + 1u], frame << 24u);
 			}
-		}
-		if (!mine && k != key) {
-			// A slot nobody has fed for a while goes to the newcomer.
-			uint old_value = rt_light_vis.data[2u * s + 1u];
-			if (((frame - (old_value >> 24u)) & 0xFFu) >= RT_LIGHT_VIS_STALE &&
-					atomicCompSwap(rt_light_vis.data[2u * s], k, key) == k) {
-				atomicExchange(rt_light_vis.data[2u * s + 1u], frame << 24u);
-				mine = true;
+		} else if (!mine && lights_vis_age(rt_light_vis.data[2u * s + 1u], frame) >= RT_LIGHT_VIS_STALE) {
+			// A slot nobody has fed for a while goes to the newcomer. The plain reads may be older than this trace (the
+			// buffer is not coherent), so the slot is looked at again through atomics. Its stamp is taken before its key,
+			// so of two newcomers one gets it; a stamp of 0 is a slot claimed a moment ago.
+			k = atomicOr(rt_light_vis.data[2u * s], 0u);
+			if (k != key) {
+				uint old_value = atomicOr(rt_light_vis.data[2u * s + 1u], 0u);
+				if (old_value != 0u && lights_vis_age(old_value, frame) >= RT_LIGHT_VIS_STALE &&
+						atomicCompSwap(rt_light_vis.data[2u * s + 1u], old_value, frame << 24u) == old_value) {
+					atomicExchange(rt_light_vis.data[2u * s], key);
+					k = key;
+				}
 			}
+			mine = k == key;
 		}
 		if (mine) {
 			// Counted for lights_vis_fold(): adds land the same in any order.
