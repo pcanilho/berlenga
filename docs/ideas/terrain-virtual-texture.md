@@ -831,7 +831,8 @@ hit's own set-up and lights (48,400 on a plain material).
 Overlays: snow, trails and turned soil, salt bloom and rime keep only their test in the cheap build, and a hit that has any
 asks for the whole shader. 126,000 instructions, and 9,700 spilled registers against the whole shader's 16,300 (13,900 with
 the overlays in). Rain's wetness and frost stay in: a map read and a few sums, and rain covers all ground. With 60 mm of
-snow on the same view on against off again differs as on against on.
+snow on the same view on against off again differs as on against on. So does a view with 20 mm of rime on one
+side and sea salt on the other (`--rime=20 --salt=0.8`, 25.9 dB against 25.8).
 
 Where most hits would be refused (a snowfield, a cliff its pages do not hold, pages not ready) they would each be traced
 twice. So one pixel of every 8 x 8 cell tries the cheap group each frame and leaves its answer in a buffer (set 0, binding

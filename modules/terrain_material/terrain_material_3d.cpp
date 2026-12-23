@@ -4073,7 +4073,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		c += R"(
 			float tm_cv1 = tm_vn(wp * 0.083 + 5.0);
 			float tm_cv2 = tm_vn(wp * 0.5 + 9.0);
-			float tm_cv3 = mix(tm_vn(wp * 2.5 + 13.0), 0.5, smoothstep(0.1, 0.4, tm_hb_fp));
+			float tm_cv3 = TM_FAR ? 0.5 : mix(tm_vn(wp * 2.5 + 13.0), 0.5, smoothstep(0.1, 0.4, tm_hb_fp));
 			cover_lin *= (0.8 + 0.4 * tm_cv1) * (0.86 + 0.28 * tm_cv2) * (0.9 + 0.2 * tm_cv3);
 			cover_lin *= mix(vec3(1.06, 1.0, 0.86), vec3(0.95, 1.0, 1.08), tm_cv1);
 			float tm_ca = cover.a * smoothstep(0.2, 0.5, 0.4 * tm_cv1 + 0.6 * tm_cv2);
@@ -4091,7 +4091,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		// pale dry soil between them).
 		c += R"(	tm_exposed = ground_deform_exposed(wp);
 	if (tm_exposed > 0.0) {
-		tm_exposed = clamp(tm_exposed * (0.75 + 0.5 * tm_vn(wp * 6.0 + 11.0)), 0.0, 1.0);
+		tm_exposed = clamp(tm_exposed * (0.75 + 0.5 * (TM_FAR ? 0.5 : tm_vn(wp * 6.0 + 11.0))), 0.0, 1.0);
 		albedo = mix(albedo, tm_soil, tm_exposed);
 	}
 )";
@@ -4120,7 +4120,15 @@ TM_SC_TINT	sn = normalize(wn + dn);
 			if (TM_VT_CHEAP && ((st.r > 0.0 && sground > 0.0) || st.g > 0.0)) {
 				NEEDS_FULL_HIT = true;
 			}
-			if (!TM_VT_CHEAP && st.r > 0.0 && sground > 0.0) {
+			if (TM_FAR && st.r > 0.0 && sground > 0.0) {
+				// The tread without its noise, prints and banks: their means over it (sampled over the noise).
+				float tr = smoothstep(0.13, 0.63, st.r) * sground;
+				float tdamp = 0.16 * smoothstep(0.5, 0.9, st.r);
+				albedo = mix(albedo, mix(tm_stand_bare, vec3(0.085, 0.062, 0.042), 0.65) * mix(1.0, 0.62, tdamp), tr);
+				rough = mix(rough, rough * mix(0.9, 0.7, tdamp), tr);
+				sn = normalize(mix(sn, tm_macro_n, 0.55 * tr));
+			}
+			if (!TM_VT_CHEAP && !TM_FAR && st.r > 0.0 && sground > 0.0) {
 				float tn = tm_vn(wp * vec3(2.2, 0.0, 2.2) + 31.0);
 				// A tread's edge is fairly sharp (the sward stands right up to it), ragged at two scales.
 				float tr = smoothstep(0.28, 0.48, st.r + (tn - 0.5) * 0.4 + (tm_vn(wp * 9.0 + 5.0) - 0.5) * 0.15) * sground;
@@ -4161,7 +4169,17 @@ TM_SC_TINT	sn = normalize(wn + dn);
 			float turned = TM_VT_CHEAP ? 0.0 : tm_turned_cover(wp, st.a, suv, tm_macro_n.y);
 			// The share of it the turned soil's scan is already on (soil and alluvium, not rock or scree).
 			float tscan = TM_MUD_SCAN * smoothstep(0.0, 0.3, st.a) * clamp((w[2] + w[3]) / max(w[0] + w[1] + w[2] + w[3] + w[4], 1e-3), 0.0, 1.0);
-			if (!TM_VT_CHEAP && st.g > 0.0 && max(sground, turned) > 0.0) {
+			if (TM_FAR && st.g > 0.0 && max(sground, turned) > 0.0) {
+				// Rooted or turned soil without its clods: the same means.
+				float rt = st.a > 0.0 ? turned : smoothstep(0.18, 0.64, 0.5 * (0.6 + 0.5 * st.g)) * smoothstep(0.0, 0.25, st.g) * sground;
+				vec3 humus = mix(mix(vec3(0.062, 0.046, 0.033), vec3(0.11, 0.085, 0.06), 0.19), tm_stand_bare * 0.75, (1.0 - st.g) * 0.6);
+				humus = mix(humus, tm_stand_bare, tscan);
+				float tlight = mix(0.84, clamp(dot(tm_stand_bare, vec3(0.333)) / dot(TM_HUMUS, vec3(0.333)), 0.3, 2.5), tscan);
+				humus = mix(humus, tm_burn_tint(wp, st.b, 1.0) * tlight, st.b * smoothstep(0.0, 0.3, st.a));
+				albedo = mix(albedo, humus, rt * mix(0.55, 1.0, st.g));
+				rough = mix(rough, mix(0.97, 0.8, 0.5 * st.g), rt);
+			}
+			if (!TM_VT_CHEAP && !TM_FAR && st.g > 0.0 && max(sground, turned) > 0.0) {
 				// Rooted in patches (a sounder works the ground in strips and pits), the patch's edge ragged.
 				float rp = tm_vn(wp * 0.6 + 23.0) * 0.6 + tm_vn(wp * 2.1 + 3.0) * 0.4;
 				float rt = smoothstep(0.32, 0.5, rp * (0.6 + 0.5 * st.g)) * smoothstep(0.0, 0.25, st.g) * sground;
@@ -4209,15 +4227,15 @@ TM_SC_TINT	sn = normalize(wn + dn);
 				// top of the 5 to 30 cm measured, so it reads at eye level): the normal bends by its slope from the
 				// texels three either side.
 				float fdx = 3.0 / float(textureSize(terrain_frost_map, 0).x);
-				vec2 fdh = vec2(textureLod(terrain_frost_map, fuv + vec2(fdx, 0.0), 0.0).b - textureLod(terrain_frost_map, fuv - vec2(fdx, 0.0), 0.0).b, textureLod(terrain_frost_map, fuv + vec2(0.0, fdx), 0.0).b - textureLod(terrain_frost_map, fuv - vec2(0.0, fdx), 0.0).b);
+				vec2 fdh = TM_FAR ? vec2(0.0) : vec2(textureLod(terrain_frost_map, fuv + vec2(fdx, 0.0), 0.0).b - textureLod(terrain_frost_map, fuv - vec2(fdx, 0.0), 0.0).b, textureLod(terrain_frost_map, fuv + vec2(0.0, fdx), 0.0).b - textureLod(terrain_frost_map, fuv - vec2(0.0, fdx), 0.0).b);
 				fdh *= 0.3 / (2.0 * fdx * terrain_frost_rect.z);
 				sn = normalize(sn - vec3(fdh.x, 0.0, fdh.y) * smoothstep(0.0, 0.15, min(fe.x, fe.y)));
-				float fn = tm_vn(wp * 2.3 + 61.0);
-				float fm = tm_vn(wp * 0.9 + 23.0);
+				float fn = TM_FAR ? 0.5 : tm_vn(wp * 2.3 + 61.0);
+				float fm = TM_FAR ? 0.66 : tm_vn(wp * 0.9 + 23.0); // 0.66: the mean of the bands it is read through below
 				// Wide transitions: the fines thin out into the border over the share's whole range, as the sorting does.
 				float centre = (1.0 - smoothstep(0.05, 0.65, fr.g + 0.2 * (fn - 0.5))) * fg;
 				float border = smoothstep(0.35, 0.95, fr.g) * fg;
-				float grain = tm_vn(wp * 19.0 + 7.0);
+				float grain = TM_FAR ? 0.5 : tm_vn(wp * 19.0 + 7.0);
 				// Silt and clay (a grey-brown, dry about 0.15 in this material's linear albedo; wet about 0.6 of that, darker than the stones round it as
 				// in field photographs of sorted circles), drying out first in patches; a little of the ground's own colour stays (algal crusts, the last of the sward).
 				vec3 silt = vec3(0.15, 0.13, 0.105) * (0.88 + 0.24 * grain) * mix(0.6, 1.0, smoothstep(0.6, 0.85, fm));
@@ -4240,11 +4258,11 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		if (all(greaterThanEqual(kuv, vec2(0.0))) && all(lessThanEqual(kuv, vec2(1.0)))) {
 			vec2 k = textureLod(rock_contact_map, kuv, 0.0).rg;
 			if (max(k.r, k.g) > 0.0) { // no noise away from the stones
-			float kn = tm_vn(wp * 3.1 + 17.0);
+			float kn = TM_FAR ? 0.5 : tm_vn(wp * 3.1 + 17.0);
 			float soft = smoothstep(0.5, 0.85, wn.y); // ground, not rock faces
 			float damp = smoothstep(0.0, 0.8, k.r * (0.8 + 0.4 * kn)) * soft;
-			float fines = smoothstep(0.15, 0.85, k.g * (0.7 + 0.6 * tm_vn(wp * 7.3 + 5.0))) * soft;
-			float grit = tm_vn(wp * 38.0 + 3.0);
+			float fines = smoothstep(0.15, 0.85, k.g * (0.7 + 0.6 * (TM_FAR ? 0.5 : tm_vn(wp * 7.3 + 5.0)))) * soft;
+			float grit = TM_FAR ? 0.5 : tm_vn(wp * 38.0 + 3.0);
 			vec3 fcol = albedo * vec3(0.72, 0.62, 0.48) * (grit > 0.74 ? 1.5 : (grit < 0.22 ? 0.65 : 1.0));
 			albedo = mix(albedo, fcol, fines);
 			albedo *= mix(1.0, 0.42, damp);
@@ -4502,7 +4520,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 			// snow's smooth one and its roughness as a ratio round the pack's, both by the snow's share. Detail only:
 			// the colour, sparkle and wetness stay the snow model's.
 			c += R"(		vec3 snow_dn = vec3(0.0);
-		if (snow > 1e-3) {
+		if (snow > 1e-3 && !TM_FAR) {
 			vec3 sv_d;
 			float sv_r;
 			float sv_h;
@@ -4657,7 +4675,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 	// Sand glitter on dry, open sand (not under grain cover, rain or snow). Under the path tracer the base specular
 	// lies on the facet of the grain each sample hits; in raster the facets mirroring the sun are counted per pixel.
 	c += String(R"(	{
-		float sg = tm_sand_b * tm_gc_spec * tm_sand_dry)") + (snow_enabled ? " * (1.0 - step(0.5, snow))" : "") + R"(;
+		float sg = TM_FAR ? 0.0 : tm_sand_b * tm_gc_spec * tm_sand_dry)") + (snow_enabled ? " * (1.0 - step(0.5, snow))" : "") + R"(;
 		if (sg > 0.01) {
 			if (IN_PATH_TRACER) {
 				// The pixel's flashes as in raster (the ray cone's footprint, back to the pixel's own width), each
@@ -4715,7 +4733,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 )";
 	if (snow_enabled) {
 		// Sparkle on dry snow. The ground has no mesh tangents, so the frame is built around the normal.
-		c += R"(	if (!TM_VT_CHEAP) {
+		c += R"(	if (!TM_VT_CHEAP && !TM_FAR) {
 		vec3 snow_t = normalize(cross(abs(sn.z) < 0.99 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0), sn));
 		TANGENT = normalize((VIEW_MATRIX * vec4(snow_t, 0.0)).xyz);
 		BINORMAL = normalize((VIEW_MATRIX * vec4(cross(sn, snow_t), 0.0)).xyz);
@@ -4768,19 +4786,27 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		const bool vt_on = bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/virtual_texture/enabled", true));
 		const bool cheap_hits = bool(ProjectSettings::get_singleton()->get_setting("rendering/pathtracing/cheap_camera_hits", true));
 		c = c.replace("TM_VT_CHEAP", vt_on && vt_driven && cheap_hits && !pages_only && !p_page_shader ? "RAY_CHEAP_HIT" : "false");
+		// TM_FAR: past a diffuse scatter (bounce_lod) the overlays' noise, normals and glints are left out, their means
+		// kept: a sample there stands for far more ground than they span. Constant in the diffuse hit groups
+		// (rendering/pathtracing/diffuse_hit_groups), where their code goes too; mirrors keep everything.
+		c = c.replace("TM_FAR", bounce_lod ? "(RAY_IS_DIFFUSE && !RAY_IS_PRIMARY)" : "false");
 		vt_any = !vt_on || !vt_driven ? "false" : (p_page_shader ? "(!IN_BAKE_PASS && (!IN_RAY_TRACING || !RAY_IS_PRIMARY))" : (pages_only ? "IN_RAY_TRACING" : (bounce_only ? "(!RAY_IS_PRIMARY)" : "false")));
 	}
 	// The material's feature switches compiled in (specialisation, not a uniform branch): a switch that is off takes
 	// its code out of the shader, and with it the registers it held in every pass (the path tracer's hit shader
-	// most). Setting rendering/terrain/compiled_features (shader build time, on); off, they stay uniforms.
+	// most). ground_deform_patch the same: ruts, prints and mud are drawn by GroundSurface3D's patch alone, a fifth to
+	// a quarter of the hit shader's code (docs/ideas/pt-bounce-cost.md), so its copy has a shader of its own. Setting rendering/terrain/compiled_features (shader build time, on); off, they stay uniforms.
 	if (bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/compiled_features", true))) {
 		const struct {
 			const char *name;
 			bool value;
-		} feats[] = { { "tm_geology", geology_enabled }, { "tm_dune_tone_on", sand_dune_tone }, { "tm_granule_on", sand_granule_ripples }, { "tm_bare_on", climate_bare_soil }, { "tm_face_multiplanar", face_multiplanar } };
+		} feats[] = { { "ground_deform_patch", ground_patch }, { "tm_geology", geology_enabled }, { "tm_dune_tone_on", sand_dune_tone }, { "tm_granule_on", sand_granule_ripples }, { "tm_bare_on", climate_bare_soil }, { "tm_face_multiplanar", face_multiplanar } };
 		for (const auto &f : feats) {
 			const String decl = vformat("uniform bool %s = ", f.name);
 			const int at = c.find(decl);
+			if (at < 0 && String(f.name) == "ground_deform_patch") {
+				continue; // without ground_deform_enabled
+			}
 			ERR_CONTINUE_MSG(at < 0, vformat("TerrainMaterial3D: no uniform %s to compile in.", f.name));
 			const int end = c.find(";", at);
 			c = c.substr(0, at) + vformat("const bool %s = %s", f.name, f.value ? "true" : "false") + c.substr(end);
@@ -5742,6 +5768,13 @@ RID TerrainMaterial3D::get_page_pick_material() {
 }
 
 void TerrainMaterial3D::_shader_parameter_set(const StringName &p_param, const Variant &p_value) {
+	if (p_param == SNAME("ground_deform_patch") && ground_patch != bool(p_value)) {
+		// Compiled in: a copy that becomes the patch's leaves the shader it shares with its source.
+		ground_patch = bool(p_value);
+		shader = Ref<Shader>(memnew(Shader));
+		set_shader(shader);
+		update_shader();
+	}
 	if (page_material.is_valid()) {
 		page_material->set_shader_parameter(p_param, p_value);
 	}

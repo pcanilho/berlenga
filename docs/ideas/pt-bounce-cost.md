@@ -130,6 +130,43 @@ Fog: the cache is off under environment fog on main; the ReSTIR branch (PR 439) 
 cells and applies each segment's fog. Step 1 applies the segment's fog the same way as the late read, so it works
 there unchanged once both land.
 
+## The ground at bounce hits (23 Dec)
+
+Valley, path traced, 4090 (A30), standing views without plants: what follows the camera's hits costs 20 ms on the floor, 11
+on the slope, 17 under the cliff. The bounce hit group already leaves the layer blend out (terrain-virtual-texture.md), and
+its hits read a page; the rest of the ground's code still runs.
+
+Others, newest first: Assassin's Creed Shadows ("Raytracing the World of Assassin's Creed Shadows", SIGGRAPH Advances 2025)
+gives every hit one material description of averaged constants and at most an albedo texture, with materials of several
+layers baked into atlases first and the terrain read from a world-space atlas: "speed over precision". Unreal's Ray Tracing
+Quality Switch replaces parts of a material by hand for hits. Here the page is that atlas, and mirrors must keep the
+detail, so only rays past a diffuse scatter take less.
+
+Size of the ground's closest hit (RADV navi31, tools/rt_shader_stats, flags 0x2017f910), instructions and spilled VGPRs:
+
+| Ground closest hit | full | cheap camera | bounce | past a diffuse bounce |
+|---|---|---|---|---|
+| before | 277,500 / 23,800 | 181,300 / 15,300 | 187,600 / 15,100 | the bounce one |
+| after | 229,000 / 19,300 | 133,300 / 10,800 | 140,900 / 11,000 | 126,400 / 9,300 |
+
+What each part takes was found by removing one at a time from the bounce hit's GLSL, on an earlier tree with the smaller
+loops of pt-code-size.md in (175,200 instructions before, 130,600 after):
+
+- The largest part was no overlay: ruts, prints, mud, standing water and the patch's own cliff relief, all behind
+  `ground_deform_patch`, a uniform true only on the copy GroundSurface3D draws round the player. Now compiled in, so the copy
+  has a shader of its own (more to compile where there is a GroundSurface3D) and every other pass of the ground loses that code.
+- Of what is left there: the sward's ground colour 24,000, snow 7,000, vertex() again at the hit 7,500, wetness, frost,
+  rime and salt 7,500, ground detail grains 3,600, glints 3,400, trails and turned soil 1,700. Noise in all of them 17,600.
+
+Built: diffuse hit groups (`rendering/pathtracing/diffuse_hit_groups`, on). A material that reads `RAY_IS_DIFFUSE` has its
+bounce group once more with it constant true (record 3 of its slot), for rays past a diffuse scatter. TerrainMaterial3D
+leaves out there what is far finer than the ground one such sample stands for (its width is at least the segment's length):
+the overlays' noise, their banks, clods and domes as normals, glints, the snow scan. Thresholds read through noise keep the
+mean they had over it (sampled), so the light sent back stays the same.
+
+Left: vertex() at hits whose geometry is captured is run only for its varyings; skipping its displacement needs a built-in
+that says so. The sward's colour under a noise of its own (7,000).
+
 ## Tests
 
 - Identity: `rendering/pathtracing/radiance_cache` off, byte-identical to the build before (cloud, lavapipe).

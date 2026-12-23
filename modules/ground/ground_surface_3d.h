@@ -958,6 +958,7 @@ private:
 	Ref<ArrayMesh> mesh;
 	Ref<Material> patch_material;
 	Ref<Shader> patch_source_shader; // the source material's shader when the patch copy was made
+	String patch_source_code; // and its code: a terrain material's copy has a shader of its own, which follows by a new copy
 	bool patch_params_stale = false;
 	Vector3 patch_uv_offset;
 	Vector2 center;
