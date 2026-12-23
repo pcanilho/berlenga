@@ -37,6 +37,7 @@
 #include "core/os/os.h"
 #include "core/variant/typed_array.h"
 #include "servers/rendering/rendering_device.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server_types.h"
 #include "servers/rendering/shader_language.h"
 #include "servers/rendering/shader_warnings.h"
@@ -2261,6 +2262,10 @@ void RenderingServer::get_argument_options(const StringName &p_function, int p_i
 }
 #endif
 
+Dictionary RenderingServer::get_perf_feature_counters() const {
+	return perf_features_get();
+}
+
 void RenderingServer::_bind_methods() {
 	BIND_CONSTANT(RSE::NO_INDEX_ARRAY);
 	BIND_CONSTANT(RSE::ARRAY_WEIGHTS_SIZE);
@@ -3672,6 +3677,7 @@ void RenderingServer::_bind_methods() {
 	BIND_ENUM_CONSTANT(RSE::RENDERING_INFO_PIPELINE_COMPILES_FINISHED);
 
 	ClassDB::bind_method(D_METHOD("get_rendering_not_ready_reasons"), &RenderingServer::get_rendering_not_ready_reasons);
+	ClassDB::bind_method(D_METHOD("get_perf_feature_counters"), &RenderingServer::get_perf_feature_counters);
 	ClassDB::bind_method(D_METHOD("is_pathtracing_ready"), &RenderingServer::is_pathtracing_ready);
 	BIND_BITFIELD_FLAG(RSE::RENDERING_NOT_READY_PIPELINE_COMPILATION);
 	BIND_BITFIELD_FLAG(RSE::RENDERING_NOT_READY_RT_SHADER_COMPILATION);
@@ -4129,7 +4135,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/cull_max_distance", PROPERTY_HINT_RANGE, "0,100000,1,or_greater,suffix:m"), 0.0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/cull_min_size", PROPERTY_HINT_RANGE, "0,5,0.01,suffix:°"), 0.0);
 	GLOBAL_DEF("rendering/pathtracing/offscreen_record_cull", true);
-	GLOBAL_DEF("rendering/pathtracing/tiny_far_cull", false);
+	GLOBAL_DEF("rendering/pathtracing/tiny_far_cull", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/path_core", PROPERTY_HINT_ENUM, "Megakernel,One Dispatch Per Bounce,Wavefront"), 0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/tiny_far_cull_pixels", PROPERTY_HINT_RANGE, "0.25,32,0.25"), 4.0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/relative_origin_grid", PROPERTY_HINT_RANGE, "0,65536,1,suffix:m"), 64.0);

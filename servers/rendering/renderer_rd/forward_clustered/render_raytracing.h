@@ -2483,6 +2483,7 @@ private:
 	} rest_compact_shader;
 	static void _on_rest_live_counts_read(const PackedByteArray &p_data, uint64_t p_ticket);
 	void _apply_rest_live_counts();
+	static void _radiance_cache_sample_read(const PackedByteArray &p_data);
 	// Per variant's geometry instance this frame: its captured entry, the BLAS rested copies trace.
 	struct RestVariantGeometry {
 		RT_GeometryData geometry;
