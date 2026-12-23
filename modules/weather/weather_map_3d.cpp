@@ -943,10 +943,10 @@ float WeatherMap3D::get_air_temperature_at(Vector3 p_position) const {
 }
 
 float WeatherMap3D::get_air_humidity_at(Vector3 p_position) const {
-	float temperature;
-	float humidity;
-	_air_at(p_position, get_air_dew_point(), temperature, humidity);
-	return humidity;
+	float ta;
+	float ha;
+	_air_at(p_position, get_air_dew_point(), ta, ha);
+	return ha;
 }
 
 // get_air_temperature_at() and get_air_humidity_at() together, the foehn and the cold pool read once for both.
@@ -5816,51 +5816,64 @@ void WeatherMap3D::LightGridBake::build_sky() {
 
 void WeatherMap3D::_apply_near_ground(float p_dt) {
 	near_ground_timer += p_dt;
-	if (near_ground_timer < 1.0f || active != this) {
+	if ((near_ground_point < 0 && near_ground_timer < 1.0f) || active != this) {
 		return;
 	}
-	const float waited = near_ground_timer;
-	near_ground_timer = 0.0f;
-	Ref<WeatherSkyMaterial> sky_material = WeatherSkyMaterial::find_for(this);
 	const WorldGround *wg = WorldContracts::ground();
+	if (near_ground_point < 0) {
+		near_ground_waited = near_ground_timer;
+		near_ground_timer = 0.0f;
+	}
+	Ref<WeatherSkyMaterial> sky_material = WeatherSkyMaterial::find_for(this);
 	if (sky_material.is_null() || !wg) {
+		near_ground_point = -1;
 		return;
 	}
-	// The sky is drawn from the camera, not the map's follow target (a world anchor in some scenes).
-	Vector3 c = _follow_position();
-	if (is_inside_tree() && get_viewport()) {
-		const Camera3D *cam = get_viewport()->get_camera_3d();
-		if (cam && cam->get_global_position().is_finite()) {
-			c = cam->get_global_position();
+	if (near_ground_point < 0) {
+		// The sky is drawn from the camera, not the map's follow target (a world anchor in some scenes).
+		near_ground_centre = _follow_position();
+		if (is_inside_tree() && get_viewport()) {
+			const Camera3D *cam = get_viewport()->get_camera_3d();
+			if (cam && cam->get_global_position().is_finite()) {
+				near_ground_centre = cam->get_global_position();
+			}
 		}
+		near_ground_sum = Color(0.0f, 0.0f, 0.0f, 0.0f);
+		near_ground_point = 0;
 	}
 	// What a point near the ground sees below the horizon, weighted as a cosine lobe weights it: the near ground most,
-	// then rings at 10, 40 and 150 m. Only points whose colour some producer knows count.
-	float sr = 0.0f, sg = 0.0f, sb = 0.0f, sw = 0.0f;
-	auto take = [&](const Vector3 &p_p, float p_w) {
-		const Color a = wg->albedo_at(p_p);
-		if (a.a > 0.0f) {
-			const float w = p_w * MIN(a.a, 1.0f);
-			sr += a.r * w;
-			sg += a.g * w;
-			sb += a.b * w;
-			sw += w;
-		}
-	};
-	take(c, 2.0f);
+	// then rings at 10, 40 and 150 m. Only points whose colour some producer knows count. A read can cost 0.2 ms, so a
+	// step takes one point (all of them the first time): the colour eases over 3 s anyway.
+	constexpr int RING = 8;
+	constexpr int POINTS = 1 + 3 * RING;
 	const float radii[3] = { 10.0f, 40.0f, 150.0f };
 	const float weights[3] = { 1.0f, 0.6f, 0.3f };
-	for (int k = 0; k < 3; k++) {
-		for (int j = 0; j < 8; j++) {
-			const float a = float(Math::TAU) * (j + 0.5f * k) / 8.0f;
-			take(c + Vector3(Math::cos(a), 0.0f, Math::sin(a)) * radii[k], weights[k]);
+	do {
+		Vector3 at = near_ground_centre;
+		float w = 2.0f;
+		if (near_ground_point > 0) {
+			const int ring = (near_ground_point - 1) / RING;
+			const float a = float(Math::TAU) * ((near_ground_point - 1) % RING + 0.5f * ring) / float(RING);
+			at += Vector3(Math::cos(a), 0.0f, Math::sin(a)) * radii[ring];
+			w = weights[ring];
 		}
+		const Color c = wg->albedo_at(at);
+		if (c.a > 0.0f) {
+			w *= MIN(c.a, 1.0f);
+			near_ground_sum += Color(c.r * w, c.g * w, c.b * w, w);
+		}
+		near_ground_point++;
+	} while (!near_ground_valid && near_ground_point < POINTS);
+	if (near_ground_point < POINTS) {
+		return;
 	}
+	near_ground_point = -1;
+	const float sw = near_ground_sum.a;
 	if (sw <= 0.0f) {
 		return;
 	}
-	const Color now(sr / sw, sg / sw, sb / sw);
-	const float k = near_ground_valid ? 1.0f - Math::exp(-waited / 3.0f) : 1.0f;
+	const Color now(near_ground_sum.r / sw, near_ground_sum.g / sw, near_ground_sum.b / sw);
+	const float k = near_ground_valid ? 1.0f - Math::exp(-near_ground_waited / 3.0f) : 1.0f;
 	near_ground_albedo = near_ground_albedo.lerp(now, k);
 	near_ground_valid = true;
 	sky_material->set_near_ground(near_ground_albedo, 3000.0f);
