@@ -2315,3 +2315,16 @@ a deep storm with a light in the clouds 70.2 dB (2), a passing shower against ma
 runs of one build differ by about 75 dB. The path traced frame uses the same compute passes.
 
 Both are off until the 4090 has timed them.
+
+The two open horizon levers, judged on a sharp horizon frame (weather bench --view=shafts --fov=30 --cover=0.5, raster,
+960x540, lavapipe, still camera) against a cap of 6; share of sky pixels off by more than 2 of 255, and the worst 60-row
+band:
+
+| | pixels off | worst band | at the far clouds' edges |
+|---|---|---|---|
+| `cloud_steps_grazing_max` 3 (default) | 0.07% | 57.1 dB | the reference |
+| 2 | 0.34% | 50.8 dB | clean |
+| 1.5 | 1.22% | 47.3 dB | stippled: rejected |
+| 3 with `far_panorama` | | 49.4 dB | clean |
+
+So 2 is the lowest cap to time, and the panorama needs only its speed and a moving camera checked.
