@@ -23,6 +23,33 @@
 				Returns the visibility axis-aligned bounding box in local space.
 			</description>
 		</method>
+		<method name="get_animated_instance_clip" qualifiers="const">
+			<return type="int" />
+			<param index="0" name="instance" type="int" />
+			<description>
+				Returns the clip an animated instance plays (see [method set_animated_instance]).
+			</description>
+		</method>
+		<method name="get_animated_instance_clip_time" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="instance" type="int" />
+			<description>
+				Returns how many seconds into its clip an animated instance is now, as the GPU pass samples it. To take an instance over with a live [Skeleton3D] (a close-up character), play that clip from this time on the skeleton's [AnimationPlayer] and hide the instance (zero scale with [method set_animated_instance_transform]); at baked frames both show the same skin matrices.
+			</description>
+		</method>
+		<method name="get_animated_instance_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the number of animated instances (see [method set_animated_instance_count]).
+			</description>
+		</method>
+		<method name="get_animated_instance_transform" qualifiers="const">
+			<return type="Transform3D" />
+			<param index="0" name="instance" type="int" />
+			<description>
+				Returns the placement of an animated instance.
+			</description>
+		</method>
 		<method name="get_instance_color" qualifiers="const">
 			<return type="Color" />
 			<param index="0" name="instance" type="int" />
@@ -64,6 +91,50 @@
 			<description>
 				When using [i]physics interpolation[/i], this function allows you to prevent interpolation for all instances in the current physics tick.
 				This allows you to move all instances instantaneously, and should usually be used when initially placing instances to prevent graphical glitches.
+			</description>
+		</method>
+		<method name="set_animated_instance">
+			<return type="void" />
+			<param index="0" name="instance" type="int" />
+			<param index="1" name="transform" type="Transform3D" />
+			<param index="2" name="clip" type="int" />
+			<param index="3" name="offset" type="float" default="0.0" />
+			<param index="4" name="rate" type="float" default="1.0" />
+			<param index="5" name="blend_clip" type="int" default="-1" />
+			<param index="6" name="blend" type="float" default="0.0" />
+			<description>
+				Places an animated instance and sets what it plays: [param clip] of the [member baked_animation], at [code]animation_time * rate + offset[/code] seconds. With [param blend] above [code]0[/code], the instance blends that far towards [param blend_clip], which plays on the same normalized phase as [param clip] (so a walk and a run of different lengths keep their steps together). Changes are sent to the GPU once per frame.
+			</description>
+		</method>
+		<method name="set_animated_instance_color">
+			<return type="void" />
+			<param index="0" name="instance" type="int" />
+			<param index="1" name="color" type="Color" />
+			<description>
+				Sets an animated instance's color multiplier (the material's [code]COLOR[/code]).
+			</description>
+		</method>
+		<method name="set_animated_instance_count">
+			<return type="void" />
+			<param index="0" name="count" type="int" />
+			<description>
+				Sets how many animated instances the MultiMesh draws. Needs a [member baked_animation]. The MultiMesh is set up for it: [constant TRANSFORM_3D] with colors and custom data, [member bones_per_instance] set to the bake's bone count, and [member instance_count] set to [code]count * bone_count[/code] records, which a GPU pass writes every frame. New instances play clip [code]0[/code] at the origin.
+			</description>
+		</method>
+		<method name="set_animated_instance_custom_data">
+			<return type="void" />
+			<param index="0" name="instance" type="int" />
+			<param index="1" name="custom_data" type="Color" />
+			<description>
+				Sets an animated instance's custom data (the material's [code]INSTANCE_CUSTOM[/code]).
+			</description>
+		</method>
+		<method name="set_animated_instance_transform">
+			<return type="void" />
+			<param index="0" name="instance" type="int" />
+			<param index="1" name="transform" type="Transform3D" />
+			<description>
+				Moves an animated instance and keeps what it plays.
 			</description>
 		</method>
 		<method name="set_buffer_interpolated">
@@ -115,6 +186,18 @@
 		</method>
 	</methods>
 	<members>
+		<member name="animated_instances_buffer" type="PackedFloat32Array" setter="set_animated_instances_buffer" getter="get_animated_instances_buffer" default="PackedFloat32Array()">
+			Every animated instance, 24 floats each, as [method RenderingServer.multimesh_set_animated_instances] takes them. Setting it also sets [method set_animated_instance_count].
+		</member>
+		<member name="animation_speed" type="float" setter="set_animation_speed" getter="get_animation_speed" default="1.0">
+			How fast [member animation_time] advances, as a multiple of the frame's time step. [code]0[/code] pauses the crowd, which then costs nothing to animate.
+		</member>
+		<member name="animation_time" type="float" setter="set_animation_time" getter="get_animation_time" default="0.0">
+			The animated instances' clock, in seconds. It advances by each drawn frame's time step times [member animation_speed]; set it to jump or to drive the crowd from a game clock.
+		</member>
+		<member name="baked_animation" type="BakedBoneAnimation" setter="set_baked_animation" getter="get_baked_animation">
+			Clips the animated instances play (see [method set_animated_instance_count]). The [member mesh] must be the baked mesh (or one of its LODs, which share the skin) and its material must use [member BaseMaterial3D.use_particle_trails] (or [code]render_mode particle_trails[/code]), the instance-bone skinning shared with [member bones_per_instance]. Works with the Forward+ and Mobile renderers, which cull, pick LODs and fade per instance as for any MultiMesh with instance bones.
+		</member>
 		<member name="bones_per_instance" type="int" setter="set_bones_per_instance" getter="get_bones_per_instance" default="1">
 			Number of consecutive transforms that make up one instance. With a value [code]K[/code] above [code]1[/code], every [code]K[/code] consecutive records are the bones of one instance, so [member instance_count] counts records ([code]K[/code] times the number of instances). The mesh must carry [constant Mesh.ARRAY_BONES] and [constant Mesh.ARRAY_WEIGHTS], each bone record is the instance placement multiplied by the bone pose and the inverse bind pose, and the material must enable [member BaseMaterial3D.use_particle_trails] (or the [code]particle_trails[/code] render mode in a shader). Requires [constant TRANSFORM_3D] with [member use_colors] and [member use_custom_data]. Used for wind and touch bending of many plants without one [Skeleton3D] each. Supported by the Forward+ and Mobile renderers and the path tracer, not by Compatibility.
 		</member>

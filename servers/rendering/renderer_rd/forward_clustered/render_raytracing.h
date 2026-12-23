@@ -1186,6 +1186,9 @@ struct RTCaptureRequest {
 	bool committed = false; // Set by build_tlas once the recorded capture replaced the surface's kept capture.
 	void *cage_corners = nullptr; // Mesh surface drawn in place of the surface's own: its tetrahedral cage's corners.
 	bool rest_records = false; // The rest record pass of a grass tile (RenderRaytracing::RestTile): 64 bytes a copy.
+	// Written in place of the capture arena, from its start: a rest record pass writes straight into its tile's next
+	// records (RestTile::next_records), so its copies never take arena space.
+	RID output;
 };
 
 // The path tracer's mesh LOD of a view (rendering/pathtracing/mesh_lod): threshold 0 = full detail.
@@ -1595,6 +1598,7 @@ struct RTViewportState {
 	// the table giving each of its records' MultiMesh record (RT_GEOM_FLAG_CAGE_RECORD entries read it).
 	uint32_t cage_record_first = 0;
 	uint64_t cage_record_table_address = 0;
+	uint32_t cage_record_sources_word = 0; // Where the per-record sources start in the record table (words); 0 without.
 	uint64_t rest_tile_table_address = 0; // This frame's rest tile table (RenderRaytracing::rest_tile_table).
 	RID tlas_transparent;
 	uint32_t tlas_transparent_max_instances = 0;
@@ -1867,6 +1871,8 @@ private:
 	// Mesh surfaces use deformed_pool entries, MultiMesh and particle surfaces merged_mm_pool entries.
 	RID capture_arena;
 	uint32_t capture_arena_capacity = 0;
+	// BERLENGA_TLAS_CPU_STATS: MultiMesh copies written on the CPU, a row each, by why the GPU record pass did not take them.
+	uint64_t cpu_copy_rows[8] = {};
 	uint64_t capture_arena_used = 0; // Bytes the current view's capture requests take.
 	uint64_t capture_arena_window_peak = 0; // Largest view's arena size since capture_arena_window_start.
 	uint64_t capture_arena_window_start = 0; // OS ticks in msec.
@@ -2072,19 +2078,46 @@ private:
 		uint32_t record_count = 0; // Its level's tet count.
 		uint32_t fine_corners = 0;
 		uint32_t level = 0; // Picked on the CPU from read-back errors (docs/ideas/cage-lod.md).
-		uint32_t pad = 0;
+		uint32_t mm_source = 0; // Its MultiMesh's slot in the cage record sources, for entries shared across MultiMeshes.
 	};
 	static_assert(sizeof(CageJob) == 96, "Must match Job in tet_cage_transforms.glsl.");
 	LocalVector<CageJob> cage_jobs;
 	uint32_t cage_record_count = 0; // Records in this view's cage block.
-	// Tet entries shared by every record of a MultiMesh surface, by (surface, mirrored): their first entry.
+	// Tet entries shared by every record of the MultiMesh surfaces of one cage, by CageEntryKey: their first entry.
+	// Every word a shared tet entry takes from its copy, so MultiMeshes of one mesh (grass tiles) share one set.
 	struct CageEntryKey {
-		const void *surf = nullptr;
-		bool mirrored = false;
-		bool operator==(const CageEntryKey &p_other) const { return surf == p_other.surf && mirrored == p_other.mirrored; }
-		static uint32_t hash(const CageEntryKey &p_key) { return hash_murmur3_one_64(uint64_t(p_key.surf), uint32_t(p_key.mirrored)); }
+		const void *cage = nullptr;
+		const void *mat_data = nullptr;
+		uint32_t geometry_flags = 0; // Facing and self-shadowing.
+		uint32_t material_flags = 0;
+		uint32_t layers = 0;
+		uint32_t uniforms_ofs = 0;
+		uint32_t material_slot = 0;
+		uint32_t alpha_bits = 0;
+		uint32_t record_layout = 0;
+		bool operator==(const CageEntryKey &p_other) const {
+			return cage == p_other.cage && mat_data == p_other.mat_data && geometry_flags == p_other.geometry_flags && material_flags == p_other.material_flags &&
+					layers == p_other.layers && uniforms_ofs == p_other.uniforms_ofs && material_slot == p_other.material_slot && alpha_bits == p_other.alpha_bits &&
+					record_layout == p_other.record_layout;
+		}
+		static uint32_t hash(const CageEntryKey &p_key) {
+			uint32_t h = hash_murmur3_one_64(uint64_t(p_key.cage));
+			h = hash_murmur3_one_64(uint64_t(p_key.mat_data), h);
+			h = hash_murmur3_one_32(p_key.geometry_flags, h);
+			h = hash_murmur3_one_32(p_key.material_flags, h);
+			h = hash_murmur3_one_32(p_key.layers, h);
+			h = hash_murmur3_one_32(p_key.uniforms_ofs, h);
+			h = hash_murmur3_one_32(p_key.material_slot, h);
+			h = hash_murmur3_one_32(p_key.alpha_bits, h);
+			return hash_fmix32(hash_murmur3_one_32(p_key.record_layout, h));
+		}
 	};
 	HashMap<CageEntryKey, uint32_t, CageEntryKey> cage_shared_entries;
+	// The MultiMesh record buffers shared entries read their records from: per copy, its job's mm_source names one.
+	// They follow the record table and its per-record sources in the table buffer (rt_cage_records.w).
+	LocalVector<uint64_t> cage_record_sources;
+	HashMap<uint64_t, uint32_t> cage_record_source_slots;
+	uint32_t cage_record_sources_capacity = 0;
 	LocalVector<uint32_t> cage_table_corners; // Scratch for the shared tet table.
 	LocalVector<float> cage_table_rest;
 	LocalVector<uint32_t> cage_table_blas; // Per table tet, its BLAS address as the record holds it (two words).
@@ -2168,7 +2201,8 @@ private:
 		uint32_t blas[2 * MM_RECORD_LEVELS] = {}; // Per level, the BLAS address words as a record holds them.
 		float switches[MM_RECORD_LEVELS] = {};
 		float cull_tan = 0.0f;
-		uint32_t pad[3] = {};
+		uint32_t first_group = 0; // Of the pass's one dispatch; both from _write_mm_records().
+		uint32_t mm_address[2] = {}; // Device address of its MultiMesh's record buffer.
 	};
 	static_assert(sizeof(MMRecordJob) == 272, "Must match Job in multimesh_tlas_records.glsl.");
 	struct MMRecordView {
@@ -2223,11 +2257,10 @@ private:
 	// Per variant set (RenderGeometryInstanceBase::rt_rest_variant_set): every variant captured when the TLAS was last
 	// built. A tile rests on its variants only then (is_rest_surface()).
 	HashMap<uint64_t, bool> rest_sets_ready;
-	// This frame's record passes: request index, arena offset and bytes, per surface cache.
+	// This frame's record passes, written into their tiles' next records: request index and copies, per surface cache.
 	struct RestRecordCopy {
 		const void *surf = nullptr;
 		uint32_t request = 0;
-		uint32_t arena_offset = 0;
 		uint32_t copies = 0;
 		uint64_t set = 0;
 		uint32_t variant_count = 0;
@@ -2478,6 +2511,7 @@ private:
 	uint64_t omm_processed_frame = UINT64_MAX;
 	// Changes when a micromap lands or goes, so persistent slots are written again with or without it.
 	uint64_t omm_version = 0;
+	bool dag_level_pending = false; // Set by process_surface_dag_level() while the level asked for is not built yet.
 	uint64_t omm_budget_bytes = 0; // rendering/pathtracing/opacity_micromap_budget_mb; 0 = none.
 	uint64_t omm_live_bytes = 0; // Micromaps built and not yet released.
 	RID omm_sampler;
@@ -2750,6 +2784,7 @@ private:
 			LocalVector<RID> &r_dirty_blas_list);
 	// The cached levels of a static surface's cluster LOD hierarchy, or nullptr when it has none (or none coarser).
 	const RTDagLevels *get_dag_levels(void *p_mesh_surface, uint32_t p_cache_key);
+	float _streamed_level_error_scale() const;
 	// A static surface at a cached cut of its hierarchy (level 1 and up), shared by the instances tracing it.
 	RTSurfaceData *process_surface_dag_level(
 			const void *p_surf,
@@ -2847,7 +2882,7 @@ public:
 	// p_drawn_instance; p_capture_to_world takes capture space to world space. Their custom indices start at
 	// p_entry_base; p_mask, p_sbt_offset and p_flags as the CPU's records take them. Returns the job's first record.
 	uint32_t add_cage_job(const void *p_surf, const RTCageSurface &p_cage, const CageCapture &p_capture, uint32_t p_drawn_instance, const Transform3D &p_capture_to_world, uint32_t p_entry_base,
-			uint8_t p_mask, uint32_t p_sbt_offset, uint32_t p_flags, uint32_t p_mm_record);
+			uint8_t p_mask, uint32_t p_sbt_offset, uint32_t p_flags, uint32_t p_mm_record, uint64_t p_mm_address = 0);
 	bool has_cage_gpu_records() const { return cage_gpu_records; }
 	bool has_mm_gpu_records() const { return mm_gpu_records; }
 	// Queues the GPU-written records of p_count instanced MultiMesh copies (multimesh_tlas_records.glsl); returns the

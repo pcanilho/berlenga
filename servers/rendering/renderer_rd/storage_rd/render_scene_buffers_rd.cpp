@@ -96,7 +96,8 @@ void RenderSceneBuffersRD::update_sizes(NamedTexture &p_named_texture) {
 }
 
 void RenderSceneBuffersRD::free_named_texture(NamedTexture &p_named_texture) {
-	if (p_named_texture.texture.is_valid()) {
+	// A view depends on the texture it shares: freeing that one first has freed the view with it.
+	if (p_named_texture.texture.is_valid() && (!p_named_texture.is_view || RD::get_singleton()->texture_is_valid(p_named_texture.texture))) {
 		RD::get_singleton()->free_rid(p_named_texture.texture);
 	}
 	p_named_texture.texture = RID();
@@ -395,6 +396,7 @@ RID RenderSceneBuffersRD::create_texture_view(const StringName &p_context, const
 
 	view_texture.format = named_texture.format;
 	view_texture.is_unique = named_texture.is_unique;
+	view_texture.is_view = true;
 
 	view_texture.texture = RD::get_singleton()->texture_create_shared(p_view, named_texture.texture);
 

@@ -1121,6 +1121,11 @@ public:
 		uint32_t bottom_level_record_size = 0;
 		uint32_t move_record_size = 0;
 		uint32_t triangle_record_size = 0;
+		// BERLENGA_CLUSTER_DRY_RUN=1 on a device without the extension (lavapipe): everything up to the builds runs
+		// (records, pools, streaming requests, readbacks), RenderingDevice::cluster_build() only writes the addresses
+		// and sizes a build would report, and cluster BLASes are inactive in the TLAS. For checking the CPU side and the
+		// compute passes without the hardware; what the cluster path would trace is missing from the image.
+		bool dry_run = false;
 	};
 
 	/**************/
@@ -1208,6 +1213,9 @@ public:
 		LIMIT_METALFX_TEMPORAL_SCALER_MIN_SCALE = 46,
 		LIMIT_METALFX_TEMPORAL_SCALER_MAX_SCALE,
 		LIMIT_MAX_SHADER_VARYINGS,
+		// Invocations the device keeps in flight at once (multiprocessors x resident subgroups x subgroup size), 0 when
+		// the driver does not say.
+		LIMIT_CONCURRENT_INVOCATIONS,
 	};
 
 	enum Features {
@@ -1261,6 +1269,8 @@ public:
 		bool avoid_compute_after_draw = false;
 		bool dont_print_on_render_pipeline_creation_failure = false;
 		bool disable_ubershaders = false;
+		// Acceleration structure builds lose live primitives that come after inactive ones (NaN vertices).
+		bool avoid_inactive_primitives = false;
 	};
 
 	////////////////////////////////////////////

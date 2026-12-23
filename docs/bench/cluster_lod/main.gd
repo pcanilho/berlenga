@@ -7,6 +7,8 @@
 # Arguments (after --):
 #   --rocks=N         rocks a row (default 24), 5 rows
 #   --segments=N      sphere segments (default 384: about 147 k triangles a rock)
+#   --meshes=N        N different rocks, dealt out in turn (default 1: all share one mesh, so small page and level
+#                     pools never fill; use 24 for eviction tests)
 #   --still           no sway: static surfaces (the cut needs captures; the check that nothing else changed)
 #   --raster          raster instead of path traced
 #   --frames=N        frames before the still (default 240); the last half are timed
@@ -29,14 +31,14 @@ func _arg(name: String, fallback: String = "") -> String:
 	return _args.get(name, fallback)
 
 # A lumpy rock: a sphere pushed in and out by a few octaves of value noise, so simplification has real error.
-func _rock(segments: int) -> ArrayMesh:
+func _rock(segments: int, noise_seed: int) -> ArrayMesh:
 	var sphere := SphereMesh.new()
 	sphere.radial_segments = segments
 	sphere.rings = segments / 2
 	var arrays := sphere.get_mesh_arrays()
 	var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
 	var noise := FastNoiseLite.new()
-	noise.seed = 3
+	noise.seed = noise_seed
 	noise.fractal_octaves = 5
 	noise.frequency = 1.6
 	for i in verts.size():
@@ -82,14 +84,17 @@ func _ready() -> void:
 		var kv := a.trim_prefix("--").split("=", true, 1)
 		_args[kv[0]] = kv[1] if kv.size() > 1 else "1"
 	var per_row := int(_arg("rocks", "24"))
-	var mesh := _rock(int(_arg("segments", "384")))
+	var meshes: Array[ArrayMesh] = []
+	for m in maxi(int(_arg("meshes", "1")), 1):
+		meshes.append(_rock(int(_arg("segments", "384")), 3 + m))
+		RenderingServer.mesh_set_cluster_lod(meshes[m].get_rid(), true) # The material only sways it: its LODs hold.
 	var mat := _material()
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 11
 	for row in 5:
 		for i in per_row:
 			var mi := MeshInstance3D.new()
-			mi.mesh = mesh
+			mi.mesh = meshes[(row * per_row + i) % meshes.size()]
 			mi.material_override = mat
 			# Distances grow geometrically: 3 m to about 250 m.
 			var d := 3.0 * pow(1.2, i)

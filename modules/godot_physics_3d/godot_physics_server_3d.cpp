@@ -1703,6 +1703,10 @@ void GodotPhysicsServer3D::step(real_t p_step) {
 
 	_update_shapes();
 
+	if (p_step <= 0) {
+		return; // Time stands still (time scale 0): the solver divides by the step, so bodies and joints went NaN.
+	}
+
 	island_count = 0;
 	active_objects = 0;
 	collision_pairs = 0;

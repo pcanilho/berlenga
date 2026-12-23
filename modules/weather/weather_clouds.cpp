@@ -1645,6 +1645,9 @@ uniform float cloud_size_mix = 0.0; // 0..1, how much of the large clouds' read 
 uniform float cloud_evolve = -1.0;
 uniform vec3 cloud_churn = vec3(0.0);
 uniform int cloud_storm_count = 0;
+// cloud_storm_count while any storm is deep or has an outflow, else 0 (showers alone): bounds the loops of what only those
+// have, the body with its flanking line and anvil, and the shelf cloud (a shower's are zero).
+uniform int cloud_storm_deep_count : hint_specialize = 0;
 uniform vec4 cloud_storms[8];
 // Each storm's own cloud base (m; <= 0: cloud_base_height), and the lowest base of all (the march's bounds).
 uniform float cloud_storm_base[8];
@@ -1655,12 +1658,12 @@ uniform float cloud_storm_type[8]; // State::storm_type: the cloud type each rai
 uniform float cloud_storm_snow[8]; // share falling as snow
 uniform vec2 cloud_storm_dir = vec2(1.0, 0.0); // the way the storms move
 uniform vec3 cloud_air = vec3(15.0, 0.6, 0.0); // ground temperature (C), relative humidity, its height (m)
-uniform float cloud_scud = 0.0; // State::scud
+uniform float cloud_scud : hint_specialize = 0.0; // State::scud
 uniform vec2 cloud_rain_slant = vec2(0.0); // horizontal metres per metre of fall (the low wind over the drops' 7 m/s)
 uniform vec2 cloud_storm_slant = vec2(0.0); // the same against a storm cell riding the steering wind (WeatherMap3D)
 uniform float cloud_base_min = 1500.0;
 // Density effectors (WeatherMap3D.add_cloud_effector): world centre and radius (m), strength (> 0 adds cloud).
-uniform int cloud_effector_count = 0;
+uniform int cloud_effector_count : hint_specialize = 0;
 uniform vec4 cloud_effectors[8];
 uniform float cloud_effector_strength[8];
 // Point lights in the clouds (WeatherMap3D.add_cloud_light): world position and reach (m), linear colour times energy.
@@ -1937,7 +1940,7 @@ float wc_storm_body(vec3 p, float b, float n, float p_step, out float r_near, ou
 	r_thin = 1.0;
 	r_shell = 0.0;
 	vec2 dir = cloud_high_dir;
-	for (int i = 0; i < min(cloud_storm_count, 8); i++) {
+	for (int i = 0; i < min(cloud_storm_deep_count, 8); i++) {
 		vec4 s = cloud_storms[i];
 		s.w *= cloud_storm_deep[i]; // deep convection only (storm_body_at() on the CPU)
 		if (s.w <= 0.01) {
@@ -2026,7 +2029,7 @@ float wc_shelf_drop(int i, vec2 xz) {
 
 uniform sampler2D cloud_lake_field : filter_linear, repeat_disable;
 uniform vec4 cloud_lake_rect = vec4(0.0); // corner x, z, size (m), texels across
-uniform vec4 cloud_lake = vec4(0.0); // instability, rolls share, roll spacing (m), top over the base (m)
+uniform vec4 cloud_lake : hint_specialize = vec4(0.0); // instability, rolls share, roll spacing (m), top over the base (m)
 uniform vec2 cloud_lake_dir = vec2(1.0, 0.0);
 
 // Lake-effect cloud (lake_effect_at() on the CPU).
@@ -2089,7 +2092,9 @@ vec2 wc_cover_type(vec2 xz) {
 		cover = 1.0 - (1.0 - cover) * (1.0 - wide);
 		t = max(t, cloud_storm_type[i] * wide);
 		// The shelf: one continuous wedge under the storm's own tower (cover_type_at() on the CPU).
-		cover = max(cover, 0.95 * wc_shelf_drop(i, xz) / 450.0);
+		if (cloud_storm_deep_count > 0) {
+			cover = max(cover, 0.95 * wc_shelf_drop(i, xz) / 450.0);
+		}
 	}
 	float lake = wc_lake_effect(xz);
 	if (lake > 0.0) {
@@ -2102,7 +2107,7 @@ vec2 wc_cover_type(vec2 xz) {
 // How high a storm's column reaches over xz, as a cloud type (storm_column_type() on the CPU).
 float wc_storm_column(vec2 xz) {
 	float t = 0.0;
-	for (int i = 0; i < min(cloud_storm_count, 8); i++) {
+	for (int i = 0; i < min(cloud_storm_deep_count, 8); i++) {
 		vec4 s = cloud_storms[i];
 		s.w *= cloud_storm_deep[i];
 		float r = max(s.z, 0.3 * wc_top_height(1.0) * s.w * mix(0.45, 1.0, smoothstep(-10.0, 20.0, cloud_air.x))); // as wc_storm_body()
@@ -2123,7 +2128,7 @@ float wc_base_at(vec2 xz) {
 		vec2 d = xz - s.xy;
 		b = mix(b, cloud_storm_base[i], smoothstep(0.005, 0.1, exp(-dot(d, d) / (s.z * s.z) / (1.6 * 1.6))));
 	}
-	for (int i = 0; i < min(cloud_storm_count, 8); i++) {
+	for (int i = 0; i < min(cloud_storm_deep_count, 8); i++) {
 		b -= wc_shelf_drop(i, xz);
 	}
 	return b;
@@ -2635,13 +2640,13 @@ float wc_extinction_p(vec3 p, vec2 ct, bool p_detail, float p_step, out float r_
 	r_profile = 0.0;
 	vec3 p_unsheared = p;
 	// The anvil reaches past the low cover round the core (extinction_at() on the CPU).
-	if (ct.x <= 0.001 && (cloud_effector_count == 0 || wc_effector(p) <= 0.0) && (cloud_storm_count == 0 || wc_storm_column(p.xz) <= 0.0)) {
+	if (ct.x <= 0.001 && (cloud_effector_count == 0 || wc_effector(p) <= 0.0) && (cloud_storm_deep_count == 0 || wc_storm_column(p.xz) <= 0.0)) {
 		return 0.0;
 	}
 	float b0 = wc_base_at(p.xz);
 	// Under a storm's anvil the column reaches the storm's height, for its body only: the single cells there keep
 	// their own type's height (raising the type made them a crowd of congestus as tall as the tower).
-	float tcol = cloud_storm_count > 0 ? max(ct.y, wc_storm_column(p.xz)) : ct.y;
+	float tcol = cloud_storm_deep_count > 0 ? max(ct.y, wc_storm_column(p.xz)) : ct.y;
 	float scud_share = cloud_scud; // State::scud
 	// BASE_SAG: a cumulus' base sags below b0 (wc_cells); SCUD_DEPTH: its fractus hang further in humid air.
 	// The cells take the type at their middles (wc_cells): bound by the highest type within their reach.
@@ -2679,7 +2684,7 @@ float wc_extinction_p(vec3 p, vec2 ct, bool p_detail, float p_step, out float r_
 	// the deck's threshold for this type, where its smoothstep below is zero) and no fractus at this height. Every term
 	// below is zero then, so the shape noise and the rest are not read: Schneider 2015's cheap sample, taken one step
 	// earlier. Most samples of a fair-weather sky fall here, and the shape read cost most of each one.
-	if (env <= 0.0 && cloud_storm_count == 0 && ct.x <= mix(0.55, 0.15, 1.0 - smoothstep(0.22, 0.36, ct.y)) && (scud_share <= 0.0 || b0 - p.y <= 20.0 || b0 - p.y >= 450.0)) {
+	if (env <= 0.0 && cloud_storm_deep_count == 0 && ct.x <= mix(0.55, 0.15, 1.0 - smoothstep(0.22, 0.36, ct.y)) && (scud_share <= 0.0 || b0 - p.y <= 20.0 || b0 - p.y >= 450.0)) {
 		return 0.0;
 	}
 	// Flat bases on one condensation level: below a cloud's lowest stretch (120 m) the noise and the turrets are
@@ -2701,7 +2706,7 @@ float wc_extinction_p(vec3 p, vec2 ct, bool p_detail, float p_step, out float r_
 	float near_body = 0.0;
 	float thin = 1.0;
 	float shell = 0.0;
-	float body = cloud_storm_count > 0 ? wc_storm_body(p_unsheared, b0, n, p_step, near_body, thin, shell) : 0.0; // storm_body_at() on the CPU
+	float body = cloud_storm_deep_count > 0 ? wc_storm_body(p_unsheared, b0, n, p_step, near_body, thin, shell) : 0.0; // storm_body_at() on the CPU
 	float lay = 1.0 - smoothstep(0.22, 0.36, ct.y); // layered_share() on the CPU
 	float cells = max(n - (1.0 - env), 0.0) / max(env, 0.001) * (1.0 - lay); // base softness in env (wc_cells), each cloud's height its own
 	float sc = wc_sc_share(ct.y);
@@ -2721,7 +2726,7 @@ float wc_extinction_p(vec3 p, vec2 ct, bool p_detail, float p_step, out float r_
 	float shelf = 0.0;
 	float shelf_top = 0.0;
 	float shelf_arc = 0.0;
-	for (int i = 0; i < min(cloud_storm_count, 8); i++) {
+	for (int i = 0; i < min(cloud_storm_deep_count, 8); i++) {
 		float dr = wc_shelf_drop(i, p_unsheared.xz);
 		if (dr > shelf_top) {
 			shelf_top = dr;

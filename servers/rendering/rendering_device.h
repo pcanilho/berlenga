@@ -2314,6 +2314,10 @@ private:
 	uint32_t max_timestamp_query_elements = 0;
 
 	int frame = 0;
+	// The frame whose timestamp results the get_captured_timestamp_*() calls serve, and whether a flush in the middle of
+	// a frame read them (_begin_frame()).
+	int timestamp_results_frame = 0;
+	bool timestamp_results_flushed = false;
 	TightLocalVector<Frame> frames;
 	uint64_t frames_drawn = 0;
 
