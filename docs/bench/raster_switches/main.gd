@@ -17,7 +17,11 @@
 #                    the cut-out leaves shadows whole, so once kept, no shadow is drawn again (the bench fails otherwise)
 #   --edges          ground under one lamp, in a window just past a multiple of the light clusters' 32 pixels both ways: the
 #                    lamp reaches the last row and column (the bench fails otherwise)
+#   --pt=SPP         the picture path traced at that many samples a pixel, direct light and one bounce: the reference
+#                    for what raster draws (with --still; TIME stands still, so both draw the same sway)
 #   --bare           open sunlit ground under an orthographic camera: no contact shadow falls anywhere
+#   --backlit        leaves apart from each other with the sun behind them: light through a leaf gets no contact shadow
+#                    from the leaf itself
 #   --blades         patches of thin blades whose shadow the cull thins and their material widens to match: small patches
 #                    (never culled) in front, one large patch behind (--blades=small: without it)
 #   --lifted         balls behind a wall that their shader lifts above it, with the room declared by their node
@@ -62,6 +66,13 @@ func _ready() -> void:
 	add_child(_sun)
 	if _args.has("night"):
 		env.background_energy_multiplier = 0.05
+	if _args.has("pt"):
+		env.pathtracing_enabled = true
+		env.pathtracing_samples_per_pixel = int(_args["pt"])
+		env.pathtracing_max_bounces = 1
+		env.pathtracing_denoiser = RenderingServer.PT_DENOISER_NONE
+	if _args.has("pt") or _args.has("still"):
+		Engine.time_scale = 0.0
 	if _args.has("taa"):
 		get_viewport().use_taa = true
 	if _args.has("fsr2"):
@@ -79,6 +90,8 @@ func _ready() -> void:
 		_lifted()
 	elif _args.has("bare"):
 		_bare()
+	elif _args.has("backlit"):
+		_backlit()
 	elif _args.has("blades"):
 		_blades()
 	else:
@@ -517,6 +530,18 @@ func _bare() -> void:
 	_cam.size = 14.0
 
 
+func _backlit() -> void:
+	_sun.rotation_degrees = Vector3(-35, 160, 0)
+	var leaf := _material(Color(0.2, 0.45, 0.12))
+	leaf.cull_mode = BaseMaterial3D.CULL_DISABLED
+	leaf.backlight_enabled = true
+	leaf.backlight = Color(0.3, 0.6, 0.15)
+	var disc := QuadMesh.new()
+	for i in 15:
+		var at := Vector3(1.6 * (i % 5) - 3.2, 1.4 * floorf(i / 5.0) - 1.4, -6.0)
+		_add(disc, leaf, at).rotation_degrees = Vector3(12.0 * (i % 4) - 18.0, 14.0 * (i % 5) - 28.0, 25.0 * i)
+
+
 func _blades() -> void:
 	var ground := PlaneMesh.new()
 	ground.size = Vector2(200, 200)
@@ -578,6 +603,8 @@ func _place() -> void:
 		_cam.position = Vector3(0, 20, 30)
 		_cam.rotation_degrees = Vector3(-35, 0, 0)
 		return
+	if _args.has("backlit"):
+		return
 	if _args.has("blades"):
 		_cam.position = Vector3(0, 4, 5)
 		_cam.rotation_degrees = Vector3(-42, 0, 0)
@@ -604,6 +631,9 @@ func _place() -> void:
 
 
 func _process(_delta: float) -> void:
+	# The path tracer's shaders and structures are ready before frames count.
+	if _args.has("pt") and _frame == 1 and RenderingServer.get_rendering_not_ready_reasons() != 0:
+		return
 	_frame += 1
 	_place()
 	if _frame in _shots:

@@ -2480,7 +2480,16 @@ void fragment_shader(in SceneData scene_data) {
 				if (i == 0u) {
 					shadow *= sun_shadow; // SUN_SHADOW
 #ifndef USE_MULTIVIEW
-					shadow *= texelFetch(sampler2D(screen_space_shadow, SAMPLER_NEAREST_CLAMP), min(ivec2(FS_FRAG_COORD.xy), textureSize(sampler2D(screen_space_shadow, SAMPLER_NEAREST_CLAMP), 0) - 1), 0).r; // screen-space sun shadows (the 1x1 white stand-in when off)
+					// Screen-space sun shadows (the 1x1 white stand-in when off).
+					float contact_shadow = texelFetch(sampler2D(screen_space_shadow, SAMPLER_NEAREST_CLAMP), min(ivec2(FS_FRAG_COORD.xy), textureSize(sampler2D(screen_space_shadow, SAMPLER_NEAREST_CLAMP), 0) - 1), 0).r;
+#ifdef LIGHT_BACKLIGHT_USED
+					// Light through a leaf leaves for the sun from its far side, and the march starts on the near one: its
+					// first hit is the leaf itself (docs/ideas/grass-shadow-lod.md). By the triangle's own plane, as plants bend their normals.
+					vec3 contact_plane = cross(vertex_ddx, vertex_ddy);
+					contact_plane *= sign(dot(contact_plane, view)) / max(length(contact_plane), 1e-20);
+					contact_shadow = mix(1.0, contact_shadow, smoothstep(0.0, 0.25, dot(contact_plane, directional_lights.data[i].direction)));
+#endif
+					shadow *= contact_shadow;
 #endif
 				}
 				if (i < 4) {
