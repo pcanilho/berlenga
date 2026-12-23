@@ -114,8 +114,14 @@ uv2_interp = rt_uv2;
 #if defined(RT_USES_CUSTOM_ATTRIBS) && defined(RT_HIT_ATTRIBS_DECLARED)
 // CUSTOM0-3 for vertex() (raster reads them per vertex; here they are interpolated at the hit).
 {
+#ifdef RT_STAGE_CLOSEST_HIT
+	uint rt_ci0 = rt_hit_indices.x;
+	uint rt_ci1 = rt_hit_indices.y;
+	uint rt_ci2 = rt_hit_indices.z;
+#else
 	uint rt_ci0, rt_ci1, rt_ci2;
 	get_triangle_indices(rt_geom, rt_ci0, rt_ci1, rt_ci2);
+#endif
 	vec3 rt_cbary = vec3(1.0 - attribs.x - attribs.y, attribs.x, attribs.y);
 	custom0_attrib = fetch_custom_attrib(rt_geom, 0u, rt_ci0, rt_ci1, rt_ci2, rt_cbary);
 	custom1_attrib = fetch_custom_attrib(rt_geom, 1u, rt_ci0, rt_ci1, rt_ci2, rt_cbary);

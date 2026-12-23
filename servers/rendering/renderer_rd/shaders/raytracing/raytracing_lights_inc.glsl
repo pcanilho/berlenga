@@ -2,6 +2,12 @@
 // Requires: raytracing_inc.glsl, brdf_inc.glsl, tlas at binding 1, payload at location 0, bindless_textures[].
 // Note: raytracing_shadow_query_inc.glsl requires GL_EXT_ray_query.
 
+// Every trip of these loops is a copy of its body when a driver unrolls it, and the path tracer waits on instruction
+// fetches (docs/ideas/pt-code-size.md). A stage that enables GL_EXT_control_flow_attributes defines this before.
+#ifndef SHADER_LOOP_DONT_UNROLL
+#define SHADER_LOOP_DONT_UNROLL
+#endif
+
 // ============================================================================
 // Light Types and Constants
 // ============================================================================
@@ -241,7 +247,7 @@ float lights_vis_read(uint region, uint light) {
 	uint key = lights_vis_key(region, light);
 	uint slots = lights_vis_slots();
 	uint s = lights_vis_hash(key ^ 0x85ebca6bu) % slots;
-	for (uint i = 0u; i < RT_LIGHT_VIS_PROBES; i++) {
+	SHADER_LOOP_DONT_UNROLL for (uint i = 0u; i < RT_LIGHT_VIS_PROBES; i++) {
 		uint k = rt_light_vis.data[2u * s];
 		if (k == key) {
 			uint value = rt_light_vis.data[2u * s + 1u];
@@ -290,7 +296,7 @@ void lights_vis_record(uint region, uint light, bool p_lit) {
 	uint key = lights_vis_key(region, light);
 	uint slots = lights_vis_slots();
 	uint s = lights_vis_hash(key ^ 0x85ebca6bu) % slots;
-	for (uint i = 0u; i < RT_LIGHT_VIS_PROBES; i++) {
+	SHADER_LOOP_DONT_UNROLL for (uint i = 0u; i < RT_LIGHT_VIS_PROBES; i++) {
 		uint k = rt_light_vis.data[2u * s];
 		bool mine = k == key;
 		if (!mine && k == 0u) {
@@ -329,7 +335,7 @@ uint lights_vis_list_slot(uint region, bool p_claim) {
 	}
 	uint frame = uint(get_rt_param(RT_PARAM_FRAME_INDEX)) & 0xFFu;
 	uint s = lights_vis_hash(region ^ 0x27d4eb2fu) % RT_LIGHT_VIS_LISTS;
-	for (uint i = 0u; i < RT_LIGHT_VIS_PROBES; i++) {
+	SHADER_LOOP_DONT_UNROLL for (uint i = 0u; i < RT_LIGHT_VIS_PROBES; i++) {
 		uint base = RT_LIGHT_VIS_LIST_BASE + 9u * s;
 		uint k = rt_light_vis.data[base];
 		if (k == region) {
@@ -992,7 +998,7 @@ bool lights_select(vec3 hit_pos, uint first, uint count, uint instance_layers, i
 	const uint k = min(uint(RT_LIGHT_RESERVOIR_SIZE), count);
 	uint valid_found = 0u;
 
-	for (uint i = 0u; i < k; i++) {
+	SHADER_LOOP_DONT_UNROLL for (uint i = 0u; i < k; i++) {
 		uint idx = first + min(uint(rand(rng_state) * float(count)), count - 1u);
 		RTLightData test_light = lights_get(idx);
 
@@ -1110,7 +1116,7 @@ bool lights_select_positional(vec3 hit_pos, vec3 N, bool is_indirect_bounce, uin
 
 	float w_sum = 0.0;
 	float selected_p_hat = 0.0;
-	for (uint i = 0u; i < m; i++) {
+	SHADER_LOOP_DONT_UNROLL for (uint i = 0u; i < m; i++) {
 		uint idx;
 		if (i < m_list) {
 			idx = list[min(uint(rand(rng_state) * float(list_count)), list_count - 1u)];
@@ -1289,7 +1295,7 @@ bool lights_select_reused(vec3 hit_pos, vec3 N, uint instance_layers, uint p_reg
 			r.M = min(r.M, RT_LIGHT_REUSE_M_CAP);
 			res[count++] = r;
 		}
-		for (uint k = 0u; k < RT_LIGHT_REUSE_NEIGHBOURS; k++) {
+		SHADER_LOOP_DONT_UNROLL for (uint k = 0u; k < RT_LIGHT_REUSE_NEIGHBOURS; k++) {
 			vec2 u = rand2(rng_state);
 			float rad = RT_LIGHT_REUSE_RADIUS * sqrt(u.x);
 			vec2 off = rad * vec2(cos(6.2831853 * u.y), sin(6.2831853 * u.y));
@@ -1309,7 +1315,7 @@ bool lights_select_reused(vec3 hit_pos, vec3 N, uint instance_layers, uint p_reg
 	float chosen_p_hat = 0.0;
 	uint chosen = ~0u;
 	uint m_sum = 0u;
-	for (uint i = 0u; i < count; i++) {
+	SHADER_LOOP_DONT_UNROLL for (uint i = 0u; i < count; i++) {
 		m_sum += res[i].M;
 		if (res[i].light == ~0u || res[i].W <= 0.0) {
 			continue;
@@ -1322,7 +1328,7 @@ bool lights_select_reused(vec3 hit_pos, vec3 N, uint instance_layers, uint p_reg
 		float p_hat = t_here * lights_vis_weight(p_region, res[i].light);
 		float own = 0.0;
 		float total = 0.0;
-		for (uint j = 0u; j < count; j++) {
+		SHADER_LOOP_DONT_UNROLL for (uint j = 0u; j < count; j++) {
 			float t = j == 0u ? t_here : lights_target(light, res[j].pos, res[j].N, false, instance_layers);
 			total += float(res[j].M) * t;
 			if (j == i) {
@@ -1731,7 +1737,7 @@ vec3 rt_shadow_resolve(inout uint rng_state) {
 	vec3 sum = vec3(0.0);
 	uint n = min(rt_shadow_req_count, RT_SHADOW_REQ_MAX);
 	rt_shadow_req_count = 0u;
-	for (uint k = 0u; k < n; k++) {
+	SHADER_LOOP_DONT_UNROLL for (uint k = 0u; k < n; k++) {
 		RTShadowRequest r = rt_shadow_req[k];
 		if (!(r.max_dist > 0.0)) {
 			continue; // dropped by rt_shadow_select_sky()
