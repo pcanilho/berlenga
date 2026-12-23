@@ -1,7 +1,9 @@
 # Cached sun and lamp shadows on the Mobile renderer
 
-22 Dec 2026 (issue #611). Settings `rendering/lights_and_shadows/mobile/cached_shadows` (off) and
+22 Dec 2026 (issue #611). Settings `rendering/lights_and_shadows/mobile/cached_shadows` (off then, on since 23 Dec) and
 `rendering/lights_and_shadows/mobile/cached_shadow_restore` (Draw In Pass).
+
+The sun's restored cascades share one render pass since 23 Dec: docs/ideas/mobile-shadow-budget.md.
 
 ## Why
 

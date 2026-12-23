@@ -3497,6 +3497,9 @@
 		<member name="rendering/lights_and_shadows/mobile/cached_shadows" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the Mobile renderer keeps directional cascades and spot and omni (cube) light shadows in two parts as Forward+ does (see [member rendering/lights_and_shadows/directional_shadow/near_cascades_cached], [member rendering/lights_and_shadows/directional_shadow/far_cascades_cached] and [member rendering/lights_and_shadows/positional_shadow/rigid_motion_reuse]): the still casters drawn into a cache of their own only where they change, what moves drawn over it each frame. Forward+ ignores it.
 		</member>
+		<member name="rendering/lights_and_shadows/mobile/screen_space_shadows" type="int" setter="" getter="" default="1">
+			When the Mobile renderer draws the screen-space sun shadows of [member rendering/lights_and_shadows/directional_shadow/screen_space_shadows], which must be on too. They need a depth prepass, which costs a tile-based GPU a second draw of the opaque geometry. Disabled ([code]0[/code]): never. With Depth Prepass ([code]1[/code]): only where [member Environment.ssao_enabled] has the prepass drawn anyway. Always ([code]2[/code]): the prepass is drawn for them alone, too. Not in stereo views nor with MSAA, as in Forward+.
+		</member>
 		<member name="rendering/lights_and_shadows/positional_shadow/atlas_16_bits" type="bool" setter="" getter="" default="true">
 			Use 16 bits for the omni/spot shadow depth map. Enabling this results in shadows having less precision and may result in shadow acne, but can lead to performance improvements on some devices.
 		</member>
