@@ -130,7 +130,7 @@ by camera distance, which says little under a telephoto lens: this camera stands
 | GPU-written MultiMesh records, off-screen record cull | nothing on the rooftop: 8 MultiMeshes traced, none through the record pass |
 | Tiny far cull | not in this build |
 | GPU MultiMesh culling, two-phase occlusion, shadow receiver masks | run in the tram's raster (0.9 ms together); their gain has not been timed there |
-| Mesh LOD in the view | off by the game's own choice at High and Ultra (`quality_scale` 0). Shadow maps still pick levels by texel |
+| Mesh LOD in the view | off by the game's own choice at High and Ultra (`quality_scale` 0). Shadow maps picked levels by texel only for the sun, and not at High, where the camera's threshold of 0 turned that off too. Fixed for sun and lamps in claude/lamp-shadow-texel-lod-1798036800 (e9f3d6f7) |
 | Sky, cloud, grass, terrain page, live water and breaker features | nothing there to act on |
 | Lamp shadow reuse, micromap coverage | cannot be told from these logs |
 
