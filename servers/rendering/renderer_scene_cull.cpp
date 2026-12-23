@@ -4028,17 +4028,169 @@ void RendererSceneCull::_plan_cached_cascade(InstanceLightData *p_light, int p_c
 	}
 }
 
-bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, const Transform3D p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, bool p_cam_vaspect, RID p_shadow_atlas, Scenario *p_scenario, float p_screen_mesh_lod_threshold, uint32_t p_visible_layers) {
+// The lamps whose shadow maps are drawn from a cube of faces (omni lights) or from one frustum (spot lights) look for their
+// casters on every core, a lamp a job, as Unreal gathers shadow primitives (r.ParallelGatherShadowPrimitives): this
+// reserves the lamp's shadow passes, on the render thread and in the lamps' order; _find_lamp_casters() fills them.
+// False for the other lights, and for a lamp with no pass left (r_full), which _light_instance_update_shadow() draws.
+bool RendererSceneCull::_lamp_shadow_begin(Instance *p_instance, RID p_shadow_atlas, bool &r_full) {
+	r_full = false;
+	const RSE::LightType type = RSG::light_storage->light_get_type(p_instance->base);
+	const bool cube = type == RSE::LIGHT_OMNI && RSG::light_storage->light_omni_get_shadow_mode(p_instance->base) != RSE::LIGHT_OMNI_SHADOW_DUAL_PARABOLOID && RSG::light_storage->light_instances_can_render_shadow_cube();
+	if (!cube && type != RSE::LIGHT_SPOT) {
+		return false;
+	}
+	InstanceLightData *light = static_cast<InstanceLightData *>(p_instance->base_data);
+	light->record_casters.clear();
+	const uint32_t faces = cube ? 6 : 1;
+	if (max_shadows_used + faces > MAX_UPDATE_SHADOWS) {
+		r_full = true;
+		return false;
+	}
+
+	if (lamp_shadow_jobs.size() == lamp_shadow_job_count) {
+		lamp_shadow_jobs.push_back(LampShadowJob());
+	}
+	LampShadowJob &job = lamp_shadow_jobs[lamp_shadow_job_count++];
+	job.instance = p_instance;
+	job.transform = p_instance->transform;
+	job.transform.orthonormalize(); //scale does not count on lights
+	job.caster_mask = RSG::light_storage->light_get_shadow_caster_mask(p_instance->base);
+	job.radius = RSG::light_storage->light_get_param(p_instance->base, RSE::LIGHT_PARAM_RANGE);
+	job.faces = faces;
+	job.first_pass = max_shadows_used;
+	job.moving_signature = 0;
+	job.animated_material_found = false;
+	job.mesh_instances.clear();
+	const real_t z_near = MIN(0.025f, job.radius);
+	real_t texel_per_uv;
+	if (cube) {
+		job.projection.set_perspective(90, 1, z_near, job.radius);
+		texel_per_uv = 4.0; // The cube is drawn at half the atlas slot: a face's 2 tangent units over half as many texels.
+	} else {
+		const real_t angle = RSG::light_storage->light_get_param(p_instance->base, RSE::LIGHT_PARAM_SPOT_ANGLE);
+		job.projection.set_perspective(angle * 2.0, 1.0, z_near, job.radius);
+		texel_per_uv = 2.0 * Math::tan(Math::deg_to_rad(angle));
+	}
+	job.rigid = _rigid_shadow_pass_begin(job.rigid_pass, p_instance, job.transform, p_shadow_atlas, texel_per_uv, z_near);
+	max_shadows_used += faces;
+	return true;
+}
+
+Transform3D RendererSceneCull::_lamp_face_transform(const LampShadowJob &p_job, uint32_t p_face) {
+	if (p_job.faces == 1) {
+		return p_job.transform;
+	}
+	static const Vector3 view_normals[6] = {
+		Vector3(+1, 0, 0),
+		Vector3(-1, 0, 0),
+		Vector3(0, -1, 0),
+		Vector3(0, +1, 0),
+		Vector3(0, 0, +1),
+		Vector3(0, 0, -1)
+	};
+	static const Vector3 view_up[6] = {
+		Vector3(0, -1, 0),
+		Vector3(0, -1, 0),
+		Vector3(0, 0, -1),
+		Vector3(0, 0, +1),
+		Vector3(0, -1, 0),
+		Vector3(0, -1, 0)
+	};
+	return p_job.transform * Transform3D().looking_at(view_normals[p_face], view_up[p_face]);
+}
+
+// One lamp's casters, on any thread: it writes the lamp's own data, job and shadow passes only. All of its casters, not
+// only those the camera can see the shadow of: the still ones are kept drawn, and a tighter culling would leave them short.
+void RendererSceneCull::_find_lamp_casters(uint32_t p_job, const LampCasterQuery *p_query) {
+	LampShadowJob &job = lamp_shadow_jobs[p_job];
+
+	struct CullCasters {
+		RendererSceneCull *self;
+		LampShadowJob &job;
+		RendererSceneRender::RenderShadowData &shadow_data;
+		uint32_t visible_layers;
+
+		_FORCE_INLINE_ bool operator()(void *p_data) {
+			Instance *instance = (Instance *)p_data;
+			if (!instance->visible || !((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) || !(visible_layers & instance->layer_mask & job.caster_mask)) {
+				return false;
+			}
+			const InstanceGeometryData *geom = static_cast<const InstanceGeometryData *>(instance->base_data);
+			if (!geom->can_cast_shadows || (instance->base_type == RSE::INSTANCE_PARTICLES && RSG::particles_storage->particles_is_inactive(instance->base))) {
+				return false;
+			}
+			if (geom->material_is_animated) {
+				job.animated_material_found = true;
+			}
+			if (instance->mesh_instance.is_valid()) {
+				job.mesh_instances.push_back(instance->mesh_instance);
+			}
+			self->_shadow_caster_push(shadow_data, instance, static_cast<InstanceLightData *>(job.instance->base_data), job.moving_signature, job.rigid ? &job.rigid_pass : nullptr);
+			return false;
+		}
+	};
+
+	for (uint32_t i = 0; i < job.faces; i++) {
+		const Vector<Plane> planes = job.projection.get_projection_planes(_lamp_face_transform(job, i));
+		const Vector<Vector3> points = Geometry3D::compute_convex_mesh_points(planes.ptr(), planes.size());
+		CullCasters cull_casters = { this, job, render_shadow_data[job.first_pass + i], p_query->visible_layers };
+		p_query->scenario->indexers[Scenario::INDEXER_GEOMETRY].convex_query(planes.ptr(), planes.size(), points.ptr(), points.size(), cull_casters);
+	}
+}
+
+// Finds the casters of every lamp _lamp_shadow_begin() took, then ends their shadow passes in the lamps' order.
+void RendererSceneCull::_update_lamp_shadows(Scenario *p_scenario, uint32_t p_visible_layers, RID p_viewport) {
+	if (lamp_shadow_job_count == 0) {
+		return;
+	}
+	RENDER_TIMESTAMP("Cull Lamp Shadows");
+	LampCasterQuery query;
+	query.scenario = p_scenario;
+	query.visible_layers = p_visible_layers;
+	if (lamp_shadow_job_count > 1 && p_scenario->instance_data.size() > thread_cull_threshold) {
+		WorkerThreadPool::GroupID group_task = WorkerThreadPool::get_singleton()->add_template_group_task(this, &RendererSceneCull::_find_lamp_casters, (const LampCasterQuery *)&query, lamp_shadow_job_count, -1, true, SNAME("CullLampShadows"));
+		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group_task);
+	} else {
+		for (uint32_t i = 0; i < lamp_shadow_job_count; i++) {
+			_find_lamp_casters(i, &query);
+		}
+	}
+
+	for (uint32_t i = 0; i < lamp_shadow_job_count; i++) {
+		LampShadowJob &job = lamp_shadow_jobs[i];
+		InstanceLightData *light = static_cast<InstanceLightData *>(job.instance->base_data);
+		for (const RID &mesh_instance : job.mesh_instances) {
+			RSG::mesh_storage->mesh_instance_check_for_update(mesh_instance);
+		}
+		const RigidShadowPass *rigid = job.rigid ? &job.rigid_pass : nullptr;
+		const bool static_redraw = _static_shadow_changed(light, job.moving_signature, rigid);
+		if (rigid) {
+			_rigid_shadow_pass_end(job.rigid_pass, static_redraw);
+		}
+		light->static_shadow_dirty = false;
+		light->moving_signature = job.moving_signature;
+		for (uint32_t j = 0; j < job.faces; j++) {
+			RSG::light_storage->light_instance_set_shadow_transform(light->instance, job.projection, _lamp_face_transform(job, j), job.radius, 0, j, 0);
+			RendererSceneRender::RenderShadowData &shadow_data = render_shadow_data[job.first_pass + j];
+			shadow_data.light = light->instance;
+			shadow_data.pass = j;
+			shadow_data.cached = true;
+			shadow_data.static_redraw = static_redraw;
+		}
+		if (job.animated_material_found) {
+			light->make_shadow_dirty_moving();
+		}
+		_lamp_records_drawn(light, p_viewport);
+	}
+	RSG::mesh_storage->update_mesh_instances();
+	lamp_shadow_job_count = 0;
+}
+
+bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, Scenario *p_scenario, uint32_t p_visible_layers) {
 	InstanceLightData *light = static_cast<InstanceLightData *>(p_instance->base_data);
 
 	Transform3D light_transform = p_instance->transform;
 	light_transform.orthonormalize(); //scale does not count on lights
-
-	// (Unreal's screen multiple: half the larger projection scale, so a radius is a share of the screen)
-	small_caster_cull.min_radius = scene_render->supports_cached_shadows() ? GLOBAL_GET_CACHED(float, "rendering/lights_and_shadows/positional_shadow/moving_caster_min_screen_radius") : 0.0f;
-	small_caster_cull.eye = p_cam_transform.origin;
-	small_caster_cull.screen_multiple = 0.5 * MAX(Math::abs(p_cam_projection.columns[0][0]), Math::abs(p_cam_projection.columns[1][1]));
-	small_caster_cull.orthogonal = p_cam_orthogonal;
 
 	bool animated_material_found = false;
 	light->record_casters.clear();
@@ -4117,182 +4269,10 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 					shadow_data.light = light->instance;
 					shadow_data.pass = i;
 				}
-			} else { //shadow cube
-
-				if (max_shadows_used + 6 > MAX_UPDATE_SHADOWS) {
-					return true;
-				}
-
-				real_t radius = RSG::light_storage->light_get_param(p_instance->base, RSE::LIGHT_PARAM_RANGE);
-				real_t z_near = MIN(0.025f, radius);
-				Projection cm;
-				cm.set_perspective(90, 1, z_near, radius);
-
-				uint64_t moving_signature = 0;
-				RigidShadowPass rigid_pass;
-				// (the cube is drawn at half the atlas slot: a face's 2 tangent units over half as many texels)
-				RigidShadowPass *rigid = _rigid_shadow_pass_begin(rigid_pass, p_instance, light_transform, p_shadow_atlas, 4.0, z_near) ? &rigid_pass : nullptr;
-				const int first_face = max_shadows_used;
-
-				for (int i = 0; i < 6; i++) {
-					RENDER_TIMESTAMP("Cull OmniLight3D Shadow Cube, Side " + itos(i));
-					//using this one ensures that raster deferred will have it
-
-					static const Vector3 view_normals[6] = {
-						Vector3(+1, 0, 0),
-						Vector3(-1, 0, 0),
-						Vector3(0, -1, 0),
-						Vector3(0, +1, 0),
-						Vector3(0, 0, +1),
-						Vector3(0, 0, -1)
-					};
-					static const Vector3 view_up[6] = {
-						Vector3(0, -1, 0),
-						Vector3(0, -1, 0),
-						Vector3(0, 0, -1),
-						Vector3(0, 0, +1),
-						Vector3(0, -1, 0),
-						Vector3(0, -1, 0)
-					};
-
-					Transform3D xform = light_transform * Transform3D().looking_at(view_normals[i], view_up[i]);
-
-					Vector<Plane> planes = cm.get_projection_planes(xform);
-
-					instance_shadow_cull_result.clear();
-
-					Vector<Vector3> points = Geometry3D::compute_convex_mesh_points(&planes[0], planes.size());
-
-					struct CullConvex {
-						PagedArray<Instance *> *result;
-						_FORCE_INLINE_ bool operator()(void *p_data) {
-							Instance *p_instance = (Instance *)p_data;
-							result->push_back(p_instance);
-							return false;
-						}
-					};
-
-					CullConvex cull_convex;
-					cull_convex.result = &instance_shadow_cull_result;
-
-					p_scenario->indexers[Scenario::INDEXER_GEOMETRY].convex_query(planes.ptr(), planes.size(), points.ptr(), points.size(), cull_convex);
-
-					RendererSceneRender::RenderShadowData &shadow_data = render_shadow_data[max_shadows_used++];
-
-					// all the casters: the still ones are kept drawn (see the spot light)
-
-					for (int j = 0; j < (int)instance_shadow_cull_result.size(); j++) {
-						Instance *instance = instance_shadow_cull_result[j];
-						const bool is_inactive_particle = (instance->base_type == RSE::INSTANCE_PARTICLES) && RSG::particles_storage->particles_is_inactive(instance->base);
-						if (!instance->visible || !((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) || !static_cast<InstanceGeometryData *>(instance->base_data)->can_cast_shadows || !(p_visible_layers & instance->layer_mask & RSG::light_storage->light_get_shadow_caster_mask(p_instance->base)) || is_inactive_particle) {
-							continue;
-						} else {
-							if (static_cast<InstanceGeometryData *>(instance->base_data)->material_is_animated) {
-								animated_material_found = true;
-							}
-							if (instance->mesh_instance.is_valid()) {
-								RSG::mesh_storage->mesh_instance_check_for_update(instance->mesh_instance);
-							}
-						}
-
-						_shadow_caster_push(shadow_data, instance, light, moving_signature, rigid);
-					}
-
-					RSG::mesh_storage->update_mesh_instances();
-					RSG::light_storage->light_instance_set_shadow_transform(light->instance, cm, xform, radius, 0, i, 0);
-
-					shadow_data.light = light->instance;
-					shadow_data.pass = i;
-				}
-
-				const bool static_redraw = _static_shadow_changed(light, moving_signature, rigid);
-				if (rigid) {
-					_rigid_shadow_pass_end(*rigid, static_redraw);
-				}
-				for (int f = first_face; f < max_shadows_used; f++) {
-					render_shadow_data[f].cached = true;
-					render_shadow_data[f].static_redraw = static_redraw;
-				}
-				light->static_shadow_dirty = false;
-				light->moving_signature = moving_signature;
-
-				//restore the regular DP matrix
-				//RSG::light_storage->light_instance_set_shadow_transform(light->instance, Projection(), light_transform, radius, 0, 0, 0);
 			}
-
 		} break;
 		case RSE::LIGHT_SPOT: {
-			RENDER_TIMESTAMP("Cull SpotLight3D Shadow");
-
-			if (max_shadows_used + 1 > MAX_UPDATE_SHADOWS) {
-				return true;
-			}
-
-			real_t radius = RSG::light_storage->light_get_param(p_instance->base, RSE::LIGHT_PARAM_RANGE);
-			real_t angle = RSG::light_storage->light_get_param(p_instance->base, RSE::LIGHT_PARAM_SPOT_ANGLE);
-			real_t z_near = MIN(0.025f, radius);
-
-			Projection cm;
-			cm.set_perspective(angle * 2.0, 1.0, z_near, radius);
-
-			Vector<Plane> planes = cm.get_projection_planes(light_transform);
-
-			instance_shadow_cull_result.clear();
-
-			Vector<Vector3> points = Geometry3D::compute_convex_mesh_points(&planes[0], planes.size());
-
-			struct CullConvex {
-				PagedArray<Instance *> *result;
-				_FORCE_INLINE_ bool operator()(void *p_data) {
-					Instance *p_instance = (Instance *)p_data;
-					result->push_back(p_instance);
-					return false;
-				}
-			};
-
-			CullConvex cull_convex;
-			cull_convex.result = &instance_shadow_cull_result;
-
-			p_scenario->indexers[Scenario::INDEXER_GEOMETRY].convex_query(planes.ptr(), planes.size(), points.ptr(), points.size(), cull_convex);
-
-			RendererSceneRender::RenderShadowData &shadow_data = render_shadow_data[max_shadows_used++];
-
-			// The still casters are kept drawn, so all of them, not only those the camera
-			// can see the shadow of (the tighter culling would leave the copy short).
-			uint64_t moving_signature = 0;
-			RigidShadowPass rigid_pass;
-			RigidShadowPass *rigid = _rigid_shadow_pass_begin(rigid_pass, p_instance, light_transform, p_shadow_atlas, 2.0 * Math::tan(Math::deg_to_rad(angle)), z_near) ? &rigid_pass : nullptr;
-
-			for (int j = 0; j < (int)instance_shadow_cull_result.size(); j++) {
-				Instance *instance = instance_shadow_cull_result[j];
-				const bool is_inactive_particle = (instance->base_type == RSE::INSTANCE_PARTICLES) && RSG::particles_storage->particles_is_inactive(instance->base);
-				if (!instance->visible || !((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) || !static_cast<InstanceGeometryData *>(instance->base_data)->can_cast_shadows || !(p_visible_layers & instance->layer_mask & RSG::light_storage->light_get_shadow_caster_mask(p_instance->base)) || is_inactive_particle) {
-					continue;
-				} else {
-					if (static_cast<InstanceGeometryData *>(instance->base_data)->material_is_animated) {
-						animated_material_found = true;
-					}
-
-					if (instance->mesh_instance.is_valid()) {
-						RSG::mesh_storage->mesh_instance_check_for_update(instance->mesh_instance);
-					}
-				}
-				_shadow_caster_push(shadow_data, instance, light, moving_signature, rigid);
-			}
-
-			RSG::mesh_storage->update_mesh_instances();
-
-			RSG::light_storage->light_instance_set_shadow_transform(light->instance, cm, light_transform, radius, 0, 0, 0);
-			shadow_data.light = light->instance;
-			shadow_data.pass = 0;
-			shadow_data.cached = true;
-			shadow_data.static_redraw = _static_shadow_changed(light, moving_signature, rigid);
-			if (rigid) {
-				_rigid_shadow_pass_end(*rigid, shadow_data.static_redraw);
-			}
-			light->static_shadow_dirty = false;
-			light->moving_signature = moving_signature;
-
+			// _lamp_shadow_begin()
 		} break;
 		case RSE::LIGHT_AREA: {
 			if (max_shadows_used + 1 > MAX_UPDATE_SHADOWS) {
@@ -5768,6 +5748,13 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 			}
 			positional_shadow_order.sort_custom<PositionalShadowOrder>();
 		}
+		if (!positional_shadow_order.is_empty()) {
+			// (Unreal's screen multiple: half the larger projection scale, so a radius is a share of the screen)
+			small_caster_cull.min_radius = scene_render->supports_cached_shadows() ? GLOBAL_GET_CACHED(float, "rendering/lights_and_shadows/positional_shadow/moving_caster_min_screen_radius") : 0.0f;
+			small_caster_cull.eye = p_camera_data->main_transform.origin;
+			small_caster_cull.screen_multiple = 0.5 * MAX(Math::abs(p_camera_data->main_projection.columns[0][0]), Math::abs(p_camera_data->main_projection.columns[1][1]));
+			small_caster_cull.orthogonal = p_camera_data->is_orthogonal;
+		}
 		const int max_shadowed = GLOBAL_GET_CACHED(int, "rendering/lights_and_shadows/positional_shadow/max_shadowed_lights");
 		for (uint32_t k = 0; k < positional_shadow_order.size(); k++) {
 			const uint32_t i = positional_shadow_order[k].index;
@@ -5839,18 +5826,22 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 
 			if (redraw && max_shadows_used < MAX_UPDATE_SHADOWS) {
 				//must redraw!
-				RENDER_TIMESTAMP("> Render Light3D " + itos(i));
-				if (_light_instance_update_shadow(ins, p_camera_data->main_transform, p_camera_data->main_projection, p_camera_data->is_orthogonal, p_camera_data->vaspect, p_shadow_atlas, scenario, p_screen_mesh_lod_threshold, p_visible_layers)) {
-					light->make_shadow_dirty_moving();
+				bool full = false;
+				if (!_lamp_shadow_begin(ins, p_shadow_atlas, full)) {
+					RENDER_TIMESTAMP("> Render Light3D " + itos(i));
+					if (full || _light_instance_update_shadow(ins, scenario, p_visible_layers)) {
+						light->make_shadow_dirty_moving();
+					}
+					_lamp_records_drawn(light, p_viewport);
+					RENDER_TIMESTAMP("< Render Light3D " + itos(i));
 				}
-				_lamp_records_drawn(light, p_viewport);
-				RENDER_TIMESTAMP("< Render Light3D " + itos(i));
 			} else {
 				if (redraw) {
 					light->make_shadow_dirty();
 				}
 			}
 		}
+		_update_lamp_shadows(scenario, p_visible_layers, p_viewport);
 	}
 
 	//render SDFGI

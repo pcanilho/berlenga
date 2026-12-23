@@ -1277,7 +1277,7 @@ public:
 	};
 	uint64_t rigid_shadow_passes = 0;
 	// Small moving casters left out of a positional shadow (positional_shadow/moving_caster_min_screen_radius):
-	// the camera this update's shadows are for, set by _light_instance_update_shadow.
+	// the camera this update's shadows are for, set before the lamps are looked through.
 	struct SmallCasterCull {
 		real_t min_radius = 0.0; // of the screen; 0: off
 		Vector3 eye;
@@ -1292,6 +1292,31 @@ public:
 	void _shadow_caster_push(RendererSceneRender::RenderShadowData &p_shadow_data, Instance *p_instance, InstanceLightData *r_light, uint64_t &r_moving_signature, RigidShadowPass *p_rigid = nullptr);
 	bool _static_shadow_changed(InstanceLightData *p_light, uint64_t p_moving_signature, const RigidShadowPass *p_rigid) const;
 	uint32_t max_shadows_used = 0;
+	// A lamp drawn this frame: its casters are looked for on any thread, the rest is done in the lamps' order.
+	struct LampShadowJob {
+		Instance *instance = nullptr;
+		Transform3D transform;
+		Projection projection;
+		RigidShadowPass rigid_pass;
+		real_t radius = 0.0;
+		uint32_t caster_mask = 0;
+		uint32_t faces = 1; // 6: an omni light's cube
+		uint32_t first_pass = 0; // in render_shadow_data
+		uint64_t moving_signature = 0;
+		bool rigid = false; // rigid_pass is in use
+		bool animated_material_found = false;
+		LocalVector<RID> mesh_instances; // its skinned and morphed casters, brought up to date before the passes
+	};
+	struct LampCasterQuery {
+		Scenario *scenario = nullptr;
+		uint32_t visible_layers = 0;
+	};
+	LocalVector<LampShadowJob> lamp_shadow_jobs; // Kept between frames for their memory.
+	uint32_t lamp_shadow_job_count = 0;
+	bool _lamp_shadow_begin(Instance *p_instance, RID p_shadow_atlas, bool &r_full);
+	static Transform3D _lamp_face_transform(const LampShadowJob &p_job, uint32_t p_face);
+	void _find_lamp_casters(uint32_t p_job, const LampCasterQuery *p_query);
+	void _update_lamp_shadows(Scenario *p_scenario, uint32_t p_visible_layers, RID p_viewport);
 
 	RendererSceneRender::RenderSDFGIData render_sdfgi_data[SDFGI_MAX_CASCADES * SDFGI_MAX_REGIONS_PER_CASCADE];
 	RendererSceneRender::RenderSDFGIUpdateData sdfgi_update_data;
@@ -1408,7 +1433,7 @@ public:
 
 	void _light_instance_setup_directional_shadow(int p_shadow_index, Instance *p_instance, const Transform3D p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, bool p_cam_vaspect);
 
-	_FORCE_INLINE_ bool _light_instance_update_shadow(Instance *p_instance, const Transform3D p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, bool p_cam_vaspect, RID p_shadow_atlas, Scenario *p_scenario, float p_screen_mesh_lod_threshold, uint32_t p_visible_layers = 0xFFFFFF);
+	bool _light_instance_update_shadow(Instance *p_instance, Scenario *p_scenario, uint32_t p_visible_layers);
 
 	RID _render_get_environment(RID p_camera, RID p_scenario);
 	virtual bool camera_is_path_traced(RID p_camera, RID p_scenario) override {
