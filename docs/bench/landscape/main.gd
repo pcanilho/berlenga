@@ -222,6 +222,7 @@ var boulder_obstacles := PackedVector4Array() # (x, ground y, z, radius at the s
 var boulder_spot := Vector3.ZERO
 var _shots: Array = [] # --shots=FILE: each line's per-shot arguments (the first is merged into args at start)
 var _shot_base := {} # args before the first shot's were merged in
+var _mat_prop0 := {} # the TerrainMaterial3D properties --mat-prop has set, as the bench built them
 var _weather_prop0 := {} # the WeatherMap3D properties any shot's --weather-props sets, as the bench built them
 var _sky_param0 := {} # the same for --sky-params
 var _sky_switched := false # a shot switched the sky's shader (see _sky_shader_wait())
@@ -936,6 +937,9 @@ func _ready() -> void:
 			c6.global_position = Vector3(cq.x, ce.y + 1.7, cq.z)
 			c6.look_at(ce + Vector3(0, 3, 0))
 			_log("cave cam %s" % str(c6.global_position.round()))
+	# --mat-prop=name:value[;name:value]: TerrainMaterial3D properties set from the start (true/false or numbers),
+	# for a before frame as its own run (e.g. climate_bare_soil:false), or on a --shots line for that shot alone.
+	_apply_mat_props()
 	if rocks != null:
 		var rc := get_viewport().get_camera_3d().global_position
 		var ra := float(args.get("rocks-area", "1200"))
@@ -953,15 +957,6 @@ func _ready() -> void:
 					var v: Variant = (pr[1] == "true") if pr[1] in ["true", "false"] else float(pr[1])
 					rocks.set(pr[0], v)
 					_log("rocks: %s = %s" % [pr[0], str(rocks.get(pr[0]))])
-		if args.has("mat-prop") and landscape != null and landscape.material != null:
-			# --mat-prop=name:value[;name:value]: TerrainMaterial3D properties set from the start (true/false or numbers),
-			# for a before frame as its own run (e.g. climate_bare_soil:false).
-			for kv in String(args["mat-prop"]).split(";"):
-				var mp := kv.split(":")
-				if mp.size() == 2 and mp[0] in landscape.material:
-					var mv: Variant = (mp[1] == "true") if mp[1] in ["true", "false"] else float(mp[1])
-					landscape.material.set(mp[0], mv)
-					_log("ground material: %s = %s" % [mp[0], str(landscape.material.get(mp[0]))])
 		if args.has("rock-density"):
 			# --rock-density=F: every layer's density times F (memory tests).
 			for li in 9:
@@ -11344,7 +11339,7 @@ func _sky_shader_wait() -> void:
 # Each later shot moves the camera, re-sets the light and sky, waits for every stream round the new camera
 # (cover, forest, landscape LODs, stones, near trees, path tracer surfaces) and draws its frames, as a launch would.
 const SHOT_KEYS := ["cam", "look", "fov", "pitch", "heading", "time", "cloud-cover", "sky-params", "weather-props",
-		"raster", "taa", "aa", "spp", "spp-frames", "frames", "out", "pt-wait-max", "set",
+		"raster", "taa", "aa", "spp", "spp-frames", "frames", "out", "pt-wait-max", "set", "mat-prop",
 		"realtime", "sr-preset", "rr-preset", "time-frames"]
 # With --realtime on the command line (DLSS on), a shot may also give --realtime=S (its DLSS scale; else the launch's),
 # --sr-preset=X / --rr-preset=X (its DLSS presets; else the driver's default '?', once any shot has set one) and
@@ -11425,6 +11420,25 @@ func _apply_shot_sets(p_shot: Dictionary) -> void:
 		_log("shot setting %s = %s" % [sv[0], str(ProjectSettings.get_setting(sv[0]))])
 
 
+# The ground material's --mat-prop properties; those an earlier shot set and this one does not go back.
+func _apply_mat_props() -> void:
+	if landscape == null or landscape.material == null:
+		return
+	var wanted := _mat_prop0.duplicate()
+	for kv in String(args.get("mat-prop", "")).split(";", false):
+		var mp := kv.split(":")
+		if mp.size() == 2 and mp[0] in landscape.material:
+			if not _mat_prop0.has(mp[0]):
+				_mat_prop0[mp[0]] = landscape.material.get(mp[0])
+			wanted[mp[0]] = (mp[1] == "true") if mp[1] in ["true", "false"] else float(mp[1])
+		else:
+			push_error("--mat-prop: no TerrainMaterial3D property in '%s'" % kv)
+	for pn in wanted:
+		if landscape.material.get(pn) != wanted[pn]:
+			landscape.material.set(pn, wanted[pn])
+		_log("ground material: %s = %s" % [pn, str(landscape.material.get(pn))])
+
+
 func _more_shots() -> void:
 	for si in range(1, _shots.size()):
 		var t0 := Time.get_ticks_msec()
@@ -11433,6 +11447,7 @@ func _more_shots() -> void:
 		print("LANDSCAPE_SHOT %d of %d out=%s" % [si + 1, _shots.size(), args.get("out", "")])
 		_log("shot %d of %d: %s" % [si + 1, _shots.size(), str(_shots[si])])
 		_apply_shot_sets(_shots[si])
+		_apply_mat_props()
 		_shot_dlss(_shots[si])
 		await _shot_setup()
 		_log("shot %d set up in %d s" % [si + 1, (Time.get_ticks_msec() - t0) / 1000])

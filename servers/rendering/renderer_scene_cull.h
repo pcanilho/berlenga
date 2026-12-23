@@ -426,6 +426,7 @@ public:
 		RID skeleton;
 		RID material_override;
 		RID material_overlay;
+		RID color_material; // the colour pass's own
 
 		RID mesh_instance; //only used for meshes and when skeleton/blendshapes exist
 		// Internal instances drawing the base mesh's parts (mesh_set_parts), following this one's state.
@@ -607,6 +608,9 @@ public:
 				}
 				if (p_dependency == instance->material_overlay) {
 					singleton->instance_geometry_set_material_overlay(instance->self, RID());
+				}
+				if (p_dependency == instance->color_material) {
+					singleton->instance_geometry_set_color_material(instance->self, RID());
 				}
 				for (int i = 0; i < instance->materials.size(); i++) {
 					if (p_dependency == instance->materials[i]) {
@@ -1338,6 +1342,7 @@ public:
 	void _rt_resolve_rest_variant_sets(PagedArray<RenderGeometryInstance *> &r_rt_instances);
 	virtual void instance_geometry_set_material_override(RID p_instance, RID p_material);
 	virtual void instance_geometry_set_material_overlay(RID p_instance, RID p_material);
+	virtual void instance_geometry_set_color_material(RID p_instance, RID p_material);
 
 	virtual void instance_geometry_set_visibility_range(RID p_instance, float p_min, float p_max, float p_min_margin, float p_max_margin, RSE::VisibilityRangeFadeMode p_fade_mode);
 

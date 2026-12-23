@@ -834,6 +834,7 @@ void RendererSceneCull::instance_set_base(RID p_instance, RID p_base) {
 				geom->geometry_instance->set_skeleton(instance->skeleton);
 				geom->geometry_instance->set_material_override(instance->material_override);
 				geom->geometry_instance->set_material_overlay(instance->material_overlay);
+				geom->geometry_instance->set_color_material(instance->color_material);
 				geom->geometry_instance->set_surface_materials(instance->materials);
 				geom->geometry_instance->set_transform(instance->transform, instance->aabb, instance->transformed_aabb);
 				geom->geometry_instance->set_layer_mask(instance->layer_mask);
@@ -1824,6 +1825,23 @@ void RendererSceneCull::instance_geometry_set_material_override(RID p_instance, 
 		InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(instance->base_data);
 		ERR_FAIL_NULL(geom->geometry_instance);
 		geom->geometry_instance->set_material_override(p_material);
+	}
+}
+
+void RendererSceneCull::instance_geometry_set_color_material(RID p_instance, RID p_material) {
+	Instance *instance = instance_owner.get_or_null(p_instance);
+	ERR_FAIL_NULL(instance);
+
+	if (instance->color_material == p_material) {
+		return;
+	}
+	instance->color_material = p_material;
+	_instance_queue_update(instance, false, true);
+
+	if ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK && instance->base_data) {
+		InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(instance->base_data);
+		ERR_FAIL_NULL(geom->geometry_instance);
+		geom->geometry_instance->set_color_material(p_material);
 	}
 }
 
@@ -6201,6 +6219,10 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance) const {
 			RSG::material_storage->material_update_dependency(p_instance->material_overlay, &p_instance->dependency_tracker);
 		}
 
+		if (p_instance->color_material.is_valid()) {
+			RSG::material_storage->material_update_dependency(p_instance->color_material, &p_instance->dependency_tracker);
+		}
+
 		if (p_instance->base_type == RSE::INSTANCE_MESH) {
 			//remove materials no longer used and un-own them
 
@@ -6518,6 +6540,7 @@ bool RendererSceneCull::free(RID p_rid) {
 		instance_set_base(p_rid, RID());
 		instance_geometry_set_material_override(p_rid, RID());
 		instance_geometry_set_material_overlay(p_rid, RID());
+		instance_geometry_set_color_material(p_rid, RID());
 		instance_attach_skeleton(p_rid, RID());
 
 		instance->instance_uniforms.free(instance->self);

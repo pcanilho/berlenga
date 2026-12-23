@@ -358,7 +358,7 @@ private:
 	SelfList<Material>::List material_update_list;
 	Mutex material_update_list_mutex;
 
-	uint64_t material_rt_version = 0;
+	SafeNumeric<uint64_t> material_rt_version; // Materials are created on loading threads too.
 	void _material_rt_invalidate(Material *p_material);
 	// How many materials hold each bit of RTBaseMaterialState (BaseMaterial3D's packed switches), and the bits
 	// at least one holds: the path tracer compiles out the features none holds.
@@ -609,7 +609,7 @@ public:
 	}
 
 	// Advances whenever any material's rt_invalidation_counter changes.
-	uint64_t material_get_rt_version() const { return material_rt_version; }
+	uint64_t material_get_rt_version() const { return material_rt_version.get(); }
 	uint64_t material_get_rt_state_bits_in_use() const { return rt_state_bits_in_use; }
 
 	// CPU copy of the global uniform buffer, four floats per element; instance uniforms start at their shader_uniforms_offset.

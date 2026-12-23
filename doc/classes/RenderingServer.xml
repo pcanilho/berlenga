@@ -2017,6 +2017,15 @@
 				Sets the largest scale among the instances of the MultiMesh the instance draws. Equivalent to [member MultiMeshInstance3D.lod_record_scale].
 			</description>
 		</method>
+		<method name="instance_geometry_set_color_material">
+			<return type="void" />
+			<param index="0" name="instance" type="RID" />
+			<param index="1" name="material" type="RID" />
+			<description>
+				Sets a material the opaque color pass draws the instance's surfaces with, in place of their own. Their depth, shadows, material bakes and the path tracer keep their own material. Meant for a cheaper shader that gives the same picture: it has to place the vertices exactly as the instance's own material does. Until its pipelines are compiled the instance's own material is drawn. An empty [RID] removes it.
+				[b]Note:[/b] Only used by the Forward+ renderer, for opaque materials.
+			</description>
+		</method>
 		<method name="instance_geometry_set_material_overlay">
 			<return type="void" />
 			<param index="0" name="instance" type="RID" />

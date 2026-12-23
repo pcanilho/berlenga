@@ -57,6 +57,10 @@ rt_launch_band;
 // pass (the raygen traces the shaded point's queued shadow and sky rays and takes the path on as a bounce pass would).
 #define RT_PASS_PATH_EXTEND 8u
 #define RT_PASS_PATH_RESUME 9u
+// The light grid of the transparents (rendering/pathtracing/transparent_lighting, plight_update()) after the trace, in
+// its own variant (RT_LIGHT_GRID_VARIANT): how far each tile sees, then its cells.
+#define RT_PASS_GRID_REACH 10u
+#define RT_PASS_GRID_CELLS 11u
 // Whether this launch is the trace, known at compile time: the reuse passes run only in their own variant
 // (RT_FLAG_IR_PASSES), so rt_launch_band.pass is read only there, to pick the pass.
 #define RT_IN_TRACE ((RT_FLAGS & RT_FLAG_IR_PASSES) == 0u)
@@ -302,6 +306,8 @@ vec3 rt_wf_load3(uint p_field, uint p_local) {
 // bounce in an extend and a resume pass around the material shade kernels). One comparison: the mode plus one has bit 1
 // set for modes 1 and 2 only, times the path core bit.
 #define RT_PATH_BOUNCE_VARIANT (((((RT_FLAGS >> 26u) + 1u) & 2u) * ((RT_FLAGS >> 25u) & 1u)) != 0u)
+// Sample mode 3: the transparents' light grid (RT_PASS_GRID_*), with any path core or none.
+#define RT_LIGHT_GRID_VARIANT ((RT_FLAGS & (RT_FLAG_PATH_CORE | (3u << 26))) == (RT_FLAG_PATH_CORE | (3u << 26)))
 #define RT_PATH_WAVEFRONT_VARIANT ((RT_FLAGS & (RT_FLAG_PATH_CORE | (3u << 26))) == (RT_FLAG_PATH_CORE | (2u << 26)))
 #define RT_SCENE_ELIDES(m_flag) ((RT_FLAGS & (m_flag)) != 0u)
 
