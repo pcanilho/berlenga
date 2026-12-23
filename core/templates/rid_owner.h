@@ -171,6 +171,14 @@ class RID_Alloc : public RID_AllocBase {
 		return _make_from_id(id);
 	}
 
+	_FORCE_INLINE_ static uint32_t _load_validator(const Chunk &p_chunk) {
+		if constexpr (THREAD_SAFE) {
+			return ((const std::atomic<uint32_t> *)&p_chunk.validator)->load(std::memory_order_acquire);
+		} else {
+			return p_chunk.validator;
+		}
+	}
+
 	// After the data is constructed, so that no other thread finds the element before.
 	_FORCE_INLINE_ void _set_initialized(const RID &p_rid) {
 		const uint64_t id = p_rid.get_id();
@@ -406,7 +414,7 @@ public:
 			mutex.lock();
 		}
 		for (size_t i = 0; i < max_alloc; i++) {
-			uint64_t validator = chunks[i / elements_in_chunk][i % elements_in_chunk].validator;
+			const uint64_t validator = _load_validator(chunks[i / elements_in_chunk][i % elements_in_chunk]);
 			if (!(validator & 0x80000000)) {
 				owned.push_back(_make_from_id((validator << 32) | i));
 			}
@@ -425,7 +433,7 @@ public:
 		}
 		uint32_t idx = 0;
 		for (size_t i = 0; i < max_alloc && idx < p_max; i++) {
-			uint64_t validator = chunks[i / elements_in_chunk][i % elements_in_chunk].validator;
+			const uint64_t validator = _load_validator(chunks[i / elements_in_chunk][i % elements_in_chunk]);
 			if (!(validator & 0x80000000)) {
 				p_rid_buffer[idx] = _make_from_id((validator << 32) | i);
 				idx++;
