@@ -371,6 +371,7 @@
 "rivers#plunging-waterfalls": "YYYY",
 "rivers#faster-flow-bakes": "YYYY",
 "snow#snow-cover": "YYYY",
+"snow#edges-of-an-edit": "YYYY",
 "snow#dirty-snow": "YYYY",
 "snow#snowpack-on-a-worker-thread": "YYYY",
 "snow#snow-climate": "YYYY",
@@ -3122,6 +3123,13 @@
 "title": "Snow",
 "name": "Snow cover",
 "id": "snow-cover",
+"r": "YYYY"
+},
+{
+"page": "snow",
+"title": "Snow",
+"name": "Edges of an edit",
+"id": "edges-of-an-edit",
 "r": "YYYY"
 },
 {

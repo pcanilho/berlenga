@@ -5477,6 +5477,15 @@
    "topic": "Snowpack"
   },
   {
+   "name": "Edges of an edit",
+   "settings": [],
+   "note": "always on",
+   "what": "snow left round a crater or trench ends on a smooth curve, not on the cover's cells.",
+   "page": "snow",
+   "title": "Snow",
+   "topic": "Snowpack"
+  },
+  {
    "name": "Dirty snow",
    "settings": [
     "SnowCover3D.impurities_enabled",
