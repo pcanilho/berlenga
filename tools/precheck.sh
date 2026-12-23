@@ -34,7 +34,8 @@
 #                       matches dense ones, and far relief is neither drawn nor diced (tools/dice_fade_gate.py); then
 #                       docs/bench/leaf_cover: the depth prepass and the colour passes cover the same leaves; then
 #                       docs/bench/material_switches on the three renderers: every StandardMaterial3D switch flipped,
-#                       failing on any shader error; then docs/bench/pending_hit_groups: a hand-written shader's surface
+#                       failing on any shader error; then docs/bench/pairing: moving objects are paired with the lights, probes
+#                       and decals brute force finds; then docs/bench/pending_hit_groups: a hand-written shader's surface
 #                       keeps its look while its path tracing hit group compiles; then docs/bench/grass headless with
 #                       --render-thread separate:
 #                       tools/server_sync_check.py fails when a settled frame waits for the rendering server
@@ -585,6 +586,28 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 		result FAIL "smoke material switches:$s_fail (see $OUT/smoke_switches_*.log)"
 	else
 		result PASS "smoke material switches ($(grep -o 'switches=[0-9]*' "$OUT/smoke_switches_forward_plus.log") on 3 renderers)"
+	fi
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/pairing/project.godot ]; then
+	echo "== smoke: moving objects paired with lights, probes and decals, against brute force (lavapipe)"
+	# BERLENGA_PAIR_VALIDATE prints PAIR_MISMATCH for a pair missed or kept too long.
+	BAD_PAIR="^ERROR:|SCRIPT ERROR|SHADER ERROR|$FATAL_RE"
+	bench_snapshot docs/bench/pairing
+	g_fail=""
+	for method in forward_plus mobile; do
+		log="$OUT/smoke_pairing_$method.log"
+		launch_watched 600 300 "$log" "$BAD_PAIR" "" env VK_ICD_FILENAMES=$ICD BERLENGA_PAIR_VALIDATE=1 xvfb-run -a "$GODOT" --path docs/bench/pairing \
+			--audio-driver Dummy --rendering-driver vulkan --rendering-method $method --fixed-fps 30 --resolution 64x36
+		rc=$?
+		grep -E "$BAD_PAIR" "$log" | sort | uniq -c | sort -rn | head -4
+		{ [ $rc -eq 0 ] && grep -q '^PAIRING done' "$log" && grep -q '^PAIR_VALIDATE' "$log"; } || g_fail="$g_fail $method(rc=$rc)"
+	done
+	bench_restore docs/bench/pairing
+	if [ -n "$g_fail" ]; then
+		result FAIL "smoke pairing:$g_fail (see $OUT/smoke_pairing_*.log)"
+	else
+		result PASS "smoke pairing (every pair as brute force finds it, on 2 renderers)"
 	fi
 fi
 

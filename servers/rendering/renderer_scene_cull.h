@@ -420,7 +420,12 @@ public:
 	};
 
 	struct Instance {
+		// Read together for every instance a pairing looks at (PairQuery).
+		AABB transformed_aabb;
 		RSE::InstanceType base_type;
+		int32_t array_index = -1;
+		bool pair_batched = false; // In pair_pending.
+
 		RID base;
 
 		RID skeleton;
@@ -483,7 +488,6 @@ public:
 		Vector<Color> lightmap_sh; //spherical harmonic
 
 		AABB aabb;
-		AABB transformed_aabb;
 		AABB prev_transformed_aabb;
 
 		InstanceUniforms instance_uniforms;
@@ -493,7 +497,6 @@ public:
 		RID self;
 		//scenario stuff
 		DynamicBVH::ID indexer_id;
-		int32_t array_index = -1;
 		int32_t visibility_index = -1;
 		float visibility_range_begin = 0.0f;
 		float visibility_range_end = 0.0f;
@@ -542,7 +545,6 @@ public:
 		InstanceBaseData *base_data = nullptr;
 
 		SelfList<InstancePair>::List pairs;
-		uint64_t pair_check;
 
 		DependencyTracker dependency_tracker;
 
@@ -669,7 +671,6 @@ public:
 
 			custom_aabb = nullptr;
 
-			pair_check = 0;
 			array_index = -1;
 
 			dependency_tracker.userdata = this;
@@ -989,64 +990,64 @@ public:
 		}
 	};
 
-	mutable uint64_t pair_pass = 1;
-
-	struct PairInstances {
+	// Pairing (lights with what they may light, probes with what they reflect, ...): two instances whose bounds meet hold an
+	// InstancePair. What changes for an instance that moved is found by reading alone, so a frame's moved instances share
+	// one pass over the settled trees, on several threads when they are many; only the pairs won and lost are then
+	// written, in order, on one. This is how physics broad phases (Box2D 3, Box3D) update theirs.
+	struct PairChange {
 		Instance *instance = nullptr;
-		PagedAllocator<InstancePair> *pair_allocator = nullptr;
-		SelfList<InstancePair>::List pairs_found;
+		Instance *other = nullptr;
+		InstancePair *lost = nullptr; // Null: a pair won.
+	};
+
+	// The instances already paired with the one looked at, by array_index: those marked with its epoch.
+	struct PairMarks {
+		LocalVector<uint32_t> marks;
+		uint32_t epoch = 0;
+	};
+
+	struct PairQuery {
+		Instance *instance = nullptr;
+		uint32_t mask = 0; // Base types it pairs with.
 		DynamicBVH *bvh = nullptr;
-		DynamicBVH *bvh2 = nullptr; //some may need to cull in two
-		uint32_t pair_mask;
-		uint64_t pair_pass;
+		DynamicBVH *bvh2 = nullptr; // Some look in two.
+		const PairMarks *marks = nullptr;
+		LocalVector<PairChange> *changes = nullptr;
 
+		// Two instances of one batch are paired by the light, probe or decal of them: both would find the same pair.
+		_FORCE_INLINE_ bool left_to_other(const Instance *p_other) const {
+			return instance->pair_batched && p_other->pair_batched && ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK);
+		}
+		_FORCE_INLINE_ bool meets(const Instance *p_other) const {
+			return (mask & (1 << p_other->base_type)) && instance->transformed_aabb.intersects(p_other->transformed_aabb);
+		}
 		_FORCE_INLINE_ bool operator()(void *p_data) {
-			Instance *p_instance = (Instance *)p_data;
-
-			if (instance != p_instance && instance->transformed_aabb.intersects(p_instance->transformed_aabb) && (pair_mask & (1 << p_instance->base_type))) {
-				//test is more coarse in indexer
-				p_instance->pair_check = pair_pass;
-				InstancePair *pair = pair_allocator->alloc();
-				pair->a = instance;
-				pair->b = p_instance;
-				pairs_found.add(&pair->list_a);
+			Instance *other = (Instance *)p_data;
+			// The tree's boxes are coarser than the bounds.
+			if (instance != other && !left_to_other(other) && meets(other) && marks->marks[other->array_index] != marks->epoch) {
+				changes->push_back({ instance, other, nullptr });
 			}
 			return false;
 		}
-
-		void pair() {
-			if (bvh) {
-				bvh->aabb_query(instance->transformed_aabb, *this);
-			}
-			if (bvh2) {
-				bvh2->aabb_query(instance->transformed_aabb, *this);
-			}
-			while (instance->pairs.first()) {
-				InstancePair *pair = instance->pairs.first()->self();
-				Instance *other_instance = instance == pair->a ? pair->b : pair->a;
-				if (other_instance->pair_check != pair_pass) {
-					//unpaired
-					_instance_unpair(instance, other_instance);
-				} else {
-					//kept
-					other_instance->pair_check = 0; // if kept, then put pair check to zero, so we can distinguish with the newly added ones
-				}
-
-				pair_allocator->free(pair);
-			}
-			while (pairs_found.first()) {
-				InstancePair *pair = pairs_found.first()->self();
-				pairs_found.remove(pairs_found.first());
-
-				if (pair->b->pair_check == pair_pass) {
-					//paired
-					_instance_pair(instance, pair->b);
-				}
-				pair->a->pairs.add(&pair->list_a);
-				pair->b->pairs.add(&pair->list_b);
-			}
-		}
 	};
+
+	struct PairChunk {
+		uint32_t from = 0;
+		uint32_t to = 0;
+		LocalVector<PairChange> changes;
+	};
+
+	mutable bool pair_batching = false; // update_dirty_instances() collects what to pair in pair_pending.
+	mutable LocalVector<Instance *> pair_pending;
+	mutable LocalVector<PairChunk> pair_chunks;
+	mutable LocalVector<PairMarks> pair_marks; // One per worker thread, and the calling thread's last.
+	mutable LocalVector<PairChange> pair_changes;
+
+	void _find_pair_changes(Instance *p_instance, PairMarks &r_marks, LocalVector<PairChange> &r_changes) const;
+	void _apply_pair_changes(const LocalVector<PairChange> &p_changes) const;
+	void _find_pair_changes_threaded(uint32_t p_chunk, void *p_userdata);
+	void _pair_pending() const;
+	void _validate_pairs(const Instance *p_instance) const;
 
 	mutable HashSet<Instance *> heightfield_particle_colliders_update_list;
 
@@ -1390,6 +1391,7 @@ public:
 	_FORCE_INLINE_ void _update_instance_aabb(Instance *p_instance) const;
 	_FORCE_INLINE_ void _update_dirty_instance(Instance *p_instance) const;
 	_FORCE_INLINE_ void _update_instance_lightmap_captures(Instance *p_instance) const;
+	void _update_dirty_instance_list() const;
 	void _unpair_instance(Instance *p_instance);
 
 	void _light_instance_setup_directional_shadow(int p_shadow_index, Instance *p_instance, const Transform3D p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, bool p_cam_vaspect);

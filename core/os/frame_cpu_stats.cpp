@@ -88,6 +88,7 @@ const char *part_names[FrameCpuStats::PART_MAX] = {
 	"indexers",
 	"scene_render",
 	"dirty_instances",
+	"pairing",
 	"globals",
 	"materials",
 	"multimeshes",
@@ -100,6 +101,7 @@ const char *part_names[FrameCpuStats::PART_MAX] = {
 
 const char *count_names[FrameCpuStats::COUNT_MAX] = {
 	"instances",
+	"pair_changes",
 	"aabb",
 	"dependencies",
 	"set_transform",

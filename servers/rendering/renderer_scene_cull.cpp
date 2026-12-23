@@ -1241,10 +1241,10 @@ void RendererSceneCull::instance_set_layer_mask(RID p_instance, uint32_t p_mask)
 	}
 	const uint32_t old_mask = instance->layer_mask;
 
-	// Particles always need to be unpaired. Geometry may need to be unpaired, but only if lights or decals use pairing.
-	// Needs to happen before layer mask changes so we can avoid attempting to unpair something that was never paired.
-	if (instance->base_type == RSE::INSTANCE_PARTICLES ||
-			(((geometry_instance_pair_mask & (1 << RSE::INSTANCE_LIGHT)) || (geometry_instance_pair_mask & (1 << RSE::INSTANCE_DECAL))) && ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK))) {
+	// Needs to happen before layer mask changes so we can avoid attempting to unpair something that was never paired:
+	// lights and decals pair by layer whatever the renderer uses pairs for. Kept pairs stayed with the old layers', and a
+	// light freed later was still listed by the geometry it had been paired with.
+	if ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) {
 		_unpair_instance(instance);
 		singleton->_instance_queue_update(instance, false, false);
 	}
@@ -2481,58 +2481,212 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 		vd.record_slack = _visibility_record_slack(p_instance);
 	}
 
-	//move instance and repair
-	pair_pass++;
+	// Whether it is a base type a batch pairs: one whose partners find it as it finds them.
+	const uint32_t batched_types = RSE::INSTANCE_GEOMETRY_MASK | (1 << RSE::INSTANCE_LIGHT) | (1 << RSE::INSTANCE_REFLECTION_PROBE) | (1 << RSE::INSTANCE_DECAL);
+	if (pair_batching && (batched_types & (1 << p_instance->base_type))) {
+		if (!p_instance->pair_batched) {
+			p_instance->pair_batched = true;
+			pair_pending.push_back(p_instance);
+		}
+	} else {
+		pair_changes.clear();
+		_find_pair_changes(p_instance, pair_marks[pair_marks.size() - 1], pair_changes);
+		_apply_pair_changes(pair_changes);
+	}
 
-	PairInstances pair;
+	p_instance->prev_transformed_aabb = p_instance->transformed_aabb;
+}
 
-	pair.instance = p_instance;
-	pair.pair_allocator = &pair_allocator;
-	pair.pair_pass = pair_pass;
-	pair.pair_mask = 0;
+void RendererSceneCull::_find_pair_changes(Instance *p_instance, PairMarks &r_marks, LocalVector<PairChange> &r_changes) const {
+	PairQuery query;
+	query.instance = p_instance;
+	query.marks = &r_marks;
+	query.changes = &r_changes;
 
 	if ((1 << p_instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) {
-		pair.pair_mask |= 1 << RSE::INSTANCE_LIGHT;
-		pair.pair_mask |= 1 << RSE::INSTANCE_VOXEL_GI;
-		pair.pair_mask |= 1 << RSE::INSTANCE_LIGHTMAP;
+		query.mask |= 1 << RSE::INSTANCE_LIGHT;
+		query.mask |= 1 << RSE::INSTANCE_VOXEL_GI;
+		query.mask |= 1 << RSE::INSTANCE_LIGHTMAP;
 		if (p_instance->base_type == RSE::INSTANCE_PARTICLES) {
-			pair.pair_mask |= 1 << RSE::INSTANCE_PARTICLES_COLLISION;
+			query.mask |= 1 << RSE::INSTANCE_PARTICLES_COLLISION;
 		}
 
-		pair.pair_mask |= geometry_instance_pair_mask;
+		query.mask |= geometry_instance_pair_mask;
 
-		pair.bvh2 = &p_instance->scenario->indexers[Scenario::INDEXER_VOLUMES];
+		query.bvh2 = &p_instance->scenario->indexers[Scenario::INDEXER_VOLUMES];
 	} else if (p_instance->base_type == RSE::INSTANCE_LIGHT) {
-		pair.pair_mask |= RSE::INSTANCE_GEOMETRY_MASK;
-		pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
+		query.mask |= RSE::INSTANCE_GEOMETRY_MASK;
+		query.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
 
 		RSE::LightBakeMode bake_mode = RSG::light_storage->light_get_bake_mode(p_instance->base);
 		if (bake_mode == RSE::LIGHT_BAKE_STATIC || bake_mode == RSE::LIGHT_BAKE_DYNAMIC) {
-			pair.pair_mask |= (1 << RSE::INSTANCE_VOXEL_GI);
-			pair.bvh2 = &p_instance->scenario->indexers[Scenario::INDEXER_VOLUMES];
+			query.mask |= (1 << RSE::INSTANCE_VOXEL_GI);
+			query.bvh2 = &p_instance->scenario->indexers[Scenario::INDEXER_VOLUMES];
 		}
 	} else if (p_instance->base_type == RSE::INSTANCE_LIGHTMAP) {
-		pair.pair_mask = RSE::INSTANCE_GEOMETRY_MASK;
-		pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
+		query.mask = RSE::INSTANCE_GEOMETRY_MASK;
+		query.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
 	} else if (geometry_instance_pair_mask & (1 << RSE::INSTANCE_REFLECTION_PROBE) && (p_instance->base_type == RSE::INSTANCE_REFLECTION_PROBE)) {
-		pair.pair_mask = RSE::INSTANCE_GEOMETRY_MASK;
-		pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
+		query.mask = RSE::INSTANCE_GEOMETRY_MASK;
+		query.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
 	} else if (geometry_instance_pair_mask & (1 << RSE::INSTANCE_DECAL) && (p_instance->base_type == RSE::INSTANCE_DECAL)) {
-		pair.pair_mask = RSE::INSTANCE_GEOMETRY_MASK;
-		pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
+		query.mask = RSE::INSTANCE_GEOMETRY_MASK;
+		query.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
 	} else if (p_instance->base_type == RSE::INSTANCE_PARTICLES_COLLISION) {
-		pair.pair_mask = (1 << RSE::INSTANCE_PARTICLES);
-		pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
+		query.mask = (1 << RSE::INSTANCE_PARTICLES);
+		query.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
 	} else if (p_instance->base_type == RSE::INSTANCE_VOXEL_GI) {
 		//lights and geometries
-		pair.pair_mask = RSE::INSTANCE_GEOMETRY_MASK | (1 << RSE::INSTANCE_LIGHT);
-		pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
-		pair.bvh2 = &p_instance->scenario->indexers[Scenario::INDEXER_VOLUMES];
+		query.mask = RSE::INSTANCE_GEOMETRY_MASK | (1 << RSE::INSTANCE_LIGHT);
+		query.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
+		query.bvh2 = &p_instance->scenario->indexers[Scenario::INDEXER_VOLUMES];
 	}
 
-	pair.pair();
+	if (r_marks.marks.size() < p_instance->scenario->instance_data.size()) {
+		r_marks.marks.resize_initialized(p_instance->scenario->instance_data.size());
+	}
+	r_marks.epoch++;
+	if (unlikely(r_marks.epoch == 0)) { // Wrapped: marks of the last round would count again.
+		memset(r_marks.marks.ptr(), 0, r_marks.marks.size() * sizeof(uint32_t));
+		r_marks.epoch = 1;
+	}
 
-	p_instance->prev_transformed_aabb = p_instance->transformed_aabb;
+	for (SelfList<InstancePair> *E = p_instance->pairs.first(); E; E = E->next()) {
+		InstancePair *pair = E->self();
+		Instance *other = pair->a == p_instance ? pair->b : pair->a;
+		if (query.left_to_other(other)) {
+			continue;
+		}
+		if (query.meets(other)) {
+			r_marks.marks[other->array_index] = r_marks.epoch;
+		} else {
+			r_changes.push_back({ p_instance, other, pair });
+		}
+	}
+
+	if (query.bvh) {
+		query.bvh->aabb_query(p_instance->transformed_aabb, query);
+	}
+	if (query.bvh2) {
+		query.bvh2->aabb_query(p_instance->transformed_aabb, query);
+	}
+}
+
+void RendererSceneCull::_apply_pair_changes(const LocalVector<PairChange> &p_changes) const {
+	for (const PairChange &change : p_changes) {
+		if (change.lost) {
+			_instance_unpair(change.instance, change.other);
+			pair_allocator.free(change.lost); // Leaves both lists.
+		} else {
+			InstancePair *pair = pair_allocator.alloc();
+			pair->a = change.instance;
+			pair->b = change.other;
+			change.instance->pairs.add(&pair->list_a);
+			change.other->pairs.add(&pair->list_b);
+			_instance_pair(change.instance, change.other);
+		}
+	}
+}
+
+void RendererSceneCull::_find_pair_changes_threaded(uint32_t p_chunk, void *p_userdata) {
+	const int thread = WorkerThreadPool::get_singleton()->get_thread_index();
+	PairMarks &marks = pair_marks[thread < 0 ? pair_marks.size() - 1 : uint32_t(thread)];
+	PairChunk &chunk = pair_chunks[p_chunk];
+	for (uint32_t i = chunk.from; i < chunk.to; i++) {
+		Instance *instance = pair_pending[i];
+		if (instance->indexer_id.is_valid()) { // Not taken out again since it was queued.
+			_find_pair_changes(instance, marks, chunk.changes);
+		}
+	}
+}
+
+// Pairs the instances update_dirty_instances() updated, once every one of them is where it belongs in the trees.
+void RendererSceneCull::_pair_pending() const {
+	if (pair_pending.is_empty()) {
+		return;
+	}
+	FRAME_CPU_SCOPE(SETUP_PAIRING);
+	// A light looks through many times what a mesh does.
+	constexpr uint32_t CHUNK_WEIGHT = 48;
+	constexpr uint32_t VOLUME_WEIGHT = 16;
+	// Fewer take less time than waking the threads.
+	constexpr uint32_t THREADED_MINIMUM_WEIGHT = CHUNK_WEIGHT * 8;
+	uint32_t chunk_count = 0;
+	uint32_t weight = CHUNK_WEIGHT;
+	uint32_t total_weight = 0;
+	for (uint32_t i = 0; i < pair_pending.size(); i++) {
+		if (weight >= CHUNK_WEIGHT) {
+			if (pair_chunks.size() == chunk_count) {
+				pair_chunks.push_back(PairChunk());
+			}
+			pair_chunks[chunk_count].from = i;
+			pair_chunks[chunk_count].changes.clear();
+			chunk_count++;
+			weight = 0;
+		}
+		const uint32_t w = ((1 << pair_pending[i]->base_type) & RSE::INSTANCE_GEOMETRY_MASK) ? 1 : VOLUME_WEIGHT;
+		weight += w;
+		total_weight += w;
+		pair_chunks[chunk_count - 1].to = i + 1;
+	}
+
+	RendererSceneCull *self = const_cast<RendererSceneCull *>(this);
+	if (total_weight >= THREADED_MINIMUM_WEIGHT) {
+		WorkerThreadPool::GroupID group_task = WorkerThreadPool::get_singleton()->add_template_group_task(self, &RendererSceneCull::_find_pair_changes_threaded, (void *)nullptr, chunk_count, -1, true, SNAME("PairInstances"));
+		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group_task);
+	} else {
+		for (uint32_t i = 0; i < chunk_count; i++) {
+			self->_find_pair_changes_threaded(i, nullptr);
+		}
+	}
+
+	for (uint32_t i = 0; i < chunk_count; i++) {
+		FrameCpuStats::count(FrameCpuStats::DIRTY_PAIR_CHANGES, pair_chunks[i].changes.size());
+		_apply_pair_changes(pair_chunks[i].changes);
+	}
+	for (Instance *instance : pair_pending) {
+		instance->pair_batched = false;
+	}
+
+	// BERLENGA_PAIR_VALIDATE=1: every pair of the instances just paired is held against all instances of the scenario.
+	static const bool validate = OS::get_singleton()->get_environment("BERLENGA_PAIR_VALIDATE").to_int() != 0;
+	if (unlikely(validate)) {
+		for (const Instance *instance : pair_pending) {
+			if (instance->indexer_id.is_valid()) {
+				_validate_pairs(instance);
+			}
+		}
+		static uint64_t validated = 0;
+		validated += pair_pending.size();
+		if (validated >= 10000) {
+			print_line(vformat("PAIR_VALIDATE %d instances checked", validated));
+			validated = 0;
+		}
+	}
+	pair_pending.clear();
+}
+
+void RendererSceneCull::_validate_pairs(const Instance *p_instance) const {
+	HashSet<const Instance *> held;
+	for (const SelfList<InstancePair> *E = p_instance->pairs.first(); E; E = E->next()) {
+		const Instance *other = E->self()->a == p_instance ? E->self()->b : E->self()->a;
+		if (held.has(other)) {
+			ERR_PRINT(vformat("PAIR_MISMATCH: instance %d is paired twice with instance %d.", p_instance->array_index, other->array_index));
+		}
+		held.insert(other);
+	}
+	const uint32_t volumes = (1 << RSE::INSTANCE_LIGHT) | (geometry_instance_pair_mask & ((1 << RSE::INSTANCE_REFLECTION_PROBE) | (1 << RSE::INSTANCE_DECAL)));
+	const bool geometry = (1 << p_instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK;
+	const uint32_t mask = geometry ? volumes : ((1 << p_instance->base_type) & volumes ? uint32_t(RSE::INSTANCE_GEOMETRY_MASK) : 0u);
+	for (uint64_t i = 0; i < p_instance->scenario->instance_data.size(); i++) {
+		const Instance *other = p_instance->scenario->instance_data[i].instance;
+		if (other == p_instance || !(mask & (1 << other->base_type))) {
+			continue; // The other kinds (voxel GI, lightmaps, particle colliders) are not held against anything.
+		}
+		if (p_instance->transformed_aabb.intersects(other->transformed_aabb) != held.has(other)) {
+			ERR_PRINT(vformat("PAIR_MISMATCH: instance %d %s instance %d.", p_instance->array_index, held.has(other) ? "is still paired with" : "misses", other->array_index));
+		}
+	}
 }
 
 void RendererSceneCull::_unpair_instance(Instance *p_instance) {
@@ -6425,7 +6579,7 @@ static const char *_frame_cpu_instance_type_name(int p_type) {
 	return p_type >= 0 && p_type < RSE::INSTANCE_MAX ? names[p_type] : "other";
 }
 
-void RendererSceneCull::update_dirty_instances() const {
+void RendererSceneCull::_update_dirty_instance_list() const {
 	if (unlikely(FrameCpuStats::enabled())) {
 		FrameCpuStats::base_type_name = &_frame_cpu_instance_type_name;
 		// Frame CPU split (BERLENGA_FRAME_CPU_STATS): each instance's cost, by base type and owner node.
@@ -6451,6 +6605,16 @@ void RendererSceneCull::update_dirty_instances() const {
 	}
 	while (_instance_update_list.first()) {
 		_update_dirty_instance(_instance_update_list.first()->self());
+	}
+}
+
+void RendererSceneCull::update_dirty_instances() const {
+	// Pairing may queue instances again (lightmap captures).
+	while (_instance_update_list.first()) {
+		pair_batching = true;
+		_update_dirty_instance_list();
+		pair_batching = false;
+		_pair_pending();
 	}
 
 	// Update dirty resources after dirty instances as instance updates may affect resources.
@@ -6643,6 +6807,7 @@ RendererSceneCull::RendererSceneCull() {
 
 	scene_cull_result.init(&rid_cull_page_pool, &geometry_instance_cull_page_pool, &instance_cull_page_pool);
 	scene_cull_result_threads.resize(WorkerThreadPool::get_singleton()->get_thread_count());
+	pair_marks.resize(WorkerThreadPool::get_singleton()->get_thread_count() + 1);
 	for (InstanceCullResult &thread : scene_cull_result_threads) {
 		thread.init(&rid_cull_page_pool, &geometry_instance_cull_page_pool, &instance_cull_page_pool);
 	}
