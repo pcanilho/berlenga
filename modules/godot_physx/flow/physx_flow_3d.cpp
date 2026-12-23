@@ -1481,11 +1481,13 @@ void PhysXFlow3D::_step(double p_delta) {
 	unseen = unseen_interval > 0.0f && !want_readback && !Engine::get_singleton()->is_editor_hint() && emitters.size() == unseen_emitters && seen_frame.get() + 2 < (uint64_t)Engine::get_singleton()->get_frames_drawn();
 	unseen_time += p_delta;
 	if (unseen && unseen_time < unseen_interval) {
+		transient_solids.clear(); // one frame's: the next one brings its own
 		return;
 	}
 	// A STEP RATE: the frames between two steps draw the gas of the last one. A new emitter steps at once.
 	const int step_rate = GLOBAL_GET_CACHED(int, "physics/physx_3d/flow/max_steps_per_second");
 	if (step_rate > 0 && emitters.size() == unseen_emitters && unseen_time < 1.0 / step_rate - 1e-3) {
+		transient_solids.clear();
 		return;
 	}
 	p_delta = unseen_time;
