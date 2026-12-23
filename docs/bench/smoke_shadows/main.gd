@@ -12,11 +12,15 @@ extends Node3D
 #   --density=F       transmittance_shadow_density on every column (default 1.0)
 #   --res=WxH         window size (default 1920x1080)
 #   --out=path.png    stills as path_<shot>.png
-# Prints SMOKE_SHADOW shot NAME frame F ms gpu G ms pass P ms, one line per shot. Run with --fixed-fps 60 off for
-# timing (vsync off); RD_MEMORY_REPORT=1 adds the memory report.
+#   --local           the particles in local coordinates: the shadows must match the default's (world coordinates)
+#   --moving          the smoke keeps rising. Without it the columns freeze once grown, so every shot sees the same smoke
+# Prints SMOKE_SHADOW shot NAME frame F ms cpu C ms gpu G ms pass P ms, one line per shot (cpu: render thread and frame
+# setup). Vsync and the frame cap are off. RD_MEMORY_REPORT=N prints the memory report every N frames: use 600 or more
+# here, a report every frame is some 70 console lines a frame and lands in the frame time.
 
 var kv := {}
 var cam: Camera3D
+var emitters: Array[GPUParticles3D] = []
 
 const MODES := {"off": 0, "one": 1, "fourier": 2}
 
@@ -62,6 +66,8 @@ func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		var p: PackedStringArray = a.trim_prefix("--").split("=", true, 1)
 		kv[p[0]] = p[1] if p.size() > 1 else "1"
+	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
+	Engine.max_fps = 0
 	var res: PackedStringArray = String(kv.get("res", "1920x1080")).split("x")
 	get_window().size = Vector2i(int(res[0]), int(res[1]))
 
@@ -104,6 +110,7 @@ func _ready() -> void:
 		gp.use_fixed_seed = true
 		gp.seed = 11 + i
 		gp.preprocess = 6.0
+		gp.local_coords = kv.has("local")
 		gp.visibility_aabb = AABB(Vector3(-8, -1, -8), Vector3(16, 30, 16))
 		gp.position = Vector3(-21 + i * (42.0 / maxf(plumes - 1, 1)), 0.3, rng.randf_range(-3, 3))
 		gp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -121,6 +128,7 @@ func _ready() -> void:
 		gp.process_material = ppm
 		gp.draw_pass_1 = quad
 		add_child(gp)
+		emitters.append(gp)
 
 	for i in int(kv.get("mm-plumes", "4")):
 		var mm := MultiMesh.new()
@@ -158,6 +166,11 @@ func _run() -> void:
 	var defaults := {}
 	for key in ["mode", "size", "max_distance"]:
 		defaults[key] = ProjectSettings.get_setting(base + key)
+	for f in 4:
+		await RenderingServer.frame_post_draw # the preprocess grows the columns in the first drawn frames
+	if not kv.has("moving"):
+		for gp in emitters:
+			gp.speed_scale = 0.0
 	for shot in shots:
 		var parts := shot.split(":", true, 1)
 		var shot_name := parts[0]
@@ -172,13 +185,15 @@ func _run() -> void:
 			await RenderingServer.frame_post_draw
 		var t0 := Time.get_ticks_usec()
 		var gpu := 0.0
+		var cpu := 0.0
 		var pass_ms := 0.0
 		for f in time_frames:
 			await RenderingServer.frame_post_draw
 			gpu += RenderingServer.viewport_get_measured_render_time_gpu(vp)
+			cpu += RenderingServer.viewport_get_measured_render_time_cpu(vp) + RenderingServer.get_frame_setup_time_cpu()
 			pass_ms += _pass_ms()
 		var n := maxf(time_frames, 1)
-		print("SMOKE_SHADOW shot %s frame %.3f ms gpu %.3f ms pass %.3f ms" % [shot_name, (Time.get_ticks_usec() - t0) / 1000.0 / n, gpu / n, pass_ms / n])
+		print("SMOKE_SHADOW shot %s frame %.3f ms cpu %.3f ms gpu %.3f ms pass %.3f ms" % [shot_name, (Time.get_ticks_usec() - t0) / 1000.0 / n, cpu / n, gpu / n, pass_ms / n])
 		if kv.has("out"):
 			var path := String(kv["out"]).get_basename() + "_" + shot_name + ".png"
 			var err := get_viewport().get_texture().get_image().save_png(path)

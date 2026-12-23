@@ -3545,7 +3545,7 @@
 			How far from the camera, in metres, the smoke shadow map reaches: it covers twice this distance across, around the camera, along the first directional light with shadows.
 		</member>
 		<member name="rendering/lights_and_shadows/smoke_shadows/mode" type="int" setter="" getter="" default="0">
-			Soft shadows from particle smoke onto the scene and onto the smoke itself, from the instances with a [member GeometryInstance3D.transmittance_shadow_density], for the first directional light with shadows (Forward+ and Mobile). [b]One Layer[/b] stores the smoke's optical depth and its spread along the light per texel: cheap, and right for surfaces in front of or behind the smoke. [b]Fourier[/b] stores the optical depth along the light as a short Fourier series (Fourier opacity mapping) in a second texture: better for surfaces inside the smoke, including the smoke's own shading.
+			Soft shadows from particle smoke onto the scene and onto the smoke itself, from the instances with a [member GeometryInstance3D.transmittance_shadow_density], for the first directional light with shadows (Forward+ and Mobile). [b]One Layer[/b] stores the smoke's optical depth and where it starts and lies along the light per texel (a Beer shadow map): cheap, and right for surfaces in front of or behind the smoke. [b]Fourier[/b] stores the optical depth along the light as a short Fourier series (Fourier opacity mapping) in a second texture: better for surfaces inside the smoke, including the smoke's own shading.
 		</member>
 		<member name="rendering/lights_and_shadows/smoke_shadows/size" type="int" setter="" getter="" default="512">
 			The smoke shadow map's width and height in texels.
