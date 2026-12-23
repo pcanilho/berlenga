@@ -29,7 +29,8 @@
 #                       shader, fog, MSAA, SSAO, SDFGI), failing on any shader, uniform or render graph error, and on a
 #                       Mobile still that is mostly black or far from the Forward+ one (tools/mobile_smoke_compare.py);
 #                       then docs/bench/displaced_lod: surfaces a material raises keep every triangle under the cluster
-#                       LOD and the raster pages; then docs/bench/material_switches on the three renderers: every StandardMaterial3D switch
+#                       LOD and the raster pages; then docs/bench/dice: a displaced MultiMesh diced from coarse copies
+#                       matches dense ones; then docs/bench/material_switches on the three renderers: every StandardMaterial3D switch
 #                       flipped, failing on any shader error
 #   memory   (~12 min)  one lavapipe launch of docs/bench/grass path traced (wind, 160x90, 120 frames) with
 #                       RD_MEMORY_REPORT; tools/vram_gate.py fails when any memory category grows in 3 samples in a row
@@ -459,7 +460,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 fi
 
 if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/terrain_shader_smoke/project.godot ]; then
-	echo "== smoke: terrain ground shader with every overlay scan (lavapipe)"
+	echo "== smoke: terrain ground shader with every overlay scan and surface slot (lavapipe)"
 	# 21 Dec: tm_ov_snow's call missed the scans' new relief argument; any terrain with a snow scan failed to compile, and
 	# only the 4090 prep found it. Every overlay's function is now generated and called here.
 	BAD_TM='SCRIPT ERROR|SHADER ERROR|Shader compilation failed|Program crashed|Segmentation fault|Aborted'
@@ -487,6 +488,23 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 		result FAIL "smoke displaced LOD (rc=$rc; see $OUT/smoke_displaced_lod.log)"
 	else
 		result PASS "smoke displaced LOD (raised surfaces whole, by clusters and from pages)"
+	fi
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/dice/project.godot ]; then
+	echo "== smoke: diced copies of a displaced MultiMesh against dense ones (lavapipe)"
+	# 144 copies, past the count the GPU cull takes: 23 Dec, the cull's list was read by record and most copies vanished.
+	bench_snapshot docs/bench/dice
+	d_rc=0
+	for d in "coarse|--coarse" "dense|--sub=63"; do
+		launch_watched 600 300 "$OUT/smoke_dice_${d%%|*}.log" 'SCRIPT ERROR|SHADER ERROR|Program crashed|Segmentation fault|Aborted' "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/dice \
+			--rendering-driver vulkan --audio-driver Dummy --fixed-fps 30 --resolution 480x270 -- --mm=12 --spacing --frames=30 "${d#*|}" --out="$OUT/dice_${d%%|*}_mm.png" || d_rc=$?
+	done
+	bench_restore docs/bench/dice
+	if [ $d_rc -eq 0 ] && python3 tools/mobile_smoke_compare.py "$OUT/dice_coarse" "$OUT/dice_dense" mm --min-psnr 28; then
+		result PASS "smoke diced copies (coarse copies diced match dense ones)"
+	else
+		result FAIL "smoke diced copies (rc=$d_rc; see $OUT/smoke_dice_*.log, $OUT/dice_*_mm.png)"
 	fi
 fi
 
