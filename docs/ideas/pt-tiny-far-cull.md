@@ -2,7 +2,9 @@
 
 Status: on by default since 23 Dec (`rendering/pathtracing/tiny_far_cull`). 4090, 2560x1440 at 0.75: valley PT GPU time
 80.0 ms against 89.5-90.4 off (five off shots); meadow PT 44.5 / 44.7 ms against 44.3-44.9, no difference. Those runs measured the wrong size for some entries (next
-section), so the valley's gain has to be measured again.
+section), so that gain doesn't count. Counted on the 4090 with
+the fix (23 Dec): the valley moves 1 of about 3,400 entries to the lane and the meadow 0 of 30,023, so neither gains or loses; the open world
+bench moves 9,259 of 11,761. It pays only where many small objects stand far away as entries of their own.
 
 ## Fixed 23 Dec: merged copies counted as one copy
 
