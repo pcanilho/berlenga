@@ -843,6 +843,10 @@ public:
 	// Renderers that draw this instance's shadow while its cast shadows setting is not off.
 	virtual void instance_geometry_set_shadow_renderers(RID p_instance, BitField<RSE::ShadowRenderer> p_renderers) = 0;
 	virtual void instance_geometry_set_rt_blas_update(RID p_instance, RSE::RTBlasUpdate p_update) = 0;
+	// For geometry a simulation places in its vertex shader: how far its points have moved in all, in metres, in the
+	// instance's own space; negative: unknown. The path tracer then leaves it alone while it is still, and never traces
+	// its mesh unplaced: its first capture and build don't wait for the budgets.
+	virtual void instance_geometry_set_rt_travel(RID p_instance, double p_metres) = 0;
 	virtual void instance_set_rt_rest_variants(RID p_instance, const TypedArray<RID> &p_variants) = 0;
 	virtual void instance_geometry_set_material_override(RID p_instance, RID p_material) = 0;
 	virtual void instance_geometry_set_material_overlay(RID p_instance, RID p_material) = 0;
@@ -1074,6 +1078,7 @@ public:
 	// Why the last drawn frame may differ from a fully converged one; empty when output is final.
 	virtual BitField<RSE::RenderingNotReadyReason> get_rendering_not_ready_reasons() = 0;
 	// Kept for projects written against the fork before the NVIDIA base had get_rendering_not_ready_reasons().
+	Dictionary get_perf_feature_counters() const;
 	bool is_pathtracing_ready() { return get_rendering_not_ready_reasons().is_empty(); }
 
 	virtual String get_video_adapter_name() const = 0;

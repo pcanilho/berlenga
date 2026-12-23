@@ -81,7 +81,7 @@ struct RTSchedulerStats {
 	uint32_t unbuilt = 0;
 	uint32_t overdue = 0;
 	uint32_t measured_rebuilds = 0; // Subset of builds: rebuilt as their measured bounds grew (their AABB didn't).
-	uint32_t oversized_builds = 0; // Subset of builds: rebuild-only items larger than the build budget, at most one a frame; their triangles are not in build_triangles.
+	uint32_t oversized_builds = 0; // Subset of builds: rebuild-only items larger than the build budget, at most one a frame besides those that had none; their triangles are not in build_triangles.
 	uint32_t every_frame = 0; // Updated outside the budgets (RTSchedulerItem::every_frame); not in builds or refits.
 
 	uint32_t get_updated() const { return builds + refits; }
@@ -99,6 +99,7 @@ class RTDynamicScheduler {
 	LocalVector<uint16_t> slot_rebuild_countdown;
 	LocalVector<Vector3> slot_last_center;
 	LocalVector<Vector3> slot_last_size;
+	LocalVector<double> slot_last_travel;
 	LocalVector<float> slot_build_area; // Bounds' surface area at the last rebuild.
 	// Measured bounds (apply_measured_area): bumped on every rebuild, so late measurements of older builds are dropped.
 	LocalVector<uint32_t> slot_build_serial;
@@ -124,9 +125,11 @@ class RTDynamicScheduler {
 	LocalVector<Candidate> optional;
 	void _ensure_slot(uint32_t p_slot);
 	bool _has_history(const RTSchedulerItem &p_item) const;
-	bool _try_rebuild(const RTSchedulerItem &p_item, bool p_ignore_triangle_budget);
+	bool _try_rebuild(const RTSchedulerItem &p_item, bool p_ignore_triangle_budget, bool p_needed = false);
 	bool _try_refit(const RTSchedulerItem &p_item);
 	bool _is_oversized_rebuild(const RTSchedulerItem &p_item) const;
+	bool _is_still(const RTSchedulerItem &p_item) const;
+	float _lag_pixels(const RTSchedulerItem &p_item, const RTSchedulerFrameContext &p_frame) const;
 	bool _oversized_rebuild_due(const RTSchedulerItem &p_item, const RTSchedulerFrameContext &p_frame) const;
 	bool _bounds_grew(const RTSchedulerItem &p_item, bool &r_measured) const;
 	RTSchedulerAction _try_update(const RTSchedulerItem &p_item, uint32_t p_interval);

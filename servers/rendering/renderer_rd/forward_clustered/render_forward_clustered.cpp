@@ -31,6 +31,7 @@
 #include "render_forward_clustered.h"
 
 #include "core/config/project_settings.h"
+#include "core/object/callable_mp.h"
 #include "core/os/frame_cpu_stats.h"
 #include "core/os/os.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
@@ -42,6 +43,7 @@
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_device.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server_default.h"
 #include "servers/rendering/storage/ltc_lut.gen.h"
 
@@ -4169,6 +4171,34 @@ bool RenderForwardClustered::supports_multimesh_record_ranges(uint32_t p_view_co
 	return p_view_count == 1 && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_culling");
 }
 
+// The last render's culling for RenderingServer.get_perf_feature_counters(). How many records the GPU kept is copied back
+// only for the frame after the counters were read, without a stall.
+void RenderForwardClustered::_mm_cull_perf_features() {
+	const MultiMeshCull &c = mm_cull;
+	int64_t records = 0;
+	for (uint32_t i = 0; i < c.jobs_dispatched; i++) {
+		records += c.jobs[i].count;
+	}
+	perf_feature_set(PERF_CULL_RECORDS, records);
+	perf_feature_set(PERF_CULL_JOBS, c.jobs_dispatched);
+	perf_feature_set(PERF_CULL_UNCUT, c.uncut_draws);
+	perf_feature_set(PERF_CLUSTER_JOBS, c.cluster_jobs_dispatched);
+	perf_feature_set(PERF_PREPASS_TWO_PHASE, c.two_phase_ran);
+	perf_feature_set(PERF_VISIBLE_RECORD_FILTER, c.visible_filter_jobs);
+	if (c.jobs_dispatched > 0 && perf_feature_take_readback(PERF_READBACK_CULL)) {
+		RD::get_singleton()->buffer_get_data_async(c.counter_buffer, callable_mp_static(&RenderForwardClustered::_mm_cull_counts_read), 0, c.jobs_dispatched * MM_CULL_MAX_BANDS * sizeof(uint32_t));
+	}
+}
+
+void RenderForwardClustered::_mm_cull_counts_read(const Vector<uint8_t> &p_data) {
+	const uint32_t *counts = reinterpret_cast<const uint32_t *>(p_data.ptr());
+	int64_t drawn = 0;
+	for (int64_t i = 0; i < p_data.size() / int64_t(sizeof(uint32_t)); i++) {
+		drawn += counts[i];
+	}
+	perf_feature_set(PERF_CULL_RECORDS_DRAWN, drawn);
+}
+
 void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 	page_raster = _mesh_pages_supported() ? RendererRD::MeshStorage::get_singleton()->get_geometry_page_raster() : nullptr;
 	if (page_raster) {
@@ -4181,6 +4211,7 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 	// As RendererSceneCull::_render_scene() decides visibility_record_ranges.
 	c.record_ranges = p_render_data && p_render_data->scene_data && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_visibility_range") && supports_multimesh_record_ranges(p_render_data->scene_data->view_count) && p_render_data->reflection_probe.is_null() && !pathtracing_is_used(p_render_data->environment, p_render_data->viewport);
 	c.view_valid = false;
+	_mm_cull_perf_features();
 	// BERLENGA_MM_CULL_STATS=1: what the last render's jobs kept (reads the counters back, so it stalls: benches only).
 	const bool stats = _mm_cull_stats_enabled();
 	if (stats && c.jobs_dispatched > 0) {
@@ -4324,6 +4355,7 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 	c.stat_command_view.clear();
 	c.stat_command_tris.clear();
 	c.stat_uncut.clear();
+	c.uncut_draws = 0;
 	c.stat_command_alpha.clear();
 	c.stat_views.clear();
 	c.stat_shadow_views = 0;
@@ -4686,6 +4718,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		return 0; // Not indexed.
 	}
 	if (!p_paged && !forced && !_mm_cull_worth_job(inst, index_count)) {
+		c.uncut_draws++;
 		if (_mm_cull_stats_enabled() && !c.stat_views.is_empty()) {
 			const uint32_t part_records = (inst->assembly & ASSEMBLY_PART_COUNT_MASK) ? assembly_thin_parts(inst->assembly, p_lod_index, mesh_storage->mesh_surface_get_shadow_only_lod_count(lod_surface)) : 1;
 			Pair<uint64_t, uint64_t> &uncut = c.stat_uncut[c.stat_views.size() - 1];
@@ -6353,6 +6386,9 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	// Stochastic texture filtering needs something to average its choices over frames: TAA or a temporal upscaler
 	// (FSR2, MetalFX temporal, DLSS, DLAA). Never in reflection probes, which keep one frame.
 	p_render_data->scene_data->stochastic_filtering = !is_reflection_probe && GLOBAL_GET_CACHED(bool, "rendering/textures/stochastic_filtering") && (rb->get_use_taa() || RSE::scaling_3d_mode_type(rb->get_scaling_3d_mode()) == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL);
+	if (!is_reflection_probe) {
+		perf_feature_set(PERF_STOCHASTIC_FILTERING, p_render_data->scene_data->stochastic_filtering);
+	}
 	p_render_data->scene_data->directional_light_count = 0;
 	p_render_data->scene_data->opaque_prepass_threshold = 0.99f;
 

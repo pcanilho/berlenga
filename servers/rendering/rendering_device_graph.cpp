@@ -32,6 +32,7 @@
 
 #include "core/config/engine.h"
 #include "core/os/os.h"
+#include "servers/rendering/rendering_perf_features.h"
 
 #define PRINT_RENDER_GRAPH 0
 #define FORCE_FULL_ACCESS_BITS 0
@@ -2575,6 +2576,16 @@ bool RenderingDeviceGraph::_record_planned_frame(LocalVector<RecordedCommandSort
 		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group);
 	}
 	replay_allows_split = true;
+
+	for (uint32_t g = 0; any_group && g < ASYNC_GROUP_MAX; g++) {
+		if (group_used[g]) {
+			const uint32_t first = fork_index[g] < level_count ? r_level_starts[fork_index[g]] : r_sorted_commands.size();
+			const uint32_t last = join_index[g] < level_count ? r_level_starts[join_index[g]] : r_sorted_commands.size();
+			perf_feature_add(PERF_ASYNC_GROUPS, 1);
+			perf_feature_add(PERF_ASYNC_BESIDE, last > first ? last - first : 0);
+			perf_feature_add(PERF_ASYNC_EARLY, (early_mask >> g) & 1u);
+		}
+	}
 
 	if (stats_logging) {
 		stats_planned_frames++;

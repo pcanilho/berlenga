@@ -141,6 +141,11 @@ void RenderGeometryInstanceBase::set_rt_rest_variant_source(bool p_source) {
 	rt_rest_variant_source = p_source;
 }
 
+// Only read when the instance's captures are scheduled, each frame: nothing cached depends on it.
+void RenderGeometryInstanceBase::set_rt_travel(double p_metres) {
+	rt_travel = p_metres;
+}
+
 void RenderGeometryInstanceBase::set_rt_blas_update(RSE::RTBlasUpdate p_update) {
 	bump_rt_generation();
 	rt_blas_update = p_update;

@@ -42,6 +42,7 @@
 #include "core/variant/variant.h"
 #include "servers/display/display_server.h"
 #include "servers/rendering/rendering_device.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server.h"
 
 // Helper macros for code outside of the rendering server, but that is
@@ -801,6 +802,8 @@ void TextureStreaming::_feedback_buffer_process(uint64_t p_ticks_msec) {
 
 	// Phase 3: Apply fitted mip levels and queue reloads on the I/O thread.
 	uint64_t memory = 0;
+	uint64_t full_memory = 0;
+	uint32_t streamed = 0;
 	for (uint32_t i = 0; i < fit_candidates.size(); i++) {
 		FitCandidate &candidate = fit_candidates[i];
 		StreamingState *state = candidate.state;
@@ -817,6 +820,8 @@ void TextureStreaming::_feedback_buffer_process(uint64_t p_ticks_msec) {
 		}
 
 		memory += state->get_bytes_at_mip(cur);
+		full_memory += state->get_bytes_at_mip(0);
+		streamed++;
 
 		// Queue a reload if the current mip still differs from fit_mip.
 		// Use candidate.target_mip directly — this thread is the sole writer of fit_mip.
@@ -829,6 +834,9 @@ void TextureStreaming::_feedback_buffer_process(uint64_t p_ticks_msec) {
 	}
 
 	texture_streaming_total_memory.store(memory, std::memory_order_relaxed);
+	perf_feature_set(PERF_TEXTURES_STREAMED, streamed);
+	perf_feature_set(PERF_TEXTURES_MB, memory >> 20);
+	perf_feature_set(PERF_TEXTURES_FULL_MB, full_memory >> 20);
 }
 
 void TextureStreaming::_texture_reload_thread_func(void *p_udata) {

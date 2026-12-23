@@ -54,6 +54,7 @@
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_billboard.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_rt_material_state.h"
 #include "servers/rendering/rendering_server_globals.h"
 #include "servers/rendering/storage/environment_storage.h"
@@ -2077,6 +2078,7 @@ void RenderRaytracing::_schedule_dynamic_items(const RenderDataRD *p_render_data
 			frame_context.pixels_per_metre = 0.5f * p_render_data->render_buffers->get_target_size().y * Math::abs(p_render_data->scene_data->cam_projection.columns[1][1]);
 		}
 		frame_context.orthogonal = p_render_data->scene_data->cam_orthogonal;
+		frame_context.delta = p_render_data->scene_data->time_step;
 	}
 	dynamic_scheduler.schedule(cpu_visibility_estimator, frame_context, dynamic_items, dynamic_actions);
 	const RTSchedulerStats &stats = dynamic_scheduler.get_stats();
@@ -2105,6 +2107,20 @@ void RenderRaytracing::_schedule_dynamic_items(const RenderDataRD *p_render_data
 		info[RSE::VIEWPORT_RENDER_INFO_RT_DYNAMIC_BUDGET_LIMITED] += stats.budget_limited - stats_before.budget_limited;
 	}
 	static const bool refit_log = OS::get_singleton()->get_environment("BERLENGA_PT_REFIT_LOG").to_int() != 0;
+	if (refit_log) {
+		// Strand hair and the like: which were updated, to see that a still one is left alone.
+		String updated;
+		uint32_t known = 0;
+		for (uint32_t i = 0; i < dynamic_items.size(); i++) {
+			known += dynamic_items[i].travel >= 0.0 ? 1 : 0;
+			if (dynamic_items[i].travel >= 0.0 && dynamic_actions[i] != RT_SCHEDULER_HOLD) {
+				updated += vformat(" %s slot %d%s (%d triangles, travel %.4f m)", dynamic_actions[i] == RT_SCHEDULER_REBUILD ? "rebuilt" : "refit", dynamic_items[i].slot, dynamic_items[i].needs_build ? " anew" : "", dynamic_items[i].triangle_count, dynamic_items[i].travel);
+			}
+		}
+		if (known > 0) {
+			print_line(vformat("PT_REFIT frame %d: of %d with a known travel:%s", frame_context.frame, known, updated.is_empty() ? String(" none updated") : updated));
+		}
+	}
 	if (refit_log && stats.measured_rebuilds > stats_before.measured_rebuilds) {
 		print_line(vformat("PT_REFIT frame %d: %d BLASes rebuilt as their measured bounds grew past dynamic_refit_area_ratio", frame_context.frame, stats.measured_rebuilds - stats_before.measured_rebuilds));
 	}
@@ -3228,6 +3244,11 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 		entry.prev_pos_vb_address = rd->buffer_get_device_address(entry.prev_pos_vb);
 		entry.prev_pos_vb_capacity = pos_size;
 		rd->set_resource_name(entry.prev_pos_vb, "RT deformed prev pos VB [" + itos(p_source.cache_key) + "]");
+		entry.prev_pos_seeded = false;
+	}
+
+	if (layout_changed) {
+		// A mesh of another size in buffers that are large enough: the old copy's positions belong to other vertices.
 		entry.prev_pos_seeded = false;
 	}
 
@@ -5677,6 +5698,31 @@ void RenderRaytracing::_apply_rest_live_counts() {
 	rest_live_readbacks.clear();
 }
 
+// RenderingServer.get_perf_feature_counters(): the cells of the sample in use, and those a path may end on
+// (raytracing_radiance_cache_inc.glsl: word 0 is the key, 1 the frame last written, 15 the mean's sample count).
+void RenderRaytracing::_radiance_cache_sample_read(const PackedByteArray &p_data) {
+	const uint32_t *words = reinterpret_cast<const uint32_t *>(p_data.ptr());
+	const uint32_t cells = p_data.size() / (16 * sizeof(uint32_t));
+	uint32_t newest = 0;
+	for (uint32_t i = 0; i < cells; i++) {
+		newest = MAX(newest, words[i * 16] != 0 ? words[i * 16 + 1] : 0u);
+	}
+	uint32_t used = 0;
+	uint32_t ready = 0;
+	for (uint32_t i = 0; i < cells; i++) {
+		const uint32_t *cell = words + i * 16;
+		if (cell[0] == 0 || newest - cell[1] >= 32) { // RT_RC_STALE
+			continue;
+		}
+		float samples;
+		memcpy(&samples, &cell[15], sizeof(float));
+		used++;
+		ready += samples >= 4.0f; // RT_RC_MIN_SAMPLES
+	}
+	perf_feature_set(PERF_RT_RADIANCE_CELLS_PERCENT, cells > 0 ? 100 * used / cells : 0);
+	perf_feature_set(PERF_RT_RADIANCE_READY_PERCENT, used > 0 ? 100 * ready / used : 0);
+}
+
 // Uploads this frame's rest variant and rest tile tables (_add_rest_variant_records) for the record pass and hits.
 void RenderRaytracing::_upload_rest_tables(RTViewportState *p_state) {
 	p_state->rest_tile_table_address = 0;
@@ -6681,6 +6727,7 @@ RTPlanArena &RenderRaytracing::_open_plan_arena(RTViewportState *p_state, const 
 	RTPlanArena &arena = p_state->plan_arenas[p_state->plan_current];
 	if (!opened) {
 		_update_cull_band(p_state, p_render_data); // Before the slots are checked: a new band drops the culling instances' slots.
+		perf_feature_set(PERF_RT_GRASS_COPIES, 0);
 		_update_tiny_cull(p_state, p_render_data); // Before the shadow-caster groups are rebuilt: it reserves the tiny lane.
 		_persistent_open(p_state, p_render_data, p_ctx);
 		RTPersistentInstances *persistent = p_state->persistent && p_state->persistent->active ? p_state->persistent : nullptr;
@@ -7286,6 +7333,8 @@ void RenderRaytracing::_apply_capture_instance(const RTPlanContext &p_ctx, RTVie
 		item.blas_update = rt_resolve_blas_update(inst->rt_blas_update,
 				static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(capture.surf)->shader->rt_blas_update);
 		item.particles = source.particles;
+		// The points' own space to world: held, the BLAS still follows its instance's transform.
+		item.travel = inst->rt_travel < 0.0 ? -1.0 : inst->rt_travel * inst->transform.basis.get_scale_abs()[inst->transform.basis.get_scale_abs().max_axis_index()];
 		item.aabb = r_arena.capture_aabbs[index];
 		item.triangle_count = capture.triangle_count;
 		// A cluster BLAS is rebuilt every frame: capture every frame too, so nothing sways stale. Not captured merges unless
@@ -7446,7 +7495,8 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 		_print_recapture_stats();
 	}
 
-	// Held captures keep their last capture; a held first capture leaves the surface unbound (static fallback), and so
+	// Held captures keep their last capture; a held first capture leaves the surface unbound (static fallback; never for
+	// geometry with a known travel, RTSchedulerItem::travel), and so
 	// does a held rebuild, unless only its set of owner records changed (traced on its last capture until then).
 	_schedule_dynamic_items(p_render_data, state);
 	const bool avoid_inactive_primitives = RD::get_singleton()->get_driver_workarounds().avoid_inactive_primitives;
@@ -8567,6 +8617,7 @@ void RenderRaytracing::_refresh_custom_shader_slots() {
 		// Logged when the choice changes, so a run shows which shadow rays it timed.
 		static int last_inline = -1;
 		const bool inline_now = SceneShaderRaytracing::use_inline_shadow_rays();
+		perf_feature_set(PERF_RT_INLINE_SHADOWS, inline_now);
 		if (int(inline_now) != last_inline) {
 			last_inline = int(inline_now);
 			print_line(vformat("Path tracing: shadow rays %s (%d traced custom materials need their own shadow any-hit).", inline_now ? "inline" : "traced", callable_materials));
@@ -9516,6 +9567,7 @@ void RenderRaytracing::_persistent_open(RTViewportState *p_state, const RenderDa
 	_rt_persistent_drop_lost(p);
 	if (reset || p_state->shadow_groups.self_shadow_bit == 0) {
 		p.reset();
+		perf_feature_add(PERF_RT_SLOT_RESETS, 1);
 		RTShadowGroupTable &groups = p_state->shadow_groups;
 		groups.reset();
 		for (uint32_t mask : p.caster_masks) {
@@ -9873,6 +9925,7 @@ Error RenderRaytracing::build_acceleration_structures(RTViewportState *p_state, 
 		cage_record_count = 0;
 		return ERR_CANT_CREATE;
 	}
+	perf_feature_set(PERF_RT_GPU_RECORDS, cage_record_count);
 	if (cage_record_count > 0) {
 		uint32_t first = 0;
 		if (partitioned) {
@@ -9894,7 +9947,7 @@ Error RenderRaytracing::build_acceleration_structures(RTViewportState *p_state, 
 	// Async compute: the builds run on the compute queue beside the work _render_scene() records between the full
 	// barriers around them (sky setup, lights, clusters), which by the phase contract touches nothing they use.
 	// NVIDIA pairs acceleration structure builds with graphics-pipe work for overlap.
-	RENDER_TIMESTAMP("RT Acceleration Structure Builds");
+	RENDER_TIMESTAMP("RT Acceleration Structures");
 	const Error err = RD::get_singleton()->acceleration_structure_build_batch(p_dirty_blas_list, p_dirty_blas_update_list, tlas_builds, true);
 	if (persistent) {
 		persistent->changed_tlas.clear();
@@ -14402,6 +14455,7 @@ bool RTTlasBuilder::_add_rest_variant_records(const PendingMMSurface &p_pending,
 	if (tile->live == 0) {
 		return true; // Every blade of the tile is gone at rest.
 	}
+	perf_feature_add(PERF_RT_GRASS_COPIES, tile->live);
 	const uint32_t tile_slot = rt.rest_tile_table.size() / 8;
 	RD *rd = RD::get_singleton();
 	const uint32_t record_size = rd->acceleration_structure_get_instance_size();
@@ -14923,6 +14977,8 @@ void RenderRaytracing::_apply_tiny_far_cull(RTViewportState *p_state, RTPersiste
 		base.clear();
 	}
 	if (tiny == 0 || !p_state->tiny_cull_valid) {
+		perf_feature_set(PERF_RT_TINY_TESTED, 0);
+		perf_feature_set(PERF_RT_TINY_CULLED, 0);
 		return;
 	}
 	const uint32_t kept = base.size();
@@ -14973,6 +15029,8 @@ void RenderRaytracing::_apply_tiny_far_cull(RTViewportState *p_state, RTPersiste
 		}
 		p_state->tiny_culled += want ? 1 : 0;
 	}
+	perf_feature_set(PERF_RT_TINY_TESTED, count);
+	perf_feature_set(PERF_RT_TINY_CULLED, p_state->tiny_culled);
 	// RT_TINY_FAR_CULL_STATS=1: entries on the lane every 8 frames.
 	static const bool stats = !OS::get_singleton()->get_environment("RT_TINY_FAR_CULL_STATS").is_empty();
 	if (stats && (Engine::get_singleton()->get_frames_drawn() % 8) == 0) {
@@ -15101,6 +15159,12 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 	}
 #endif
 	finalize_buffers(state);
+	{
+		const RTPersistentInstances *p = state->persistent && state->persistent->active ? state->persistent : nullptr;
+		perf_feature_set(PERF_RT_SLOTS_KEPT, p ? int64_t(p->enabled_instances) - int64_t(p->written_instances) : 0);
+		perf_feature_set(PERF_RT_SLOTS_WRITTEN, p ? p->written_instances : 0);
+		perf_feature_set(PERF_RT_ENTRIES_PER_FRAME, frame_instances);
+	}
 	if (cpu_stats_interval > 0) {
 		cpu_t[6] = OS::get_singleton()->get_ticks_usec();
 		// Sums over the interval: cages+plan context, gather (plan + apply), multimesh, finish, AS build (instance
@@ -16289,6 +16353,7 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		}
 		const bool rt_positional_lights = rt_light_count > rt_directional_count;
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_LIGHT_VISIBILITY] = (p_state && p_state->light_visibility_buffer.is_valid() && rt_positional_lights && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/light_visibility_memory")) ? 1.0f : 0.0f;
+		perf_feature_set(PERF_RT_LIGHT_MEMORY, rt_ubo.params[SceneShaderRaytracing::RT_PARAM_LIGHT_VISIBILITY] > 0.5f);
 		static const bool light_stats = OS::get_singleton()->get_environment("BERLENGA_RT_LIGHT_STATS") == "1";
 		if (light_stats && p_state && (p_state->frame_counter % 16) == 0) {
 			print_line(vformat("RT_LIGHT_STATS lights=%d directional=%d positional=%d visibility_memory=%d", rt_light_count, rt_directional_count, rt_light_count - rt_directional_count, rt_ubo.params[SceneShaderRaytracing::RT_PARAM_LIGHT_VISIBILITY] > 0.5f ? 1 : 0));
@@ -17083,6 +17148,10 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 			zeros.fill(0);
 			p_state->radiance_cache_buffer = RD::get_singleton()->storage_buffer_create(zeros.size(), zeros);
 			RD::get_singleton()->set_resource_name(p_state->radiance_cache_buffer, "RT Radiance Cache");
+		}
+		if (perf_feature_take_readback(PERF_READBACK_RADIANCE)) {
+			// A sample is enough: cells are hashed all over the table.
+			RD::get_singleton()->buffer_get_data_async(p_state->radiance_cache_buffer, callable_mp_static(&RenderRaytracing::_radiance_cache_sample_read), 0, 4096 * 16 * sizeof(uint32_t));
 		}
 		RD::Uniform u;
 		u.binding = 45;
