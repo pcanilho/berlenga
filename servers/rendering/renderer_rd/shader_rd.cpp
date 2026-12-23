@@ -252,9 +252,10 @@ RID ShaderRD::version_create(bool p_embedded) {
 	version.variant_data.clear();
 
 	version.mutex = memnew(Mutex);
-	RID rid = version_owner.make_rid(version);
+	RID rid;
 	{
-		MutexLock lock(versions_mutex);
+		MutexLock lock(versions_mutex); // A walk over the versions never meets one half made.
+		rid = version_owner.make_rid(version);
 		version_mutexes.insert(rid, version.mutex);
 	}
 
@@ -1195,11 +1196,6 @@ bool ShaderRD::version_is_group_compiled(RID p_version, int p_group) {
 
 bool ShaderRD::version_free(RID p_version) {
 	if (version_owner.owns(p_version)) {
-		{
-			MutexLock lock(versions_mutex);
-			version_mutexes.erase(p_version);
-		}
-
 		Version *version = version_owner.get_or_null(p_version);
 		if (version->embedded) {
 			MutexLock lock(shader_versions_embedded_set_mutex);
@@ -1208,6 +1204,15 @@ bool ShaderRD::version_free(RID p_version) {
 
 		// Kept here: once the version is freed, a loading thread can make another in its slot.
 		Mutex *version_mutex = version->mutex;
+		{
+			// Wait for its compiles before taking the lock below, which loading threads need to make versions.
+			MutexLock version_lock(*version_mutex);
+			_compile_ensure_finished(version);
+		}
+
+		// Held until the mutex is gone: enable_group() can be walking the versions on a loading thread.
+		MutexLock lock(versions_mutex);
+		version_mutexes.erase(p_version);
 		version_mutex->lock();
 		_clear_version(version);
 		version_owner.free(p_version);
@@ -1252,7 +1257,8 @@ void ShaderRD::enable_group(int p_group) {
 
 	group_enabled.write[p_group] = true;
 
-	// Compile all versions again to include the new group.
+	// Compile all versions again to include the new group. The lock keeps them from being freed meanwhile.
+	MutexLock versions_lock(versions_mutex);
 	for (const RID &version_rid : version_owner.get_owned_list()) {
 		Version *version = version_owner.get_or_null(version_rid);
 		version->mutex->lock();
@@ -1498,6 +1504,7 @@ int ShaderRD::check_all_variants(const String &p_dump_dir) {
 				continue; // initialize() never ran, or the owner's provider builds its real sources.
 			}
 			shaders++;
+			MutexLock versions_lock(shader->versions_mutex);
 			for (const RID &version_rid : shader->version_owner.get_owned_list()) {
 				Version *version = shader->version_owner.get_or_null(version_rid);
 				if (version == nullptr) {
