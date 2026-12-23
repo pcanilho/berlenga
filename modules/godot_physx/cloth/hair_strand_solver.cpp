@@ -873,6 +873,22 @@ void HairStrandSolver::step(const Transform3D &p_xform, double p_delta, int p_su
 	if (gpu.is_null()) {
 		return;
 	}
+	// A head put somewhere else: the strands start over there in their groomed pose. Dragged along, they would span the
+	// whole way for a few frames, which draws streaks and is very slow to trace.
+	Vector3 center = p_xform.origin;
+	if (bind_slots > 0 && p_settings.bind_positions.size() == bind_slots) {
+		center = Vector3();
+		for (const Vector3 &v : p_settings.bind_positions) {
+			center += v / real_t(bind_slots);
+		}
+	}
+	// The distance is a 60 fps step's. A longer step may go up to three times as far (at 20 fps and slower), so hair in a
+	// fast vehicle doesn't start over; no more, as a jump often comes with a long frame of its own.
+	const float teleport = p_settings.teleport_distance * CLAMP((float)p_delta * 60.0f, 1.0f, 3.0f);
+	if (has_last && teleport > 0.0f && last_center.distance_to(center) > teleport) {
+		reset();
+	}
+
 	const int substeps = MAX(p_substeps, 1);
 	const double delta = MIN(p_delta, 1.0 / 20.0);
 	const float dt = (float)(delta / substeps);
@@ -1051,6 +1067,7 @@ void HairStrandSolver::step(const Transform3D &p_xform, double p_delta, int p_su
 		bind_last.clear();
 	}
 	last_xform = p_xform;
+	last_center = center;
 	has_last = true;
 	_dispatch(callable_mp(gpu.ptr(), &HairStrandSolverGPU::rt_step).bind(gpu, bytes, substeps, tris, bind_pose));
 }

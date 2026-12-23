@@ -170,8 +170,8 @@ everything further is card or shell hair, which is why stage 1 matters even when
   imported from Blender hair curves (Alembic or a glTF extras block); scalp binding by
   nearest triangle and barycentrics, as Unreal and TressFX do.
 - **Geometry**: DOTS triangles by default (works on every RTX card and on lavapipe), LSS when
-  the extension is present (RTX 50), same BCSDF with the true `h` from the hit. Refit per frame
-  like skinned meshes; strand LOD by screen size, falling back to the stage 1 card or shell.
+  the extension is present (RTX 50), same BCSDF with the true `h` from the hit. Rebuilt, not
+  refitted (stage 2 "Rebuilt BLAS" below); strand LOD by screen size, falling back to the stage 1 card or shell.
 - **Raster**: strands drawn as camera-facing ribbons with the stage 1 raster shading;
   a strand rasteriser (Frostbite, Unreal visibility buffer) only if measured necessary.
 - **Simulation**: guide strands on `SkinnedClothSolverGPU` with a chain topology, Muller 2012
@@ -556,6 +556,34 @@ tree. On the way it found two path tracer bugs, fixed: a material writing BENT_N
 to compile its hit shader (the object vanished), and the dynamic BLAS scheduler never refit an item
 larger than the whole refit budget (1.5 M triangles), so a 30k-strand groom stayed where it was
 first built while the raster hair moved.
+
+## Rebuilt BLAS, and a new start after a jump
+
+A refit keeps the tree of the last build and only grows its boxes. Hair is thousands of strands thinner than the way
+they swing: once each has moved by more than its own width in its own direction, the boxes overlap all through the hair,
+while the bounds of the whole groom hardly change. So the bounds test of dynamic-blas-compaction.md never asks for a
+rebuild, and a few rays visit a large part of the groom.
+
+- Kulikov (MachineGames), Choi (NVIDIA). Path-Traced Hair Rendering in Indiana Jones and the Great Circle. Vulkanised
+  2026: "No Refits", "No BLAS compaction"; at most 2 million segments a frame for all models together; the BLAS builds
+  of a frame take 1.07 ms without hair and 2.03 ms with it as triangles (155 MB of hair BLAS) on an RTX 5080.
+- NVIDIA. Best Practices for Using NVIDIA RTX Ray Tracing (updated): "Consider using only rebuilds with unpredictable
+  deformations"; "Rebuild BLASes after large deformations".
+- Unreal Engine, `HairSimulationSetup`: `teleport_distance`, "Teleport distance threshold to reset the simulation".
+
+What the fork does: `PhysXHair3D` sets `rt_blas_update` to rebuild on grooms with strands over 2 cm; shorter ones (brows,
+lashes, stubble) move with the skin and are refitted. A rebuild-only BLAS is made without ALLOW_UPDATE and is not
+compacted. A groom larger than the build triangle budget is rebuilt, one a frame, as soon as it could be a pixel behind
+on screen: by the motion of its bounds since the last rebuild, plus a head turning in place at 180 degrees a second,
+which the bounds don't show. In a close or medium shot that is every frame. Too small on screen for that, or out of
+view, it is rebuilt every (triangles / budget) frames. The pixel, the turn and the 2 cm are chosen here, not published.
+`BERLENGA_PT_REBUILD_LAG_PIXELS` sets the pixels, for timing (0: every frame; a large value: the budget's pace only).
+
+`teleport_distance` (3 m at 60 fps, up to three times that in longer steps): when the head moves farther than this in one step, the strands start over in their groomed
+pose at the new place, before anything draws or traces them. Dragged along, they would span the whole way for some frames.
+
+Measured on an RTX 4090 (1281x721, 6.26 million triangle points in the largest groom, in-launch A/B): refitted 225 ms of
+GPU time a frame, rebuilt 41 ms, hair hidden 37 ms.
 
 ## Stage 2k: deep shadows from omni and spot lights
 

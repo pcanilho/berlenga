@@ -1998,6 +1998,11 @@ void RenderRaytracing::_begin_dynamic_scheduler_frame() {
 	if (RD::get_singleton()->acceleration_structure_is_dynamic_compaction_enabled()) {
 		budgets.refit_area_ratio = MAX(GLOBAL_GET_CACHED(float, "rendering/pathtracing/dynamic_refit_area_ratio"), 1.0f);
 	}
+	// For timing: 0 rebuilds large rebuild-only items every frame, a large value only as often as the budget pays for.
+	static const String lag_pixels = OS::get_singleton()->get_environment("BERLENGA_PT_REBUILD_LAG_PIXELS");
+	if (!lag_pixels.is_empty()) {
+		budgets.max_lag_pixels = lag_pixels.to_float();
+	}
 	dynamic_scheduler.set_budgets(budgets);
 	cpu_visibility_estimator.set_offscreen_weight(GLOBAL_GET_CACHED(float, "rendering/pathtracing/dynamic_offscreen_size_weight"));
 	dynamic_scheduler.begin_frame(frame);
@@ -2017,6 +2022,10 @@ void RenderRaytracing::_schedule_dynamic_items(const RenderDataRD *p_render_data
 	if (p_render_data->scene_data) {
 		frame_context.camera = p_render_data->scene_data->cam_transform;
 		frame_context.prev_camera = p_render_data->scene_data->prev_cam_transform;
+		if (p_render_data->render_buffers.is_valid()) {
+			frame_context.pixels_per_metre = 0.5f * p_render_data->render_buffers->get_target_size().y * Math::abs(p_render_data->scene_data->cam_projection.columns[1][1]);
+		}
+		frame_context.orthogonal = p_render_data->scene_data->cam_orthogonal;
 	}
 	dynamic_scheduler.schedule(cpu_visibility_estimator, frame_context, dynamic_items, dynamic_actions);
 	const RTSchedulerStats &stats = dynamic_scheduler.get_stats();
@@ -3120,7 +3129,7 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 	bool needs_new_blas = !entry.ptr || !entry.blas_built_once || layout_changed ||
 			entry.cached_key_version != p_source.cache_version ||
 			entry.cached_surface_counter != p_source.surface_counter || entry.cached_lod != lod ||
-			entry.cached_omm_serial != omm_serial ||
+			entry.cached_omm_serial != omm_serial || entry.cached_rebuild_only != p_source.rebuild_only ||
 			// RD frees a BLAS with the micromap it carries, when the micromap goes unused.
 			(entry.cached_omm_serial != 0 && entry.ptr->blas.is_valid() && !rd->acceleration_structure_is_valid(entry.ptr->blas));
 
@@ -3267,6 +3276,7 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 			_copy_deformed_indices(p_mesh_surface, vertex_count, p_source.cache_key, entry, lod, cluster_lod.dag_index_buffer, cluster_lod.dag_index_count);
 			entry.cached_lod = lod;
 			entry.cached_omm_serial = omm_serial; // The templates carry it, not this entry.
+			entry.cached_rebuild_only = p_source.rebuild_only;
 			entry.cached_cluster_dag = cluster_lod.dag_index_buffer;
 			blas_transform_pool.release(entry.ptr->blas_transform);
 			RD::AccelerationStructureGeometry unused;
@@ -3303,13 +3313,14 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 		entry.cached_lod = lod;
 		entry.cached_cluster_dag = RID();
 		entry.lss_checked = false;
-		if (!(p_source.swept_spheres && lss_enabled && _populate_swept_spheres_blas(p_mesh_surface, vertex_count, p_source.cache_key, entry, r_dirty_blas_list))) {
+		if (!(p_source.swept_spheres && lss_enabled && _populate_swept_spheres_blas(p_mesh_surface, vertex_count, p_source.cache_key, p_source.rebuild_only, entry, r_dirty_blas_list))) {
 			_free_rid_if_valid(entry.lss_points);
 			_free_rid_if_valid(entry.lss_segments);
-			_populate_surface_blas(p_mesh_surface, entry.owned_vb_full, entry.owned_ib, true, true, true,
+			_populate_surface_blas(p_mesh_surface, entry.owned_vb_full, entry.owned_ib, true, true, !p_source.rebuild_only,
 					static_cast<uint32_t>(p_source.cache_key), entry.ptr, r_dirty_blas_list, lod, omm);
 		}
 		entry.cached_omm_serial = omm_serial;
+		entry.cached_rebuild_only = p_source.rebuild_only;
 		entry.blas_built_once = entry.ptr->blas.is_valid();
 	} else if (data_changed) {
 		cache_misses++;
@@ -3317,7 +3328,7 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 			_update_swept_sphere_points(entry);
 		}
 		// Rewriting the BLAS in place is only ordered after earlier traces of the frame by the owned_vb_full copy above.
-		LocalVector<RID> &queue = p_source.force_rebuild ? r_dirty_blas_list : r_dirty_blas_update_list;
+		LocalVector<RID> &queue = (p_source.force_rebuild || p_source.rebuild_only) ? r_dirty_blas_list : r_dirty_blas_update_list;
 		queue.push_back(entry.ptr->blas);
 	} else {
 		cache_hits++;
@@ -3349,7 +3360,7 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 // strip's two triangles, then the second's), segment j becomes one tube from point a/4 to the next, a its
 // first index. The shaders read a hit's attributes on the first strip (rt_lss_triangle). False, leaving
 // the entry without points, when the layout differs: the caller then builds triangles.
-bool RenderRaytracing::_populate_swept_spheres_blas(void *p_mesh_surface, uint32_t p_vertex_count, uint64_t p_cache_key, RTDeformedCacheEntry &r_entry, LocalVector<RID> &r_dirty_blas_list) {
+bool RenderRaytracing::_populate_swept_spheres_blas(void *p_mesh_surface, uint32_t p_vertex_count, uint64_t p_cache_key, bool p_rebuild_only, RTDeformedCacheEntry &r_entry, LocalVector<RID> &r_dirty_blas_list) {
 	RD *rd = RD::get_singleton();
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	const RID index_source = mesh_storage->mesh_surface_get_index_buffer(p_mesh_surface);
@@ -3423,7 +3434,7 @@ bool RenderRaytracing::_populate_swept_spheres_blas(void *p_mesh_surface, uint32
 	geometry.geometry.swept_spheres.point_count = r_entry.lss_point_count;
 	geometry.geometry.swept_spheres.index_buffer = r_entry.lss_segments;
 	geometry.geometry.swept_spheres.segment_count = r_entry.lss_segment_count;
-	surf_data->blas = _create_blas({ &geometry, 1 }, true, true, "RT BLAS swept spheres [" + itos(p_cache_key) + "]", r_dirty_blas_list);
+	surf_data->blas = _create_blas({ &geometry, 1 }, true, !p_rebuild_only, "RT BLAS swept spheres [" + itos(p_cache_key) + "]", r_dirty_blas_list);
 	return surf_data->blas.is_valid();
 }
 
@@ -7598,8 +7609,10 @@ void RenderRaytracing::_fill_captured_source(const void *p_surf, CaptureBinding 
 		r_source.current_vb_offset = p_recorded->arena_offset;
 	}
 	r_source.captured = true;
-	r_source.has_rest = RTVertexCapture::needs_rest(static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf)->shader->rt_capture);
+	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf = static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf);
+	r_source.has_rest = RTVertexCapture::needs_rest(surf->shader->rt_capture);
 	r_source.force_rebuild = p_recorded && p_binding.rebuild;
+	r_source.rebuild_only = surf->owner && rt_resolve_blas_update(surf->owner->rt_blas_update, surf->shader->rt_blas_update) == RSE::RT_BLAS_UPDATE_REBUILD;
 	r_source.change_stamp = _capture_state(p_binding)->stamp;
 	// A record's entry is its own: the record in the key's top bits, above any pointer.
 	r_source.cache_key = uint64_t(uintptr_t(p_surf)) ^ (p_binding.dice_record != UINT32_MAX ? uint64_t(p_binding.dice_record + 1) << 48 : 0);

@@ -26,7 +26,7 @@
 		</method>
 		<method name="reset_simulation">
 			<description>
-				Puts every strand back in its groomed pose on the head, at rest. Call it after teleporting the character.
+				Puts every strand back in its groomed pose on the head, at rest. Call it after moving the character by less than [member teleport_distance] in one go.
 			</description>
 		</method>
 	</methods>
@@ -169,6 +169,9 @@
 		</member>
 		<member name="sun_bleaching" type="float" setter="set_sun_bleaching" getter="get_sun_bleaching" default="0.0">
 			How much sunlight has lightened the hair, from [code]0[/code] (none) to [code]1[/code]. Light breaks the dark melanin (eumelanin) down faster than the red (pheomelanin), so the lengths that have grown out longest, toward the tips, turn lighter and warmer, from about a fifth of the way down.
+		</member>
+		<member name="teleport_distance" type="float" setter="set_teleport_distance" getter="get_teleport_distance" default="3.0">
+			How far the head may move in one frame at 60 FPS, in metres, before it counts as put somewhere else (up to three times as far in longer frames): the strands then start over in their groomed pose there, as with [method reset_simulation]. [code]0[/code] turns this off.
 		</member>
 		<member name="tip_width" type="float" setter="set_tip_width" getter="get_tip_width" default="0.0001">
 			The width of a strand at the tip, in metres.

@@ -1031,6 +1031,7 @@ struct RTDeformedGeometrySource {
 	bool captured = false; // Vertex capture output (RT_GEOM_FLAG_CAPTURED). Only `change_stamp` tells captures apart.
 	bool has_rest = false; // The capture also holds vertex()'s inputs (RTVertexCapture::Layout::has_rest).
 	bool force_rebuild = false; // Rebuild the BLAS even when a refit would do.
+	bool rebuild_only = false; // Never refitted (RT_BLAS_UPDATE_REBUILD): its BLAS is made without ALLOW_UPDATE.
 	RID prev_vb; // Previous-frame positions for motion vectors. Optional.
 	uint64_t change_stamp = 0; // Changes when `current_vb` contents change.
 	uint64_t cache_key = 0; // Caller-defined cache identity.
@@ -1161,6 +1162,7 @@ struct RTDeformedCacheEntry {
 	uint32_t cached_key_version = 0;
 	uint32_t cached_surface_counter = 0;
 	uint32_t cached_lod = 0; // The mesh LOD level owned_ib holds (RTDeformedGeometrySource::lod).
+	bool cached_rebuild_only = false; // RTDeformedGeometrySource::rebuild_only at the time of build.
 	uint64_t cached_buffer_id = 0; // RID id of the deformed vertex buffer at the time of build.
 	uint64_t cached_omm_serial = 0; // RTOmmEntry::serial the BLAS carries, 0 for none.
 	RID cached_cluster_dag; // The cluster LOD hierarchy's index buffer owned_ib copies (RTClusterLod), else invalid.
@@ -2779,7 +2781,7 @@ private:
 		RID pipeline;
 	} lss_shader;
 	bool lss_enabled = false; // The device has linear swept spheres and the project asks for them.
-	bool _populate_swept_spheres_blas(void *p_mesh_surface, uint32_t p_vertex_count, uint64_t p_cache_key, RTDeformedCacheEntry &r_entry, LocalVector<RID> &r_dirty_blas_list);
+	bool _populate_swept_spheres_blas(void *p_mesh_surface, uint32_t p_vertex_count, uint64_t p_cache_key, bool p_rebuild_only, RTDeformedCacheEntry &r_entry, LocalVector<RID> &r_dirty_blas_list);
 	void _update_swept_sphere_points(RTDeformedCacheEntry &r_entry);
 
 	void _omm_initialize();

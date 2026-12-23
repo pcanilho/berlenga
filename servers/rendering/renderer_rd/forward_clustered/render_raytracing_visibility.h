@@ -39,6 +39,9 @@ struct RTSchedulerFrameContext {
 	uint32_t viewport_id = 0;
 	Transform3D camera;
 	Transform3D prev_camera;
+	// Pixels a metre covers one metre from the camera (at any distance when orthogonal); 0: unknown.
+	float pixels_per_metre = 0.0f;
+	bool orthogonal = false;
 };
 
 struct RTSchedulerItem {

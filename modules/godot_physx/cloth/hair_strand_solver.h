@@ -93,6 +93,7 @@ class HairStrandSolver {
 	void _dispatch(const Callable &p_call) const;
 	Transform3D last_xform;
 	bool has_last = false;
+	Vector3 last_center; // where the head was last step: the bound vertices' mean, or the node
 	int cloth_tris = 0;
 	int bind_slots = 0; // the skinning binding's vertices (0: none)
 	PackedVector3Array bind_last; // their world positions last frame
@@ -115,6 +116,7 @@ public:
 		float vsp_coeff = 0.8f; // share of the head's motion that carries the strand along (VSP)
 		float vsp_accel_threshold = 50.0f; // m/s^2: root acceleration above which VSP is total
 		float max_speed = 12.0f; // m/s, speed clamp
+		float teleport_distance = 3.0f; // m the head may move in one step (1/60 s) before the strands start over there; 0: never
 		Vector3 gravity = Vector3(0, -9.8f, 0);
 		Vector3 wind; // air velocity, m/s
 		float gust = 0.3f; // 0..1, how much the wind rises and falls per strand
