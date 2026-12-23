@@ -558,6 +558,7 @@ public:
 	FUNC2(multimesh_set_animation_time, RID, double)
 	FUNC1RC(double, multimesh_get_animation_time, RID)
 	FUNC2(multimesh_set_animation_speed, RID, float)
+	FUNC1RC(int, multimesh_get_animation_posed_count, RID)
 	FUNC2(multimesh_set_bones_per_instance, RID, int)
 	FUNC1RC(int, multimesh_get_bones_per_instance, RID)
 	FUNC2(multimesh_set_rt_instanced, RID, bool)

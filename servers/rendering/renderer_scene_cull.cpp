@@ -791,6 +791,16 @@ void RendererSceneCull::instance_set_base(RID p_instance, RID p_base) {
 			instance->base_data = nullptr;
 		}
 
+		if (instance->base_type == RSE::INSTANCE_MULTIMESH) {
+			HashMap<RID, HashSet<Instance *>>::Iterator drawn = multimesh_instances.find(instance->base);
+			if (drawn) {
+				drawn->value.erase(instance);
+				if (drawn->value.is_empty()) {
+					multimesh_instances.remove(drawn);
+				}
+			}
+		}
+
 		instance->materials.clear();
 	}
 
@@ -931,6 +941,9 @@ void RendererSceneCull::instance_set_base(RID p_instance, RID p_base) {
 
 		if (instance->base_type == RSE::INSTANCE_MESH) {
 			_instance_update_mesh_instance(instance);
+		}
+		if (instance->base_type == RSE::INSTANCE_MULTIMESH) {
+			multimesh_instances[p_base].insert(instance);
 		}
 
 		//forcefully update the dependency now, so if for some reason it gets removed, we can immediately clear it
@@ -4378,6 +4391,39 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, Scen
 	return animated_material_found;
 }
 
+Projection RendererSceneCull::_get_camera_projection(const Camera *p_camera, const Size2 &p_viewport_size) {
+	Projection projection;
+	switch (p_camera->type) {
+		case Camera::ORTHOGONAL: {
+			projection.set_orthogonal(
+					p_camera->size,
+					p_viewport_size.width / (float)p_viewport_size.height,
+					p_camera->znear,
+					p_camera->zfar,
+					p_camera->vaspect);
+		} break;
+		case Camera::PERSPECTIVE: {
+			projection.set_perspective(
+					p_camera->fov,
+					p_viewport_size.width / (float)p_viewport_size.height,
+					p_camera->znear,
+					p_camera->zfar,
+					p_camera->vaspect);
+
+		} break;
+		case Camera::FRUSTUM: {
+			projection.set_frustum(
+					p_camera->size,
+					p_viewport_size.width / (float)p_viewport_size.height,
+					p_camera->offset,
+					p_camera->znear,
+					p_camera->zfar,
+					p_camera->vaspect);
+		} break;
+	}
+	return projection;
+}
+
 void RendererSceneCull::render_camera(const Ref<RenderSceneBuffers> &p_render_buffers, RID p_camera, RID p_scenario, RID p_viewport, Size2 p_viewport_size, uint32_t p_jitter_phase_count, float p_screen_mesh_lod_threshold, RID p_shadow_atlas, Ref<XRInterface> &p_xr_interface, float p_window_output_max_value, RenderingServerTypes::RenderInfo *r_render_info) {
 #ifndef _3D_DISABLED
 
@@ -4413,39 +4459,9 @@ void RendererSceneCull::render_camera(const Ref<RenderSceneBuffers> &p_render_bu
 	if (p_xr_interface.is_null()) {
 		// Normal camera
 		Transform3D transform = camera->transform;
-		Projection projection;
+		Projection projection = _get_camera_projection(camera, p_viewport_size);
 		bool vaspect = camera->vaspect;
-		bool is_orthogonal = false;
-
-		switch (camera->type) {
-			case Camera::ORTHOGONAL: {
-				projection.set_orthogonal(
-						camera->size,
-						p_viewport_size.width / (float)p_viewport_size.height,
-						camera->znear,
-						camera->zfar,
-						camera->vaspect);
-				is_orthogonal = true;
-			} break;
-			case Camera::PERSPECTIVE: {
-				projection.set_perspective(
-						camera->fov,
-						p_viewport_size.width / (float)p_viewport_size.height,
-						camera->znear,
-						camera->zfar,
-						camera->vaspect);
-
-			} break;
-			case Camera::FRUSTUM: {
-				projection.set_frustum(
-						camera->size,
-						p_viewport_size.width / (float)p_viewport_size.height,
-						camera->offset,
-						camera->znear,
-						camera->zfar,
-						camera->vaspect);
-			} break;
-		}
+		bool is_orthogonal = camera->type == Camera::ORTHOGONAL;
 
 		camera_data.set_camera(transform, projection, is_orthogonal, vaspect, jitter, taa_frame_count, camera->visible_layers);
 #ifndef XR_DISABLED
@@ -6812,6 +6828,80 @@ static const char *_frame_cpu_instance_type_name(int p_type) {
 	return p_type >= 0 && p_type < RSE::INSTANCE_MAX ? names[p_type] : "other";
 }
 
+// Animated MultiMeshes pose only the figures whose lag would show (MultiMeshPoseSchedule): tells each where this frame's
+// cameras look at it from, and which shadow lights could throw a figure out of sight into view.
+void RendererSceneCull::_update_crowd_views() const {
+	const HashSet<RID> &crowds = RSG::mesh_storage->get_animated_multimeshes();
+	if (crowds.is_empty()) {
+		return;
+	}
+	// The mesh LOD's quality scale at 0 asks for no approximation; above 1 it would let the lag show.
+	float threshold = MAX(0.0f, GLOBAL_GET_CACHED(float, "rendering/mesh_lod/lod_change/crowd_pose_threshold_pixels")) * CLAMP(GLOBAL_GET_CACHED(float, "rendering/mesh_lod/lod_change/quality_scale"), 0.0f, 1.0f);
+	LocalVector<RendererViewport::View3D> viewports;
+	RSG::viewport->get_3d_views(viewports);
+	for (const RendererViewport::View3D &viewport : viewports) {
+		if (viewport.use_xr) {
+			threshold = 0.0f; // Seen by two eyes, which the headset places later.
+		}
+	}
+
+	LocalVector<MultiMeshPoseSchedule::View> views;
+	for (const RID &crowd : crowds) {
+		views.clear();
+		const HashMap<RID, HashSet<Instance *>>::ConstIterator drawn = multimesh_instances.find(crowd);
+		if (threshold > 0.0f && drawn) {
+			for (const Instance *instance : drawn->value) {
+				if (!instance->visible || instance->scenario == nullptr) {
+					continue;
+				}
+				MultiMeshPoseSchedule::View view;
+				view.transform = instance->transform;
+				bool lights_fit = true;
+				auto add_light = [&](const Instance *p_light) {
+					if (!p_light->visible || !RSG::light_storage->light_has_shadow(p_light->base)) {
+						return;
+					}
+					if (view.light_count == MultiMeshPoseSchedule::MAX_VIEW_LIGHTS) {
+						lights_fit = false;
+						return;
+					}
+					MultiMeshPoseSchedule::Light &light = view.lights[view.light_count++];
+					light.directional = RSG::light_storage->light_get_type(p_light->base) == RSE::LIGHT_DIRECTIONAL;
+					light.vector = light.directional ? -p_light->transform.basis.get_column(Vector3::AXIS_Z).normalized() : p_light->transform.origin;
+					light.range = RSG::light_storage->light_get_param(p_light->base, RSE::LIGHT_PARAM_RANGE);
+				};
+				if (instance->cast_shadows != RSE::SHADOW_CASTING_SETTING_OFF) {
+					for (const Instance *light : instance->scenario->directional_lights) {
+						add_light(light);
+					}
+					for (const Instance *light : static_cast<const InstanceGeometryData *>(instance->base_data)->lights) {
+						add_light(light);
+					}
+				}
+				for (const RendererViewport::View3D &viewport : viewports) {
+					const Camera *camera = camera_owner.get_or_null(viewport.camera);
+					if (camera == nullptr || viewport.scenario != instance->scenario->self || viewport.size.height <= 0) {
+						continue;
+					}
+					const Projection projection = _get_camera_projection(camera, viewport.size);
+					view.eye = camera->transform.origin;
+					view.orthogonal = camera->type == Camera::ORTHOGONAL;
+					view.pixels = Math::abs(projection.columns[1][1]) * viewport.size.height * 0.5f;
+					view.plane_count = 0;
+					// Rays leave the view: reflections and bounces see what stands behind the camera.
+					if (lights_fit && !const_cast<RendererSceneCull *>(this)->camera_is_path_traced(viewport.camera, viewport.scenario)) {
+						for (const Plane &plane : projection.get_projection_planes(camera->transform)) {
+							view.planes[view.plane_count++] = plane;
+						}
+					}
+					views.push_back(view);
+				}
+			}
+		}
+		RSG::mesh_storage->multimesh_set_animation_views(crowd, views, threshold);
+	}
+}
+
 // The part of _update_instance() for a mesh or MultiMesh that only moved, on any thread: it writes the instance's own data
 // and leaves what is shared (the tree, the lights, the pairing's list) to the calling thread. Box2D 3 splits its moved
 // bodies' update the same way: each thread works out new bounds, one then moves the few that left their leaf's margin.
@@ -6956,6 +7046,8 @@ void RendererSceneCull::update_dirty_instances() const {
 		pair_batching = false;
 		_pair_pending();
 	}
+
+	_update_crowd_views();
 
 	// Update dirty resources after dirty instances as instance updates may affect resources.
 	RSG::utilities->update_dirty_resources();

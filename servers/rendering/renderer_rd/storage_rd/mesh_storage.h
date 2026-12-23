@@ -544,7 +544,13 @@ private:
 			double time = 0.0;
 			float speed = 1.0f;
 			uint64_t frame = UINT64_MAX; // Frame the records were last written in.
-			bool written = false; // Records match the current inputs (a paused animation needs no pass).
+			bool written = false; // Every record matches the current inputs (a paused animation needs no pass).
+			MultiMeshPoseSchedule schedule;
+			LocalVector<uint32_t> poses; // This frame's, from the schedule.
+			uint32_t posed_count = 0; // Figures written in the last frame.
+			uint32_t figure_count = 0; // Drawn, when last written.
+			RID pose_list; // The same on the GPU, when it is not every figure in order.
+			uint32_t pose_list_capacity = 0;
 			RID uniform_set;
 			RID uniform_set_records; // The records buffer uniform_set was made for.
 			LocalVector<Transform3D> root_frames; // Bone 0's skin matrix per frame, for the cull margin.
@@ -573,7 +579,9 @@ private:
 			uint32_t record_base;
 
 			float time;
-			uint32_t pad[3];
+			uint32_t previous_base;
+			uint32_t pose_count;
+			uint32_t use_list;
 		};
 
 		MultimeshAnimationShaderRD shader;
@@ -582,9 +590,9 @@ private:
 		RID pipeline;
 	} multimesh_animation_shader;
 
-	HashSet<RID> animated_multimeshes;
 	uint64_t animated_multimeshes_frame = UINT64_MAX;
 	void _multimesh_free_animation(MultiMesh *multimesh);
+	static LocalVector<AABB> _mesh_get_bone_aabbs(const Mesh *p_mesh);
 
 	void _multimesh_make_local(MultiMesh *multimesh) const;
 	void _multimesh_enable_motion_vectors(MultiMesh *multimesh);
@@ -1520,6 +1528,8 @@ public:
 	virtual void multimesh_set_animation_time(RID p_multimesh, double p_time) override;
 	virtual double multimesh_get_animation_time(RID p_multimesh) const override;
 	virtual void multimesh_set_animation_speed(RID p_multimesh, float p_speed) override;
+	virtual int multimesh_get_animation_posed_count(RID p_multimesh) const override;
+	virtual void multimesh_set_animation_views(RID p_multimesh, const LocalVector<MultiMeshPoseSchedule::View> &p_views, float p_threshold) override;
 	// Once per frame, before culling: advance and write the records of every animated MultiMesh.
 	void _update_animated_multimeshes();
 	virtual void _multimesh_set_bones_per_instance(RID p_multimesh, int p_bones) override;

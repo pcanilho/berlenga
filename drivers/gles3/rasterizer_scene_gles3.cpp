@@ -1357,8 +1357,8 @@ uint32_t RasterizerSceneGLES3::_add_crowd_bands(GeometryInstanceSurface *p_surf,
 	crowd.visible.resize(first);
 	for (uint32_t i = 0; i < count; i++) {
 		CrowdInstance &visible = crowd.visible[next[crowd.in_view_lod[i]]++];
-		visible.index = crowd.in_view[i];
-		memcpy(visible.color_custom, animation->instance_colors.ptr() + visible.index * 4, sizeof(visible.color_custom));
+		visible.index = animation->instance_slots[crowd.in_view[i]]; // Where its bones are.
+		memcpy(visible.color_custom, animation->instance_colors.ptr() + crowd.in_view[i] * 4, sizeof(visible.color_custom));
 	}
 	return primitives;
 }

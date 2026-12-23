@@ -3047,6 +3047,14 @@
 				Calculates and returns the axis-aligned bounding box that encloses all instances within the multimesh.
 			</description>
 		</method>
+		<method name="multimesh_get_animation_posed_count" qualifiers="const">
+			<return type="int" />
+			<param index="0" name="multimesh" type="RID" />
+			<description>
+				Returns how many of the MultiMesh's animated instances had their bones written in the last frame drawn. The others were too far away, too slow or out of sight to need it (see [member ProjectSettings.rendering/mesh_lod/lod_change/crowd_pose_threshold_pixels]).
+				[b]Note:[/b] This waits for the rendering thread: use it to measure, not every frame of a game.
+			</description>
+		</method>
 		<method name="multimesh_get_animation_time" qualifiers="const">
 			<return type="float" />
 			<param index="0" name="multimesh" type="RID" />

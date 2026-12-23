@@ -32,12 +32,17 @@
 
 #include "core/math/color.h"
 #include "core/math/transform_2d.h"
+#include "core/templates/hash_set.h"
 #include "core/templates/local_vector.h"
 #include "servers/rendering/rendering_server_enums.h"
 #include "servers/rendering/rendering_server_types.h"
+#include "servers/rendering/storage/multimesh_pose_schedule.h"
 #include "servers/rendering/storage/utilities.h"
 
 class RendererMeshStorage {
+protected:
+	HashSet<RID> animated_multimeshes; // With a baked animation.
+
 public:
 	// Meshlet building for the mesh shading raster path, filled in by the meshoptimizer module
 	// (null when it is disabled). The structs mirror meshopt_Meshlet and meshopt_Bounds.
@@ -211,6 +216,10 @@ public:
 	virtual void multimesh_set_animation_time(RID p_multimesh, double p_time) {}
 	virtual double multimesh_get_animation_time(RID p_multimesh) const { return 0.0; }
 	virtual void multimesh_set_animation_speed(RID p_multimesh, float p_speed) {}
+	virtual int multimesh_get_animation_posed_count(RID p_multimesh) const { return 0; }
+	const HashSet<RID> &get_animated_multimeshes() const { return animated_multimeshes; }
+	// Where the MultiMesh is drawn this frame, and the pixels a figure's pose may lag by: before the poses are written.
+	virtual void multimesh_set_animation_views(RID p_multimesh, const LocalVector<MultiMeshPoseSchedule::View> &p_views, float p_threshold) {}
 	virtual void multimesh_set_bones_per_instance(RID p_multimesh, int p_bones);
 	virtual int multimesh_get_bones_per_instance(RID p_multimesh) const;
 	virtual void multimesh_set_rt_instanced(RID p_multimesh, bool p_instanced);

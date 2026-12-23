@@ -703,6 +703,11 @@ public:
 	};
 
 	mutable SelfList<Instance>::List _instance_update_list;
+
+	// Where each MultiMesh is drawn, for the poses of animated ones (_update_crowd_views()).
+	HashMap<RID, HashSet<Instance *>> multimesh_instances;
+	void _update_crowd_views() const;
+	static Projection _get_camera_projection(const Camera *p_camera, const Size2 &p_viewport_size);
 	enum UpdateCause {
 		UPDATE_CAUSE_ANY = 1,
 		UPDATE_CAUSE_POSE = 2, // bone poses alone: within the motion bound they move no cached shadow
