@@ -1352,6 +1352,7 @@ public:
 
 	HashMap<RID, Vector<RID>> mesh_parts; // Mesh -> MultiMeshes of its parts.
 	HashMap<RID, RID> mesh_ray_planes; // Mesh -> the MultiMesh of its parts' far planes (mesh_set_parts_ray_planes).
+	HashMap<RID, RID> mesh_ray_cards; // Mesh -> the MultiMesh of its parts' cards (mesh_set_parts_ray_cards).
 	mutable LocalVector<RID> parts_refresh; // MultiMesh instances whose mesh changed: their parts are remade in update().
 	void _instance_update_parts(Instance *p_instance);
 	void _instance_set_assembly_group(Instance *p_instance, uint32_t p_group);
@@ -1360,6 +1361,7 @@ public:
 	virtual TypedArray<RID> mesh_get_parts(RID p_mesh) const;
 	virtual void mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level);
 	virtual void mesh_set_parts_ray_planes(RID p_mesh, RID p_planes, float p_error);
+	virtual void mesh_set_parts_ray_cards(RID p_mesh, RID p_cards, float p_error);
 	virtual void mesh_parts_free(RID p_mesh);
 	virtual uint32_t get_pipeline_compilations(RSE::PipelineSource p_source);
 	virtual BitField<RSE::RenderingNotReadyReason> get_not_ready_reasons();

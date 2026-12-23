@@ -511,6 +511,9 @@ void vertex_shader(in vec3 vertex,
 #ifdef POINT_SIZE_USED
 	float point_size = 1.0;
 #endif
+#ifdef DISPLACEMENT_USED
+	float displacement = 0.0;
+#endif
 
 #ifdef BILLBOARD_RENDER_MODE_USED
 	billboard_apply_render_modes(modelview, modelview_normal, read_view_matrix, scene_data.main_cam_inv_view_matrix, inv_view_matrix, projection_matrix, instance_custom, OUTPUT_IS_MULTIVIEW);
@@ -519,6 +522,11 @@ void vertex_shader(in vec3 vertex,
 	{
 #CODE : VERTEX
 	}
+
+#ifdef DISPLACEMENT_USED
+	// DISPLACEMENT raises the point along its normal, in vertex()'s space (the path tracer dices it finer).
+	vertex += normalize(normal_highp) * displacement;
+#endif
 
 #if defined(COLOR_USED)
 	color_interp = hvec4(color_highp);
@@ -1364,11 +1372,12 @@ void main() {
 	float specular_highp = 0.5;
 	vec3 emission_highp = vec3(0.0);
 	float emission_indirect = 1.0; // Written by EMISSION_INDIRECT; no indirect emission here.
-	// BAKE_OUTPUT0..3: what a material writes to the attachments in the bake pass (IN_BAKE_PASS).
+	// BAKE_OUTPUT0..4: what a material writes to the attachments in the bake pass (IN_BAKE_PASS).
 	vec4 bake_output0 = vec4(0.0);
 	vec4 bake_output1 = vec4(0.0);
 	vec4 bake_output2 = vec4(0.0);
 	vec4 bake_output3 = vec4(0.0);
+	float bake_output4 = 0.0; // BAKE_OUTPUT4 (the VT bake's R32F relief): no fifth attachment on Mobile, dropped.
 	float transmission = 0.0; // Written by TRANSMISSION; path tracing only.
 	float ior = 0.0; // Written by IOR; path tracing only.
 	vec3 absorption = vec3(0.0); // Written by ABSORPTION; path tracing only.

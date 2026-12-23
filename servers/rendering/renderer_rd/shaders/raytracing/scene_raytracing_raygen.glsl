@@ -4766,6 +4766,7 @@ void main() {
 	HitData h = compute_hit_data();
 	write_primary_hit_depth(h.hit_pos);
 	write_primary_hit_velocity(h.hit_pos);
+	rt_count_primary_coverage(h.geometry_idx, RT_HIT_PRIMITIVE_ID);
 	if (rt_rc_end_before_material(h)) {
 		return;
 	}

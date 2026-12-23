@@ -24,6 +24,7 @@
 #include "vegetation_motion_bound.h"
 
 #include "core/config/engine.h"
+#include "core/config/project_settings.h"
 #include "core/math/random_pcg.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
@@ -262,6 +263,10 @@ const TreeWind3D::Rig *TreeWind3D::_rig_for(const Ref<Mesh> &p_mesh) {
 				for (int b = 0; b < reach.size(); b++) {
 					rig.bone_reach[b] = reach[b];
 				}
+				static const bool merge_on = GLOBAL_GET("rendering/pathtracing/bone_part_merge");
+				if (merge_on) {
+					_bone_part_reach(rig, p_mesh); // The schedule waits for the live poses' turns (_sample_bone_turns()).
+				}
 			}
 		}
 		// Leaf flutter (TreeGenerator::_flutter_material) moves a vertex along its normal by at most
@@ -344,6 +349,9 @@ const TreeWind3D::Rig *TreeWind3D::_rig_for(const Ref<Mesh> &p_mesh) {
 			}
 		}
 		rig.mesh = p_mesh;
+		// The path tracer may trace the trees the capture budget rests as rigid bone parts at these poses
+		// (docs/ideas/rigid-part-trees.md), so they keep swaying without a capture.
+		RS::get_singleton()->mesh_set_rt_bone_parts(p_mesh->get_rid(), true);
 		rigs[id] = rig;
 	}
 	return &rigs[id];
@@ -649,6 +657,14 @@ void TreeWind3D::_solve_job(uint32_t p_index, int p_unused) {
 		const float scale = MAX(pb.get_column(0).length(), MAX(pb.get_column(1).length(), pb.get_column(2).length()));
 		t.sway[job.instance] = (_pose_reach(*t.rig, bones, MIN(uint32_t(t.bones), t.rig->bones.size()), tc) + t.rig->flutter) * scale;
 	}
+	{
+		const Basis &pb = placement.basis;
+		const float scale = MAX(pb.get_column(0).length(), MAX(pb.get_column(1).length(), pb.get_column(2).length()));
+		t.joint_gap[job.instance] = (_pose_joint_gap(*t.rig, bones, MIN(uint32_t(t.bones), t.rig->bones.size())) + t.rig->flutter) * scale;
+		if (t.rig->merge_levels > 0 && t.merge_gap.size() == t.placements.size() * t.rig->merge_levels) {
+			_pose_merge_gaps(*t.rig, bones, MIN(uint32_t(t.bones), t.rig->bones.size()), tc, scale, t.merge_gap.ptr() + size_t(job.instance) * t.rig->merge_levels);
+		}
+	}
 	for (int b = 0; b < t.bones; b++) {
 		const Transform3D r = placement * bones[b];
 		float *f = w + b * RECORD_FLOATS;
@@ -698,6 +714,335 @@ float TreeWind3D::_pose_reach(const Rig &p_rig, const Transform3D *p_bones, uint
 	return most;
 }
 
+// How wide a joint of a pose opens when each bone's triangles are traced rigid at that bone alone (the path tracer's
+// bone parts, docs/ideas/rigid-part-trees.md) where raster blends two bones over the joint (_skin_stem): the surface
+// at a stem's segment joint, a wood radius r off the bone's axis, moves with the bone on one side and its parent on the other, so
+// the two sides part by at most the pivot's own mismatch plus r times the turn between them (|R_b - R_p| <=
+// sqrt(3 - trace(R_p^T R_b)) for rotations, Frobenius otherwise, as _pose_reach()). Snapped bones count too: their
+// gap is real.
+float TreeWind3D::_pose_joint_gap(const Rig &p_rig, const Transform3D *p_bones, uint32_t p_count) {
+	float most = 0.0f;
+	for (uint32_t b = 1; b < p_count; b++) {
+		const Bone &bone = p_rig.bones[b];
+		const int p = bone.parent;
+		if (p < 0 || uint32_t(p) >= p_count || uint32_t(p) == b) {
+			continue;
+		}
+		// Only a stem's consecutive segments blend over their joint (_skin_stem); a branch starts on its own bone, so
+		// where it leaves its parent (attach under 1: its pivot rides part of the parent's bend) raster parts the
+		// same way the bone parts do.
+		if (b >= p_rig.groups.size() || uint32_t(p) >= p_rig.groups.size() || p_rig.groups[b] != p_rig.groups[p]) {
+			continue;
+		}
+		const Transform3D &pose = p_bones[b];
+		const Transform3D &parent = p_bones[p];
+		const Basis rel = parent.basis.transposed() * pose.basis;
+		const Basis gram = rel.transposed() * rel - Basis();
+		float ortho2 = 0.0f;
+		float frob2 = 0.0f;
+		const Basis d = pose.basis - parent.basis;
+		for (int i = 0; i < 3; i++) {
+			ortho2 += gram.rows[i].length_squared();
+			frob2 += d.rows[i].length_squared();
+		}
+		const float trace = rel.rows[0][0] + rel.rows[1][1] + rel.rows[2][2];
+		const float turn = (ortho2 < 1e-6f && rel.determinant() > 0.0f) ? Math::sqrt(MAX(3.0f - trace, 0.0f)) : Math::sqrt(frob2);
+		const float pivot = (pose.xform(bone.pivot) - parent.xform(bone.pivot)).length();
+		most = MAX(most, pivot + turn * MAX(bone.radius, p_rig.bones[p].radius));
+	}
+	return most;
+}
+
+// Merge levels for the path tracer's rigid bone parts (docs/ideas/rigid-part-trees.md step 5): the greedy schedule of
+// NVIDIA's RTX Mega Geometry forest demo (ommlod_skeleton.cpp, ommlod_createBoneMergeSchedule; HPG 2026 "massive dynamic
+// foliage"). Each bone with geometry (bone reach over zero) costs, to ride its merge target instead of its own pose,
+// the arc its geometry would lose: summed over the chain from it up to the target, each chain bone's furthest reach to
+// that geometry times the bone's own turn. The cheapest bone merges first; its children then target its target. The
+// demo's turn is a configured sway amplitude; here it is the largest turn from its parent the bone took in the live
+// poses (_sample_bone_turns()), which only orders the merges: the error a level shows is measured on the live poses
+// every frame (_pose_merge_gaps()). (A quasi-static estimate, centroid x area / stiffness, ordered the hazel's rods
+// badly: bones it called stiff turned 0.3 rad on their parents.) The part reach stands for a bone's geometry. A level
+// is kept where the merged arcs double (once it has dropped a quarter of its bones), up to 8 levels, so each level is
+// taken over one doubling of the distance.
+void TreeWind3D::_bone_merge_schedule(Rig &r_rig) {
+	r_rig.merge_reps.clear();
+	r_rig.merge_levels = 0;
+	const uint32_t count = r_rig.bones.size();
+	if (count < 2 || r_rig.part_reach.size() != count) {
+		return;
+	}
+	LocalVector<float> turn;
+	LocalVector<uint8_t> has_geometry;
+	LocalVector<int32_t> target; // The live merge target; -1 merged away or the root.
+	LocalVector<int32_t> parent; // The original parent (for the chain walk).
+	LocalVector<LocalVector<uint32_t>> members; // Original bones folded into each bone.
+	LocalVector<float> pending;
+	turn.resize(count);
+	has_geometry.resize(count);
+	target.resize(count);
+	parent.resize(count);
+	members.resize(count);
+	pending.resize(count);
+	uint32_t elements = 0;
+	for (uint32_t b = 0; b < count; b++) {
+		const Bone &bone = r_rig.bones[b];
+		turn[b] = b < r_rig.seen_turn.size() ? r_rig.seen_turn[b] : 0.0f;
+		has_geometry[b] = r_rig.part_reach[b] > 0.0f ? 1 : 0;
+		elements += has_geometry[b];
+		parent[b] = (b == 0 || bone.parent < 0 || uint32_t(bone.parent) >= b) ? -1 : bone.parent;
+		target[b] = parent[b];
+		members[b].push_back(b);
+	}
+	// The arc an original bone's geometry loses riding `p_to` instead of its own pose.
+	auto chain_arc = [&](uint32_t p_from, int32_t p_to) -> float {
+		const Vector3 at = r_rig.bones[p_from].pivot;
+		const float reach = r_rig.part_reach[p_from];
+		float arc = 0.0f;
+		for (int32_t c = int32_t(p_from); c >= 0 && c != p_to; c = parent[c]) {
+			arc += ((at - r_rig.bones[c].pivot).length() + reach) * turn[c];
+		}
+		return arc;
+	};
+	auto update_pending = [&](uint32_t p_b) {
+		float most = Math::INF;
+		if (target[p_b] >= 0) {
+			bool any = false;
+			most = 0.0f;
+			for (uint32_t o : members[p_b]) {
+				if (has_geometry[o]) {
+					most = MAX(most, chain_arc(o, target[p_b]));
+					any = true;
+				}
+			}
+			most = any ? most : Math::INF; // A bone without geometry is never picked (the demo's rule).
+		}
+		pending[p_b] = most;
+	};
+	for (uint32_t b = 0; b < count; b++) {
+		update_pending(b);
+	}
+	LocalVector<int32_t> rep; // The bone each bone rides now (follows the merges).
+	rep.resize(count);
+	for (uint32_t b = 0; b < count; b++) {
+		rep[b] = b;
+	}
+	uint32_t smallest_count = 0;
+	uint32_t level_start = elements; // Bones with geometry when the level being built began.
+	float level_first = -1.0f; // The first arc merged into it.
+	static constexpr uint32_t MAX_LEVELS = 8;
+	auto cut_level = [&](float p_arc) {
+		for (uint32_t b = 0; b < count; b++) {
+			r_rig.merge_reps.push_back(rep[b]);
+		}
+		r_rig.merge_levels++;
+		// BERLENGA_BONE_MERGE_STATS=1: each rig's levels as they are cut.
+		static const bool merge_stats = OS::get_singleton()->has_environment("BERLENGA_BONE_MERGE_STATS");
+		if (merge_stats) {
+			print_line(vformat("TreeWind3D bone merges: level %d after %d merges, %d bones with geometry left, last arc %.4f", r_rig.merge_levels, smallest_count, elements, p_arc));
+		}
+		level_start = elements;
+		level_first = -1.0f;
+	};
+	float last_arc = 0.0f;
+	while (r_rig.merge_levels < MAX_LEVELS && elements > 1) {
+		int32_t pick = -1;
+		float smallest = Math::INF;
+		for (uint32_t b = 0; b < count; b++) {
+			if (target[b] >= 0 && pending[b] < smallest) {
+				smallest = pending[b];
+				pick = b;
+			}
+		}
+		if (pick < 0) {
+			break;
+		}
+		// A level ends where the arcs double: each level then holds one doubling of the error, so it is taken over
+		// one doubling of the distance (the LOD bands' own spacing), once it has dropped a quarter of its bones.
+		if (level_first > 0.0f && smallest > 2.0f * level_first && elements * 4 <= level_start * 3) {
+			cut_level(last_arc);
+			if (r_rig.merge_levels >= MAX_LEVELS) {
+				break;
+			}
+		}
+		if (level_first < 0.0f && smallest > 0.0f) {
+			level_first = smallest;
+		}
+		last_arc = smallest;
+		const int32_t into = target[pick];
+		smallest_count++;
+		if (has_geometry[pick] && has_geometry[into]) {
+			elements--;
+		}
+		has_geometry[into] |= has_geometry[pick];
+		target[pick] = -1;
+		for (uint32_t o : members[pick]) {
+			members[into].push_back(o);
+		}
+		members[pick].clear();
+		for (uint32_t b = 0; b < count; b++) {
+			if (rep[b] == pick) {
+				rep[b] = into;
+			}
+		}
+		update_pending(into);
+		for (uint32_t b = 0; b < count; b++) {
+			if (target[b] == pick) {
+				target[b] = into;
+				update_pending(b);
+			}
+		}
+		if (elements <= 1) {
+			cut_level(smallest);
+		}
+	}
+}
+
+// Each bone's part reach (Rig::part_reach): bone reach counts every vertex with any weight on the bone, so a stem
+// bone's reach spans its whole blended stem; a part carries only the triangles whose heaviest bone it is (the same
+// rule as MeshStorage::group_rt_bone_parts(), weights summed over the three corners, ties to the lower bone).
+void TreeWind3D::_bone_part_reach(Rig &r_rig, const Ref<Mesh> &p_mesh) {
+	const uint32_t count = r_rig.bones.size();
+	r_rig.part_reach.clear();
+	r_rig.part_reach.resize(count);
+	for (float &r : r_rig.part_reach) {
+		r = 0.0f;
+	}
+	for (int s = 0; s < p_mesh->get_surface_count(); s++) {
+		if (p_mesh->surface_get_primitive_type(s) != Mesh::PRIMITIVE_TRIANGLES) {
+			continue;
+		}
+		const Array arrays = p_mesh->surface_get_arrays(s);
+		const PackedVector3Array verts = arrays[Mesh::ARRAY_VERTEX];
+		const PackedInt32Array bones = arrays[Mesh::ARRAY_BONES];
+		const Vector<float> weights = arrays[Mesh::ARRAY_WEIGHTS];
+		const PackedInt32Array indices = arrays[Mesh::ARRAY_INDEX];
+		const int nv = verts.size();
+		if (nv == 0 || bones.size() != weights.size() || bones.size() % nv != 0) {
+			continue;
+		}
+		const int per = bones.size() / nv;
+		const int corners = indices.is_empty() ? nv : indices.size();
+		for (int t = 0; t + 2 < corners; t += 3) {
+			int vi[3];
+			for (int c = 0; c < 3; c++) {
+				vi[c] = indices.is_empty() ? t + c : indices[t + c];
+			}
+			int best_bone = 0;
+			float best = -1.0f;
+			for (int c = 0; c < 3; c++) {
+				for (int k = 0; k < per; k++) {
+					const int bone = bones[vi[c] * per + k];
+					if (weights[vi[c] * per + k] <= 0.0f) {
+						continue;
+					}
+					float sum = 0.0f;
+					for (int c2 = 0; c2 < 3; c2++) {
+						for (int k2 = 0; k2 < per; k2++) {
+							if (bones[vi[c2] * per + k2] == bone) {
+								sum += weights[vi[c2] * per + k2];
+							}
+						}
+					}
+					if (sum > best + 1e-6f || (Math::abs(sum - best) <= 1e-6f && bone < best_bone)) {
+						best = sum;
+						best_bone = bone;
+					}
+				}
+			}
+			if (best_bone < 0 || uint32_t(best_bone) >= count) {
+				continue;
+			}
+			for (int c = 0; c < 3; c++) {
+				r_rig.part_reach[best_bone] = MAX(r_rig.part_reach[best_bone], verts[vi[c]].distance_to(r_rig.bones[best_bone].pivot));
+			}
+		}
+	}
+}
+
+// Samples each bone's turn from its parent in a target's drawn poses (its records: placement x pose, so the placement
+// cancels in R_p^T R_b), up to 32 moving instances a frame. After 90 frames the rig's merge schedule is cut from the
+// largest turns seen (_bone_merge_schedule()), once.
+void TreeWind3D::_sample_bone_turns(Target &r_target) {
+	const Rig &rig = *r_target.rig;
+	if (rig.merge_levels > 0 || r_target.bones < 2 || r_target.write == nullptr) {
+		return;
+	}
+	const uint32_t count = MIN(uint32_t(r_target.bones), rig.bones.size());
+	rig.seen_turn.resize(rig.bones.size());
+	if (rig.turn_frames == 0) {
+		for (float &v : rig.seen_turn) {
+			v = 0.0f;
+		}
+	}
+	uint32_t sampled = 0;
+	for (uint32_t i = 0; i < r_target.placements.size() && sampled < 32; i++) {
+		if (!r_target.moving[i]) {
+			continue;
+		}
+		sampled++;
+		const float *rec = r_target.write + size_t(i) * r_target.bones * RECORD_FLOATS;
+		auto basis_of = [&](uint32_t p_b) {
+			const float *f = rec + p_b * RECORD_FLOATS;
+			return Basis(f[0], f[1], f[2], f[4], f[5], f[6], f[8], f[9], f[10]);
+		};
+		for (uint32_t b = 1; b < count; b++) {
+			const int p = rig.bones[b].parent;
+			if (p < 0 || uint32_t(p) >= count || uint32_t(p) == b) {
+				continue;
+			}
+			const Basis pb = basis_of(p);
+			const Basis bb = basis_of(b);
+			// The placement's scale cancels in the rotation's trace once both are normalized.
+			const Basis rel = pb.orthonormalized().transposed() * bb.orthonormalized();
+			const float trace = rel.rows[0][0] + rel.rows[1][1] + rel.rows[2][2];
+			rig.seen_turn[b] = MAX(rig.seen_turn[b], Math::sqrt(MAX(3.0f - trace, 0.0f)));
+		}
+	}
+	if (sampled == 0) {
+		return;
+	}
+	rig.turn_frames++;
+	if (rig.turn_frames >= 90) {
+		_bone_merge_schedule(const_cast<Rig &>(rig));
+	}
+}
+
+// How far a vertex of each merge level's bones moves off its own pose when its bone rides the level's representative
+// instead (tree space, times p_scale): for a vertex v of bone b at most |P_r c - P_b c| + |R_r - R_b| |v - c| with c
+// the bone's pivot and |v - c| its reach, the norm as _pose_reach() takes it. Bones snapped off or flattened by a storm
+// are left out, as there: damage, not sway.
+void TreeWind3D::_pose_merge_gaps(const Rig &p_rig, const Transform3D *p_bones, uint32_t p_count, const Touch *p_touch, float p_scale, float *r_gaps) {
+	const bool has_broken = p_touch && p_touch->broken.size() == p_rig.bones.size();
+	const bool has_flat = p_touch && p_touch->flat.size() == p_rig.bones.size();
+	for (uint32_t l = 0; l < p_rig.merge_levels; l++) {
+		const int32_t *reps = p_rig.merge_reps.ptr() + size_t(l) * p_rig.bones.size();
+		float most = 0.0f;
+		for (uint32_t b = 1; b < p_count; b++) {
+			const uint32_t r = uint32_t(reps[b]);
+			if (r == b || r >= p_count || (has_broken && (p_touch->broken[b] || p_touch->broken[r])) || (has_flat && (p_touch->flat[b] || p_touch->flat[r]))) {
+				continue;
+			}
+			const Transform3D &pose = p_bones[b];
+			const Transform3D &by = p_bones[r];
+			const Basis rel = by.basis.transposed() * pose.basis;
+			const Basis gram = rel.transposed() * rel - Basis();
+			const Basis d = pose.basis - by.basis;
+			float ortho2 = 0.0f;
+			float frob2 = 0.0f;
+			for (int i = 0; i < 3; i++) {
+				ortho2 += gram.rows[i].length_squared();
+				frob2 += d.rows[i].length_squared();
+			}
+			const float trace = rel.rows[0][0] + rel.rows[1][1] + rel.rows[2][2];
+			const float turn = (ortho2 < 1e-6f && rel.determinant() > 0.0f) ? Math::sqrt(MAX(3.0f - trace, 0.0f)) : Math::sqrt(frob2);
+			const Vector3 &c = p_rig.bones[b].pivot;
+			const float dev = (pose.xform(c) - by.xform(c)).length() + turn * p_rig.part_reach[b];
+			most = MAX(most, dev);
+		}
+		r_gaps[l] = most * p_scale;
+	}
+}
+
 // Each target's vertex_motion_bound from its trees' poses (TreeWind3D owns it on rigged MultiMeshes; VegetationField3D
 // leaves them out): the GPU cull grows the trees' boxes by it, and a cached cascade whose texel is over four times it
 // keeps their shadow instead of redrawing it every frame (renderer_scene_cull: pose updates within the bound are sway).
@@ -730,6 +1075,63 @@ void TreeWind3D::_publish_motion_bounds() {
 			return; // a build without the motion bound API
 		}
 		VegetationMotionBound::set_bound(mmi, VegetationMotionBound::settle(current, most));
+		// The path tracer poses the trees as bone parts where this opening looks under half a pixel.
+		if (t.multimesh.is_valid()) {
+			float gap = t.rig->flutter * t.max_scale;
+			for (float g : t.joint_gap) {
+				gap = MAX(gap, g);
+			}
+			if (mmi->is_inside_tree()) {
+				const Basis wb = mmi->get_global_transform().basis;
+				gap *= MAX(wb.get_column(0).length(), MAX(wb.get_column(1).length(), wb.get_column(2).length()));
+			}
+			// Republished when it grows, or shrinks by a tenth: no RenderingServer call a frame for noise.
+			if (gap > t.published_part_error || gap < t.published_part_error * 0.9f) {
+				t.published_part_error = gap;
+				RS::get_singleton()->multimesh_set_rt_bone_part_error(t.multimesh->get_rid(), gap);
+			}
+			// The merge levels' errors, the same way.
+			static const bool merge_on = GLOBAL_GET("rendering/pathtracing/bone_part_merge");
+			if (merge_on && !t.rig->part_reach.is_empty()) {
+				_sample_bone_turns(t);
+			}
+			const uint32_t levels = t.rig->merge_levels;
+			if (merge_on && levels > 0 && t.merge_gap.size() != t.placements.size() * levels) {
+				t.merge_gap.resize(t.placements.size() * levels);
+				for (float &g : t.merge_gap) {
+					g = 0.0f;
+				}
+				t.merge_hold = 30;
+			}
+			if (t.merge_hold > 0) {
+				t.merge_hold--;
+			} else if (merge_on && levels > 0 && t.merge_gap.size() == t.placements.size() * levels) {
+				const float world = mmi->is_inside_tree() ? MAX(mmi->get_global_transform().basis.get_column(0).length(), MAX(mmi->get_global_transform().basis.get_column(1).length(), mmi->get_global_transform().basis.get_column(2).length())) : 1.0f;
+				PackedFloat32Array errors;
+				errors.resize(levels);
+				for (uint32_t l = 0; l < levels; l++) {
+					float most = 0.0f;
+					for (uint32_t i = 0; i < t.placements.size(); i++) {
+						most = MAX(most, t.merge_gap[i * levels + l]);
+					}
+					errors.write[l] = most * world;
+				}
+				bool changed = t.published_merge.size() != levels;
+				for (uint32_t l = 0; !changed && l < levels; l++) {
+					changed = errors[l] > t.published_merge[l] || errors[l] < t.published_merge[l] * 0.9f;
+				}
+				if (changed) {
+					t.published_merge.resize(levels);
+					for (uint32_t l = 0; l < levels; l++) {
+						t.published_merge[l] = errors[l];
+					}
+					PackedInt32Array reps;
+					reps.resize(t.rig->merge_reps.size());
+					memcpy(reps.ptrw(), t.rig->merge_reps.ptr(), sizeof(int32_t) * t.rig->merge_reps.size());
+					RS::get_singleton()->multimesh_set_rt_bone_merges(t.multimesh->get_rid(), reps, errors);
+				}
+			}
+		}
 		uint64_t damage = 0;
 		for (const KeyValue<int, Touch> &kv : t.touch) {
 			uint32_t parts = 0;
@@ -841,6 +1243,9 @@ void TreeWind3D::_scan_node(Node *p_node) {
 				t.moving.resize(n);
 				t.slot.resize(n);
 				t.sway.resize_initialized(n);
+				t.joint_gap.resize_initialized(n);
+				t.merge_gap.resize_initialized(t.rig ? n * t.rig->merge_levels : 0);
+				t.published_merge.clear();
 				t.base_char.resize(n);
 				t.snag_age.resize(n);
 				t.avalanche_hit.resize(n);
@@ -1085,6 +1490,10 @@ void TreeWind3D::update(double p_delta) {
 				}
 				t.moving[i] = 0;
 				t.sway[i] = 0.0f;
+				t.joint_gap[i] = 0.0f;
+				for (uint32_t l = 0; t.rig && l < t.rig->merge_levels && (uint32_t(i) + 1) * t.rig->merge_levels <= t.merge_gap.size(); l++) {
+					t.merge_gap[i * t.rig->merge_levels + l] = 0.0f;
+				}
 				any = true;
 			}
 		}

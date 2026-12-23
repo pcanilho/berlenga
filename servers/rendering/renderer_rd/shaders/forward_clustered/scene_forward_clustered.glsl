@@ -82,7 +82,7 @@ void main() {
 #define SHADER_IN_PATH_TRACER false
 #endif
 #define SHADER_IN_RT_REST false
-// IN_BAKE_PASS: render_material()'s bake pass (scenario_bake_material), where BAKE_OUTPUT0..3 go to the attachments.
+// IN_BAKE_PASS: render_material()'s bake pass (scenario_bake_material), where BAKE_OUTPUT0..4 go to the attachments.
 #ifdef MODE_RENDER_MATERIAL
 #define SHADER_IN_BAKE_PASS bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_BAKE_PASS)
 #else
@@ -948,6 +948,7 @@ void fragment_shader(in SceneData scene_data) {
 	vec4 bake_output1 = vec4(0.0);
 	vec4 bake_output2 = vec4(0.0);
 	vec4 bake_output3 = vec4(0.0);
+	float bake_output4 = 0.0; // to the fifth attachment (R32F), where depth goes outside the bake pass
 	uvec2 page_feedback = uvec2(0u); // PAGE_FEEDBACK: a page this pixel wants (0 none)
 	float transmission = 0.0; // Written by TRANSMISSION; path tracing only.
 	float ior = 0.0; // Written by IOR; path tracing only.
@@ -2968,7 +2969,7 @@ void fragment_shader(in SceneData scene_data) {
 		normal_output_buffer = bake_output1;
 		orm_output_buffer = bake_output2;
 		emission_output_buffer = bake_output3;
-		depth_output_buffer.r = -vertex.z;
+		depth_output_buffer.r = bake_output4;
 		return;
 	}
 

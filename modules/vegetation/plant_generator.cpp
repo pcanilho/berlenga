@@ -47,6 +47,8 @@
 #include "modules/weather/weather_map_3d.h"
 #include "modules/world/world_contracts.h"
 
+#include <ommlod.h>
+
 static const float GOLDEN_ANGLE = 2.39996323f; // 137.5 degrees, Vogel (1979).
 
 // Frame for an organ growing along p_forward: z forward, y its upper face, x across.
@@ -248,6 +250,11 @@ Transform3D PlantGenerator::_add_stem(const Transform3D &p_base, float p_length,
 	const int sides = 5;
 	const int n = MAX(p_segments, 1);
 	const int first = b.verts.size();
+	Builder::Tube tube;
+	tube.first_vertex = first;
+	tube.rings = n + 1;
+	tube.sides = sides;
+	tube.first_index = b.indices.size();
 	Basis f = p_base.basis.orthonormalized();
 	Vector3 p = p_base.origin;
 	for (int i = 0; i <= n; i++) {
@@ -275,6 +282,8 @@ Transform3D PlantGenerator::_add_stem(const Transform3D &p_base, float p_length,
 			b.indices.append_array(PackedInt32Array({ a, c, a + sides, c, c + sides, a + sides }));
 		}
 	}
+	tube.index_count = b.indices.size() - tube.first_index;
+	b.tubes.push_back(tube);
 	_tag_organ(b);
 	plant_height = MAX(plant_height, p.y);
 	return Transform3D(f, p);
@@ -1696,6 +1705,11 @@ void PlantGenerator::_add_stem_along(const LocalVector<Transform3D> &p_frames, f
 	const int sides = 5;
 	const int n = int(p_frames.size()) - 1;
 	const int first = b.verts.size();
+	Builder::Tube tube;
+	tube.first_vertex = first;
+	tube.rings = n + 1;
+	tube.sides = sides;
+	tube.first_index = b.indices.size();
 	for (int i = 0; i <= n; i++) {
 		const float t = float(i) / n;
 		const float r = Math::lerp(p_r0, p_r1, t);
@@ -1718,6 +1732,8 @@ void PlantGenerator::_add_stem_along(const LocalVector<Transform3D> &p_frames, f
 			b.indices.append_array(PackedInt32Array({ a, c, a + sides, c, c + sides, a + sides }));
 		}
 	}
+	tube.index_count = b.indices.size() - tube.first_index;
+	b.tubes.push_back(tube);
 	_tag_organ(b);
 }
 
@@ -7926,11 +7942,11 @@ struct MakeSetJob {
 // a later launch loads the same meshes, textures and species instead of growing them again. A set is stored as a
 // binary resource file (the engine's own .res: shared sub-resources once, images and mesh arrays as raw bytes), its
 // bytes kept by the cache, compressed. Bump the stage name when what a set holds changes shape without a rebuild.
-const char *SET_STAGE = "plant_sets_v18"; // v18: tree crowns by measured light and outline (trees.md 8n); v17: bamboo twig parts read their owner record's instance state; v16 taken by a branch; v15: ray planes two-sided with the crown's own shade, crown tone from shader defaults (v13 on that branch); v14: tree rigs carry RIG_ATTACH (branches ride their parent's bend as far as the fork); v13 taken by a branch; v12: rigged trees carry tree_bone_reach (TreeWind3D motion bounds); v11: bamboo twigs as instanced parts by default; v10: part MultiMeshes keep rt_merged (MultiMesh.rt_merged); v9: tree far meshes as instanced shoots, thinned with distance; v8: part shaders read ASSEMBLY_MATRIX (mesh parts under MultiMesh records); v7: tree far meshes carry the shoots' part materials (trees.md 9j); v6: tree shaders keyed for sharing, TreeGenerator stands (v5: mesh stats metadata; v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
+const char *SET_STAGE = "plant_sets_v19"; // v19: tree crowns by measured light and outline (trees.md 8n; v18 on main); v18: bamboo twig parts read their owner record's instance state (v17 on main); v17: plant levels keep their cover (width-keeping stems, forest-followups-dx12-hpg-mlas.md proposal 1); v16: ray cards between the shoots and the planes (mega-geometry-forest.md step 5d); v15: ray planes two-sided with the crown's own shade, crown tone from shader defaults (v13 on that branch); v14: tree rigs carry RIG_ATTACH (branches ride their parent's bend as far as the fork); v13 taken by a branch; v12: rigged trees carry tree_bone_reach (TreeWind3D motion bounds); v11: bamboo twigs as instanced parts by default; v10: part MultiMeshes keep rt_merged (MultiMesh.rt_merged); v9: tree far meshes as instanced shoots, thinned with distance; v8: part shaders read ASSEMBLY_MATRIX (mesh parts under MultiMesh records); v7: tree far meshes carry the shoots' part materials (trees.md 9j); v6: tree shaders keyed for sharing, TreeGenerator stands (v5: mesh stats metadata; v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
 // One generator's variants (generate_variants called on its own, as scenes and benches build their species), keyed by
 // the generator's stored properties and the count (docs/ideas/scene-cache.md). Not inside a set job: the set is the
 // piece there.
-const char *VARIANTS_STAGE = "plant_variants_v15"; // v15: tree crowns by measured light and outline (trees.md 8n); v14: bamboo twig parts read their owner record's instance state; v13 taken by a branch; v12: ray planes two-sided with the crown's own shade (v10 on that branch); v11: tree rigs carry RIG_ATTACH; v10 taken by a branch; v9: rigged trees carry tree_bone_reach; v8: bamboo twigs as instanced parts by default; v7: part MultiMeshes keep rt_merged; v6: tree far meshes as instanced shoots; v5: part shaders read ASSEMBLY_MATRIX; v4: mesh stats metadata (v3: stored tree sources; v2: shadow texel levels).
+const char *VARIANTS_STAGE = "plant_variants_v16"; // v16: tree crowns by measured light and outline (trees.md 8n; v15 on main); v15: bamboo twig parts read their owner record's instance state (v14 on main); v14: plant levels keep their cover; v13: ray cards; v12: ray planes two-sided with the crown's own shade (v10 on that branch); v11: tree rigs carry RIG_ATTACH; v10 taken by a branch; v9: rigged trees carry tree_bone_reach; v8: bamboo twigs as instanced parts by default; v7: part MultiMeshes keep rt_merged; v6: tree far meshes as instanced shoots; v5: part shaders read ASSEMBLY_MATRIX; v4: mesh stats metadata (v3: stored tree sources; v2: shadow texel levels).
 thread_local bool in_set_job = false;
 BinaryMutex set_save_mutex; // The saver names shared sub-resources (the plant shaders) as it writes: one at a time.
 
@@ -8105,9 +8121,10 @@ void set_share_shaders(const Variant &p_value, HashMap<String, Ref<Shader>> &r_b
 				}
 				if (ArrayMesh *am = Object::cast_to<ArrayMesh>(o)) {
 					set_share_shaders(am->get_shadow_mesh(), r_by_code, p_replace, r_seen);
-					// The far mesh's ray planes (their shader is one per process, like the plant shaders) and its
-					// instanced parts.
+					// The far mesh's ray planes and cards (their shader is one per process, like the plant shaders) and
+					// its instanced parts.
 					set_share_shaders(am->get_ray_planes(), r_by_code, p_replace, r_seen);
+					set_share_shaders(am->get_ray_cards(), r_by_code, p_replace, r_seen);
 					set_share_shaders(am->get_parts(), r_by_code, p_replace, r_seen);
 				}
 				// Materials kept on the mesh (the far tree's shoot bark, tree_shoot_bark).
@@ -10462,6 +10479,7 @@ Ref<ArrayMesh> PlantGenerator::_assemble_mesh(TypedArray<Array> *r_arrays) {
 	Ref<ImporterMesh> im;
 	im.instantiate();
 	LocalVector<CardSurface> card_surfaces;
+	LocalVector<int> surface_builder; // Per ImporterMesh surface: its builder.
 	const Color colors[SURFACE_MAX] = { leaf_color, stem_color, petal_color, centre_color };
 	// Lily pads: waxy, shed water. Marsh marigold's leaves and sepals shine; liverworts and aquatic
 	// mosses are wet.
@@ -10689,13 +10707,19 @@ Ref<ArrayMesh> PlantGenerator::_assemble_mesh(TypedArray<Array> *r_arrays) {
 		// Trample and snow (not the wind): stiffer the bigger and woodier, bramble canes and bracken stipes.
 		mat->set_shader_parameter("stiffness", preset == PRESET_BAMBOO ? 10.0f : (preset == PRESET_BRAMBLE ? 4.0f : (preset == PRESET_RASPBERRY || preset == PRESET_JUTE_RASPBERRY ? 3.0f : (preset == PRESET_BRACKEN || preset == PRESET_CATTAIL || preset == PRESET_MARRAM || preset == PRESET_SEA_HOLLY || preset == PRESET_CORD_GRASS || preset == PRESET_GLASSWORT ? 2.5f : (preset == PRESET_MOSS || preset == PRESET_FEATHER_MOSS || preset == PRESET_PINCUSHION_MOSS || preset == PRESET_SOIL_CRUST || preset == PRESET_FIRE_MOSS || preset == PRESET_CHARRED_STEMS || preset == PRESET_LEAF_LITTER || preset == PRESET_NEEDLE_LITTER || preset == PRESET_TWIGS || preset == PRESET_WATER_LILY || preset == PRESET_STONECROP || preset == PRESET_RIVER_MOSS || preset == PRESET_LIVERWORT || preset == PRESET_SPHAGNUM || is_mushroom(preset) ? 50.0f : 1.5f)))));
 		im->add_surface(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), Dictionary(), mat, names[s]);
+		surface_builder.push_back(s);
 	}
 	// Distance LODs (meshoptimizer simplification, as the scene importer does): a meadow holds
 	// thousands of these, and from a few metres a plant needs a fraction of its triangles.
-	if (lods && im->get_surface_count() > 0) {
+	// Feature-preserving levels (docs/ideas/forest-followups-dx12-hpg-mlas.md, proposal 1): NVIDIA's ommlod simplifier
+	// (HPG 2026, "Real-time Path Tracing of Massive Dynamic Foliage"; nvpro-samples/vk_forest_ray_tracing libs/ommlod)
+	// in place of the importer's chain. BERLENGA_PLANT_LODS=meshopt keeps the importer's chain (A/B).
+	static const bool importer_lods = OS::get_singleton()->get_environment("BERLENGA_PLANT_LODS") == "meshopt";
+	const bool feature_lods = lods && !importer_lods && im->get_surface_count() > 0;
+	if (lods && !feature_lods && im->get_surface_count() > 0) {
 		im->generate_lods(60.0f, Array());
 	}
-	if (!card_surfaces.is_empty()) {
+	if (!card_surfaces.is_empty() || feature_lods) {
 		// Rebuild with the card surfaces' own chains in place of meshoptimizer's (which drop
 		// cards in no fixed order, so the shader could not have shrunk them first).
 		Ref<ImporterMesh> out;
@@ -10711,13 +10735,22 @@ Ref<ArrayMesh> PlantGenerator::_assemble_mesh(TypedArray<Array> *r_arrays) {
 				const uint64_t flags = uint64_t(Mesh::ARRAY_CUSTOM_RGBA_FLOAT) << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT;
 				out->add_surface(Mesh::PRIMITIVE_TRIANGLES, cs->arrays, TypedArray<Array>(), cs->lods, im->get_surface_material(i), im->get_surface_name(i), flags);
 			} else {
-				Dictionary lod_map;
-				for (int l = 0; l < im->get_surface_lod_count(i); l++) {
-					lod_map[im->get_surface_lod_size(i, l)] = im->get_surface_lod_indices(i, l);
-				}
 				Array arr = im->get_surface_arrays(i);
-				arr[Mesh::ARRAY_CUSTOM0] = Variant(); // A card surface that kept meshoptimizer's chain.
-				out->add_surface(Mesh::PRIMITIVE_TRIANGLES, arr, TypedArray<Array>(), lod_map, im->get_surface_material(i), im->get_surface_name(i));
+				Dictionary lod_map;
+				if (feature_lods) {
+					static const LocalVector<Builder::Tube> no_tubes;
+					lod_map = _feature_lods(arr, i < int(surface_builder.size()) ? builders[surface_builder[i]].tubes : no_tubes);
+				} else {
+					for (int l = 0; l < im->get_surface_lod_count(i); l++) {
+						lod_map[im->get_surface_lod_size(i, l)] = im->get_surface_lod_indices(i, l);
+					}
+				}
+				uint64_t flags = im->get_surface_format(i);
+				if (!card_surfaces.is_empty()) {
+					arr[Mesh::ARRAY_CUSTOM0] = Variant(); // A card surface that kept meshoptimizer's chain.
+					flags = 0;
+				}
+				out->add_surface(Mesh::PRIMITIVE_TRIANGLES, arr, TypedArray<Array>(), lod_map, im->get_surface_material(i), im->get_surface_name(i), flags);
 			}
 		}
 		im = out;
@@ -10786,6 +10819,350 @@ Ref<ArrayMesh> PlantGenerator::_assemble_mesh(TypedArray<Array> *r_arrays) {
 		b = Builder();
 	}
 	return mesh;
+}
+
+// A surface's distance levels that keep each piece's coverage (docs/ideas/forest-followups-dx12-hpg-mlas.md,
+// proposal 1). The importer's chain (ImporterMesh::generate_lods, meshoptimizer with "prune") dropped whole pieces
+// under the level's error and contracted thin stems towards lines: each is under a pixel where its level comes in,
+// but a plant's hundreds of them were its cover. Measured at each level's own switch distance (1 px = its error,
+// 4x4 samples, three axes), horsetail stems kept 74% of their cover at the first level and none at the last, fern
+// stems 82% down to 5%, bracken stems 88% down to 12%.
+// - Stems (the tubes _add_stem() and _add_stem_along() built): rings dropped along the axis where the stem's centre line and radius
+//   stay within the level's error (Douglas-Peucker), and five sides become three once the error reaches half the
+//   stem's radius (TreeGenerator's rule for wood: at most half the radius). The three-sided stem is widened to the
+//   five-sided one's mean width, which for a convex section is its perimeter over pi (Cauchy's formula), so its
+//   cover seen from around the stem is the same; its vertices are added to the surface, used by those levels only.
+// - Everything else: NVIDIA's feature-preserving edge contraction (HPG 2026, "Real-time Path Tracing of Massive
+//   Dynamic Foliage"; ommlod_simplifier.cpp in nvpro-samples/vk_forest_ray_tracing): meshoptimizer runs once to its
+//   end, recording every collapse; a first walk of each triangle's collapse chain finds the error at which each
+//   connected piece would vanish, and every collapse above 3% of that is undone, so a petal keeps its outline;
+//   or the importer's own simplification (meshoptimizer with the normals weighed, copies of a position welded where
+//   their normals are within 60 degrees) at the same error without pruning, where that keeps the area with fewer
+//   triangles. No level keeps under 95% of the rest's area.
+// Levels as the importer cuts them, absolute error in the mesh's units, each kept when it has at most three quarters
+// of the triangles of the last.
+Dictionary PlantGenerator::_feature_lods(Array &r_arrays, const LocalVector<Builder::Tube> &p_tubes) {
+	Dictionary lods;
+	const PackedVector3Array verts = r_arrays[Mesh::ARRAY_VERTEX];
+	const PackedInt32Array indices = r_arrays[Mesh::ARRAY_INDEX];
+	if (verts.is_empty() || indices.size() < 36 || indices.size() % 3 != 0) {
+		return lods;
+	}
+	const int vcount = verts.size();
+	const int full = indices.size() / 3;
+	LocalVector<uint8_t> tube_tri;
+	tube_tri.resize(full);
+	memset(tube_tri.ptr(), 0, full);
+	// Only stems whose rings and triangles are still where the builder put them (a preset that edits its builder
+	// afterwards leaves them to the edge contraction below).
+	LocalVector<Builder::Tube> tubes;
+	for (const Builder::Tube &t : p_tubes) {
+		const bool intact = t.rings >= 2 && t.sides >= 3 && t.first_vertex + t.rings * t.sides <= vcount && t.index_count == (t.rings - 1) * t.sides * 6 && t.first_index + t.index_count <= indices.size() && indices[t.first_index] == t.first_vertex && indices[t.first_index + t.index_count - 1] == t.first_vertex + (t.rings - 1) * t.sides;
+		if (!intact) {
+			continue;
+		}
+		tubes.push_back(t);
+		for (int i = t.first_index / 3; i < (t.first_index + t.index_count) / 3; i++) {
+			tube_tri[i] = 1;
+		}
+	}
+	// The rest, simplified on its own (indices into the whole vertex buffer).
+	LocalVector<uint32_t> rest;
+	for (int i = 0; i < full; i++) {
+		if (!tube_tri[i]) {
+			rest.push_back(uint32_t(indices[i * 3 + 0]));
+			rest.push_back(uint32_t(indices[i * 3 + 1]));
+			rest.push_back(uint32_t(indices[i * 3 + 2]));
+		}
+	}
+	LocalVector<float> positions;
+	positions.resize(vcount * 3);
+	for (int v = 0; v < vcount; v++) {
+		positions[v * 3 + 0] = float(verts[v].x);
+		positions[v * 3 + 1] = float(verts[v].y);
+		positions[v * 3 + 2] = float(verts[v].z);
+	}
+	ommlod_Simplifier simplifier = rest.size() >= 36 ? ommlod_createSimplifier(rest.ptr(), rest.size(), positions.ptr(), vcount, sizeof(float) * 3) : nullptr;
+	LocalVector<uint32_t> rest_out;
+	rest_out.resize(rest.size());
+
+	// Each stem's rings: centre, frame and radius, as _add_stem() laid them out.
+	struct Ring {
+		Vector3 c, x, y;
+		float r = 0.0f;
+	};
+	LocalVector<LocalVector<Ring>> rings;
+	LocalVector<float> tube_radius;
+	rings.resize(tubes.size());
+	tube_radius.resize(tubes.size());
+	for (uint32_t t = 0; t < tubes.size(); t++) {
+		const Builder::Tube &tube = tubes[t];
+		rings[t].resize(tube.rings);
+		float rmax = 0.0f;
+		Vector3 last_x(1, 0, 0), last_y(0, 0, 1);
+		for (int k = 0; k < tube.rings; k++) {
+			Ring &ring = rings[t][k];
+			const int base = tube.first_vertex + k * tube.sides;
+			for (int s2 = 0; s2 < tube.sides; s2++) {
+				ring.c += verts[base + s2];
+			}
+			ring.c /= tube.sides;
+			const Vector3 d0 = verts[base] - ring.c;
+			ring.r = d0.length();
+			const Vector3 axis = d0.cross(verts[base + 1] - ring.c);
+			if (ring.r > 1e-7f && axis.length_squared() > 1e-20f) {
+				ring.x = d0 / ring.r;
+				ring.y = axis.normalized().cross(ring.x);
+				last_x = ring.x;
+				last_y = ring.y;
+			} else {
+				ring.x = last_x;
+				ring.y = last_y;
+			}
+			rmax = MAX(rmax, ring.r);
+		}
+		tube_radius[t] = rmax;
+	}
+	// The three-sided rings' vertices, made when a level first needs them.
+	const PackedVector3Array normals = r_arrays[Mesh::ARRAY_NORMAL];
+	const PackedVector2Array uvs = r_arrays[Mesh::ARRAY_TEX_UV];
+	const PackedVector2Array uv2s = r_arrays[Mesh::ARRAY_TEX_UV2];
+	const PackedColorArray colors = r_arrays[Mesh::ARRAY_COLOR];
+	PackedVector3Array add_v, add_n;
+	PackedVector2Array add_uv, add_uv2;
+	PackedColorArray add_c;
+	LocalVector<LocalVector<int>> prism;
+	prism.resize(tubes.size());
+	auto prism_ring = [&](uint32_t p_t, int p_k) -> int {
+		LocalVector<int> &pr = prism[p_t];
+		if (pr.is_empty()) {
+			pr.resize(tubes[p_t].rings);
+			for (int &v : pr) {
+				v = -1;
+			}
+		}
+		if (pr[p_k] >= 0) {
+			return pr[p_k];
+		}
+		const Builder::Tube &tube = tubes[p_t];
+		const Ring &ring = rings[p_t][p_k];
+		const int src = tube.first_vertex + p_k * tube.sides;
+		// Equal perimeters: n r sin(pi/n) = 3 R sin(pi/3).
+		const float n = float(tube.sides);
+		const float grow = n * Math::sin(Math::PI / n) / (3.0f * Math::sin(Math::PI / 3.0f));
+		pr[p_k] = vcount + add_v.size();
+		for (int s2 = 0; s2 < 3; s2++) {
+			const float a = s2 * Math::TAU / 3.0f;
+			const Vector3 dir = ring.x * Math::cos(a) + ring.y * Math::sin(a);
+			add_v.push_back(ring.c + dir * ring.r * grow);
+			add_n.push_back(dir.length_squared() > 0.0f ? dir.normalized() : (normals.size() > src ? normals[src] : Vector3(0, 1, 0)));
+			add_uv.push_back(Vector2(float(s2) / 3.0f, uvs.size() > src ? uvs[src].y : 0.0f));
+			add_uv2.push_back(uv2s.size() > src ? uv2s[src] : Vector2());
+			add_c.push_back(colors.size() > src ? colors[src] : Color(1, 1, 1));
+		}
+		return pr[p_k];
+	};
+	// Rings kept within p_error: the stem's centre line and radius by Douglas-Peucker.
+	auto keep_rings = [&](uint32_t p_t, float p_error, LocalVector<int> &r_keep) {
+		const LocalVector<Ring> &rs = rings[p_t];
+		const int n = rs.size();
+		LocalVector<uint8_t> keep;
+		keep.resize(n);
+		memset(keep.ptr(), 0, n);
+		keep[0] = 1;
+		keep[n - 1] = 1;
+		LocalVector<Vector2i> stack;
+		stack.push_back(Vector2i(0, n - 1));
+		while (!stack.is_empty()) {
+			const Vector2i span = stack[stack.size() - 1];
+			stack.resize(stack.size() - 1);
+			float worst = -1.0f;
+			int at = -1;
+			for (int k = span.x + 1; k < span.y; k++) {
+				const float t = float(k - span.x) / float(span.y - span.x);
+				const Vector3 on = Geometry3D::get_closest_point_to_segment(rs[k].c, rs[span.x].c, rs[span.y].c);
+				const float d = rs[k].c.distance_to(on) + Math::abs(rs[k].r - Math::lerp(rs[span.x].r, rs[span.y].r, t));
+				if (d > worst) {
+					worst = d;
+					at = k;
+				}
+			}
+			if (at >= 0 && worst > p_error) {
+				keep[at] = 1;
+				stack.push_back(Vector2i(span.x, at));
+				stack.push_back(Vector2i(at, span.y));
+			}
+		}
+		r_keep.clear();
+		for (int k = 0; k < n; k++) {
+			if (keep[k]) {
+				r_keep.push_back(k);
+			}
+		}
+	};
+
+	AABB box;
+	box.position = verts[0];
+	for (const Vector3 &v : verts) {
+		box.expand_to(v);
+	}
+	const float max_error = box.get_longest_axis_size(); // The importer's max_mesh_error 1 of its scale.
+	int last = full;
+	LocalVector<int> keep;
+	auto area_of = [&](const uint32_t *p_idx, size_t p_count) {
+		float area = 0.0f;
+		for (size_t i = 0; i + 2 < p_count; i += 3) {
+			area += 0.5f * (verts[p_idx[i + 1]] - verts[p_idx[i]]).cross(verts[p_idx[i + 2]] - verts[p_idx[i]]).length();
+		}
+		return area;
+	};
+	const float rest_area = area_of(rest.ptr(), rest.size());
+	// For meshoptimizer the rest's copies of a position welded where their normals are within 60 degrees, as the
+	// importer does before it simplifies (ImporterMesh::generate_lods): split copies are seams it will not move.
+	LocalVector<uint32_t> rest_welded;
+	LocalVector<float> welded_normals;
+	{
+		const PackedVector3Array nrm = r_arrays[Mesh::ARRAY_NORMAL];
+		const float merge = Math::cos(Math::deg_to_rad(60.0f));
+		HashMap<Vector3, LocalVector<int>> at;
+		LocalVector<uint32_t> weld;
+		weld.resize(vcount);
+		for (int v = 0; v < vcount; v++) {
+			weld[v] = uint32_t(v);
+			LocalVector<int> &same = at[verts[v]];
+			for (int o : same) {
+				if (nrm.size() != vcount || nrm[o].dot(nrm[v]) > merge) {
+					weld[v] = uint32_t(o);
+					break;
+				}
+			}
+			if (weld[v] == uint32_t(v)) {
+				same.push_back(v);
+			}
+		}
+		rest_welded.resize(rest.size());
+		for (uint32_t i = 0; i < rest.size(); i++) {
+			rest_welded[i] = weld[rest[i]];
+		}
+		// The welded copies' mean normal, weighted as the importer weighs it (1 per component).
+		welded_normals.resize(vcount * 3);
+		memset(welded_normals.ptr(), 0, sizeof(float) * vcount * 3);
+		if (nrm.size() == vcount) {
+			for (int v = 0; v < vcount; v++) {
+				welded_normals[weld[v] * 3 + 0] += nrm[v].x;
+				welded_normals[weld[v] * 3 + 1] += nrm[v].y;
+				welded_normals[weld[v] * 3 + 2] += nrm[v].z;
+			}
+			for (int v = 0; v < vcount; v++) {
+				const Vector3 n(welded_normals[v * 3 + 0], welded_normals[v * 3 + 1], welded_normals[v * 3 + 2]);
+				const Vector3 u = n.length_squared() > 0.0f ? n.normalized() : Vector3();
+				welded_normals[v * 3 + 0] = u.x;
+				welded_normals[v * 3 + 1] = u.y;
+				welded_normals[v * 3 + 2] = u.z;
+			}
+		}
+	}
+	LocalVector<int> rest_level;
+	rest_level.resize(rest.size());
+	for (uint32_t i = 0; i < rest.size(); i++) {
+		rest_level[i] = int(rest[i]);
+	}
+	for (float error = max_error / 8192.0f; error <= max_error; error *= 1.5f) {
+		PackedInt32Array level;
+		if (rest.size() >= 36) {
+			// No level may take area away: where one keeps under 95% of the rest's area the rest stays at its last
+			// level that kept it. NVIDIA's contraction lost area on heather and wild carrot petals (78% and 81% at a
+			// few hundredths of a millimetre), where the importer's simplification at the same absolute error (no
+			// pruning) kept it, so each level takes whichever of the two keeps the area with fewer triangles.
+			size_t best = rest_level.size() / 3;
+			if (simplifier) {
+				const size_t tris = ommlod_simplify(rest_out.ptr(), nullptr, simplifier, rest.ptr(), rest.size(), nullptr, error);
+				if (tris < best && area_of(rest_out.ptr(), tris * 3) >= 0.95f * rest_area) {
+					best = tris;
+					rest_level.resize(tris * 3);
+					for (size_t i = 0; i < tris * 3; i++) {
+						rest_level[i] = int(rest_out[i]);
+					}
+				}
+			}
+			if (SurfaceTool::simplify_with_attrib_func) {
+				float got = 0.0f;
+				const float weights[3] = { 1.0f, 1.0f, 1.0f };
+				const size_t n = SurfaceTool::simplify_with_attrib_func(rest_out.ptr(), rest_welded.ptr(), rest_welded.size(), positions.ptr(), vcount, sizeof(float) * 3, welded_normals.ptr(), sizeof(float) * 3, weights, 3, nullptr, 0, error, SurfaceTool::SIMPLIFY_SPARSE | SurfaceTool::SIMPLIFY_LOCK_BORDER | SurfaceTool::SIMPLIFY_ERROR_ABSOLUTE, &got);
+				if (n >= 3 && n / 3 < best && area_of(rest_out.ptr(), n) >= 0.95f * rest_area) {
+					rest_level.resize(n);
+					for (size_t i = 0; i < n; i++) {
+						rest_level[i] = int(rest_out[i]);
+					}
+				}
+			}
+		}
+		level.resize(rest_level.size());
+		memcpy(level.ptrw(), rest_level.ptr(), sizeof(int32_t) * rest_level.size());
+		for (uint32_t t = 0; t < tubes.size(); t++) {
+			const Builder::Tube &tube = tubes[t];
+			keep_rings(t, 0.5f * error, keep);
+			const bool three = error >= 0.5f * tube_radius[t] && tube.sides > 3;
+			if (!three && int(keep.size()) == tube.rings) {
+				const int at = level.size();
+				level.resize(at + tube.index_count);
+				memcpy(level.ptrw() + at, indices.ptr() + tube.first_index, sizeof(int32_t) * tube.index_count);
+				continue;
+			}
+			const int sides = three ? 3 : tube.sides;
+			for (uint32_t k = 0; k + 1 < keep.size(); k++) {
+				const int b0 = three ? prism_ring(t, keep[k]) : tube.first_vertex + keep[k] * tube.sides;
+				const int b1 = three ? prism_ring(t, keep[k + 1]) : tube.first_vertex + keep[k + 1] * tube.sides;
+				for (int s2 = 0; s2 < sides; s2++) {
+					const int a0 = b0 + s2, c0 = b0 + (s2 + 1) % sides;
+					const int a1 = b1 + s2, c1 = b1 + (s2 + 1) % sides;
+					// generate()'s winding (the builders' triangles flipped for Godot's clockwise front faces).
+					level.append_array(PackedInt32Array({ a0, a1, c0, c0, a1, c1 }));
+				}
+			}
+		}
+		const int tris = level.size() / 3;
+		if (tris * 4 <= last * 3) {
+			lods[error] = level;
+			last = tris;
+		}
+		if (tris <= 4) {
+			break;
+		}
+	}
+	if (simplifier) {
+		ommlod_destroySimplifier(simplifier);
+	}
+	if (!add_v.is_empty()) {
+		PackedVector3Array v2 = verts;
+		v2.append_array(add_v);
+		r_arrays[Mesh::ARRAY_VERTEX] = v2;
+		PackedVector3Array n2 = normals;
+		n2.append_array(add_n);
+		r_arrays[Mesh::ARRAY_NORMAL] = n2;
+		if (!uvs.is_empty()) {
+			PackedVector2Array u2 = uvs;
+			u2.append_array(add_uv);
+			r_arrays[Mesh::ARRAY_TEX_UV] = u2;
+		}
+		if (!uv2s.is_empty()) {
+			PackedVector2Array w2 = uv2s;
+			w2.append_array(add_uv2);
+			r_arrays[Mesh::ARRAY_TEX_UV2] = w2;
+		}
+		if (!colors.is_empty()) {
+			PackedColorArray c2 = colors;
+			c2.append_array(add_c);
+			r_arrays[Mesh::ARRAY_COLOR] = c2;
+		}
+		PackedFloat32Array custom = r_arrays[Mesh::ARRAY_CUSTOM0];
+		if (custom.size() == vcount * 4) {
+			custom.resize((vcount + add_v.size()) * 4); // Not a card (w 0).
+			memset(custom.ptrw() + vcount * 4, 0, sizeof(float) * add_v.size() * 4);
+			r_arrays[Mesh::ARRAY_CUSTOM0] = custom;
+		}
+	}
+	return lods;
 }
 
 // The plant's stand-in for wide secondary rays (docs/ideas/plant-ray-proxies.md): static, made once, shared by every
@@ -12562,6 +12939,7 @@ void PlantGenerator::_bind_methods() {
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("make_impostor", "mesh", "frames", "frame_size"), &PlantGenerator::make_impostor, DEFVAL(8), DEFVAL(64));
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("flatten_parts", "mesh"), &PlantGenerator::flatten_parts);
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("add_ray_planes", "mesh", "size"), &PlantGenerator::add_ray_planes, DEFVAL(256));
+	ClassDB::bind_static_method("PlantGenerator", D_METHOD("add_ray_cards", "mesh", "error", "atlas_size"), &PlantGenerator::add_ray_cards, DEFVAL(0));
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("get_bend_bounds", "mesh", "wind_speed"), &PlantGenerator::get_bend_bounds, DEFVAL(0.0f));
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("get_displacement_bound", "mesh"), &PlantGenerator::get_displacement_bound);
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("set_cluster_foliage", "mesh"), &PlantGenerator::set_cluster_foliage);
