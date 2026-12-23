@@ -642,6 +642,23 @@ each give their type's colour, weighted bilinearly and by their cover (manual fi
 index-map terrains blend material ids; Terrain3D's shader design reads its control map four times). The near and far
 maps' colours hand over with the same weight as their cover.
 
+## What a traced hit takes from vertex() (23 Dec 2026)
+
+A closest hit runs the material's vertex() once more for its varyings. The position and the normal come from the
+captured surface, so whatever vertex() only displaces is thrown away there. On the ground around the camera
+(`ground_deform_patch`) that was most of the cliff relief: over a cliff or a bank face, `tm_cl_disp`, `tm_cl_normal`
+(five samples of the relief between them) and `tm_cl_scale` (eleven), and on terraced slopes the terracette's offset.
+The landscape's own meshes carry their scales in CUSTOM0 and paid only the last; grass pays none.
+
+- What displaces is behind `!IN_RAY_TRACING`. The captures run with it false, so the traced surface is the same.
+- `tm_cl_scale` eases the relief to its room, which the fragment does need: a hit takes it where the per-pixel blend
+  reads it, so a hit its pages serve never does. It takes the interpolated normal there, as the varyings did.
+- Checked: the ground never takes a hit's normal from vertex() (only rested grass copies do, `FLAG_REST_VARIANT`), and it
+  is left out of the traced scene until its first capture instead of standing in undisplaced. With
+  `vertex_capture_mode` disabled it is traced undisplaced, and the hit's normal is now that mesh's too.
+- A near cliff under GroundSurface3D's patch, 480 x 270, one sample, llvmpipe: the trace 3.5 -> 3.1 s a frame, the
+  picture the same but for noise (over 13 x 13 pixel means at most a few of 255). Not measured on a GPU yet.
+
 ## Compatibility (22 Dec, the material failed to link on GL)
 
 The material linked about sixty samplers on OpenGL ("Too many fragment shader texture samplers" on llvmpipe, 32 units).
