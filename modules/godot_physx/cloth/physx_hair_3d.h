@@ -71,6 +71,7 @@ class PhysXHair3D : public Node3D {
 	LocalVector<StrandMesh> strand_meshes;
 	uint32_t strand_mesh_level = 0;
 	bool strand_mesh_picked = false;
+	bool strand_mesh_shrink_waits = false;
 	void _pick_strand_mesh(int p_slots, bool p_in_turn = false);
 	int deep_shadow_cells = HairStrandSolverGPU::DOM_CELLS; // the deep opacity maps' cells a side
 	int strand_total = 0; // the solver's strands
@@ -163,7 +164,7 @@ class PhysXHair3D : public Node3D {
 	// Thick strands for distant hair (docs/ideas/hair.md, stage 3): one strip a clump.
 	bool cards_enabled = true;
 	int card_count = 1024;
-	float _screen_size(const Camera3D *p_camera) const;
+	float _screen_size(const Camera3D *p_camera, bool p_by_distance = false) const;
 	MeshInstance3D *card_instance = nullptr;
 	Ref<ShaderMaterial> card_material;
 	Ref<HairCardBake> card_bake;

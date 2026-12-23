@@ -444,7 +444,9 @@ Ours:
   holds the strands is drawn. The path tracer takes its strand count from these meshes, so its
   acceleration structure is remade only at those steps, with a fifth of hysteresis. The new structure is
   built in the frame of the change, outside the build budgets, so one hair in the scene changes a frame:
-  after a camera cut the others keep their mesh and its strands until their turn. Ray traced GI traces the same meshes, so with it on the full mesh stays.
+  after a camera cut the others keep their mesh and its strands until their turn, those that need more
+  strands first. The size goes by distance there, not by depth in the view, so it stays when the camera
+  turns away: rays still meet hair behind it. Ray traced GI traces the same meshes, so with it on the full mesh stays.
 - **Sort**: 1024 strands at a time in one thread group's shared memory (`MODE_SORT_BLOCK`), and the
   strides longer than that up to three a pass (`MODE_SORT_STEP`, a thread sorting the 8 strands they tie
   together, as a radix 8 FFT does), so 131,072 slots take 21 dispatches instead of 153 and a distant
