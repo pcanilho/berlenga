@@ -1039,8 +1039,10 @@ bool device_supported(RenderingDevice *p_rd, const char **r_reason) {
 	// From Flow's SPIR-V (all 97 shaders): StorageImageReadWithoutFormat and
 	// StorageImageWriteWithoutFormat in 62, LocalSize 1024 in RadixSortPadCS and
 	// EmitterNanoVdbCS, Float16 + Int16 in EmitterTextureCS, CopyFP32toFP16CS and
-	// EmitterNanoVdbCS. No int64, no subgroup operations.
+	// EmitterNanoVdbCS, 11 storage buffers in EmitterPointScan1CS and EmitterPointScan2CS (Vulkan promises 4).
+	// No int64, no subgroup operations.
 	constexpr uint64_t FLOW_MAX_WORKGROUP_THREADS = 1024;
+	constexpr uint64_t FLOW_MAX_STORAGE_BUFFERS = 11;
 	ERR_FAIL_NULL_V(p_rd, false);
 	const char *reason = nullptr;
 	if (!p_rd->has_feature(RD::SUPPORTS_STORAGE_IMAGE_WITHOUT_FORMAT)) {
@@ -1050,6 +1052,8 @@ bool device_supported(RenderingDevice *p_rd, const char **r_reason) {
 		reason = "compute workgroups of 1024 threads";
 	} else if (!p_rd->has_feature(RD::SUPPORTS_SHADER_16_BIT_TYPES)) {
 		reason = "16-bit floats and ints in shaders";
+	} else if (p_rd->limit_get(RD::LIMIT_MAX_STORAGE_BUFFERS_PER_SHADER_STAGE) < FLOW_MAX_STORAGE_BUFFERS) {
+		reason = "11 storage buffers in one shader";
 	}
 	if (r_reason != nullptr) {
 		*r_reason = reason;

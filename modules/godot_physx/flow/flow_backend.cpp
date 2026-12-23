@@ -272,7 +272,7 @@ Grid *grid_create_rd(RenderingDevice *p_rd, uint32_t p_max_blocks) {
 	}
 	const char *missing = nullptr;
 	if (!FlowContextRD::device_supported(p_rd, &missing)) {
-		// Phones mostly: the Flow nodes stay in the scene and simulate nothing.
+		// Phones mostly: PhysXFlow3D draws puffs instead (flow_puffs.h).
 		static bool warned = false;
 		if (!warned) {
 			warned = true;

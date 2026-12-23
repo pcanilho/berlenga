@@ -6670,6 +6670,9 @@ bool rt_shadow_call_candidate(uint p_index) {
 	backlight = vec3(0.0);
 	transmission = 0.0;
 	ior = 0.0;
+	absorption = vec3(0.0);
+	scattering = vec3(0.0);
+	scattering_anisotropy = 0.0;
 #endif
 	rt_call_result = RT_SHADOW_CALL_ACCEPT;
 	rt_shadow_any_hit();
