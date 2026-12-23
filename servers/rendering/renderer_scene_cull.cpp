@@ -1240,11 +1240,11 @@ void RendererSceneCull::instance_set_layer_mask(RID p_instance, uint32_t p_mask)
 	if (instance->layer_mask == p_mask) {
 		return;
 	}
-	const uint32_t old_mask = instance->layer_mask;
 
 	// Needs to happen before layer mask changes so we can avoid attempting to unpair something that was never paired:
 	// lights and decals pair by layer whatever the renderer uses pairs for. Kept pairs stayed with the old layers', and a
-	// light freed later was still listed by the geometry it had been paired with.
+	// light freed later was still listed by the geometry it had been paired with. Unpairing and pairing again redraw the
+	// shadows it leaves and joins.
 	if ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) {
 		_unpair_instance(instance);
 		singleton->_instance_queue_update(instance, false, false);
@@ -1259,16 +1259,6 @@ void RendererSceneCull::instance_set_layer_mask(RID p_instance, uint32_t p_mask)
 		InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(instance->base_data);
 		ERR_FAIL_NULL(geom->geometry_instance);
 		geom->geometry_instance->set_layer_mask(p_mask);
-
-		if (geom->can_cast_shadows) {
-			for (HashSet<RendererSceneCull::Instance *>::Iterator I = geom->lights.begin(); I != geom->lights.end(); ++I) {
-				if (!_casts_into((*I)->base, old_mask | p_mask)) {
-					continue;
-				}
-				InstanceLightData *light = static_cast<InstanceLightData *>((*I)->base_data);
-				light->make_shadow_dirty();
-			}
-		}
 	}
 }
 
@@ -2680,16 +2670,26 @@ void RendererSceneCull::_pair_pending() const {
 }
 
 void RendererSceneCull::_validate_pairs(const Instance *p_instance) const {
+	const bool geometry = (1 << p_instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK;
 	HashSet<const Instance *> held;
+	uint32_t lights = 0;
 	for (const SelfList<InstancePair> *E = p_instance->pairs.first(); E; E = E->next()) {
 		const Instance *other = E->self()->a == p_instance ? E->self()->b : E->self()->a;
 		if (held.has(other)) {
 			ERR_PRINT(vformat("PAIR_MISMATCH: instance %d is paired twice with instance %d.", p_instance->array_index, other->array_index));
 		}
 		held.insert(other);
+		if (geometry && other->base_type == RSE::INSTANCE_LIGHT && (static_cast<const InstanceLightData *>(other->base_data)->cull_mask & p_instance->layer_mask)) {
+			lights++;
+			if (!static_cast<const InstanceGeometryData *>(p_instance->base_data)->lights.has(const_cast<Instance *>(other))) {
+				ERR_PRINT(vformat("PAIR_MISMATCH: instance %d does not list light %d.", p_instance->array_index, other->array_index));
+			}
+		}
+	}
+	if (geometry && static_cast<const InstanceGeometryData *>(p_instance->base_data)->lights.size() != lights) {
+		ERR_PRINT(vformat("PAIR_MISMATCH: instance %d lists %d lights, %d light it.", p_instance->array_index, static_cast<const InstanceGeometryData *>(p_instance->base_data)->lights.size(), lights));
 	}
 	const uint32_t volumes = (1 << RSE::INSTANCE_LIGHT) | (geometry_instance_pair_mask & ((1 << RSE::INSTANCE_REFLECTION_PROBE) | (1 << RSE::INSTANCE_DECAL)));
-	const bool geometry = (1 << p_instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK;
 	const uint32_t mask = geometry ? volumes : ((1 << p_instance->base_type) & volumes ? uint32_t(RSE::INSTANCE_GEOMETRY_MASK) : 0u);
 	for (uint64_t i = 0; i < p_instance->scenario->instance_data.size(); i++) {
 		const Instance *other = p_instance->scenario->instance_data[i].instance;
