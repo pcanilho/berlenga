@@ -1643,6 +1643,8 @@ public:
 	void multimesh_set_instance_state(RID p_multimesh, uint32_t p_per, bool p_cull = false);
 	// True once per frame: the caller writes the state for p_frame.
 	bool multimesh_claim_instance_state(RID p_multimesh, uint64_t p_frame);
+	// The state of every record is written this frame, before anything draws them.
+	bool multimesh_has_instance_state(RID p_multimesh, uint64_t p_frame) const;
 	bool multimesh_get_instance_state_layout(RID p_multimesh, MultiMeshStateLayout &r_layout);
 	RID multimesh_get_instance_state_compute_set(RID p_multimesh, RID p_shader, uint32_t p_set);
 

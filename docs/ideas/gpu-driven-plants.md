@@ -797,6 +797,25 @@ Setting `rendering/mesh_lod/lod_change/shader_dropped_triangles`, on by default.
 Tried and dropped: tube levels for the twig stems (fewer sides and rings by error). The cluster hierarchy (step 5c) draws
 a culm's 35,584 stem triangles as 14,963 at 40 m and 3,129 at 80 m, fewer than the tube levels kept there.
 
+### Step 5n: no fallback code in the leaf shader (built, 23 Dec)
+
+`vertex()` reads a plant's wind, ground, snow and fire from its instance state, and carries the code that works them out
+per vertex for when no state was written. That test was per vertex, so every pipeline held both. The renderer knows the
+answer when it records the draw: `_update_instance_states()` writes all of a MultiMesh's records, for this frame and the
+last, or none. Specialization bit `instance_state_valid` makes `INSTANCE_STATE_VALID` a constant and the fallback compiles
+out. Plant leaves, both poses, compiled for RDNA3 (`tools/rt_shader_stats`, static counts):
+
+| Vertex shader | Instructions | Registers | Latency estimate |
+| --- | --- | --- | --- |
+| Depth with motion vectors, before | 8,355 | 96 | 8,016 |
+| Depth with motion vectors, after | 1,288 | 60 | 3,431 |
+| Larger variant, before | 8,538 | 108 | 7,748 |
+| Larger variant, after | 1,542 | 72 | 3,182 |
+
+Setting `rendering/gpu_driven/instance_state_specialization`, on by default, read every frame. The pictures are the same.
+A lone mesh's parts and the path tracer keep the fallback. With `BERLENGA_MM_CULL_STATS=1` the line
+`INSTANCE_STATE_DRAWS` counts the draws with and without a written state: a draw without one runs the long path.
+
 ### Later: visibility buffer
 
 Paulo chose both (6 Dec): after 5c, a visibility buffer for opaque standard, terrain and rock materials, custom
