@@ -1590,6 +1590,24 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 			print_verbose("- Vulkan Cluster Acceleration Structures supported");
 			print_verbose("  max per cluster: " + itos(cluster_capabilities.max_triangles_per_cluster) + " triangles, " + itos(cluster_capabilities.max_vertices_per_cluster) + " vertices");
 		}
+		if (!cluster_capabilities.supported && acceleration_structure_capabilities.acceleration_structure_support && raytracing_capabilities.raytracing_pipeline_support && OS::get_singleton()->get_environment("BERLENGA_CLUSTER_DRY_RUN") == "1") {
+			ClusterAccelerationStructureCapabilities &c = cluster_capabilities;
+			c.supported = true;
+			c.dry_run = true;
+			c.max_vertices_per_cluster = 256; // The limits of the RTX devices.
+			c.max_triangles_per_cluster = 256;
+			c.max_geometry_index = (1u << 24) - 1;
+			c.scratch_alignment = 256;
+			c.cluster_alignment = 128;
+			c.template_alignment = 32;
+			c.bottom_level_alignment = 256;
+			c.template_record_size = sizeof(VkClusterAccelerationStructureBuildTriangleClusterTemplateInfoNV);
+			c.instantiate_record_size = sizeof(VkClusterAccelerationStructureInstantiateClusterInfoNV);
+			c.bottom_level_record_size = sizeof(VkClusterAccelerationStructureBuildClustersBottomLevelInfoNV);
+			c.move_record_size = sizeof(VkClusterAccelerationStructureMoveObjectsInfoNV);
+			c.triangle_record_size = sizeof(VkClusterAccelerationStructureBuildTriangleClusterInfoNV);
+			WARN_PRINT("BERLENGA_CLUSTER_DRY_RUN: cluster acceleration structures are planned but never built; what they would trace is missing from the image.");
+		}
 		if (mesh_shader_capabilities.supported) {
 			MeshShaderCapabilities &mesh = mesh_shader_capabilities;
 			mesh.max_output_vertices = mesh_shader_properties.maxMeshOutputVertices;
@@ -1857,7 +1875,7 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 	}
 
 	VkPhysicalDeviceClusterAccelerationStructureFeaturesNV cluster_features = {};
-	if (cluster_capabilities.supported) {
+	if (cluster_capabilities.supported && !cluster_capabilities.dry_run) {
 		cluster_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CLUSTER_ACCELERATION_STRUCTURE_FEATURES_NV;
 		cluster_features.pNext = create_info_next;
 		cluster_features.clusterAccelerationStructure = VK_TRUE;
@@ -7458,7 +7476,7 @@ void RenderingDeviceDriverVulkan::_rt_pipeline_allow_swept_spheres(VkRayTracingP
 
 // Tracing a cluster BLAS needs the pipeline, and each of its libraries, to allow them.
 void RenderingDeviceDriverVulkan::_rt_pipeline_allow_clusters(VkRayTracingPipelineCreateInfoKHR &r_create_info, VkRayTracingPipelineClusterAccelerationStructureCreateInfoNV &r_clusters) {
-	if (!cluster_capabilities.supported) {
+	if (!cluster_capabilities.supported || cluster_capabilities.dry_run) {
 		return;
 	}
 	r_clusters = {};
@@ -7688,6 +7706,22 @@ void RenderingDeviceDriverVulkan::acceleration_structure_instance_write(uint8_t 
 	if (p_instance.blas) {
 		const AccelerationStructureInfo *blas_info = (const AccelerationStructureInfo *)p_instance.blas.id;
 		vk_instance->accelerationStructureReference = blas_info->cached_device_address;
+		if (cluster_capabilities.dry_run) {
+			if (blas_info->cached_device_address != 0) {
+				if (cluster_dry_run_stand_in == 0) {
+					cluster_dry_run_stand_in = blas_info->cached_device_address;
+				}
+			} else if (cluster_dry_run_stand_in != 0) {
+				// A cluster BLAS that was never built. Lavapipe's traversal can crash in a TLAS with many inactive
+				// instances (no structure, or mask 0), so it holds a real one, shrunk to a point.
+				vk_instance->accelerationStructureReference = cluster_dry_run_stand_in;
+				for (int row = 0; row < 3; row++) {
+					for (int column = 0; column < 3; column++) {
+						vk_instance->transform.matrix[row][column] *= 1e-6f;
+					}
+				}
+			}
+		}
 	} else {
 		vk_instance->accelerationStructureReference = 0;
 	}
@@ -7756,6 +7790,9 @@ void RenderingDeviceDriverVulkan::acceleration_structure_free(AccelerationStruct
 	ERR_FAIL_NULL_MSG(accel_info, "Vulkan raytracing acceleration structure input parameter is not valid.");
 	if (rt_validation_tracker) {
 		rt_validation_tracker->erase(accel_info->cached_device_address);
+	}
+	if (accel_info->cached_device_address == cluster_dry_run_stand_in) {
+		cluster_dry_run_stand_in = 0;
 	}
 	if (accel_info->buffer) {
 		buffer_free(accel_info->buffer);
@@ -8148,6 +8185,19 @@ void RenderingDeviceDriverVulkan::cluster_get_build_sizes(const ClusterOperation
 	r_scratch_size = 0;
 #if VULKAN_RAYTRACING_ENABLED
 	ERR_FAIL_COND_MSG(!cluster_capabilities.supported, "Vulkan cluster acceleration structures are not supported by this device.");
+	if (cluster_capabilities.dry_run) {
+		// Close to what a real device answers, so pools and budgets fill at a realistic pace.
+		uint64_t one = 64 + uint64_t(p_limits.max_cluster_triangles) * 24 + uint64_t(p_limits.max_cluster_vertices) * 12;
+		if (p_limits.operation == CLUSTER_OPERATION_BUILD_BOTTOM_LEVEL) {
+			one = 256 + uint64_t(p_limits.max_clusters_per_blas) * 96;
+		} else if (p_limits.operation == CLUSTER_OPERATION_MOVE_OBJECTS) {
+			one = 0;
+		}
+		one = STEPIFY(one, uint64_t(cluster_capabilities.bottom_level_alignment));
+		r_size = p_limits.implicit_destinations ? one * p_limits.max_count : one;
+		r_scratch_size = one + cluster_capabilities.scratch_alignment;
+		return;
+	}
 	ClusterVkInputs inputs;
 	_cluster_vk_inputs(p_limits, inputs);
 	VkAccelerationStructureBuildSizesInfoKHR sizes = {};
@@ -8287,7 +8337,7 @@ RDD::AccelerationStructureID RenderingDeviceDriverVulkan::blas_create_from_clust
 	ERR_FAIL_COND_V(p_address == 0, AccelerationStructureID());
 	// Only its address is used: TLAS records point at the cluster BLAS. No handle, storage or build inputs.
 	AccelerationStructureInfo *accel_info = VersatileResource::allocate<AccelerationStructureInfo>(resources_allocator);
-	accel_info->cached_device_address = p_address;
+	accel_info->cached_device_address = cluster_capabilities.dry_run ? 0 : p_address; // 0: an inactive instance.
 	accel_info->scratch_alignment = 1;
 	accel_info->scratch_size = 0;
 	return AccelerationStructureID(accel_info);
@@ -8443,7 +8493,7 @@ RDD::PTLASRecordDifference RenderingDeviceDriverVulkan::ptlas_compare_writes(con
 
 void RenderingDeviceDriverVulkan::command_build_clusters(CommandBufferID p_cmd_buffer, const ClusterBuild &p_build) {
 #if VULKAN_RAYTRACING_ENABLED
-	ERR_FAIL_COND(!cluster_capabilities.supported);
+	ERR_FAIL_COND(!cluster_capabilities.supported || cluster_capabilities.dry_run);
 	if (p_build.count == 0) {
 		return;
 	}
