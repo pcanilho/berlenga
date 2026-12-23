@@ -101,7 +101,9 @@ third cascade at twice its triangles. Unreal 5.7 turned its directional receiver
 (`r.Shadow.Virtual.UseReceiverMaskDirectional`).
 
 `cull_hidden_casters_kept_cascades` (on) masks them for both frames. The camera may move 0.25 m and turn 1 degree until
-the next frame; past either, or when it zooms, the cascades are drawn again instead of kept. Within them:
+the next frame; while it turns, 1.5 times what it turned in the last frame, up to 8 degrees, so looking around at a low
+frame rate keeps them too. Past either, or when it zooms, the cascades are drawn again instead of kept. Where no mask is
+made (MSAA, XR, other renderers, the masks' settings off) there is no limit but the 2 m of before. Within the limits:
 
 1. **Seen ground goes on.** The cells grow by the move, and by the turn at the cascade's far end; the view depths too.
 2. **Ground uncovered behind something near.** A growth in metres does not bound it: a step past a post 1 m away uncovers

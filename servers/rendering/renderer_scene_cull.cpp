@@ -3216,18 +3216,27 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 	const Vector3 direction = light_transform.basis.get_column(2);
 	const bool kept_masked = cull.receiver_mask_gpu && GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/directional_shadow/cull_hidden_casters_kept_cascades");
 	const bool every_other = GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/directional_shadow/far_cascades_every_other_frame") && from > 0;
+	// How far the camera has turned since, in radians: two rotation matrices are 2 sqrt(2) sin(angle / 2) apart.
+	const auto view_turn = [&p_cam_transform](const Basis &p_since) {
+		real_t apart = 0.0;
+		for (int r = 0; r < 3; r++) {
+			apart += (p_since.rows[r] - p_cam_transform.basis.rows[r]).length_squared();
+		}
+		return real_t(2.0) * Math::asin(MIN(Math::sqrt(apart * real_t(0.125)), real_t(1.0)));
+	};
+	// A camera that turns goes on turning about as fast: the cascades drawn now allow for that.
+	const real_t last_turn = frame - light->kept_view_frame == 1 ? view_turn(light->kept_view_basis) : real_t(0.0);
+	const real_t kept_turn = CLAMP(last_turn * KEPT_CASCADE_TURN_AHEAD, KEPT_CASCADE_TURN, KEPT_CASCADE_TURN_MAX);
+	light->kept_view_frame = frame;
+	light->kept_view_basis = p_cam_transform.basis;
 	for (int i = from; every_other && i < splits; i++) {
 		if (((i - from) & 1) == int(frame & 1)) {
 			continue;
 		}
 		const InstanceLightData::KeptCascade &k = light->kept_cascades[i];
-		// Its casters were culled to what the camera saw then, grown by KEPT_CASCADE_MOVE and KEPT_CASCADE_TURN: a camera
-		// that moved, turned or zoomed out past them may see a point whose casters were left out.
-		real_t turned = 0.0; // The two views' rotation matrices apart: 2 sqrt(2) sin(angle / 2).
-		for (int r = 0; r < 3; r++) {
-			turned += (k.camera_basis.rows[r] - p_cam_transform.basis.rows[r]).length_squared();
-		}
-		const bool looks_past = kept_masked && (k.camera.distance_to(p_cam_transform.origin) > KEPT_CASCADE_MOVE || turned > 2.0 * KEPT_CASCADE_TURN * KEPT_CASCADE_TURN || k.camera_projection != p_cam_projection);
+		// Its casters were culled to what the camera saw then, grown by KEPT_CASCADE_MOVE and k.turn: a camera that moved,
+		// turned or zoomed out past them may see a point whose casters were left out.
+		const bool looks_past = kept_masked && (k.camera.distance_to(p_cam_transform.origin) > KEPT_CASCADE_MOVE || view_turn(k.camera_basis) > k.turn || k.camera_projection != p_cam_projection);
 		if (frame - k.frame == 1 && k.camera.distance_to(p_cam_transform.origin) <= 2.0 && k.direction.dot(direction) >= 0.99999985 && !looks_past) { // 0.03 degrees
 			cull.shadows[p_shadow_index].drawn_cascades &= ~(1u << i);
 		}
@@ -3250,7 +3259,7 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 		// it covers, and marks what the nearer surfaces may uncover (shadow_receiver_mask.glsl); past them it is not kept
 		// (above).
 		const bool kept_next = every_other && i >= from;
-		cascade.receiver_grow = kept_next ? KEPT_CASCADE_MOVE + KEPT_CASCADE_TURN * cascade.receiver_far * kept_reach : real_t(0.0);
+		cascade.receiver_grow = kept_next ? KEPT_CASCADE_MOVE + kept_turn * cascade.receiver_far * kept_reach : real_t(0.0);
 		cascade.receiver_move = kept_next ? KEPT_CASCADE_MOVE : real_t(0.0);
 		if (kept_next) {
 			// Nor may a point it covers then lie outside the view depths marked now.
@@ -3273,6 +3282,7 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 			k.camera = p_cam_transform.origin;
 			k.camera_basis = p_cam_transform.basis;
 			k.camera_projection = p_cam_projection;
+			k.turn = kept_turn;
 			k.direction = direction;
 		} else {
 			cascade.projection = k.projection;
@@ -5310,7 +5320,7 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 	const bool hidden_casters = !cull.rt_enabled && GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/directional_shadow/cull_hidden_casters");
 	const bool in_fog = !fog || (GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/directional_shadow/cull_hidden_casters_in_fog") && !p_camera_data->main_projection.is_orthogonal());
 	cull.receiver_mask = hidden_casters && in_fog;
-	cull.receiver_mask_gpu = hidden_casters && in_fog;
+	cull.receiver_mask_gpu = hidden_casters && in_fog && p_reflection_probe.is_null() && p_camera_data->view_count == 1 && scene_render->shadow_receiver_masks_used(p_render_buffers);
 	cull.receiver_fog_length = fog ? real_t(scene_render->environment_get_volumetric_fog_length(p_environment)) : 0.0;
 
 	Vector<RID> directional_lights;

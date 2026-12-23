@@ -5630,12 +5630,17 @@ void RenderForwardClustered::_mm_cull_dispatch_phase_two(const RenderDataRD *p_r
 	rd->draw_command_end_label();
 }
 
+bool RenderForwardClustered::shadow_receiver_masks_used(const Ref<RenderSceneBuffers> &p_render_buffers) const {
+	const Ref<RenderSceneBuffersRD> rb = p_render_buffers;
+	return rb.is_valid() && rb->get_msaa_3d() == RSE::VIEWPORT_MSAA_DISABLED && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_culling") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/shadow_receiver_mask");
+}
+
 void RenderForwardClustered::_mm_receiver_masks_build(const RenderDataRD *p_render_data) {
 	MultiMeshCull &c = mm_cull;
 	c.receiver_mask_owner.clear();
 	c.view_receiver_mask = 0xFFFFFFFF;
 	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
-	if (rb.is_null() || p_render_data->reflection_probe.is_valid() || p_render_data->scene_data->view_count != 1 || rb->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED || !GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_culling") || !GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/shadow_receiver_mask")) {
+	if (!shadow_receiver_masks_used(rb) || p_render_data->reflection_probe.is_valid() || p_render_data->scene_data->view_count != 1) {
 		return;
 	}
 	// The prepass's depth must be whole and this frame's: as for the pyramid (built from it this frame).
