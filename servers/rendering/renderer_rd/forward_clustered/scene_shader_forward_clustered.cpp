@@ -42,6 +42,12 @@
 
 using namespace RendererSceneRenderImplementation;
 
+void SceneShaderForwardClustered::ShaderData::_add_displacement_defines(Vector<String> &r_defines) const {
+	if (declares_displacement_max) {
+		r_defines.push_back("#define DISPLACEMENT_MAX_USED\n");
+	}
+}
+
 void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	//compile
 
@@ -279,6 +285,10 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	uses_vertex = uses_vertex || writes_displacement;
 	rt_capture.writes_vertex = uses_vertex;
 	rt_capture.displaces = writes_displacement;
+	// A plain float uniform displacement_max: the material's bound on its DISPLACEMENT (fades and stops the dicing).
+	const ShaderLanguage::ShaderNode::Uniform *displacement_bound = uniforms.getptr(SNAME("displacement_max"));
+	declares_displacement_max = writes_displacement && displacement_bound && displacement_bound->type == ShaderLanguage::TYPE_FLOAT &&
+			displacement_bound->array_size == 0 && displacement_bound->scope == ShaderLanguage::ShaderNode::Uniform::SCOPE_LOCAL;
 	writes_modelview_or_projection = writes_modelview || writes_projection;
 	mesh_bound_cull_safe = !uses_position && !writes_modelview_or_projection && !uses_particle_trails && !billboard.is_camera_dependent() && !uses_z_clip_scale;
 	mesh_cull_safe = mesh_bound_cull_safe && !uses_vertex;
@@ -336,6 +346,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 		// The two-layer peel passes keep only screen-reading surfaces (see SCENE_DATA_FLAGS_PEEL_*).
 		gen_code.defines.push_back("#define SCREEN_TEXTURE_USED\n");
 	}
+	_add_displacement_defines(gen_code.defines);
 	SceneShaderForwardClustered::singleton->shader.version_set_code(version, gen_code.code, gen_code.uniforms, gen_code.stage_globals[ShaderCompiler::STAGE_VERTEX], gen_code.stage_globals[ShaderCompiler::STAGE_FRAGMENT], gen_code.defines);
 
 	ubo_size = gen_code.uniform_total_size;
@@ -414,6 +425,7 @@ void SceneShaderForwardClustered::ShaderData::_compile_instance_state() {
 	HashMap<String, String> code_map;
 	code_map["INSTANCE_STATE"] = gen.code["instance_state"];
 	instance_state.version = ss->instance_state_shader.version_create();
+	_add_displacement_defines(gen.defines);
 	ss->instance_state_shader.version_set_compute_code(instance_state.version, code_map, gen.uniforms, gen.stage_globals[ShaderCompiler::STAGE_COMPUTE], gen.defines);
 	if (!ss->instance_state_shader.version_is_valid(instance_state.version)) {
 		_free_instance_state();
@@ -1176,6 +1188,7 @@ bool SceneShaderForwardClustered::ShaderData::visibility_resolve_compile() {
 		gen.defines.push_back("#define SCREEN_TEXTURE_USED\n");
 	}
 	visibility_resolve.version = ss->visibility_resolve_shader.version_create(false);
+	_add_displacement_defines(gen.defines);
 	ss->visibility_resolve_shader.version_set_code(visibility_resolve.version, gen.code, gen.uniforms, gen.stage_globals[ShaderCompiler::STAGE_VERTEX], gen.stage_globals[ShaderCompiler::STAGE_FRAGMENT], gen.defines);
 	if (!ss->visibility_resolve_shader.version_is_valid(visibility_resolve.version)) {
 		ss->visibility_resolve_shader.version_free(visibility_resolve.version);
@@ -1324,6 +1337,11 @@ void SceneShaderForwardClustered::MaterialData::set_next_pass(RID p_pass) {
 }
 
 bool SceneShaderForwardClustered::MaterialData::update_parameters(const HashMap<StringName, Variant> &p_parameters, bool p_uniform_dirty, bool p_textures_dirty) {
+	displacement_max = -1.0f;
+	if (shader_data->declares_displacement_max) {
+		const Variant *bound = p_parameters.getptr(SNAME("displacement_max"));
+		displacement_max = MAX(float(bound && bound->get_type() != Variant::NIL ? *bound : shader_data->get_default_parameter(SNAME("displacement_max"))), 0.0f);
+	}
 	if (shader_data->version.is_valid()) {
 		RID shader_rid = SceneShaderForwardClustered::singleton->shader.version_get_shader(shader_data->version, 0);
 

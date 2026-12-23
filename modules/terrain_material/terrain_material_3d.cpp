@@ -751,6 +751,9 @@ float tm_gc_grain(vec2 p_world, float s, float cover, out float tone, out vec3 g
 	return 1.0;
 }
 )";
+	// The most the layers' relief moves the ground (vertex()'s DISPLACEMENT), so the engine fades it out and stops
+	// tessellating where it is under a pixel (rendering/pathtracing/displacement_fade_start_pixels).
+	c += "uniform float displacement_max = 0.0;\n";
 	for (int i = 0; i < LAYER_MAX; i++) {
 		const Ref<TerrainMaterialLayer> &l = layers[i];
 		c += vformat("uniform vec4 tm_%s_color : source_color = vec4(1.0);\n", LAYER_NAMES[i]);
@@ -4802,6 +4805,7 @@ void TerrainMaterial3D::_update_params() {
 		set_shader_parameter("tm_canopy_shade", canopy_shade);
 		set_shader_parameter("tm_canopy_specular", canopy_specular);
 	}
+	set_shader_parameter("displacement_max", _get_displacement_max());
 	for (int i = 0; i < LAYER_MAX; i++) {
 		const String n = LAYER_NAMES[i];
 		const Ref<TerrainMaterialLayer> &l = layers[i];
@@ -5284,6 +5288,28 @@ Color TerrainMaterial3D::_tint_at(const Vector2 &p_xz) const {
 }
 
 // A target's mean albedo (linear) as its layer function draws it from afar; a: its porosity.
+// The largest relief a layer's height map can give, in metres (shader: (height - midlevel) * displacement), within what
+// the pages hold.
+float TerrainMaterial3D::_get_displacement_max() const {
+	float bound = 0.0f;
+	const auto add = [&bound](const Ref<TerrainMaterialLayer> &p_layer) {
+		if (p_layer.is_valid() && p_layer->get_height_texture().is_valid()) {
+			const float mid = p_layer->get_displacement_midlevel();
+			bound = MAX(bound, Math::abs(p_layer->get_displacement()) * MAX(Math::abs(mid), Math::abs(1.0f - mid)));
+		}
+	};
+	for (const Ref<TerrainMaterialLayer> &layer : layers) {
+		add(layer);
+	}
+	for (const Ref<TerrainMaterialLayer> &overlay : overlays) {
+		add(overlay);
+	}
+	for (const Ref<TerrainMaterialLayer> &surface : surfaces) {
+		add(surface);
+	}
+	return MIN(bound, 0.25f); // Half of TerrainVirtualTexture::RELIEF_RANGE.
+}
+
 Color TerrainMaterial3D::_layer_mean(int p_target) const {
 	const bool natural = p_target < LAYER_MAX;
 	const Ref<TerrainMaterialLayer> &l = natural ? layers[p_target] : surfaces[p_target - TARGET_ASPHALT];

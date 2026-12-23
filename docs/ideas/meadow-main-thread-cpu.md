@@ -36,3 +36,19 @@ buffer per leaf kind at the size of the whole budget (ten kinds of 12,000 record
 
 The memory report (`RD_MEMORY_REPORT=60`) explains the meadow's 90 ms spike every 60 frames: four reports in each timed
 window of 240 frames, four spikes, on two launches. Leave it unset for timed runs.
+
+## Read-backs with the render thread separate (23 Dec)
+
+With `--render-thread separate` (`rendering/driver/threads/thread_model=2`) every RenderingServer call that returns a
+value stops the main thread until the render thread has run everything queued before it. On the 4090 the meadow took
+601 ms a frame that way and 45 ms with the default model: 196,817 `material_get_param()` warnings in one run. WeatherMap3D
+copies the sky's cloud and atmosphere parameters into its baking materials (cell table, sky view, sky visibility, shafts)
+about 320 times a frame, and asked the server for each.
+
+- `MaterialParamMirror`: off the render thread, a parameter that was read once is answered on the caller's side;
+  `material_set_param()` keeps the copy current. This serves every caller, scripts included.
+- The weather reads each baking shader's parameter list once, when its material is made.
+- `BERLENGA_SERVER_SYNC_STATS=N` counts the main thread's waiting calls and names their callers (`addr2line` offsets on
+  Linux, script lines everywhere). `tools/server_sync_check.py` fails when settled frames make any; the Precheck runs it
+  on the meadow, headless.
+- A headless run covers the callers but not their cost: the dummy renderer answers at once.

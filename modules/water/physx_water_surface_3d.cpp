@@ -4471,7 +4471,7 @@ String PhysXWaterSurface3D::_breaker_defines() const {
 }
 
 Ref<Material> PhysXWaterSurface3D::_breaker_material() {
-	if (water_material.is_null() || water_material->get_shader().is_null() || water_material->get_shader()->get_code() != _water_src()) {
+	if (!_water_shader_is_own()) {
 		return water_material;
 	}
 	if (breaker_material.is_null()) {
@@ -4545,7 +4545,7 @@ void PhysXWaterSurface3D::_breakers_read_settings() {
 	const bool gpu_on = bool(GLOBAL_GET("physics/physx_3d/water/breakers_gpu"));
 	if (gpu_on != breaker_gpu_on) {
 		breaker_gpu_on = gpu_on;
-		if (breaker_material.is_valid() && water_material.is_valid() && water_material->get_shader().is_valid() && water_material->get_shader()->get_code() == _water_src()) {
+		if (breaker_material.is_valid() && _water_shader_is_own()) {
 			breaker_material->set_shader(water_shared_shader(_breaker_defines() + _water_src()));
 		}
 	}
@@ -10396,13 +10396,26 @@ String PhysXWaterSurface3D::_water_src() const {
 	return _water_rt_debug_defines() + water_variant_defines(shader_features) + water_shader_src();
 }
 
+bool PhysXWaterSurface3D::_water_shader_is_own() const {
+	if (water_material.is_null() || water_material->get_shader().is_null()) {
+		return false;
+	}
+	const String code = water_material->get_shader()->get_code();
+	if (code.ptr() != own_shader_code.ptr() || own_shader_features != shader_features) {
+		own_shader = code == _water_src();
+		own_shader_code = code;
+		own_shader_features = shader_features;
+	}
+	return own_shader;
+}
+
 // A feature the node turns on joins its shader's variant (and the lips' and underwater passes' built from it). It
 // stays in once in, so a feature switched on and off again costs one compile, not one each time.
 void PhysXWaterSurface3D::_set_shader_feature(uint32_t p_feature, bool p_on) {
 	if (!p_on || (shader_features & p_feature) || water_material.is_null()) {
 		return;
 	}
-	const bool ours = water_material->get_shader().is_valid() && water_material->get_shader()->get_code() == _water_src();
+	const bool ours = _water_shader_is_own();
 	shader_features |= p_feature;
 	print_verbose(vformat("PhysXWaterSurface3D: shader feature %d joins its variant (process frame %d).", p_feature, (int64_t)Engine::get_singleton()->get_process_frames()));
 #ifdef MODULE_TERRAIN_DEFORM_ENABLED
