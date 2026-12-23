@@ -4511,6 +4511,9 @@ void MeshStorage::_multimesh_set_mesh(RID p_multimesh, RID p_mesh) {
 		return;
 	}
 	multimesh->mesh = p_mesh;
+	if (multimesh->animation) {
+		multimesh->animation->cull_margin = -1.0f; // Of the last mesh, as its bones' boxes.
+	}
 
 	if (multimesh->indirect) {
 		Mesh *mesh = mesh_owner.get_or_null(p_mesh);

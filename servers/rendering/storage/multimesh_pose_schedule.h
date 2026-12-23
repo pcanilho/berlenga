@@ -32,26 +32,27 @@ class MultiMeshPoseSchedule {
 public:
 	static constexpr uint32_t HIDDEN_INTERVAL = 4; // Frames.
 	static constexpr uint32_t COPY_FLAG = 0x80000000u;
-	static constexpr uint32_t MAX_VIEW_LIGHTS = 8;
 
 	// A shadow light, in world space.
 	struct Light {
 		bool directional = false;
 		Vector3 vector; // The way a directional light shines, or where a positional one stands.
 		float range = 0.0f; // Positional.
+		float size = 0.0f; // What softens its shadows: the tangent of half its angle, or a positional one's radius.
 	};
 
 	// One camera on one instance of the MultiMesh, in world space.
 	struct View {
 		Transform3D transform; // The instance's.
+		float scale = 1.0f; // Its largest: set_views() fills it in.
 		Vector3 eye;
+		Vector3 forward = Vector3(0, 0, -1);
 		bool orthogonal = false;
-		float pixels = 0.0f; // A metre's height in pixels at a metre's distance (at any, orthogonal).
-		// A figure outside one of these is out of sight. None: it counts as seen wherever it is.
-		uint32_t plane_count = 0;
-		Plane planes[6];
-		uint32_t light_count = 0;
-		Light lights[MAX_VIEW_LIGHTS];
+		float pixels = 0.0f; // A metre's height in pixels a metre in front of the eye (anywhere, orthogonal).
+		float corner = 0.0f; // Tangent of the angle between the view's middle and its farthest corner.
+		LocalVector<Plane> planes; // Of the frustum, facing out.
+		bool sees_around = false; // Path traced: rays leave the frustum, and a figure outside it still shows.
+		LocalVector<Light> lights;
 	};
 
 private:
@@ -79,7 +80,9 @@ private:
 	float threshold = 0.0f; // Pixels. 0: every figure, every frame.
 
 	void _update_speed(uint32_t p_figure);
-	static bool _in_sight(const View &p_view, const Vector3 &p_center, float p_radius);
+	static float _pixels_between(const View &p_view, const Vector3 &p_from, float p_from_radius, const Vector3 &p_to, float p_to_radius);
+	static float _shadow_pixels(const View &p_view, const Light &p_light, const Vector3 &p_center, float p_radius);
+	static float _pixels_per_metre(const View &p_view, const Vector3 &p_center, float p_radius, float p_enough);
 
 public:
 	void set_animation(int p_bone_count, const Vector<float> &p_frames, const Vector<float> &p_clips, const AABB &p_bounds);

@@ -36,7 +36,7 @@ TEST_FORCE_LINK(test_multimesh_pose_schedule)
 
 namespace TestMultiMeshPoseSchedule {
 
-// One bone that goes back and forth along X, 0.1 m a frame at 10 frames a second: 1 m/s. A 2 m tall figure.
+// One bone that goes back and forth along X, 0.1 m a frame at 10 frames a second: 1 m/s, 1.5 at most. A 2 m tall figure.
 struct Crowd {
 	MultiMeshPoseSchedule schedule;
 	Vector<float> instances;
@@ -75,9 +75,24 @@ struct Crowd {
 		Projection projection;
 		projection.set_perspective(90, 1, 0.1, 1000);
 		for (const Plane &plane : projection.get_projection_planes(Transform3D())) {
-			v.planes[v.plane_count++] = plane;
+			v.planes.push_back(plane);
 		}
+		v.corner = Math::sqrt(2.0f);
 		return v;
+	}
+
+	static MultiMeshPoseSchedule::Light sun(const Vector3 &p_direction) {
+		MultiMeshPoseSchedule::Light light;
+		light.directional = true;
+		light.vector = p_direction.normalized();
+		return light;
+	}
+
+	static MultiMeshPoseSchedule::Light lamp(const Vector3 &p_position, float p_range) {
+		MultiMeshPoseSchedule::Light light;
+		light.vector = p_position;
+		light.range = p_range;
+		return light;
 	}
 
 	// How many of the frames after the first pose figure p_figure.
@@ -96,7 +111,8 @@ TEST_CASE("[MultiMeshPoseSchedule] A clip's speed is that of its fastest skinned
 	Crowd crowd;
 	crowd.add(Vector3());
 	crowd.start();
-	CHECK(crowd.schedule.get_clip_speed(0) == doctest::Approx(1.0f));
+	// The curve through two frames in turn is at its fastest halfway: 1.5 times the straight step.
+	CHECK(crowd.schedule.get_clip_speed(0) == doctest::Approx(1.5f));
 	LocalVector<AABB> boxes;
 	boxes.push_back(AABB(Vector3(), Vector3(-1, -1, -1))); // Skins nothing.
 	crowd.schedule.measure(boxes);
@@ -106,14 +122,14 @@ TEST_CASE("[MultiMeshPoseSchedule] A clip's speed is that of its fastest skinned
 TEST_CASE("[MultiMeshPoseSchedule] Figures are posed as often as their motion shows") {
 	Crowd crowd;
 	crowd.add(Vector3(0, -1, -5)); // 1 m/s at 5 m: over a pixel a frame.
-	crowd.add(Vector3(0, -1, -100)); // 5 pixels a second.
+	crowd.add(Vector3(0, -1, -100)); // Up to 7.5 pixels a second.
 	crowd.add(Vector3(0, -1, -100), 0.0f); // Stands still.
 	crowd.start();
 	crowd.schedule.set_views({ Crowd::view() }, 1.0f);
 	CHECK(crowd.count(0, 60) == 60);
 	const int far = crowd.count(1, 60);
-	CHECK(far >= 4);
-	CHECK(far <= 8);
+	CHECK(far >= 6);
+	CHECK(far <= 12);
 	CHECK(crowd.count(2, 60) == 0);
 
 	crowd.schedule.set_views({ Crowd::view() }, 0.0f);
@@ -131,7 +147,8 @@ TEST_CASE("[MultiMeshPoseSchedule] Out of sight: every fourth frame, at once whe
 		crowd.schedule.select(2.0, ++crowd.frame, false, UINT32_MAX, crowd.poses);
 	}
 	MultiMeshPoseSchedule::View turned = Crowd::view();
-	turned.plane_count = 0;
+	turned.forward = Vector3(0, 0, 1);
+	turned.planes.clear();
 	crowd.schedule.set_views({ turned }, 1.0f);
 	crowd.schedule.select(3.0, ++crowd.frame, false, UINT32_MAX, crowd.poses);
 	CHECK(crowd.poses.size() == 1);
@@ -142,38 +159,89 @@ TEST_CASE("[MultiMeshPoseSchedule] Out of sight with a shadow in view is posed a
 	crowd.add(Vector3(0, -1, 5));
 	crowd.start();
 	MultiMeshPoseSchedule::View view = Crowd::view();
-	view.light_count = 1;
-	view.lights[0].directional = true;
 	SUBCASE("The sun shines into the view") {
-		view.lights[0].vector = Vector3(0, -1, -1).normalized();
+		view.lights.push_back(Crowd::sun(Vector3(0, -0.2, -1)));
 		crowd.schedule.set_views({ view }, 1.0f);
 		CHECK(crowd.count(0, 60) == 60);
 	}
 	SUBCASE("The sun shines away from it") {
-		view.lights[0].vector = Vector3(0, -0.2, 1).normalized();
+		view.lights.push_back(Crowd::sun(Vector3(0, -0.2, 1)));
 		crowd.schedule.set_views({ view }, 1.0f);
 		CHECK(crowd.count(0, 60) == 15);
 	}
 	SUBCASE("A lamp behind it") {
-		view.lights[0].directional = false;
-		view.lights[0].vector = Vector3(0, 2, 12);
-		view.lights[0].range = 30.0f;
+		view.lights.push_back(Crowd::lamp(Vector3(0, 2, 12), 30.0f));
 		crowd.schedule.set_views({ view }, 1.0f);
 		CHECK(crowd.count(0, 60) == 60);
 	}
 	SUBCASE("A lamp out of its reach") {
-		view.lights[0].directional = false;
-		view.lights[0].vector = Vector3(0, 2, 12);
-		view.lights[0].range = 3.0f;
+		view.lights.push_back(Crowd::lamp(Vector3(0, 2, 12), 3.0f));
 		crowd.schedule.set_views({ view }, 1.0f);
 		CHECK(crowd.count(0, 60) == 15);
 	}
 	SUBCASE("A lamp in the view shines it away") {
-		view.lights[0].directional = false;
-		view.lights[0].vector = Vector3(0, 0, -5);
-		view.lights[0].range = 30.0f;
+		view.lights.push_back(Crowd::lamp(Vector3(0, 0, -5), 30.0f));
 		crowd.schedule.set_views({ view }, 1.0f);
 		CHECK(crowd.count(0, 60) == 15);
+	}
+}
+
+// Every move of a point of a figure on screen, against the bound: brute force.
+TEST_CASE("[MultiMeshPoseSchedule] The lag stays under the threshold anywhere in the view, its shadow's too") {
+	const float pixels = 500.0f;
+	auto project = [&](const Vector3 &p_point) {
+		return Vector2(p_point.x, p_point.y) * (pixels / -float(p_point.z));
+	};
+	const Vector3 sun_direction = Vector3(0.1, -0.15, 1).normalized(); // Low, from ahead: shadows come to the camera.
+	for (const bool lit : { false, true }) {
+		for (const Vector3 &origin : { Vector3(0, -1, -40), Vector3(36, -1, -40), Vector3(-36, 30, -40), Vector3(8, -2, -90) }) {
+			Crowd crowd;
+			crowd.add(origin, 0.0f);
+			crowd.start();
+			MultiMeshPoseSchedule::View view = Crowd::view();
+			if (lit) {
+				view.lights.push_back(Crowd::sun(sun_direction));
+			}
+			crowd.schedule.set_views({ view }, 1.0f);
+			crowd.schedule.select(0.0, 1, false, UINT32_MAX, crowd.poses);
+			const Vector<float> posed = crowd.instances;
+			for (const Vector3 &way : { Vector3(1, 0, 0), Vector3(0, 0, 1), Vector3(1, 0.2, 1).normalized(), Vector3(-1, 0, 1).normalized() }) {
+				crowd.instances = posed;
+				crowd.schedule.set_instances(posed);
+				crowd.schedule.invalidate();
+				crowd.schedule.select(0.0, 1, false, UINT32_MAX, crowd.poses);
+				for (int step = 1; step <= 400; step++) {
+					const Vector3 moved = way * (step * 0.001f);
+					for (int axis = 0; axis < 3; axis++) {
+						crowd.instances.write[axis * 4 + 3] = posed[axis * 4 + 3] + moved[axis];
+					}
+					crowd.schedule.set_instances(crowd.instances);
+					crowd.schedule.select(0.0, 1, false, UINT32_MAX, crowd.poses);
+					if (!crowd.poses.is_empty()) {
+						break;
+					}
+					for (int e = 0; e < 8; e++) {
+						Vector3 point = origin + AABB(Vector3(-0.5, 0, -0.5), Vector3(1, 2, 1)).get_endpoint(e);
+						Vector3 now = point + moved;
+						const Vector2 at = project(point);
+						if (MAX(Math::abs(at.x), Math::abs(at.y)) <= 500.0f) {
+							CHECK(at.distance_to(project(now)) <= 1.0f);
+						}
+						if (!lit) {
+							continue;
+						}
+						// Where the shadow falls on level ground a little under the eye.
+						point += sun_direction * ((-2.2f - point.y) / sun_direction.y);
+						now += sun_direction * ((-2.2f - now.y) / sun_direction.y);
+						const bool in_front = point.z < -0.1f && now.z < -0.1f;
+						const Vector2 shadow = in_front ? project(point) : Vector2(1e6, 0);
+						if (MAX(Math::abs(shadow.x), Math::abs(shadow.y)) <= 500.0f) {
+							CHECK(shadow.distance_to(project(now)) <= 1.0f);
+						}
+					}
+				}
+			}
+		}
 	}
 }
 

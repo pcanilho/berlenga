@@ -1661,6 +1661,9 @@ void MeshStorage::_multimesh_set_mesh(RID p_multimesh, RID p_mesh) {
 		return;
 	}
 	multimesh->mesh = p_mesh;
+	if (multimesh->animation) {
+		multimesh->animation->schedule_measured = false;
+	}
 
 	if (multimesh->instances == 0) {
 		return;
@@ -2529,6 +2532,11 @@ void MeshStorage::multimesh_set_animated_instances(RID p_multimesh, const Vector
 	if (a->instance_count != count) {
 		a->instance_count = count;
 		a->bones_change = 0; // The last frame's bones are of other instances.
+		a->instance_slots.resize(count);
+		for (uint32_t &place : a->instance_slots) {
+			place = UINT32_MAX;
+		}
+		a->slot_instances.clear();
 		multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MULTIMESH_VISIBLE_INSTANCES);
 	}
 	if (multimesh->custom_aabb == AABB()) {

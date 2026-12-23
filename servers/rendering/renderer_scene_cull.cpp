@@ -6856,19 +6856,19 @@ void RendererSceneCull::_update_crowd_views() const {
 				}
 				MultiMeshPoseSchedule::View view;
 				view.transform = instance->transform;
-				bool lights_fit = true;
 				auto add_light = [&](const Instance *p_light) {
 					if (!p_light->visible || !RSG::light_storage->light_has_shadow(p_light->base)) {
 						return;
 					}
-					if (view.light_count == MultiMeshPoseSchedule::MAX_VIEW_LIGHTS) {
-						lights_fit = false;
-						return;
-					}
-					MultiMeshPoseSchedule::Light &light = view.lights[view.light_count++];
+					MultiMeshPoseSchedule::Light light;
 					light.directional = RSG::light_storage->light_get_type(p_light->base) == RSE::LIGHT_DIRECTIONAL;
 					light.vector = light.directional ? -p_light->transform.basis.get_column(Vector3::AXIS_Z).normalized() : p_light->transform.origin;
 					light.range = RSG::light_storage->light_get_param(p_light->base, RSE::LIGHT_PARAM_RANGE);
+					light.size = RSG::light_storage->light_get_param(p_light->base, RSE::LIGHT_PARAM_SIZE);
+					if (light.directional) {
+						light.size = Math::tan(Math::deg_to_rad(light.size * 0.5f)); // Degrees across.
+					}
+					view.lights.push_back(light);
 				};
 				if (instance->cast_shadows != RSE::SHADOW_CASTING_SETTING_OFF) {
 					for (const Instance *light : instance->scenario->directional_lights) {
@@ -6887,13 +6887,13 @@ void RendererSceneCull::_update_crowd_views() const {
 					view.eye = camera->transform.origin;
 					view.orthogonal = camera->type == Camera::ORTHOGONAL;
 					view.pixels = Math::abs(projection.columns[1][1]) * viewport.size.height * 0.5f;
-					view.plane_count = 0;
-					// Rays leave the view: reflections and bounces see what stands behind the camera.
-					if (lights_fit && !const_cast<RendererSceneCull *>(this)->camera_is_path_traced(viewport.camera, viewport.scenario)) {
-						for (const Plane &plane : projection.get_projection_planes(camera->transform)) {
-							view.planes[view.plane_count++] = plane;
-						}
+					view.forward = -camera->transform.basis.get_column(Vector3::AXIS_Z).normalized();
+					view.corner = Vector2((1.0f + Math::abs(projection.columns[2][0])) / projection.columns[0][0], (1.0f + Math::abs(projection.columns[2][1])) / projection.columns[1][1]).length();
+					view.planes.clear();
+					for (const Plane &plane : projection.get_projection_planes(camera->transform)) {
+						view.planes.push_back(plane);
 					}
+					view.sees_around = const_cast<RendererSceneCull *>(this)->camera_is_path_traced(viewport.camera, viewport.scenario);
 					views.push_back(view);
 				}
 			}
