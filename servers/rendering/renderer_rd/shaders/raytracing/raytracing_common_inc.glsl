@@ -58,9 +58,10 @@ rt_launch_band;
 #define RT_PASS_PATH_EXTEND 8u
 #define RT_PASS_PATH_RESUME 9u
 // The light grid of the transparents (rendering/pathtracing/transparent_lighting, plight_update()) after the trace, in
-// its own variant (RT_LIGHT_GRID_VARIANT): how far each tile sees, then its cells.
+// its own variant (RT_LIGHT_GRID_VARIANT): how far each tile sees, the blocks' sky and bounce rays, then the cells.
 #define RT_PASS_GRID_REACH 10u
-#define RT_PASS_GRID_CELLS 11u
+#define RT_PASS_GRID_BOUNCE 11u
+#define RT_PASS_GRID_CELLS 12u
 // Whether this launch is the trace, known at compile time: the reuse passes run only in their own variant
 // (RT_FLAG_IR_PASSES), so rt_launch_band.pass is read only there, to pick the pass.
 #define RT_IN_TRACE ((RT_FLAGS & RT_FLAG_IR_PASSES) == 0u)
