@@ -115,6 +115,44 @@ Lavapipe, landscape_edits, on against off at 1 sample a pixel, undenoised, launc
 Not known until the 4090 runs it: how much of the 14 ms goes, since the ray's own walk (10 km over open ground)
 stays.
 
+## The sky's ray by its share of the light (23 Dec 2026)
+
+RTX 4090, a sunlit valley at 1920x1080, path core split: the camera's pass takes 29.9 ms, 21.7 without the sky's light
+sample. The first bounce's pass does not move (12.8 against 13.2). Tracing the ray last (above) saved nothing outside
+the 2 ms the base drifts by. So what is left is the ray itself, at the camera's hit, and most of those hits stand in
+the sun, where the sky is a small part of the light.
+
+What others do:
+
+- Clarberg and Akenine-Moller, *Exploiting Visibility Correlation in Direct Illumination* (EGSR 2008): a guess of the
+  visibility as a control variate, the ray only corrects it, unbiased. *Neural Two-Level Monte Carlo Real-Time Rendering*
+  (2024) and *Adaptive Multiple Control Variates for Many-Light Rendering* (2025) have the same shape: a cheap estimate
+  plus a sampled residual.
+- Plain Russian roulette on the ray (0 without it) has the same mean, but where the sky is open, as it mostly is where
+  the sun reaches, every skipped ray is an error. With open sky as the guess, only blocked rays are.
+
+Built: `rendering/pathtracing/sky_ray_by_share` (on, followed at run time, needs `sky_ray_at_end`). At the camera's hit,
+after the lights' shadow rays:
+
+- share = sky / (sky + the light the point has already), the largest of the three channels; chance q = min(2 share, 1).
+- No ray: the sky's light counts in full. A ray: sky (1 - (1 - V) / q). The mean is sky V for any q.
+- q is never below the share, so the sum never goes below 0 and the payload's clamp cuts nothing.
+- Shade has share 1 and keeps its ray. Bounces keep theirs: the 4090 shows nothing to win there.
+
+The sky's ray now goes after the queued light rays, with the setting on or off, so that whether the sun got through is
+known. Feature bit 8192 of the material features word; no new binding or parameter.
+
+Lavapipe, a synthetic gorge at 640x360, 1 sample a pixel, 2 bounces, undenoised, 60 frames each way in one launch:
+
+| Pixels | Mean, on against off | Noise off | Noise on | Rays traced (from the shares) |
+| --- | --- | --- | --- | --- |
+| Sunlit (44% of the ground) | +0.011% (2 SE 0.017) | 12.1% | 15.8% | about a fifth |
+| Shade (41%) | -0.008% (2 SE 0.082) | 66.0% | 66.1% | all |
+| All | +0.003% (2 SE 0.018) | 21.5% | 25.0% | about two thirds |
+
+The sunlit ground's noise goes up, to a quarter of what the shade has and the denoiser takes already. The 4090 decides
+what it saves and whether the denoised picture shows it.
+
 ## Next levers, in order
 
 1. **Shadow transmittance roulette default** (PR 551, built): A9 M1 -14 to -16 % trace. Its flip is the default-flips
