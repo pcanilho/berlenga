@@ -583,6 +583,20 @@ shader that writes and discards cannot have its depth test run first, so hidden 
 A view with a material that uses the stencil, or without the depth prepass, draws all of such a tile with the full shader.
 Setting: `rendering/terrain/virtual_texture/page_shader_split` (on).
 
+### Do the pages look right in the valley? (23 Dec)
+
+With the cache covering the view the valley's far cliffs changed: dark ledge lines and thin green bands where the blend
+per pixel drew smooth rock. Rendered at 384 x 216 with each, and at four times the size without pages as the exact
+picture (lavapipe, sRGB levels of 255):
+
+| Against 16 samples a pixel | RMSE | Mean light | Contrast within 4 pixels | Correlation within 4 pixels |
+| --- | --- | --- | --- | --- |
+| Pages | 5.4 | 94% | 76% | 0.82 |
+| Blend per pixel | 7.1 | 89% | 69% | 0.75 |
+
+The ledges and the green are in the exact picture: the blend loses them at that distance (one sample a pixel of layers
+faded by their own footprint), the pages average them. Both are still softer than the exact picture. One spot so far.
+
 ### Pages trading places in a full pool (23 Dec)
 
 Seen on the 4090 with a still camera and 1,181 to 1,523 pages asked for 900 slots: 0 to 2 pages baked every frame, for as
