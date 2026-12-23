@@ -39,6 +39,7 @@
 #include "core/io/file_access.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "core/os/frame_cpu_stats.h"
 #include "core/os/os.h"
 #include "core/profiling/profiling.h"
 #include "core/templates/fixed_vector.h"
@@ -888,6 +889,30 @@ Error RenderingDevice::cluster_build(const ClusterBuildInfo &p_build) {
 		ERR_FAIL_COND_V(p_build.dst_sizes_offset % sizeof(uint32_t) != 0 || p_build.dst_sizes_offset + uint64_t(p_build.count) * sizeof(uint32_t) > dst_sizes->size, ERR_INVALID_PARAMETER);
 		_check_transfer_worker_buffer(dst_sizes);
 		build.dst_sizes = driver->buffer_get_device_address(dst_sizes->driver_id) + p_build.dst_sizes_offset;
+	}
+	if (caps.dry_run) {
+		// What the build would report: consecutive structures in the implicit block, each of the worst-case size.
+		uint64_t size = 0;
+		uint64_t scratch_size = 0;
+		driver->cluster_get_build_sizes(p_build.limits, size, scratch_size);
+		const uint64_t one = implicit ? size / p_build.limits.max_count : size;
+		if (implicit) {
+			LocalVector<uint64_t> addresses;
+			addresses.resize(p_build.count);
+			for (uint32_t i = 0; i < p_build.count; i++) {
+				addresses[i] = implicit_data + i * one;
+			}
+			buffer_update(p_build.dst_addresses, uint32_t(p_build.dst_addresses_offset), addresses.size() * sizeof(uint64_t), addresses.ptr());
+		}
+		if (p_build.dst_sizes.is_valid()) {
+			LocalVector<uint32_t> sizes;
+			sizes.resize(p_build.count);
+			for (uint32_t i = 0; i < p_build.count; i++) {
+				sizes[i] = uint32_t(one);
+			}
+			buffer_update(p_build.dst_sizes, uint32_t(p_build.dst_sizes_offset), sizes.size() * sizeof(uint32_t), sizes.ptr());
+		}
+		return OK;
 	}
 	draw_graph.add_cluster_build(build);
 	return OK;
@@ -10208,7 +10233,14 @@ uint32_t RenderingDevice::_dispose_count(int p_frame) const {
 void RenderingDevice::_begin_frame(bool p_presented) {
 	GodotProfileZoneGroupedFirst(_profile_zone, "_stall_for_frame");
 	// Before writing to this frame, wait for it to be finished.
-	_stall_for_frame(frame);
+	if (unlikely(FrameCpuStats::enabled()) && p_presented && is_main_instance) {
+		// Frame CPU split: the frame pacing wait (the GPU is still on the frame this one reuses).
+		const uint64_t wait_begin = OS::get_singleton()->get_ticks_usec();
+		_stall_for_frame(frame);
+		FrameCpuStats::add(FrameCpuStats::DRAW_END_FRAME_WAIT, OS::get_singleton()->get_ticks_usec() - wait_begin);
+	} else {
+		_stall_for_frame(frame);
+	}
 
 	if (recording_settings_dirty.is_set()) {
 		recording_settings_dirty.clear();
