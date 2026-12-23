@@ -1517,6 +1517,7 @@ public:
 	virtual AABB _multimesh_get_custom_aabb(RID p_multimesh) const override;
 
 	virtual AABB _multimesh_get_aabb(RID p_multimesh) override;
+	float instance_get_declared_reach(RID p_base, bool p_multimesh, const AABB &p_box, const Transform3D &p_transform);
 
 	virtual MultiMeshInterpolator *_multimesh_get_interpolator(RID p_multimesh) const override;
 

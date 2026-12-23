@@ -1568,6 +1568,7 @@ protected:
 	// The reach a mesh declares its vertex code moves vertices past the rest box (custom AABB beyond the rest AABB, in
 	// the mesh's units); -1 when it declares no box.
 	static float _mesh_declared_reach(RID p_mesh);
+	static float _instance_motion_margin(const GeometryInstanceForwardClustered *p_instance);
 	bool _pages_wanted(GeometryInstanceSurfaceDataCache *p_surface);
 	// p_cull_job: the MultiMesh cull job whose visible records a MultiMesh's page job walks (0xFFFFFFFF: none).
 	uint32_t _pages_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_cull_command = 0, uint32_t p_cull_bands = 1);

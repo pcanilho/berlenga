@@ -29,6 +29,8 @@
 #                       Forward+ and Compatibility (sky, sun/omni/spot shadows, decal, MultiMesh ranges, a PREV_TIME
 #                       shader, fog, MSAA, SSAO, SDFGI), failing on any shader, uniform or render graph error, and on a
 #                       Mobile still that is mostly black or far from the Forward+ one (tools/mobile_smoke_compare.py);
+#                       then docs/bench/raster_switches: five scenes drawn with each raster speed-up they could upset off
+#                       and on must match (tools/raster_switches.py);
 #                       then docs/bench/displaced_lod: surfaces a material raises keep every triangle under the cluster
 #                       LOD and the raster pages; then docs/bench/dice: a displaced MultiMesh diced from coarse copies
 #                       matches dense ones, and far relief is neither drawn nor diced (tools/dice_fade_gate.py); then
@@ -49,7 +51,8 @@
 #   tests    (~10 min)  the bench test suites that guard engine modules: docs/bench/vegetation --test on lavapipe (its
 #                       queries, streaming, LOD and draw blocks need a renderer), docs/bench/grass --test headless,
 #                       docs/bench/landscape_edits/edits_test.gd headless (run-time ground edits, ~1 min) and
-#                       docs/bench/landscape_edits/follow_test.gd headless (snow, weather, ground, rivers follow an edit);
+#                       docs/bench/landscape_edits/follow_test.gd headless (snow, weather, ground, rivers follow an edit),
+#                       docs/bench/hlod/test.gd headless (far stand-ins keep shadows off and instance colours);
 #                       fails on a non-zero exit, a FAIL result line, a missing result line or a crash (--no-tests skips it);
 #                       fails at once when the binary has no PhysX module (build with physx_sdk) and stops a launch at
 #                       the first script parse/load error instead of idling to the timeout
@@ -439,6 +442,29 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	fi
 fi
 
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/raster_switches/project.godot ]; then
+	echo "== smoke: raster speed-ups leave the picture alone, on against off (lavapipe)"
+	# 23 Dec: kept sun shadows outlived a changed material, mesh or camera distance; the GPU culls and the visibility
+	# resolve cut what a material moves out of its box; contact shadows covered open ground in an orthographic view; the
+	# grass blades no cull had thinned were widened all the same. Each scene is drawn with its switches off and on.
+	r_fail=""
+	for run in "changes|sun_cache|45|--changes --shots=116,124,132,140,148,156,164,172,180" \
+		"lifted|clusters,multimesh_culling,occlusion|50|--lifted --shots=20" "bare|contact_shadows|60|--bare --shots=20" \
+		"cases|visibility_resolve,resolve_and_software|60|--cases --shots=20" "blades|shadow_thinning,multimesh_culling|50|--blades=small --shots=20"; do
+		IFS='|' read -r name switches least bench_args <<<"$run"
+		# shellcheck disable=SC2086 # the bench's arguments
+		if ! VK_ICD_FILENAMES=$ICD python3 tools/raster_switches.py --godot "$GODOT" --out "$OUT/raster_$name" --jobs 2 --timeout 600 \
+			--only "$switches" --min "$least" -- $bench_args; then
+			r_fail="$r_fail $name"
+		fi
+	done
+	if [ -n "$r_fail" ]; then
+		result FAIL "smoke raster speed-ups:$r_fail (see $OUT/raster_*/)"
+	else
+		result PASS "smoke raster speed-ups (5 scenes the same with each speed-up on and off)"
+	fi
+fi
+
 if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/persistent_mm/project.godot ]; then
 	echo "== smoke: persistent MultiMesh slots, on against off (lavapipe)"
 	# 23 Dec: slots that held tet cage jobs alone never queued them again, so every caged copy left the path tracer after
@@ -742,6 +768,7 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	run_suite grass GRASS docs/bench/grass 0
 	run_suite landscape_edits EDITS docs/bench/landscape_edits 0 edits_test.gd
 	run_suite landscape_follow FOLLOW docs/bench/landscape_edits 0 follow_test.gd
+	run_suite hlod HLOD docs/bench/hlod 0 test.gd
 fi
 
 # GPU lifetime (14 Dec): RenderingDevice prints "RD lifetime:" when a resource is queued for disposal on a frame after

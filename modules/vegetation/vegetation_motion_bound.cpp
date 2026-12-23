@@ -38,6 +38,43 @@ float wind_speed_bound() {
 	return Math::pow(1.1f, Math::ceil(Math::log(bound) / Math::log(1.1f)));
 }
 
+static float response = 1.0f;
+
+float wind_response() {
+	return response;
+}
+
+void set_wind_response(float p_response) {
+	response = p_response;
+}
+
+void shape_changed_in(SceneTree *p_tree, const LocalVector<Rect2> &p_rects) {
+	if (!p_tree || p_rects.is_empty()) {
+		return;
+	}
+	Rect2 all = p_rects[0];
+	for (const Rect2 &r : p_rects) {
+		all = all.merge(r);
+	}
+	for (Node *n : p_tree->get_nodes_in_group(swaying_group())) {
+		GeometryInstance3D *gi = Object::cast_to<GeometryInstance3D>(n);
+		if (!gi || !gi->is_inside_tree()) {
+			continue;
+		}
+		const AABB box = gi->get_global_transform().xform(gi->get_aabb());
+		const Rect2 ground(box.position.x, box.position.z, box.size.x, box.size.z);
+		if (!ground.intersects(all, true)) {
+			continue;
+		}
+		for (const Rect2 &r : p_rects) {
+			if (ground.intersects(r, true)) {
+				bump(gi);
+				break;
+			}
+		}
+	}
+}
+
 float mesh_offset(const Ref<Mesh> &p_mesh, float p_speed, bool p_impostor) {
 	if (p_mesh.is_null()) {
 		return 0.0f;
@@ -61,6 +98,8 @@ float mesh_offset(const Ref<Mesh> &p_mesh, float p_speed, bool p_impostor) {
 				wind_lin = wl;
 			}
 		}
+		wind_bend *= response;
+		wind_lin *= response;
 		const float angle = p_speed <= 0.0f ? 1.1f : MIN(wind_lin > 0.0f ? wind_lin * p_speed : wind_bend * p_speed * p_speed, 1.1f);
 		return Math::sin(angle) * MAX(top, 0.0f);
 	}
