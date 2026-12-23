@@ -630,6 +630,7 @@ void RendererSceneCull::_instance_queue_update(Instance *p_instance, bool p_upda
 	// Pose writes (bones within the motion bound) and the colour pass's own material leave cached shadows be; anything
 	// else queued with them does not.
 	p_instance->update_causes |= p_cause;
+	p_instance->update_moved_only = false; // instance_set_transform() says so after this.
 	if (p_update_aabb) {
 		p_instance->update_aabb = true;
 	}
@@ -1320,7 +1321,9 @@ void RendererSceneCull::instance_set_transform(RID p_instance, const Transform3D
 
 #endif
 	instance->transform = p_transform;
+	const bool moved_only = !instance->update_item.in_list() || instance->update_moved_only;
 	_instance_queue_update(instance, true);
+	instance->update_moved_only = moved_only;
 }
 
 void RendererSceneCull::instance_attach_object_instance_id(RID p_instance, ObjectID p_id) {
@@ -2183,6 +2186,26 @@ void RendererSceneCull::instance_geometry_get_shader_parameter_list(RID p_instan
 	instance->instance_uniforms.get_property_list(*p_parameters);
 }
 
+// The box the instance is found by: a moving one's is wider, so that it stays in its leaf for a while.
+AABB RendererSceneCull::_instance_bvh_aabb(const Instance *p_instance) {
+	//quantize to improve moving object performance
+	AABB bvh_aabb = p_instance->transformed_aabb;
+
+	if (p_instance->indexer_id.is_valid() && bvh_aabb != p_instance->prev_transformed_aabb) {
+		//assume motion, see if bounds need to be quantized
+		AABB motion_aabb = bvh_aabb.merge(p_instance->prev_transformed_aabb);
+		float motion_longest_axis = motion_aabb.get_longest_axis_size();
+		float longest_axis = p_instance->transformed_aabb.get_longest_axis_size();
+
+		if (motion_longest_axis < longest_axis * 2) {
+			//moved but not a lot, use motion aabb quantizing
+			float quantize_size = Math::pow(2.0, Math::ceil(Math::log(motion_longest_axis) / Math::log(2.0))) * 0.5; //one fifth
+			bvh_aabb.quantize(quantize_size);
+		}
+	}
+	return bvh_aabb;
+}
+
 void RendererSceneCull::_update_instance(Instance *p_instance) const {
 	// A new pose within the motion bound is sway, as a swaying material's: the caster's version (its cached pages'
 	// signature) and its moved frame stay (_shadow_caster_moving() then decides by the bound and the texel).
@@ -2364,21 +2387,7 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 		return;
 	}
 
-	//quantize to improve moving object performance
-	AABB bvh_aabb = p_instance->transformed_aabb;
-
-	if (p_instance->indexer_id.is_valid() && bvh_aabb != p_instance->prev_transformed_aabb) {
-		//assume motion, see if bounds need to be quantized
-		AABB motion_aabb = bvh_aabb.merge(p_instance->prev_transformed_aabb);
-		float motion_longest_axis = motion_aabb.get_longest_axis_size();
-		float longest_axis = p_instance->transformed_aabb.get_longest_axis_size();
-
-		if (motion_longest_axis < longest_axis * 2) {
-			//moved but not a lot, use motion aabb quantizing
-			float quantize_size = Math::pow(2.0, Math::ceil(Math::log(motion_longest_axis) / Math::log(2.0))) * 0.5; //one fifth
-			bvh_aabb.quantize(quantize_size);
-		}
-	}
+	const AABB bvh_aabb = _instance_bvh_aabb(p_instance);
 
 	if (!p_instance->indexer_id.is_valid()) {
 		if ((1 << p_instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) {
@@ -5937,6 +5946,28 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 
 	RENDER_TIMESTAMP("Render 3D Scene");
 	scene_render->set_render_scenario(p_scenario);
+	{
+		static const bool dump = OS::get_singleton()->has_environment("ZZHASH");
+		if (dump) {
+			uint64_t h = 5381; uint32_t still = 0, mov = 0, red = 0;
+			for (uint32_t i = 0; i < max_shadows_used; i++) {
+				auto &d = render_shadow_data[i];
+				h = hash_murmur3_one_64(d.pass, h); h = hash_murmur3_one_64(d.cached * 2 + d.static_redraw, h); red += d.static_redraw;
+				for (auto *arr : { &d.instances, &d.dynamic_instances }) {
+					h = hash_murmur3_one_64(arr->size(), h);
+					(arr == &d.instances ? still : mov) += arr->size();
+					uint64_t sum = 0;
+					for (uint64_t j = 0; j < arr->size(); j++) {
+						uint64_t h = 5381; const Transform3D &t = static_cast<RenderGeometryInstanceBase *>((*arr)[j])->transform;
+						h = hash_murmur3_one_float(t.origin.x, h); h = hash_murmur3_one_float(t.origin.y, h); h = hash_murmur3_one_float(t.origin.z, h); h = hash_murmur3_one_float(t.basis.rows[0].x, h);
+						sum += hash_murmur3_one_64(h, 77);
+					}
+					h = hash_murmur3_one_64(sum, h);
+				}
+			}
+			print_line(vformat("ZZ %d passes %d still %d moving %d redraw %d", int64_t(h), max_shadows_used, still, mov, red));
+		}
+	}
 	scene_render->render_scene(p_render_buffers, p_camera_data, prev_camera_data, scene_cull_result.geometry_instances, scene_cull_result.light_instances, scene_cull_result.reflections, scene_cull_result.voxel_gi_instances, scene_cull_result.decals, scene_cull_result.lightmaps, scene_cull_result.fog_volumes, p_environment, camera_attributes, p_compositor, p_shadow_atlas, occluders_tex, p_reflection_probe.is_valid() ? RID() : scenario->reflection_atlas, p_reflection_probe, p_reflection_probe_pass, p_screen_mesh_lod_threshold, render_shadow_data, max_shadows_used, render_sdfgi_data, cull.sdfgi.region_count, p_window_output_max_value, &sdfgi_update_data, r_render_info, &rt_cull, p_viewport);
 
 	if (p_viewport.is_valid()) {
@@ -6737,7 +6768,9 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance) const {
 		}
 	}
 
-	_instance_update_list.remove(&p_instance->update_item);
+	if (p_instance->update_item.in_list()) {
+		_instance_update_list.remove(&p_instance->update_item);
+	}
 
 	_update_instance(p_instance);
 
@@ -6752,32 +6785,134 @@ static const char *_frame_cpu_instance_type_name(int p_type) {
 	return p_type >= 0 && p_type < RSE::INSTANCE_MAX ? names[p_type] : "other";
 }
 
+// The part of _update_instance() for a mesh or MultiMesh that only moved, on any thread: it writes the instance's own data
+// and leaves what is shared (the tree, the lights, the pairing's list) to the calling thread. Box2D 3 splits its moved
+// bodies' update the same way: each thread works out new bounds, one then moves the few that left their leaf's margin.
+void RendererSceneCull::_update_moved_instances(uint32_t p_chunk, void *) const {
+	MovedChunk &chunk = moved_chunks[p_chunk];
+	chunk.lights.clear();
+	constexpr uint32_t SEEN_LIGHTS = 32;
+	const InstanceLightData *seen_lights[SEEN_LIGHTS] = {}; // Most of a chunk's instances are lit by the same few.
+	const uint64_t frame = Engine::get_singleton()->get_frames_drawn();
+	const uint32_t to = MIN((p_chunk + 1) * MOVED_CHUNK, moved_instances.size());
+	for (uint32_t i = p_chunk * MOVED_CHUNK; i < to; i++) {
+		MovedInstance &moved = moved_instances[i];
+		Instance *instance = moved.instance;
+		moved.whole = true;
+		moved.leaf = false;
+		moved.pair = false;
+		if (!instance->update_moved_only || instance->update_dependencies || instance->teleported || (instance->base_type != RSE::INSTANCE_MESH && instance->base_type != RSE::INSTANCE_MULTIMESH) || frame - instance->placed_frame <= SHADOW_PLACED_FRAMES) {
+			continue;
+		}
+		InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(instance->base_data);
+		if (!geom || !geom->geometry_instance || geom->lightmap_captures.size() || !instance->lightmap_sh.is_empty()) {
+			continue;
+		}
+		const bool indexed = instance->scenario && instance->visible && instance->transform.basis.determinant() != 0;
+		if (indexed && !instance->indexer_id.is_valid()) {
+			continue;
+		}
+		moved.whole = false;
+
+		instance->version++;
+		instance->transformed_aabb = instance->transform.xform(instance->aabb);
+		if (geom->can_cast_shadows) {
+			instance->shadow_moved_frame = frame;
+			for (const Instance *E : geom->lights) {
+				InstanceLightData *light = static_cast<InstanceLightData *>(E->base_data);
+				const InstanceLightData *&seen = seen_lights[hash_murmur3_one_64(uint64_t(light)) % SEEN_LIGHTS];
+				if (seen != light && _casts_into(E->base, instance->layer_mask)) {
+					seen = light;
+					chunk.lights.push_back(light);
+				}
+			}
+		}
+		geom->geometry_instance->set_transform(instance->transform, instance->aabb, instance->transformed_aabb);
+
+		if (indexed) {
+			moved.bvh_aabb = _instance_bvh_aabb(instance);
+			moved.leaf = instance->scenario->indexers[Scenario::INDEXER_GEOMETRY].needs_update(instance->indexer_id, moved.bvh_aabb);
+			instance->scenario->instance_aabbs[instance->array_index] = InstanceBounds(instance->transformed_aabb);
+			if (instance->visibility_index != -1) {
+				InstanceVisibilityData &vd = instance->scenario->instance_visibility[instance->visibility_index];
+				vd.position = instance->transformed_aabb.get_center();
+				vd.record_slack = _visibility_record_slack(instance);
+			}
+			moved.pair = !instance->pair_batched;
+			instance->pair_batched = true;
+		}
+		instance->prev_transformed_aabb = instance->transformed_aabb;
+		instance->update_aabb = false;
+		instance->update_causes = 0;
+	}
+}
+
 void RendererSceneCull::_update_dirty_instance_list() const {
-	if (unlikely(FrameCpuStats::enabled())) {
+	const bool stats = unlikely(FrameCpuStats::enabled());
+	const uint64_t begin = stats ? OS::get_singleton()->get_ticks_usec() : 0;
+	moved_instances.clear();
+	while (_instance_update_list.first()) {
+		Instance *instance = _instance_update_list.first()->self();
+		_instance_update_list.remove(&instance->update_item);
+		MovedInstance moved;
+		moved.instance = instance;
+		moved_instances.push_back(moved);
+	}
+	if (stats) {
+		// Frame CPU split (BERLENGA_FRAME_CPU_STATS), before the updates clear what queued them.
 		FrameCpuStats::base_type_name = &_frame_cpu_instance_type_name;
-		// Frame CPU split (BERLENGA_FRAME_CPU_STATS): each instance's cost, by base type and owner node.
-		const uint64_t begin = OS::get_singleton()->get_ticks_usec();
-		uint64_t t = begin;
-		while (_instance_update_list.first()) {
-			Instance *instance = _instance_update_list.first()->self();
+		for (const MovedInstance &moved : moved_instances) {
 			FrameCpuStats::count(FrameCpuStats::DIRTY_INSTANCES);
-			if (instance->update_aabb) {
+			if (moved.instance->update_aabb) {
 				FrameCpuStats::count(FrameCpuStats::DIRTY_AABB);
 			}
-			if (instance->update_dependencies) {
+			if (moved.instance->update_dependencies) {
 				FrameCpuStats::count(FrameCpuStats::DIRTY_DEPENDENCIES);
 			}
-			const int base_type = instance->base_type;
-			const ObjectID owner = instance->object_id;
+		}
+	}
+
+	// Fewer take less time than waking the threads.
+	constexpr uint32_t THREADED_MINIMUM = MOVED_CHUNK * 4;
+	const bool threaded = moved_instances.size() >= THREADED_MINIMUM;
+	if (threaded) {
+		const uint32_t chunk_count = Math::division_round_up(moved_instances.size(), MOVED_CHUNK);
+		if (moved_chunks.size() < chunk_count) {
+			moved_chunks.resize(chunk_count);
+		}
+		WorkerThreadPool::GroupID group_task = WorkerThreadPool::get_singleton()->add_template_group_task(this, &RendererSceneCull::_update_moved_instances, (void *)nullptr, chunk_count, -1, true, SNAME("MoveInstances"));
+		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group_task);
+		for (uint32_t i = 0; i < chunk_count; i++) {
+			for (InstanceLightData *light : moved_chunks[i].lights) {
+				light->make_shadow_dirty_moving();
+			}
+		}
+	}
+
+	// In the order they were queued: the trees come out the same.
+	uint64_t t = stats ? OS::get_singleton()->get_ticks_usec() : 0;
+	for (const MovedInstance &moved : moved_instances) {
+		Instance *instance = moved.instance;
+		const int base_type = stats ? instance->base_type : 0;
+		if (!threaded || moved.whole) {
 			_update_dirty_instance(instance);
+		} else {
+			if (moved.leaf) {
+				instance->scenario->indexers[Scenario::INDEXER_GEOMETRY].update(instance->indexer_id, moved.bvh_aabb);
+			}
+			if (moved.pair) {
+				pair_pending.push_back(instance);
+			}
+		}
+		if (stats) {
+			// (without the threads' part, which is in dirty_instances only)
 			const uint64_t now = OS::get_singleton()->get_ticks_usec();
-			FrameCpuStats::dirty_instance(base_type, now - t, owner);
+			FrameCpuStats::dirty_instance(base_type, now - t, instance->object_id);
 			t = now;
 		}
-		FrameCpuStats::add(FrameCpuStats::SETUP_DIRTY_INSTANCES, t - begin);
 	}
-	while (_instance_update_list.first()) {
-		_update_dirty_instance(_instance_update_list.first()->self());
+	if (stats) {
+		FrameCpuStats::add(FrameCpuStats::SETUP_DIRTY_INSTANCES, t - begin);
 	}
 }
 

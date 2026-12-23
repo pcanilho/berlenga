@@ -541,6 +541,7 @@ public:
 		// sway within it, as a swaying material's (_pose_sway()), not a change.
 		bool pose_records = false;
 		uint32_t update_causes = 0; // UpdateCause: what queued its update
+		bool update_moved_only = false; // Queued by instance_set_transform() and nothing else: its own box is as it was.
 		// The frame it entered a scenario.
 		uint64_t placed_frame = 0;
 
@@ -1070,6 +1071,20 @@ public:
 
 	mutable bool pair_batching = false; // update_dirty_instances() collects what to pair in pair_pending.
 	mutable LocalVector<Instance *> pair_pending;
+	// The instances queued for an update, taken together: those that only moved are updated on every thread.
+	struct MovedInstance {
+		Instance *instance = nullptr;
+		AABB bvh_aabb;
+		bool whole = false; // Not such a one: _update_dirty_instance() does it.
+		bool leaf = false; // Its leaf in the tree has to move to bvh_aabb.
+		bool pair = false; // To add to pair_pending.
+	};
+	struct MovedChunk {
+		LocalVector<InstanceLightData *> lights; // whose shadows its instances changed
+	};
+	static constexpr uint32_t MOVED_CHUNK = 64;
+	mutable LocalVector<MovedInstance> moved_instances; // Kept between frames for their memory.
+	mutable LocalVector<MovedChunk> moved_chunks;
 	mutable LocalVector<PairChunk> pair_chunks;
 	mutable LocalVector<PairMarks> pair_marks; // One per worker thread, and the calling thread's last.
 	mutable LocalVector<PairChange> pair_changes;
@@ -1453,6 +1468,8 @@ public:
 	_FORCE_INLINE_ void _update_dirty_instance(Instance *p_instance) const;
 	_FORCE_INLINE_ void _update_instance_lightmap_captures(Instance *p_instance) const;
 	void _update_dirty_instance_list() const;
+	void _update_moved_instances(uint32_t p_chunk, void *) const;
+	static AABB _instance_bvh_aabb(const Instance *p_instance);
 	void _unpair_instance(Instance *p_instance);
 
 	void _light_instance_setup_directional_shadow(int p_shadow_index, Instance *p_instance, const Transform3D p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, bool p_cam_vaspect);
