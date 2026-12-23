@@ -16,10 +16,12 @@ than those, over the frame and over its lowest --near.
 
 import argparse
 import math
+import os
 import re
 import sys
 
-from PIL import Image, ImageChops
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from mobile_smoke_compare import load_png  # noqa: E402  (no Pillow on the Precheck's runners)
 
 THRESHOLD = 2  # of 255: under it, two stills count as equal
 
@@ -37,13 +39,17 @@ def surfaces(log):
 
 def differing(a, b, top=0):
     """Pixels under row top that differ in any channel by more than THRESHOLD."""
-    r, g, bl = ImageChops.difference(a, b).crop((0, top, a.width, a.height)).split()
-    return sum(ImageChops.lighter(ImageChops.lighter(r, g), bl).histogram()[THRESHOLD + 1 :])
+    w, h, pa = a
+    pb = b[2]
+    return sum(
+        1 for i in range(top * w * 3, w * h * 3, 3) if max(abs(pa[i + c] - pb[i + c]) for c in range(3)) > THRESHOLD
+    )
 
 
 def psnr(a, b, top=0):
-    h = ImageChops.difference(a, b).crop((0, top, a.width, a.height)).histogram()
-    mse = sum(h[i] * (i % 256) ** 2 for i in range(768)) / (3 * a.width * (a.height - top))
+    w, h, pa = a
+    start = top * w * 3
+    mse = sum((x - y) ** 2 for x, y in zip(pa[start:], b[2][start:])) / (3 * w * (h - top))
     return 10.0 * math.log10(255.0**2 / max(mse, 1e-4))
 
 
@@ -60,10 +66,11 @@ def main():
     if any(k not in counts for k in ("on", "off")):
         print(f"no DICE_NEEDS counts for both phases in {args.log}: {counts}")
         return 1
-    on, off, on2 = (Image.open(f"{args.stills}_{k}.png").convert("RGB") for k in ("on", "off", "on2"))
-    near_top = int(on.height * (1.0 - args.near))
+    on, off, on2 = (load_png(f"{args.stills}_{k}.png") for k in ("on", "off", "on2"))
+    width, height = on[:2]
+    near_top = int(height * (1.0 - args.near))
     near = differing(on, off, near_top)
-    share = differing(on, off) / (on.width * on.height)
+    share = differing(on, off) / (width * height)
     again = differing(on, on2)
     print(f"diced surfaces {counts['off']} -> {counts['on']}, near pixels changed {near}, all {100.0 * share:.3f}%, on again {again}")
     fails = []
