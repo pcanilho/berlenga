@@ -56,6 +56,7 @@ layout(push_constant, std430) uniform Params {
 	uint live_first; // Of the live list, in the rest records.
 	uint variant_first; // Of the tile's set, in Variants.
 	uint pad[2];
+	vec4 origin; // The patch's, in the node's space: the positions are relative to it.
 }
 params;
 
@@ -80,6 +81,7 @@ void main() {
 			uintBitsToFloat(uvec4(rest[b + 8u], rest[b + 9u], rest[b + 10u], rest[b + 11u])));
 	Words source = Words(variants[params.variant_first + rest[b + 12u]]);
 	uint s = index * 3u;
+	record[3].xyz -= params.origin.xyz;
 	vec3 position = (record * (shape * vec4(uintBitsToFloat(source.v[s]), uintBitsToFloat(source.v[s + 1u]), uintBitsToFloat(source.v[s + 2u]), 1.0))).xyz;
 	uint o = thread * 3u;
 	positions[o] = position.x;

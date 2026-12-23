@@ -34,11 +34,33 @@ now); the bench's RT_MEM_STATS line counts 575,544 live ones (rest_live). A blad
   UVs, which its entry describes.
 - **Change**: the record pass runs again whenever a map or uniform vertex() reads changes, most often without moving a
   blade. rest_records_compact.glsl now returns a hash of all that places the live copies (MultiMesh transform, variant,
-  RT_REST_TRANSFORM). Equal: the tile keeps its records and its patch. Different: its blades are traced one by one until the
-  tile has held still for 8 frames, then it is baked again.
+  RT_REST_TRANSFORM). Equal: the tile keeps its records and its patch. Different: the tile is traced as it was, old records
+  with old patch, until the new patch is baked, and both change in that frame. Only when the MultiMesh's own copies change are
+  its blades traced one by one, for the few frames until the new records are counted.
 - **Budget**: 512k triangles of new bakes a frame; a tile's first patch has 8M, as tracing the whole field one by one even for a
   few frames would size the TLAS and its record buffers for good.
 - **Not patched**: variants with an opacity micromap, sets whose variants are not one mesh, tiles without instance data.
+
+## While the view moves
+Found by a cold read on 23 Dec, before the 4090 run: a grass blade widens towards the camera and thins with its distance
+(`view_facing`, `fade_band`), so every step of the camera changed every tile's records, and the field went back to an
+instance a blade for as long as the player moved.
+- **What others do**: an impostor is reused until the view turned by more than its error allows (Schaufler and Stuerzlinger
+  1996, A Three Dimensional Image Cache for Virtual Reality,
+  https://www.cs.princeton.edu/courses/archive/spr01/cs598b/papers/schaufler96.pdf). NVIDIA's guide (above): not every BLAS
+  needs an update every frame, by its size and distance; spread the builds over frames.
+- **The camera is part of a tile's records**: they are made from the camera's position at their last view update, and keep it
+  until the direction to it can have turned by 0.1 rad seen from the tile's nearest point. Walking at 1.5 m/s that is every
+  1.3 s for a tile 20 m away. A blade there is about 0.4 of a pixel wide, so the widening is off by under 0.05 of a pixel. The
+  same camera gives the same records to the bit, so a change elsewhere in the material still hashes equal.
+- **Everything else** vertex() reads (the band the blades thin over, snow, trample) refreshes a patched tile at most every
+  8 frames, and no tile is refreshed again while another waits for the bake budget, so all get their turn.
+- **No compaction on the way**: a patch that replaces another isn't compacted, as every compaction moves a BLAS and every
+  move writes the whole TLAS input again. Once the view stood still for 120 frames it is baked once more and compacted. While
+  walking the patches take their uncompacted size.
+- **Precision**: a field's tiles share one node, so a tile can lie 8 km from its origin, where a float steps by 0.5 mm, an
+  eighth of a blade's width. A patch's vertices are relative to a whole-metre point in the tile, which its TLAS instance
+  carries.
 
 ## Checking it
 - `BERLENGA_TLAS_CPU_STATS=N` prints `RT_GRASS_PATCHES`: tiles and blades traced each way, patches baked.
@@ -48,6 +70,10 @@ now); the bench's RT_MEM_STATS line counts 575,544 live ones (rest_live). A blad
 - docs/bench/persistent_mm `--scene=rest --patches=on|off` (in tools/precheck.sh): nine tiles, one walked through, one hidden and
   shown, one moved, one mirrored, the material edited, the camera in and out again: five stills, 1 of 72,000 pixels differs
   with every BLAS moved (`RD_BLAS_COMPACTION_MOVE_ALL=1`).
+- docs/bench/persistent_mm `--scene=walk` (in tools/precheck.sh): tiles 5 km from their node's origin, blades that turn to the
+  camera and thin with distance, the camera walking past. No tile may be traced blade by blade from the first step to the
+  last; before the fix all eight were. The still after the walk differs in 2 of 14,400 pixels from the blades one by one.
+- `docs/bench/grass --dolly=M` with `BERLENGA_TLAS_CPU_STATS=10` shows the same in a whole field.
 - Grass bench (320x180, lavapipe): 351,000 traced instances to 18,400; 96 of 57,600 pixels differ, 50 brighter and 46 darker:
   the blades' vertices are rounded in the tile's space instead of the instance's, which moves an edge under a ray now and then.
 - Memory there: BLAS +208 MB, vertices and indices +63 MB; TLAS -122 MB, staging and keyed records -88 MB, cage

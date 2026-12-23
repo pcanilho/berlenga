@@ -50,6 +50,9 @@ void vertex_shader(vec3 vertex_input,
 		in vec3 model_precision,
 #endif
 		out vec4 screen_pos) {
+#ifdef MODE_RT_CAPTURE
+	scene_data.main_cam_inv_view_matrix[3].xyz = rt_capture_main_camera(scene_data.main_cam_inv_view_matrix[3].xyz);
+#endif
 	global_shadow_texel = scene_data.shadow_texel;
 	vec4 instance_custom = vec4(0.0);
 #if defined(COLOR_USED)
