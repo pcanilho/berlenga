@@ -930,7 +930,7 @@ else:
             # Apple Clang, its linker doesn't like -s.
             env.AppendUnique(LINKFLAGS=["-Wl,-S", "-Wl,-x", "-Wl,-dead_strip"])
         else:
-            env.AppendUnique(LINKFLAGS=["-s"])
+            env.AppendUnique(LINKFLAGS=[])
 
     # Linker needs optimization flags too, at least for Emscripten.
     # For other toolchains, this _may_ be useful for LTO too to disambiguate.
