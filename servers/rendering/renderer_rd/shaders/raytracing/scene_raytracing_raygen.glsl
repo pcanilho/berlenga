@@ -4797,6 +4797,7 @@ void main() {
 
 	// Relief drawn without faces shades itself from the sun (SUN_SHADOW with relief_sun_direction()).
 	rt_relief_sun_visibility = clamp(sun_shadow, 0.0, 1.0);
+	rt_premul_factor = max(premul_alpha, 0.0);
 
 	// Build MaterialResult from fragment outputs.
 	MaterialResult m;
