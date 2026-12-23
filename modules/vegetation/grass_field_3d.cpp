@@ -68,6 +68,7 @@
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_device_binds.h"
 #include "servers/rendering/rendering_server.h"
+#include "servers/rendering/rendering_server_globals.h"
 
 #include "grass_fill.glsl.gen.h"
 
@@ -255,6 +256,7 @@ void grass_fill_rt(RID p_multimesh, const PackedFloat32Array &p_inputs, int p_co
 	uniforms.push_back(u0);
 	uniforms.push_back(u1);
 	const RID set = rd->uniform_set_create(uniforms, grass_fill_gpu.shader, 0);
+	RENDER_TIMESTAMP("Grass tile fill");
 	const RD::ComputeListID cl = rd->compute_list_begin();
 	rd->compute_list_bind_compute_pipeline(cl, grass_fill_gpu.pipeline);
 	rd->compute_list_bind_uniform_set(cl, set, 0);
@@ -263,6 +265,7 @@ void grass_fill_rt(RID p_multimesh, const PackedFloat32Array &p_inputs, int p_co
 	rd->free_rid(set);
 	rd->free_rid(inputs);
 	rs->multimesh_mark_buffer_rd_changed(p_multimesh);
+	RENDER_TIMESTAMP("< Grass tile fill");
 }
 
 } // namespace
