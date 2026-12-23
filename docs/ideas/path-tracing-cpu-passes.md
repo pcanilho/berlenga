@@ -37,3 +37,31 @@ Grass field in a 7 m/s wind, path traced at 160x90 on a software renderer (4 clo
 
 The still at frame 160 is identical (0 of 14,400 pixels), and so is the rock field of `docs/bench/record_lod` with
 `--gpu-records=1`, still and with the camera moving.
+
+## Many instances (23 Dec 2026)
+
+`docs/bench/many_instances` is a field of 20,000 small MultiMeshes, a fifth of them swaying, path traced: the number of
+instances a dense meadow has. About 70 ms of its 120 ms of render thread time a frame was outside the TLAS fill.
+
+- With no streamed texture in the scene, `TextureStreaming` freed and remade its feedback buffer every 30 ms, so every
+  frame below 33 fps, and with it each uniform set that binds it, the scene's own included. It now keeps the buffer.
+- The capture memory budget and the cage captures resolved each instance's MultiMesh and tested its box against the view
+  before looking for a surface that needs either. Both now look first, and the budget keeps its list's storage.
+
+CPU ms a frame, frames 100 to 120, software renderer on 4 cloud cores, before both this and the record batch / after:
+
+| pass | before | after |
+|---|---|---|
+| after the frame (streaming feedback) | 12.8 | 0.03 |
+| next frame's start (frees) | 25.5 | 8.0 |
+| RT Multimesh Merge | 25.9 | 10.6 |
+| graph compile and record | 17.5 | 12.9 |
+| RT Capture Plan | 8.0 | 4.6 |
+| RT Vertex Capture | 4.8 | 13.6 |
+| all of it but the submit | 122 | 78 |
+
+RT Vertex Capture did not gain work: glibc tidies the frame's small frees at the next large allocation, which used to
+be the feedback buffer's and is now this pass's. Read the total, not that row. The still is identical.
+
+Left: `RTTlasBuilder` regrows its list of pending surfaces from nothing every frame (about 9 ms here, in RT Gather
+Instances), and one BLAS update is recorded per swaying MultiMesh (about 9 ms, in the driver).

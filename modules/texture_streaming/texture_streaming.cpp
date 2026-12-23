@@ -74,7 +74,8 @@ void TextureStreaming::MaterialFeedbackBuffer::clear() {
 void TextureStreaming::MaterialFeedbackBuffer::resize() {
 	uint32_t material_info_count = TextureStreaming::get_singleton()->material_info_owner.get_count();
 	uint32_t material_info_count_bytes = material_info_count * 4;
-	if (buffer_size >= material_info_count_bytes && material_info_count_bytes > 0) {
+	// Also with no streamed material: freeing the buffer frees every uniform set that binds it, the scene's own among them.
+	if (buffer.is_valid() && buffer_size >= material_info_count_bytes) {
 		return;
 	}
 
