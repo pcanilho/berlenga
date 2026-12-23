@@ -29,6 +29,9 @@
 //                from the light, each cell keeps the first hair's depth, the strands' coverage in
 //                three layers past it, and the first opaque depth (the collision spheres and body);
 //                the hair shader reads how much hair (and whether the head) lies toward the light.
+//   MODE_SORT_*  the draw order, far to near: a bitonic sort. Steps that stay inside SORT_BLOCK strands
+//                run together in one thread group's shared memory (MODE_SORT_BLOCK), the longer ones a
+//                dispatch each (MODE_SORT_STEP).
 //   MODE_RESET   (first frame / teleport) every point placed on the groomed pose.
 //   MODE_OUTPUT  positions written, in the render copy's space, to an RGBA32F image the hair
 //                material reads (no CPU readback), and last frame's positions of the same points to
@@ -63,6 +66,7 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 #define MODE_DOM_OPAQUE_TRIS 17
 #define MODE_DOM_ACCUM 18
 #define MODE_DOM_RESOLVE 19
+#define MODE_SORT_BLOCK 25
 
 #define MAX_SPHERES 32
 
@@ -101,9 +105,16 @@ layout(push_constant, std430) uniform Pass {
 	int mode;
 	float frac; // substep fraction, for blending the head's transform
 	float frac_prev; // the previous substep's
-	int pad1; // MODE_SORT_KEYS: cards only, how many (0: every strand); MODE_SORT_STEP: the bitonic block size k (frac holds the stride j); MODE_SDF_JUMP: the step; MODE_OUTPUT: 1 with history
+	int pad1; // MODE_SORT_KEYS: cards only, how many (0: every strand); MODE_SORT_STEP: the bitonic block size k (frac holds the stride j); MODE_SORT_BLOCK: the merge finished in the block (0: sort each block); MODE_SDF_JUMP: the step; MODE_OUTPUT: 1 with history
+	int count; // how many of ranked[] (or of its guide points, or of order[]) this pass works on
+	int active_now; // the strands drawn this frame, the first of ranked[]
+	int active_last; // and last frame: a strand past them has no history
+	int first; // the first of them: thread i works on ranked[first + i]
 }
 pass;
+
+#define SORT_BLOCK 512 // strands one thread group sorts, 8 a thread
+shared vec2 sort_block[SORT_BLOCK];
 
 layout(set = 0, binding = 1, std430) restrict readonly buffer Rest {
 	vec4 rest[]; // groom-space position, w the length of the segment from the previous point
@@ -205,6 +216,13 @@ layout(set = 0, binding = 26, std430) restrict readonly buffer BindPose {
 	vec4 bind_pose[]; // per slot, two: the vertex last frame and this frame (world, morphed and skinned)
 };
 
+// The strands in the order they are left out of the draw (screen LOD), last first: the hair cards' strands, then the
+// guides, then the followers, each by its fixed random rank, so the first N are an even random subset. Then each strand's
+// place in that order, then the guides' points.
+layout(set = 0, binding = 27, std430) restrict readonly buffer Ranked {
+	int ranked[];
+};
+
 vec3 to_world(mat4 m, vec3 p) {
 	return (m * vec4(p, 1.0)).xyz;
 }
@@ -259,7 +277,6 @@ float hash11(float x) {
 	return fract(sin(x * 12.9898) * 43758.5453);
 }
 
-// A fixed random rank in 0..1 per strand (PCG hash), for the LOD subset.
 // Hair cards (sdf_misc.w): strands from card_first() on are the cards' own strands, simulated as
 // followers and drawn by the card mesh only. Cards only (negative): the other followers are idle.
 int card_first() {
@@ -274,6 +291,7 @@ bool skipped_by_cards(int s) {
 	return sdf_misc.w < 0.0 && s < card_first() && follow[s * 2].w >= 0.0;
 }
 
+// A fixed random rank in 0..1 per strand (PCG hash), for the LOD subset. rt_build() ranks the strands by the same hash.
 float strand_rank(int s) {
 	uint v = uint(s) * 747796405u + 2891336453u;
 	uint w = ((v >> ((v >> 28u) + 4u)) ^ v) * 277803737u;
@@ -550,8 +568,11 @@ void main() {
 			}
 		} else if (pass.mode == MODE_DOM_FRONT || pass.mode == MODE_DOM_ACCUM) {
 			// The cards' strands make the maps while the hair is drawn as cards, the others otherwise.
-			if (id < counts.x && (sdf_misc.w < 0.0) == is_card_strand(id)) {
-				dom_strand(id, slot, pass.mode == MODE_DOM_ACCUM);
+			if (id < pass.count) {
+				int s = ranked[pass.first + id];
+				if ((sdf_misc.w < 0.0) == is_card_strand(s)) {
+					dom_strand(s, slot, pass.mode == MODE_DOM_ACCUM);
+				}
 			}
 		} else if (pass.mode == MODE_DOM_OPAQUE) {
 			// The collision spheres (skull, neck, shoulders) are opaque: rays from each cell along the
@@ -646,23 +667,23 @@ void main() {
 			}
 			return;
 		}
-		if (id >= counts.y) {
+		if (id >= pass.count) {
 			return;
 		}
+		id = ranked[counts.x * 2 + id]; // the guides' points
 		int s = point_strand[id];
-		bool guide = follow[s * 2].w < 0.0;
 		int local_i = id - strands[s].x;
 		if (pass.mode == MODE_COLL_APPLY) {
 			// Position based: the correction also becomes velocity (position minus previous), so
 			// the strands part instead of grinding through each other next step.
 			vec4 d = coll_delta[id];
-			if (guide && local_i >= 2 && dot(d.xyz, d.xyz) > 0.0) {
+			if (local_i >= 2 && dot(d.xyz, d.xyz) > 0.0) {
 				pos[id].xyz += d.xyz;
 			}
 			coll_delta[id] = vec4(0.0);
 			return;
 		}
-		if (!guide || local_i < 1) {
+		if (local_i < 1) {
 			return;
 		}
 		vec3 p = pos[id].xyz;
@@ -727,9 +748,10 @@ void main() {
 	if (pass.mode == MODE_VOL_SPLAT) {
 		// One thread per guide strand: every point splats its density and momentum into the 8
 		// cells around it (trilinear weights, fixed point atomics).
-		if (id >= counts.x || follow[id * 2].w >= 0.0) {
+		if (id >= pass.count) {
 			return;
 		}
+		id = ranked[pass.first + id];
 		int g = int(vol_misc.w);
 		mat4 to_groom = inverse(xform_cur);
 		float inv_dt = step.x > 0.0 ? 1.0 / step.x : 0.0;
@@ -872,9 +894,10 @@ void main() {
 		// One thread per strand (followers too, after MODE_FOLLOW), past the two pinned points:
 		// a point closer than the margin is pushed out along the gradient and stops there, as on
 		// the collision spheres (TressFX CollideHairVerticesWithSdf).
-		if (id >= counts.x || skipped_by_cards(id)) {
+		if (id >= pass.count) {
 			return;
 		}
+		id = ranked[pass.first + id];
 		int first = strands[id].x;
 		int n = strands[id].y;
 		float card_margin = is_card_strand(id) ? rest[first].w : 0.0; // see MODE_FOLLOW
@@ -908,10 +931,11 @@ void main() {
 		// whole strands are sorted by their middle point's depth, a bitonic sort on the GPU).
 		// pass.pad1 > 0: hair cards only, nothing else drawn: just the cards' strands are sorted,
 		// pad1 of them (a power of two) from card_first() on.
-		if (id >= (pass.pad1 > 0 ? pass.pad1 : int(inertia.w + 0.5))) {
+		if (id >= pass.count) {
 			return;
 		}
-		int s = pass.pad1 > 0 ? card_first() + id : id;
+		// Past the drawn strands: padding up to the power of two (counts.x: no strand).
+		int s = pass.pad1 > 0 ? card_first() + id : (id < pass.active_now ? ranked[id] : counts.x);
 		float key = 3.0e38; // padding sorts last
 		if (s < counts.x && strands[s].y > 0) {
 			vec3 mid = pos[strands[s].x + strands[s].y / 2].xyz;
@@ -929,7 +953,7 @@ void main() {
 	if (pass.mode == MODE_SORT_STEP) {
 		int j = int(pass.frac + 0.5);
 		int partner = id ^ j;
-		if (id >= int(inertia.w + 0.5) || partner <= id) {
+		if (id >= pass.count || partner <= id) {
 			return;
 		}
 		bool ascending = (id & pass.pad1) == 0;
@@ -938,6 +962,37 @@ void main() {
 		if ((a.x > b.x) == ascending) {
 			order[id] = b;
 			order[partner] = a;
+		}
+		return;
+	}
+	if (pass.mode == MODE_SORT_BLOCK) {
+		int base = int(gl_WorkGroupID.x) * SORT_BLOCK;
+		int me = int(gl_LocalInvocationID.x);
+		int size = min(SORT_BLOCK, pass.count);
+		for (int i = me; i < SORT_BLOCK; i += 64) {
+			sort_block[i] = base + i < pass.count ? order[base + i] : vec2(0.0);
+		}
+		barrier();
+		for (int k = pass.pad1 > 0 ? pass.pad1 : 2; pass.pad1 > 0 ? k == pass.pad1 : k <= size; k <<= 1) {
+			for (int j = min(k, size) >> 1; j > 0; j >>= 1) {
+				// The size / 2 pairs j apart: pair t with a zero put in at j's bit.
+				for (int t = me; t < size / 2; t += 64) {
+					int i = ((t & ~(j - 1)) << 1) | (t & (j - 1));
+					bool ascending = ((base + i) & k) == 0;
+					vec2 a = sort_block[i];
+					vec2 b = sort_block[i | j];
+					if ((a.x > b.x) == ascending) {
+						sort_block[i] = b;
+						sort_block[i | j] = a;
+					}
+				}
+				barrier();
+			}
+		}
+		for (int i = me; i < SORT_BLOCK; i += 64) {
+			if (base + i < pass.count) {
+				order[base + i] = sort_block[i];
+			}
 		}
 		return;
 	}
@@ -958,7 +1013,13 @@ void main() {
 		}
 		// Sorted: slot s holds the s-th strand from the back, slot_points texels each; w is the
 		// share of the strand's length (by point), or -1 past its last point.
-		if (id >= counts.x * slot_points) {
+		if (id >= pass.count * slot_points) {
+			return;
+		}
+		if (id / slot_points >= pass.active_now) {
+			// A slot last frame's strands filled and this frame's don't: it draws nothing.
+			imageStore(out_image, ivec2(id % w, id / w), vec4(0.0, 0.0, 0.0, -1.0));
+			imageStore(prev_image, ivec2(id % w, id / w), vec4(0.0, 0.0, 0.0, -1.0));
 			return;
 		}
 		// The slot's k-th texel is the strand's k-th drawn point (straight runs leave some out).
@@ -985,7 +1046,7 @@ void main() {
 		if (k < rn) {
 			// One texel per real point (padding past the end only repeats the last one), so each
 			// point's history is read and replaced by a single thread.
-			before = history ? last[sp].xyz : o;
+			before = history && ranked[counts.x + strand] < pass.active_last ? last[sp].xyz : o;
 			last[sp] = vec4(o, 1.0);
 		}
 		imageStore(out_image, ivec2(id % w, id / w), vec4(o, along));
@@ -1000,9 +1061,10 @@ void main() {
 		return;
 	}
 
-	if (id >= counts.x) {
+	if (id >= pass.count) {
 		return;
 	}
+	id = ranked[pass.first + id];
 	int first = strands[id].x;
 	int n = strands[id].y;
 	if (n <= 0) {

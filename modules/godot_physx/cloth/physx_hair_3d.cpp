@@ -20,10 +20,12 @@
 #include "physx_skinned_cloth_3d.h"
 
 #include "core/config/engine.h"
+#include "core/config/project_settings.h"
 #include "core/math/geometry_3d.h"
 #include "core/math/random_pcg.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "core/os/os.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
 #include "scene/3d/camera_3d.h"
@@ -79,6 +81,7 @@ uniform float mass_d = 5.97;
 uniform vec2 fibre_roughness = vec2(0.3, 0.3);
 uniform float root_width = 0.0004;
 uniform float tip_width = 0.0001;
+uniform float screen_width_scale = 1.0; // 1 / the share of strands in the draw (screen LOD)
 uniform float lod_width_scale = 1.0; // raster: 1 / the share of strands drawn (distance LOD)
 uniform int slot_points = 1; // texels per strand
 
@@ -251,7 +254,7 @@ void vertex() {
 	vec3 a = normalize(cross(t, abs(t.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
 	vec3 across = CUSTOM1.w > 0.5 ? cross(t, a) : a;
 	// Past the strand's end (a shorter strand padded to the slot) the width is zero: nothing drawn.
-	float half_width = along < 0.0 || card_strand ? 0.0 : 0.5 * mix(root_width, tip_width, along);
+	float half_width = along < 0.0 || card_strand ? 0.0 : 0.5 * mix(root_width, tip_width, along) * screen_width_scale;
 	if (thick_px > 0.0 && half_width > 0.0) {
 		// Where the clump is 2 pixels across or less, its thick strand draws this segment.
 		int i = int(CUSTOM0.x + 0.5);
@@ -1187,7 +1190,7 @@ void PhysXHair3D::_make_material() {
 	copy_material->set_shader_parameter("hair_previous_positions", prev_pos_texture);
 	copy_material->set_shader_parameter("hair_deep_shadow", deep_shadow_texture);
 	copy_material->set_shader_parameter("slot_points", draw_slot_points);
-	copy_material->set_shader_parameter("dom_cells", HairStrandSolverGPU::DOM_CELLS);
+	copy_material->set_shader_parameter("dom_cells", deep_shadow_cells);
 	copy_material->set_shader_parameter("dom_layers", HairStrandSolver::deep_shadow_layers());
 	deep_shadow_on = 0;
 	copy_material->set_shader_parameter("dom_maps", 0);
@@ -1195,6 +1198,7 @@ void PhysXHair3D::_make_material() {
 	copy_material->set_shader_parameter("root_width", root_width);
 	copy_material->set_shader_parameter("tip_width", tip_width);
 	copy_material->set_shader_parameter("lod_width_scale", lod_width_scale);
+	copy_material->set_shader_parameter("screen_width_scale", screen_width_scale);
 	if (render_instance) {
 		render_instance->set_material_override(copy_material);
 	}
@@ -1224,7 +1228,7 @@ void PhysXHair3D::_make_material() {
 		card_material->set_shader_parameter("slot_points", draw_slot_points);
 		card_material->set_shader_parameter("texture_width", solver ? solver->get_texture_width() : 1);
 		card_material->set_shader_parameter("hair_deep_shadow", deep_shadow_texture);
-		card_material->set_shader_parameter("dom_cells", HairStrandSolverGPU::DOM_CELLS);
+		card_material->set_shader_parameter("dom_cells", deep_shadow_cells);
 		card_material->set_shader_parameter("dom_layers", HairStrandSolver::deep_shadow_layers());
 		card_material->set_shader_parameter("dom_maps", 0);
 		card_material->set_shader_parameter("card_clump", wet_look * wet_clumping);
@@ -1251,7 +1255,7 @@ void PhysXHair3D::_make_material() {
 		snow_material->set_shader_parameter("hair_previous_positions", prev_pos_texture);
 		snow_material->set_shader_parameter("texture_width", solver ? solver->get_texture_width() : 1);
 		snow_material->set_shader_parameter("hair_deep_shadow", deep_shadow_texture);
-		snow_material->set_shader_parameter("dom_cells", HairStrandSolverGPU::DOM_CELLS);
+		snow_material->set_shader_parameter("dom_cells", deep_shadow_cells);
 		snow_material->set_shader_parameter("dom_layers", HairStrandSolver::deep_shadow_layers());
 		snow_material->set_shader_parameter("dom_maps", 0);
 		snow_material->set_shader_parameter("snow_cover", snow_look);
@@ -1295,6 +1299,8 @@ void PhysXHair3D::_clear() {
 		shadow_material->set_shader_parameter("hair_deep_shadow", Variant());
 		shadow_material.unref();
 	}
+	strand_meshes.clear();
+	strand_mesh_level = 0;
 	if (render_instance) {
 		render_instance->queue_free();
 		render_instance = nullptr;
@@ -1583,19 +1589,27 @@ void PhysXHair3D::_build() {
 
 	Array arrays;
 	arrays.resize(Mesh::ARRAY_MAX);
-	arrays[Mesh::ARRAY_VERTEX] = verts;
-	arrays[Mesh::ARRAY_NORMAL] = normals;
-	arrays[Mesh::ARRAY_TANGENT] = tangents;
-	arrays[Mesh::ARRAY_TEX_UV] = uvs;
-	arrays[Mesh::ARRAY_CUSTOM0] = custom0;
-	arrays[Mesh::ARRAY_CUSTOM1] = custom1;
-	arrays[Mesh::ARRAY_INDEX] = indices;
 	const uint64_t format = ((uint64_t)Mesh::ARRAY_CUSTOM_RGBA_FLOAT << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT) |
 			((uint64_t)Mesh::ARRAY_CUSTOM_RGBA_FLOAT << Mesh::ARRAY_FORMAT_CUSTOM1_SHIFT);
-	Ref<ArrayMesh> mesh;
-	mesh.instantiate();
-	mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, Array(), Dictionary(), format);
-	render_instance->set_mesh(mesh);
+	strand_meshes.clear();
+	strand_mesh_level = 0;
+	const int slots_min = LOD_STRANDS_MIN + strand_count - groom_strands;
+	for (int slots = strand_count; slots == strand_count || slots >= slots_min; slots /= 4) {
+		const int vertex_count = slots * drawn_points * 4;
+		arrays[Mesh::ARRAY_VERTEX] = verts.slice(0, vertex_count);
+		arrays[Mesh::ARRAY_NORMAL] = normals.slice(0, vertex_count);
+		arrays[Mesh::ARRAY_TANGENT] = tangents.slice(0, vertex_count * 4);
+		arrays[Mesh::ARRAY_TEX_UV] = uvs.slice(0, vertex_count);
+		arrays[Mesh::ARRAY_CUSTOM0] = custom0.slice(0, vertex_count * 4);
+		arrays[Mesh::ARRAY_CUSTOM1] = custom1.slice(0, vertex_count * 4);
+		arrays[Mesh::ARRAY_INDEX] = indices.slice(0, slots * (drawn_points - 1) * 12);
+		StrandMesh level;
+		level.slots = slots;
+		level.mesh.instantiate();
+		level.mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, Array(), Dictionary(), format);
+		strand_meshes.push_back(level);
+	}
+	render_instance->set_mesh(strand_meshes[0].mesh);
 	// Strands swing up to their length away from where they were groomed.
 	rest_bounds = bounds;
 	hair_bounds = bounds;
@@ -1616,7 +1630,15 @@ void PhysXHair3D::_build() {
 		WARN_PRINT_ONCE("PhysXHair3D: no RenderingDevice, the hair can't be simulated or drawn.");
 		return;
 	}
-	solver->build(rest, strands, _follow_data(pts, counts, groom_strands), slot_points, render_points);
+	solver->build(rest, strands, _follow_data(pts, counts, groom_strands), slot_points, render_points, card_first);
+	strand_total = counts.size();
+	double length_sum = 0.0;
+	for (int s = 0; s < strand_total; s++) {
+		for (int i = 1; i < strands[s * 2 + 1]; i++) {
+			length_sum += rest[(strands[s * 2] + i) * 4 + 3];
+		}
+	}
+	strand_mean_length = strand_total > 0 ? float(length_sum / strand_total) : 0.0f;
 	cloth_cache = ClothCache(); // the new solver is given the cloth on its first step
 	binding_cache = BindingCache(); // and the skinning binding
 	pos_texture.instantiate();
@@ -1949,15 +1971,15 @@ void PhysXHair3D::_step(double p_delta) {
 	// same call. Every clump that thin: the thick strands alone, and only the guides and the
 	// clumps' strands run; none: the strands alone. The path tracer keeps the strands at every
 	// distance (it must not lose their detail).
-	if (card_instance && card_first > 0) {
-		Ref<Environment> pt_env = camera ? camera->get_environment() : Ref<Environment>();
-		if (pt_env.is_null() && get_world_3d().is_valid()) {
-			pt_env = get_world_3d()->get_environment();
-			if (pt_env.is_null()) {
-				pt_env = get_world_3d()->get_fallback_environment();
-			}
+	Ref<Environment> pt_env = camera ? camera->get_environment() : Ref<Environment>();
+	if (pt_env.is_null() && get_world_3d().is_valid()) {
+		pt_env = get_world_3d()->get_environment();
+		if (pt_env.is_null()) {
+			pt_env = get_world_3d()->get_fallback_environment();
 		}
-		const bool path_traced = pt_env.is_valid() && pt_env->is_pathtracing_enabled();
+	}
+	const bool path_traced = pt_env.is_valid() && pt_env->is_pathtracing_enabled();
+	if (card_instance && card_first > 0) {
 		bool all_thick = false;
 		bool any_thick = false;
 		float px = 0.0f;
@@ -1994,6 +2016,62 @@ void PhysXHair3D::_step(double p_delta) {
 		s.card_first = card_first;
 		s.cards_only = card_mode;
 	}
+	// Screen LOD (Indiana Jones and the Great Circle, SIGGRAPH 2025: strands in a random order, the
+	// first of them drawn, as many as the screen can show, and wider): the strands kept cross each
+	// pixel of the hair lod_strands_per_pixel times on average. The others are not placed, shadowed,
+	// sorted or written. The guides always simulate in full and a strand's place comes from its
+	// guides alone, so the hair moves the same at any count and a strand that returns is where it
+	// would have been. A material of the user's own can't widen them, and lying snow sits on the
+	// strands' slots, so those keep every strand.
+	// The path tracer takes as many as the render mesh that holds them has slots for: a change of
+	// mesh makes a new acceleration structure, so its count changes a few times over the whole range.
+	// Off for now: when several heads change mesh at once, the ones whose structure waits for the build
+	// budget would be traced as groomed, not as posed. BERLENGA_PT_HAIR_LOD=1 turns it on, for testing.
+	static const bool lod_path_traced = OS::get_singleton()->get_environment("BERLENGA_PT_HAIR_LOD") == "1";
+	const bool own_shader = copy_material.is_valid() && (render_material.is_null() || render_material->get_shader().is_null());
+	const int groom_total = card_first > 0 ? card_first : strand_total;
+	int drawn = groom_total;
+	int cells = HairStrandSolverGPU::DOM_CELLS;
+	float strand_scale = 1.0f;
+	if (lod_enabled && lod_strands_per_pixel > 0.0f && (!path_traced || lod_path_traced) && camera && render_instance && snow_look <= 0.0f && own_shader && groom_total > 0) {
+		const Transform3D to_world = render_instance->get_global_transform();
+		const float hair_px = _screen_size(camera) * MAX(get_viewport()->get_visible_rect().size.y, 1.0f); // its sphere's diameter
+		const float diameter = MAX(to_world.xform(hair_bounds).size.length(), 1e-6f);
+		const float length_px = MAX(strand_mean_length * xform.basis.get_scale().x * hair_px / diameter, 1.0f);
+		const double wanted = lod_strands_per_pixel * 0.25 * Math::PI * hair_px * hair_px / length_px;
+		const int least = MIN(LOD_STRANDS_MIN, groom_total);
+		const int keep = (int)CLAMP(wanted, (double)least, (double)groom_total);
+		const int cards = strand_total - groom_total;
+		drawn = path_traced ? keep : MIN(keep, MAX((int)Math::ceil(s.lod_keep * groom_total), least));
+		// Raster with ray traced GI traces the same meshes, so there it keeps the full one, its spare slots empty.
+		_pick_strand_mesh(!path_traced && GLOBAL_GET_CACHED(bool, "rendering/raytraced_gi/enabled") ? strand_total : cards + drawn);
+		if (path_traced && !strand_meshes.is_empty()) {
+			drawn = strand_meshes[strand_mesh_level].slots - cards;
+		}
+		s.active_strands = cards + drawn;
+		s.lod_keep = 1.0f; // in the count
+		// The opacity maps no finer than the picture: fewer strands over cells far smaller than a pixel
+		// would make their coverage noisy.
+		cells = CLAMP((int)Math::ceil(hair_px / 8.0f) * 8, 32, (int)HairStrandSolverGPU::DOM_CELLS);
+		strand_scale = float(groom_total) / float(drawn);
+	} else {
+		_pick_strand_mesh(strand_total);
+	}
+	s.sorted = !path_traced;
+	lod_strands_drawn = card_mode ? 0 : drawn;
+	if (copy_material.is_valid() && strand_scale != screen_width_scale) {
+		screen_width_scale = strand_scale;
+		copy_material->set_shader_parameter("screen_width_scale", screen_width_scale);
+	}
+	s.dom_cells = cells;
+	if (cells != deep_shadow_cells) {
+		deep_shadow_cells = cells;
+		for (const Ref<ShaderMaterial> &m : { copy_material, card_material, snow_material }) {
+			if (m.is_valid()) {
+				m->set_shader_parameter("dom_cells", cells);
+			}
+		}
+	}
 	if (copy_material.is_valid() && !Math::is_equal_approx(1.0f / s.lod_keep, lod_width_scale)) {
 		lod_width_scale = 1.0f / s.lod_keep;
 		copy_material->set_shader_parameter("lod_width_scale", lod_width_scale);
@@ -2008,8 +2086,9 @@ void PhysXHair3D::_step(double p_delta) {
 		HairStrandSolver::Settings::DeepShadowLight hair;
 		hair.center = box.get_center();
 		hair.radius = 0.5f * box.size.length();
-		s.root_width = root_width;
-		s.tip_width = tip_width;
+		// The cards' strands are all there at any size on screen.
+		s.root_width = root_width * (card_mode ? 1.0f : strand_scale);
+		s.tip_width = tip_width * (card_mode ? 1.0f : strand_scale);
 		if (card_mode && card_bake.is_valid() && card_bake->card_count > 0) {
 			// The maps from the cards' strands, each standing for its clump's strands side by side.
 			const float clump = float(card_first) / float(card_bake->card_count);
@@ -2098,6 +2177,27 @@ void PhysXHair3D::_step(double p_delta) {
 	}
 	_sync_shadow_copy();
 	solver->step(xform, p_delta, substeps, s);
+}
+
+// The smallest render mesh with p_slots slots. A larger one at once, a smaller one only with a fifth to
+// spare, so hair at the edge of two doesn't change back and forth.
+void PhysXHair3D::_pick_strand_mesh(int p_slots) {
+	uint32_t level = 0;
+	while (level + 1 < strand_meshes.size()) {
+		const float room = level + 1 > strand_mesh_level ? 0.8f : 1.0f;
+		if (p_slots > room * strand_meshes[level + 1].slots) {
+			break;
+		}
+		level++;
+	}
+	if (level == strand_mesh_level || strand_meshes.is_empty()) {
+		return;
+	}
+	strand_mesh_level = level;
+	render_instance->set_mesh(strand_meshes[level].mesh);
+	if (shadow_instance) {
+		shadow_instance->set_mesh(strand_meshes[level].mesh);
+	}
 }
 
 // The strands cast into the shadow maps through a copy drawn only there (Godot leaves blended
@@ -2486,6 +2586,18 @@ float PhysXHair3D::get_lod_end_distance() const {
 
 void PhysXHair3D::set_lod_strand_ratio(float p_ratio) {
 	lod_strand_ratio = CLAMP(p_ratio, 0.01f, 1.0f);
+}
+
+void PhysXHair3D::set_lod_strands_per_pixel(float p_strands) {
+	lod_strands_per_pixel = MAX(p_strands, 0.0f);
+}
+
+float PhysXHair3D::get_lod_strands_per_pixel() const {
+	return lod_strands_per_pixel;
+}
+
+int PhysXHair3D::get_drawn_strand_count() const {
+	return lod_strands_drawn;
 }
 
 float PhysXHair3D::get_lod_strand_ratio() const {
@@ -3382,6 +3494,9 @@ void PhysXHair3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_lod_end_distance"), &PhysXHair3D::get_lod_end_distance);
 	ClassDB::bind_method(D_METHOD("set_lod_strand_ratio", "ratio"), &PhysXHair3D::set_lod_strand_ratio);
 	ClassDB::bind_method(D_METHOD("get_lod_strand_ratio"), &PhysXHair3D::get_lod_strand_ratio);
+	ClassDB::bind_method(D_METHOD("set_lod_strands_per_pixel", "strands"), &PhysXHair3D::set_lod_strands_per_pixel);
+	ClassDB::bind_method(D_METHOD("get_lod_strands_per_pixel"), &PhysXHair3D::get_lod_strands_per_pixel);
+	ClassDB::bind_method(D_METHOD("get_drawn_strand_count"), &PhysXHair3D::get_drawn_strand_count);
 	ClassDB::bind_method(D_METHOD("set_hair_shading", "enabled"), &PhysXHair3D::set_hair_shading);
 	ClassDB::bind_method(D_METHOD("is_hair_shading"), &PhysXHair3D::is_hair_shading);
 	ClassDB::bind_method(D_METHOD("set_render_material", "material"), &PhysXHair3D::set_render_material);
@@ -3504,6 +3619,7 @@ void PhysXHair3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lod_start_distance", PROPERTY_HINT_RANGE, "0,100,0.1,or_greater,suffix:m"), "set_lod_start_distance", "get_lod_start_distance");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lod_end_distance", PROPERTY_HINT_RANGE, "0,200,0.1,or_greater,suffix:m"), "set_lod_end_distance", "get_lod_end_distance");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lod_strand_ratio", PROPERTY_HINT_RANGE, "0.01,1,0.01"), "set_lod_strand_ratio", "get_lod_strand_ratio");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lod_strands_per_pixel", PROPERTY_HINT_RANGE, "0,64,0.5,or_greater"), "set_lod_strands_per_pixel", "get_lod_strands_per_pixel");
 	ADD_GROUP("Simulation", "");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "simulating"), "set_simulating", "is_simulating");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "guide_ratio", PROPERTY_HINT_RANGE, "0.01,1,0.01"), "set_guide_ratio", "get_guide_ratio");
