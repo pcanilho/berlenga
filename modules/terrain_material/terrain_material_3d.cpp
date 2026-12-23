@@ -4794,7 +4794,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 	if (p_kind == GROUND_SHADER_PICK) {
 		// Depth only, no page asked for and nothing reported: a write would keep the depth test from running first.
 		const String ask = "\t\t\tPAGE_FEEDBACK = vt_key;\n";
-		const int report = c.find("\tif (!IN_BAKE_PASS && !IN_RAY_TRACING && terrain_vt_params.w > 0.5 && terrain_vt_params2.w > 1.5 &&");
+		const int report = c.find("\tif (!IN_BAKE_PASS && RAY_IS_PRIMARY && terrain_vt_params.w > 0.5 && terrain_vt_params2.w > ");
 		const int report_end = report < 0 ? -1 : c.find("\n\t}\n", report);
 		const String guard = "\tif (!IN_DEPTH_ONLY_PASS) {\n";
 		ERR_FAIL_COND_V(!c.contains(ask) || report_end < 0 || !c.contains(guard), String());
