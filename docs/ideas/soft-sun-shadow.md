@@ -24,6 +24,14 @@ bias (Isidoro, GDC 2006; NVIDIA's PCSS samples) was built first: it cures the su
 foot, and the cone covers both. The search takes its samples straight up first and then on a spiral with radii in even ratios
 from one texel out: an even spread misses near blockers, whose cone is narrow. The number of texture reads is the same as before.
 
+The map holds one depth a texel, the nearest to the light. Under high slats a low table is hidden in the map wherever a slat
+covers it, and the mean blocker is nearly the slats' height, so the filter's cone passed over the table and lit its shadow.
+Unreal's shadow map ray tracing has the same single layer and fills the gap by extrapolation ("a gap-filling heuristic that
+extrapolates depths behind the first occluder", Virtual Shadow Maps, UE 5 documentation). Here the search does it: the first
+surface it meets outside the cone, once the receiver's own texel is hidden, is taken to go on behind the blockers. If it lies
+under half their height and well above the receiver (steeper than 2 to 1, two texels off), the receiver is dark. That costs one
+more read, and only where such a surface is found.
+
 No newer filter of this kind turned up in a search of 2024 to 2026 sources. Unreal's virtual shadow maps march rays through the
 map instead (SMRT), at several reads a ray; that is the next step if a filter's one mean distance ever shows.
 
@@ -49,5 +57,12 @@ view as the reference (64 samples). Against it, raster at 960x540:
 | 4 degrees | highest | 30.6 dB | 38.7 dB |
 | 4 degrees | default | 30.0 dB | 38.2 dB |
 | 0.5 degrees | default | 39.1 dB | 39.1 dB |
+
+`--slats` draws a table 0.5 m up under slats 9 m up, half of the sky between them. Against path tracing at 640x360, 4 degrees,
+over the table's shadow: 14.6 dB before the gap was filled, 26.2 dB with it; the whole picture 26.5 and 32.3 dB. The railing
+picture stays the same (36.55 and 36.54 dB). Leaning the cone by the nearest blocker instead of the mean was tried first and
+cured only the strips between the slats (17.8 dB).
+
+What is left: a surface under 2 to 1 beside the receiver, or a kerb under slats in a very wide light, is still a guess.
 
 Lights without a size do not run this code. Not timed on a GPU.

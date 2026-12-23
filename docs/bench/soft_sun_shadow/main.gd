@@ -6,6 +6,8 @@ extends Node3D
 ##   godot --path docs/bench/soft_sun_shadow -- [--angle=4] [--out=PREFIX]
 ##   ... -- --picture=FILE.png [--pt] [--angle=4]   a railing, a post, an awning and a wall under a high light; path traced
 ##       with --pt, which is the reference for the raster picture
+##   ... -- --picture=FILE.png --slats [--pt]   a low wide box under high slats: the box's own shadow must stay dark where
+##       the slats, far above it, count among its blockers
 
 const EYE := 2.0 # The camera's height over the ground, under the slab.
 const HEIGHTS := [3.0, 6.0, 12.0]
@@ -15,6 +17,7 @@ var angle := 4.0
 var out := ""
 var picture := ""
 var traced := false
+var slats := false
 var world := Node3D.new()
 var slab := MeshInstance3D.new()
 
@@ -29,6 +32,8 @@ func _ready() -> void:
 			picture = a.substr(10)
 		elif a == "--pt":
 			traced = true
+		elif a == "--slats":
+			slats = true
 	add_child(world)
 	var white := StandardMaterial3D.new()
 	white.roughness = 1.0
@@ -117,13 +122,18 @@ func _block(p_size: Vector3, p_at: Vector3, p_material: Material) -> void:
 
 func _picture(p_material: Material, p_cam: Camera3D, p_sun: DirectionalLight3D, p_env: Environment) -> void:
 	slab.hide()
-	_block(Vector3(8, 6, 0.3), Vector3(0, 3, -4), p_material) # A wall.
-	_block(Vector3(3, 0.06, 1.6), Vector3(1.6, 2.6, -3.05), p_material) # An awning on it.
-	_block(Vector3(0.14, 5, 0.14), Vector3(-1.6, 2.5, -1.6), p_material) # A post.
-	_block(Vector3(1.2, 0.1, 0.25), Vector3(-1.1, 4.95, -1.6), p_material)
-	for i in 14: # A railing.
-		_block(Vector3(0.03, 1.0, 0.03), Vector3(-0.3 + i * 0.2, 0.5, -0.6), p_material)
-	_block(Vector3(2.7, 0.05, 0.05), Vector3(1.0, 1.02, -0.6), p_material)
+	if slats:
+		_block(Vector3(3, 0.1, 2), Vector3(0.4, 0.55, -1.0), p_material) # A low table top.
+		for i in 40: # Slats, half of the sky between them.
+			_block(Vector3(0.2, 0.05, 16), Vector3(-8.0 + i * 0.4, 9.0, 2.0), p_material)
+	else:
+		_block(Vector3(8, 6, 0.3), Vector3(0, 3, -4), p_material) # A wall.
+		_block(Vector3(3, 0.06, 1.6), Vector3(1.6, 2.6, -3.05), p_material) # An awning on it.
+		_block(Vector3(0.14, 5, 0.14), Vector3(-1.6, 2.5, -1.6), p_material) # A post.
+		_block(Vector3(1.2, 0.1, 0.25), Vector3(-1.1, 4.95, -1.6), p_material)
+		for i in 14: # A railing.
+			_block(Vector3(0.03, 1.0, 0.03), Vector3(-0.3 + i * 0.2, 0.5, -0.6), p_material)
+		_block(Vector3(2.7, 0.05, 0.05), Vector3(1.0, 1.02, -0.6), p_material)
 	p_cam.position = Vector3(0.4, 1.7, 3.6)
 	p_cam.rotation_degrees = Vector3(-12, 0, 0)
 	p_sun.rotation_degrees = Vector3(-62, 25, 0)
