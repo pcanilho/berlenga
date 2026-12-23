@@ -3745,6 +3745,11 @@ bool MeshStorage::multimesh_claim_instance_state(RID p_multimesh, uint64_t p_fra
 	return true;
 }
 
+bool MeshStorage::multimesh_has_instance_state(RID p_multimesh, uint64_t p_frame) const {
+	const MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	return multimesh != nullptr && multimesh->state_frame == p_frame;
+}
+
 bool MeshStorage::multimesh_get_instance_state_layout(RID p_multimesh, MultiMeshStateLayout &r_layout) {
 	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 	if (multimesh == nullptr || !multimesh->state_buffer.is_valid() || !multimesh->buffer.is_valid()) {
