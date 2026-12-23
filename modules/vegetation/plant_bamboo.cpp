@@ -54,6 +54,11 @@ void PlantGenerator::_add_culm(const LocalVector<Transform3D> &p_rings, const Lo
 	_begin_organ(p_rings[0].origin);
 	const int sides = MAX(p_sides, 3);
 	const int first = b.verts.size();
+	Builder::Tube tube; // Its distance levels: _feature_lods().
+	tube.first_vertex = first;
+	tube.rings = p_rings.size();
+	tube.sides = sides;
+	tube.first_index = b.indices.size();
 	const float h = MAX(p_height, 0.01f);
 	float run = 0.0f;
 	// The culm's age, 1 to 10 years, as the moso foresters' key (Zhang et al. 2018, PLoS ONE 13:e0193024): 1-2 dark
@@ -96,6 +101,8 @@ void PlantGenerator::_add_culm(const LocalVector<Transform3D> &p_rings, const Lo
 			b.indices.append_array(PackedInt32Array({ a, c, a + sides, c, c + sides, a + sides }));
 		}
 	}
+	tube.index_count = b.indices.size() - tube.first_index;
+	b.tubes.push_back(tube);
 	_tag_organ(b);
 	plant_height = MAX(plant_height, p_rings[p_rings.size() - 1].origin.y);
 }
@@ -307,10 +314,11 @@ void PlantGenerator::_build_bamboo() {
 				}
 				// Instanced parts: the twig grown as it would be (the same draws, so the culm and every branch come
 				// out as grown), its leaf area measured and its geometry taken back out; a prototype stands in below.
-				uint32_t mark[SURFACE_MAX][2];
+				uint32_t mark[SURFACE_MAX][3];
 				for (int sf = 0; sf < SURFACE_MAX; sf++) {
 					mark[sf][0] = builders[sf].verts.size();
 					mark[sf][1] = builders[sf].indices.size();
+					mark[sf][2] = builders[sf].tubes.size();
 				}
 				_bamboo_twig(tb, td, side, tl, u, out, at.basis.get_column(1));
 				BambooTwig tw;
@@ -330,6 +338,7 @@ void PlantGenerator::_build_bamboo() {
 					bd.colors.resize(MIN(bd.colors.size(), nv));
 					bd.organs.resize(MIN(bd.organs.size(), nv));
 					bd.indices.resize(mark[sf][1]);
+					bd.tubes.resize(mark[sf][2]);
 				}
 			}
 		}
@@ -510,6 +519,11 @@ void PlantGenerator::_bamboo_parts(const LocalVector<BambooTwig> &p_twigs) {
 		stems.uv2s.append_array(b.stem.uv2s);
 		stems.colors.append_array(b.stem.colors);
 		stems.organs.append_array(b.stem.organs);
+		for (Builder::Tube tube : b.stem.tubes) {
+			tube.first_vertex += first;
+			tube.first_index += stems.indices.size();
+			stems.tubes.push_back(tube);
+		}
 		for (int q = 0; q < b.stem.indices.size(); q++) {
 			stems.indices.push_back(b.stem.indices[q] + first);
 		}
