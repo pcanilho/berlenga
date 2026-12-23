@@ -1394,6 +1394,13 @@ bool SceneShaderRaytracing::is_hg_ready_in_bundle(uint32_t p_slot_index, uint32_
 	return b.live_ready_mask[p_slot_index];
 }
 
+void SceneShaderRaytracing::get_ready_hit_groups(uint32_t p_rt_flags, LocalVector<uint8_t> &r_ready) const {
+	r_ready.resize(MAX(hit_group_slots.size(), 1u));
+	for (uint32_t i = 0; i < r_ready.size(); i++) {
+		r_ready[i] = is_hg_ready_in_bundle(i, p_rt_flags);
+	}
+}
+
 bool SceneShaderRaytracing::is_compiling() {
 	for (const VariantBuildTask *task : variant_tasks) {
 		// A recorded variant no view has asked for yet is a precompile (is_precompiling()), not a wait of this view.

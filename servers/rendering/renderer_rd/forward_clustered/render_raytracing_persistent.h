@@ -36,11 +36,13 @@ namespace RendererSceneRenderImplementation {
 //
 // What changes outside the instance invalidates by scope:
 // - A changed material rewrites the slots whose rows use it (material_changed, from the material cache).
-// - Mesh, readiness, pipeline, camera-layer, LOD, shadow-group and origin changes rewrite every slot (reset).
+// - An edited mesh, and a cage or micromap that landed or went, rewrites the slots tracing that mesh (mesh_checks).
+// - Pipeline, camera-layer, LOD, shadow-group and origin changes rewrite every slot (reset). A hit group that lands
+//   rewrites none; one that stops being ready rewrites them all.
 // - Slots not in this frame's instance list are disabled: their TLAS entries get mask 0, and RenderingDevice leaves
 //   them out of the build.
 struct RTPersistentInstances {
-	enum SlotFlags : uint8_t {
+	enum SlotFlags : uint16_t {
 		SLOT_STATIC = 1 << 0, // Owns ranges.
 		SLOT_ENABLED = 1 << 1, // Its TLAS entries are live.
 		SLOT_REWRITE = 1 << 2, // Written with motion: written again next frame, which may have none.
@@ -48,6 +50,8 @@ struct RTPersistentInstances {
 		SLOT_VALIDATE = 1 << 4, // BERLENGA_PERSISTENT_VALIDATE: would have been kept this frame; compared when written.
 		SLOT_MERGED = 1 << 5, // Holds merged surfaces (Slot::merged): their BLASes are baked every frame while it is kept.
 		SLOT_CAPTURED = 1 << 6, // Some of those are captured: kept once their captures are planned (slot_captures_hold()).
+		SLOT_PARTS = 1 << 7, // A mesh part under MultiMesh records, rested: kept while no record of it is captured (slot_parts_hold()).
+		SLOT_PLANES = 1 << 8, // Of those, the far planes or cards of an assembly: written again once its other parts are captured.
 	};
 
 	// What LocalVector clean holds for an instance.
@@ -79,6 +83,7 @@ struct RTPersistentInstances {
 		uint32_t rest_merged_mask = 0;
 		Range merged; // Merged surfaces (stage C3).
 		Range blocks; // In block_refs: the shared row blocks its cage jobs read.
+		Range parts; // Its entries over shared part merges (PartEntry).
 		uint32_t instances = 0; // Render info.
 		uint32_t primitives = 0;
 		bool emissive = false;
@@ -87,7 +92,7 @@ struct RTPersistentInstances {
 	// By rt_index. Hot fields apart, so the per-instance check and the sweep touch little memory.
 	LocalVector<uint64_t> generations;
 	LocalVector<uint32_t> stamps; // build of the last frame the slot was in the instance list.
-	LocalVector<uint8_t> flags;
+	LocalVector<uint16_t> flags;
 	LocalVector<Slot> slots;
 	// Camera position the slot was written from (xyz) and how far it may move before a MultiMesh record of the slot
 	// changes mesh LOD level (w; INF when no record's level depends on the camera).
@@ -157,7 +162,7 @@ struct RTPersistentInstances {
 	// entry_base is a persistent row: a kept cage holds every level's tet rows, so a level switch only changes the job.
 	struct CageJobInfo {
 		const void *surf = nullptr; // Its surface cache: the cage capture and level key.
-		RenderRaytracing::RTCageSurface *cage = nullptr; // Valid while the cages stay (cage_version is in global_key).
+		RenderRaytracing::RTCageSurface *cage = nullptr; // Valid while the slot is kept: a cage in use isn't evicted, and one that goes or lands has its mesh's slots written again.
 		uint64_t key = 0; // RenderRaytracing::cage_lod_levels key.
 		AABB box; // The copy's world box, for its off-view level scale.
 		uint32_t drawn = 0; // Drawn instance.
@@ -194,6 +199,41 @@ struct RTPersistentInstances {
 	};
 	LocalVector<MergedInfo> merged;
 	uint32_t merged_end = 0;
+	// Rested mesh parts under MultiMesh records (RenderingServer.mesh_set_parts): one TLAS entry per owner record and level,
+	// over the part's merged BLAS of that level. Every plant of a kind enters the same BLAS, so it is looked up once a frame
+	// for all of them (RTTlasBuilder::_bake_kept_parts()), and only a changed one touches the entries.
+	struct PartMerge {
+		uint64_t key = 0;
+		uint32_t refs = 0; // Live entries.
+		uint32_t leader = UINT32_MAX; // The entry whose surface the lookup reads: its slot must be kept this frame.
+		bool live = false;
+		RTInstanceSource source;
+		void *mesh_surface = nullptr;
+		uint32_t surface_key = 0;
+		uint32_t surface_counter = 0;
+		uint32_t material_flags = 0;
+		float instance_alpha = 1.0f;
+		uint32_t lod = 0;
+		float record_scale = 1.0f;
+		RT_GeometryData geometry; // An entry's row before its per-entry words (_push_tlas_entry()) and records address.
+		RID blas;
+	};
+	struct PartEntry {
+		const void *surf = nullptr; // Its surface cache.
+		uint32_t merge = UINT32_MAX; // In part_merges; UINT32_MAX: not live.
+		uint32_t tlas = 0;
+		uint32_t row = 0;
+	};
+	LocalVector<PartMerge> part_merges;
+	LocalVector<uint32_t> free_part_merges;
+	HashMap<uint64_t, uint32_t> part_merge_by_key;
+	LocalVector<PartEntry> parts;
+	LocalVector<RTAssemblyRecords> part_records; // Parallel to parts, on the GPU in part_records_buffer.
+	uint32_t parts_end = 0;
+	LocalVector<uint32_t> dirty_parts; // Written since the last upload.
+	RID part_records_buffer;
+	uint32_t part_records_capacity = 0;
+	uint64_t part_records_address = 0;
 	bool upload_all = true;
 	uint32_t garbage = 0; // TLAS entries and rows in ranges given up.
 	uint32_t active_transparent = 0; // Persistent transparent entries with a BLAS.
@@ -204,15 +244,32 @@ struct RTPersistentInstances {
 	HashMap<uint32_t, LocalVector<RID>> buffer_holds;
 	LocalVector<RID> lost_blas; // Referenced BLASes freed since the last build.
 
+	// What the slot's own mesh stood at when its entries were last known to follow it (RenderRaytracing::slot_mesh_holds()):
+	// the mesh storage's version and the cage and micromap changes, by rt_index; mesh_now is this frame's.
+	struct MeshCheck {
+		uint32_t version = 0;
+		uint64_t change = 0;
+	};
+	LocalVector<MeshCheck> mesh_checks;
+	MeshCheck mesh_now;
+	bool mesh_checked(uint32_t p_rt_index) const {
+		return mesh_checks[p_rt_index].version == mesh_now.version && mesh_checks[p_rt_index].change == mesh_now.change;
+	}
+	// The hit groups ready when the slots were last checked against them, and how often one stopped being.
+	LocalVector<uint8_t> ready_groups;
+	uint32_t ready_version = UINT32_MAX;
+	uint32_t ready_flags = 0;
+	uint64_t ready_losses = 0;
+
 	// Inputs every slot depends on.
 	uint64_t global_key = 0;
 	// The key's plain inputs as last seen, and how often each reset every slot since the last RT_TLAS_RESET line
 	// (BERLENGA_TLAS_CPU_STATS); then a key change of any kind, new caster masks and a compaction.
-	static constexpr uint32_t RESET_KEY_INPUTS = 11;
-	static constexpr uint32_t RESET_ANY_KEY = 11;
-	static constexpr uint32_t RESET_CASTER_MASKS = 12;
-	static constexpr uint32_t RESET_COMPACT = 13;
-	static constexpr uint32_t RESET_CAUSES = 14;
+	static constexpr uint32_t RESET_KEY_INPUTS = 9;
+	static constexpr uint32_t RESET_ANY_KEY = 9;
+	static constexpr uint32_t RESET_CASTER_MASKS = 10;
+	static constexpr uint32_t RESET_COMPACT = 11;
+	static constexpr uint32_t RESET_CAUSES = 12;
 	uint64_t reset_inputs[RESET_KEY_INPUTS] = {};
 	uint32_t reset_causes[RESET_CAUSES] = {};
 	uint64_t uploaded_static_bytes = 0; // Geometry rows sent since the last line: kept rows written again,
@@ -237,6 +294,7 @@ struct RTPersistentInstances {
 		uint32_t primitives = 0;
 		uint32_t jobs = 0; // RenderRaytracing::mm_record_jobs.
 		uint32_t cage_jobs = 0; // RenderRaytracing::cage_jobs: a slot can't hold those (yet).
+		uint32_t assembly_records = 0; // RTViewportState::assembly_records.
 	};
 
 	// Gives a merged surface's entry this frame's BLAS and geometry. A row word that the entry sets itself (facing flags,
@@ -412,6 +470,132 @@ struct RTPersistentInstances {
 	~RTPersistentInstances() {
 		drop_all_buffers();
 		clear_row_blocks();
+		if (part_records_buffer.is_valid()) {
+			RD::get_singleton()->free_rid(part_records_buffer);
+		}
+	}
+
+	// The merge of p_key, added when it isn't there.
+	uint32_t part_merge(uint64_t p_key) {
+		if (const uint32_t *found = part_merge_by_key.getptr(p_key)) {
+			return *found;
+		}
+		uint32_t index = part_merges.size();
+		if (free_part_merges.is_empty()) {
+			part_merges.push_back(PartMerge());
+		} else {
+			index = free_part_merges[free_part_merges.size() - 1];
+			free_part_merges.resize(free_part_merges.size() - 1);
+			part_merges[index] = PartMerge();
+		}
+		part_merges[index].key = p_key;
+		part_merges[index].live = true;
+		part_merge_by_key.insert(p_key, index);
+		return index;
+	}
+
+	void sweep_part_merges() {
+		for (uint32_t i = 0; i < part_merges.size(); i++) {
+			if (part_merges[i].live && part_merges[i].refs == 0) {
+				part_merge_by_key.erase(part_merges[i].key);
+				part_merges[i] = PartMerge();
+				free_part_merges.push_back(i);
+			}
+		}
+	}
+
+	void disable_parts(const Range &p_range) {
+		for (uint32_t i = p_range.begin; i < p_range.begin + p_range.count; i++) {
+			if (parts[i].merge != UINT32_MAX) {
+				part_merges[parts[i].merge].refs--;
+				parts[i].merge = UINT32_MAX;
+			}
+		}
+	}
+
+	// Gives a part's entry its merge's new BLAS and geometry, as patch_merged().
+	void patch_part(const PartEntry &p_entry, const RT_GeometryData &p_before, const RT_GeometryData &p_now, RID p_blas) {
+		RD::AccelerationStructureInstance &entry = tlas[p_entry.tlas];
+		if (entry.mask == 0) {
+			return; // Its BLAS was lost: written again next frame.
+		}
+		if (entry.blas != p_blas) {
+			unref_blas(entry.blas);
+			ref_blas(p_blas);
+			entry.blas = p_blas;
+			changed_tlas.push_back(p_entry.tlas);
+		}
+		RT_GeometryData &row = rows[p_entry.row];
+		const uint32_t entry_flags = row.flags & ~p_before.flags;
+		uint32_t *dst = reinterpret_cast<uint32_t *>(&row);
+		const uint32_t *before = reinterpret_cast<const uint32_t *>(&p_before);
+		const uint32_t *now = reinterpret_cast<const uint32_t *>(&p_now);
+		for (uint32_t w = 0; w < sizeof(RT_GeometryData) / sizeof(uint32_t); w++) {
+			if (before[w] != now[w]) {
+				dst[w] = now[w];
+			}
+		}
+		row.flags = p_now.flags | entry_flags;
+		dirty_rows.push_back(p_entry.row);
+	}
+
+	// The merge's BLAS or geometry changed: every live entry takes them.
+	void update_part_merge(uint32_t p_merge, const RT_GeometryData &p_geometry, RID p_blas) {
+		PartMerge &merge = part_merges[p_merge];
+		if (merge.blas == p_blas && memcmp(&merge.geometry, &p_geometry, sizeof(RT_GeometryData)) == 0) {
+			return;
+		}
+		if (merge.refs > 0) {
+			for (uint32_t i = 0; i < parts_end; i++) {
+				if (parts[i].merge == p_merge) {
+					patch_part(parts[i], merge.geometry, p_geometry, p_blas);
+				}
+			}
+		}
+		merge.geometry = p_geometry;
+		merge.blas = p_blas;
+	}
+
+	// Sends the part records written since the last call. A buffer grown moves, and every live entry's row with it.
+	void upload_part_records() {
+		RD *rd = RD::get_singleton();
+		if (parts_end > part_records_capacity) {
+			if (part_records_buffer.is_valid()) {
+				rd->free_rid(part_records_buffer);
+			}
+			part_records_capacity = MAX(parts_end + parts_end / 2, 64u);
+			part_records_buffer = rd->storage_buffer_create(part_records_capacity * sizeof(RTAssemblyRecords), {}, 0, RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
+			rd->set_resource_name(part_records_buffer, "RT kept mesh part records");
+			part_records_address = rd->buffer_get_device_address(part_records_buffer);
+			dirty_parts.clear();
+			for (uint32_t i = 0; i < parts_end; i++) {
+				if (parts[i].merge != UINT32_MAX) {
+					rows[parts[i].row].instance_data_address = part_records_address + uint64_t(i) * sizeof(RTAssemblyRecords);
+					dirty_rows.push_back(parts[i].row);
+				}
+			}
+			rd->buffer_update(part_records_buffer, 0, parts_end * sizeof(RTAssemblyRecords), part_records.ptr());
+			return;
+		}
+		if (dirty_parts.is_empty()) {
+			return;
+		}
+		dirty_parts.sort();
+		static constexpr uint32_t GAP = 32; // Entries sent along to save an update.
+		uint32_t begin = dirty_parts[0];
+		uint32_t end = begin + 1;
+		for (uint32_t i = 1; i <= dirty_parts.size(); i++) {
+			if (i < dirty_parts.size() && dirty_parts[i] <= end + GAP) {
+				end = MAX(end, dirty_parts[i] + 1);
+				continue;
+			}
+			rd->buffer_update(part_records_buffer, begin * sizeof(RTAssemblyRecords), (end - begin) * sizeof(RTAssemblyRecords), part_records.ptr() + begin);
+			if (i < dirty_parts.size()) {
+				begin = dirty_parts[i];
+				end = begin + 1;
+			}
+		}
+		dirty_parts.clear();
 	}
 
 	void ensure_slot(uint32_t p_rt_index) {
@@ -425,8 +609,10 @@ struct RTPersistentInstances {
 		flags.resize(size);
 		slots.resize(size);
 		lod_keep.resize(size);
+		mesh_checks.resize(size);
 		for (uint32_t i = old; i < size; i++) {
 			lod_keep[i] = Vector4(0, 0, 0, Math::INF);
+			mesh_checks[i] = MeshCheck();
 			generations[i] = 0;
 			stamps[i] = 0;
 			flags[i] = 0;
@@ -564,12 +750,13 @@ struct RTPersistentInstances {
 		disable_jobs(slot.jobs);
 		disable_cage_jobs(slot.cage_jobs);
 		unref_row_blocks(slot.blocks);
+		disable_parts(slot.parts);
 		if (flags[p_rt_index] & SLOT_ENABLED) {
 			enabled--;
 			enabled_instances -= slot.instances;
 			enabled_primitives -= slot.primitives;
 		}
-		flags[p_rt_index] &= ~uint8_t(SLOT_ENABLED);
+		flags[p_rt_index] &= ~uint16_t(SLOT_ENABLED);
 		drop_slot_buffers(p_rt_index); // No TLAS entry reads its rows now.
 	}
 
@@ -580,7 +767,7 @@ struct RTPersistentInstances {
 		}
 		disable_slot(p_rt_index);
 		Slot &slot = slots[p_rt_index];
-		garbage += slot.tlas.capacity + slot.transparent.capacity + slot.rows.capacity + slot.jobs.capacity + slot.cage_jobs.capacity + slot.merged.capacity + slot.blocks.capacity;
+		garbage += slot.tlas.capacity + slot.transparent.capacity + slot.rows.capacity + slot.jobs.capacity + slot.cage_jobs.capacity + slot.merged.capacity + slot.blocks.capacity + slot.parts.capacity;
 		if (slot.emissive) {
 			emissive.erase(p_rt_index);
 		}
@@ -611,6 +798,13 @@ struct RTPersistentInstances {
 		cage_infos.clear();
 		cage_job_by_key.clear();
 		merged.clear();
+		part_merges.clear();
+		free_part_merges.clear();
+		part_merge_by_key.clear();
+		parts.clear();
+		part_records.clear();
+		dirty_parts.clear();
+		parts_end = 0;
 		tlas_end = transparent_end = rows_end = jobs_end = cage_jobs_end = merged_end = 0;
 		dirty_rows.clear();
 		upload_all = true;

@@ -400,8 +400,7 @@ GPU day's split says which kind dominates (lesson 33).
 - `slot_rests_hold()` also checks that each animated cage's corners are captured this frame and that no other rested
   surface starts animating. It matches `_collect_cage_captures()`, which runs after it with the same rest view.
 - Moving copies keep their own rows at their picked level (`fixed_level`) and are written again each frame anyway.
-- Origin shifts free slots with cage jobs. `cage_version` is in the global key, so cages landing or going reset all
-  slots.
+- Origin shifts free slots with cage jobs. A cage landing or going reset all slots until "Resets by mesh" below.
 - A kept cage is marked used each frame at queue time (`last_used_frame`). Without that, `_evict_cage_surfaces()`
   freed kept cages after 120 frames, which bumped `cage_version`, reset every slot and left 1,000 surfaces pending.
 - Grass bench, wind, settled (lavapipe): 909 MultiMeshes kept (from 486 with C1 alone), rows a frame 8,629 to 3,668,
@@ -481,6 +480,38 @@ No cloud check saw it, because on lavapipe no BLAS gets smaller when compacted, 
 and the mixed scene of `docs/bench/persistent_mm` ends with a mesh that joins after the last edit, whose move makes every
 kept slot encode again. Old code: 5 errors, 232 pixels. Fixed: none. `docs/bench/record_lod` with GPU records and a moving
 camera: 471 pixels before, 0 after. A slot whose BLAS can't be encoded is now dropped and written again.
+
+### C5 as built (23 Dec): mesh parts under MultiMesh records
+
+A meadow plant is one mesh with parts (leaves, twigs) drawn under every record of its tile (`Mesh.parts`). Each part of
+each tile was gathered, baked and written every frame: on the 4090 meadow 14,850 of 18,200 listed MultiMeshes, most of a
+16.5 ms TLAS step. Unreal's scene primitives and NVIDIA's partitioned TLAS keep such entries until something marks them
+changed (sources above), and so do the slots now.
+
+- A rested part keeps its slot (`SLOT_PARTS`) while no record of it is captured (`slot_parts_hold()`): by its owner's
+  split by record, or because the whole tile rests by its motion bound (`rt_motion_rest_frame`).
+- Tiles of one plant share the part's merged BLAS and its geometry (`PartMerge`), which is baked once a frame for all of
+  them. What differs per entry, the owner's records, is in a GPU table of its own (`part_records`).
+- With mesh LOD, each entry keeps how far the camera may move before the part's level or its far planes change
+  (`_gather_margin()`). Before, a part with nothing to draw at its distance kept an empty slot, and its leaves stayed away
+  when the camera came closer.
+- Kept far planes are gathered again when their assembly's parts are captured. Plane aggregates, captured parts and
+  single-owner planes stay per frame.
+- 15,000 parts on lavapipe, TLAS step: 11.3 to 7.2 ms without mesh LOD, 21.9 to 14.5 ms with it (one launch a side).
+
+### Resets by mesh (23 Dec)
+
+Any mesh edited, any cage or micromap landed, or any hit group ready reset every slot. A valley whose breaking waves edit
+their meshes each frame kept no slot at all (4090: 0 kept, 198 written, every frame), and a meadow filling in kept none for
+about 300 frames.
+
+- `slot_mesh_holds()`: a slot stores the mesh version and the cage and micromap change count it was written at. When either
+  moved on, the instance's own surfaces and mesh are looked up, and only slots tracing a changed mesh are written again.
+- A hit group that lands resets nothing: a slot is only stored once its hit groups are ready, and they keep their place. One
+  that stops being ready, or a material that changes hit group, still resets all.
+- A tet cage's shared rows are found by the build they came from (`cage_serial`), so a cage at a reused address never
+  finds another's.
+- `RT_TLAS_RESET` (`BERLENGA_TLAS_CPU_STATS`) counts the resets by cause.
 
 ### Checking a step: `BERLENGA_PERSISTENT_VALIDATE=1`
 

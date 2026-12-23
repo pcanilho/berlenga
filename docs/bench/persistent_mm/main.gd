@@ -2,9 +2,15 @@ extends Node3D
 # Persistent path tracing slots of MultiMeshes: the still must be the same with the slots on and off.
 #   godot --path docs/bench/persistent_mm --rendering-driver vulkan --fixed-fps 30 --resolution 160x90 -- [options]
 #   --scene=S       mixed (default): a MultiMesh that merges, one that expands and two with captured vertices; their
-#                   materials are edited, one is hidden and shown again, the camera moves and a mesh joins at the end.
+#                   materials are edited, one is hidden and shown again, the camera moves, a mesh joins and another is
+#                   edited in place at the end.
 #                   cages: the only copies are tet-caged (a grove behind the camera, its shadows in view), so the slots
-#                   hold cage jobs alone
+#                   hold cage jobs alone; another plant's cage lands later
+#                   parts: tiles of plants drawn as parts under MultiMesh records (ArrayMesh.parts), with levels of detail
+#                   and far planes, half of them swaying. The camera goes from far to near and back, a leaf material is
+#                   edited: four stills side by side.
+#   --tiles=N       parts: tiles of each kind (default 6); hundreds, with BERLENGA_FRAME_CPU_STATS, to time them
+#   --lod=off       parts: no levels of detail and no far planes, as rendering/pathtracing/mesh_lod is by default
 #   --slots=on|off  rendering/pathtracing/persistent_instances
 #   --out=FILE      save the still
 #   --compare=FILE  print how many pixels differ from an earlier still
@@ -16,6 +22,9 @@ const EDITED := Color(0.1, 0.8, 0.1)
 # Clear frames in a row before path tracing counts as ready: a frame can start another variant once the first is built.
 const READY_CLEAR_FRAMES := 8
 const READY_LIMIT_MS := 600000
+const PARTS_FAR := 26.0 # Past the distance the far planes take over at.
+const PARTS_NEAR := 4.0
+const PARTS_SHOTS := [20, 36, 52, 64]
 
 var scene := "mixed"
 var out := ""
@@ -24,6 +33,10 @@ var mats: Array[Material] = []
 var last: Node3D # The MultiMesh that is hidden and shown again.
 var camera := Camera3D.new()
 var world := WorldEnvironment.new()
+var tiles := 6
+var lod := true
+var edited_mesh := ArrayMesh.new()
+var shots: Array[Image] = []
 var clear := 0
 var n := -1 # The scene's frame; -1 until path tracing is ready.
 
@@ -32,6 +45,8 @@ func _init() -> void:
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--scene="): scene = a.substr(8)
 		elif a.begins_with("--slots="): ProjectSettings.set_setting("rendering/pathtracing/persistent_instances", a.substr(8) != "off")
+		elif a == "--lod=off": lod = false
+		elif a.begins_with("--tiles="): tiles = a.substr(8).to_int()
 		elif a.begins_with("--out="): out = a.substr(6)
 		elif a.begins_with("--compare="): compare = a.substr(10)
 	ProjectSettings.set_setting("rendering/pathtracing/tet_cages", scene == "cages")
@@ -42,6 +57,9 @@ func _init() -> void:
 	ProjectSettings.set_setting("rendering/pathtracing/inline_shadow_rays_auto", false)
 	# Its draw hashes the TLAS instance index, which slots change: another noise pattern, not another picture.
 	ProjectSettings.set_setting("rendering/pathtracing/shadow_transmittance_roulette", 0.0)
+	if scene == "parts" and lod:
+		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod", true)
+		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod_per_record", true)
 	if scene == "cages":
 		ProjectSettings.set_setting("rendering/pathtracing/vertex_capture_rest_distance", 1.0)
 
@@ -87,6 +105,12 @@ func _ready() -> void:
 		camera.look_at_from_position(Vector3(0, 1.6, 4), Vector3(0, 0, 0))
 		_add_grove()
 		return
+	if scene == "parts":
+		sun.rotation_degrees = Vector3(-40, 30, 0)
+		camera.fov = 45.0
+		camera.position = Vector3(0, 1.5, PARTS_FAR)
+		_add_parts()
+		return
 	sun.rotation_degrees = Vector3(-40, 30, 0)
 	camera.position = Vector3(0, 1, 5)
 	var box := BoxMesh.new()
@@ -94,10 +118,11 @@ func _ready() -> void:
 	var sphere := SphereMesh.new()
 	sphere.radius = 0.2
 	sphere.height = 0.4
+	edited_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, sphere.get_mesh_arrays())
 	for i in 2:
 		var m := StandardMaterial3D.new()
 		m.albedo_color = Color(0.8, 0.1, 0.1)
-		_add([box, sphere][i], _grid(12, [-2.4, 0.5][i], 0.3), m)
+		_add([box, edited_mesh][i], _grid(12, [-2.4, 0.5][i], 0.3), m)
 	# Captured: vertex() sways with TIME.
 	var sh := Shader.new()
 	sh.code = """shader_type spatial;
@@ -108,6 +133,14 @@ void fragment() { ALBEDO = col; }"""
 		var m := ShaderMaterial.new()
 		m.shader = sh
 		_add([box, sphere][i], _grid(8, [-2.4, 0.5][i], -1.0), m)
+
+
+# Flattens a mesh in place, which leaves the instances that draw it as they are.
+func _edit_mesh() -> void:
+	var data: PackedByteArray = RenderingServer.mesh_get_surface(edited_mesh.get_rid(), 0)["vertex_data"]
+	for v in edited_mesh.surface_get_array_len(0): # Positions come first, 12 bytes each.
+		data.encode_float(v * 12 + 4, data.decode_float(v * 12 + 4) * 0.4)
+	edited_mesh.surface_update_vertex_region(0, 0, data)
 
 
 func _add_grove() -> void:
@@ -141,6 +174,98 @@ void fragment() { ALBEDO = col; }"""
 	_add(column, list, mat)
 
 
+# Another plant, whose cage lands while the first one's copies hold their slots.
+func _add_late_grove() -> void:
+	var post := CylinderMesh.new()
+	post.top_radius = 0.12
+	post.bottom_radius = 0.05
+	post.height = 1.6
+	post.rings = 48
+	post.radial_segments = 24
+	var list: Array[Transform3D] = []
+	for i in 24:
+		list.push_back(Transform3D(Basis(Vector3.UP, i * 0.7), Vector3((i % 8 - 3.5) * 1.1, 0.8, 4.8 + (i / 8) * 0.9)))
+	_add(post, list, mats[0])
+
+
+# A round leaf with levels of detail, so that a plant's records pick theirs one by one.
+func _leaf() -> ArrayMesh:
+	var sphere := SphereMesh.new()
+	sphere.radius = 0.16
+	sphere.height = 0.2
+	sphere.radial_segments = 8
+	sphere.rings = 4
+	var im := ImporterMesh.new()
+	im.add_surface(Mesh.PRIMITIVE_TRIANGLES, sphere.get_mesh_arrays())
+	im.generate_lods(60.0, 0.0, [])
+	return im.get_mesh()
+
+
+func _add_parts() -> void:
+	var trunk := BoxMesh.new()
+	trunk.size = Vector3(0.12, 2.0, 0.12)
+	var leaf := _leaf()
+	var planes := QuadMesh.new()
+	planes.size = Vector2(1.0, 1.4)
+	planes.center_offset = Vector3(0, 1.2, 0)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 11
+	for kind in 2:
+		var bark := StandardMaterial3D.new()
+		bark.albedo_color = Color(0.4, 0.25, 0.15)
+		var sh := Shader.new()
+		sh.code = """shader_type spatial;
+render_mode cull_disabled, %s;
+uniform vec3 col : source_color = vec3(0.2, 0.6, 0.25);
+varying vec3 tint;
+void vertex() { %s tint = INSTANCE_CUSTOM.rgb; }
+void fragment() { ALBEDO = col * (0.5 + tint); }""" % [["rt_vertex_static", "rt_vertex_far_rest"][kind], ["", "VERTEX.x += 0.03 * sin(TIME * 3.0);"][kind]]
+		var m := ShaderMaterial.new()
+		m.shader = sh
+		mats.push_back(m)
+		var leaves := MultiMesh.new()
+		leaves.transform_format = MultiMesh.TRANSFORM_3D
+		leaves.use_custom_data = true
+		var leaf_mesh: ArrayMesh = leaf.duplicate()
+		leaf_mesh.surface_set_material(0, m)
+		leaves.mesh = leaf_mesh
+		leaves.instance_count = 14
+		for i in 14:
+			leaves.set_instance_transform(i, Transform3D(Basis(Vector3.UP, rng.randf() * TAU), Vector3(rng.randf_range(-0.45, 0.45), rng.randf_range(0.6, 1.8), rng.randf_range(-0.45, 0.45))))
+			leaves.set_instance_custom_data(i, Color(rng.randf(), rng.randf(), rng.randf(), 1.0))
+		RenderingServer.multimesh_set_rt_merged(leaves.get_rid(), true) # As the plant generators' parts, on any device.
+		var plant := ArrayMesh.new()
+		plant.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, trunk.get_mesh_arrays())
+		plant.surface_set_material(0, bark)
+		plant.parts = [leaves]
+		plant.parts_thinning = 0.75
+		var far: ArrayMesh = ArrayMesh.new()
+		far.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, planes.get_mesh_arrays())
+		var far_mat := StandardMaterial3D.new() # Never sways: it stands in for resting plants only.
+		far_mat.albedo_color = Color(0.7, 0.6, 0.1)
+		far_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		far.surface_set_material(0, far_mat)
+		plant.ray_planes = far
+		plant.ray_planes_error = 0.25
+		for t in tiles:
+			var mm := MultiMesh.new()
+			mm.transform_format = MultiMesh.TRANSFORM_3D
+			mm.use_custom_data = true
+			mm.mesh = plant
+			mm.instance_count = 3
+			var side := ceili(sqrt(tiles))
+			var at := Vector3((t % side - (side - 1) * 0.5) * 1.6, 0, -(t / side) * 2.4 - kind * 1.2)
+			for i in 3:
+				mm.set_instance_transform(i, Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3.ONE * rng.randf_range(0.8, 1.2)), Vector3((i - 1) * 0.5, -0.4, rng.randf_range(-0.4, 0.4))))
+				mm.set_instance_custom_data(i, Color(rng.randf(), rng.randf(), rng.randf(), 1.0))
+			var mi := MultiMeshInstance3D.new()
+			mi.multimesh = mm
+			mi.position = at
+			if kind == 1:
+				mi.vertex_motion_bound = 0.2 # Captured near, resting far.
+			add_child(mi)
+
+
 # How many frames shader compiles take depends on the shader cache. The scene starts once they are done, from the same
 # state in every launch: TIME at 0, and an environment of its own, for which the path tracer starts a new viewport state
 # (its noise sequence and slots).
@@ -163,6 +288,8 @@ func _process(_delta: float) -> void:
 		_start_when_ready()
 		return
 	n += 1
+	if scene == "cages" and n == 25:
+		_add_late_grove()
 	if scene == "mixed":
 		if n == 25:
 			for m in mats:
@@ -184,10 +311,28 @@ func _process(_delta: float) -> void:
 			late.material_override = mats[0]
 			late.position = Vector3(0, 0.6, 0)
 			add_child(late)
+		elif n == 50:
+			_edit_mesh()
+	if scene == "parts":
+		if n in PARTS_SHOTS:
+			await RenderingServer.frame_post_draw
+			shots.push_back(get_viewport().get_texture().get_image())
+			shots[-1].convert(Image.FORMAT_RGB8)
+			if shots.size() == 1:
+				camera.position.z = PARTS_NEAR
+			elif shots.size() == 2:
+				camera.position.z = PARTS_FAR
+			elif shots.size() == 3:
+				camera.position.z = PARTS_NEAR
+				mats[0].set_shader_parameter("col", EDITED)
 	if n == 65:
 		await RenderingServer.frame_post_draw
 		var image := get_viewport().get_texture().get_image()
 		image.convert(Image.FORMAT_RGB8)
+		if not shots.is_empty():
+			image = Image.create_empty(shots[0].get_width() * shots.size(), shots[0].get_height(), false, Image.FORMAT_RGB8)
+			for i in shots.size():
+				image.blit_rect(shots[i], Rect2i(Vector2i(), shots[i].get_size()), Vector2i(i * shots[i].get_width(), 0))
 		if not out.is_empty():
 			image.save_png(out)
 		if not compare.is_empty():

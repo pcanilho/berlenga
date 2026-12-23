@@ -866,6 +866,9 @@ protected:
 		uint32_t rt_index = UINT32_MAX;
 		// Number of nodes in surface_caches.
 		uint32_t rt_surface_count = 0;
+		// Frame in which the capture budget found every owner record of this mesh part under MultiMesh records resting by its
+		// motion bound alone (RenderRaytracing::_owner_rests_by_motion()): no split by record is made for it.
+		uint32_t rt_motion_rest_frame = UINT32_MAX;
 		// Renewed whenever surface_caches or the procedural state change; never repeats across instances or over time.
 		uint64_t rt_surfaces_version = 0;
 		GeometryInstanceSurfaceDataCache *surface_caches = nullptr;
