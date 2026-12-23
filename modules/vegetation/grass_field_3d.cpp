@@ -5094,6 +5094,19 @@ float GrassField3D::_shell_column(int p_x, int p_z, float p_cell, const PlantSpe
 	if ((!crop_mask.is_empty() || !crop_mask.hedges.is_empty()) && crop_mask.contains(q)) {
 		suit = 0.0f;
 	}
+	const float half = p_cell * 0.5f;
+	if (suit >= 0.15f && !exclusions.is_empty() && exclusions.any_in(Rect2(x - half, z - half, p_cell, p_cell))) {
+		// A keep-out area (WorldExclusion3D, a run-time ground edit): the share of the column's ground still under sward,
+		// about a point a metre, as the areas of edits hold one.
+		const int samples = CLAMP(int(Math::ceil(p_cell)), 1, 4);
+		float kept_out = 0.0f;
+		for (int j = 0; j < samples; j++) {
+			for (int i = 0; i < samples; i++) {
+				kept_out += exclusions.keep_out(q + Vector2((i + 0.5f) / samples - 0.5f, (j + 0.5f) / samples - 0.5f) * p_cell);
+			}
+		}
+		suit *= 1.0f - kept_out / float(samples * samples);
+	}
 	if (suit < 0.15f) {
 		return 0.0f;
 	}
@@ -5287,6 +5300,37 @@ void GrassField3D::_attach_ray_shell(MultiMeshInstance3D *p_mmi, TerrainDataMap3
 	_link_ray_shell(p_mmi, area->shell);
 }
 
+// The sward on p_area changed: the stand-ins over it are built again at the next update.
+void GrassField3D::_ray_shells_changed(const Rect2 &p_area) {
+	for (KeyValue<Vector2i, RayShellArea> &kv : ray_shell_areas) {
+		if (Rect2(Vector2(kv.key) * RAY_SHELL_AREA, Vector2(RAY_SHELL_AREA, RAY_SHELL_AREA)).intersects(p_area)) {
+			kv.value.stale = true;
+		}
+	}
+}
+
+// In place: the tiles linked to a stand-in keep their link, whether they are built again or not.
+void GrassField3D::_update_stale_ray_shells(TerrainDataMap3D *p_map) {
+	if (!_ray_shells_wanted()) {
+		return;
+	}
+	for (KeyValue<Vector2i, RayShellArea> &kv : ray_shell_areas) {
+		RayShellArea &area = kv.value;
+		if (!area.stale) {
+			continue;
+		}
+		area.stale = false;
+		int columns = 0;
+		const Ref<ArrayMesh> mesh = _shell_mesh(kv.key, RAY_SHELL_AREA, int(RAY_SHELL_AREA), p_map, true, columns);
+		ray_shell_triangles -= area.tris;
+		area.tris = mesh.is_valid() ? mesh->surface_get_array_index_len(0) / 3 : 0;
+		ray_shell_triangles += area.tris;
+		area.shell->set_mesh(mesh);
+		area.world = get_global_transform(); // This field's space now.
+		area.shell->set_global_transform(area.world);
+	}
+}
+
 void GrassField3D::_detach_ray_shell(MultiMeshInstance3D *p_mmi) {
 	for (KeyValue<Vector2i, RayShellArea> &kv : ray_shell_areas) {
 		RayShellArea &a = kv.value;
@@ -5363,6 +5407,8 @@ void GrassField3D::_free_shell_tile(ShellTile &p_tile) {
 		memdelete(p_tile.mi);
 		p_tile.mi = nullptr;
 	}
+	shell_column_count -= p_tile.columns;
+	p_tile.columns = 0;
 }
 
 void GrassField3D::_free_shell() {
@@ -5462,6 +5508,7 @@ void GrassField3D::_build_shell_tile(const Vector2i &p_key, int p_cells, Terrain
 	r_tile.mi->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
 	r_tile.mi->set_name(vformat("GrassShell_%d_%d", p_key.x, p_key.y));
 	add_child(r_tile.mi, false, INTERNAL_MODE_BACK);
+	r_tile.columns = columns;
 	shell_column_count += columns;
 }
 
@@ -6498,6 +6545,7 @@ void GrassField3D::_burn_dirty(const Rect2 &p_area) {
 			kv.value.generation = generation - 1;
 		}
 	}
+	_ray_shells_changed(a);
 	ground_baked = false; // The ground tint (grass_ground_map) over the burn.
 }
 
@@ -7984,6 +8032,7 @@ void GrassField3D::_update_tiles(const Vector3 &p_center) {
 	_update_rings(c, map);
 	const uint64_t tu2 = OS::get_singleton()->get_ticks_usec();
 	_update_shell(c, map);
+	_update_stale_ray_shells(map);
 	static const bool update_prof = OS::get_singleton()->get_environment("BERLENGA_GRASS_TILE_PROF") == "1";
 	if (update_prof && (built > 0 || tu2 - tu1 > 2000)) {
 		print_line(vformat("GRASS_UPDATE_PROF before_loop=%.1f free=%.1f build=%.1f near=%.1f ms (rocks %.1f) rings=%.1f ms shell=%.1f ms built=%d", (t_want - t0) / 1000.0, free_usec / 1000.0, build_usec / 1000.0, (tu1 - t0) / 1000.0, rocks_usec / 1000.0, (tu2 - tu1) / 1000.0, (OS::get_singleton()->get_ticks_usec() - tu2) / 1000.0, built));
@@ -9528,8 +9577,8 @@ void GrassField3D::_follow_holes(TerrainDataMap3D *p_map) {
 	}
 }
 
-// The ground under p_area was cleared or opened: the far rings' tiles over it are built again too, and a settled
-// still_shot field takes the change.
+// The ground under p_area was cleared or opened: the far rings' and the far shell's tiles over it are built again too,
+// the path tracing stand-ins with the tiles they stand for, and a settled still_shot field takes the change.
 void GrassField3D::_rings_changed(const Rect2 &p_area) {
 	for (KeyValue<Vector3i, RingTile> &kv : ring_tiles) {
 		const float size = RING_TILE * float(1 << kv.key.z);
@@ -9537,6 +9586,12 @@ void GrassField3D::_rings_changed(const Rect2 &p_area) {
 			kv.value.generation = generation - 1;
 		}
 	}
+	for (KeyValue<Vector2i, ShellTile> &kv : shell_tiles) {
+		if (Rect2(Vector2(kv.key) * SHELL_TILE, Vector2(SHELL_TILE, SHELL_TILE)).intersects(p_area)) {
+			kv.value.generation = generation - 1;
+		}
+	}
+	_ray_shells_changed(p_area);
 	still_frozen = false;
 	still_quiet = 0;
 }
