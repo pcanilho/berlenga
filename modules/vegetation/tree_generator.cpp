@@ -1839,7 +1839,7 @@ void TreeGenerator::_build_shadow_grid(int p_year) {
 
 	if (measured_light) {
 		// Among neighbours (a stand), the foliage beside the tree's own ground is like its own.
-		_build_light_grid(forest_shade > 0.0f && crown_room <= 0.0f ? 0.5f * CLAMP(0.25f * top, 2.0f * cell, forest_spacing) : 0.0f);
+		_build_light_grid(forest_shade > 0.0f && crown_room <= 0.0f ? 0.5f * CLAMP(_stand_room() * top, 2.0f * cell, forest_spacing) : 0.0f);
 	} else {
 		const float a = params[PARAM_SHADOW_STRENGTH];
 		const float b = MAX(1.01f, params[PARAM_SHADOW_FALLOFF]);
@@ -1906,7 +1906,7 @@ void TreeGenerator::_build_shadow_grid(int p_year) {
 		// the canopy early shades them out and leaves the clear bole of real stand-grown trees.
 		// With crown_room the crown keeps to a measured width instead: trees standing apart with light between
 		// them, their neighbours' crowns beside them but no closed canopy over their low limbs.
-		const float r0 = crown_room > 0.0f ? MAX(0.5f * crown_room, cell) : 0.5f * CLAMP(0.25f * top, 2.0f * cell, forest_spacing);
+		const float r0 = crown_room > 0.0f ? MAX(0.5f * crown_room, cell) : 0.5f * CLAMP(_stand_room() * top, 2.0f * cell, forest_spacing);
 		const float r1 = r0 + 2.0f * cell;
 		const Vector3 base = nodes[0].start;
 		for (int y = 0; y < grid_size.y; y++) {
@@ -2015,7 +2015,7 @@ TreeGenerator::ForkRule TreeGenerator::_fork_rule() const {
 		r.levels = 1;
 		r.angle = 62.0f; // Limbs spread out more than up.
 		r.gravitropism = 0.02f;
-		r.lift = 0.22f; // Pruned up to the cork harvest height in the montado.
+		r.lift = 0.38f; // Pruned up to the cork harvest height in the montado.
 		r.side = 0.8f; // Their branches fill a dense dome; the single split keeps the limbs few.
 	} else if (preset == PRESET_MARITIME_PINE && forest_shade <= 0.0f) {
 		// A long clear bole under the crown (Alia et al. 1996; the Landes pine): open-grown, the
@@ -2029,7 +2029,7 @@ TreeGenerator::ForkRule TreeGenerator::_fork_rule() const {
 		r.levels = 2;
 		r.angle = 50.0f;
 		r.gravitropism = 0.03f;
-		r.lift = 0.08f;
+		r.lift = 0.2f;
 		r.side = 1.0f;
 	} else if (preset == PRESET_HOLM_OAK && forest_shade <= 0.0f) {
 		// A short bole into a few limbs under a full dome (Rameau et al., Flore forestiere
@@ -2040,7 +2040,7 @@ TreeGenerator::ForkRule TreeGenerator::_fork_rule() const {
 		r.levels = 2;
 		r.angle = 45.0f;
 		r.gravitropism = 0.05f;
-		r.lift = 0.0f;
+		r.lift = 0.25f;
 		r.side = 1.0f;
 	}
 	return r;
@@ -2091,6 +2091,17 @@ const TreeGenerator::CrownFit *TreeGenerator::_crown_fit() const {
 		{ PRESET_YELLOW_BIRCH, 0.0f, 0.0f, 0.0f, 0.0f, 0.592f, 0.065f, 0.0f, 4.04f, 0.308f },
 		{ PRESET_WHITE_PINE, 0.0f, 0.0f, 0.0f, 0.0f, 0.417f, 0.065f, 0.0f, 1.24f, 0.585f },
 		{ PRESET_HEMLOCK, 0.0f, 0.0f, 0.0f, 0.0f, 0.464f, 0.011f, 0.0f, 2.44f, 0.408f },
+		// Quantile regressions of the Tallo database (Jucker et al. 2022, Glob. Change Biol. 28: 5254, CC BY 4.0; trees of
+		// 5 cm and more, its outliers left out; trees.md 8o): stockiest 5%, widest 5% and tallest 5% on diameter. Nearly
+		// all are the Spanish national inventory's.
+		{ PRESET_STONE_PINE, -0.6794f, 0.7203f, -1.4742f, 0.8213f, 0.000f, 0.117f, 0.0f, 0.0f, 0.0f, 0.2228f, 0.6866f, -0.4658f, 0.7632f }, // n 3163.
+		{ PRESET_CORK_OAK, 0.0505f, 0.4489f, -1.5765f, 0.8757f, 0.543f, 0.070f, 0.0f, 0.0f, 0.0f, 0.7849f, 0.4677f, 0.4825f, 0.4394f }, // n 3256.
+		{ PRESET_HOLM_OAK, 0.4142f, 0.3115f, -1.3220f, 0.8163f, 0.543f, 0.020f, 0.0f, 0.0f, 0.0f, 1.5791f, 0.2214f, 0.6511f, 0.3480f }, // n 22746.
+		{ PRESET_MARITIME_PINE, -0.3705f, 0.6822f, -1.5877f, 0.8176f, 0.287f, 0.117f, 0.0f, 0.0f, 0.0f, 0.9504f, 0.5861f, -0.1068f, 0.7493f }, // n 11761.
+		{ PRESET_HOLLY, -0.6356f, 0.9835f, -0.1928f, 0.4658f, 0.500f, 0.011f, 0.0f, 0.0f, 0.0f, 2.7081f, 0.0f }, // n 25, 8-19 cm; the tallest 15 m.
+		// No crown measured: holm oak's stands in. Tallest of 19 felled in Spain: 12.9 m on 43 cm (Ruiz-Peinado et al. 2012,
+		// For. Syst. 21: 42, Table 1).
+		{ PRESET_CAROB, 0.4142f, 0.3115f, -1.3220f, 0.8163f, 0.543f, 0.020f, 0.0f, 0.0f, 0.0f, 2.5572f, 0.0f },
 	};
 	for (const CrownFit &t : table) {
 		if (t.preset == preset) {
@@ -2098,6 +2109,24 @@ const TreeGenerator::CrownFit *TreeGenerator::_crown_fit() const {
 		}
 	}
 	return nullptr;
+}
+
+// How far apart a stand keeps its trees, as a share of their height: a quarter (Hart-Becking; Wilson 1946), and wider in
+// species whose stands stay open: the median measured crown width over the median height at 40 cm (Tallo, as the rows).
+float TreeGenerator::_stand_room() const {
+	switch (preset) {
+		case PRESET_STONE_PINE:
+			return 0.69f;
+		case PRESET_CORK_OAK:
+			return 0.90f;
+		case PRESET_HOLM_OAK:
+		case PRESET_CAROB:
+			return 1.13f;
+		case PRESET_MARITIME_PINE:
+			return 0.43f;
+		default:
+			return 0.25f;
+	}
 }
 
 // The stockiest stem measured at a height (_crown_fit's Table 4 row; species without one take spruce's or sycamore's, the
@@ -2123,6 +2152,12 @@ float TreeGenerator::_crown_base_share(float p_height, int p_year) const {
 	const CrownFit *f = _crown_fit();
 	const bool needles = params[PARAM_NEEDLES] > 0.5f;
 	const bool open = forest_shade <= 0.0f;
+	if (const float fork_lift = _fork_rule().lift; fork_lift > 0.0f) {
+		return fork_lift; // The species' own clear bole (5y, 5aa, 5ac).
+	}
+	if ((preset == PRESET_STONE_PINE || preset == PRESET_MARITIME_PINE) && crown_room <= 0.0f) {
+		return 0.55f; // On a clear bole in a stand too (5y, 5ac).
+	}
 	if (f && open && (preset == PRESET_SCOTS_PINE || preset == PRESET_WHITE_PINE) && crown_room <= 0.0f) {
 		return 0.26f;
 	}
@@ -2422,6 +2457,10 @@ void TreeGenerator::_grow_year(int p_year) {
 	// The measured outline instead, for species that have one (_crown_reach): conifers and broadleaves alike. Cut,
 	// clipped, browsed and old trees shape their own crowns.
 	const bool outline = measured_light;
+	const CrownFit *fit = _crown_fit();
+	// An open-grown tree is stockier than a stand's: no taller than the median, where there is one.
+	const bool median = fit && forest_shade <= 0.0f && fit->mid_a != 0.0f;
+	const float tallest = fit && fit->top_a != 0.0f ? Math::exp((median ? fit->mid_a : fit->top_a) + (median ? fit->mid_alpha : fit->top_alpha) * Math::log(MAX(1.2f * params[PARAM_YEARS], 5.0f))) : 0.0f;
 	if (outline) {
 		for (const Node &n : nodes) {
 			if (!n.removed) {
@@ -2429,6 +2468,26 @@ void TreeGenerator::_grow_year(int p_year) {
 			}
 		}
 	}
+	// The maritime pine's bole leans and winds: its outline stands round the stem at each height, not over the root, where
+	// the leader left the crown to one side.
+	LocalVector<Vector3> bole;
+	if (outline && preset == PRESET_MARITIME_PINE) {
+		for (const Node &n : nodes) {
+			if (n.order == 0 && n.stem_level == 0 && !n.removed && !n.dead && n.length > 0.0f) {
+				bole.push_back(n.end());
+			}
+		}
+	}
+	auto off_axis = [&](const Vector3 &p_p) -> float {
+		Vector3 a = root;
+		for (uint32_t q = 0; q < bole.size(); q++) {
+			a = bole[q];
+			if (a.y >= p_p.y) {
+				break;
+			}
+		}
+		return Vector2(p_p.x - a.x, p_p.z - a.z).length();
+	};
 	float side_top = root.y; // The highest live side shoot.
 	if (outline) {
 		for (const Bud &b : buds) {
@@ -2478,7 +2537,9 @@ void TreeGenerator::_grow_year(int p_year) {
 				buds[bi].vigor *= 1.0f - (0.45f + 0.4f * krummholz) * wind_exposure * above;
 			}
 		}
-		if (measured_light && buds[bi].node != 0 && (!buds[bi].terminal || nodes[buds[bi].node].order > 0)) {
+		// The long-needled pines' leader is let be: one tuft fills its own cell, and no side shoot ever opened under the tip.
+		const bool own_tuft = (preset == PRESET_STONE_PINE || preset == PRESET_MARITIME_PINE) && nodes[buds[bi].node].order == 0;
+		if (measured_light && !own_tuft && buds[bi].node != 0 && (!buds[bi].terminal || nodes[buds[bi].node].order > 0)) {
 			// No new shoots where the leaves already stand as dense as they get.
 			const Vector3i c = _cell_of(nodes[buds[bi].node].end() + buds[bi].dir * base_len);
 			if (c.x >= 0 && c.y >= 0 && c.z >= 0 && c.x < grid_size.x && c.y < grid_size.y && c.z < grid_size.z) {
@@ -2494,19 +2555,26 @@ void TreeGenerator::_grow_year(int p_year) {
 		// buds are slow rather than starved outright.
 		int count = MIN(int(Math::floor(buds[bi].vigor + rng.randf())), int(params[PARAM_MAX_SHOOT]));
 		bool waiting = false;
+		bool past = false;
 		if ((cone > 0.0f || outline) && count > 0) {
 			const Node &on = nodes[buds[bi].node];
 			const bool at_root = buds[bi].node == 0;
+			// The side shoots of a forked stem clothe it wherever it stands; past the outline the stem itself only creeps on
+			// (`past`): it stood out of the crown as a bare pole.
+			const bool forked = outline && on.order == 0 && on.stem_level > 0;
+			if (forked && buds[bi].terminal) {
+				past = Vector2(on.end().x - root.x, on.end().z - root.z).length() > _crown_reach(MAX(top - on.end().y, 0.0f), top - root.y, p_year);
+			}
 			if (!at_root && (!buds[bi].terminal || on.order > 0)) {
 				const Vector3 p0 = on.end();
 				const float l0 = base_len * CLAMP(buds[bi].vigor / float(count), 0.25f, 1.5f);
 				int allowed = 0;
 				for (int k = 0; k < count; k++) {
 					const Vector3 q = p0 + buds[bi].dir * (l0 * (k + 1));
-					const float reach = Vector2(q.x - root.x, q.z - root.z).length();
+					const float reach = off_axis(q);
 					// One internode of slack, so a new whorl at the tip can start its first shoot.
 					const float depth = MAX(top - q.y, 0.0f);
-					const float limit = outline ? _crown_reach(depth, top - root.y, p_year) : cone * depth;
+					const float limit = outline ? _crown_reach(forked ? top - root.y : depth, top - root.y, p_year) : cone * depth;
 					if (reach > limit + l0) {
 						break;
 					}
@@ -2572,6 +2640,16 @@ void TreeGenerator::_grow_year(int p_year) {
 				most *= 0.35f;
 			}
 			len = MIN(len, most / float(count));
+		}
+		if (tallest > 0.0f && bud.dir.y > 0.0f) {
+			// Height growth fades out towards the tallest tree measured on the stem its years allow (_crown_fit): in the
+			// upper half of that height the yearly rise falls with what is left of it.
+			const float left = 1.0f - MAX(float((from_root ? from.start.y : from.end().y) - root.y), 0.0f) / tallest;
+			const float rise = (params[PARAM_LEADER_GROWTH] > 0.0f ? params[PARAM_LEADER_GROWTH] : 1.0f) * CLAMP(2.0f * left, 0.02f, 1.0f);
+			len = MIN(len, rise / (MAX(float(bud.dir.y), 0.2f) * float(count)));
+		}
+		if (past) {
+			len *= 0.35f;
 		}
 		if (krummholz > 0.0f) {
 			// Dwarfed: short shoots on every axis under the snow (Holtmeier 2009), so the mat is

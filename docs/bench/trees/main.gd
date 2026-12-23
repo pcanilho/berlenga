@@ -53,7 +53,7 @@ const HEIGHT_RANGE := [Vector2(12, 30), Vector2(14, 34), Vector2(10, 28), Vector
 		Vector2(15, 40), Vector2(5, 15), Vector2(2.5, 8), Vector2(4, 15), Vector2(5, 20), Vector2(1.5, 6),
 		Vector2(15, 37), Vector2(12, 30), Vector2(15, 35), Vector2(15, 32), Vector2(18, 46), Vector2(15, 40), Vector2(15, 35),
 		Vector2(12, 30), Vector2(15, 32), Vector2(3, 9), Vector2(1.5, 6), Vector2(1.0, 2.6), Vector2(1.0, 2.6),
-		Vector2(1.0, 2.5), Vector2(0.5, 2.2), Vector2(1.0, 3.0), Vector2(0.4, 2.5), Vector2(10, 25), Vector2(8, 22), Vector2(6, 22), Vector2(3, 12), Vector2(15, 35), Vector2(5, 15), Vector2(1.5, 5), Vector2(6, 16), Vector2(1, 4), Vector2(0.8, 3), Vector2(1, 3.5), Vector2(0.8, 3), Vector2(8, 22),
+		Vector2(1.0, 2.5), Vector2(0.5, 2.2), Vector2(1.0, 3.0), Vector2(0.4, 2.5), Vector2(10, 25), Vector2(6, 18), Vector2(6, 14), Vector2(3, 12), Vector2(15, 35), Vector2(5, 15), Vector2(1.5, 5), Vector2(6, 16), Vector2(1, 4), Vector2(0.8, 3), Vector2(1, 3.5), Vector2(0.8, 3), Vector2(8, 22),
 		Vector2(12, 30), Vector2(18, 35), Vector2(12, 30), Vector2(12, 28), Vector2(15, 35), Vector2(1.0, 4.0),
 		Vector2(1.5, 6), Vector2(1, 3), Vector2(1, 5), Vector2(1, 5),
 		Vector2(10, 25), Vector2(10, 30)] # Grove shrubs: Flora of China heights (trees.md 5bo).
@@ -329,6 +329,17 @@ func _test_crowns() -> void:
 			if p < 3: # Hagemeier and Leuschner 2019: most leaves at 0.78 of the height in oak, 0.70 beech, 0.80 birch.
 				var want: float = [0.78, 0.70, 0.80][p]
 				_check(absf(f.median - want) < 0.2, "%s seed %d stand-grown half its leaves above %.2f of the height (measured most at %.2f)" % [NAMES[p], s, f.median, want])
+
+	# Tallest and widest measured on the stem their years allow (trees.md 8o; carob's width is holm oak's).
+	var most := {37: Vector2(23.6, 15.4), 38: Vector2(16.2, 17.5), 39: Vector2(12.5, 17.5), 41: Vector2(26.7, 10.7), 42: Vector2(12.9, 15.1), 17: Vector2(15.0, 10.0)} # Width from the root: a leaning bole adds to it.
+	for p in most:
+		if not pick.is_empty() and not p in pick:
+			continue
+		for s in [seed, 7]:
+			for forest in [false, true]:
+				var o := _crown_profile(p, forest, s)
+				_check(o.height <= most[p].x * 1.05 and o.width <= most[p].y * 1.15, "%s seed %d %s %.1f m tall, %.1f m across (measured to %.1f, %.1f)" % [NAMES[p], s, "stand-grown" if forest else "open-grown", o.height, o.width, most[p].x, most[p].y])
+				_check(o.gap <= 0.126, "%s seed %d %s crown without a bare stretch (longest %.3f of the height)" % [NAMES[p], s, "stand-grown" if forest else "open-grown", o.gap])
 
 func _run_test() -> void:
 	_test_crowns()
