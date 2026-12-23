@@ -26,6 +26,7 @@
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_device_binds.h"
 #include "servers/rendering/rendering_server.h"
+#include "servers/rendering/rendering_server_globals.h"
 
 static constexpr int WG = 256;
 static constexpr int TILE = 64;
@@ -294,6 +295,7 @@ void GroundDeformGPU::rt_step(const PackedInt32Array &p_dims, int p_flags, const
 	_rt_ensure(d);
 	const int n = d.n;
 	const int field_groups = (n * n + WG - 1) / WG;
+	RENDER_TIMESTAMP("Ground deform");
 	rd->buffer_update(buf_params, 0, PARAMS_BYTES, p_params.ptr());
 	if ((p_flags & STEP_GROUND) && p_ground.size() == d.gn * d.gn * 4) {
 		rd->buffer_update(buf_ground, 0, p_ground.size(), p_ground.ptr());
@@ -407,6 +409,7 @@ void GroundDeformGPU::rt_step(const PackedInt32Array &p_dims, int p_flags, const
 		_dispatch(cl, MODE_PACK, 0, field_groups);
 	}
 	rd->compute_list_end();
+	RENDER_TIMESTAMP("< Ground deform");
 
 	if (p_flags & STEP_SYNC) {
 		const Vector<uint8_t> fdata = rd->buffer_get_data(buf_packed, 0, n * n * 4 * packed_uints(d.stride) + 16);

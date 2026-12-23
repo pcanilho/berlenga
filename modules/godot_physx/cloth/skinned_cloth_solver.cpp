@@ -40,6 +40,7 @@
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_device_binds.h"
 #include "servers/rendering/rendering_server.h"
+#include "servers/rendering/rendering_server_globals.h"
 
 namespace {
 constexpr int PARAMS_BYTES = 176; // 11 * vec4, std140 -- see skinned_cloth.glsl's Params
@@ -304,6 +305,9 @@ void SkinnedClothSolverGPU::rt_step(Ref<SkinnedClothSolverGPU> p_self, PackedFlo
 	const bool self_collision = p_params.size() > 24 && p_params[24] > 0.0f;
 	rd->buffer_update(buf_params, 0, PARAMS_BYTES, params);
 
+	if (!local) {
+		RENDER_TIMESTAMP("Cloth solve");
+	}
 	PassConstants pc = { MODE_SKIN, 0, 0, 0.0f };
 	RD::ComputeListID cl = rd->compute_list_begin();
 	rd->compute_list_bind_compute_pipeline(cl, pipeline);
@@ -348,6 +352,8 @@ void SkinnedClothSolverGPU::rt_step(Ref<SkinnedClothSolverGPU> p_self, PackedFlo
 	if (local) {
 		rd->submit();
 		rd->sync();
+	} else {
+		RENDER_TIMESTAMP("< Cloth solve");
 	}
 }
 

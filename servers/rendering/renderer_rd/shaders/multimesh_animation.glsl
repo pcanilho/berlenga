@@ -6,7 +6,7 @@
 
 // Baked bone animation for MultiMesh crowds (docs/ideas/mobile-animated-crowds.md). One thread per bone of every
 // animated instance: sample the instance's clip (and the clip it blends to, on the same normalised phase) from the bone
-// animation buffer, blend between the two nearest baked frames, place it, and write the bone's record. The records are
+// animation buffer, on a Catmull-Rom curve through the four nearest baked frames, place it, and write the bone's record. The records are
 // MultiMesh instance bones (multimesh_set_bones_per_instance()), so the Forward+ and Mobile vertex shaders skin from
 // them as they do for particle trails, and culling, LODs, shadows and motion vectors read them as any record.
 
@@ -50,50 +50,42 @@ layout(push_constant, std430) uniform Params {
 }
 params;
 
-// The two baked frames around a normalised phase and the weight of the second.
-void clip_frames(uint p_clip, float p_phase, out uint r_f0, out uint r_f1, out float r_w) {
+// The four baked frames around a normalized phase and their Catmull-Rom weights. A straight blend of two cuts the corner
+// of every arc between them, which shows close up.
+void clip_frames(uint p_clip, float p_phase, out uvec4 r_frames, out vec4 r_weights) {
 	vec4 c = clips.data[p_clip];
 	uint first = uint(c.x);
 	uint count = max(uint(c.y), 1u);
-	float pos;
-	if (c.w > 0.5) {
+	bool loops = c.w > 0.5;
+	float pos = loops ? fract(p_phase) * float(count) : clamp(p_phase, 0.0, 1.0) * float(count - 1u);
+	uint f = min(uint(pos), count - 1u);
+	float w = pos - floor(pos);
+	r_weights = 0.5 * vec4(w * (w * (2.0 - w) - 1.0), w * w * (3.0 * w - 5.0) + 2.0, w * (w * (4.0 - 3.0 * w) + 1.0), w * w * (w - 1.0));
+	if (loops) {
 		// Looping clips are baked over [0, length): the frame after the last is the first.
-		pos = fract(p_phase) * float(count);
-		uint f = min(uint(pos), count - 1u);
-		r_f0 = first + f;
-		r_f1 = first + (f + 1u) % count;
+		r_frames = first + (uvec4(f) + uvec4(count - 1u, 0u, 1u, 2u)) % count;
 	} else {
-		pos = clamp(p_phase, 0.0, 1.0) * float(count - 1u);
-		uint f = min(uint(pos), count - 1u);
-		r_f0 = first + f;
-		r_f1 = first + min(f + 1u, count - 1u);
+		// Past either end, the curve goes on straight.
+		if (f == 0u) {
+			r_weights.yz += r_weights.x * vec2(2.0, -1.0);
+			r_weights.x = 0.0;
+		}
+		if (f + 2u >= count) {
+			r_weights.zy += r_weights.w * vec2(2.0, -1.0);
+			r_weights.w = 0.0;
+		}
+		r_frames = first + uvec4(max(f, 1u) - 1u, f, min(uvec2(f) + uvec2(1u, 2u), uvec2(count - 1u)));
 	}
-	r_w = pos - floor(pos);
-}
-
-void read_skin(uint p_frame, uint p_bone, out vec4 r0, out vec4 r1, out vec4 r2) {
-	uint o = (p_frame * params.bone_count + p_bone) * 3u;
-	r0 = frames.data[o + 0u];
-	r1 = frames.data[o + 1u];
-	r2 = frames.data[o + 2u];
 }
 
 void sample_clip(uint p_clip, float p_phase, uint p_bone, out vec4 r0, out vec4 r1, out vec4 r2) {
-	uint f0, f1;
-	float w;
-	clip_frames(p_clip, p_phase, f0, f1, w);
-	vec4 a0, a1, a2;
-	read_skin(f0, p_bone, a0, a1, a2);
-	if (w > 0.0 && f1 != f0) {
-		vec4 b0, b1, b2;
-		read_skin(f1, p_bone, b0, b1, b2);
-		a0 = mix(a0, b0, w);
-		a1 = mix(a1, b1, w);
-		a2 = mix(a2, b2, w);
-	}
-	r0 = a0;
-	r1 = a1;
-	r2 = a2;
+	uvec4 f;
+	vec4 w;
+	clip_frames(p_clip, p_phase, f, w);
+	uvec4 o = (f * params.bone_count + p_bone) * 3u;
+	r0 = frames.data[o.x] * w.x + frames.data[o.y] * w.y + frames.data[o.z] * w.z + frames.data[o.w] * w.w;
+	r1 = frames.data[o.x + 1u] * w.x + frames.data[o.y + 1u] * w.y + frames.data[o.z + 1u] * w.z + frames.data[o.w + 1u] * w.w;
+	r2 = frames.data[o.x + 2u] * w.x + frames.data[o.y + 2u] * w.y + frames.data[o.z + 2u] * w.z + frames.data[o.w + 2u] * w.w;
 }
 
 // Clip length in seconds, for the phase: a looping clip spans count frames, a held one count - 1.

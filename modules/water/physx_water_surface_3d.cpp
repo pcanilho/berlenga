@@ -4472,7 +4472,7 @@ String PhysXWaterSurface3D::_breaker_defines() const {
 }
 
 Ref<Material> PhysXWaterSurface3D::_breaker_material() {
-	if (water_material.is_null() || water_material->get_shader().is_null() || water_material->get_shader()->get_code() != _water_src()) {
+	if (!_water_shader_is_own()) {
 		return water_material;
 	}
 	if (breaker_material.is_null()) {
@@ -4546,7 +4546,7 @@ void PhysXWaterSurface3D::_breakers_read_settings() {
 	const bool gpu_on = bool(GLOBAL_GET("physics/physx_3d/water/breakers_gpu"));
 	if (gpu_on != breaker_gpu_on) {
 		breaker_gpu_on = gpu_on;
-		if (breaker_material.is_valid() && water_material.is_valid() && water_material->get_shader().is_valid() && water_material->get_shader()->get_code() == _water_src()) {
+		if (breaker_material.is_valid() && _water_shader_is_own()) {
 			breaker_material->set_shader(water_shared_shader(_breaker_defines() + _water_src()));
 		}
 	}
@@ -5419,7 +5419,10 @@ void PhysXWaterSurface3D::_update_breaker_spray(const LocalVector<Vector3> &p_po
 		box.expand_to(p_points[i]);
 		while (next < acc && used < POINTS) {
 			// Ihmsen et al. sample a cylinder around the emitter; a jitter of a few cm does it here.
-			const Vector3 j(breaker_rng.random(-0.08f, 0.08f), breaker_rng.random(0.0f, 0.06f), breaker_rng.random(-0.08f, 0.08f));
+			const float draw_1 = breaker_rng.random(-0.08f, 0.08f);
+			const float draw_2 = breaker_rng.random(0.0f, 0.06f);
+			const float draw_3 = breaker_rng.random(-0.08f, 0.08f);
+			const Vector3 j(draw_3, draw_2, draw_1);
 			const Vector3 p = p_points[i] + j;
 			pts->set_pixel(used, 0, Color(p.x, p.y, p.z));
 			dirs->set_pixel(used, 0, Color(p_dirs[i].x, p_dirs[i].y, p_dirs[i].z));
@@ -6040,7 +6043,10 @@ void PhysXWaterSurface3D::_update_impact_spray() {
 		acc += wts[i];
 		box.expand_to(pts[i]);
 		while (next < acc && used < POINTS) {
-			const Vector3 p = pts[i] + Vector3(impact_rng.random(-0.4f, 0.4f), impact_rng.random(0.0f, 0.2f), impact_rng.random(-0.4f, 0.4f));
+			const float draw_1 = impact_rng.random(-0.4f, 0.4f);
+			const float draw_2 = impact_rng.random(0.0f, 0.2f);
+			const float draw_3 = impact_rng.random(-0.4f, 0.4f);
+			const Vector3 p = pts[i] + Vector3(draw_3, draw_2, draw_1);
 			img->set_pixel(used, 0, Color(p.x, p.y, p.z));
 			nrm->set_pixel(used, 0, Color(dirs[i].x, dirs[i].y, dirs[i].z));
 			used++;
@@ -6189,7 +6195,10 @@ void PhysXWaterSurface3D::_update_crest_spray() {
 		acc += wts[i];
 		box.expand_to(pts[i]);
 		while (next < acc && used < POINTS) {
-			const Vector3 p = pts[i] + Vector3(crest_rng.random(-0.3f, 0.3f), crest_rng.random(0.0f, 0.15f), crest_rng.random(-0.3f, 0.3f));
+			const float draw_1 = crest_rng.random(-0.3f, 0.3f);
+			const float draw_2 = crest_rng.random(0.0f, 0.15f);
+			const float draw_3 = crest_rng.random(-0.3f, 0.3f);
+			const Vector3 p = pts[i] + Vector3(draw_3, draw_2, draw_1);
 			img->set_pixel(used, 0, Color(p.x, p.y, p.z));
 			used++;
 			next += step;
@@ -10404,13 +10413,26 @@ String PhysXWaterSurface3D::_water_src() const {
 	return _water_rt_debug_defines() + water_variant_defines(shader_features) + water_shader_src();
 }
 
+bool PhysXWaterSurface3D::_water_shader_is_own() const {
+	if (water_material.is_null() || water_material->get_shader().is_null()) {
+		return false;
+	}
+	const String code = water_material->get_shader()->get_code();
+	if (code.ptr() != own_shader_code.ptr() || own_shader_features != shader_features) {
+		own_shader = code == _water_src();
+		own_shader_code = code;
+		own_shader_features = shader_features;
+	}
+	return own_shader;
+}
+
 // A feature the node turns on joins its shader's variant (and the lips' and underwater passes' built from it). It
 // stays in once in, so a feature switched on and off again costs one compile, not one each time.
 void PhysXWaterSurface3D::_set_shader_feature(uint32_t p_feature, bool p_on) {
 	if (!p_on || (shader_features & p_feature) || water_material.is_null()) {
 		return;
 	}
-	const bool ours = water_material->get_shader().is_valid() && water_material->get_shader()->get_code() == _water_src();
+	const bool ours = _water_shader_is_own();
 	shader_features |= p_feature;
 	print_verbose(vformat("PhysXWaterSurface3D: shader feature %d joins its variant (process frame %d).", p_feature, (int64_t)Engine::get_singleton()->get_process_frames()));
 #ifdef MODULE_TERRAIN_DEFORM_ENABLED

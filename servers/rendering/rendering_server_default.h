@@ -37,6 +37,7 @@
 #include "servers/rendering/renderer_canvas_cull.h"
 #include "servers/rendering/renderer_compositor.h"
 #include "servers/rendering/renderer_viewport.h"
+#include "servers/rendering/material_param_mirror.h"
 #include "servers/rendering/rendering_method.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_enums.h"
@@ -87,6 +88,7 @@ class RenderingServerDefault : public RenderingServer {
 	WorkerThreadPool::TaskID server_task_id = WorkerThreadPool::INVALID_TASK_ID;
 	bool exit = false;
 	bool create_thread = false;
+	mutable MaterialParamMirror material_param_mirror;
 
 	void _assign_mt_ids(WorkerThreadPool::TaskID p_pump_task_id);
 	void _thread_exit();
@@ -385,8 +387,38 @@ public:
 
 	FUNC2(material_set_shader, RID, RID)
 
-	FUNC3(material_set_param, RID, const StringName &, const Variant &)
-	FUNC2RC(Variant, material_get_param, RID, const StringName &)
+	virtual void material_set_param(RID p_material, const StringName &p_param, const Variant &p_value) override {
+		SERVER_CALL_TRACE("material_set_param")
+		WRITE_ACTION
+		if (create_thread) {
+			material_param_mirror.set(p_material, p_param, p_value);
+		}
+		if (ASYNC_COND_PUSH) {
+			command_queue.push(RSG::material_storage, &RendererMaterialStorage::material_set_param, p_material, p_param, p_value);
+		} else {
+			command_queue.flush_if_pending();
+			RSG::material_storage->material_set_param(p_material, p_param, p_value);
+		}
+	}
+
+	virtual Variant material_get_param(RID p_material, const StringName &p_param) const override {
+		SERVER_CALL_TRACE("material_get_param")
+		if (ASYNC_COND_PUSH_AND_RET) {
+			// Off the render thread: answered here once the parameter has been read (MaterialParamMirror).
+			Variant ret;
+			if (material_param_mirror.read(p_material, p_param, ret)) {
+				return ret;
+			}
+			command_queue.push_and_ret(RSG::material_storage, &RendererMaterialStorage::material_get_param, &ret, p_material, p_param);
+			SYNC_DEBUG
+			MAIN_THREAD_SYNC_CHECK
+			material_param_mirror.learn(p_material, p_param, ret);
+			return ret;
+		} else {
+			command_queue.flush_if_pending();
+			return RSG::material_storage->material_get_param(p_material, p_param);
+		}
+	}
 
 	FUNC2(material_set_render_priority, RID, int)
 	FUNC2(material_set_next_pass, RID, RID)
@@ -451,8 +483,10 @@ public:
 
 	FUNC2(mesh_set_custom_aabb, RID, const AABB &)
 	FUNC2(mesh_set_cluster_lod, RID, bool)
+	FUNC2(mesh_set_rt_bone_parts, RID, bool)
 	FUNC2(mesh_set_cluster_foliage, RID, bool)
 	FUNC3(mesh_set_cluster_foliage_cards, RID, float, float)
+	FUNC3(mesh_surface_set_lod_drop_distances, RID, int, const Vector<Vector3> &)
 	FUNC2R(PackedStringArray, mesh_bake_geometry_pages, RID, const String &)
 	FUNC1RC(AABB, mesh_get_custom_aabb, RID)
 
@@ -513,6 +547,8 @@ public:
 	FUNC2(multimesh_set_rt_merged, RID, bool)
 	FUNC1RC(bool, multimesh_is_rt_merged, RID)
 	FUNC2(multimesh_set_rt_offscreen_cull, RID, float)
+	FUNC2(multimesh_set_rt_bone_part_error, RID, float)
+	FUNC3(multimesh_set_rt_bone_merges, RID, const PackedInt32Array &, const PackedFloat32Array &)
 	FUNC1RC(float, multimesh_get_rt_offscreen_cull, RID)
 	FUNC1RC(Vector<float>, multimesh_get_buffer, RID)
 
@@ -1021,6 +1057,7 @@ public:
 	FUNC1RC(TypedArray<RID>, mesh_get_parts, RID)
 	FUNC2(mesh_set_parts_thinning, RID, float)
 	FUNC3(mesh_set_parts_ray_planes, RID, RID, float)
+	FUNC3(mesh_set_parts_ray_cards, RID, RID, float)
 
 	FUNC2(instance_set_base, RID, RID)
 	FUNC2(instance_set_scenario, RID, RID)
@@ -1062,6 +1099,7 @@ public:
 	FUNC6(instance_geometry_set_visibility_range, RID, float, float, float, float, RSE::VisibilityRangeFadeMode)
 	FUNC4(instance_geometry_set_lightmap, RID, RID, const Rect2 &, int)
 	FUNC2(instance_geometry_set_lod_bias, RID, float)
+	FUNC2(instance_geometry_set_lod_record_scale, RID, float)
 	FUNC2(instance_geometry_set_transmittance_shadow_density, RID, float)
 	FUNC2(instance_geometry_set_motion_bound, RID, float)
 	FUNC1(instance_geometry_bump_motion_version, RID)
@@ -1283,6 +1321,7 @@ public:
 	/* FREE */
 
 	virtual void free_rid(RID p_rid) override {
+		material_param_mirror.forget(p_rid);
 		if (Thread::get_caller_id() == server_thread) {
 			command_queue.flush_if_pending();
 			_free(p_rid);

@@ -1062,6 +1062,12 @@ private:
 	String features_cache_name; // this surface's piece of the world cache holding the features its last run ended with
 	void _seed_shader_features();
 	String _water_src() const;
+	// Whether water_material still draws with this node's own shader. Asked every frame: the sources (hundreds of
+	// kilobytes) are put together and compared again only when the material's code or the variant changed.
+	bool _water_shader_is_own() const;
+	mutable String own_shader_code; // the code last compared, held so its address stays its own
+	mutable uint32_t own_shader_features = 0;
+	mutable bool own_shader = false;
 	void _set_shader_feature(uint32_t p_feature, bool p_on);
 	Vector2 current;
 	float flow_period = 2.0f;

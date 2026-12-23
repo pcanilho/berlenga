@@ -23,6 +23,7 @@
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_device_binds.h"
 #include "servers/rendering/rendering_server.h"
+#include "servers/rendering/rendering_server_globals.h"
 
 namespace {
 // As live_water.glsl's Push (std430, 48 bytes).
@@ -207,6 +208,7 @@ void LiveWaterGPU::rt_run(int p_nx, int p_nz, const PackedFloat32Array &p_params
 		return;
 	}
 	_rt_ensure(p_nx, p_nz);
+	RENDER_TIMESTAMP("Live water");
 	const int n = p_nx * p_nz;
 	if (p_ground.size() == n) {
 		rd->buffer_update(buf_ground, 0, n * 4, p_ground.ptr());
@@ -262,6 +264,7 @@ void LiveWaterGPU::rt_run(int p_nx, int p_nz, const PackedFloat32Array &p_params
 	} else {
 		rd->buffer_get_data_async(buf_state, callable_mp(this, &LiveWaterGPU::rt_on_read).bind(p_ticket), 0, 5 * n * 4);
 	}
+	RENDER_TIMESTAMP("< Live water");
 }
 
 void LiveWaterGPU::rt_on_read(const PackedByteArray &p_data, uint64_t p_ticket) {

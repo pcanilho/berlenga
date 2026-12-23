@@ -36,8 +36,8 @@
 #include "core/os/mutex.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
-#include "core/templates/safe_refcount.h"
 #include "core/templates/paged_array.h"
+#include "core/templates/safe_refcount.h"
 #include "scene/3d/node_3d.h"
 #include "scene/resources/gradient.h"
 
@@ -94,6 +94,17 @@ private:
 	float smoke_fade = 0.65f;
 	float allocation_smoke = 0.02f;
 	bool auto_cell_size = true;
+	// LONG FRAMES: a frame slower than a sixtieth of a second is covered by as few equal steps as this allows (s), not
+	// by one per sixtieth, which multiplied the gas's GPU cost on the frames already too slow for it.
+	float max_step = 1.0f / 30.0f;
+	// UNSEEN GAS: raster gas that no camera saw last frame, itself, its shadow or its glow, steps once per
+	// unseen_interval seconds and is not drawn. The render thread tests the blocks' bounds against each view.
+	float unseen_interval = 0.1f;
+	double unseen_time = 0.0; // gathered since the last step
+	uint32_t unseen_emitters = 0; // the emitters at the last step: a new one steps at once
+	bool unseen = false; // the last _step's verdict
+	SafeNumeric<uint64_t> seen_frame; // Engine::get_frames_drawn() of the last view that saw the gas
+	bool _in_view(const Projection &p_inv_view_projection);
 	// RAIN WASHOUT: rain and snow over the gas wash its smoke out (WorldWeather::washout_at, coarse when the smoke is
 	// heavy dust), on top of Flow's own loss of 0.3 of the smoke a second.
 	bool rain_washout = true;
@@ -203,6 +214,7 @@ private:
 	// Stats.
 	double stat_start_ms = 0.0;
 	double stat_step_ms = 0.0;
+	uint64_t stat_steps = 0;
 	uint32_t stat_active_blocks = 0; // after the last step (step_mutex)
 	// No source and no block: the grid neither steps nor draws until a source comes back (an old plume, faded,
 	// cost a full step and draw every frame: seconds a frame on a software GPU).
@@ -343,6 +355,10 @@ public:
 	float get_smoke_fade() const { return smoke_fade; }
 	void set_allocation_smoke(float p_v) { allocation_smoke = CLAMP(p_v, 1e-4f, 1.0f); }
 	float get_allocation_smoke() const { return allocation_smoke; }
+	void set_max_step(float p_v) { max_step = CLAMP(p_v, 1.0f / 60.0f, 0.1f); }
+	float get_max_step() const { return max_step; }
+	void set_unseen_interval(float p_v) { unseen_interval = CLAMP(p_v, 0.0f, 0.5f); }
+	float get_unseen_interval() const { return unseen_interval; }
 	void set_auto_cell_size(bool p_v) { auto_cell_size = p_v; }
 	bool is_auto_cell_size() const { return auto_cell_size; }
 	void set_rain_washout(bool p_v) { rain_washout = p_v; }
