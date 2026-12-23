@@ -2080,8 +2080,9 @@ void PhysXHair3D::_step(double p_delta) {
 		HairStrandSolver::Settings::DeepShadowLight hair;
 		hair.center = box.get_center();
 		hair.radius = 0.5f * box.size.length();
-		s.root_width = root_width * strand_scale;
-		s.tip_width = tip_width * strand_scale;
+		// The cards' strands are all there at any size on screen.
+		s.root_width = root_width * (card_mode ? 1.0f : strand_scale);
+		s.tip_width = tip_width * (card_mode ? 1.0f : strand_scale);
 		if (card_mode && card_bake.is_valid() && card_bake->card_count > 0) {
 			// The maps from the cards' strands, each standing for its clump's strands side by side.
 			const float clump = float(card_first) / float(card_bake->card_count);

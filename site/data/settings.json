@@ -3504,7 +3504,7 @@
     "PollenCloud3D"
    ],
    "note": "",
-   "what": "conifers and flowering grass shed a yellow haze in dry wind.",
+   "what": "flowering conifers shed a yellow haze in dry wind.",
    "page": "vegetation",
    "title": "Vegetation",
    "topic": "Plants"
@@ -7317,16 +7317,17 @@
    "topic": "Strands"
   },
   {
-   "name": "Distance LOD",
+   "name": "Level of detail",
    "settings": [
     "PhysXHair3D",
     "lod_enabled",
+    "lod_strands_per_pixel",
     "lod_start_distance",
     "lod_end_distance",
     "lod_strand_ratio"
    ],
    "note": "",
-   "what": "far away, fewer and wider strands with the same look; simulation and path tracing keep every strand. Straight hair is drawn through fewer points with the same look (`simplify_tolerance`).",
+   "what": "hair that is small on screen gets fewer and wider strands with the same look and the same movement, in raster and path tracing. Straight hair is drawn through fewer points with the same look (`simplify_tolerance`).",
    "page": "hair",
    "title": "Hair",
    "topic": "Strands"

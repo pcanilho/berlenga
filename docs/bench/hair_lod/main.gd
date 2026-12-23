@@ -1,6 +1,6 @@
 extends Node3D
 # PhysXHair3D's screen LOD (lod_strands_per_pixel) against every strand: the same groom in one world per
-# variant, all stepped and drawn in the same frames, so the pictures differ by the LOD alone. Raster.
+# variant, all stepped and drawn in the same frames, so the pictures differ by the LOD alone.
 #
 # godot --path docs/bench/hair_lod --rendering-driver vulkan --fixed-fps 30 -- [options]
 #   --groom=FILE.hair  a groom (metres, Y up; default: one grown on a sphere)
@@ -12,6 +12,7 @@ extends Node3D
 #   --warm=N           frames the hair moves for first (default 20)
 #   --out=PREFIX       saves PREFIX_<px>.png, the variants side by side
 #   --nodeep, --nocast  no deep opacity maps, no shadows cast: which of them a difference comes from
+#   --pt [--spp=N]     path traced, N samples a pixel (default 16)
 #   --sweep            the hair grows from the first to the last --px over 60 frames: the change from frame to
 #                      frame of each variant, whose peaks would be a pop
 #   --back             back to full detail after half a second at the smallest size: must match the variant that never left it
@@ -65,6 +66,8 @@ func _world(g: HairGroom, box: AABB, lod: float, n: int) -> void:
 	e.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	e.ambient_light_color = Color(0.6, 0.7, 0.8)
 	e.ambient_light_energy = 0.5
+	e.pathtracing_enabled = args.has("pt")
+	e.pathtracing_samples_per_pixel = int(args.get("spp", "16"))
 	var we := WorldEnvironment.new()
 	we.environment = e
 	v.add_child(we)
@@ -149,6 +152,12 @@ func _mean(im: Image) -> Color:
 func _run() -> void:
 	var sizes: PackedFloat64Array = args.get("px", "12,24,48,96,192").split_floats(",")
 	_zoom(sizes[0])
+	if args.has("pt"):
+		# The path tracer's pipelines, built on the way. Hair that moves every frame always has geometry waiting.
+		for i in 600:
+			await RenderingServer.frame_post_draw
+			if i > 2 and RenderingServer.get_rendering_not_ready_reasons() & ~RenderingServer.RENDERING_NOT_READY_RT_STALE_GEOMETRY == 0:
+				break
 	await _frames(int(args.get("warm", "20")))
 	if args.has("sweep"):
 		var last := _shots()

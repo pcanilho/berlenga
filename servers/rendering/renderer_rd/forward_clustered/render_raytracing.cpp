@@ -3165,6 +3165,11 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 		entry.prev_pos_seeded = false;
 	}
 
+	if (layout_changed) {
+		// A mesh of another size in buffers that are large enough: the old copy's positions belong to other vertices.
+		entry.prev_pos_seeded = false;
+	}
+
 	// The previous-position snapshot runs once per frame, even when the same surface is visible from multiple viewports.
 	RTFrameTouch touch(entry.last_used_frame, current_frame);
 	if (touch.is_first() && entry.prev_pos_seeded && !entry.prev_pos_current) {
