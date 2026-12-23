@@ -3251,7 +3251,7 @@ void SceneShaderData::set_code(const String &p_code) {
 
 #ifdef DEBUG_ENABLED
 	if (uses_particle_trails) {
-		WARN_PRINT_ONCE_ED("Particle trails are only available when using the Forward+ or Mobile renderer.");
+		WARN_PRINT_ONCE_ED("Trails on particle systems are only available when using the Forward+ or Mobile renderer. (Animated MultiMeshes need no trail material on Compatibility.)");
 	}
 
 	if (uses_sss) {

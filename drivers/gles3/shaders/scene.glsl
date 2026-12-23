@@ -40,6 +40,7 @@ RENDER_MATERIAL = false
 SECOND_REFLECTION_PROBE = false
 LIGHTMAP_BICUBIC_FILTER = false
 RENDER_MOTION_VECTORS = false
+USE_INSTANCE_BONES = false
 
 
 #[vertex]
@@ -134,11 +135,11 @@ layout(location = 8) in vec4 custom2_attrib;
 layout(location = 9) in vec4 custom3_attrib;
 #endif
 
-#if defined(BONES_USED)
+#if defined(BONES_USED) || defined(USE_INSTANCE_BONES)
 layout(location = 10) in uvec4 bone_attrib;
 #endif
 
-#if defined(WEIGHTS_USED)
+#if defined(WEIGHTS_USED) || defined(USE_INSTANCE_BONES)
 layout(location = 11) in vec4 weight_attrib;
 #endif
 
@@ -176,6 +177,35 @@ layout(location = 20) in highp vec4 prev_instance_xform2;
 layout(location = 21) in highp uvec4 prev_instance_color_custom_data;
 #endif // USE_INSTANCING
 #endif // RENDER_MOTION_VECTORS
+
+#ifdef USE_INSTANCE_BONES
+// Animated crowds (docs/ideas/mobile-animated-crowds.md): the skin matrices of every instance's bones, three texels
+// (rows) each, written by multimesh_animation.glsl. The renderer sets the texture units, past the fragment stage's.
+uniform highp sampler2D instance_bones_texture;
+#ifdef RENDER_MOTION_VECTORS
+uniform highp sampler2D prev_instance_bones_texture;
+#endif
+// x: bones per instance; y: matrices per texture row.
+uniform highp vec2 instance_bones_layout;
+
+// Rows of the vertex's skin matrix (transposed, as the instance rows are).
+highp mat4 instance_skin_rows(highp sampler2D p_texture) {
+	highp mat4 rows = mat4(vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0, 0.0, 0.0, 1.0));
+	int first = gl_InstanceID * int(instance_bones_layout.x);
+	int per_row = int(instance_bones_layout.y);
+	for (int i = 0; i < 4; i++) {
+		highp float weight = weight_attrib[i];
+		if (weight > 0.0) {
+			int index = first + int(bone_attrib[i]);
+			ivec2 texel = ivec2((index % per_row) * 3, index / per_row);
+			rows[0] += texelFetch(p_texture, texel, 0) * weight;
+			rows[1] += texelFetch(p_texture, texel + ivec2(1, 0), 0) * weight;
+			rows[2] += texelFetch(p_texture, texel + ivec2(2, 0), 0) * weight;
+		}
+	}
+	return rows;
+}
+#endif // USE_INSTANCE_BONES
 
 #define FLAGS_NON_UNIFORM_SCALE (1 << 4)
 
@@ -589,6 +619,9 @@ void vertex_shader(vec4 vertex_angle_attrib_input,
 #ifdef USE_INSTANCING
 		vec4 instance_xform0_input, vec4 instance_xform1_input, vec4 instance_xform2_input,
 		uvec4 instance_color_custom_data_input,
+#ifdef USE_INSTANCE_BONES
+		mat4 instance_skin_rows_input,
+#endif
 #endif
 #ifdef NORMAL_USED
 		vec4 axis_tangent_attrib_input,
@@ -614,6 +647,9 @@ void vertex_shader(vec4 vertex_angle_attrib_input,
 	highp mat4 model_matrix = world_transform_input;
 #ifdef USE_INSTANCING
 	highp mat4 m = mat4(instance_xform0_input, instance_xform1_input, instance_xform2_input, vec4(0.0, 0.0, 0.0, 1.0));
+#ifdef USE_INSTANCE_BONES
+	m = instance_skin_rows_input * m; // Both transposed: placement * skin.
+#endif
 	model_matrix = model_matrix * transpose(m);
 #endif
 
@@ -957,6 +993,9 @@ void main() {
 #ifdef USE_INSTANCING
 			input_instance_xform0, input_instance_xform1, input_instance_xform2,
 			input_instance_color_custom_data,
+#ifdef USE_INSTANCE_BONES
+			instance_skin_rows(prev_instance_bones_texture),
+#endif
 #endif
 #ifdef NORMAL_USED
 			prev_normal_attrib,
@@ -990,6 +1029,9 @@ void main() {
 #ifdef USE_INSTANCING
 			instance_xform0, instance_xform1, instance_xform2,
 			instance_color_custom_data,
+#ifdef USE_INSTANCE_BONES
+			instance_skin_rows(instance_bones_texture),
+#endif
 #endif
 #ifdef NORMAL_USED
 			axis_tangent_attrib,

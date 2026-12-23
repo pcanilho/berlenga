@@ -280,7 +280,9 @@ void RasterizerSceneGLES3::_geometry_instance_add_surface_with_material(Geometry
 
 	GLES3::SceneMaterialData *material_shadow = nullptr;
 	void *surface_shadow = nullptr;
-	if (!p_material->shader_data->uses_particle_trails && !p_material->shader_data->writes_modelview_or_projection && !p_material->shader_data->uses_vertex && !p_material->shader_data->uses_discard && !p_material->shader_data->uses_depth_prepass_alpha && !p_material->shader_data->uses_alpha_clip && !p_material->shader_data->uses_world_coordinates && !p_material->shader_data->uses_billboard_transform && !p_material->shader_data->wireframe) {
+	// An animated MultiMesh is skinned in the vertex shader: a shadow mesh has no bones.
+	const bool instance_bones = ginstance->data->base_type == RSE::INSTANCE_MULTIMESH && mesh_storage->multimesh_is_animated(ginstance->data->base);
+	if (!instance_bones && !p_material->shader_data->uses_particle_trails && !p_material->shader_data->writes_modelview_or_projection && !p_material->shader_data->uses_vertex && !p_material->shader_data->uses_discard && !p_material->shader_data->uses_depth_prepass_alpha && !p_material->shader_data->uses_alpha_clip && !p_material->shader_data->uses_world_coordinates && !p_material->shader_data->uses_billboard_transform && !p_material->shader_data->wireframe) {
 		flags |= GeometryInstanceSurface::FLAG_USES_SHARED_SHADOW_MATERIAL;
 		material_shadow = static_cast<GLES3::SceneMaterialData *>(GLES3::MaterialStorage::get_singleton()->material_get_data(scene_globals.default_material, RSE::SHADER_SPATIAL));
 
@@ -2204,6 +2206,7 @@ void RasterizerSceneGLES3::_render_shadow_pass(RID p_light, RID p_shadow_atlas, 
 	float shadow_bias = 0.0;
 	bool reverse_cull = false;
 	bool needs_clear = false;
+	bool clear_rect = false; // Only this pass's part of a shared atlas.
 
 	Projection light_projection;
 	Transform3D light_transform;
@@ -2253,6 +2256,7 @@ void RasterizerSceneGLES3::_render_shadow_pass(RID p_light, RID p_shadow_atlas, 
 
 		zfar = RSG::light_storage->light_get_param(base, RSE::LIGHT_PARAM_RANGE);
 		shadow_fb = light_storage->direction_shadow_get_fb();
+		clear_rect = true;
 		reverse_cull = !light_storage->light_get_reverse_cull_face_mode(base);
 
 		float bias_scale = light_storage->light_instance_get_shadow_bias_scale(p_light, p_pass);
@@ -2360,7 +2364,12 @@ void RasterizerSceneGLES3::_render_shadow_pass(RID p_light, RID p_shadow_atlas, 
 	glColorMask(0, 0, 0, 0);
 	glDrawBuffers(0, nullptr);
 	RasterizerUtilGLES3::clear_depth(0.0);
-	if (needs_clear) {
+	if (clear_rect) {
+		glEnable(GL_SCISSOR_TEST);
+		glScissor(atlas_rect.position.x, atlas_rect.position.y, atlas_rect.size.x, atlas_rect.size.y);
+		glClear(GL_DEPTH_BUFFER_BIT);
+		glDisable(GL_SCISSOR_TEST);
+	} else if (needs_clear) {
 		glClear(GL_DEPTH_BUFFER_BIT);
 	}
 
@@ -3484,6 +3493,21 @@ void RasterizerSceneGLES3::_render_list_template(RenderListParameters *p_params,
 				vertex_input_mask |= 1 << RSE::ARRAY_TEX_UV2;
 			}
 
+			// Animated MultiMesh (baked bone animation): skinned here, from the instances' bones.
+			GLuint instance_bones_texture = 0;
+			GLuint prev_instance_bones_texture = 0;
+			int instance_bone_count = 0;
+			if (inst->instance_count > 0 && inst->data->base_type == RSE::INSTANCE_MULTIMESH && mesh_storage->multimesh_is_animated(inst->data->base)) {
+				if (!mesh_storage->multimesh_get_instance_bones(inst->data->base, instance_bones_texture, prev_instance_bones_texture, instance_bone_count)) {
+					break; // Not written yet.
+				}
+				if (reinterpret_cast<const GLES3::Mesh::Surface *>(mesh_surface)->format & RSE::ARRAY_FORMAT_BONES) {
+					vertex_input_mask |= RSE::ARRAY_FORMAT_BONES | RSE::ARRAY_FORMAT_WEIGHTS;
+				} else {
+					instance_bone_count = 0; // Not skinned.
+				}
+			}
+
 			// Skeleton and blend shapes.
 			if (surf->owner->mesh_instance.is_valid()) {
 				mesh_storage->mesh_instance_surface_get_vertex_arrays_and_format(surf->owner->mesh_instance, surf->surface_index, vertex_input_mask, p_pass_mode == PASS_MODE_MOTION_VECTORS, vertex_array_gl);
@@ -3539,6 +3563,9 @@ void RasterizerSceneGLES3::_render_list_template(RenderListParameters *p_params,
 			}
 
 			uint64_t spec_constants = base_spec_constants;
+			if (instance_bone_count > 0) {
+				spec_constants |= SceneShaderGLES3::USE_INSTANCE_BONES;
+			}
 
 			// Set up spec constants for lighting.
 			if constexpr (p_pass_mode == PASS_MODE_COLOR || p_pass_mode == PASS_MODE_COLOR_TRANSPARENT) {
@@ -3909,6 +3936,21 @@ void RasterizerSceneGLES3::_render_list_template(RenderListParameters *p_params,
 				material_storage->shaders.scene_shader.version_set_uniform(SceneShaderGLES3::UV_OFFSET, p_params->uv_offset, shader->version, instance_variant, spec_constants);
 			} else if (p_pass_mode == PASS_MODE_COLOR || p_pass_mode == PASS_MODE_COLOR_TRANSPARENT) {
 				material_storage->shaders.scene_shader.version_set_uniform(SceneShaderGLES3::LAYER_MASK, inst->layer_mask, shader->version, instance_variant, spec_constants);
+			}
+
+			if (instance_bone_count > 0) {
+				// Units past the fragment stage's: materials take those from 0 up, lighting from the last down.
+				GLES3::Config *config = GLES3::Config::get_singleton();
+				const int unit = MIN(config->max_texture_image_units, config->max_combined_texture_image_units - 2);
+				glActiveTexture(GL_TEXTURE0 + unit);
+				glBindTexture(GL_TEXTURE_2D, instance_bones_texture);
+				material_storage->shaders.scene_shader.version_set_uniform(SceneShaderGLES3::INSTANCE_BONES_TEXTURE, int32_t(unit), shader->version, instance_variant, spec_constants);
+				if constexpr (p_pass_mode == PASS_MODE_MOTION_VECTORS) {
+					glActiveTexture(GL_TEXTURE0 + unit + 1);
+					glBindTexture(GL_TEXTURE_2D, prev_instance_bones_texture);
+					material_storage->shaders.scene_shader.version_set_uniform(SceneShaderGLES3::PREV_INSTANCE_BONES_TEXTURE, int32_t(unit + 1), shader->version, instance_variant, spec_constants);
+				}
+				material_storage->shaders.scene_shader.version_set_uniform(SceneShaderGLES3::INSTANCE_BONES_LAYOUT, float(instance_bone_count), float(GLES3::MultiMesh::BONES_PER_TEXTURE_ROW), shader->version, instance_variant, spec_constants);
 			}
 
 			// Can be index count or vertex count

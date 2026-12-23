@@ -88,7 +88,6 @@ So the only new GPU code is the provider pass; everything downstream is shared a
 
 ## Not in this step
 
-- Compatibility renderer (instance bones are RenderingDevice only).
 - Skipping off-screen instances in the provider pass (it needs the cull first; per bone it is a handful of loads).
 - More than 4 weights per vertex (the instance-bone shader path reads 4).
 - Root motion (bake in-place clips; move the placement).
@@ -101,8 +100,7 @@ So the only new GPU code is the provider pass; everything downstream is shared a
 - `servers/rendering/renderer_rd/shaders/multimesh_animation.glsl`: the provider pass, one thread per bone of every
   instance. `MeshStorage::_update_animated_multimeshes()` runs it from `update_dirty_resources()`, once per frame, in
   one compute list for every animated MultiMesh whose clock moved or whose instances changed.
-- `BakedBoneAnimation` (scene/resources), the `MultiMesh` API above and five `RenderingServer` calls (no-ops on
-  Compatibility). Float32, 12 floats per bone per frame.
+- `BakedBoneAnimation` (scene/resources), the `MultiMesh` API above and five `RenderingServer` calls. Float32, 12 floats per bone per frame.
 - Snag found on the way: the Mobile per-record GPU cull skipped every `particle_trails` surface, so instance-bone
   MultiMeshes (crowds, rigged plants) drew every instance at one LOD in every shadow view. Forward+ already culled them
   per instance. The Mobile cull now takes them too (particle systems stay out), and both renderers grow the culled box
@@ -113,6 +111,45 @@ So the only new GPU code is the provider pass; everything downstream is shared a
   skipped for instance bones: its cluster spheres and backface cones are the rest pose's.
 - Ping-pong clips are baked forward then backward and wrap like any loop. The bake uses no blend times, method calls or
   audio of the player, and leaves it as it found it.
+
+## Compatibility (23 Dec)
+
+OpenGL ES 3.0 and WebGL 2 have no compute shaders and no storage buffers, so instance bones as Forward+ and Mobile have
+them do not exist there. What ships on that hardware, latest first:
+
+- Babylon.js 9 (2026), `BakedVertexAnimationManager`: skin matrices per frame in a float texture (four texels a bone,
+  a row a frame), a per-instance vec4 (first frame, last frame, offset, rate), and the vertex shader fetches its bones
+  for the nearest frame. No blend between frames or clips. ([shader source](https://www.npmjs.com/package/@babylonjs/core), `Shaders/ShadersInclude/bakedVertexAnimation`)
+- luma.gl's [animated crowds](https://luma.gl/docs/api-reference/gltf/gltf-animated-crowd): baked clips sampled in the
+  vertex shader, on WebGPU and WebGL 2.
+- three.js, [InstancedMesh2](https://www.npmjs.com/package/@three.ez/instanced-mesh): one texture with the current bones
+  of every instance; the vertex shader reads its own.
+- GPU Gems 3, ch. 2 (2007): the texture both descend from.
+
+Sampling the clips per vertex costs 12 fetches a bone when two frames and two clips blend, 48 a vertex with four
+weights. So the pose is computed once per bone, as in the compute pass, and the vertex shader fetches the three rows of
+each of its four bones:
+
+- `drivers/gles3/shaders/multimesh_animation.glsl`: one point per bone (`gl_VertexID`), drawn instanced, captured with
+  transform feedback, the way this renderer already skins skeletons and simulates particles. It samples clips, frames
+  and the blend as the compute pass does. The baked frames are a float texture; each instance carries its two clips.
+- The captured matrices go from the feedback buffer to a float texture with a pixel unpack buffer, all on the GPU. They
+  land in the MultiMesh's own record buffer, which nothing else reads there.
+- `scene.glsl` has a `USE_INSTANCE_BONES` specialization that skins before the instance's placement. Its texture units
+  sit past the fragment stage's (ES 3.0 has 32 in all, 16 for fragments), so materials lose none.
+- With motion vectors, a second bones texture and instance buffer keep the last frame.
+- Snag: a mesh's bones were read with the four-weight stride on eight-weight surfaces. Fixed; the first four count.
+- Snag: with `far_cascades_every_other_frame` (on by default) this renderer still cleared the whole directional atlas
+  each frame, so the far cascades' shadows vanished on every other frame, for every caster. Each cascade now clears its
+  own part when it is drawn.
+
+This renderer draws a MultiMesh whole, at one LOD: split a large crowd into several MultiMeshes by area.
+
+Match, llvmpipe, 640x360: 9 figures 42.68 dB (the same on OpenGL 3.3 and OpenGL ES 3), 50% walk to run blend 40.48 dB,
+256 figures 37.98 dB with every figure at full detail (what differs is single pixels along edges). 1,024 figures: 7
+draw calls instead of 2,276. Time on llvmpipe, all vertex work on the CPU: 264 ms a frame against 243 ms for the
+unanimated MultiMesh and 187 ms for skeletons, which are culled and get their LOD per figure. A GPU run has to say where
+that lands on real hardware. Not run in a browser yet.
 
 ## Results (bench `docs/bench/crowds`, CPU Vulkan (lavapipe), 640x360, sun with 4 shadow splits)
 
