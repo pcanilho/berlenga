@@ -425,7 +425,11 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	// textures read by transparent shaders, compositor effects, MSAA, several views) is given the whole size, at
 	// once, and the controller holds it there while the feature is in use. Set every frame, before the render size
 	// is read below.
+	const Size2i vrs_render_size = rb->get_render_size();
 	_dynamic_render_size_hold(rb, p_render_data, nullptr);
+	if (rb->get_render_size() != vrs_render_size) {
+		_update_vrs(rb); // The shading rates were laid out for the smaller part.
+	}
 
 	const Size2i render_size = rb->get_render_size();
 	const Rect2i render_rect(Point2i(), render_size);

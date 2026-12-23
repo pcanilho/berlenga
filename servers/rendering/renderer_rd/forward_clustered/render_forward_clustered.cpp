@@ -5864,6 +5864,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	p_render_data->cluster_max_elements = current_cluster_builder->get_max_cluster_elements();
 
 	_update_vrs(rb);
+	const Size2i vrs_render_size = rb.is_valid() ? rb->get_render_size() : Size2i();
 
 	RENDER_TIMESTAMP("Setup 3D Scene");
 
@@ -6326,6 +6327,9 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		// The raster passes read the screen, depth and normal-roughness textures at the rendered part's UVs
 		// (multiview_uv(), scene_forward_clustered.glsl; _render_buffers_copy_screen_texture()).
 		_dynamic_render_size_hold(rb, p_render_data, raster_reason, true);
+		if (rb->get_render_size() != vrs_render_size) {
+			_update_vrs(rb); // Held at the internal size after the shading rates were laid out for the smaller part.
+		}
 		const Size2i render_size = rb->get_render_size();
 		const Size2i prev_render_size = rb->get_prev_render_size();
 		const Vector2 prev_scale = (prev_render_size.x > 0 && prev_render_size.y > 0 && prev_render_size != screen_size) ? Vector2(prev_render_size) / Vector2(screen_size) : Vector2(1, 1);
