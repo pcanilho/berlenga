@@ -3290,6 +3290,17 @@ void SceneShaderData::set_code(const String &p_code) {
 	MaterialStorage::get_singleton()->shaders.scene_shader.version_set_code(version, gen_code.code, gen_code.uniforms, gen_code.stage_globals[ShaderCompiler::STAGE_VERTEX], gen_code.stage_globals[ShaderCompiler::STAGE_FRAGMENT], gen_code.defines, texture_uniform_data);
 	ERR_FAIL_COND(!MaterialStorage::get_singleton()->shaders.scene_shader.version_is_valid(version));
 
+	// Precheck (tools/precheck.sh): the motion vector pass runs only for an XR runtime that asks for one, on a driver with
+	// 22 vertex attributes, so nothing else would notice that it no longer compiles (issue #692).
+	static const bool check_motion_vectors = OS::get_singleton()->has_environment("BERLENGA_GLES3_CHECK_MOTION_VECTORS");
+	if (check_motion_vectors) {
+		const uint64_t specialization = SceneShaderGLES3::RENDER_MOTION_VECTORS | SceneShaderGLES3::DISABLE_FOG | SceneShaderGLES3::DISABLE_LIGHT_DIRECTIONAL |
+				SceneShaderGLES3::DISABLE_LIGHTMAP | SceneShaderGLES3::DISABLE_LIGHT_OMNI | SceneShaderGLES3::DISABLE_LIGHT_SPOT;
+		for (SceneShaderGLES3::ShaderVariant variant : { SceneShaderGLES3::MODE_COLOR, SceneShaderGLES3::MODE_COLOR_INSTANCING }) {
+			MaterialStorage::get_singleton()->shaders.scene_shader.version_check_stages(version, variant, specialization);
+		}
+	}
+
 	ubo_size = gen_code.uniform_total_size;
 	ubo_offsets = gen_code.uniform_offsets;
 	texture_uniforms = gen_code.texture_uniforms;
