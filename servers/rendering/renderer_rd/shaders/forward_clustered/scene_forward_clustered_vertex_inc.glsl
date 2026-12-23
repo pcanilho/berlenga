@@ -794,7 +794,7 @@ void vertex_stage_main() {
 	uint visibility_key = 0u;
 #endif
 	uint draw_instance = draw_call.instance_index;
-#ifdef SHADOW_VIEWS_USED
+#if defined(MODE_RENDER_DEPTH) && !defined(MODE_DUAL_PARABOLOID) && !defined(VS_IN_FRAGMENT)
 	uint listed_record = 0u;
 	const bool shadow_records = sc_shadow_views() && shadow_views.records.x != 0u;
 	if (sc_shadow_views()) {
@@ -846,7 +846,7 @@ void vertex_stage_main() {
 		}
 	}
 	uint instance_index = draw_instance;
-#ifdef SHADOW_VIEWS_USED
+#if defined(MODE_RENDER_DEPTH) && !defined(MODE_DUAL_PARABOLOID) && !defined(VS_IN_FRAGMENT)
 	if (!sc_multimesh() && !shadow_records) {
 #else
 	if (!sc_multimesh()) {
