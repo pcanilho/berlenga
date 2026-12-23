@@ -541,6 +541,8 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	# Lavapipe moves none by itself (no BLAS gets smaller): RD_BLAS_COMPACTION_MOVE_ALL forces it. Any error fails.
 	# 23 Dec: mesh parts under MultiMesh records keep slots (parts), and a mesh edited in place (mixed) or a cage that lands
 	# (cages) writes only its own slots again.
+	# parts also holds a plant traced as one BLAS (merge_plant_parts, on) against an instance a part (off): exactly, and
+	# resting and swaying plants must both have been.
 	# rest: grass tiles at rest, each as one BLAS against an instance a blade (grass_patches). A blade edge may round to the
 	# other side of a ray; more than that is a fault, and so is a run that made no patch.
 	# walk: the same tiles with blades that turn to the camera, which walks past them. 23 Dec: every step replaced every
@@ -556,7 +558,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 		for scene in mixed cages parts rest walk; do
 			compare=""; [ $slots = on ] && compare="--compare=$OUT/smoke_persistent_${scene}_off.png"
 			timeout 900 env VK_ICD_FILENAMES=$ICD RD_BLAS_COMPACTION_MOVE_ALL=1 BERLENGA_TLAS_CPU_STATS=10 xvfb-run -a "$GODOT" --path docs/bench/persistent_mm --audio-driver Dummy --rendering-driver vulkan --fixed-fps 30 --resolution 160x90 -- \
-				--scene=$scene $([[ $scene = rest || $scene = walk ]] && echo --patches=$slots || echo --slots=$slots) --out="$OUT/smoke_persistent_${scene}_$slots.png" $compare > "$OUT/smoke_persistent_${scene}_$slots.log" 2>&1 &
+				--scene=$scene $([[ $scene = rest || $scene = walk ]] && echo --patches=$slots || echo --slots=$slots) $([ $scene = parts ] && echo --plants=$slots) --out="$OUT/smoke_persistent_${scene}_$slots.png" $compare > "$OUT/smoke_persistent_${scene}_$slots.log" 2>&1 &
 			pids="$pids $!"
 		done
 		wait $pids
@@ -571,6 +573,9 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 			if ! echo "$walked" | grep -qE 'baked [1-9]' || echo "$walked" | grep -qvE 'tiles [1-9][0-9]* with [0-9]+ blades as one instance each, tiles 0 with 0 blades'; then
 				echo "$walked" | head -3; p_fail="$p_fail walk:blade by blade"
 			fi
+		fi
+		if [ $scene = parts ] && ! grep -qE '^RT_PLANT_BLAS a frame: [1-9][0-9]* entries \([1-9]' "$OUT/smoke_persistent_parts_on.log"; then
+			p_fail="$p_fail parts:no plant as one BLAS"
 		fi
 		if [ $scene = rest ] || [ $scene = walk ]; then
 			px=$(echo "$line" | grep -oE '[0-9]+$')

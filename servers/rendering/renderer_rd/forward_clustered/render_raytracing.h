@@ -1369,6 +1369,10 @@ struct RTMergedMMEntry {
 	uint32_t motion_frame = UINT32_MAX; // Frame prev_pos_buffer was baked for; stale on any other frame.
 
 	RID blas;
+	RD::AccelerationStructureGeometry blas_geometry; // What blas was created over: a plant's one BLAS takes it too (RenderRaytracing::PlantBlas).
+	BitField<RD::AccelerationStructureFlagBits> blas_flags = 0;
+	uint64_t bake_serial = 0; // Another one with every bake.
+	bool blas_behind = false; // The last bakes went to its plant's BLAS alone: built before it is traced again.
 	uint32_t last_mm_count = 0;
 	uint32_t last_surface_counter = 0;
 	bool last_has_rest = false; // The merged buffer holds a rest block (RTMergeBakeInputs::has_rest).
@@ -2827,7 +2831,7 @@ private:
 	// Persistent instance slots (render_raytracing_persistent.h).
 	bool _persistent_wanted(const RenderDataRD *p_render_data) const;
 	void _persistent_open(RTViewportState *p_state, const RenderDataRD *p_render_data, const RTPlanContext &p_ctx);
-	void _persistent_finish(RTViewportState *p_state);
+	void _persistent_finish(RTViewportState *p_state, LocalVector<RID> &r_dirty_blas_list, LocalVector<RID> &r_dirty_blas_update_list);
 	void _persistent_queue_jobs(RTPersistentInstances &p);
 	void _persistent_queue_cage_jobs(RTPersistentInstances &p);
 	void _persistent_free(RTViewportState *p_state);
@@ -3064,6 +3068,49 @@ private:
 	};
 	RTInstanceArrays tlas_instances;
 	RTInstanceArrays tlas_transparent_instances;
+
+	// One BLAS a plant (rendering/pathtracing/merge_plant_parts; docs/ideas/plant-one-blas.md): the parts of a plant drawn
+	// as mesh parts under MultiMesh records (RenderingServer.mesh_set_parts) as the geometries of one BLAS, under one TLAS
+	// instance, instead of an instance a part whose boxes all span the plant. Its rows follow each other, one a geometry,
+	// as the hit shaders index them. Resting plants with the same parts at the same levels share one. The captured plants
+	// of a MultiMesh, whose parts hold one capture each of them all, get one too, updated in place of its parts' BLASes.
+	struct PlantBlas {
+		RID blas;
+		LocalVector<RID> parts; // The parts' entries in merged_mm_pool, one a geometry, and the bakes it was built from.
+		LocalVector<uint64_t> serials;
+		LocalVector<RID> part_blas; // The parts' own: another one is another structure.
+		bool captured = false;
+		uint64_t triangles = 0;
+		uint64_t rebuild_triangles = 0; // Captured: of the parts the scheduler wanted rebuilt, not refitted, since its last build.
+		uint32_t last_used_frame = 0;
+		uint32_t built_frame = 0;
+	};
+	// A part's entry this frame, outside the slots (those are RTPersistentInstances::parts).
+	struct PlantPart {
+		uint32_t group = 0; // The plant mesh's instance: its parts share it (GeometryInstance::set_assembly_group()).
+		uint32_t record = 0; // Its owner record: the plant. UINT32_MAX: a capture of all the group's captured ones.
+		RID merged;
+		uint32_t tlas = 0;
+		uint32_t row = 0;
+		bool alone = false; // Traced by its own entry only.
+		uint64_t coverage_owner = 0; // The owner MultiMesh its pixels are counted for (coverage_register()); 0: none.
+		const RecordSplit *coverage_records = nullptr; // Of a capture: its owner records, and the copies of one.
+		uint32_t coverage_divisor = UINT32_MAX;
+	};
+	struct PlantRun; // In render_raytracing.cpp.
+	HashMap<uint64_t, PlantBlas> plant_blas;
+	LocalVector<PlantPart> plant_parts;
+	uint64_t merged_bake_serial = 0; // RTMergedMMEntry::bake_serial.
+	uint64_t static_bake_serial = 0; // Another one with every bake of a merged entry that isn't a capture,
+	uint64_t plant_blas_serial = 0; // and its value when plant_blas was last held against it.
+	uint32_t plant_instances_saved = 0; // This view's: part entries left out of the TLAS, less the plants' own.
+	uint64_t plant_blas_triangles = 0; // Queued to build this frame.
+	uint32_t plant_blas_frame = UINT32_MAX;
+	uint64_t plant_blas_stats[6] = {}; // Entries and parts entered as one, parts left as they were; triangles built; of the entries, captures; triangles refitted.
+	void _sweep_plant_blas();
+	void _drop_plant_blas(bool p_this_frame_only);
+	PlantBlas *_plant_blas_for(const PlantRun *p_run, uint32_t p_count, LocalVector<RID> &r_dirty_blas_list, LocalVector<RID> &r_dirty_blas_update_list, bool &r_waits);
+	void _merge_plant_parts(RTViewportState *p_state, LocalVector<RID> &r_dirty_blas_list, LocalVector<RID> &r_dirty_blas_update_list);
 
 	// Decal volumes. Every instance shares one AABB BLAS spanning the decal's uv_local box.
 	RID decal_box_aabb_buffer;

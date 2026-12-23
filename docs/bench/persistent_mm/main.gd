@@ -6,8 +6,8 @@ extends Node3D
 #                   edited in place at the end.
 #                   cages: the only copies are tet-caged (a grove behind the camera, its shadows in view), so the slots
 #                   hold cage jobs alone; another plant's cage lands later
-#                   parts: tiles of plants drawn as parts under MultiMesh records (ArrayMesh.parts), with levels of detail
-#                   and far planes, half of them swaying. The camera goes from far to near and back, a leaf material is
+#                   parts: tiles of plants drawn as five parts under MultiMesh records (ArrayMesh.parts), with levels of
+#                   detail and far planes, half of them swaying. The camera goes from far to near and back, a leaf material is
 #                   edited: four stills side by side.
 #                   rest: tiles of blades with rest variants (rt_vertex_rest_variants), the far ones resting. One is walked
 #                   through (its blades drop over ten frames), one is hidden and shown, one is moved and one mirrored, the
@@ -17,6 +17,8 @@ extends Node3D
 #                   stills, before and after. Between "walking" and "walked" every tile must stay one BLAS
 #                   (BERLENGA_TLAS_CPU_STATS, RT_GRASS_PATCHES).
 #   --patches=on|off  rest, walk: rendering/pathtracing/grass_patches
+#   --plants=on|off|switch  parts: rendering/pathtracing/merge_plant_parts; switch: off and on again every 3 frames
+#   --dolly         parts: the camera walks from far to near and back, a step a frame, instead of jumping
 #   --tiles=N       parts: tiles of each kind (default 6); hundreds, with BERLENGA_FRAME_CPU_STATS, to time them
 #   --lod=off       parts: no levels of detail and no far planes, as rendering/pathtracing/mesh_lod is by default
 #   --slots=on|off  rendering/pathtracing/persistent_instances
@@ -52,6 +54,8 @@ var camera := Camera3D.new()
 var world := WorldEnvironment.new()
 var tiles := 6
 var lod := true
+var switch_plants := false
+var dolly := false
 var edited_mesh := ArrayMesh.new()
 var shots: Array[Image] = []
 var rest_tiles: Array[MultiMeshInstance3D] = []
@@ -64,6 +68,10 @@ func _init() -> void:
 		if a.begins_with("--scene="): scene = a.substr(8)
 		elif a.begins_with("--slots="): ProjectSettings.set_setting("rendering/pathtracing/persistent_instances", a.substr(8) != "off")
 		elif a.begins_with("--patches="): ProjectSettings.set_setting("rendering/pathtracing/grass_patches", a.substr(10) != "off")
+		elif a.begins_with("--plants="):
+			ProjectSettings.set_setting("rendering/pathtracing/merge_plant_parts", a.substr(9) != "off")
+			switch_plants = a.substr(9) == "switch"
+		elif a == "--dolly": dolly = true
 		elif a == "--lod=off": lod = false
 		elif a.begins_with("--tiles="): tiles = a.substr(8).to_int()
 		elif a.begins_with("--out="): out = a.substr(6)
@@ -250,21 +258,27 @@ void fragment() { ALBEDO = col * (0.5 + tint); }""" % [["rt_vertex_static", "rt_
 		var m := ShaderMaterial.new()
 		m.shader = sh
 		mats.push_back(m)
-		var leaves := MultiMesh.new()
-		leaves.transform_format = MultiMesh.TRANSFORM_3D
-		leaves.use_custom_data = true
-		var leaf_mesh: ArrayMesh = leaf.duplicate()
-		leaf_mesh.surface_set_material(0, m)
-		leaves.mesh = leaf_mesh
-		leaves.instance_count = 14
-		for i in 14:
-			leaves.set_instance_transform(i, Transform3D(Basis(Vector3.UP, rng.randf() * TAU), Vector3(rng.randf_range(-0.45, 0.45), rng.randf_range(0.6, 1.8), rng.randf_range(-0.45, 0.45))))
-			leaves.set_instance_custom_data(i, Color(rng.randf(), rng.randf(), rng.randf(), 1.0))
-		RenderingServer.multimesh_set_rt_merged(leaves.get_rid(), true) # As the plant generators' parts, on any device.
+		# Three kinds of leaf and two of twig: a plant's parts span one box, and its leaves share a material, as its twigs do.
+		var plant_parts: Array[MultiMesh] = []
+		for part in 5:
+			var twig := part >= 3
+			var leaves := MultiMesh.new()
+			leaves.transform_format = MultiMesh.TRANSFORM_3D
+			leaves.use_custom_data = true
+			var leaf_mesh: ArrayMesh = leaf.duplicate()
+			leaf_mesh.surface_set_material(0, bark if twig else m)
+			leaves.mesh = leaf_mesh
+			leaves.instance_count = 6 + part
+			for i in leaves.instance_count:
+				var shape := Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(0.15, 1.2, 0.15) if twig else Vector3.ONE * (1.0 - 0.2 * part))
+				leaves.set_instance_transform(i, Transform3D(shape, Vector3(rng.randf_range(-0.45, 0.45), rng.randf_range(0.6, 1.8), rng.randf_range(-0.45, 0.45))))
+				leaves.set_instance_custom_data(i, Color(rng.randf(), rng.randf(), rng.randf(), 1.0))
+			RenderingServer.multimesh_set_rt_merged(leaves.get_rid(), true) # As the plant generators' parts, on any device.
+			plant_parts.push_back(leaves)
 		var plant := ArrayMesh.new()
 		plant.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, trunk.get_mesh_arrays())
 		plant.surface_set_material(0, bark)
-		plant.parts = [leaves]
+		plant.parts = plant_parts
 		plant.parts_thinning = 0.75
 		var far: ArrayMesh = ArrayMesh.new()
 		far.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, planes.get_mesh_arrays())
@@ -482,6 +496,10 @@ func _process(_delta: float) -> void:
 			shots[-1].convert(Image.FORMAT_RGB8)
 		_walk_step()
 	if scene == "parts":
+		if switch_plants:
+			ProjectSettings.set_setting("rendering/pathtracing/merge_plant_parts", (n / 3) % 2 == 0)
+		if dolly:
+			camera.position.z = lerpf(PARTS_FAR, PARTS_NEAR, pingpong(maxf(n - 20.0, 0.0), 16.0) / 16.0)
 		if n in PARTS_SHOTS:
 			await RenderingServer.frame_post_draw
 			shots.push_back(get_viewport().get_texture().get_image())
