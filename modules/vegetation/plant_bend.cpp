@@ -36,9 +36,121 @@
 #include "plant_generator.h"
 #include "scene/resources/multimesh.h"
 
+#include "core/os/os.h"
+#include "core/templates/local_vector.h"
 #include "scene/resources/material.h"
 #include "scene/resources/mesh.h"
 #include "servers/rendering/rendering_server.h"
+
+// What the bounds need of a surface's vertices, without its arrays: the renderer keeps those on the GPU only, and
+// reading them back waits for it (a valley streaming in new plants stopped for 45 such reads in one frame). A
+// vertex counts by four numbers, its bend weight, its distance from its organ's base, its card's length and its
+// distance from the root, and both bounds grow with each of them, so only vertices no other one matches in all four
+// can set a bound: a few of thousands (the Pareto front, found by Kung, Luccio and Preparata's sort and filter,
+// JACM 1975). The bounds from the front are the bounds from every vertex. Kept as metadata on the mesh, so it is
+// saved with it: per surface its vertex count, the number of vertices kept, then four floats each.
+struct SwayPoint {
+	float weight = 0.0f; // UV2.x
+	float reach = 0.0f; // From the organ's base (UV2.y), 0 for a vertex that does not bend.
+	float card = 0.0f; // From its leaf card's base (CUSTOM0), 0 off the cards.
+	float root = 0.0f; // From the mesh's origin.
+
+	bool operator<(const SwayPoint &p_other) const {
+		return weight != p_other.weight ? weight > p_other.weight : (reach != p_other.reach ? reach > p_other.reach : (card != p_other.card ? card > p_other.card : root > p_other.root));
+	}
+};
+
+static void _sway_front(const Array &p_arrays, LocalVector<SwayPoint> &r_front) {
+	const PackedVector3Array verts = p_arrays[Mesh::ARRAY_VERTEX];
+	const PackedVector2Array uv2 = p_arrays[Mesh::ARRAY_TEX_UV2];
+	const PackedFloat32Array custom0 = p_arrays[Mesh::ARRAY_CUSTOM0].get_type() == Variant::PACKED_FLOAT32_ARRAY ? PackedFloat32Array(p_arrays[Mesh::ARRAY_CUSTOM0]) : PackedFloat32Array();
+	const bool has_uv2 = uv2.size() == verts.size();
+	const bool has_cards = custom0.size() == verts.size() * 4;
+	LocalVector<SwayPoint> points;
+	points.resize(verts.size());
+	for (int i = 0; i < verts.size(); i++) {
+		SwayPoint &p = points[i];
+		p.weight = has_uv2 ? CLAMP(uv2[i].x, 0.0f, 1.0f) : 0.0f;
+		if (has_cards && custom0[i * 4 + 3] >= 1.0f) {
+			p.card = verts[i].distance_to(Vector3(custom0[i * 4], custom0[i * 4 + 1], custom0[i * 4 + 2]));
+		}
+		if (p.weight > 0.0f) {
+			// The organ's base (the shader's pivot from UV2.y).
+			const float turns = Math::floor(uv2[i].y);
+			const float dist = (uv2[i].y - turns) * 2.0f;
+			const float ha = (turns + 0.5f) / 1024.0f * float(Math::TAU);
+			p.reach = verts[i].distance_to(Vector3(Math::cos(ha) * dist, 0.0f, Math::sin(ha) * dist));
+		}
+		p.root = verts[i].length();
+	}
+	points.sort();
+	r_front.clear();
+	for (const SwayPoint &p : points) {
+		// Everything kept has at least this weight already.
+		bool matched = false;
+		for (const SwayPoint &k : r_front) {
+			if (k.reach >= p.reach && k.card >= p.card && k.root >= p.root) {
+				matched = true;
+				break;
+			}
+		}
+		if (!matched) {
+			r_front.push_back(p);
+		}
+	}
+}
+
+void PlantGenerator::prime_sway(const Ref<Mesh> &p_mesh, const TypedArray<Array> *p_arrays) {
+	ERR_FAIL_COND(p_mesh.is_null());
+	PackedFloat32Array packed;
+	for (int s = 0; s < p_mesh->get_surface_count(); s++) {
+		LocalVector<SwayPoint> front;
+		_sway_front(p_arrays && s < p_arrays->size() ? Array((*p_arrays)[s]) : p_mesh->surface_get_arrays(s), front);
+		packed.push_back(p_mesh->surface_get_array_len(s));
+		packed.push_back(front.size());
+		for (const SwayPoint &p : front) {
+			packed.push_back(p.weight);
+			packed.push_back(p.reach);
+			packed.push_back(p.card);
+			packed.push_back(p.root);
+		}
+	}
+	p_mesh->set_meta(SNAME("plant_sway_front"), packed);
+}
+
+// The mesh's fronts, one per surface: its metadata, or its arrays read back once where it has none or its surfaces have
+// changed since.
+static void _sway_fronts(const Ref<Mesh> &p_mesh, LocalVector<LocalVector<SwayPoint>> &r_fronts) {
+	auto unpack = [&]() {
+		r_fronts.clear();
+		const PackedFloat32Array packed = p_mesh->get_meta(SNAME("plant_sway_front"), PackedFloat32Array());
+		int at = 0;
+		for (int s = 0; s < p_mesh->get_surface_count(); s++) {
+			if (at + 2 > packed.size() || int(packed[at]) != p_mesh->surface_get_array_len(s) || packed[at + 1] < 0.0f || at + 2 + int(packed[at + 1]) * 4 > packed.size()) {
+				return false;
+			}
+			LocalVector<SwayPoint> front;
+			front.resize(int(packed[at + 1]));
+			at += 2;
+			for (SwayPoint &p : front) {
+				p.weight = packed[at];
+				p.reach = packed[at + 1];
+				p.card = packed[at + 2];
+				p.root = packed[at + 3];
+				at += 4;
+			}
+			r_fronts.push_back(std::move(front));
+		}
+		return at == packed.size();
+	};
+	if (!unpack()) {
+		if (OS::get_singleton()->is_stdout_verbose()) {
+			print_line(vformat("PlantGenerator: read back %s (%s) for its bend bounds.", p_mesh->get_name(), p_mesh->get_path()));
+		}
+		PlantGenerator::prime_sway(p_mesh);
+		unpack();
+	}
+}
 
 Dictionary PlantGenerator::get_bend_bounds(const Ref<Mesh> &p_mesh, float p_wind_speed) {
 	Dictionary out;
@@ -51,6 +163,8 @@ Dictionary PlantGenerator::get_bend_bounds(const Ref<Mesh> &p_mesh, float p_wind
 	float angle_max = 0.0f;
 	float offset_max = 0.0f;
 	float reach_max = 0.0f;
+	LocalVector<LocalVector<SwayPoint>> fronts;
+	_sway_fronts(p_mesh, fronts);
 	for (int s = 0; s < p_mesh->get_surface_count(); s++) {
 		float wind_bend = 0.0021f;
 		float wind_lin = 0.0f;
@@ -103,39 +217,20 @@ Dictionary PlantGenerator::get_bend_bounds(const Ref<Mesh> &p_mesh, float p_wind
 		// The leaf cards' own turn about their base (cap: the strongest spray swing, 0.25, plus the flutter).
 		const float spray = cap ? 0.25f : MIN(0.1f * Math::pow(u / 6.0f, 11.0f / 6.0f), 0.25f);
 		const float card_turn = (cap || u > 0.3f) ? spray + 0.1f + float(Math::PI) * 0.25f * (cap ? 1.0f : CLAMP((u - 1.35f) / (1.35f * 0.3f), 0.0f, 1.0f)) : 0.0f;
-		const Array arrays = p_mesh->surface_get_arrays(s);
-		const PackedVector3Array verts = arrays[Mesh::ARRAY_VERTEX];
-		const PackedVector2Array uv2 = arrays[Mesh::ARRAY_TEX_UV2];
-		const PackedFloat32Array custom0 = arrays[Mesh::ARRAY_CUSTOM0].get_type() == Variant::PACKED_FLOAT32_ARRAY ? PackedFloat32Array(arrays[Mesh::ARRAY_CUSTOM0]) : PackedFloat32Array();
-		const bool has_uv2 = uv2.size() == verts.size();
-		const bool has_cards = custom0.size() == verts.size() * 4;
-		for (int i = 0; i < verts.size(); i++) {
-			const float w = rigid ? rigid_weight : (has_uv2 ? CLAMP(uv2[i].x, 0.0f, 1.0f) : 0.0f);
+		for (const SwayPoint &p : fronts[s]) {
+			const float w = rigid ? rigid_weight : p.weight;
 			if (w <= 0.0f) {
 				continue;
 			}
+			const float a = angle * w;
+			angle_max = MAX(angle_max, a);
 			if (rigid) {
-				const float r = verts[i].length();
-				const float a = angle * w;
-				angle_max = MAX(angle_max, a);
-				offset_max = MAX(offset_max, 2.0f * r * Math::sin(0.5f * a));
-				reach_max = MAX(reach_max, r);
+				offset_max = MAX(offset_max, 2.0f * p.root * Math::sin(0.5f * a));
+				reach_max = MAX(reach_max, p.root);
 				continue;
 			}
-			// The organ's base (the shader's pivot from UV2.y).
-			const float turns = Math::floor(uv2[i].y);
-			const float dist = (uv2[i].y - turns) * 2.0f;
-			const float ha = (turns + 0.5f) / 1024.0f * float(Math::TAU);
-			const Vector3 pivot(Math::cos(ha) * dist, 0.0f, Math::sin(ha) * dist);
-			float r_card = 0.0f;
-			if (has_cards && custom0[i * 4 + 3] >= 1.0f) {
-				r_card = verts[i].distance_to(Vector3(custom0[i * 4], custom0[i * 4 + 1], custom0[i * 4 + 2]));
-			}
-			const float r = verts[i].distance_to(pivot) + r_card;
-			const float a = angle * w;
-			const float move = 2.0f * r * Math::sin(0.5f * a) + r_card * card_turn;
-			angle_max = MAX(angle_max, a);
-			offset_max = MAX(offset_max, move);
+			const float r = p.reach + p.card;
+			offset_max = MAX(offset_max, 2.0f * r * Math::sin(0.5f * a) + p.card * card_turn);
 			reach_max = MAX(reach_max, r);
 		}
 	}
@@ -213,6 +308,8 @@ float PlantGenerator::get_displacement_bound(const Ref<Mesh> &p_mesh) {
 	static constexpr float PRESS_ANGLE = 1.3f; // plant_pose()'s cap on the main bend
 	const float card_turn = 0.25f + 0.1f + float(Math::PI) * 0.25f; // spray swing, flutter bend and twist at their caps
 	float bound = 0.0f;
+	LocalVector<LocalVector<SwayPoint>> fronts;
+	_sway_fronts(p_mesh, fronts);
 	for (int s = 0; s < p_mesh->get_surface_count(); s++) {
 		bool rigid = false;
 		float rigid_weight = 0.6f;
@@ -228,36 +325,22 @@ float PlantGenerator::get_displacement_bound(const Ref<Mesh> &p_mesh) {
 				rigid_weight = rw;
 			}
 		}
-		const Array arrays = p_mesh->surface_get_arrays(s);
-		const PackedVector3Array verts = arrays[Mesh::ARRAY_VERTEX];
-		const PackedVector2Array uv2 = arrays[Mesh::ARRAY_TEX_UV2];
-		const PackedFloat32Array custom0 = arrays[Mesh::ARRAY_CUSTOM0].get_type() == Variant::PACKED_FLOAT32_ARRAY ? PackedFloat32Array(arrays[Mesh::ARRAY_CUSTOM0]) : PackedFloat32Array();
-		const bool has_uv2 = uv2.size() == verts.size();
-		const bool has_cards = custom0.size() == verts.size() * 4;
-		for (int i = 0; i < verts.size(); i++) {
-			const float w = rigid ? rigid_weight : (has_uv2 ? CLAMP(uv2[i].x, 0.0f, 1.0f) : 0.0f);
-			float r_card = 0.0f;
-			if (has_cards && custom0[i * 4 + 3] >= 1.0f) {
-				r_card = verts[i].distance_to(Vector3(custom0[i * 4], custom0[i * 4 + 1], custom0[i * 4 + 2]));
-			}
-			const float grown = card_reduction ? CARD_GROWTH * r_card : 0.0f;
+		for (const SwayPoint &p : fronts[s]) {
+			const float w = rigid ? rigid_weight : p.weight;
+			const float grown = card_reduction ? CARD_GROWTH * p.card : 0.0f;
 			float move = grown;
 			if (w > 0.0f) {
 				float r = 0.0f;
 				if (rigid) {
-					r = verts[i].length() + grown;
+					r = p.root + grown;
 				} else {
-					const float turns = Math::floor(uv2[i].y);
-					const float dist = (uv2[i].y - turns) * 2.0f;
-					const float ha = (turns + 0.5f) / 1024.0f * float(Math::TAU);
-					const Vector3 pivot(Math::cos(ha) * dist, 0.0f, Math::sin(ha) * dist);
-					r = verts[i].distance_to(pivot) + r_card + grown;
-					move += (r_card + grown) * card_turn + 0.006f * w;
+					r = p.reach + p.card + grown;
+					move += (p.card + grown) * card_turn + 0.006f * w;
 				}
 				move += 2.0f * r * Math::sin(0.5f * PRESS_ANGLE * w);
 			}
 			// The far scale multiplies the posed vertex, at most |v| + move from the root.
-			bound = MAX(bound, move + FAR_GROWTH * (verts[i].length() + move));
+			bound = MAX(bound, move + FAR_GROWTH * (p.root + move));
 		}
 	}
 	return bound;
