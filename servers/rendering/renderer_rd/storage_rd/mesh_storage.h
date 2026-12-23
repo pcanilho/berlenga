@@ -117,7 +117,6 @@ public:
 		uint32_t card_clusters = 0;
 	};
 
-
 	enum DefaultRDBuffer {
 		DEFAULT_RD_BUFFER_VERTEX,
 		DEFAULT_RD_BUFFER_NORMAL,
@@ -1515,6 +1514,17 @@ public:
 		}
 		_multimesh_make_local(mm);
 		return mm->data_cache.is_empty() ? nullptr : mm->data_cache.ptr();
+	}
+
+	_FORCE_INLINE_ bool multimesh_is_animated(RID p_multimesh) const {
+		const MultiMesh *mm = multimesh_owner.get_or_null(p_multimesh);
+		return mm && mm->animation;
+	}
+
+	// Baked bone animation whose clock runs: every frame differs, as with a shader that uses TIME.
+	_FORCE_INLINE_ bool multimesh_is_animation_playing(RID p_multimesh) const {
+		const MultiMesh *mm = multimesh_owner.get_or_null(p_multimesh);
+		return mm && mm->animation && mm->animation->speed != 0.0f && mm->animation->instance_count > 0;
 	}
 
 	_FORCE_INLINE_ uint32_t multimesh_bones_per_instance(RID p_multimesh) const {

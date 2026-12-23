@@ -16,7 +16,15 @@
 		    mm.set_animated_instance(i, Transform3D(Basis(), Vector3(i % 25, 0, i / 25)), baked.find_clip("walk"), randf() * 2.0)
 		$Crowd.multimesh = mm
 		[/codeblock]
-		Bake clips that play in place: root motion is not stored, move the instance's transform instead. Up to 4 weights per vertex are used.
+		Clips play in place. If the player has an [member AnimationMixer.root_motion_track], the bake also keeps where that track moves the character, and [method MultiMesh.apply_root_motion] walks the instances by it:
+		[codeblock]
+		var last_time = mm.animation_time
+		func _process(_delta):
+		    mm.apply_root_motion(last_time, mm.animation_time)
+		    last_time = mm.animation_time
+		[/codeblock]
+		The import of a 3D scene can bake it too: in the [b]Advanced Import Settings[/b] dialog, select the skinned mesh's node and turn on [b]Crowd Animation > Bake[/b]. It bakes the scene's animations, or those of an animation library made for the same skeleton, to a file of their own on every import.
+		Up to 4 weights per vertex are used.
 	</description>
 	<tutorials>
 	</tutorials>
@@ -26,9 +34,9 @@
 			<param index="0" name="mesh_instance" type="MeshInstance3D" />
 			<param index="1" name="player" type="AnimationPlayer" />
 			<param index="2" name="clips" type="PackedStringArray" />
-			<param index="3" name="fps" type="float" default="30.0" />
+			<param index="3" name="fps" type="float" default="60.0" />
 			<description>
-				Bakes the named animations of [param player] as they pose the skeleton of [param mesh_instance], [param fps] frames per second. The [MeshInstance3D] must be in the scene tree. Each frame stores, per bind of the mesh's [Skin] (or per bone with no skin), the matrix Godot's skinning applies, in the mesh's own space, so a live skeleton playing the same clip at a baked frame shows the same pose. Looping clips take [code]round(length * fps)[/code] frames and wrap from the last to the first; ping-pong clips are baked forward then backward, twice as many frames; other clips take one more, ending on the clip's last pose. Also fills [member bounds]. No blend times, method calls or audio of the player take part, and an inactive player is turned on for the bake; afterwards it goes back to what it was playing.
+				Bakes the named animations of [param player] as they pose the skeleton of [param mesh_instance], [param fps] frames per second. Between frames, the pose follows a Catmull-Rom curve through the four nearest ones; a rate of [code]30[/code] halves the memory and shows only close up. Each frame stores, per bind of the mesh's [Skin] (or per bone with no skin), the matrix Godot's skinning applies, in the mesh's own space, so a live skeleton playing the same clip at a baked frame shows the same pose. Looping clips take [code]round(length * fps)[/code] frames and wrap from the last to the first; ping-pong clips are baked forward then backward, twice as many frames; other clips take one more, ending on the clip's last pose. Also fills [member bounds], and [member root_motion] if [param player] has an [member AnimationMixer.root_motion_track] (a bone of the mesh's skeleton, or a [Node3D]). No blend times, method calls or audio of the player take part, and an inactive player is turned on for the bake; afterwards it goes back to what it was playing.
 			</description>
 		</method>
 		<method name="find_clip" qualifiers="const">
@@ -65,6 +73,21 @@
 				Returns the number of baked frames over all clips.
 			</description>
 		</method>
+		<method name="get_root_motion_delta" qualifiers="const">
+			<return type="Transform3D" />
+			<param index="0" name="clip" type="int" />
+			<param index="1" name="from" type="float" />
+			<param index="2" name="to" type="float" />
+			<description>
+				Returns how the character moves while [param clip] plays from the playback time [param from] to [param to], in seconds, relative to where it is at [param from]: [code]transform * delta[/code] is its new placement. Whole cycles of a looping clip in between count, and [param to] can be the earlier time. The identity with no [member root_motion].
+			</description>
+		</method>
+		<method name="has_root_motion" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] if the bake holds root motion.
+			</description>
+		</method>
 		<method name="is_clip_looping" qualifiers="const">
 			<return type="bool" />
 			<param index="0" name="clip" type="int" />
@@ -88,6 +111,9 @@
 		</member>
 		<member name="frames" type="PackedFloat32Array" setter="set_frames" getter="get_frames" default="PackedFloat32Array()">
 			Twelve floats per bone per frame: the three rows of the bone's 3x4 skin matrix (basis row, then origin).
+		</member>
+		<member name="root_motion" type="PackedFloat32Array" setter="set_root_motion" getter="get_root_motion" default="PackedFloat32Array()">
+			Seven floats per frame, position and rotation quaternion of the character in the mesh's space. Each clip has one more than its frames: where its last frame leads to. Empty with no root motion.
 		</member>
 	</members>
 </class>
