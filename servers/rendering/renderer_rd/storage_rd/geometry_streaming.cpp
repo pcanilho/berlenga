@@ -18,6 +18,7 @@
 
 #include "geometry_streaming.h"
 
+#include "core/config/project_settings.h"
 #include "core/io/dir_access.h"
 #include "core/os/os.h"
 
@@ -36,7 +37,14 @@ const uint8_t *GeometryStreaming::_page_source(void *p_self, uint32_t p_surface,
 	return s->pages.pages[p_page].ptr();
 }
 
-// A page's header, group table and cluster table: what the host needs of a page once its bytes are on the device.
+// Whether the host decodes quantized positions for CLAS builds: it writes the records itself, or checks the GPU's.
+static bool _host_reads_positions() {
+	static const bool reads = !bool(GLOBAL_GET("rendering/streaming/gpu_page_clas_records")) || OS::get_singleton()->has_environment("BERLENGA_PAGE_CLAS_RECORDS_VERIFY");
+	return reads;
+}
+
+// A page's header, group table and cluster table: what the host needs of a page once its bytes are on the device. A
+// quantized page's position blocks too where the host decodes them (GeometryPageBuilder::read_quantized_positions()).
 static Vector<uint8_t> _page_directory(const uint8_t *p_page, uint32_t p_size) {
 	using B = GeometryPageBuilder;
 	if (p_page == nullptr || p_size < sizeof(B::PageHeader)) {
@@ -44,7 +52,16 @@ static Vector<uint8_t> _page_directory(const uint8_t *p_page, uint32_t p_size) {
 	}
 	B::PageHeader header;
 	memcpy(&header, p_page, sizeof(header));
-	const uint64_t end = uint64_t(header.clusters_offset) + uint64_t(header.cluster_count) * sizeof(B::PageCluster);
+	uint64_t end = uint64_t(header.clusters_offset) + uint64_t(header.cluster_count) * sizeof(B::PageCluster);
+	if (header.quantized == 1 && _host_reads_positions()) {
+		for (uint32_t s = 0; s < MIN(header.stream_count, uint32_t(B::MAX_STREAMS)); s++) {
+			if (header.stream_strides[s] == 0) {
+				// The stream runs to the next one, or to the indices.
+				end = MAX(end, uint64_t(s + 1 < header.stream_count ? header.stream_offsets[s + 1] : header.indices_offset));
+				break;
+			}
+		}
+	}
 	if (header.magic != B::MAGIC || end > p_size || uint64_t(header.groups_offset) + uint64_t(header.group_count) * sizeof(B::PageGroup) > p_size) {
 		return Vector<uint8_t>();
 	}
