@@ -111,17 +111,32 @@ colours mean other things) stay merged, which keeps their look exactly.
    mean length k (Han et al., "Frequency Domain Normal Map Filtering", SIGGRAPH 2007; kappa after Banerjee et al.
    2005, giving band 2 a factor 2 k^2 / (3 - k^2)), added as a correction to the exact cosine so k = 1 is the
    engine's Lambert; back light as the engine's; GGX specular with Toksvig's widened roughness.
-   **Sun in the crown** (23 Dec, HLOD's impostors of leafy kinds): the shadow map holds an impostor as one smooth
-   surface, so every leaf on a far crown's sunny side stood in full sun, while in a real crown the leaves in front
-   shade many of those behind. The bake now stores, per texel, the share of its visible leaves that no other leaf hides
-   from the sun, for every way the sun can stand: the crown is drawn into a depth map from each of 13 directions over
-   the sky (`CrownLight`, which the path tracer's leaf planes already use), each sample is tested against them, and the
-   13 shares are fitted by four coefficients linear in the direction, the usual size of a hemispherical basis (Habel and
+   **Sun in the crown** (23 Dec, HLOD's impostors of leafy kinds). The bake stores what each texel's visible leaves get
+   of the sun, for every way it can stand: the share no other leaf hides from it (`impostor_sun`), and that share with
+   each leaf weighed by its cosine to the sun, which is what a Lambert leaf reflects (`impostor_sun_facing`); the
+   difference passes through the leaves. The crown is drawn into a depth map from each of 13 directions over the sky
+   (`CrownLight`, which the path tracer's leaf planes already use), each sample is tested against them, and the 13
+   values are fitted by four coefficients linear in the direction, the usual size of a hemispherical basis (Habel and
    Wimmer, "Efficient Irradiance Normal Mapping", I3D 2010). Coefficients are linear, so mips are coverage-weighted
    means. Each of the atlas's views keeps the leaves seen from there, so a crown seen from the sun's side shows more lit
-   leaves than one seen across it, as real crowns do. `light()` takes the smaller of the shadow map's share and the
-   crown's for the sun, not their product: both hold the crown's own far side. A fourth atlas, `impostor_sun` (RGBA,
-   BC7), costs a third more impostor texture memory and three more samples a pixel. Solid kinds (rocks) have none.
+   leaves than one seen across it. Two more BC7 atlases and six samples a pixel. Solid kinds (rocks) have none.
+   With the crown's shade baked, nothing else may draw it again: its shadow caster stands where the light leaves the
+   crown's box (still casting on the ground and on what is behind), and render mode `screen_space_shadows_disabled`
+   keeps the screen's sun shadow march off a surface that is a mean of leaves, not a relief (it drew blocks on it).
+   Checked against one path-traced spruce under the sun alone, 12 suns (elevation 15, 35, 60 degrees; 0, 60, 120, 180
+   degrees from behind the camera), mean light over the crown:
+   | | path traced | mesh, raster | impostor before | impostor now |
+   | --- | --- | --- | --- | --- |
+   | sum of the 12 | 1 | 1.37 | 1.23 | 1.14 |
+   | sun behind the camera | 1 | 1.14 to 1.28 | 1.32 to 1.48 | 1.03 to 1.10 |
+   | sun 60 degrees aside | 1 | 1.39 to 1.54 | 1.11 to 1.17 | 1.24 to 1.45 |
+   | sun behind the tree | 1 | 1.60 to 1.82 | 0.65 to 0.78 | 0.18 to 0.56 |
+   With the sun behind the tree the crown is nearly black either way (a tenth of the light it has with the sun in
+   front); what is missing is the needles' glint at grazing angles, which four coefficients cannot hold.
+   Two faults showed on the way. Needle sprays cut by an alpha hash were baked as whole cards (the bake knew only the
+   alpha scissor), 14% too much cover; each overlapping card now also takes its own dither. And in `fragment()`
+   `MODEL_MATRIX` is the node's, not the MultiMesh copy's, so every turned or scaled copy took its normals, its depth
+   and its light in the wrong frame: the copy's axes come from `vertex()` now.
 2. **Per cell and kind, one `MultiMeshInstance3D`** of impostor quads on level 0's grid (Unreal's Instancing HLOD
    with an impostor mesh). Its begin is the level's distance, or later where the kind's frame needs it, plus the
    cell's half diagonal, so every instance is past its own switch. The originals hang on their kind's node by
