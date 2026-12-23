@@ -5692,11 +5692,12 @@ void RenderForwardClustered::_mm_receiver_masks_build(const RenderDataRD *p_rend
 		// either way (the filter, the normal offset and the caster's rounding to texels).
 		m[12] = half_x;
 		m[13] = half_y;
-		m[14] = rsd.soft_expand + half_x * 2.0 / 64.0;
-		m[15] = rsd.soft_expand + half_y * 2.0 / 64.0;
+		m[14] = rsd.soft_expand + rsd.receiver_grow + half_x * 2.0 / 64.0;
+		m[15] = rsd.soft_expand + rsd.receiver_grow + half_y * 2.0 / 64.0;
 		m[16] = rsd.receiver_near;
 		m[17] = rsd.receiver_far;
 		m[18] = transmittance_reach;
+		m[19] = rsd.receiver_move;
 		c.receiver_mask_owner.push_back(&rsd);
 	}
 	if (c.receiver_mask_owner.is_empty()) {
