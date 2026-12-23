@@ -745,6 +745,10 @@ void RenderRaytracing::initialize(RenderForwardClustered *p_owner) {
 			_rt_persistent_owner->_persistent_blas_freed(p_blas);
 		}
 	};
+	RTClusters::persistent_blas_freed = _rt_persistent_blas_freed;
+	RTClusters::persistent_blas_referenced = [](RID p_blas) {
+		return _rt_persistent_owner && _rt_persistent_owner->_persistent_blas_referenced(p_blas);
+	};
 	// Initialized eagerly: vertex captures resolve materials before build_tlas() runs prepare_frame().
 	bindless_block = memnew(BindlessBlock);
 	bindless_block->initialize(RD::get_singleton());
@@ -865,6 +869,8 @@ RenderRaytracing::~RenderRaytracing() {
 	if (_rt_persistent_owner == this) {
 		_rt_persistent_owner = nullptr;
 		_rt_persistent_blas_freed = nullptr;
+		RTClusters::persistent_blas_freed = nullptr;
+		RTClusters::persistent_blas_referenced = nullptr;
 	}
 
 	// Before the caches: a micromap's BLASes are its surface's and its mesh groups'.
@@ -2251,7 +2257,8 @@ RTSurfaceData *RenderRaytracing::process_surface_cached(
 			entry->cached_rid_version != mesh_version ||
 			entry->cached_counter != p_surface_invalidation_counter;
 
-	if (!needs_refresh && entry->ptr->blas.is_valid()) {
+	// RD frees a BLAS with the buffers it was built from: gone after rendering/streaming/release_mesh_buffers released them.
+	if (!needs_refresh && entry->ptr->blas.is_valid() && RD::get_singleton()->acceleration_structure_is_valid(entry->ptr->blas)) {
 		cache_hits++;
 		entry->last_used_frame = current_frame;
 		return entry->ptr;
@@ -2297,7 +2304,8 @@ RTSurfaceData *RenderRaytracing::process_surface_lod(
 		entry = &surface_lod_cache.insert(key, RTCacheEntry())->value;
 	}
 	const uint32_t current_frame = RSG::rasterizer->get_frame_number();
-	if (entry->ptr && entry->ptr->blas.is_valid() && entry->cached_rid_version == p_mesh_rid_version && entry->cached_counter == p_surface_invalidation_counter) {
+	if (entry->ptr && entry->ptr->blas.is_valid() && entry->cached_rid_version == p_mesh_rid_version && entry->cached_counter == p_surface_invalidation_counter &&
+			RD::get_singleton()->acceleration_structure_is_valid(entry->ptr->blas)) { // As above.
 		entry->last_used_frame = current_frame;
 		return entry->ptr;
 	}
@@ -2312,6 +2320,15 @@ RTSurfaceData *RenderRaytracing::process_surface_lod(
 	entry->cached_rid_version = p_mesh_rid_version;
 	entry->last_used_frame = current_frame;
 	return entry->ptr;
+}
+
+// Page-built levels coarsen with the page pool's pressure, as the raster's and the captured copies' cuts do
+// (GeometryStreaming::quality_scale()): a level whose pages never fit would leave its copies on a stand-in for good.
+// In steps of a quarter octave, rounded up, since every change writes the persistent slots again.
+float RenderRaytracing::_streamed_level_error_scale() const {
+	const GeometryStreaming *streaming = RendererRD::MeshStorage::get_singleton()->get_geometry_streaming();
+	const float scale = streaming ? streaming->quality_scale() : 1.0f;
+	return scale > 1.0f ? Math::pow(2.0f, Math::ceil(Math::log2(scale) * 4.0f - 0.01f) * 0.25f) : 1.0f;
 }
 
 // Cached cuts of a static surface's cluster LOD hierarchy (docs/ideas/cluster-blas-main.md step 5; RTX Mega Geometry's
@@ -2486,8 +2503,9 @@ RTSurfaceData *RenderRaytracing::process_surface_dag_level(
 			Vector<uint8_t> unused_table;
 			RendererRD::MeshStorage::get_singleton()->mesh_surface_get_cluster_dag(mesh_surface, dag_ib, dag_index_count, dag_16, unused_table);
 			entry->cluster_ptr = memnew(RTSurfaceData);
+			// Compressed positions (unorm16) can't be instantiated from; pages hold them as float3 for the CLAS and hits.
 			if (!dag_ib.is_valid() || !_fill_surface_blas_geometry(mesh_surface, RID(), dag_ib, false, entry->cluster_ptr, as_geom, 0, dag_index_count / 3) ||
-					(entry->cluster_ptr->geometry.flags & RT_GEOM_FLAG_COMPRESSED) || as_geom.geometry.triangles.vertex_format != RD::DATA_FORMAT_R32G32B32_SFLOAT ||
+					(!levels->streamed && ((entry->cluster_ptr->geometry.flags & RT_GEOM_FLAG_COMPRESSED) || as_geom.geometry.triangles.vertex_format != RD::DATA_FORMAT_R32G32B32_SFLOAT)) ||
 					entry->cluster_ptr->geometry.index_format != (dag_16 ? RT_INDEX_FORMAT_UINT16 : RT_INDEX_FORMAT_UINT32)) {
 				_free_dag_level_cluster(*entry);
 				entry->cluster_unsupported = true;
@@ -2538,6 +2556,7 @@ RTSurfaceData *RenderRaytracing::process_surface_dag_level(
 				return nullptr; // Only built levels stand in.
 			}
 			if (pending) {
+				dag_level_pending = true;
 				if (lod.streamed) {
 					// A streamed level still loading: the nearest coarser level that is built stands in (its pages
 					// are in), as Nanite and vk_lod_clusters draw what is resident.
@@ -2748,7 +2767,11 @@ void RenderRaytracing::_evict_surface_lods(uint32_t p_frame) {
 	}
 	expired.clear();
 	for (KeyValue<uint64_t, RTDagLevelEntry> &kv : dag_level_cache) {
-		if (p_frame - kv.value.cache.last_used_frame > LOD_TTL) {
+		// Persistent slots trace cached levels the same way, plain or cluster BLASes.
+		const RTDagLevelEntry &e = kv.value;
+		const bool held = (e.cache.ptr && e.cache.ptr->blas.is_valid() && _persistent_blas_referenced(e.cache.ptr->blas)) ||
+				(e.cluster_ptr && e.cluster_ptr->blas.is_valid() && _persistent_blas_referenced(e.cluster_ptr->blas));
+		if (p_frame - e.cache.last_used_frame > LOD_TTL && !held) {
 			expired.push_back(kv.key);
 		}
 	}
@@ -7972,6 +7995,16 @@ void RenderRaytracing::_persistent_open(RTViewportState *p_state, const RenderDa
 		key = hash_murmur3_one_64(hash_murmur3_one_float(scene_data->lod_distance_multiplier), key);
 		key = hash_murmur3_one_64(uint64_t(scene_data->cam_orthogonal), key);
 	}
+	// So are the cached cluster LOD levels of mesh instances (RTTlasBuilder::_surface_lod).
+	if (scene_data && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/cluster_lod") && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/cluster_lod_static")) {
+		key = hash_murmur3_one_64(hash_murmur3_one_float(GLOBAL_GET_CACHED(float, "rendering/pathtracing/cluster_lod_pixel_error")), key);
+		key = hash_murmur3_one_64(hash_murmur3_one_float(_streamed_level_error_scale()), key);
+		key = hash_murmur3_one_64(hash_murmur3_one_float(scene_data->cam_projection.columns[1][1]), key);
+		key = hash_murmur3_one_64(p_render_data->render_buffers.is_valid() ? uint64_t(p_render_data->render_buffers->get_target_size().y) : 0, key);
+		key = hash_murmur3_one_64((uint64_t(scene_data->cam_orthogonal) << 1) | uint64_t(clusters.is_active()), key);
+	} else {
+		key = hash_murmur3_one_64(0, key);
+	}
 	p.camera = scene_data ? Vector3(scene_data->main_cam_transform.origin) : Vector3();
 	bool reset = key != p.global_key;
 	p.global_key = key;
@@ -9081,6 +9114,7 @@ private:
 		bool transform_moved;
 		bool raster_mirror; // The rasterizer culls the node with the reversed cull mode.
 		RTMaterialData *mat_data;
+		uint32_t material_slot; // Cache slot of mat_data; UINT32_MAX is the default material.
 		RTSurfaceGroupKey key;
 		bool transparent;
 		uint32_t layer_mask;
@@ -9161,8 +9195,9 @@ private:
 	Vector3 lod_camera;
 	// rendering/pathtracing/mesh_lod_per_record: expanded MultiMesh records pick their own level.
 	bool record_lod = false;
-	// How far the camera may move before any record of the MultiMesh being written changes level (INF: never), kept
-	// with its persistent slot (RTPersistentInstances::lod_keep). _add_expanded_mm_surface lowers it.
+	// How far the camera may move before any record of the MultiMesh being written, or the mesh instance's cached
+	// cluster LOD level, changes (INF: never), kept with its persistent slot (RTPersistentInstances::lod_keep).
+	// _add_expanded_mm_surface and _surface_lod lower it.
 	float record_lod_margin = Math::INF;
 	// rendering/pathtracing/gpu_tlas_records: set when the MultiMesh being added had copies written on the GPU (it
 	// keeps no persistent slot then), and once this view's MMRecordView is filled.
@@ -9173,7 +9208,8 @@ private:
 	// Cluster LOD of captured surfaces (rendering/pathtracing/cluster_lod), threshold 0 = off.
 	RTClusterLodView cluster_lod_view;
 	bool dag_static = false; // rendering/pathtracing/cluster_lod_static, with cluster_lod_view on.
-	uint32_t _surface_lod(const Instance &p_inst, const RTPlanSurface &p_surface) const;
+	float streamed_level_error_scale = 1.0f; // RenderRaytracing::_streamed_level_error_scale().
+	uint32_t _surface_lod(const Instance &p_inst, const RTPlanSurface &p_surface);
 	uint32_t _mm_surface_lod(const Instance &p_inst, const SurfaceCache *p_surf) const;
 
 	LocalVector<InstanceKind> instance_kinds; // Per rt_instances entry.
@@ -9291,7 +9327,7 @@ private:
 			const Transform3D &p_capture_to_world);
 	LocalVector<RenderRaytracing::RTCageSurface *> cage_scratch;
 	void _push_tlas_entry(const RT_GeometryData &p_geometry, const RTGeometrySources &p_sources, uint32_t p_facing_flags, const RTMaterialData *p_mat_data,
-			uint32_t p_material_flags, uint32_t p_layers, uint32_t p_uniforms_ofs, float p_instance_alpha, int32_t p_motion_index, uint32_t p_material_slot = UINT32_MAX);
+			uint32_t p_material_flags, uint32_t p_layers, uint32_t p_uniforms_ofs, float p_instance_alpha, int32_t p_motion_index, uint32_t p_material_slot);
 
 	// Persistent instance slots: the instance's entries move from the per-frame arrays into its slot.
 	RTPersistentInstances *persistent = nullptr;
@@ -9322,11 +9358,11 @@ RTTlasBuilder::RTTlasBuilder(RenderRaytracing &p_rt, const RenderDataRD *p_rende
 	if (p_render_data->scene_data) {
 		billboard_camera = _rt_billboard_camera(p_render_data->scene_data->cam_transform, p_render_data->scene_data->cam_projection);
 		prev_billboard_camera = _rt_billboard_camera(p_render_data->scene_data->prev_cam_transform, p_render_data->scene_data->prev_cam_projection);
+		lod_camera = p_render_data->scene_data->main_cam_transform.origin;
 		if (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/mesh_lod")) {
 			lod_threshold = p_render_data->scene_data->screen_mesh_lod_threshold;
 			lod_distance_multiplier = p_render_data->scene_data->lod_distance_multiplier;
 			lod_orthogonal = p_render_data->scene_data->cam_orthogonal;
-			lod_camera = p_render_data->scene_data->main_cam_transform.origin;
 			record_lod = lod_threshold > 0.0f && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/mesh_lod_per_record");
 		}
 		// RTClusterLodView: a group's error is acceptable while it spans at most pixel_error pixels of the output
@@ -9369,6 +9405,7 @@ RTTlasBuilder::RTTlasBuilder(RenderRaytracing &p_rt, const RenderDataRD *p_rende
 			}
 		}
 		dag_static = cluster_lod_view.threshold > 0.0f && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/cluster_lod_static");
+		streamed_level_error_scale = rt._streamed_level_error_scale();
 	}
 	for (const RTCaptureRequest &capture : r_captures) {
 		pending_surface_count += capture.recorded ? 0 : 1;
@@ -9449,6 +9486,8 @@ void RTTlasBuilder::gather_instances(RTPlanArena &r_arena) {
 			case INSTANCE_MESH:
 				if (persistent) {
 					const RTPersistentInstances::Mark mark = _persistent_mark();
+					record_lod_margin = Math::INF;
+					rt.dag_level_pending = false;
 					_apply_mesh_instance(*inst, r_arena, record);
 					_persistent_commit(*inst, r_arena, record, mark);
 				} else {
@@ -9512,7 +9551,8 @@ void RTTlasBuilder::_persistent_commit(const Instance &p_inst, const RTPlanArena
 	if (_persistent_listed_twice(p_inst)) {
 		return; // The first copy holds the slot, this one stays per frame.
 	}
-	if (!_persistable(p_inst, p_arena, p_record)) {
+	// A cached cluster LOD level still loading: full detail or a coarser level stands in this frame only.
+	if (rt.dag_level_pending || !_persistable(p_inst, p_arena, p_record)) {
 		persistent->free_slot(p_inst.rt_index);
 		return;
 	}
@@ -9959,6 +9999,8 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 		pending.lod_bias = p_inst.lod_bias;
 		pending.blas_update = rt_resolve_blas_update(p_inst.rt_blas_update, mm_surf->shader->rt_blas_update);
 		pending.mat_data = mat_data;
+		const RID material = rt._surface_material_rid(mm_surf);
+		pending.material_slot = material.is_valid() ? RenderRaytracing::get_rid_index(material) : UINT32_MAX;
 		_fill_surface_key(mm_surf->shader, mat_data, blend_class, tlas_mask, pending.key, pending.material_flags);
 		pending.transparent = transparent;
 		pending.layer_mask = p_inst.layer_mask;
@@ -10504,7 +10546,7 @@ void RTTlasBuilder::_apply_surface_group(const Instance &p_inst, const RTPlanGro
 // Deformed geometry of the surface when it has any, else its cached static BLAS.
 // The LOD level the rasterizer draws this surface of the instance at (render_forward_clustered.cpp,
 // _fill_render_list): the distance from the camera to the instance's box against each level's edge length.
-uint32_t RTTlasBuilder::_surface_lod(const Instance &p_inst, const RTPlanSurface &p_surface) const {
+uint32_t RTTlasBuilder::_surface_lod(const Instance &p_inst, const RTPlanSurface &p_surface) {
 	// A static surface with a cluster LOD hierarchy: the coarsest cached cut whose error, at the nearest point of the
 	// instance's box, stays within the pixel error (RenderRaytracing::get_dag_levels).
 	if (dag_static && p_surface.deformed_kind == RT_PLAN_DEFORMED_NONE) {
@@ -10513,12 +10555,18 @@ uint32_t RTTlasBuilder::_surface_lod(const Instance &p_inst, const RTPlanSurface
 		if (levels) {
 			const Basis &basis = p_inst.transform.basis;
 			const float scale = MAX(basis.get_column(0).length(), MAX(basis.get_column(1).length(), basis.get_column(2).length()));
-			float allowed = cluster_lod_view.threshold;
+			const float threshold = cluster_lod_view.threshold * (levels->streamed ? streamed_level_error_scale : 1.0f);
+			float allowed = threshold;
 			if (!cluster_lod_view.orthogonal) {
 				const Vector3 aabb_min = p_inst.transformed_aabb.position;
 				const Vector3 aabb_max = aabb_min + p_inst.transformed_aabb.size;
 				const float distance = Vector3().max(aabb_min - cluster_lod_view.camera).max(cluster_lod_view.camera - aabb_max).length();
 				allowed *= MAX(distance, cluster_lod_view.z_near);
+				// The distance moves no faster than the camera: a persistent slot keeps the level while it moves less than
+				// this (RTPersistentInstances::lod_keep).
+				for (uint32_t l = 0; l < levels->level_count; l++) {
+					record_lod_margin = MIN(record_lod_margin, Math::abs(distance - levels->threshold[l] * scale / threshold));
+				}
 			}
 			uint32_t level = 0;
 			while (level < levels->level_count && levels->threshold[level] * scale <= allowed) {
@@ -10862,7 +10910,7 @@ bool RTTlasBuilder::_add_merged_mm_surface(const PendingMMSurface &p_pending, co
 			const Transform3D prev_world = p_pending.prev_instance_transform * _rt_mm_record_transform(owner_data + (owner.prev_offset + r) * owner.stride);
 			const uint32_t facing_flags = _push_tlas_instance(world, merged_sd.blas, p_pending.key, p_pending.transparent, p_pending.raster_mirror);
 			_push_tlas_entry(geom, sources, facing_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha,
-					prev_world != world ? _push_motion_transform(prev_world) : -1);
+					prev_world != world ? _push_motion_transform(prev_world) : -1, p_pending.material_slot);
 		}
 		_record_stats(mark, entries, uint32_t(MIN(uint64_t(merged_sd.geometry.primitive_count) * entries, uint64_t(UINT32_MAX))), merged_sd.geometry.primitive_count);
 		return true;
@@ -10875,7 +10923,7 @@ bool RTTlasBuilder::_add_merged_mm_surface(const PendingMMSurface &p_pending, co
 	}
 	const uint32_t facing_flags = _push_tlas_instance(p_pending.instance_transform, merged_sd.blas, p_pending.key, p_pending.transparent, p_pending.raster_mirror);
 	_push_tlas_entry(geom, sources, facing_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha,
-			p_pending.transform_moved ? _push_motion_transform(p_pending.prev_instance_transform) : -1);
+			p_pending.transform_moved ? _push_motion_transform(p_pending.prev_instance_transform) : -1, p_pending.material_slot);
 	_record_stats(mark, 1, merged_sd.geometry.primitive_count, merged_sd.geometry.primitive_count);
 	return true;
 }
@@ -11026,7 +11074,7 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 		if (cage) {
 			const uint64_t data_address = p_instance_data.address != 0 ? p_instance_data.address + uint64_t(mi) * p_instance_data.stride_bytes : 0;
 			_push_cage_instances(*cage, world, p_pending.key, p_pending.transparent, p_pending.raster_mirror, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask,
-					p_pending.instance_uniforms_ofs, p_pending.instance_alpha, motion_index, UINT32_MAX, data_address, &p_instance_data, p_pending.mm_surf, mi,
+					p_pending.instance_uniforms_ofs, p_pending.instance_alpha, motion_index, p_pending.material_slot, data_address, &p_instance_data, p_pending.mm_surf, mi,
 					source.world_space ? Transform3D() : p_pending.instance_transform);
 			continue;
 		}
@@ -11071,7 +11119,7 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 			sources.instance_data = p_instance_data.source;
 		}
 		const uint32_t facing_flags = _push_tlas_instance(world, record_surf->blas, p_pending.key, p_pending.transparent, p_pending.raster_mirror);
-		_push_tlas_entry(geom, sources, facing_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha, motion_index);
+		_push_tlas_entry(geom, sources, facing_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha, motion_index, p_pending.material_slot);
 	}
 
 	if (collect_render_info) {
@@ -11181,7 +11229,7 @@ bool RTTlasBuilder::_add_gpu_mm_records(const PendingMMSurface &p_pending, const
 				sources.instance_data = p_instance_data.source;
 			}
 			job.entries[m * RenderRaytracing::MM_RECORD_LEVELS + l] = rt.geometry_data.size();
-			_push_tlas_entry(geom, sources, geometry_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha, -1);
+			_push_tlas_entry(geom, sources, geometry_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha, -1, p_pending.material_slot);
 		}
 	}
 	rt.add_mm_record_job(job, source.gpu_buffer);
@@ -11282,7 +11330,7 @@ bool RTTlasBuilder::_add_rest_variant_records(const PendingMMSurface &p_pending,
 				geom.flags = (geom.flags & ~uint32_t(RT_GEOM_FLAG_INSTANCE_XFORM | RT_GEOM_FLAG_CAGE_RECORD)) | RT_GEOM_FLAG_REST_VARIANT;
 				rt.rest_variant_table[table_first + v * 4 + m] = rt.geometry_data.size();
 				_push_tlas_entry(geom, variant.sources, facing.geometry_flags | _self_shadowing_flag(p_pending.key.tlas_mask), p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask,
-						p_pending.instance_uniforms_ofs, p_pending.instance_alpha, -1);
+						p_pending.instance_uniforms_ofs, p_pending.instance_alpha, -1, p_pending.material_slot);
 			}
 		}
 		first = &rest_variant_tables.insert(key, table_first)->value;

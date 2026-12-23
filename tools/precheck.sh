@@ -20,7 +20,9 @@
 #                       light and indirect reuse on (the reuse passes' own variant), failing on a crash, a script error,
 #                       a failed pipeline or a shader/uniform set error in the log (--no-smoke skips it); then one
 #                       launch of docs/bench/geometry_streaming with the streaming self-tests (residency, CLAS pool,
-#                       GPU page CLAS records), failing on any error they report; then one
+#                       GPU page CLAS records), failing on any error they report; then two of docs/bench/cluster_lod
+#                       with BERLENGA_CLUSTER_DRY_RUN=1 (path traced pages, hit streaming, quantized positions and
+#                       both pools, without the cluster extension; tools/cluster_dry_run_check.py); then one
 #                       launch of docs/bench/xr_smoke: a stereo multiview frame (Native mobile XR interface), failing
 #                       on any uniform set or texture type error; then docs/bench/mobile_smoke with the Mobile renderer,
 #                       Forward+ and Compatibility (sky, sun/omni/spot shadows, decal, MultiMesh ranges, a PREV_TIME
@@ -32,7 +34,9 @@
 #                       Scene-scale totals are judged on the PC's memory smoke launch (pc-jobs/BATCH-RULES.md).
 #                       --no-memory skips it
 #   tests    (~10 min)  the bench test suites that guard engine modules: docs/bench/vegetation --test on lavapipe (its
-#                       queries, streaming, LOD and draw blocks need a renderer) and docs/bench/grass --test headless;
+#                       queries, streaming, LOD and draw blocks need a renderer), docs/bench/grass --test headless,
+#                       docs/bench/landscape_edits/edits_test.gd headless (run-time ground edits, ~1 min) and
+#                       docs/bench/landscape_edits/follow_test.gd headless (snow, weather, ground, rivers follow an edit);
 #                       fails on a non-zero exit, a FAIL result line, a missing result line or a crash (--no-tests skips it);
 #                       fails at once when the binary has no PhysX module (build with physx_sdk) and stops a launch at
 #                       the first script parse/load error instead of idling to the timeout
@@ -215,7 +219,7 @@ if [ $QUICK = 0 ]; then
 				ls "$dump"/*.spv 2>/dev/null | xargs -P "$(nproc)" -I{} sh -c '"$0" --target-env vulkan1.1spv1.4 "$1" >/dev/null 2>"$1.val" || echo "$1"' "$SPIRV_VAL" {} > "$dump/val_failed.txt"
 				bad=$(wc -l < "$dump/val_failed.txt")
 				if [ "$bad" -eq 0 ]; then result PASS "spirv-val $name ($n modules)"; else
-					while read -r f; do echo "spirv-val: $(grep -m1 "$(basename "$f")" "$dump/index.tsv" | cut -f2)"; head -3 "$f.val"; done < "$dump/val_failed.txt" | head -40
+					python3 tools/precheck_spirv_summary.py "$dump"
 					result FAIL "spirv-val $name ($bad of $n modules invalid)"
 				fi
 			fi
@@ -268,6 +272,49 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 		echo "$lines"; result FAIL "smoke streaming self-tests (rc=$rc, $count of 4 reported; see $OUT/smoke_streaming_selftests.log)"
 	else
 		result PASS "smoke streaming self-tests ($count reported, 0 errors)"
+	fi
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/cluster_lod/project.godot ]; then
+	echo "== smoke: path traced pages and hit streaming, cluster builds planned but not run (lavapipe)"
+	# Everything around the cluster builds runs without VK_NV_cluster_acceleration_structure: page requests, GPU-written
+	# CLAS records, level pool, persistent slots (docs/ideas/geometry-streaming-pool.md "Dry run"). The pixel error is
+	# scaled down so 160x90 picks the levels a full-size view would. The pictures prove nothing: cluster-traced rocks are missing.
+	BAD='SCRIPT ERROR|Program crashed|Segmentation fault|Aborted|Validation Error|RD lifetime:|read_quantized_positions|Acceleration structure build failed'
+	for run in "still|0|--still --frames=400 --fly=300" "sway|16|--frames=130"; do
+		pool=${run#*|}; pool=${pool%%|*}
+		d="$OUT/cluster_dry_${run%%|*}"
+		rm -rf "$d"; cp -r docs/bench/cluster_lod "$d"
+		cat > "$d/override.cfg" <<-CFG
+			[rendering]
+			pathtracing/cluster_acceleration_structures=true
+			pathtracing/cluster_lod=true
+			pathtracing/cluster_lod_static=true
+			pathtracing/cluster_lod_pixel_error=0.02
+			streaming/geometry_streaming=true
+			streaming/path_traced_pages=true
+			streaming/hit_streaming=true
+			streaming/gpu_page_clas_records=true
+			streaming/quantized_positions=true
+			streaming/geometry_pool_mb=$pool
+			streaming/level_blas_pool_mb=1
+			streaming/release_mesh_buffers=true
+			streaming/geometry_page_cache=""
+		CFG
+		launch_watched 900 300 "$OUT/smoke_cluster_dry_${run%%|*}.log" "$BAD" "" env VK_ICD_FILENAMES=$ICD BERLENGA_CLUSTER_DRY_RUN=1 BERLENGA_PAGE_CLAS_RECORDS_VERIFY=1 \
+			BERLENGA_GEOMETRY_STREAMING_STATS=60 xvfb-run -a -s "-screen 0 320x180x24" "$GODOT" --path "$d" --rendering-driver vulkan --resolution 160x90 --fixed-fps 30 -- \
+			--rocks=24 --segments=256 --meshes=24 ${run##*|} --out="$OUT/smoke_cluster_dry_${run%%|*}.png" &
+		if [ "${run%%|*}" = still ]; then still_pid=$!; else sway_pid=$!; fi
+	done
+	wait $still_pid; rc_still=$?
+	wait $sway_pid; rc_sway=$?
+	verdict=$(python3 tools/cluster_dry_run_check.py "$OUT/smoke_cluster_dry_still.log" "$OUT/smoke_cluster_dry_sway.log"); rc=$?
+	hits=$(grep -hE "$BAD" "$OUT"/smoke_cluster_dry_*.log | sort | uniq -c | sort -rn | head -8)
+	echo "$verdict"
+	if [ $rc_still -ne 0 ] || [ $rc_sway -ne 0 ] || [ $rc -ne 0 ] || [ -n "$hits" ]; then
+		echo "$hits"; result FAIL "smoke cluster dry run (rc=$rc_still/$rc_sway; see $OUT/smoke_cluster_dry_*.log)"
+	else
+		result PASS "smoke cluster dry run (path traced pages, hit streaming, both pools)"
 	fi
 fi
 
@@ -422,8 +469,8 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	probe="$OUT/.class_probe.gd"
 	printf 'extends SceneTree\nfunc _init():\n\tprint("HAS_PHYSX ", ClassDB.class_exists("PhysXRiver3D"))\n\tquit()\n' >"$probe"
 	HAS_PHYSX=$(timeout 120 "$GODOT" --headless --script "$probe" 2>/dev/null | grep -m1 '^HAS_PHYSX' | cut -d' ' -f2)
-	run_suite() { # name tag project needs_renderer
-		local name=$1 tag=$2 proj=$3 gpu=$4 rc log="$OUT/test_$1.log"
+	run_suite() { # name tag project needs_renderer [SceneTree test script, instead of the main scene's --test]
+		local name=$1 tag=$2 proj=$3 gpu=$4 script=${5:-} rc log="$OUT/test_$1.log"
 		[ -f "$proj/project.godot" ] || { result SKIP "tests $name (no $proj on this tree)"; return; }
 		if [ "$gpu" = 1 ] && [ -z "${ICD:-}" ]; then result SKIP "tests $name (no lavapipe)"; return; fi
 		if [ "$HAS_PHYSX" != true ]; then
@@ -434,6 +481,8 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 		bench_snapshot "$proj"
 		if [ "$gpu" = 1 ]; then
 			run_watched 2400 "$log" env VK_ICD_FILENAMES="$ICD" xvfb-run -a "$GODOT" --path "$proj" -- --test
+		elif [ -n "$script" ]; then
+			run_watched 1800 "$log" "$GODOT" --headless --path "$proj" --script "$script"
 		else
 			run_watched 1800 "$log" "$GODOT" --headless --path "$proj" -- --test
 		fi
@@ -452,6 +501,8 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	}
 	run_suite vegetation VEG docs/bench/vegetation 1
 	run_suite grass GRASS docs/bench/grass 0
+	run_suite landscape_edits EDITS docs/bench/landscape_edits 0 edits_test.gd
+	run_suite landscape_follow FOLLOW docs/bench/landscape_edits 0 follow_test.gd
 fi
 
 # GPU lifetime (14 Dec): RenderingDevice prints "RD lifetime:" when a resource is queued for disposal on a frame after

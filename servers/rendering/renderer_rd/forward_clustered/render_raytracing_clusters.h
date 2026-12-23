@@ -194,6 +194,7 @@ class RTClusters {
 		uint64_t blas_bytes = 0;
 		uint64_t template_bytes = 0;
 		uint64_t static_page_loads = 0; // Clusters built from pages (path traced pages), all time.
+		uint32_t static_levels_held = 0; // Cached levels persistent TLAS slots trace.
 	} stats;
 
 	// Cached cluster LOD levels of static copies (rendering/pathtracing/cluster_lod_static; vk_lod_clusters'
@@ -422,6 +423,10 @@ public:
 	// Path traced pages (rendering/streaming/path_traced_pages): cached levels of streamed surfaces build their CLAS from
 	// pages, and hit shaders read those clusters from their pages (RT_STREAMED_CLUSTERS).
 	static bool path_traced_pages_supported();
+	// Persistent TLAS slots (render_raytracing_persistent.h) trace a still copy's level without asking for it again:
+	// whether any holds this BLAS (its level, groups and pages then stay in use), and word of one freed under them.
+	static bool (*persistent_blas_referenced)(RID p_blas);
+	static void (*persistent_blas_freed)(RID p_blas);
 	static constexpr uint32_t STATIC_LEAF_LEVEL = 8; // use_static_level()'s slot for the leaves (STATIC_MAX_LEVELS).
 	static_assert(STATIC_LEAF_LEVEL == STATIC_MAX_LEVELS);
 	RID get_hit_buffer() const { return hit_buffer; }
