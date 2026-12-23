@@ -1266,6 +1266,8 @@ public:
 		bool avoid_compute_after_draw = false;
 		bool dont_print_on_render_pipeline_creation_failure = false;
 		bool disable_ubershaders = false;
+		// Acceleration structure builds lose live primitives that come after inactive ones (NaN vertices).
+		bool avoid_inactive_primitives = false;
 	};
 
 	////////////////////////////////////////////
