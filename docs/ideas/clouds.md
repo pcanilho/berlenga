@@ -2281,10 +2281,18 @@ null device (navi31, final code; the number of instructions differs from NVIDIA'
 | before | 198,226 | 1.11 MB | three copies of the density, about 16,000 each |
 | one call site for all lighting reads (point lights too) | 146,658 | 0.82 MB | two copies |
 | `cloud_merged_march` | 119,572 | 0.66 MB | 16,400 in all, one copy |
-| `cloud_merged_march` + `specialized_compute` | 73,819 | 0.39 MB | 9,570 in all, one copy |
+| `cloud_merged_march` + `specialized_compute` | 73,819 | 0.39 MB | about 8,000 in all, one copy |
+| the same, one copy of the wave march, no debug march | 52,349 | 0.27 MB | about 8,000 |
 
 The radiance band: 140,707 before, then 114,909, 101,399 and 64,148. Leaving the showers out as well would give 56,428
 and 49,704 (loop 8,260), but every sky with a shower would then lose the small version.
+
+What else filled it, found by replacing one call at a time with zeros in the SPIR-V: the wave clouds' march, called once per
+slab (9,500 instructions a copy; now one copy run twice), and the debug view of the far clouds, a whole second cumulus
+march (9,000; now left out of the small version, as are the dust storms). The radiance band goes from 64,148 to 51,615.
+The wave slabs carry no `hint_specialize`: a sky over terrain has them set nearly always, even with no wave cloud in
+sight, so it would have lost the small version. Code that never runs costs few fetches, so this step mostly buys
+compile time and fewer live registers; the march loop is what the fetches wait on.
 
 Two techniques, both leaving the image as it is:
 - **One loop, one density read a turn** (`WeatherSkyMaterial.cloud_merged_march`). The march's step and the reads of a
@@ -2312,7 +2320,7 @@ release notes have nothing on clouds.
 
 Image, lavapipe, raster, 480x270, 150 frames, both on: fair sky 70.7 dB against both off (largest difference 3 of 255),
 a deep storm with a light in the clouds 70.2 dB (2), a passing shower against main before the change 66.3 dB (4). Two
-runs of one build differ by about 75 dB. The path traced frame, 320x180: 90.5 dB (1).
+runs of one build differ by about 75 dB. After the wave and debug change: fair sky 74.2 dB (2), lenticular view 66.3 dB (2). The path traced frame, 320x180: 90.5 dB (1).
 
 Both are off until the 4090 has timed them.
 
@@ -2327,4 +2335,6 @@ band:
 | 1.5 | 1.22% | 47.3 dB | stippled: rejected |
 | 3 with `far_panorama` | | 49.4 dB | clean |
 
-So 2 is the lowest cap to time, and the panorama needs only its speed and a moving camera checked.
+So 2 is the lowest cap to time. The panorama with the camera flying sideways at 60 m/s (--fly=60,0,0, 640x360, 240 frames):
+47.8 dB against the march, worst 60-row band 41.6 dB, the clouds in place; one far edge a little rougher at 7 times
+enlargement. Its speed is what is left to measure.
