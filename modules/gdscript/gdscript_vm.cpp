@@ -104,6 +104,12 @@ static String _get_var_type(const Variant *p_var) {
 	return basestr;
 }
 
+// Only an object with a script can be iterated, but any typed as one gets as far as the call.
+static String _get_iterator_type(const Object *p_object) {
+	const ScriptInstance *script_instance = p_object->get_script_instance();
+	return script_instance ? GDScript::debug_get_script_name(script_instance->get_script()) : p_object->get_class();
+}
+
 void GDScriptFunction::_profile_native_call(uint64_t p_t_taken, const String &p_func_name, const String &p_instance_class_name) {
 	HashMap<String, Profile::NativeProfile>::Iterator inner_prof = profile.native_calls.find(p_func_name);
 	if (inner_prof) {
@@ -3374,7 +3380,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 #ifdef DEBUG_ENABLED
 				if (ref.size() != 1 || ce.error != Callable::CallError::CALL_OK) {
-					err_text = vformat(R"(There was an error calling "_iter_next" on iterator object of type "%s".)", GDScript::debug_get_script_name(obj->get_script_instance()->get_script()));
+					err_text = vformat(R"(There was an error calling "_iter_next" on iterator object of type "%s".)", _get_iterator_type(obj));
 					OPCODE_BREAK;
 				}
 #endif
@@ -3389,7 +3395,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 					*iterator = obj->callp(CoreStringName(_iter_get), const_cast<const Variant **>(&state_ptr), 1, ce);
 #ifdef DEBUG_ENABLED
 					if (ce.error != Callable::CallError::CALL_OK) {
-						err_text = vformat(R"(There was an error calling "_iter_get" on iterator object of type "%s".)", GDScript::debug_get_script_name(obj->get_script_instance()->get_script()));
+						err_text = vformat(R"(There was an error calling "_iter_get" on iterator object of type "%s".)", _get_iterator_type(obj));
 						OPCODE_BREAK;
 					}
 #endif
@@ -3733,7 +3739,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 #ifdef DEBUG_ENABLED
 				if (VariantInternal::get_array(state)->size() != 1 || ce.error != Callable::CallError::CALL_OK) {
-					err_text = vformat(R"(There was an error calling "_iter_next" on iterator object of type "%s".)", GDScript::debug_get_script_name(obj->get_script_instance()->get_script()));
+					err_text = vformat(R"(There was an error calling "_iter_next" on iterator object of type "%s".)", _get_iterator_type(obj));
 					OPCODE_BREAK;
 				}
 #endif
@@ -3749,7 +3755,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 					*iterator = obj->callp(CoreStringName(_iter_get), const_cast<const Variant **>(&state_ptr), 1, ce);
 #ifdef DEBUG_ENABLED
 					if (ce.error != Callable::CallError::CALL_OK) {
-						err_text = vformat(R"(There was an error calling "_iter_get" on iterator object of type "%s".)", GDScript::debug_get_script_name(obj->get_script_instance()->get_script()));
+						err_text = vformat(R"(There was an error calling "_iter_get" on iterator object of type "%s".)", _get_iterator_type(obj));
 						OPCODE_BREAK;
 					}
 #endif
