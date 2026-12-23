@@ -17,12 +17,13 @@
 /**************************************************************************/
 
 #include "plant_generator.h"
+
+#include "grass_field_3d.h"
 #include "plant_parts.h"
+#include "plant_species.h"
 #include "tree_generator.h"
 #include "vegetation_field_3d.h"
-#include "grass_field_3d.h"
 #include "vegetation_fire.h"
-#include "plant_species.h"
 #include "vegetation_light.h"
 
 #include "core/io/dir_access.h"
@@ -11845,10 +11846,9 @@ Ref<ArrayMesh> PlantGenerator::flatten_parts_sampled(const Ref<Mesh> &p_mesh, in
 	out.instantiate();
 	for (int i = 0; i < p_mesh->get_surface_count(); i++) {
 		Array a = p_mesh->surface_get_arrays(i);
-		const uint64_t c0 = PackedFloat32Array(a[Mesh::ARRAY_CUSTOM0]).size() == PackedVector3Array(a[Mesh::ARRAY_VERTEX]).size() * 4 ? uint64_t(Mesh::ARRAY_CUSTOM_RGBA_FLOAT) << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT : 0;
-		if (!c0) {
-			a[Mesh::ARRAY_CUSTOM0] = Variant();
-		}
+		// CUSTOM0 as the surface stores it: card pivots are floats, a tree crown's sky occlusion (_crown_occlusion()) bytes.
+		constexpr uint64_t CUSTOM0_TYPE = uint64_t(Mesh::ARRAY_FORMAT_CUSTOM_MASK) << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT;
+		const uint64_t c0 = a[Mesh::ARRAY_CUSTOM0].get_type() != Variant::NIL ? uint64_t(p_mesh->surface_get_format(i)) & CUSTOM0_TYPE : 0;
 		out->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, a, Array(), Dictionary(), c0);
 		if (r_arrays) {
 			r_arrays->push_back(a);
@@ -11875,7 +11875,8 @@ Ref<ArrayMesh> PlantGenerator::flatten_parts_sampled(const Ref<Mesh> &p_mesh, in
 			const PackedVector3Array pv = a[Mesh::ARRAY_VERTEX];
 			const PackedVector3Array pn = a[Mesh::ARRAY_NORMAL];
 			const PackedInt32Array pi = a[Mesh::ARRAY_INDEX];
-			const PackedFloat32Array pc0 = a[Mesh::ARRAY_CUSTOM0]; // Card pivots, placed with their cards.
+			// Card pivots, placed with their cards. Bytes (a crown's occlusion) are none, though they convert to as many floats.
+			const PackedFloat32Array pc0 = a[Mesh::ARRAY_CUSTOM0].get_type() == Variant::PACKED_FLOAT32_ARRAY ? PackedFloat32Array(a[Mesh::ARRAY_CUSTOM0]) : PackedFloat32Array();
 			const bool has_c0 = pc0.size() == pv.size() * 4;
 			PackedFloat32Array c0;
 			PackedVector3Array v, n;
