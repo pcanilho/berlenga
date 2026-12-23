@@ -2677,6 +2677,7 @@ private:
 	void _persistent_free(RTViewportState *p_state);
 	void _persistent_blas_freed(RID p_blas);
 	bool _persistent_blas_referenced(RID p_blas) const;
+	bool _persistent_cage_referenced(const RTCageSurface *p_cage) const;
 	// Capture part of record p_index for p_inst (a RenderForwardClustered::GeometryInstanceForwardClustered): reused from
 	// last frame's record when it had no capture surface, else planned. False when deferred.
 	bool _plan_captures(const RTPlanContext &p_ctx, RTPlanScratch &r_scratch, const RTViewportState &p_state, const void *p_inst, RTPlanArena &r_arena, uint32_t p_index);
