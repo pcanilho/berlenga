@@ -7807,6 +7807,28 @@ void VegetationField3D::_build_canopy(const PlaceSetup &p_setup, bool p_async) {
 			ck.field_species = k.species;
 			job->known.push_back(ck);
 		}
+		// Surveyed crowns stand side by side (a canopy height model is cut into crowns that do not overlap: Silva et al.
+		// 2016), so they close the sum of their shares F, where the Poisson relation would close 1 - e^-F of the cell
+		// (0.9 of it under crowns would read 0.6). Their k is raised to the one that closes F.
+		if (!job->known.is_empty()) {
+			LocalVector<float> raise;
+			raise.resize(int64_t(job->w) * job->h);
+			for (int64_t c = 0; c < int64_t(raise.size()); c++) {
+				float share = 0.0f;
+				for (int s = 0; s < S; s++) {
+					share += job->known_k[c * S + s];
+				}
+				raise[c] = share > 1e-4f ? -Math::log(1.0f - MIN(share, 0.95f)) / share : 1.0f;
+				for (int s = 0; s < S; s++) {
+					job->known_k[c * S + s] *= raise[c];
+				}
+			}
+			for (CanopyKnown &ck : job->known) {
+				const int cx = CLAMP(int((ck.xz.x - job->rect.position.x) / csz.x), 0, job->w - 1);
+				const int cz = CLAMP(int((ck.xz.y - job->rect.position.y) / csz.y), 0, job->h - 1);
+				ck.shade *= raise[int64_t(cz) * job->w + cx];
+			}
+		}
 		job->known_area = p_setup.known_area;
 		job->known_complete = p_setup.known_complete;
 	}

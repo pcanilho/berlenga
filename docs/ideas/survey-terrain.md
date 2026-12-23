@@ -123,6 +123,10 @@ give impostor trees as the use for it. Here likewise:
 - Surveyed trees are in the canopy map: each adds its crown's `pi r^2 o / A` to its cell (the measured crown radius,
   else the species' at the record's scale). Inside a complete survey's area the site rules add nothing. The ground's far
   forest band and the shade rules read the same map.
+- Surveyed crowns stand side by side (crown segmentation cuts a canopy height model into crowns that do not overlap:
+  Silva et al. 2016), so a cell closes by the sum of their shares, not by the Poisson `1 - e^-k` of crowns placed at
+  random. Their `k` is raised to the one that gives that sum. On a wooded slope of the Lac de Joux survey, cells with
+  90% of their ground under crowns read 0.51 closed before and 0.73 with it (the crowns let some light through).
 - A far tile draws each surveyed tree as its species' impostor (the crown hull when path traced) at its own place and
   height, from where its streamed form ends, and generated trees only for the rest of the cell's shade.
 - Generated far trees thin with the square of the distance from half the range on, as a density is all they stand for.
@@ -132,8 +136,9 @@ give impostor trees as the use for it. Here likewise:
 - Far tiles are a quadtree now. They were rings per tile size that overlapped at 400 and 1600 m, where trees were
   drawn by both (generated ones too).
 
-`docs/bench/survey_terrain -- --forest --test`: 4000 trees over 2 km, range 300 m. Every one of the 3702 from 400 m to
-2 km has its far tree, none twice, at its surveyed height. `--forest=all` draws all in full, as the reference.
+`docs/bench/survey_terrain -- --forest --test`: 4400 trees over 2 km, range 300 m. Every one from 400 m to
+2 km has its far tree, none twice, at its surveyed height, and a closed stand reads as closed. `--forest=all` draws all
+in full, as the reference.
 
 ## Item 3: breaklines in Landscape3D
 
