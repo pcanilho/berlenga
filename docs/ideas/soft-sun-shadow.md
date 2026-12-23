@@ -63,6 +63,11 @@ over the table's shadow: 14.6 dB before the gap was filled, 26.2 dB with it; the
 picture stays the same (36.55 and 36.54 dB). Leaning the cone by the nearest blocker instead of the mean was tried first and
 cured only the strips between the slats (17.8 dB).
 
-What is left: a surface under 2 to 1 beside the receiver, or a kerb under slats in a very wide light, is still a guess.
+What is left is a guess wherever the map cannot tell: something low beside the receiver and not over it (tall grass, a post, a
+kerb) reads the same as something above it. In a model of the filter with a canopy or slats at 5 to 10 m and things 0.05 to
+1.2 m high, the error against the true light falls or stays the same in nearly every case (tall grass under a canopy, half a
+degree: 9.8 to 7.3%; a kerb under slats, 4 degrees: 32 to 30%). One case is worse: ground 75 degrees from the light under
+slats at 4 degrees, 11.8 to 15.0%. Asking for the same surface on the opposite side of the receiver as well, one to three more
+reads, changed none of this by more than about 1%.
 
 Lights without a size do not run this code. Not timed on a GPU.
