@@ -2064,14 +2064,17 @@ vec3 tm_cl_normal(vec3 p, vec3 nb, vec3 k, float e) {
 		// the relief when its distance out along m (from the base plane through p) exceeds the offset at its
 		// foot. The finest noise term is left out of the march: its shadows are smaller than the steps.
 		c += R"(
-float tm_cl_offset_coarse(vec3 p, float steep, float k) {
-	int bed;
-	float o = tm_cl_beds(p, steep, k, bed);
-	o += mix(0.5 * (tm_cl_noise(p * 0.7) - 0.5), 0.5 * (tm_cl_noise(vec3(p.x, p.y * 0.25, p.z) * 0.7) - 0.5), smoothstep(0.25, 0.7, min(steep, 6.0 * max(k, 0.0))));
-	return o;
-}
-float tm_cl_disp_coarse(vec3 p, vec3 k, float tn) {
-	return (k.x > 0.0 ? k.x * tm_cl_offset_coarse(p, terrain_cliff_relief.x * tn, terrain_cliff_relief.x) : 0.0) + (k.y > 0.0 ? k.y * tm_bk_offset(p) : 0.0) + (k.z > 0.0 ? k.z * tm_cl_joints(p, terrain_cliff_relief.x * tn) : 0.0); // the joints' ledges cast shadows
+// The coarse relief without its beds: the first noise, the banks and the joint steps (their ledges cast shadows).
+float tm_cl_rest_coarse(vec3 p, vec3 k, float tn) {
+	float o = 0.0;
+	if (k.x > 0.0) {
+		// Each noise only where it counts: the steepest faces, most of the marched ones, take the second alone.
+		float fl = smoothstep(0.25, 0.7, min(terrain_cliff_relief.x * tn, 6.0 * max(terrain_cliff_relief.x, 0.0)));
+		float even = fl < 1.0 ? 0.5 * (tm_cl_noise(p * 0.7) - 0.5) : 0.0;
+		float drawn = fl > 0.0 ? 0.5 * (tm_cl_noise(vec3(p.x, p.y * 0.25, p.z) * 0.7) - 0.5) : 0.0;
+		o = k.x * mix(even, drawn, fl);
+	}
+	return o + (k.y > 0.0 ? k.y * tm_bk_offset(p) : 0.0) + (k.z > 0.0 ? k.z * tm_cl_joints(p, terrain_cliff_relief.x * tn) : 0.0);
 }
 // The sun's visibility over the relief at the undisplaced point p (landscape space): l toward the sun, e the pixel's
 // footprint, j a 0-1 jitter for the steps.
@@ -2085,18 +2088,36 @@ float tm_cl_shadow(vec3 p, vec3 nb, vec3 k, vec3 l, float e, float j) {
 	float tn = length(nb.xz) / max(nb.y, 1e-3);
 	// Long enough to clear the relief's whole range (about 4 k) at that rise.
 	float t_max = clamp(4.0 * (k.x + k.y + k.z) / rise, 1.0, 16.0);
+	// The most the relief without its beds can stand out (the noise 0.25; a bank 0.9, 0.175 and 0.075; half a joint
+	// step's 0.85), and with them (a bed 2.8, tm_cl_proud, and its joint block 0.6).
+	float rest = 0.25 * k.x + 1.15 * k.y + 0.425 * k.z;
+	float top = rest + 3.4 * k.x;
 	float vis = 1.0;
 	const int STEPS = 12;
-	vec3 s0 = p + m * tm_cl_disp_coarse(p, k, tn);
-	[[dont_unroll]] for (int i = 0; i < STEPS; i++) {
+	vec3 s0 = p;
+	// The first pass finds the ray's start on the relief: one copy of the relief's code for it and the march.
+	[[dont_unroll]] for (int i = -1; i < STEPS; i++) {
 		float u = (float(i) + j) / float(STEPS);
-		float t = max(t_max * u * u, 2.0 * e);
+		float t = i < 0 ? 0.0 : max(t_max * u * u, 2.0 * e);
 		vec3 q = s0 + l * t;
 		float s = dot(q - p, nb) / mn;
-		float d = s - tm_cl_disp_coarse(q - m * s, k, tn);
 		// Soft over the sun's disc (0.53 degrees) or the pixel, whichever is wider.
 		float w = max(t * 0.0093, e);
-		vis = min(vis, smoothstep(-w, w, d + 0.5 * w));
+		if (i >= 0 && (vis <= 0.0 || s - top >= 0.5 * w)) {
+			break; // wholly shaded already, or clear of all the relief from here on (the ray rises faster than w widens)
+		}
+		vec3 a = q - m * s;
+		int bed;
+		float o = k.x > 0.0 ? k.x * tm_cl_beds(a, terrain_cliff_relief.x * tn, terrain_cliff_relief.x, bed) : 0.0;
+		// Past the beds by more than the rest of the relief can reach: this step is lit without working it out.
+		if (i < 0 || s - o - rest < 0.5 * w) {
+			o += tm_cl_rest_coarse(a, k, tn);
+			if (i < 0) {
+				s0 = p + m * o;
+			} else {
+				vis = min(vis, smoothstep(-w, w, s - o + 0.5 * w));
+			}
+		}
 	}
 	return vis;
 }
@@ -2614,7 +2635,7 @@ global uniform sampler2D terrain_vt_atlas7 : filter_linear_mipmap, repeat_disabl
 global uniform sampler2D terrain_vt_side_hash : filter_nearest, repeat_disable;
 global uniform sampler2D terrain_vt_indirection : filter_nearest, repeat_disable;
 global uniform sampler2D terrain_vt_levels : filter_nearest, repeat_disable;
-global uniform vec4 terrain_vt_params; // x level 0's texel (m), y levels, z the atlas's size (texels), w 1 when ready
+global uniform vec4 terrain_vt_params; // x level 0's texel (m) over the 3D resolution scale, y levels, z the atlas's size (texels), w 1 when ready
 global uniform vec4 terrain_vt_params2; // x the anisotropy the pages' borders allow, y the cosine of the steepest face read from pages, z 1 when the pages are BC3 / BC5, w 1 with side pages + 2 with page feedback
 
 // A side page's slot from the hash table (open addressing, 8 linear probes, as TerrainVirtualTexture builds it);
@@ -3748,9 +3769,12 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		vec3 gc_hid = smoothstep(tm_gc_reach - 0.25 * tm_gc_band, tm_gc_reach + 0.75 * tm_gc_band, vec3(gc_d));
 		if (max(gc_hid.x, max(gc_hid.y, gc_hid.z)) > 0.0) {
 			vec3 gc_type_col;
+			vec3 gc_cov = tm_gc_cover(wp.xz, gc_type_col) * gc_hid;
+			// No noise where no deposit lies: it only shapes the cover.
+			if (max(gc_cov.x, max(gc_cov.y, gc_cov.z)) > 0.0) {
 			// Patchy below the map's metre (two octaves): a deposit is never an even smear.
 			float gc_patch = 0.7 + 0.45 * tm_gc_noise(wp.xz * 0.9) + 0.2 * (tm_gc_noise(wp.xz * 3.1 + 7.0) - 0.5);
-			vec3 gc_cov = tm_gc_cover(wp.xz, gc_type_col) * gc_hid * gc_patch;
+			gc_cov *= gc_patch;
 			// Where a deposit thins out its edge is ragged, not a smooth fade: the thin cover is cut by the same patch
 			// noise (with a finer octave), so the aggregate's edge breaks up as the stones' own does.
 			float gc_rag = tm_gc_noise(wp.xz * 0.6 + 3.0) - 0.5 + 0.6 * (tm_gc_noise(wp.xz * 1.7 + 11.0) - 0.5);
@@ -3812,6 +3836,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 				// (their roughness goes on after the wet sand's gloss, below).
 				tm_gc_spec = 1.0 - gc_any;
 				tm_gc_any = gc_any;
+			}
 			}
 		}
 	}
@@ -4030,6 +4055,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		vec2 kuv = (wp.xz - rock_contact_rect.xy) / rock_contact_rect.zw;
 		if (all(greaterThanEqual(kuv, vec2(0.0))) && all(lessThanEqual(kuv, vec2(1.0)))) {
 			vec2 k = textureLod(rock_contact_map, kuv, 0.0).rg;
+			if (max(k.r, k.g) > 0.0) { // no noise away from the stones
 			float kn = tm_vn(wp * 3.1 + 17.0);
 			float soft = smoothstep(0.5, 0.85, wn.y); // ground, not rock faces
 			float damp = smoothstep(0.0, 0.8, k.r * (0.8 + 0.4 * kn)) * soft;
@@ -4039,6 +4065,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 			albedo = mix(albedo, fcol, fines);
 			albedo *= mix(1.0, 0.42, damp);
 			rough = mix(rough, rough * 0.75, damp);
+			}
 		}
 	}
 )";
@@ -4055,9 +4082,11 @@ TM_SC_TINT	sn = normalize(wn + dn);
 			float far_k = smoothstep(fr.x, max(fr.y, fr.x + 1.0), length(wp - CAMERA_POSITION_WORLD));
 			vec2 edge = min(fuv, 1.0 - fuv);
 			far_k *= smoothstep(0.0, 0.05, min(edge.x, edge.y));
-			float k = fc.a * far_k * 0.8 * (0.8 + 0.4 * tm_vn(wp * 0.03 + 41.0));
-			albedo = mix(albedo, fc.rgb, k);
-			rough = mix(rough, max(rough, 0.85), k);
+			if (fc.a * far_k > 0.0) {
+				float k = fc.a * far_k * 0.8 * (0.8 + 0.4 * tm_vn(wp * 0.03 + 41.0));
+				albedo = mix(albedo, fc.rgb, k);
+				rough = mix(rough, max(rough, 0.85), k);
+			}
 		}
 	}
 )";
@@ -4066,8 +4095,11 @@ TM_SC_TINT	sn = normalize(wn + dn);
 	// bar just awash reads as the sea's wet floor and not a pale dry plate laid on the water. Over the live sea level:
 	// the mean one plus the tide now (sea_tide), so the band rises and falls with it.
 	c += R"(	{
-		float runup = mix(0.4, 0.9, tm_vn(vec3(wp.x / 23.0, 0.0, wp.z / 23.0)));
-		float soaked = w[4] * (1.0 - smoothstep(runup * 0.6, runup, wp.y - tm_sea_level - sea_tide));
+		float soaked = 0.0;
+		if (w[4] > 0.0 && wp.y - tm_sea_level - sea_tide < 0.9) { // no noise off the sand or above the highest runup
+			float runup = mix(0.4, 0.9, tm_vn(vec3(wp.x / 23.0, 0.0, wp.z / 23.0)));
+			soaked = w[4] * (1.0 - smoothstep(runup * 0.6, runup, wp.y - tm_sea_level - sea_tide));
+		}
 		albedo *= mix(1.0, 0.55, soaked);
 		rough = mix(rough, rough * 0.45, soaked);
 		tm_sand_dry = 1.0 - soaked;
@@ -4195,7 +4227,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 			// Salt bloom on the sea cliffs' rock and scree (weather_salt_bloom_apply, as the rocks' shader): kept on steep
 			// and overhanging faces, washed off the tops, patchy over 2.5 m, 0.9 m and 0.35 m (octaves turned against each other so the value noise's grid does not
 			// show; the finest fades as the pixel nears it); a 4 cm crystal grain.
-			c += "\tweather_salt_bloom_apply(weather_salt_at(wp) * tm_stone_b, max(tm_wetness * tm_wwet, tm_gwet), (1.0 - 0.75 * smoothstep(0.25, 0.8, wn.y)), 0.5 * tm_vn(wp / 2.5 + 37.0) + 0.3 * tm_vn(wp.zyx / 0.9 + 53.0) + 0.2 * mix(0.5, tm_vn(wp.yxz / 0.35 + 71.0), 1.0 - smoothstep(0.08, 0.3, tm_fp0)), mix(0.5, tm_vn(wp / 0.04 + 89.0), 1.0 - smoothstep(0.01, 0.04, tm_fp0)), albedo, rough);\n";
+			c += "\tfloat tm_salt = weather_salt_at(wp) * tm_stone_b;\n\tif (tm_salt > 0.0) { // its noise only where there is salt\n\t\tweather_salt_bloom_apply(tm_salt, max(tm_wetness * tm_wwet, tm_gwet), (1.0 - 0.75 * smoothstep(0.25, 0.8, wn.y)), 0.5 * tm_vn(wp / 2.5 + 37.0) + 0.3 * tm_vn(wp.zyx / 0.9 + 53.0) + 0.2 * mix(0.5, tm_vn(wp.yxz / 0.35 + 71.0), 1.0 - smoothstep(0.08, 0.3, tm_fp0)), mix(0.5, tm_vn(wp / 0.04 + 89.0), 1.0 - smoothstep(0.01, 0.04, tm_fp0)), albedo, rough);\n\t}\n";
 		}
 		c += "\tweather_wetness_apply(max(tm_wetness * tm_wwet, tm_gwet), wn.y, metallic, porosity, albedo, rough);\n";
 		// A film of rain water drowns the grains' facets.
@@ -4217,6 +4249,9 @@ TM_SC_TINT	sn = normalize(wn + dn);
 	float snow_wet = 0.0;
 	{
 		vec4 snow_s = snow_cover_at(wp);
+		if (snow_s.x * tm_snow <= 0.0) { // no pack here: nothing below changes anything
+			sn = normalize(sn);
+		} else {
 		// Held or shed by the projection's normal (tm_pn): on a wall one cell across the vertex normal is flat at
 		// both rows and held snow down the wall's height in white smears.
 		vec3 snow_face = tm_pn.y < tm_cn.y ? tm_pn : tm_cn;
@@ -4283,7 +4318,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		} else {
 			c += "\t\tsn = normalize(mix(sn, wn, snow));\n";
 		}
-		c += "\t}\n";
+		c += "\t\t}\n\t}\n";
 	}
 	if (canopy_far_enabled) {
 		// Far forest band: past the trees' own forms the crowns are the ground's cover, by closure, over the snow too
