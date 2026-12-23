@@ -76,6 +76,15 @@ static uint64_t mesh_stat_take(SafeNumeric<uint64_t> &r_counter) {
 static constexpr uint32_t MM_CULL_MAX_BANDS = 8;
 static constexpr uint64_t MM_CULL_MAX_BUFFER_BYTES = uint64_t(1) << 30; // Per MultiMesh cull buffer (_mm_cull_begin()).
 
+static bool _shader_may_discard(const RendererSceneRenderImplementation::SceneShaderForwardClustered::ShaderData *p_shader) {
+	return p_shader->uses_alpha_clip || p_shader->uses_alpha || p_shader->uses_alpha_antialiasing || p_shader->uses_discard;
+}
+
+// Whether a reflection probe's faces are small enough to draw without a depth prepass.
+static bool _reflection_probe_draws_own_depth(int p_face_size) {
+	return p_face_size <= GLOBAL_GET_CACHED(int, "rendering/reflections/reflection_probes/no_depth_prepass_max_size");
+}
+
 static bool _ubershaders_skipped() {
 	static const bool skip = RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU && !OS::get_singleton()->has_environment("PIPELINE_CPU_UBERSHADERS");
 	return skip;
@@ -535,6 +544,9 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 		if (p_params->screen_readers_only && !(surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_SCREEN_TEXTURE)) {
 			continue;
 		}
+		if (p_params->depth_first_only && !surf->depth_first) {
+			continue;
+		}
 		if (p_params->prepass_motion_filter >= 0 && surf->prepass_motion != bool(p_params->prepass_motion_filter)) {
 			continue;
 		}
@@ -722,7 +734,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 
 				if constexpr ((p_color_pass_flags & (COLOR_PASS_FLAG_TRANSPARENT | COLOR_PASS_FLAG_OIT)) == 0) {
 					// Every opaque surface is in the depth prepass (FLAG_PASS_DEPTH) with the same cut-outs.
-					pipeline_specialization.color_after_prepass = scene_state.color_after_prepass;
+					pipeline_specialization.color_after_prepass = scene_state.color_after_prepass && !(p_params->own_depth && !surf->depth_first);
 				}
 
 				pipeline_key.version = SceneShaderForwardClustered::PIPELINE_VERSION_COLOR_PASS;
@@ -775,6 +787,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 		pipeline_key.framebuffer_format_id = framebuffer_format;
 		pipeline_key.wireframe = p_params->force_wireframe;
 		pipeline_key.ubershader = 0;
+		pipeline_key.own_depth = p_params->own_depth && !surf->depth_first;
 
 		bool emulate_point_size = shader->uses_point_size && scene_shader.emulate_point_size;
 
@@ -958,7 +971,8 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 
 			if (pipeline_key.ubershader) {
 				pipeline_key.shader_specialization = {};
-				pipeline_key.cull_mode = RD::POLYGON_CULL_DISABLED;
+				// The ubershader culls by discard, too late for a pass that writes its own depth with early tests.
+				pipeline_key.cull_mode = pipeline_key.own_depth ? cull_mode : RD::POLYGON_CULL_DISABLED;
 			} else {
 				pipeline_key.shader_specialization = pipeline_specialization;
 				pipeline_key.cull_mode = cull_mode;
@@ -1741,6 +1755,7 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 		scene_state.used_depth_texture = false;
 		scene_state.used_lightmap = false;
 		scene_state.used_opaque_stencil = false;
+		scene_state.used_depth_first = false;
 	}
 	uint32_t lightmap_captures_used = 0;
 
@@ -2074,6 +2089,8 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 				surf->in_opaque_list = !p_alpha_only && !force_alpha && (pass_flags & (GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH | GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE));
 				if (surf->in_opaque_list) {
 					rl->add_element(surf);
+					surf->depth_first = (pass_flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_ALPHA) || inst->dither_fade || (inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) || _shader_may_discard(surf->shader);
+					scene_state.used_depth_first = scene_state.used_depth_first || surf->depth_first;
 				}
 
 				if (!p_alpha_only) {
@@ -6450,7 +6467,10 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	bool debug_voxelgis = get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_VOXEL_GI_ALBEDO || get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_VOXEL_GI_LIGHTING || get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_VOXEL_GI_EMISSION;
 	bool debug_sdfgi_probes = get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_SDFGI_PROBES;
 	bool force_depth_pre_pass = scene_state.used_opaque_stencil;
-	bool depth_pre_pass = (force_depth_pre_pass || scene_shader.depth_prepass_enabled) && depth_framebuffer.is_valid();
+	// A small reflection probe face draws each object once: there a pixel hidden later costs less than recording every
+	// object twice. What may discard or lays down depth for its transparent colour still goes first (depth_first).
+	const bool probe_own_depth = is_reflection_probe && _reflection_probe_draws_own_depth(screen_size.x);
+	bool depth_pre_pass = (force_depth_pre_pass || (scene_shader.depth_prepass_enabled && (!probe_own_depth || scene_state.used_depth_first))) && depth_framebuffer.is_valid();
 
 	SceneShaderForwardClustered::ShaderSpecialization base_specialization = scene_shader.default_specialization;
 	base_specialization.use_depth_fog = p_render_data->environment.is_valid() && environment_get_fog_mode(p_render_data->environment) == RSE::EnvironmentFogMode::ENV_FOG_MODE_DEPTH;
@@ -6548,6 +6568,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		SceneShaderForwardClustered::ShaderSpecialization prepass_specialization = base_specialization;
 		prepass_specialization.visibility_ids = visibility_ids;
 		RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, depth_pass_mode, 0, rb_data.is_null(), p_render_data->directional_light_soft_shadows, rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, prepass_specialization, !is_reflection_probe);
+		render_list_params.depth_first_only = probe_own_depth && !force_depth_pre_pass;
 		// Software rasterizer: its pixels' normal-roughness resolve compiles as this pass did each element.
 		const bool software_raster_run = software_raster.active && software_raster.jobs > 0 && visibility_resolve.active && depth_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS;
 		if (software_raster_run) {
@@ -6730,6 +6751,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			uint32_t opaque_color_pass_flags = using_motion_pass ? (color_pass_flags & ~uint32_t(COLOR_PASS_FLAG_MOTION_VECTORS)) : color_pass_flags;
 			RID opaque_framebuffer = using_motion_pass ? rb_data->get_color_pass_fb(opaque_color_pass_flags) : color_framebuffer;
 			RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, PASS_MODE_COLOR, opaque_color_pass_flags, rb_data.is_null(), p_render_data->directional_light_soft_shadows, rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, base_specialization, !is_reflection_probe);
+			render_list_params.own_depth = probe_own_depth;
 			// Visibility resolve (docs/ideas/visibility-buffer.md, phase 2): a colour pass without motion vectors or views.
 			if (visibility_resolve.active && depth_pre_pass && (opaque_color_pass_flags & ~uint32_t(COLOR_PASS_FLAG_SEPARATE_SPECULAR | COLOR_PASS_FLAG_MOTION_VECTORS)) == 0 && get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_DISABLED) {
 				if (!visibility_resolve.prepared) {
@@ -10191,6 +10213,15 @@ void RenderForwardClustered::_mesh_compile_pipelines_for_surface(const SurfacePi
 					// Reflection probe can't be rendered in multiview.
 					pipeline_key.framebuffer_format_id = _get_reflection_probe_color_framebuffer_format_for_pipeline(octmap_use_storage);
 					_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, true, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
+					if (!alpha && !p_surface.instanced && !_shader_may_discard(p_surface.shader) && _reflection_probe_draws_own_depth(GLOBAL_GET_CACHED(int, "rendering/reflections/reflection_atlas/reflection_size"))) {
+						// What a small face draws without a prepass, culled as an unmirrored instance (the faces are drawn with
+						// the cull reversed). The one above is for its frames of fading.
+						SceneShaderForwardClustered::ShaderData::PipelineKey own_depth_key = pipeline_key;
+						own_depth_key.own_depth = 1;
+						own_depth_key.front_face = preserve_front_facing_when_mirrored ? RD::POLYGON_FRONT_FACE_COUNTER_CLOCKWISE : RD::POLYGON_FRONT_FACE_CLOCKWISE;
+						own_depth_key.cull_mode = p_surface.shader->get_cull_mode_from_cull_variant(preserve_front_facing_when_mirrored ? SceneShaderForwardClustered::ShaderData::CULL_VARIANT_NORMAL : SceneShaderForwardClustered::ShaderData::CULL_VARIANT_REVERSED);
+						_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, true, p_surface.instanced, p_source, own_depth_key, r_pipeline_pairs);
+					}
 				}
 
 				// View count is assumed to be 2 as the configuration is dependent on the viewport. It's likely a safe assumption for stereo rendering.
