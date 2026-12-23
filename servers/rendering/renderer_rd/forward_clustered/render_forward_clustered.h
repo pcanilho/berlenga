@@ -364,6 +364,10 @@ protected:
 		// Only surfaces whose material reads the screen (the two-layer refraction's peel passes, where every other
 		// surface discards each fragment).
 		bool screen_readers_only = false;
+		// A small reflection probe face: the depth prepass draws only the surfaces with depth_first, the others test and
+		// write depth in the opaque pass.
+		bool depth_first_only = false;
+		bool own_depth = false;
 		bool use_directional_soft_shadow = false;
 		SceneShaderForwardClustered::ShaderSpecialization base_specialization = {};
 		bool use_material_feedback = false;
@@ -622,6 +626,7 @@ protected:
 		bool used_sss = false;
 		bool used_lightmap = false;
 		bool used_opaque_stencil = false;
+		bool used_depth_first = false; // The opaque list holds a surface with GeometryInstanceSurfaceDataCache::depth_first.
 
 		struct ShadowPass {
 			uint32_t element_from;
@@ -819,6 +824,9 @@ protected:
 		// Single-pass lamps: its object in the merged pass being filled, while the stamp is that pass's (shadow_object_stamp).
 		uint64_t shadow_object_stamp = 0;
 		uint32_t shadow_object = 0;
+		// Needs the depth prepass even where the rest does without: colour in the transparent pass, or a shader that may
+		// discard (with early depth tests it would write depth where it drew nothing).
+		bool depth_first = false;
 		bool in_opaque_list = false; // The last colour fill put it in the opaque list, so in the depth prepass too.
 
 		void *surface = nullptr;
