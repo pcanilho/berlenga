@@ -28,8 +28,12 @@ The grass and landscape benches print one line after their timed frames, from `R
 | `shadow_views_masked` against `shadow_views` | equal | below |
 | `sky_specialized` | 1 | 0: the large general sky shader is running |
 | `sky_compute` | 1 (async queue) or 2 | 0 |
+| `rt_grass_copies` against `rt_grass_culled` | most culled when the field surrounds the camera | 0 culled |
+| `rt_radiance_cells_percent`, `rt_radiance_ready_percent` | cells in use, most of them ready | 0 |
+| `async_groups`, `async_beside` (over the timed frames) | both above 0 | groups with nothing beside them: no overlap |
+| `textures_mb` against `textures_full_mb` | below, in a scene with streamed textures | equal, or `textures_streamed` 0 |
 
-The radiance cache has no cheap counter; it needs an on/off shot.
+The radiance cache's two shares come from a sample of its table; they show that it is learning, not how many paths end in it.
 
 ## Works, measured
 
@@ -46,7 +50,8 @@ The radiance cache has no cheap counter; it needs an on/off shot.
 
 1. **Tiny far cull skips every record the GPU writes.** `_apply_tiny_far_cull()` walks the entries the CPU sends;
    `multimesh_tlas_records.glsl` has no size test. The valley has about 901,000 such records (planted copies), the meadow
-   0.93 to 1.16 million. Testing only the 3,200 CPU entries already saves 10 ms in the valley.
+   0.93 to 1.16 million. Testing only the 3,200 CPU entries already saves 10 ms in the valley. Nearly all of them are grass
+   blades, which reach 4 pixels only past about 150 m: [pt-grass-tile-cull.md](pt-grass-tile-cull.md).
 2. **The off-screen record cull is asked for by rocks, ground lumps and bark only.** Grass and plants never call
    `multimesh_set_rt_offscreen_cull()`, and planted copies (`rest_variant` in the record shader) skip both this test and
    the level pick even if they did.
@@ -84,5 +89,5 @@ cost 38% there, so that choice is right.
 ## Could not be told before `PERF_FEATURES`: unconfirmed
 
 Micromap coverage, specialized against general sky shader, two-phase occlusion, visible record filter, shadow masks and
-lamp shadow reuse. Their code is reached in both scenes' settings, but no log shows their share yet. Radiance cache, texture
-streaming and async overlap still have no line.
+lamp shadow reuse. Their code is reached in both scenes' settings, but no log shows their share yet. Lamp shadow reuse still
+has no counter.

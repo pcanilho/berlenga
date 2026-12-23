@@ -36,10 +36,15 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_GPU_RECORDS, // Records the GPU writes, which the tiny far cull does not test.
 	PERF_RT_TINY_TESTED,
 	PERF_RT_TINY_CULLED,
+	PERF_RT_GRASS_COPIES, // Copies resting on shared variants (GrassField3D's blades).
+	PERF_RT_GRASS_CULLED, // Of those, in tiles left out of the TLAS off screen.
+	PERF_RT_GRASS_CAMERA_ONLY, // Of those, in tiles only camera rays meet.
 	PERF_RT_INLINE_SHADOWS,
 	PERF_RT_OMM_SURFACES, // Surfaces with a live opacity micromap.
 	PERF_RT_OMM_KNOWN_PERCENT, // Micro-triangles that need no alpha test.
 	PERF_RT_LIGHT_MEMORY,
+	PERF_RT_RADIANCE_CELLS_PERCENT, // Radiance cache cells written lately, of a sample of the table.
+	PERF_RT_RADIANCE_READY_PERCENT, // Of those, cells with samples enough for a path to end on.
 	// Rasterizer.
 	PERF_CULL_RECORDS, // MultiMesh records tested on the GPU, all views.
 	PERF_CULL_RECORDS_DRAWN, // Read back when the counters were last asked for.
@@ -53,12 +58,28 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_SKY_COMPUTE, // 1 on the async queue, 2 on the main queue, 0 raster.
 	PERF_SKY_SPECIALIZED,
 	PERF_STOCHASTIC_FILTERING,
+	// Both.
+	PERF_ASYNC_GROUPS, // Pass groups run on an async compute queue, over the run.
+	PERF_ASYNC_BESIDE, // Main queue commands recorded beside them, over the run: none means no overlap.
+	PERF_ASYNC_EARLY, // Groups started beside the last frame's tail, over the run.
+	PERF_TEXTURES_STREAMED,
+	PERF_TEXTURES_MB, // What the streamed textures hold now.
+	PERF_TEXTURES_FULL_MB, // What they would hold with every mip.
 	PERF_FEATURE_MAX,
 };
 
 inline std::atomic<int64_t> rendering_perf_features[PERF_FEATURE_MAX];
-// Set by a read of the counters: the next frame copies the GPU's own counts back (without a stall).
-inline std::atomic<bool> rendering_perf_features_readback{ false };
+// Set by a read of the counters: the next frame copies the GPU's own counts back (without a stall). A bit each.
+enum RenderingPerfReadback : uint32_t {
+	PERF_READBACK_CULL = 1,
+	PERF_READBACK_RADIANCE = 2,
+};
+inline std::atomic<uint32_t> rendering_perf_features_readback{ 0 };
+
+// Whether p_readback was asked for since the last call.
+inline bool perf_feature_take_readback(RenderingPerfReadback p_readback) {
+	return (rendering_perf_features_readback.fetch_and(~uint32_t(p_readback), std::memory_order_relaxed) & p_readback) != 0;
+}
 
 inline void perf_feature_set(RenderingPerfFeature p_feature, int64_t p_value) {
 	rendering_perf_features[p_feature].store(p_value, std::memory_order_relaxed);
@@ -77,10 +98,15 @@ inline Dictionary perf_features_get() {
 		"rt_gpu_records",
 		"rt_tiny_tested",
 		"rt_tiny_culled",
+		"rt_grass_copies",
+		"rt_grass_culled",
+		"rt_grass_camera_only",
 		"rt_inline_shadows",
 		"rt_omm_surfaces",
 		"rt_omm_known_percent",
 		"rt_light_memory",
+		"rt_radiance_cells_percent",
+		"rt_radiance_ready_percent",
 		"cull_records",
 		"cull_records_drawn",
 		"cull_jobs",
@@ -93,12 +119,18 @@ inline Dictionary perf_features_get() {
 		"sky_compute",
 		"sky_specialized",
 		"stochastic_filtering",
+		"async_groups",
+		"async_beside",
+		"async_early",
+		"textures_streamed",
+		"textures_mb",
+		"textures_full_mb",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;
 	for (uint32_t i = 0; i < PERF_FEATURE_MAX; i++) {
 		counters[names[i]] = rendering_perf_features[i].load(std::memory_order_relaxed);
 	}
-	rendering_perf_features_readback.store(true, std::memory_order_relaxed);
+	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE, std::memory_order_relaxed);
 	return counters;
 }

@@ -4508,6 +4508,8 @@ void GrassField3D::_link_rest_variants(MultiMeshInstance3D *p_tile) {
 	}
 	rv->users++;
 	RenderingServer::get_singleton()->call("instance_set_rt_rest_variants", p_tile->get_instance(), rv->instances);
+	// Resting off screen, a tile whose blades all look smaller than this many degrees leaves the path tracer.
+	RenderingServer::get_singleton()->multimesh_set_rt_offscreen_cull(p_tile->get_multimesh()->get_rid(), 0.5f);
 }
 
 void GrassField3D::_free_rest_variant_set(RestVariants &r_set) {

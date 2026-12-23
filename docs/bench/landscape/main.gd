@@ -11752,12 +11752,13 @@ static func _frame_gen_totals() -> Vector2i:
 	return Vector2i(int(st.get("presented_total", 0)), int(st.get("rendered_total", 0)))
 
 # PERF_FEATURES, after the timed frames: what each speed-up did in the last frame (docs/ideas/perf-feature-audit.md).
-# rt_slot_resets counts over the timed frames, so a value near the frame count means the slots never last a frame.
+# PERF_TOTALS count over the timed frames: rt_slot_resets near the frame count means the slots never last a frame.
+const PERF_TOTALS := ["rt_slot_resets", "async_groups", "async_beside", "async_early"]
 static func _perf_features_report(start: Dictionary, frames: int) -> String:
 	var parts := PackedStringArray(["PERF_FEATURES frames=%d" % frames])
 	var now := RenderingServer.get_perf_feature_counters()
 	for k in now:
-		parts.append("%s=%d" % [k, now[k] - start.get(k, 0) if k == "rt_slot_resets" else now[k]])
+		parts.append("%s=%d" % [k, now[k] - start.get(k, 0) if k in PERF_TOTALS else now[k]])
 	return " ".join(parts)
 
 static func _frame_gen_report(frame_gen: bool, mean_ms: float, start: Vector2i = Vector2i()) -> String:
