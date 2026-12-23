@@ -14,3 +14,9 @@ MaterialData rt_entry_material(uint p_geometry_idx) {
 uint rt_entry_material_flags(uint p_geometry_idx) {
 	return materials[geometries[p_geometry_idx].material_index & RT_MATERIAL_INDEX_MASK].flags | geometries[p_geometry_idx].material_flags;
 }
+
+// Whether the TLAS geometry entry p_geometry_idx cuts itself round the player (rt_material_camera_cutout()), reading
+// one word of its material.
+bool rt_entry_camera_cutout(uint p_geometry_idx) {
+	return ((materials[geometries[p_geometry_idx].material_index & RT_MATERIAL_INDEX_MASK].subsurface_texture >> 28u) & 1u) != 0u;
+}

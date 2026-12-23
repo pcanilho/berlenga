@@ -2097,8 +2097,9 @@ void main() {
 			float t_far = (camera_segment) ? camera_t_far : 10000.0;
 			// The camera cut-out round the player (rt_cutout_tmin()): a camera ray passes the surfaces that open in
 			// the cut short of where it ends, as raster discards them, and stops at the first that keeps out of it (a
-			// character: BaseMaterial3D camera_cutout off). The closest hit reports such a surface unshaded
-			// (payload hit_t below CUTOUT_REPORTED) and the ray goes on past it, a few layers at most.
+			// character: BaseMaterial3D camera_cutout off), a few layers at most. With shader execution reordering the hit
+			// object answers for such a surface; without it the closest hit reports it unshaded (payload hit_t below
+			// -CUTOUT_REPORT_MIN).
 			float t_min = 0.001;
 			float t_cut = (camera_segment) ? rt_cutout_tmin(ray_origin, ray_dir, ps.rng_state) : 0.001;
 			bool cut_probe = t_cut > 0.0011;
@@ -2150,41 +2151,62 @@ void main() {
 				if (rt_wf_pass == RT_PASS_PATH_EXTEND) {
 					payload.hit_t = RT_WF_RECORD_T; // a hit records itself (rt_wf_record()); a miss answers as always
 				}
-				for (uint cut_layer = 0u;; cut_layer++) {
 #ifdef USE_SER
-					hitObjectEXT hitObject;
+				// The cut's layers are passed on the hit object alone: the surface found is read from the TLAS entry
+				// here, so an opened layer costs a traversal, not a reorder and a closest hit with the path's state
+				// across them (NVIDIA SER whitepaper: trace, decide, and reorder once, before the shading).
+				hitObjectEXT hitObject;
+				[[dont_unroll]] for (uint cut_layer = 0u;; cut_layer++) {
 					hitObjectTraceRayEXT(hitObject, tlas, camera_segment ? RT_RAY_FLAGS : RT_INDIRECT_RAY_FLAGS, camera_segment ? RT_VIS_MASK : RT_BOUNCE_MASK, sbt_ray_type, 0, 0, ray_origin, t_min, ray_dir, t_trace, 0);
-					// Coherence hint (NVIDIA SER whitepaper): reordering already groups threads by hit group, but most
-					// surfaces share the default material's, whose shading then branches on the material. Two bits for
-					// the costliest branches, light through the surface and hair fibres, sort those threads together.
-					// Reordering moves work between threads, never changes it, so the image is the same.
-					uint ser_hint = 0u;
-					if (rt_material_feature(RT_MATERIAL_FEATURE_SER_HINTS) && hitObjectIsHitEXT(hitObject)) {
-						uint hint_flags = rt_entry_material_flags(hitObjectGetInstanceCustomIndexEXT(hitObject) + hitObjectGetGeometryIndexEXT(hitObject));
-						ser_hint = ((hint_flags & (RT_MAT_FLAG_TRANSMISSIVE | RT_MAT_FLAG_VOLUME)) != 0u ? 1u : 0u) | ((hint_flags & RT_MAT_FLAG_HAIR) != 0u ? 2u : 0u);
+					if (!cut_probe || !hitObjectIsHitEXT(hitObject)) {
+						break;
 					}
-					// Third and most significant bit: the hit will likely end the path in the radiance cache (above).
-					const bool end_hint = rt_material_feature(RT_MATERIAL_FEATURE_SER_TERMINATION_HINT);
-					if (end_hint && !camera_segment && hitObjectIsHitEXT(hitObject)) {
-						float hit_t = hitObjectGetRayTMaxEXT(hitObject);
-						ser_hint |= rt_ser_hit_ends_early(ps.packed_bounces_flags, ray_origin + ray_dir * hit_t, hit_t) ? 4u : 0u;
+					float layer_t = hitObjectGetRayTMaxEXT(hitObject);
+					if (layer_t >= t_cut || !rt_entry_camera_cutout(hitObjectGetInstanceCustomIndexEXT(hitObject) + hitObjectGetGeometryIndexEXT(hitObject))) {
+						break;
 					}
-					reorderThreadEXT(hitObject, ser_hint, end_hint ? 3u : 2u);
-					hitObjectExecuteShaderEXT(hitObject, 0);
+					// Past the surface that opened; after a few, past the whole cut.
+					t_min = layer_t + 0.002;
+					if (cut_layer >= 3u) {
+						t_min = max(t_min, t_cut);
+						cut_probe = false;
+					}
+				}
+				if (rt_wf_pass != RT_PASS_PATH_EXTEND) {
+					payload.hit_t = -1.0; // nothing left for the closest hit to probe
+				}
+				// Coherence hint (NVIDIA SER whitepaper): reordering already groups threads by hit group, but most
+				// surfaces share the default material's, whose shading then branches on the material. Two bits for
+				// the costliest branches, light through the surface and hair fibres, sort those threads together.
+				// Reordering moves work between threads, never changes it, so the image is the same.
+				uint ser_hint = 0u;
+				if (rt_material_feature(RT_MATERIAL_FEATURE_SER_HINTS) && hitObjectIsHitEXT(hitObject)) {
+					uint hint_flags = rt_entry_material_flags(hitObjectGetInstanceCustomIndexEXT(hitObject) + hitObjectGetGeometryIndexEXT(hitObject));
+					ser_hint = ((hint_flags & (RT_MAT_FLAG_TRANSMISSIVE | RT_MAT_FLAG_VOLUME)) != 0u ? 1u : 0u) | ((hint_flags & RT_MAT_FLAG_HAIR) != 0u ? 2u : 0u);
+				}
+				// Third and most significant bit: the hit will likely end the path in the radiance cache (above).
+				const bool end_hint = rt_material_feature(RT_MATERIAL_FEATURE_SER_TERMINATION_HINT);
+				if (end_hint && !camera_segment && hitObjectIsHitEXT(hitObject)) {
+					float hit_t = hitObjectGetRayTMaxEXT(hitObject);
+					ser_hint |= rt_ser_hit_ends_early(ps.packed_bounces_flags, ray_origin + ray_dir * hit_t, hit_t) ? 4u : 0u;
+				}
+				reorderThreadEXT(hitObject, ser_hint, end_hint ? 3u : 2u);
+				hitObjectExecuteShaderEXT(hitObject, 0);
 #else
+				for (uint cut_layer = 0u;; cut_layer++) {
 					traceRayEXT(tlas, camera_segment ? RT_RAY_FLAGS : RT_INDIRECT_RAY_FLAGS, camera_segment ? RT_VIS_MASK : RT_BOUNCE_MASK, sbt_ray_type, 0, 0, ray_origin, t_min, ray_dir, t_trace, 0);
-#endif
-					if (!cut_probe || payload.hit_t > -CUTOUT_REPORTED) {
+					if (!cut_probe || payload.hit_t > -CUTOUT_REPORT_MIN) {
 						break;
 					}
 					// Past the surface that opened; after a few, past the whole cut as before.
-					t_min = (-payload.hit_t - CUTOUT_REPORTED) + 0.002;
+					t_min = -payload.hit_t / CUTOUT_REPORTED + 0.002;
 					if (cut_layer >= 3u) {
 						t_min = max(t_min, t_cut);
 						cut_probe = false;
 					}
 					payload.hit_t = cut_probe ? -(t_cut + CUTOUT_PROBE_BASE) : -1.0;
 				}
+#endif
 				if (rt_wf_pass == RT_PASS_PATH_EXTEND) {
 					if (payload.hit_t == RT_WF_RECORDED_T) {
 						// Waits for its shade kernel; the parked state stays as it is, the resume pass redoes this segment
@@ -4754,9 +4776,9 @@ void main() {
 	}
 	// The camera cut-out (raygen): a camera ray's surface that opens in the cut, short of where the cut ends, reports
 	// its distance unshaded so the ray goes on past it, as raster discards it.
-	if (payload.hit_t <= -CUTOUT_PROBE_BASE && payload.hit_t > -CUTOUT_REPORTED && gl_HitTEXT < -payload.hit_t - CUTOUT_PROBE_BASE &&
+	if (payload.hit_t <= -CUTOUT_PROBE_BASE && payload.hit_t > -CUTOUT_REPORT_MIN && gl_HitTEXT < -payload.hit_t - CUTOUT_PROBE_BASE &&
 			rt_material_camera_cutout(rt_entry_material(RT_HIT_GEOMETRY_IDX))) {
-		payload.hit_t = -(CUTOUT_REPORTED + gl_HitTEXT);
+		payload.hit_t = -(CUTOUT_REPORTED * gl_HitTEXT);
 		return;
 	}
 #ifndef RT_STAGE_SHADE
