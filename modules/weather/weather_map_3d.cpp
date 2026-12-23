@@ -943,13 +943,25 @@ float WeatherMap3D::get_air_temperature_at(Vector3 p_position) const {
 }
 
 float WeatherMap3D::get_air_humidity_at(Vector3 p_position) const {
+	float temperature;
+	float humidity;
+	_air_at(p_position, get_air_dew_point(), temperature, humidity);
+	return humidity;
+}
+
+// get_air_temperature_at() and get_air_humidity_at() together, the foehn and the cold pool read once for both.
+void WeatherMap3D::_air_at(const Vector3 &p_position, float p_dew_point, float &r_temperature, float &r_humidity) const {
 	const float dz = p_position.y - ground_height;
 	const Vector3 fo = foehn_winds ? _foehn_at(Vector2(p_position.x, p_position.z)) : Vector3();
-	if (Math::abs(dz) < 0.5f && _cold_pool_at(p_position) <= 0.0f && fo.x == 0.0f && fo.y == 0.0f) {
-		return cur_air_humidity;
+	const float pool = _cold_pool_at(p_position);
+	const float foehn = fo.x;
+	r_temperature = cur_air_temperature - 0.0065f * (p_position.y - ground_height) - pool + foehn;
+	if (Math::abs(dz) < 0.5f && pool <= 0.0f && fo.x == 0.0f && fo.y == 0.0f) {
+		r_humidity = cur_air_humidity;
+		return;
 	}
-	const float td = get_air_dew_point() - 0.0018f * dz + fo.y;
-	return CLAMP(saturation_vapour_pressure(td) / saturation_vapour_pressure(get_air_temperature_at(p_position)), 0.0f, 1.0f);
+	const float td = p_dew_point - 0.0018f * dz + fo.y;
+	r_humidity = CLAMP(saturation_vapour_pressure(td) / saturation_vapour_pressure(r_temperature), 0.0f, 1.0f);
 }
 
 float WeatherMap3D::get_air_dew_point() const {
@@ -1171,6 +1183,7 @@ void WeatherMap3D::_update_cells(double p_weather_dt) {
 	c.rain_fraction = rain_fraction(cur_air_temperature, cur_air_humidity);
 	c.air_temperature = cur_air_temperature;
 	c.air_humidity = cur_air_humidity;
+	c.dew_point = get_air_dew_point();
 	// The sun on the wet surfaces: FAO-56's clear-sky shortwave, Rso = 0.75 Ra, here on level ground with the
 	// sun's elevation (Allen et al. 1998, eq. 37).
 	// Without a sun light or a clock nothing says how much sun there is: the drying stays the air's alone.
@@ -1384,10 +1397,13 @@ void WeatherMap3D::_update_row(uint32_t p_row, CellPass *p_pass) {
 			r *= c.oro[i];
 		}
 		// Rain or snow by the air at the cell's own terrain height: the snow line follows the ground.
+		// Only where rain falls on the surface itself: the share is of nothing in dry weather and under a snowpack.
 		float rain_share = c.rain_fraction;
-		if (c.height && Math::is_finite(c.height[i])) {
-			const Vector3 at(p.x, c.height[i], p.y);
-			rain_share = rain_fraction(get_air_temperature_at(at), get_air_humidity_at(at));
+		if (r > 0.0f && c.dt_h > 0.0f && c.inflow[i] < 0.0f && c.height && Math::is_finite(c.height[i])) {
+			float ta;
+			float ha;
+			_air_at(Vector3(p.x, c.height[i], p.y), c.dew_point, ta, ha);
+			rain_share = rain_fraction(ta, ha);
 		}
 
 		c.wind[i * 2 + 0] = w.x;
@@ -1408,7 +1424,8 @@ void WeatherMap3D::_update_row(uint32_t p_row, CellPass *p_pass) {
 			const float u2 = w.length() * c.to_2m;
 			const bool radiation = c.sun || c.dew;
 			const float rn = radiation ? _net_radiation(c, Vector3(p.x, ground_height, p.y), cover) : 0.0f;
-			float evap = MAX(penman_evaporation(rn, u2, ta, rh, cur_roughness), 0.0f) * c.dt_h;
+			const float net = penman_evaporation(rn, u2, ta, rh, cur_roughness); // mm/h, < 0 condenses
+			float evap = MAX(net, 0.0f) * c.dt_h;
 			// A fire over the cell boils the surface water off: a share of its heat release (a tenth here)
 			// reaches the ground, 681 W/m2 a millimetre an hour.
 			if (c.fire && c.dt_h > 0.0f) {
@@ -1428,7 +1445,6 @@ void WeatherMap3D::_update_row(uint32_t p_row, CellPass *p_pass) {
 				const float ts = ta + rn / exchange;
 				c.cooling[i] = ts - ta;
 				if (c.dew && rn < 0.0f && r <= 0.01f) {
-					const float net = penman_evaporation(rn, u2, ta, rh, cur_roughness); // mm/h, < 0 condenses
 					if (net < 0.0f) {
 						const float cond = -net * c.dt_h;
 						if (ts < 0.0f) {
@@ -2011,7 +2027,10 @@ void WeatherMap3D::_notification(int p_what) {
 				_publish_season_global(); // the season's soil moisture and warmth for the ground shaders (cached by day)
 			}
 			update_accum += wdt;
-			const double period = time_scale / MAX(update_rate, 0.01f);
+			// Paced in real time, so that weather held still (time_scale 0) keeps update_rate instead of a whole
+			// update every physics step.
+			update_clock += dt;
+			const double period = 1.0 / MAX(update_rate, 0.01f);
 			WEATHER_TIMED("follow", _follow(_follow_position()));
 			{
 				const Vector3 c = _follow_position();
@@ -2060,9 +2079,10 @@ void WeatherMap3D::_notification(int p_what) {
 			WEATHER_TIMED("update_cloud_sky_vis", _update_cloud_sky_vis(dt));
 			WEATHER_TIMED("update_contact", _update_contact(wdt));
 			WEATHER_TIMED("tracks_step", _tracks_step(float(dt)));
-			if (update_accum >= period) {
+			if (update_clock >= period) {
 				WEATHER_TIMED("update_cells", _update_cells(update_accum));
 				update_accum = 0.0;
+				update_clock = 0.0;
 				WEATHER_TIMED("upload", _upload());
 				WEATHER_TIMED("push_sky", _push_sky());
 			} else if (gust_texture.is_valid()) {
