@@ -7124,6 +7124,18 @@
    "topic": ""
   },
   {
+   "name": "Smoke without Flow",
+   "settings": [
+    "physics/physx_3d/flow/simulation",
+    "max_puffs"
+   ],
+   "note": "",
+   "what": "where the GPU can't run Flow, the same emitters draw smoke, dust, steam and fire as lit puffs.",
+   "page": "physics",
+   "title": "Physics (PhysX 5)",
+   "topic": ""
+  },
+  {
    "name": "Phone limits for gas",
    "settings": [
     "physics/physx_3d/flow/max_blocks_limit",

@@ -103,7 +103,8 @@ What Flow's shaders need, read from their SPIR-V (all 97):
 The engine's Vulkan driver already turns on the typeless storage-image features when a device has them. A new
 RenderingDevice feature, `SUPPORTS_STORAGE_IMAGE_WITHOUT_FORMAT` (Vulkan: both features; Metal: tier 2; D3D12:
 always, since the engine requires typed UAV loads), lets `FlowContextRD::device_supported` check all three needs.
-On a GPU without them Flow nodes stay in the scene, simulate nothing, and one warning names what is missing.
+On a GPU without them one warning names what is missing and the smoke is drawn as puffs moved on the CPU
+([flow-stand-in-smoke.md](flow-stand-in-smoke.md)).
 
 Not done: per-format shader variants (would let GPUs without typeless storage reads run Flow; Flow picks image
 formats at run time, so each shader would need several), splitting the two 1024-thread shaders for 512-thread GPUs,
