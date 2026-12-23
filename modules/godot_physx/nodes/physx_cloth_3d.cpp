@@ -98,6 +98,7 @@ void PhysXCloth3D::_rebuild() {
 	solver.reset(get_global_transform());
 
 	mesh = RenderingServer::get_singleton()->mesh_create();
+	drawn_format = 0;
 	set_base(mesh);
 
 	// Prefer the PhysX GPU deformable surface; fall back to the solver above.
@@ -696,8 +697,8 @@ void PhysXCloth3D::_update_gpu_mesh() {
 		return; // unchanged
 	}
 	RenderingServer *rs = RenderingServer::get_singleton();
-	rs->mesh_clear(mesh);
 	if (tris == 0 || wpos.size() < 3) {
+		_clear_surface();
 		return;
 	}
 
@@ -737,7 +738,7 @@ void PhysXCloth3D::_update_gpu_mesh() {
 		arrays[RSE::ARRAY_TEX_UV] = render_uvs;
 	}
 	arrays[RSE::ARRAY_INDEX] = render_indices;
-	rs->mesh_add_surface_from_arrays(mesh, RSE::PRIMITIVE_TRIANGLES, arrays);
+	_set_surface(arrays);
 
 	AABB box(render_verts[0], Vector3());
 	for (int i = 1; i < n; i++) {
@@ -846,17 +847,50 @@ bool PhysXCloth3D::_fill_uvs(int p_count) {
 	return true;
 }
 
+void PhysXCloth3D::_clear_surface() {
+	if (drawn_format != 0) {
+		RenderingServer::get_singleton()->mesh_clear(mesh);
+		drawn_format = 0;
+	}
+}
+
+// A cloth moves every step and only a tear changes its triangles: until then the surface stays and its vertices are
+// written over, so no buffer is made or freed.
+void PhysXCloth3D::_set_surface(const Array &p_arrays) {
+	RenderingServer *rs = RenderingServer::get_singleton();
+	RenderingServerTypes::SurfaceData sd;
+	if (rs->mesh_create_surface_data_from_arrays(&sd, RSE::PRIMITIVE_TRIANGLES, p_arrays) != OK) {
+		_clear_surface();
+		return;
+	}
+	if (drawn_format == sd.format && drawn_vertex_bytes == sd.vertex_data.size() && drawn_attributes.size() == sd.attribute_data.size() && drawn_indices == sd.index_data) {
+		rs->mesh_surface_update_vertex_region(mesh, 0, 0, sd.vertex_data);
+		if (drawn_attributes != sd.attribute_data) {
+			rs->mesh_surface_update_attribute_region(mesh, 0, 0, sd.attribute_data);
+			drawn_attributes = sd.attribute_data;
+		}
+		return;
+	}
+	_clear_surface();
+	sd.format |= RSE::ARRAY_FLAG_USE_DYNAMIC_UPDATE;
+	rs->mesh_add_surface(mesh, sd);
+	drawn_format = sd.format & ~uint64_t(RSE::ARRAY_FLAG_USE_DYNAMIC_UPDATE);
+	drawn_vertex_bytes = sd.vertex_data.size();
+	drawn_indices = sd.index_data;
+	drawn_attributes = sd.attribute_data;
+}
+
 void PhysXCloth3D::_update_mesh() {
 	if (mesh.is_null()) {
 		return;
 	}
 	RenderingServer *rs = RenderingServer::get_singleton();
-	rs->mesh_clear(mesh);
 
 	const LocalVector<Vector3> &wpos = solver.get_positions();
 	const LocalVector<int> &tri = solver.get_indices();
 	const int n = wpos.size();
 	if (n < 3 || tri.size() < 3) {
+		_clear_surface();
 		return;
 	}
 
@@ -913,7 +947,7 @@ void PhysXCloth3D::_update_mesh() {
 		}
 	}
 #endif
-	rs->mesh_add_surface_from_arrays(mesh, RSE::PRIMITIVE_TRIANGLES, arrays);
+	_set_surface(arrays);
 
 	AABB box(render_verts[0], Vector3());
 	for (int i = 1; i < n; i++) {

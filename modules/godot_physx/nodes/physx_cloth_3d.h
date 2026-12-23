@@ -143,6 +143,11 @@ private:
 	PackedVector3Array render_normals;
 	PackedVector2Array render_uvs;
 	PackedInt32Array render_indices;
+	// The mesh's one surface as last sent: while its indices and format hold only its vertices are sent again.
+	uint64_t drawn_format = 0; // 0: no surface.
+	Vector<uint8_t> drawn_indices;
+	Vector<uint8_t> drawn_attributes;
+	int drawn_vertex_bytes = 0;
 
 	RID collision_sphere; // PhysicsServer sphere shape reused for the collision pass
 
@@ -156,6 +161,8 @@ private:
 	LocalVector<Vector3> pre_step_positions; // world, before the solver step, for swept collision
 	void _update_mesh(); // CPU: from the solver
 	bool _fill_uvs(int p_count);
+	void _set_surface(const Array &p_arrays);
+	void _clear_surface();
 	void _update_gpu_mesh(); // GPU: from the server readback
 	Vector3 _sample_wind(double p_delta);
 
