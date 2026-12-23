@@ -143,13 +143,19 @@ void PlantGenerator::_build_turf_lip() {
 		const float ov = ov_at(z);
 		const float x = rng.randf() < 0.35f ? ov - 0.03f : _rand(0.0f, ov - 0.03f);
 		const Vector3 at(x, -thick_at(z, x) + 0.005f, z);
-		const Vector3 dir = Vector3(_rand(-0.15f, 0.35f), -1.0f, _rand(-0.25f, 0.25f)).normalized();
+		const float draw_1 = _rand(-0.25f, 0.25f);
+		const float draw_2 = _rand(-0.15f, 0.35f);
+		const Vector3 dir = Vector3(draw_2, -1.0f, draw_1).normalized();
 		const float r0 = _rand(0.0006f, 0.0022f);
 		const float rl = _rand(0.1f, 0.45f) * (0.6f + 0.4f * x / MAX(ov, 0.01f));
 		const Transform3D e = _add_stem(Transform3D(bank_frame(dir, Vector3(1, 0, 0)), at), rl, r0, r0 * 0.3f, _rand(-0.4f, 0.4f), 4, 0.25f);
 		if (rl > 0.25f && rng.randf() < 0.4f) {
-			const Vector3 side_dir = (dir + Vector3(_rand(-0.6f, 0.6f), 0.0f, _rand(-0.6f, 0.6f))).normalized();
-			_add_stem(Transform3D(bank_frame(side_dir, Vector3(1, 0, 0)), at.lerp(e.origin, 0.4f)), rl * _rand(0.25f, 0.5f), r0 * 0.5f, r0 * 0.2f, _rand(-0.5f, 0.5f), 3, 0.3f);
+			const float draw_3 = _rand(-0.6f, 0.6f);
+			const float draw_4 = _rand(-0.6f, 0.6f);
+			const Vector3 side_dir = (dir + Vector3(draw_4, 0.0f, draw_3)).normalized();
+			const float draw_5 = _rand(-0.5f, 0.5f);
+			const float draw_6 = _rand(0.25f, 0.5f);
+			_add_stem(Transform3D(bank_frame(side_dir, Vector3(1, 0, 0)), at.lerp(e.origin, 0.4f)), rl * draw_6, r0 * 0.5f, r0 * 0.2f, draw_5, 3, 0.3f);
 		}
 	}
 	plant_height = MAX(plant_height, 0.3f);
@@ -282,13 +288,17 @@ void PlantGenerator::_build_bank_roots(bool p_woody) {
 	const int seeds = p_woody ? int(_rand(2.0f, 4.99f)) : int(len * _rand(50.0f, 70.0f));
 	for (int i = 0; i < seeds; i++) {
 		Node s;
-		s.p = Vector2(_rand(-0.47f, 0.47f) * len, p_woody ? _rand(0.04f, 0.3f) : _rand(0.01f, 0.05f));
+		const float draw_1 = p_woody ? _rand(0.04f, 0.3f) : _rand(0.01f, 0.05f);
+		const float draw_2 = _rand(-0.47f, 0.47f);
+		s.p = Vector2(draw_2 * len, draw_1);
 		nodes.push_back(s);
 		if (p_woody) {
 			// A woody lateral runs on along the face before it branches: its first 15 to 40 cm laid down here, sideways
 			// and a little down, so the colonization branches off along it, not from one point.
 			int at = int(nodes.size()) - 1;
-			Vector2 dir = Vector2(rng.randf() < 0.5f ? -1.0f : 1.0f, _rand(0.15f, 0.6f)).normalized();
+			const float draw_3 = _rand(0.15f, 0.6f);
+			const float draw_4 = rng.randf();
+			Vector2 dir = Vector2(draw_4 < 0.5f ? -1.0f : 1.0f, draw_3).normalized();
 			const int steps = int(_rand(6.0f, 16.0f));
 			for (int k = 0; k < steps; k++) {
 				dir = (dir + Vector2(0.0f, _rand(-0.25f, 0.35f))).normalized();
@@ -336,7 +346,9 @@ void PlantGenerator::_build_bank_roots(bool p_woody) {
 			break;
 		}
 		for (const KeyValue<int, Vector2> &kv : pull) {
-			Vector2 dir = kv.value.normalized() + gravity * 0.5f + Vector2(_rand(-0.25f, 0.25f), _rand(-0.1f, 0.1f));
+			const float draw_5 = _rand(-0.1f, 0.1f);
+			const float draw_6 = _rand(-0.25f, 0.25f);
+			Vector2 dir = kv.value.normalized() + gravity * 0.5f + Vector2(draw_6, draw_5);
 			if (dir.length_squared() < 1e-8f) {
 				continue;
 			}
@@ -458,7 +470,9 @@ void PlantGenerator::_build_bank_roots(bool p_woody) {
 			const int segs = int(_rand(3.0f, p_woody ? 8.0f : 11.0f));
 			const float seg_len = p_woody ? 0.03f : 0.018f;
 			for (int i = 0; i < segs; i++) {
-				dir = (dir + Vector3(0.0f, -0.45f, 0.0f) + Vector3(_rand(-0.15f, 0.15f), 0.0f, _rand(-0.15f, 0.15f))).normalized();
+				const float draw_7 = _rand(-0.15f, 0.15f);
+				const float draw_8 = _rand(-0.15f, 0.15f);
+				dir = (dir + Vector3(0.0f, -0.45f, 0.0f) + Vector3(draw_8, 0.0f, draw_7)).normalized();
 				p += dir * seg_len;
 				points.push_back(p);
 				radii.push_back(MAX(tip.r, r_tip) * (1.0f - 0.6f * float(i + 1) / segs));

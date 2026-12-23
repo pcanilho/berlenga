@@ -691,14 +691,23 @@ void PhysXBurnable3D::_update_embers(float p_delta) {
 	while (ember_carry >= 1.0f && ember_list.size() < 512) {
 		ember_carry -= 1.0f;
 		Ember e;
-		const Vector3 r = Vector3(_rand() - 0.5f, _rand() * 0.5f + 0.5f, _rand() - 0.5f);
+		const float draw_1 = _rand();
+		const float draw_2 = _rand();
+		const float draw_3 = _rand();
+		const Vector3 r = Vector3(draw_3 - 0.5f, draw_2 * 0.5f + 0.5f, draw_1 - 0.5f);
 		Vector3 lp = origin_local.lerp(bounds.get_center(), 0.5f) + bounds.size * r * Vector3(0.8f, 0.5f, 0.8f);
 		e.p = xf.xform(lp);
 		if (!piece_flames.is_empty()) {
 			const uint32_t k = MIN(uint32_t(_rand() * piece_flames.size()), piece_flames.size() - 1);
-			e.p = piece_flames[k] + Vector3(_rand() - 0.5f, _rand() * 0.5f, _rand() - 0.5f) * 0.3f;
+			const float draw_4 = _rand();
+			const float draw_5 = _rand();
+			const float draw_6 = _rand();
+			e.p = piece_flames[k] + Vector3(draw_6 - 0.5f, draw_5 * 0.5f, draw_4 - 0.5f) * 0.3f;
 		}
-		e.v = Vector3((_rand() - 0.5f) * 1.5f, 2.0f + _rand() * 3.0f, (_rand() - 0.5f) * 1.5f);
+		const float draw_7 = _rand();
+		const float draw_8 = _rand();
+		const float draw_9 = _rand();
+		e.v = Vector3((draw_9 - 0.5f) * 1.5f, 2.0f + draw_8 * 3.0f, (draw_7 - 0.5f) * 1.5f);
 		e.life = 3.0f + _rand() * 9.0f;
 		ember_list.push_back(e);
 	}

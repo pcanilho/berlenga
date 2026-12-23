@@ -34,6 +34,7 @@
 // are built at rest scale and the far cards are left out here.
 
 #include "plant_generator.h"
+#include "scene/resources/multimesh.h"
 
 #include "scene/resources/material.h"
 #include "scene/resources/mesh.h"
@@ -171,6 +172,38 @@ void PlantGenerator::set_cluster_foliage(const Ref<Mesh> &p_mesh) {
 	// under 0.125 x 1.1 never go. The shader grows the survivors on pages as on the vertex path.
 	RS::get_singleton()->mesh_set_cluster_foliage_cards(p_mesh->get_rid(), (cards && card_reduction) ? 935.0f / 4.0f * 1.1f : 0.0f, 0.125f * 1.1f);
 	RS::get_singleton()->mesh_set_cluster_foliage(p_mesh->get_rid(), true);
+}
+
+void PlantGenerator::set_card_lod_distances(const Ref<Mesh> &p_mesh) {
+	const Ref<ArrayMesh> am = p_mesh;
+	if (am.is_null()) {
+		return;
+	}
+	if (am->has_meta(SNAME("card_lod_distances"))) {
+		const Array drops = am->get_meta(SNAME("card_lod_distances"));
+		const Ref<ArrayMesh> shadow = am->get_shadow_mesh();
+		for (int s = 0; s < MIN(drops.size(), am->get_surface_count()); s++) {
+			PackedVector3Array levels = drops[s];
+			const Ref<ShaderMaterial> mat = am->surface_get_material(s);
+			if (mat.is_valid()) {
+				const Variant cr = mat->get_shader_parameter(SNAME("card_reduction")); // Unset reads nil: the default (on).
+				if (cr.get_type() == Variant::BOOL && !bool(cr)) {
+					levels.clear(); // The shader keeps every card.
+				}
+			}
+			RS::get_singleton()->mesh_surface_set_lod_drop_distances(am->get_rid(), s, levels);
+			if (shadow.is_valid() && s < shadow->get_surface_count()) {
+				RS::get_singleton()->mesh_surface_set_lod_drop_distances(shadow->get_rid(), s, levels);
+			}
+		}
+	}
+	const TypedArray<MultiMesh> parts = am->get_parts();
+	for (int i = 0; i < parts.size(); i++) {
+		const Ref<MultiMesh> part = parts[i];
+		if (part.is_valid()) {
+			set_card_lod_distances(part->get_mesh());
+		}
+	}
 }
 
 float PlantGenerator::get_displacement_bound(const Ref<Mesh> &p_mesh) {

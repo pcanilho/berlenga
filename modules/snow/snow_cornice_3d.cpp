@@ -455,7 +455,10 @@ void SnowCornice3D::_on_cornice_failed(Vector3 p_position, Vector3 p_direction, 
 			return float(seed & 0xffffu) / 65535.0f;
 		};
 		for (int k = 0; k < count; k++) {
-			const Vector3 size = Vector3(0.6f + 0.8f * rnd(), 0.5f + 0.6f * rnd(), 0.6f + 0.8f * rnd()) * piece;
+			const float draw_1 = rnd();
+			const float draw_2 = rnd();
+			const float draw_3 = rnd();
+			const Vector3 size = Vector3(0.6f + 0.8f * draw_3, 0.5f + 0.6f * draw_2, 0.6f + 0.8f * draw_1) * piece;
 			// A broken slab chunk: a coarse, squashed ball with its corners pushed in and out at random, so the
 			// pieces are rounded and irregular, as snow blocks break.
 			Vector<Vector3> pts;
@@ -506,8 +509,14 @@ void SnowCornice3D::_on_cornice_failed(Vector3 p_position, Vector3 p_direction, 
 			rb->add_child(mi);
 			add_child(rb, false, INTERNAL_MODE_BACK);
 			// Where the overhang was: out from the crest top, its top level with it.
-			const Vector3 at = top + out * (p_length * (0.3f + 0.7f * rnd())) + across * (cs * (rnd() - 0.5f) * 0.9f) + Vector3(0.0f, -0.5f * size.y - 0.2f * piece * rnd(), 0.0f);
-			rb->set_global_transform(Transform3D(Basis::from_euler(Vector3(rnd(), rnd(), rnd()) * 0.4f), at));
+			const float draw_4 = rnd();
+			const float draw_5 = rnd();
+			const float draw_6 = rnd();
+			const Vector3 at = top + out * (p_length * (0.3f + 0.7f * draw_6)) + across * (cs * (draw_5 - 0.5f) * 0.9f) + Vector3(0.0f, -0.5f * size.y - 0.2f * piece * draw_4, 0.0f);
+			const float draw_7 = rnd();
+			const float draw_8 = rnd();
+			const float draw_9 = rnd();
+			rb->set_global_transform(Transform3D(Basis::from_euler(Vector3(draw_9, draw_8, draw_7) * 0.4f), at));
 			rb->set_linear_velocity(out * (0.5f + rnd()) + Vector3(0.0f, -0.5f, 0.0f));
 			rb->set_angular_velocity(across * (1.0f + 2.0f * rnd()));
 			Debris d;

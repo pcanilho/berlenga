@@ -66,16 +66,34 @@ float assembly_part_scale(GeometryData geom) {
 	return uintBitsToFloat(Uint32Buffer(geom.instance_data_address).v[7]);
 }
 
-// The hit instance's own transform in a merged MultiMesh (FLAG_INSTANCE_XFORM): the record's leading 3x4 rows.
-mat4 fetch_instance_transform(GeometryData geom, uint primitive_id) {
-	uint divisor = geom.instance_data_primitive_divisor;
-	if (geom.instance_data_address == 0ul || divisor == 0u) {
+// Record p_record's leading 3x4 rows (a 3D MultiMesh record) at geom's instance data; identity without data.
+mat4 fetch_record_transform(GeometryData geom, uint p_record) {
+	if (geom.instance_data_address == 0ul) {
 		return mat4(1.0);
 	}
 	uint stride = geom.instance_data_layout & 0xffu;
-	FloatBuffer d = FloatBuffer(geom.instance_data_address + uint64_t((primitive_id / divisor) * stride) * 4ul);
+	FloatBuffer d = FloatBuffer(geom.instance_data_address + uint64_t(p_record * stride) * 4ul);
 	return mat4(vec4(d.v[0], d.v[4], d.v[8], 0.0), vec4(d.v[1], d.v[5], d.v[9], 0.0), vec4(d.v[2], d.v[6], d.v[10], 0.0),
 			vec4(d.v[3], d.v[7], d.v[11], 1.0));
+}
+
+// The hit instance's own transform in a merged MultiMesh (FLAG_INSTANCE_XFORM): the record's leading 3x4 rows.
+mat4 fetch_instance_transform(GeometryData geom, uint primitive_id) {
+	uint divisor = geom.instance_data_primitive_divisor;
+	if (divisor == 0u) {
+		return mat4(1.0);
+	}
+	return fetch_record_transform(geom, primitive_id / divisor);
+}
+
+// A mesh part under MultiMesh records whose copies hold owner record x part record (parts != 0: a capture or a far
+// aggregate, traced in the node's space): the owner record's transform, which the TLAS row of a rested part entry
+// carries instead. Identity for those entries.
+mat4 assembly_owner_transform(GeometryData geom, GeometryData owner, uint owner_record) {
+	if (geom.instance_data_address == 0ul || Uint32Buffer(geom.instance_data_address).v[6] == 0u) {
+		return mat4(1.0);
+	}
+	return fetch_record_transform(owner, owner_record);
 }
 
 // ============================================================================

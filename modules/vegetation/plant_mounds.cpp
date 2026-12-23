@@ -145,7 +145,10 @@ void PlantGenerator::_build_anthill() {
 		const float x = Math::cos(ang) * a * rr;
 		const float z = Math::sin(ang) * b * rr;
 		const Vector3 n = normal(x, z);
-		const Vector3 d = (n * _rand(0.6f, 1.0f) + mound_dir(_rand(0.0f, Math::TAU), 0.0f) * _rand(0.2f, 0.6f)).normalized();
+		const float draw_1 = _rand(0.2f, 0.6f);
+		const float draw_2 = _rand(0.0f, Math::TAU);
+		const float draw_3 = _rand(0.6f, 1.0f);
+		const Vector3 d = (n * draw_3 + mound_dir(draw_2, 0.0f) * draw_1).normalized();
 		Leaf l;
 		l.shape = LEAF_LINEAR;
 		l.length = _rand(0.04f, 0.1f) * (1.0f + 0.6f * rr);
@@ -201,7 +204,9 @@ void PlantGenerator::_build_anthill() {
 			const Vector3 at = ground(x, z) + normal(x, z) * 0.006f;
 			const int from = cb.verts.size();
 			// Pale fine loam on the dark green turf base (centre_color): the tint lifts it to the soil's colour.
-			_add_head(SURFACE_CENTRE, Transform3D(mound_frame(normal(x, z), Vector3(1, 0, 0)), at - normal(x, z) * sz * 0.3f), sz, sz * _rand(0.5f, 0.9f), Color(2.25f, 1.15f, 2.1f) * _rand(0.9f, 1.1f), 3, 6);
+			const float draw_4 = _rand(0.9f, 1.1f);
+			const float draw_5 = _rand(0.5f, 0.9f);
+			_add_head(SURFACE_CENTRE, Transform3D(mound_frame(normal(x, z), Vector3(1, 0, 0)), at - normal(x, z) * sz * 0.3f), sz, sz * draw_5, Color(2.25f, 1.15f, 2.1f) * draw_4, 3, 6);
 			_lump_since(from, at, sz, 0.3f);
 		}
 	}
@@ -248,7 +253,9 @@ void PlantGenerator::_build_wood_ant_nest() {
 		Vector3 n;
 		const Vector3 p = on_dome(u, ang, n);
 		// A direction in the tangent plane, tipped a little off it.
-		Vector3 t = n.cross(mound_dir(_rand(0.0f, Math::TAU), _rand(-0.3f, 0.3f)));
+		const float draw_1 = _rand(-0.3f, 0.3f);
+		const float draw_2 = _rand(0.0f, Math::TAU);
+		Vector3 t = n.cross(mound_dir(draw_2, draw_1));
 		if (t.length_squared() < 1e-6f) {
 			continue;
 		}
@@ -271,7 +278,9 @@ void PlantGenerator::_build_wood_ant_nest() {
 		}
 		const int from = builders[SURFACE_STEM].colors.size();
 		const float rad = _rand(0.0012f, 0.0025f);
-		_add_stem(Transform3D(mound_frame(t.normalized(), n), p), _rand(0.03f, 0.07f), rad, rad * 0.7f, _rand(0.0f, 0.3f), 2, 0.0f);
+		const float draw_3 = _rand(0.0f, 0.3f);
+		const float draw_4 = _rand(0.03f, 0.07f);
+		_add_stem(Transform3D(mound_frame(t.normalized(), n), p), draw_4, rad, rad * 0.7f, draw_3, 2, 0.0f);
 		_tint_since(SURFACE_STEM, from, Color(0.7f, 0.62f, 0.55f) * _rand(0.8f, 1.2f));
 	}
 	// Entrances: dark openings round the lower half, more on the sunny south side.
@@ -308,7 +317,9 @@ void PlantGenerator::_build_molehill() {
 	const Color soil = Color(1, 1, 1).lerp(Color(1.55f, 1.5f, 1.4f), crust * 0.8f);
 	// The heap: a lumpy cone of soil (a dome sharpened toward a top a little off centre, where the mole pushed up).
 	const int from = builders[SURFACE_CENTRE].verts.size();
-	_add_head(SURFACE_CENTRE, Transform3D(mound_frame(Vector3(_rand(-0.08f, 0.08f), 1.0f, _rand(-0.08f, 0.08f)), Vector3(1, 0, 0)), Vector3(0, -0.01f, 0)), r, h, soil, 7, 18);
+	const float draw_1 = _rand(-0.08f, 0.08f);
+	const float draw_2 = _rand(-0.08f, 0.08f);
+	_add_head(SURFACE_CENTRE, Transform3D(mound_frame(Vector3(draw_2, 1.0f, draw_1), Vector3(1, 0, 0)), Vector3(0, -0.01f, 0)), r, h, soil, 7, 18);
 	{
 		PackedVector3Array &v = builders[SURFACE_CENTRE].verts;
 		for (int i = from; i < v.size(); i++) {
@@ -332,11 +343,17 @@ void PlantGenerator::_build_molehill() {
 		const float cr = _rand(0.006f, 0.02f) * (fringe ? 0.7f : 1.0f);
 		const Vector3 at(Math::cos(ang) * rr, y - cr * 0.35f - 0.005f, Math::sin(ang) * rr);
 		const int cf = builders[SURFACE_CENTRE].verts.size();
-		_add_head(SURFACE_CENTRE, Transform3D(mound_frame(mound_dir(_rand(0.0f, Math::TAU), _rand(0.9f, 1.57f)), Vector3(1, 0, 0)), at), cr, cr * _rand(0.5f, 0.9f) * (1.0f - 0.4f * slump), soil * _rand(0.8f, 1.15f), 3, 6);
+		const float draw_3 = _rand(0.8f, 1.15f);
+		const float draw_4 = _rand(0.5f, 0.9f);
+		const float draw_5 = _rand(0.9f, 1.57f);
+		const float draw_6 = _rand(0.0f, Math::TAU);
+		_add_head(SURFACE_CENTRE, Transform3D(mound_frame(mound_dir(draw_6, draw_5), Vector3(1, 0, 0)), at), cr, cr * draw_4 * (1.0f - 0.4f * slump), soil * draw_3, 3, 6);
 		_lump_since(cf, at, cr, 0.3f);
 	}
 	// The pasture's grass round the rim, flattened outward under the spill, and growing back in over the heap.
-	const int blades = int(_rand(30.0f, 50.0f) + green * _rand(150.0f, 260.0f));
+	const float draw_7 = _rand(30.0f, 50.0f);
+	const float draw_8 = _rand(150.0f, 260.0f);
+	const int blades = int(draw_7 + green * draw_8);
 	for (int k = 0; k < blades; k++) {
 		const float ang = _rand(0.0f, Math::TAU);
 		const float reach = 1.0f - green; // How far in from the rim the bare soil still is (0: the top grassed too).
@@ -516,7 +533,9 @@ Vector3 PlantGenerator::_litter_spot(float p_lift, Vector3 &r_up) {
 void PlantGenerator::_build_leaf_bank() {
 	const int still_from = builders[SURFACE_CENTRE].uv2s.size();
 	const float a = _rand(0.45f, 0.8f);
-	const Vector3 heap(a, _rand(0.08f, 0.18f), a * _rand(0.45f, 0.7f));
+	const float draw_1 = _rand(0.45f, 0.7f);
+	const float draw_2 = _rand(0.08f, 0.18f);
+	const Vector3 heap(a, draw_2, a * draw_1);
 	// The matted, darker layer under the loose leaves, so no gap between them shows the ground: a ring grid under the
 	// heap's surface (centre_color).
 	Builder &cb = builders[SURFACE_CENTRE];

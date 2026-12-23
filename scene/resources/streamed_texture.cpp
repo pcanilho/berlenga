@@ -266,8 +266,9 @@ Error StreamedTexture2D::_save_data(const String &p_path, const Ref<Image> &p_im
 	ERR_FAIL_COND_V(p_image.is_null(), ERR_INVALID_PARAMETER);
 	ERR_FAIL_COND_V(p_image->is_empty(), ERR_INVALID_PARAMETER);
 
-	Ref<FileAccess> f = FileAccess::open(p_path, FileAccess::WRITE);
-	ERR_FAIL_COND_V_MSG(f.is_null(), ERR_CANT_CREATE, vformat("Unable to create file: %s.", p_path));
+	Error err = OK;
+	Ref<FileAccess> f = FileAccess::open(p_path, FileAccess::WRITE, &err);
+	ERR_FAIL_COND_V_MSG(f.is_null(), ERR_FILE_CANT_WRITE, vformat("Unable to create file: %s.", p_path));
 
 	// Write Godot Streamed Texture Format header (ie, GSTF).
 	f->store_8('G');
@@ -319,6 +320,8 @@ Error StreamedTexture2D::_save_data(const String &p_path, const Ref<Image> &p_im
 	// Write image data.
 	f->store_buffer(data.ptr(), data.size());
 
+	err = f->finish_write();
+	ERR_FAIL_COND_V_MSG(err != OK, err, vformat("Could not write all of '%s' (is the disk full?).", p_path));
 	return OK;
 }
 

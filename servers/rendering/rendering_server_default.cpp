@@ -237,8 +237,16 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step, void 
 			String name = frame_profile[i].name;
 			const int close = name.begins_with("[") ? name.find("] ") : -1;
 			const String pass = close > 0 ? name.substr(close + 2) : name;
-			if (pass.is_empty() || pass[0] == '<' || pass[0] == '>' || next_in_lane[i] < 0) {
+			if (pass.is_empty() || next_in_lane[i] < 0) {
 				continue;
+			}
+			if (pass[0] == '<' || pass[0] == '>') {
+				// Work recorded after a group's marker and before the next pass has no name of its own. It is in the
+				// total, so it gets a line too. A lane's end marker is followed by idle time, not work.
+				if (close > 0) {
+					continue;
+				}
+				name = vformat(pass[0] == '<' ? "(unnamed, after %s)" : "(unnamed, in %s)", pass.substr(1).strip_edges());
 			}
 
 			double time = frame_profile[next_in_lane[i]].gpu_msec - frame_profile[i].gpu_msec;
