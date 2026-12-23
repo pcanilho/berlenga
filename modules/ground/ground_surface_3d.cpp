@@ -4670,6 +4670,16 @@ void GroundSurface3D::_publish() {
 	_set_global("ground_deform_land_n", land_texture->get_rid(), RSE::GLOBAL_VAR_TYPE_SAMPLER2D);
 	_set_global("ground_deform_land_rect", land_rect, RSE::GLOBAL_VAR_TYPE_VEC4);
 	_publish_near();
+	// What vertex() reads of these outside the rect is nothing, so the terrain beyond it keeps its traced geometry
+	// through every print and every step of the field.
+	static const StringName fields[] = {
+		"ground_deform_map", "ground_deform_height", "ground_deform_rect", "ground_deform_height_rect", "ground_deform_skirt",
+		"ground_deform_land_n", "ground_deform_land_rect", "ground_deform_near_map", "ground_deform_near_rect"
+	};
+	const Rect2 reach = patch_far ? Rect2() : r.grow(GLOBAL_REACH_MARGIN);
+	for (const StringName &name : fields) {
+		RenderingServer::get_singleton()->global_shader_parameter_set_region(name, reach);
+	}
 	globals_published = true;
 }
 
@@ -4908,22 +4918,13 @@ void GroundSurface3D::_upload() {
 
 // Once a frame at most: the patch material's ground_deform_serial (BaseMaterial3D::_ground_deform_code), so the
 // path tracer recaptures the patch's displaced vertices after the field's texture is rewritten in place.
-// The terrain round the patch (the source material, lowered under it) is bumped too, at most once a second and once
-// more after the last change: a recapture of the whole terrain costs far more than the patch's.
+// The terrain round the patch (the source material) is lowered by the patch's rect alone, a shader global, so what the
+// field holds never moves it.
 void GroundSurface3D::_bump_deform_serial() {
-	if (source_serial_dirty && material.is_valid()) {
-		const uint64_t now = OS::get_singleton()->get_ticks_msec();
-		if (now - source_serial_msec >= 1000) {
-			source_serial_dirty = false;
-			source_serial_msec = now;
-			RenderingServer::get_singleton()->material_set_param(material->get_rid(), "ground_deform_serial", float(deform_serial));
-		}
-	}
 	if (!deform_serial_dirty || patch_material.is_null()) {
 		return;
 	}
 	deform_serial_dirty = false;
-	source_serial_dirty = true;
 	deform_serial = (deform_serial + 1) % 1000000;
 	RenderingServer::get_singleton()->material_set_param(patch_material->get_rid(), "ground_deform_serial", float(deform_serial));
 }
@@ -5789,6 +5790,11 @@ void GroundSurface3D::_wet_publish(bool p_on) {
 	if (!wet_published && (on || active == this)) {
 		_set_global("ground_wet_map", wet_texture->get_rid(), RSE::GLOBAL_VAR_TYPE_SAMPLER2D);
 		wet_published = true;
+	}
+	if (wet_published) {
+		// vertex() reads the fine lattice only: the patch's cracks, the mud on the grass over it.
+		const Rect2 r((ground_origin.x - 0.5f) * ground_spacing, (ground_origin.y - 0.5f) * ground_spacing, ground_n * ground_spacing, ground_n * ground_spacing);
+		RenderingServer::get_singleton()->global_shader_parameter_set_region("ground_wet_map", r.grow(GLOBAL_REACH_MARGIN));
 	}
 }
 
@@ -7460,7 +7466,12 @@ void GroundSurface3D::_ripples_publish() {
 		ripple_far_published = true;
 	}
 	// Texel centres on the cells (and so on the fine ring's vertices).
-	_set_global("ground_ripple_rect", Vector4((ripples.origin.x - 0.5f) * ripples.cell, (ripples.origin.y - 0.5f) * ripples.cell, ripples.n * ripples.cell, ripples.cell), RSE::GLOBAL_VAR_TYPE_VEC4);
+	const Rect2 r((ripples.origin.x - 0.5f) * ripples.cell, (ripples.origin.y - 0.5f) * ripples.cell, ripples.n * ripples.cell, ripples.n * ripples.cell);
+	_set_global("ground_ripple_rect", Vector4(r.position.x, r.position.y, r.size.x, ripples.cell), RSE::GLOBAL_VAR_TYPE_VEC4);
+	static const StringName fields[] = { "ground_ripple_map", "ground_ripple_far", "ground_ripple_rect" };
+	for (const StringName &name : fields) {
+		RenderingServer::get_singleton()->global_shader_parameter_set_region(name, r.grow(GLOBAL_REACH_MARGIN));
+	}
 	ripple_published = true;
 }
 

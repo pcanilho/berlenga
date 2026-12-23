@@ -1088,7 +1088,14 @@ struct RTPlanScratch {
 	LocalVector<uint32_t> group_leaders; // Per record: the first record of its group.
 	LocalVector<uint32_t> group_cursors; // Per leader: its group's next member position.
 	LocalVector<uint32_t> group_order; // Records in plan order.
-	LocalVector<Pair<const void *, uint64_t>> global_uniform_stamps; // Per shader: its global_uniforms_stamp of global_uniform_stamps_frame.
+	// Per shader: its global_uniforms_stamp of global_uniform_stamps_frame, of the globals with no region, and one for
+	// each region the others have.
+	struct GlobalUniformStamps {
+		const void *traits = nullptr;
+		uint64_t stamp = 0;
+		LocalVector<RTVertexCapture::GlobalRegionStamp> regions;
+	};
+	LocalVector<GlobalUniformStamps> global_uniform_stamps;
 	uint64_t global_uniform_stamps_frame = UINT64_MAX; // Frame global_uniform_stamps belongs to.
 };
 
@@ -1974,6 +1981,19 @@ private:
 	};
 	LocalVector<CaptureCandidate> capture_candidates; // Per-view scratch: captured surfaces that are out of date.
 	LocalVector<RTVertexCapture::DrawParams> capture_params; // Per-view scratch.
+	struct RecaptureStats {
+		static constexpr uint32_t CAUSES = 6; // RTVertexCapture::Dependency's bits.
+		int interval = 0;
+		int frames = 0;
+		uint64_t asked = 0;
+		uint64_t rebuilds = 0;
+		uint64_t other = 0;
+		uint64_t causes[CAUSES] = {};
+		HashMap<const void *, uint32_t> shaders;
+		HashMap<StringName, uint64_t> globals;
+	} recapture_stats;
+	void _count_recapture(const void *p_surface_cache, const RTVertexCapture::Stamps &p_kept, const RTVertexCapture::Stamps &p_inputs, uint32_t p_dependencies, bool p_rebuild);
+	void _print_recapture_stats();
 	LocalVector<CaptureBinding> capture_bindings; // Per-view scratch, indexed by the surface's rt_capture_binding.
 	uint64_t capture_view = 1; // Number of the view capture_bindings belongs to; bumped when they are cleared. Surfaces start at 0.
 	// The view is_rest_surface() measures against (set_rest_view()).
