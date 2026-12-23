@@ -438,7 +438,10 @@ GPU day's split says which kind dominates (lesson 33).
   --scene=cages` has caged copies alone.
 - `docs/bench/persistent_mm` covers these in about a minute: merged, expanded and captured MultiMeshes with edited
   materials, one hidden and shown again, and a moved camera. 0 px against slots off, 0 mismatches. The Precheck's smoke
-  stage runs both scenes with the slots on and off and fails on any differing pixel.
+  stage runs both scenes with the slots on and off and fails on any differing pixel. The scene starts only when path
+  tracing is ready, in a new viewport state and without the automatic switch to inline shadow rays: with an empty shader
+  cache the first launch used to differ from the later ones (141 and 221 px), as the frames that compiles take were
+  counted. The grass bench has the same dependency, so its pairs need a warm cache on both sides.
 
 ### Captured merges are copies (22 Dec)
 
