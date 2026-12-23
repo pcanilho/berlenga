@@ -734,6 +734,15 @@ static uint32_t _rt_tlas_flags(const RTSurfaceGroupKey &p_key, const RTTriangleF
 	return p_facing.instance_flags | (p_key.opaque ? uint32_t(RD::ACCELERATION_STRUCTURE_INSTANCE_FORCE_OPAQUE_BIT) : 0u);
 }
 
+// Whether a deformed BLAS is built for fast builds instead of fast traces. With dynamic compaction on, captures are
+// built once and then refitted for as long as they sway (dynamic_refit_area_ratio), and a refit keeps the tree: every
+// ray pays for that one build's quality. Fast builds are for what is rebuilt again and again
+// (docs/ideas/dynamic-blas-compaction.md, "Build flags").
+static bool _rt_deformed_prefers_fast_build(bool p_rebuilds_only) {
+	return p_rebuilds_only || !RD::get_singleton()->acceleration_structure_is_dynamic_compaction_enabled() ||
+			!GLOBAL_GET_CACHED(bool, "rendering/pathtracing/dynamic_blas_fast_trace");
+}
+
 static RID _create_blas(Span<RD::AccelerationStructureGeometry> p_geometries, bool p_prefer_fast_build, bool p_allow_update, const String &p_name, LocalVector<RID> &r_dirty_blas_list) {
 	BitField<RD::AccelerationStructureFlagBits> as_flags = p_prefer_fast_build
 			? RD::ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT
@@ -3443,7 +3452,7 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 		if (!(p_source.swept_spheres && lss_enabled && _populate_swept_spheres_blas(p_mesh_surface, vertex_count, p_source.cache_key, p_source.rebuild_only, entry, r_dirty_blas_list))) {
 			_free_rid_if_valid(entry.lss_points);
 			_free_rid_if_valid(entry.lss_segments);
-			_populate_surface_blas(p_mesh_surface, entry.owned_vb_full, entry.owned_ib, true, true, !p_source.rebuild_only,
+			_populate_surface_blas(p_mesh_surface, entry.owned_vb_full, entry.owned_ib, true, _rt_deformed_prefers_fast_build(p_source.rebuilds_only), !p_source.rebuild_only,
 					static_cast<uint32_t>(p_source.cache_key), entry.ptr, r_dirty_blas_list, lod, omm);
 		}
 		entry.cached_omm_serial = omm_serial;
@@ -7576,6 +7585,9 @@ void RenderRaytracing::_apply_capture_instance(const RTPlanContext &p_ctx, RTVie
 				}
 			}
 		}
+		const RSE::RTBlasUpdate blas_update = rt_resolve_blas_update(inst->rt_blas_update,
+				static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(capture.surf)->shader->rt_blas_update);
+		binding.rebuilds_only = dice_surface != nullptr || source.particles || blas_update == RSE::RT_BLAS_UPDATE_REBUILD;
 		if (recapture == RTVertexCapture::RECAPTURE_NONE) {
 			_bind_capture(capture.surf, binding);
 			continue;
@@ -7600,8 +7612,7 @@ void RenderRaytracing::_apply_capture_instance(const RTPlanContext &p_ctx, RTVie
 		item.gen = _rt_entry_generation(handle);
 		item.needs_build = binding.rebuild;
 		item.in_frustum = capture.flags & RT_PLAN_CAPTURE_IN_FRUSTUM;
-		item.blas_update = rt_resolve_blas_update(inst->rt_blas_update,
-				static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(capture.surf)->shader->rt_blas_update);
+		item.blas_update = blas_update;
 		item.particles = source.particles;
 		// The points' own space to world: held, the BLAS still follows its instance's transform.
 		item.travel = inst->rt_travel < 0.0 ? -1.0 : inst->rt_travel * inst->transform.basis.get_scale_abs()[inst->transform.basis.get_scale_abs().max_axis_index()];
@@ -7657,6 +7668,7 @@ bool RenderRaytracing::_apply_dice_records(const RTPlanContext &p_ctx, RTViewpor
 		binding.dice_surface = dice_surface;
 		binding.dice_record = record;
 		binding.rebuild = true; // New topology every frame: rebuilt in place, never refitted.
+		binding.rebuilds_only = true;
 		const bool has_rest = capture.layout.has_rest;
 		capture.layout = _rt_capture_layout(dice_surface);
 		capture.layout.has_rest = has_rest;
@@ -8122,6 +8134,7 @@ void RenderRaytracing::_fill_captured_source(const void *p_surf, CaptureBinding 
 	r_source.has_rest = RTVertexCapture::needs_rest(surf->shader->rt_capture);
 	r_source.force_rebuild = p_recorded && p_binding.rebuild;
 	r_source.rebuild_only = surf->owner && rt_resolve_blas_update(surf->owner->rt_blas_update, surf->shader->rt_blas_update) == RSE::RT_BLAS_UPDATE_REBUILD;
+	r_source.rebuilds_only = p_binding.rebuilds_only;
 	r_source.change_stamp = _capture_state(p_binding)->stamp;
 	// A record's entry is its own: the record in the key's top bits, above any pointer.
 	r_source.cache_key = uint64_t(uintptr_t(p_surf)) ^ (p_binding.dice_record != UINT32_MAX ? uint64_t(p_binding.dice_record + 1) << 48 : 0);
@@ -8173,6 +8186,7 @@ bool RenderRaytracing::_resolve_captured_mm(const void *p_surf, LocalVector<RTCa
 		r_action = binding->rebuild ? RT_SCHEDULER_REBUILD : RT_SCHEDULER_REFIT;
 	}
 	r_bake.captured = true;
+	r_bake.rebuilds_only = binding->rebuilds_only;
 	r_bake.capture_offset = recorded ? recorded->arena_offset : RT_OFFSET_NONE;
 	r_bake.has_rest = RTVertexCapture::needs_rest(static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf)->shader->rt_capture);
 	return true;
@@ -10835,9 +10849,9 @@ bool RenderRaytracing::_build_merged_mm_blas(
 			}
 		}
 
-		// Scheduled entries (particles, captures, camera-dependent billboards) are rebuilt or refitted nearly every frame,
-		// so build speed wins over trace speed. Only static MultiMeshes keep fast trace.
-		const bool transient = p_source.particles || p_inputs.captured || billboarded;
+		// Particles and camera-dependent billboards are rebuilt nearly every frame, so build speed wins over trace speed.
+		// Captures are only refitted once built; static MultiMeshes are built once.
+		const bool transient = p_source.particles || billboarded || (p_inputs.captured && _rt_deformed_prefers_fast_build(p_inputs.rebuilds_only));
 		BitField<RD::AccelerationStructureFlagBits> as_flags =
 				(transient ? RD::ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT : RD::ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT) |
 				RD::ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT;

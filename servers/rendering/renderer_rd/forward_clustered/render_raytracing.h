@@ -1050,6 +1050,7 @@ struct RTDeformedGeometrySource {
 	bool has_rest = false; // The capture also holds vertex()'s inputs (RTVertexCapture::Layout::has_rest).
 	bool force_rebuild = false; // Rebuild the BLAS even when a refit would do.
 	bool rebuild_only = false; // Never refitted (RT_BLAS_UPDATE_REBUILD): its BLAS is made without ALLOW_UPDATE.
+	bool rebuilds_only = false; // Every update is a rebuild (rt_blas_rebuild, dice meshes): its BLAS prefers fast builds.
 	RID prev_vb; // Previous-frame positions for motion vectors. Optional.
 	uint64_t change_stamp = 0; // Changes when `current_vb` contents change.
 	uint64_t cache_key = 0; // Caller-defined cache identity.
@@ -1313,6 +1314,7 @@ struct RTMergeBakeInputs {
 	// Byte offset of this view's capture in the capture arena; RT_OFFSET_NONE keeps the entry's last bake.
 	uint32_t capture_offset = RT_OFFSET_NONE;
 	bool has_rest = false; // The capture also holds vertex()'s inputs (RTVertexCapture::Layout::has_rest).
+	bool rebuilds_only = false; // RTDeformedGeometrySource::rebuilds_only.
 	// Mesh LOD level whose index buffer the merged BLAS replicates (rendering/pathtracing/mesh_lod): the level the
 	// rasterizer draws the MultiMesh at. Its vertices are the whole mesh's, so a capture serves every level.
 	uint32_t lod = 0;
@@ -1993,6 +1995,7 @@ private:
 		bool merged = false; // `entry` is in merged_mm_pool (MultiMesh or particle surface), else in deformed_pool.
 		uint32_t request = UINT32_MAX; // Capture recorded this view; UINT32_MAX keeps the entry's last capture.
 		bool rebuild = false; // Rebuild the BLAS from the new capture instead of refitting it.
+		bool rebuilds_only = false; // RTDeformedGeometrySource::rebuilds_only.
 		bool keeps_capture = false; // A rebuild for another set of owner records only: the last capture is traced until then.
 		RTVertexCapture::Stamps inputs; // Committed to the entry once the request is recorded.
 		void *dice_surface = nullptr; // The entry is built from the surface's dice mesh (tessellated displacement).

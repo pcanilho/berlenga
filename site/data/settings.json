@@ -53,6 +53,12 @@
    "about": "Maximum number of triangles in full BLAS builds of dynamic geometry (GPU particles, camera-facing MultiMeshes) per frame, shared by all viewports."
   },
   {
+   "name": "rendering/pathtracing/dynamic_blas_fast_trace",
+   "type": "bool",
+   "default": "true",
+   "about": "Swaying plants and other refitted geometry get acceleration structures built for tracing speed."
+  },
+  {
    "name": "rendering/pathtracing/dynamic_blas_max_operations",
    "type": "int",
    "default": "2000",
