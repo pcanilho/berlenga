@@ -69,5 +69,13 @@ No 4090 figure yet. The test is the valley and the meadow with this build and th
 trace confirms that code size is the limit, and the rest of the ground's code is next. If nothing moves, the 33% above
 is not a limit and this line of work stops.
 
+## What still runs when the ground reads pages
+
+Counted on lavapipe with the ground page series (a steep rock face, camera and bounce hits together): at most 24,000
+instructions a hit, an upper bound since most functions were counted as if they ran whole. A quarter are the rock
+detail's hash (74 short calls, one copy of the code in loops). Of the ground's 6,900 inline instructions 980 run. The
+rest is flat: the vertex data 2,300, the hit's own set-up 1,600, lights and lobes 1,900, no other part above 3%. So
+there is no second large cut of this kind on hits that read pages. More would come from pages serving more hits.
+
 A loop only helps where its body is worth more than its overhead and does not wait on memory in turn. A vectorised
 noise (four hashes at a time, no loop) was tried and dropped: smaller SPIR-V, but 257,500 RADV instructions.
