@@ -33,11 +33,18 @@ vec3 fetch_object_position(in GeometryData geom, uint idx) {
 // count N and the geometry map size G, then N entries of 16 uints, then G uints (entry + 1).
 // [10] is the start of the frame's pool of points on them (emissive_pool.glsl), with RT_EMISSIVE_POOL.
 #define RT_EMISSIVE_ENTRY_UINTS 16u
-#define RT_EMISSIVE_HEADER 4u
+#define RT_EMISSIVE_HEADER 12u
+// Their triangles' weights are summed in groups of this many, three levels of them (emissive_pool.glsl).
+#define RT_EMISSIVE_GROUP 256u
 
 uint rt_emissive_count() {
 	uint b = rt_light_grid[9];
 	return b == 0u ? 0u : rt_light_grid[b];
+}
+
+// The weight of all their triangles; 0 while nothing has summed it, and no light is drawn.
+float rt_emissive_total() {
+	return uintBitsToFloat(rt_light_grid[rt_light_grid[9] + 2u]);
 }
 
 // The entry sampling geometry p_geometry_idx, plus 1; 0 when it is not sampled as a light.
@@ -112,19 +119,155 @@ float rt_emissive_solid_angle_pdf(float p_pdf_area, vec3 p_normal, vec3 p_d) {
 	return cos_l > 1e-6 ? p_pdf_area * d2 / cos_l : 0.0;
 }
 
+// How likely a triangle is picked, for each unit of its area and before the division by rt_emissive_total(): its
+// surface's radiance over the squared distance from the camera (no nearer than the triangle's size). Every triangle is
+// a light of its own, as in RTXDI and RTXPT: picked with equal chances, a small one of a mesh with uneven triangles took
+// as many samples as a large one, and a long mesh was weighed by the distance to its nearest end.
+float rt_emissive_triangle_weight(uint p_base, vec3 p0, vec3 p1, vec3 p2, float p_twice_area) {
+	uint b = rt_light_grid[9];
+	vec3 camera = vec3(uintBitsToFloat(rt_light_grid[b + 6u]), uintBitsToFloat(rt_light_grid[b + 7u]), uintBitsToFloat(rt_light_grid[b + 8u]));
+	vec3 d = clamp(camera, min(p0, min(p1, p2)), max(p0, max(p1, p2))) - camera;
+	return uintBitsToFloat(rt_light_grid[p_base + 15u]) / max(max(dot(d, d), 0.5 * p_twice_area), 1e-6);
+}
+
+// The place of the first sum of the group at p_first that is over r_u, a number below the group's whole weight;
+// r_u becomes its part within that place.
+uint rt_emissive_find(uint p_first, inout float r_u) {
+	// Rounding may have carried it to the end, where places without weight can be.
+	r_u = min(r_u, uintBitsToFloat(rt_light_grid[p_first + RT_EMISSIVE_GROUP - 1u]) * 0.9999999);
+	uint lo = 0u;
+	uint hi = RT_EMISSIVE_GROUP - 1u;
+	while (lo < hi) {
+		uint mid = (lo + hi) >> 1u;
+		if (r_u < uintBitsToFloat(rt_light_grid[p_first + mid])) {
+			hi = mid;
+		} else {
+			lo = mid + 1u;
+		}
+	}
+	if (lo > 0u) {
+		r_u = max(r_u - uintBitsToFloat(rt_light_grid[p_first + lo - 1u]), 0.0);
+	}
+	return lo;
+}
+
+// The entry a bin belongs to.
+uint rt_emissive_bin_entry(uint p_bin) {
+	uint lo = 0u;
+	uint hi = rt_emissive_count();
+	while (lo + 1u < hi) {
+		uint mid = (lo + hi) >> 1u;
+		if (rt_light_grid[rt_emissive_entry_base(mid) + 14u] <= p_bin) {
+			lo = mid;
+		} else {
+			hi = mid;
+		}
+	}
+	return lo;
+}
+
+// The first sums of a level of them: 0 the bins, 1 their groups, 2 the groups of those.
+uint rt_emissive_level(uint p_level) {
+	uint b = rt_light_grid[9];
+	uint start = rt_light_grid[b + 5u];
+	uint groups = (rt_light_grid[b + 4u] + RT_EMISSIVE_GROUP - 1u) / RT_EMISSIVE_GROUP;
+	if (p_level > 0u) {
+		start += groups * RT_EMISSIVE_GROUP;
+	}
+	if (p_level > 1u) {
+		start += (groups + RT_EMISSIVE_GROUP - 1u) / RT_EMISSIVE_GROUP * RT_EMISSIVE_GROUP;
+	}
+	return start;
+}
+
+// The bin holding p_u of the whole weight (0 to 1), and in r_rest the weight before the point within the bin.
+uint rt_emissive_pick_bin(float p_u, out float r_rest) {
+	r_rest = p_u * rt_emissive_total();
+	uint place = rt_emissive_find(rt_emissive_level(2u), r_rest);
+	place = place * RT_EMISSIVE_GROUP + rt_emissive_find(rt_emissive_level(1u) + place * RT_EMISSIVE_GROUP, r_rest);
+	return place * RT_EMISSIVE_GROUP + rt_emissive_find(rt_emissive_level(0u) + place * RT_EMISSIVE_GROUP, r_rest);
+}
+
 // Whether a surface with this facing (RTEmissiveCandidate::facing) and shading normal emits against p_L.
 bool rt_emissive_faces(uint p_facing, vec3 p_normal, vec3 p_L) {
 	return (p_facing & 1u) != 0u || (dot(p_normal, -p_L) > 0.0) != ((p_facing & 2u) != 0u);
 }
 
+// A triangle drawn from an emissive surface.
+struct RTEmissivePick {
+	uint base; // Its entry's place.
+	uint geometry_idx;
+	GeometryData geom; // Resolved to the triangle's page.
+	vec3 p0, p1, p2;
+	uint i0, i1, i2;
+	vec3 normal;
+	float pdf_area; // The density of a point on it over the lights' surface.
+};
+
+// The p_n-th triangle of the entry at p_base, with its weight: false without area. r_pick.geom is the surface's.
+bool rt_emissive_read(uint p_n, inout RTEmissivePick r_pick, out float r_weight) {
+	uint prim = rt_emissive_level_triangle(r_pick.geom, p_n);
+	// A level built from streamed pages: the triangle's corners and attributes come from its page.
+	rt_resolve_streamed(r_pick.geom, prim);
+	rt_emissive_triangle(r_pick.base, r_pick.geom, prim, r_pick.p0, r_pick.p1, r_pick.p2, r_pick.i0, r_pick.i1, r_pick.i2);
+	vec3 c = cross(r_pick.p1 - r_pick.p0, r_pick.p2 - r_pick.p0);
+	float twice_area = length(c);
+	r_weight = 0.0;
+	if (!(twice_area > 0.0) || isinf(twice_area)) {
+		return false;
+	}
+	r_pick.normal = c / twice_area;
+	r_pick.pdf_area = rt_emissive_triangle_weight(r_pick.base, r_pick.p0, r_pick.p1, r_pick.p2, twice_area);
+	r_weight = r_pick.pdf_area * 0.5 * twice_area;
+	return true;
+}
+
+// The triangles of a bin, as places in its entry's set: [x, y).
+uvec2 rt_emissive_bin_triangles(uint p_bin, uint p_base, uint p_triangles) {
+	uint shift = rt_light_grid[rt_light_grid[9] + 3u];
+	uint first = (p_bin - rt_light_grid[p_base + 14u]) << shift;
+	return uvec2(first, min(first + (1u << shift), p_triangles));
+}
+
+// Picks a triangle by the light it sends, p_u from 0 to 1. False when there is none.
+bool rt_emissive_pick(float p_u, out RTEmissivePick r_pick) {
+	float total = rt_emissive_total();
+	if (!(total > 0.0)) {
+		return false;
+	}
+	float rest;
+	uint bin = rt_emissive_pick_bin(p_u, rest);
+	r_pick.base = rt_emissive_entry_base(rt_emissive_bin_entry(bin));
+	r_pick.geometry_idx = rt_light_grid[r_pick.base + 12u];
+	GeometryData geom = geometries[r_pick.geometry_idx];
+	uvec2 range = rt_emissive_bin_triangles(bin, r_pick.base, geom.primitive_count);
+	bool found = false;
+	for (uint n = range.x; n < range.y; n++) {
+		RTEmissivePick candidate = r_pick;
+		candidate.geom = geom;
+		float weight;
+		if (!rt_emissive_read(n, candidate, weight)) {
+			continue;
+		}
+		r_pick = candidate; // Kept if rounding carries the number past the last one.
+		found = true;
+		if (rest < weight) {
+			break;
+		}
+		rest -= weight;
+	}
+	r_pick.pdf_area /= total;
+	return found;
+}
+
 // Solid-angle density with which lights_emissive_sample() picks the point p_light on triangle
 // (p0, p1, p2) of entry p_entry (index, not + 1), seen from p_from.
-float rt_emissive_pdf(uint p_entry, uint p_triangles, vec3 p0, vec3 p1, vec3 p2, vec3 p_from, vec3 p_light) {
+float rt_emissive_pdf(uint p_entry, vec3 p0, vec3 p1, vec3 p2, vec3 p_from, vec3 p_light) {
 	vec3 c = cross(p1 - p0, p2 - p0);
 	float twice_area = length(c);
-	if (!(twice_area > 0.0)) {
+	float total = rt_emissive_total();
+	if (!(twice_area > 0.0) || !(total > 0.0)) {
 		return 0.0;
 	}
-	float prob = uintBitsToFloat(rt_light_grid[rt_emissive_entry_base(p_entry) + 15u]);
-	return rt_emissive_solid_angle_pdf(prob / (float(p_triangles) * 0.5 * twice_area), c / twice_area, p_light - p_from);
+	return rt_emissive_solid_angle_pdf(rt_emissive_triangle_weight(rt_emissive_entry_base(p_entry), p0, p1, p2, twice_area) / total, c / twice_area, p_light - p_from);
 }
