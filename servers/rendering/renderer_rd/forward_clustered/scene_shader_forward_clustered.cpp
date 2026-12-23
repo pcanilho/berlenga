@@ -2073,8 +2073,17 @@ void fragment() {
 void SceneShaderForwardClustered::set_default_specialization(const ShaderSpecialization &p_specialization) {
 	default_specialization = p_specialization;
 
-	for (SelfList<ShaderData> *E = shader_list.first(); E; E = E->next()) {
-		E->self()->pipeline_hash_map.clear_pipelines();
+	// Loading threads add shaders meanwhile. Cleared outside the lock, as clearing waits for pipeline compiles that take
+	// it; the shaders here are only freed on this thread.
+	LocalVector<ShaderData *> shaders;
+	{
+		MutexLock lock(singleton_mutex);
+		for (SelfList<ShaderData> *E = shader_list.first(); E; E = E->next()) {
+			shaders.push_back(E->self());
+		}
+	}
+	for (ShaderData *shader_data : shaders) {
+		shader_data->pipeline_hash_map.clear_pipelines();
 	}
 }
 
