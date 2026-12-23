@@ -671,12 +671,20 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 		if [ $rc -ne 0 ] || ! python3 tools/dice_fade_gate.py "$OUT/dice_fade_$d" "$log" $([ $d = pt ] && echo --noisy); then
 			f_fail="$f_fail $d(rc=$rc)"
 		fi
+		# An eye nearer to the ground than the relief is high, once inside the raised surface (23 Dec).
+		log="$OUT/smoke_dice_over_$d.log"
+		launch_watched 600 300 "$log" 'SCRIPT ERROR|SHADER ERROR|Program crashed|Segmentation fault|Aborted' "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/dice \
+			--rendering-driver vulkan --audio-driver Dummy --fixed-fps 30 --resolution 480x270 -- --coarse --bound --over=0.15 --frames=24 $([ $d = pt ] && echo --pt) --out="$OUT/dice_over_$d.png"
+		rc=$?
+		if [ $rc -ne 0 ] || ! grep -q OVER_CHECK "$log"; then
+			f_fail="$f_fail over_$d(rc=$rc)"
+		fi
 	done
 	bench_restore docs/bench/dice
 	if [ -n "$f_fail" ]; then
-		result FAIL "smoke displacement fade$f_fail (see $OUT/smoke_dice_fade_*.log, $OUT/dice_fade_*.png)"
+		result FAIL "smoke displacement fade$f_fail (see $OUT/smoke_dice_{fade,over}_*.log, $OUT/dice_{fade,over}_*.png)"
 	else
-		result PASS "smoke displacement fade (far relief is not diced, near relief unchanged)"
+		result PASS "smoke displacement fade (far relief is not diced, near relief unchanged, the eye stays out of it)"
 	fi
 fi
 

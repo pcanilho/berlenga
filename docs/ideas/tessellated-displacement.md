@@ -294,6 +294,29 @@ Lavapipe dice bench `--row=40` (40 separate 4 m planes going away, raster): dice
 The unnamed storage + index buffers that kept growing after that (about +400 and +200 MB a minute) are not dice
 buffers (those are named "RT dice ..."); their sizes match cluster builds (index, table and local buffers, unnamed).
 
+## Room for the eye (23 Dec)
+
+The relief stands up to 25 cm off the ground, and nothing but the picture knows it. An eye nearer to the ground than that
+was inside the raised surface, whose back faces are culled: the ground opened to the sky in ribbons (valley relief run,
+the eye 12 to 15 cm off a cliff).
+
+What others do: Call of Duty's terrain displacement does not move the collision either and is therefore kept small
+(Etienne, Advances 2023, https://advances.realtimerendering.com/s2023/index.html). Unreal's tessellation leaves collision
+alone too; users lower the displacement's centre by hand until feet fit
+(https://forums.unrealengine.com/t/tessellation-breaks-landscape-collision/2297570). A short search of 2024 to 2026 talks
+found no newer published answer. Lowering the relief until it never rises above the collision would leave every plant,
+stone and prop placed on the ground floating over it.
+
+Ours: `displacement_fade()` also keeps the relief under half the point's distance from the main camera. A surface whose
+points move by at most half their distance from the eye never reaches it, so an eye outside the undisplaced ground stays
+outside the raised one. With 25 cm of relief this touches ground within half a metre of the eye alone; the relief keeps
+its shape there and is lower. Raster, shadows and the path tracer's captures share the function; undiced path traced
+surfaces are captured again as the eye moves near them (`get_fade_stamp()`). Only shaders that declare
+`displacement_max` have it, and not orthogonal views. Feet still sink by the relief's height at most.
+
+Check: docs/bench/dice `--coarse --bound --over=0.15`, the eye 10 cm under the relief's tops, raster and `--pt`: exits 1
+when the sky shows along the frame's lower edge. In the Precheck.
+
 ## Displacement fade (23 Dec)
 
 Dicing followed the edges' size on screen alone. The terrain's base edges are about a metre long, so they span the

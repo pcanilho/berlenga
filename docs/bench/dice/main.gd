@@ -21,6 +21,8 @@
 #                     diced where it spans under a pixel (rendering/pathtracing/displacement_fade_*)
 #   --fade=START,END  that fade's range in pixels (END 0 turns it off)
 #   --terrain         the planes wear a TerrainMaterial3D whose scans have M metres of relief instead
+#   --over=H          camera H metres over one of the relief's tops (undisplaced ground), level: the raised surface must
+#                     pass under it (exit 1 when the frame's lower edge shows the background)
 #   --eye=H           camera H metres over the plane, 3.2 m before it, looking along the row (default 2.2, 35 down)
 #   --top             camera straight above, the plane filling the frame's height
 #   --spp=N           path traced samples a pixel (default 4)
@@ -104,6 +106,9 @@ func _ready() -> void:
 	var cam := Camera3D.new()
 	cam.position = Vector3(0, 2.2, 3.2)
 	cam.rotation_degrees = Vector3(-35, 0, 0)
+	if _args.has("over"):
+		cam.position = Vector3(PI / 12.0, float(_arg("over")), PI / 12.0)
+		cam.rotation_degrees = Vector3(-8, 0, 0)
 	if _args.has("eye"):
 		cam.position.y = float(_arg("eye"))
 		cam.rotation_degrees = Vector3(-8, 0, 0)
@@ -139,9 +144,18 @@ func _ready() -> void:
 			gpu += RenderingServer.viewport_get_measured_render_time_gpu(_vp)
 			timed += 1
 	var out := _arg("out", "user://dice.png")
-	get_viewport().get_texture().get_image().save_png(out)
+	var img := get_viewport().get_texture().get_image()
+	img.save_png(out)
 	print("DICE_BENCH frames=%d cpu_ms=%.3f gpu_ms=%.3f out=%s" % [timed, cpu / maxi(timed, 1), gpu / maxi(timed, 1), out])
-	get_tree().quit()
+	var open := 0
+	if _args.has("over"):
+		# The sky, in its corner, is the one flat blue; the ground's lit and shaded greys are not.
+		var sky := img.get_pixel(2, 2)
+		for x in img.get_width():
+			var c := img.get_pixel(x, img.get_height() - 3)
+			open += int(absf(c.r - sky.r) + absf(c.g - sky.g) + absf(c.b - sky.b) < 0.02)
+		print("OVER_CHECK background along the lower edge: %d of %d px" % [open, img.get_width()])
+	get_tree().quit(1 if open > 0 else 0)
 
 # The plane's grid pressed into a bowl 3.4 m wide, with the smooth surface's own normals.
 func _bowl(p_plane: PlaneMesh) -> ArrayMesh:
