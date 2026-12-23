@@ -237,6 +237,9 @@ private:
 		float reach = 0.0f; // Streaming: where its thinned tail ends (range times far_reach); otherwise the range.
 		LocalVector<Ref<Mesh>> meshes;
 		LocalVector<Ref<Mesh>> near_meshes;
+		// Whether its first mesh is over HEAVY_TRIANGLES, counted once a frame (_heavy_cell() asks for every tile).
+		mutable bool heavy = false;
+		mutable uint64_t heavy_frame = UINT64_MAX;
 		Pattern pattern;
 		float footprint = 0.0f;
 		float canopy_top = 0.0f;
@@ -1321,7 +1324,15 @@ public:
 	// The published vegetation_near_radius: the smallest stream radius of the streaming fields (0: none).
 	static float get_near_radius() { return near_radius_published; }
 	// Both at once (the shade returned, the litter in r_litter when given).
-	float sward_at(const Vector3 &p_global_position, Color *r_litter) const;
+	// What many sward_at() calls in a row share: the species that shade the sward or lay litter (read again after the
+	// biome changes, so never kept past a frame) and, where site_read, the ground's fields at the point asked for.
+	struct SwardRead {
+		LocalVector<const PlantSpecies *> species;
+		PlantSpecies::Site site;
+		bool site_read = false;
+	};
+	void sward_begin(SwardRead &r_read) const;
+	float sward_at(const Vector3 &p_global_position, Color *r_litter, const SwardRead *p_read = nullptr) const;
 	float get_conifer_at(const Vector3 &p_global_position) const;
 	// Leaf fall from the placed crowns, 0 to 1, with a drift past their edges (PlantSpecies.RULE_LITTER).
 	static constexpr float LITTER_SPREAD = 6.0f; // Metres: the drift's e-folding distance past a crown's edge.
