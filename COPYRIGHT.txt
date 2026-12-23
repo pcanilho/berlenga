@@ -462,6 +462,8 @@ Files: modules/color_grade/*
  scene/animation/second_order_dynamics.h
  scene/resources/3d/hair_groom.cpp
  scene/resources/3d/hair_groom.h
+ drivers/streamline/nvidia_driver_profile.cpp
+ drivers/streamline/nvidia_driver_profile.h
  servers/rendering/renderer_rd/forward_clustered/render_raytracing_omm.cpp
  servers/rendering/renderer_rd/forward_clustered/render_raytracing_persistent.h
  servers/rendering/renderer_rd/forward_clustered/render_raytracing_volumes.cpp
@@ -477,6 +479,7 @@ Files: modules/color_grade/*
  servers/rendering/renderer_rd/shaders/raytracing/raytracing_radiance_cache_inc.glsl
  servers/rendering/renderer_rd/shaders/raytracing/raytracing_volume_inc.glsl
  servers/rendering/renderer_rd/shaders/raytracing/swept_spheres.glsl
+ tests/drivers/test_nvidia_driver_profile.cpp
  tests/scene/test_foot_placement_modifier_3d.cpp
  tests/scene/test_gaze_modifier_3d.cpp
  docs/*

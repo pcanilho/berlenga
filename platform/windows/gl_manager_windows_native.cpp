@@ -87,6 +87,7 @@ typedef int(__cdecl *NvAPI_DRS_CreateApplication_t)(NvDRSSessionHandle, NvDRSPro
 typedef int(__cdecl *NvAPI_DRS_SaveSettings_t)(NvDRSSessionHandle);
 typedef int(__cdecl *NvAPI_DRS_SetSetting_t)(NvDRSSessionHandle, NvDRSProfileHandle, NVDRS_SETTING *);
 typedef int(__cdecl *NvAPI_DRS_FindProfileByName_t)(NvDRSSessionHandle, NvAPI_UnicodeString, NvDRSProfileHandle *);
+typedef int(__cdecl *NvAPI_DRS_FindApplicationByName_t)(NvDRSSessionHandle, NvAPI_UnicodeString, NvDRSProfileHandle *, NVDRS_APPLICATION *);
 typedef int(__cdecl *NvAPI_DRS_GetApplicationInfo_t)(NvDRSSessionHandle, NvDRSProfileHandle, NvAPI_UnicodeString, NVDRS_APPLICATION *);
 typedef int(__cdecl *NvAPI_DRS_DeleteProfile_t)(NvDRSSessionHandle, NvDRSProfileHandle);
 NvAPI_GetErrorMessage_t NvAPI_GetErrorMessage__;
@@ -141,6 +142,7 @@ void GLManagerNative_Windows::_nvapi_setup_profile() {
 	NvAPI_DRS_SaveSettings_t NvAPI_DRS_SaveSettings = (NvAPI_DRS_SaveSettings_t)NvAPI_QueryInterface(0xFCBC7E14);
 	NvAPI_DRS_SetSetting_t NvAPI_DRS_SetSetting = (NvAPI_DRS_SetSetting_t)NvAPI_QueryInterface(0x577DD202);
 	NvAPI_DRS_FindProfileByName_t NvAPI_DRS_FindProfileByName = (NvAPI_DRS_FindProfileByName_t)NvAPI_QueryInterface(0x7E4A9A0B);
+	NvAPI_DRS_FindApplicationByName_t NvAPI_DRS_FindApplicationByName = (NvAPI_DRS_FindApplicationByName_t)NvAPI_QueryInterface(0xEEE566B2);
 	NvAPI_DRS_GetApplicationInfo_t NvAPI_DRS_GetApplicationInfo = (NvAPI_DRS_GetApplicationInfo_t)NvAPI_QueryInterface(0xED1F8C69);
 	NvAPI_DRS_DeleteProfile_t NvAPI_DRS_DeleteProfile = (NvAPI_DRS_DeleteProfile_t)NvAPI_QueryInterface(0x17093206);
 
@@ -203,7 +205,19 @@ void GLManagerNative_Windows::_nvapi_setup_profile() {
 
 	NvDRSProfileHandle profile_handle = nullptr;
 
-	int profile_status = NvAPI_DRS_FindProfileByName(session_handle, (NvU16 *)(app_profile_name_u16.ptrw()), &profile_handle);
+	// The driver applies one profile to this executable, and a profile that names its full path (DLSS frame generation's,
+	// the NVIDIA app's) wins over one that names only its file: use that one when there is one.
+	NVDRS_APPLICATION applied_app = {};
+	applied_app.version = NVDRS_APPLICATION_VER;
+	Char16String executable_path_u16 = OS::get_singleton()->get_executable_path().replace_char('\\', '/').utf16();
+	NvAPI_UnicodeString executable_path = {};
+	bool has_applied_profile = false;
+	if (NvAPI_DRS_FindApplicationByName != nullptr && executable_path_u16.size() <= NVAPI_UNICODE_STRING_MAX) {
+		memcpy(executable_path, executable_path_u16.get_data(), sizeof(char16_t) * executable_path_u16.size());
+		has_applied_profile = NvAPI_DRS_FindApplicationByName(session_handle, executable_path, &profile_handle, &applied_app) == 0;
+	}
+
+	int profile_status = has_applied_profile ? 0 : NvAPI_DRS_FindProfileByName(session_handle, (NvU16 *)(app_profile_name_u16.ptrw()), &profile_handle);
 
 	if (profile_status != 0) {
 		print_verbose("NVAPI: Profile not found, creating...");
@@ -223,7 +237,7 @@ void GLManagerNative_Windows::_nvapi_setup_profile() {
 	NVDRS_APPLICATION_V4 app;
 	app.version = NVDRS_APPLICATION_VER_V4;
 
-	int app_status = NvAPI_DRS_GetApplicationInfo(session_handle, profile_handle, (NvU16 *)(app_executable_name_u16.ptrw()), &app);
+	int app_status = has_applied_profile ? 0 : NvAPI_DRS_GetApplicationInfo(session_handle, profile_handle, (NvU16 *)(app_executable_name_u16.ptrw()), &app);
 
 	if (app_status != 0) {
 		print_verbose("NVAPI: Application not found in profile, creating...");
