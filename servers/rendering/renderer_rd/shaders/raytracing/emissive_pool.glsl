@@ -9,12 +9,20 @@
 // normals and texture coordinates, a material and a texture, each from another place in memory. Capcom's RE Engine
 // draws its emissive samples ahead of the trace for the same reason (GDC 2026).
 //
-// Every record is drawn as lights_emissive_sample() drew its own: an entry by its probability, a triangle uniformly, a
-// point on it uniformly. So the density a bounce ray's hit is weighed against (rt_emissive_hit_weight()) stays exact.
-// The entry's random number is stratified over the records: each entry holds its share of them to within one, so its
+// First every triangle of theirs is weighed by its radiance and area over its squared distance from the camera, as RTXDI
+// (PrepareLights) and RTXPT turn each emissive triangle into a light of its own:
+//   MODE_WEIGH  the weights of the triangles, or of bins of consecutive ones when there are many, summed within each group,
+//   MODE_SUM    the groups' weights summed the same way, twice, down to the one weight of them all,
+//   MODE_DRAW   a triangle by its weight, found through the three levels of sums, and a point on it uniformly.
+// A bounce ray's hit is weighed against the same density (rt_emissive_hit_weight()), so it stays exact.
+// The random number is stratified over the records: each triangle holds its share of them to within one, so its
 // light does not flicker with the pool.
 
+#ifdef MODE_DRAW
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+#else
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in; // RT_EMISSIVE_GROUP
+#endif
 
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_buffer_reference2 : require
@@ -24,9 +32,9 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 layout(push_constant, std430) uniform Params {
 	vec4 origin; // rt_origin
 	uint frame;
+	uint level; // MODE_SUM: the level of sums it writes.
 	uint pad0;
 	uint pad1;
-	uint pad2;
 }
 params;
 #define rt_origin params.origin
@@ -67,6 +75,8 @@ mat4x3 pool_world_to_object = mat4x3(1.0);
 
 #include "raytracing_emissive_inc.glsl"
 
+#ifdef MODE_DRAW
+
 void main() {
 	uint index = gl_GlobalInvocationID.x;
 	if (index >= RT_EMISSIVE_POOL_RECORDS) {
@@ -74,47 +84,22 @@ void main() {
 	}
 	uint record = rt_light_grid[10] + index * RT_EMISSIVE_POOL_UINTS;
 	rt_light_grid[record + 3u] = 0u; // Nothing, unless the draw below ends in light.
-	uint n = rt_emissive_count();
-	if (n == 0u) {
-		return;
-	}
 	uint rng_state = init_rng(uvec2(index & 255u, index >> 8u), params.frame, 15731u);
 
-	// The entry: binary search of the CDF.
-	float u = (float(index) + rand(rng_state)) / float(RT_EMISSIVE_POOL_RECORDS);
-	uint lo = 0u;
-	uint hi = n - 1u;
-	while (lo < hi) {
-		uint mid = (lo + hi) >> 1u;
-		if (u < uintBitsToFloat(rt_light_grid[rt_emissive_entry_base(mid) + 14u])) {
-			hi = mid;
-		} else {
-			lo = mid + 1u;
-		}
-	}
-	uint base = rt_emissive_entry_base(lo);
-	uint geometry_idx = rt_light_grid[base + 12u];
-	GeometryData geom = geometries[geometry_idx];
-	uint triangles = geom.primitive_count;
-	if (triangles == 0u) {
+	RTEmissivePick pick;
+	if (!rt_emissive_pick((float(index) + rand(rng_state)) / float(RT_EMISSIVE_POOL_RECORDS), pick)) {
 		return;
 	}
-	uint prim = rt_emissive_level_triangle(geom, min(uint(rand(rng_state) * float(triangles)), triangles - 1u));
-	// A level built from streamed pages: the triangle's corners and attributes come from its page.
-	rt_resolve_streamed(geom, prim);
-	vec3 p0, p1, p2;
-	uint i0, i1, i2;
-	rt_emissive_triangle(base, geom, prim, p0, p1, p2, i0, i1, i2);
+	uint base = pick.base;
+	GeometryData geom = pick.geom;
+	uint i0 = pick.i0;
+	uint i1 = pick.i1;
+	uint i2 = pick.i2;
+	vec3 n_triangle = pick.normal;
 	vec2 r = rand2(rng_state);
 	float sr = sqrt(r.x);
 	vec3 bary = vec3(1.0 - sr, sr * (1.0 - r.y), sr * r.y);
-	vec3 p_light = p0 * bary.x + p1 * bary.y + p2 * bary.z;
-	vec3 c = cross(p1 - p0, p2 - p0);
-	float twice_area = length(c);
-	if (!(twice_area > 0.0)) {
-		return;
-	}
-	vec3 n_triangle = c / twice_area;
+	vec3 p_light = pick.p0 * bary.x + pick.p1 * bary.y + pick.p2 * bary.z;
 
 	pool_object_to_world = transpose(mat3x4(
 			uintBitsToFloat(uvec4(rt_light_grid[base], rt_light_grid[base + 1u], rt_light_grid[base + 2u], rt_light_grid[base + 3u])),
@@ -130,7 +115,7 @@ void main() {
 	}
 
 	// The emitted radiance at the point, as a bounce ray hitting it would read it.
-	MaterialData mat = rt_entry_material(geometry_idx);
+	MaterialData mat = rt_entry_material(pick.geometry_idx);
 	if ((mat.flags & (RT_MAT_FLAG_TRIPLANAR | RT_MAT_FLAG_UV2_TRIPLANAR)) != 0u) {
 		mat3 to_object = inverse(mat3(pool_object_to_world));
 		pool_world_to_object = mat4x3(to_object[0], to_object[1], to_object[2], -(to_object * pool_object_to_world[3]));
@@ -150,9 +135,67 @@ void main() {
 	rt_light_grid[record + 0u] = floatBitsToUint(p_light.x);
 	rt_light_grid[record + 1u] = floatBitsToUint(p_light.y);
 	rt_light_grid[record + 2u] = floatBitsToUint(p_light.z);
-	rt_light_grid[record + 3u] = floatBitsToUint(uintBitsToFloat(rt_light_grid[base + 15u]) / (float(triangles) * 0.5 * twice_area));
+	rt_light_grid[record + 3u] = floatBitsToUint(pick.pdf_area);
 	rt_light_grid[record + 4u] = color.r | (color.g << 10u) | (color.b << 20u) | ((rt_light_grid[base + 13u] & 3u) << 30u);
 	rt_light_grid[record + 5u] = floatBitsToUint(peak);
 	rt_light_grid[record + 6u] = packSnorm2x16(vec3_to_oct(n_triangle) * 2.0 - 1.0);
 	rt_light_grid[record + 7u] = packSnorm2x16(vec3_to_oct(n_light) * 2.0 - 1.0);
 }
+
+#else
+
+shared float sums[RT_EMISSIVE_GROUP];
+
+#ifdef MODE_WEIGH
+// The weight of a bin's triangles; 0 past the last one.
+float weigh(uint p_bin) {
+	if (p_bin >= rt_light_grid[rt_light_grid[9] + 4u]) {
+		return 0.0;
+	}
+	RTEmissivePick pick;
+	pick.base = rt_emissive_entry_base(rt_emissive_bin_entry(p_bin));
+	pick.geometry_idx = rt_light_grid[pick.base + 12u];
+	GeometryData geom = geometries[pick.geometry_idx];
+	uvec2 range = rt_emissive_bin_triangles(p_bin, pick.base, geom.primitive_count);
+	float sum = 0.0;
+	for (uint n = range.x; n < range.y; n++) {
+		pick.geom = geom;
+		float weight;
+		if (rt_emissive_read(n, pick, weight)) {
+			sum += weight;
+		}
+	}
+	return isinf(sum) || isnan(sum) ? 0.0 : sum;
+}
+#else
+// The whole weight of a group of the level below.
+float weigh(uint p_group) {
+	uint below = rt_emissive_level(params.level - 1u);
+	uint last = below + p_group * RT_EMISSIVE_GROUP + RT_EMISSIVE_GROUP - 1u;
+	return last < rt_emissive_level(params.level) ? uintBitsToFloat(rt_light_grid[last]) : 0.0;
+}
+#endif
+
+void main() {
+	uint place = gl_LocalInvocationID.x;
+	sums[place] = weigh(gl_GlobalInvocationID.x);
+	barrier();
+	// Each round adds the last sum of the block before to every place of a block (Sklansky 1960).
+	for (uint half_block = 1u; half_block < RT_EMISSIVE_GROUP; half_block <<= 1u) {
+		if ((place & half_block) != 0u) {
+			sums[place] += sums[(place & ~(half_block - 1u)) - 1u];
+		}
+		barrier();
+	}
+#ifdef MODE_WEIGH
+	uint first = rt_emissive_level(0u);
+#else
+	uint first = rt_emissive_level(params.level);
+	if (params.level == 2u && place == RT_EMISSIVE_GROUP - 1u) {
+		rt_light_grid[rt_light_grid[9] + 2u] = floatBitsToUint(sums[place]);
+	}
+#endif
+	rt_light_grid[first + gl_GlobalInvocationID.x] = floatBitsToUint(sums[place]);
+}
+
+#endif // MODE_DRAW
