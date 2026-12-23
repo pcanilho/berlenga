@@ -19303,6 +19303,8 @@ static const TreeLod SHRUB_WOOD_LODS[] = {
 	{ 0.025f, 1.0f, 0.0015f },
 };
 
+static constexpr float NEAR_WOOD_ERROR = 0.0054f; // The first level of near wood that is simplified: a shrub's first (tree_lods()).
+
 // The leaves of a far mesh's shoot for the sun's shadow maps (docs/ideas/far-plant-shadow-levels.md): each leaf keeps
 // its place, axis and area and loses only its fold, first as its flat outline (a lens of 8 triangles as 4), then as a
 // diamond of the outline's area (2). A leaf is one or two shadow texels across there, so what reaches the filtered map
@@ -25054,7 +25056,8 @@ Dictionary TreeGenerator::_bark_lods(const Builder &p_bark) const {
 	// and sides until 5 cm, in every sun cascade finer than that). A shrub's near mesh takes them as its own levels.
 	LocalVector<TreeLod> levels;
 	const bool near_shrub = is_shrub(preset) && !far_leaves;
-	const int camera_wood = is_shrub(preset) || far_leaves ? 0 : int(sizeof(TREE_SHADOW_LODS) / sizeof(TreeLod));
+	// Before them the first level of a shrub's ladder (5.4 mm, 5 m), in the same way.
+	const int camera_wood = is_shrub(preset) || far_leaves ? 0 : 1 + int(sizeof(TREE_SHADOW_LODS) / sizeof(TreeLod));
 	const bool shadow_levels = !near_shrub && camera_wood == 0; // The sun's shadows take a near tree's camera levels.
 	// The twigs a far mesh leaves out of its full wood (_build_mesh()) are left out of its shadow levels too.
 	const float shadow_floor = far_leaves && far_lod1 && !skip_lods ? (light_far_meshes ? TREE_LODS[0].min_radius : FAR_TWIG_RADIUS) : 0.0f;
@@ -25067,7 +25070,7 @@ Dictionary TreeGenerator::_bark_lods(const Builder &p_bark) const {
 	// A tree's near wood takes the same two errors for the camera, its bark relief and every twig kept: whole until 5 cm (47 m
 	// at 1080p), eight trees near the meadow's camera drew 1.5 of its 9 million plant triangles.
 	for (int i = 0; i < camera_wood; i++) {
-		levels.push_back({ TREE_SHADOW_LODS[i].error, 1.0f, 0.0f });
+		levels.push_back({ i == 0 ? NEAR_WOOD_ERROR : TREE_SHADOW_LODS[i - 1].error, 1.0f, 0.0f });
 	}
 	const uint32_t wood_at = levels.size() + 1;
 	for (const TreeLod &level : tree_lods(near_shrub, preset == PRESET_GORSE)) {
@@ -25085,7 +25088,7 @@ Dictionary TreeGenerator::_bark_lods(const Builder &p_bark) const {
 		const bool tree_wood = !shadow_only && int(li) < shadow_count + camera_wood;
 		// Which of a limb's two tubes the level draws: with its bark relief, or the plain one.
 		const Builder::Role other_tube = tree_wood ? Builder::ROLE_PLAIN : Builder::ROLE_RELIEF;
-		const bool fine = shadow_only || shrub_wood || tree_wood; // Simplified within a quarter of its error, thin shoots along their axis.
+		const bool fine = shadow_only || shrub_wood || tree_wood || (near_shrub && level.error <= NEAR_WOOD_ERROR); // Simplified within a quarter of its error, thin shoots along their axis.
 		const float min_radius = shadow_only ? MAX(level.min_radius, shadow_floor) : level.min_radius;
 		PackedInt32Array idx;
 		for (uint32_t i = 0; i < p_bark.parts.size(); i++) {

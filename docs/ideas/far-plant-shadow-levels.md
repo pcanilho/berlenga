@@ -74,7 +74,8 @@ aggregates only where the pieces are at a pixel. So no leaf is dropped before 5 
   within it. A level is made where it saves a third or more, lies 1.5 times farther out than the one before, and leaves
   out a triangle for every two vertices it adds. Without the last a rowan's leaflets as diamonds doubled its vertices
   (57 to 112 MB). A level that drops leaves takes another drawing only if it has no more vertices than the leaf's twin.
-- **Wood.** The two errors of the shadow levels (1.2 and 2.5 cm), its relief and every twig kept. The sun's shadows take
+- **Wood.** 5.4 mm and the two errors of the shadow levels (1.2 and 2.5 cm), its relief and every twig kept. A shrub's
+  first level (5.4 mm) is simplified the same way: a camellia's wood 327 to 188 thousand triangles, an azalea's 73 to 34. The sun's shadows take
   the same levels, so a near tree has no shadow-only ones.
 - **Buds.** The two crossed diamonds above, where a bud is no longer than the level's error.
 - **Path tracing** draws the full mesh, as before. Its positions move by less than 0.4 mm, the rounding of 16-bit
