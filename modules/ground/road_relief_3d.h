@@ -131,6 +131,19 @@ public:
 	float get_pond_depth_at(const Vector3 &p_world) const;
 	// Whether a world point lies over an inlet's grate (water reaching it leaves the street).
 	bool is_inlet_at(const Vector3 &p_world) const;
+	// All three at once, without the scene tree: for many points, from any thread, while the road stays as it is.
+	// Invalid (sample() is false everywhere) before the first build.
+	class SurfaceSampler {
+		friend class RoadRelief3D;
+		const RoadRelief3D *road = nullptr;
+		Transform3D xf;
+		Transform3D inv;
+
+	public:
+		// False off the road.
+		bool sample(const Vector3 &p_world, float &r_height, float &r_pond, bool &r_inlet) const;
+	};
+	SurfaceSampler get_surface_sampler() const;
 	bool contains(const Vector3 &p_world) const;
 	// Where lane p_lane's centre runs (road-frame z; lanes counted from the -Z kerb), and its wheel path on p_side
 	// (-1 or +1) at p_x, the bottom of the rut, wander included: where traffic's marks and fatigue cracks gather.

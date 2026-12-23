@@ -198,7 +198,8 @@ void FrameCpuStats::pass(const String &p_name) {
 		c.usec += now - pass_begin;
 		c.count++;
 	}
-	pass_name = p_name;
+	// A closing mark ("< X") times what runs after X, up to the next mark: commands and passes without a name of their own.
+	pass_name = p_name.begins_with("< ") ? "(after " + p_name.substr(2) + ")" : p_name;
 	pass_begin = now;
 }
 
