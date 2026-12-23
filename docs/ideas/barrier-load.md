@@ -76,3 +76,17 @@ The boot splash's live mark (#456) rendered a full forward frame (light cluster,
 tonemap: about 11 graph levels) every frame of the splash. After the light sweep nothing in its view moves, so it
 draws once more and keeps that frame for the crossfade. (The trace's splash at frame 249 was the frozen bench clock,
 fixed on main by a6e47239; the far colour bake's sky by b545772e.)
+
+## A buffer used two ways in one list (23 Dec)
+
+A list binds a buffer as storage and also takes its indirect arguments from it: the dicing's counters, the software
+raster's cluster list, the geometry pages' segments, the block-sparse fluid's block list. The graph keeps one usage per
+resource and list, the first, and dropped the second without a word outside dev builds. The barrier before the list
+then named the indirect stage but only shader reads and writes, so the counts the pass before had just written were not
+made visible to the dispatch that takes them (Vulkan specification, "Synchronization and Cache Control": a write is
+visible only to the accesses in the second scope; INDIRECT_COMMAND_READ is the one for indirect arguments). Printed
+from the dicing: stages 0x2802, access 0x60 before, 0x61 after.
+
+The list now keeps the write as the tracked usage and adds the other read's access to its barrier
+(`join_buffer_usages()`). lavapipe reads through one coherent memory and shows no difference. Whether this is what
+left out ground on the 4090 with relief on is for a run there to say.
