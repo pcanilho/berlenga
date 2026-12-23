@@ -1351,6 +1351,7 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 		VkPhysicalDeviceFragmentDensityMapPropertiesEXT fdm_properties = {};
 		VkPhysicalDeviceFragmentDensityMapOffsetPropertiesQCOM fdmo_properties = {};
 		VkPhysicalDeviceMultiviewProperties multiview_properties = {};
+		VkPhysicalDeviceDepthStencilResolveProperties depth_resolve_properties = {};
 		VkPhysicalDeviceSubgroupProperties subgroup_properties = {};
 		VkPhysicalDeviceSubgroupSizeControlProperties subgroup_size_control_properties = {};
 		VkPhysicalDeviceAccelerationStructurePropertiesKHR acceleration_structure_properties = {};
@@ -1381,6 +1382,12 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 			multiview_properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_PROPERTIES;
 			multiview_properties.pNext = next_properties;
 			next_properties = &multiview_properties;
+		}
+
+		if (framebuffer_depth_resolve) {
+			depth_resolve_properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES;
+			depth_resolve_properties.pNext = next_properties;
+			next_properties = &depth_resolve_properties;
 		}
 
 		if (fsr_capabilities.attachment_supported) {
@@ -1538,6 +1545,20 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 			print_verbose(vformat("  Offset granularity: (%d, %d)", fdm_capabilities.offset_granularity.x, fdm_capabilities.offset_granularity.y));
 		} else if (use_fdm_offsets) {
 			print_verbose("- Vulkan Fragment Density Map Offset not supported");
+		}
+
+		if (framebuffer_depth_resolve) {
+			// The nearest of the samples (depth is reversed) where the GPU can, else the first, which every GPU can.
+			depth_resolve_mode = (depth_resolve_properties.supportedDepthResolveModes & VK_RESOLVE_MODE_MAX_BIT) ? VK_RESOLVE_MODE_MAX_BIT : VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+			// Nothing reads the resolved stencil, but a GPU without independent modes wants the depth's.
+			depth_resolve_stencil_mode = VK_RESOLVE_MODE_NONE;
+			if (!depth_resolve_properties.independentResolveNone && !depth_resolve_properties.independentResolve) {
+				if (!(depth_resolve_properties.supportedStencilResolveModes & depth_resolve_mode)) {
+					depth_resolve_mode = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+				}
+				depth_resolve_stencil_mode = depth_resolve_mode;
+			}
+			print_verbose(vformat("- Vulkan depth resolve mode: %s", depth_resolve_mode == VK_RESOLVE_MODE_MAX_BIT ? "max" : "sample zero"));
 		}
 
 		if (multiview_capabilities.is_supported) {
@@ -5229,6 +5250,7 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 				} break;
 				case UNIFORM_TYPE_INPUT_ATTACHMENT: {
 					layout_binding.descriptorType = VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;
+					layout_binding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT; // The only stage that may read one, whatever the set shares.
 				} break;
 				case UNIFORM_TYPE_ACCELERATION_STRUCTURE: {
 					// Every TLAS is partitioned in that mode, and its descriptor type differs (shaders don't).
@@ -6565,8 +6587,8 @@ RDD::RenderPassID RenderingDeviceDriverVulkan::render_pass_create(VectorView<Att
 			*vk_depth_resolve_info = {};
 			vk_depth_resolve_info->sType = VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_DEPTH_STENCIL_RESOLVE;
 			vk_depth_resolve_info->pNext = vk_subpasses[i].pNext;
-			vk_depth_resolve_info->depthResolveMode = VK_RESOLVE_MODE_MAX_BIT_KHR;
-			vk_depth_resolve_info->stencilResolveMode = VK_RESOLVE_MODE_NONE_KHR; // we don't resolve our stencil (for now)
+			vk_depth_resolve_info->depthResolveMode = depth_resolve_mode;
+			vk_depth_resolve_info->stencilResolveMode = depth_resolve_stencil_mode;
 			vk_depth_resolve_info->pDepthStencilResolveAttachment = vk_subpass_depth_resolve_attachment;
 
 			vk_subpasses[i].pNext = vk_depth_resolve_info;

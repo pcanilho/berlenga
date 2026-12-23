@@ -235,6 +235,8 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 	bool memory_budget_support = false;
 	bool device_fault_vendor_binary_support = false;
 	bool framebuffer_depth_resolve = false;
+	VkResolveModeFlagBits depth_resolve_mode = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+	VkResolveModeFlagBits depth_resolve_stencil_mode = VK_RESOLVE_MODE_NONE;
 #if defined(VK_TRACK_DEVICE_MEMORY)
 	bool device_memory_report_support = false;
 #endif
