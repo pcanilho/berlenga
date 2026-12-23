@@ -4992,3 +4992,15 @@ tallest (15 m) bounds its height, its width is extrapolated. The lowest
 leaves' light is Scots pine's for both pines, oak's for cork oak and the old bud light for holm oak and carob; crown bases (0.2-0.38
 of the height for the oaks and carob in the open, 0.55 for the pines) are chosen, not measured. Wild olive (7 trees in Tallo) and yew
 keep the old model.
+
+### 8p. Leaves faced the wrong way (23 Dec; found from a far birch that would not match its near mesh)
+- **Fault.** `_add_blade()` wound every blade counter-clockwise seen from its upper face, and nothing flipped the leaves
+  at assembly as the bark is (5a). Leaves draw from both sides, so nothing was missing: a leaf seen from above was a back
+  face, its normal turned away from the sun it lay in, and it showed only the light through it (`BACKLIGHT`), in raster
+  and path traced alike. `leaf_underside` also sat on the upper face. Every broadleaf kind; needles were right.
+- **How it showed.** One birch under the sun alone, sun behind the camera, back light and specular off: the crown sent
+  back 5.3, 5.4, 3.3 (red, green, blue, thousandths), the bark's share alone. With back light 15.9, 34.6, 7.4: the
+  saturated green of transmitted light from a crown lit from the front.
+- **Fix.** `_add_blade()` winds the triangles by the sign of `normal x along . side`. Clump normals (5ad) lean a leaf
+  toward or away from the clump by the side it shows outward, and stay on the leaf's front.
+- **Check.** `_leaf_facing_check` in the vegetation bench: one kind of each leaf form, far and near mesh.
