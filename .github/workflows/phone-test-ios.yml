@@ -1,5 +1,6 @@
-# Berlenga: docs/bench/mobile_smoke in the iPhone simulator (tools/phone_test.sh). Proves that the iOS build
-# installs, starts, draws the right pictures and fits in memory. Not speed: the simulator draws on the Mac's graphics chip.
+# Berlenga: docs/bench/mobile_smoke with the Mobile renderer through Metal on a Mac's own graphics chip, then as an iOS
+# app in the iPhone simulator (tools/phone_test.sh). The simulator's engine has no Metal (platform/ios/detect.py), so
+# there the app falls back to the Compatibility renderer: it proves that the iOS build installs, starts and draws.
 name: Phone test (iPhone)
 on:
   push:
@@ -23,7 +24,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, macos-26-intel]
+        # (Apple Silicon Macs wait an hour for a machine, or for ever.)
+        os: [macos-26-intel]
     env:
       # A build-only release run: its macOS editor and its iOS template, which holds the simulator's libraries.
       EDITOR: 17671845649
@@ -54,20 +56,31 @@ jobs:
           system_profiler SPDisplaysDataType | head -20
           xcrun simctl list devices available | head -30
 
+      - name: Mobile renderer through Metal, on this Mac
+        id: metal
+        continue-on-error: true
+        run: tools/phone_test.sh run-metal metal --shots=$SHOTS --measure
+
       - name: Export
-        run: tools/phone_test.sh export-ios xcode --shots=$SHOTS --measure
+        run: tools/phone_test.sh export-ios xcode --shots=lit --measure
 
       - name: Build and run
         run: tools/phone_test.sh run-ios xcode out 1500
 
       - name: Report
         if: always()
-        run: cat out/mobile_smoke_report.json || true
+        run: cat metal/*_report.json out/*_report.json || true
 
       - name: Keep the results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: phone-test-ios-${{ matrix.os }}
-          path: out
+          path: |
+            out
+            metal
           retention-days: 7
+
+      - name: Metal's verdict
+        if: always() && steps.metal.outcome == 'failure'
+        run: exit 1

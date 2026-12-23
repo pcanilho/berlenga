@@ -10,6 +10,7 @@
 #   tools/phone_test.sh run APK OUT [seconds]             installs, runs and reads back from the one attached device
 #   tools/phone_test.sh compare OUT SHOT...               the stills against this machine's, at the device's size
 #   tools/phone_test.sh export-ios DIR [scene arguments...]   an Xcode project (IOS_TEMPLATE: ios.zip)
+#   tools/phone_test.sh run-metal OUT [scene arguments...]    the scene on this Mac, Mobile renderer through Metal
 #   tools/phone_test.sh run-ios DIR OUT [seconds]         builds it and runs it in the iPhone simulator, on a Mac
 #
 # Environment: GODOT (the editor), ANDROID_TEMPLATE (android_debug.apk), ANDROID_HOME (platform-tools,
@@ -109,7 +110,7 @@ do_run_ios() {
 		grep -E "error:|Undefined|ld:" "$out/xcodebuild.log" | head -20 >&2
 		die "Xcode did not build the app"
 	}
-	phone=$(xcrun simctl create phone_test "${IOS_DEVICE:-iPhone 16}")
+	phone=$(xcrun simctl create phone_test "${IOS_DEVICE:-iPhone 17 Pro}")
 	xcrun simctl boot "$phone"
 	xcrun simctl bootstatus "$phone" > "$out/boot.log"
 	xcrun simctl install "$phone" "$dir/build/Build/Products/Debug-iphonesimulator/smoke.app"
@@ -118,7 +119,7 @@ do_run_ios() {
 	SECONDS=0
 	while [ $SECONDS -lt "$limit" ] && kill -0 $pid 2> /dev/null; do
 		sleep 5
-		memory=$(ps -axo rss=,comm= | awk '/smoke.app\/smoke/{print $1; exit}')
+		memory=$(ps -axo rss=,comm= | awk '/smoke.app\/smoke/ && !n++ {print $1}')
 		[ -z "$memory" ] || echo "$memory" >> "$out/memory.txt"
 	done
 	xcrun simctl io "$phone" screenshot "$out/screen.png" > /dev/null 2>&1 || true
@@ -134,6 +135,32 @@ do_run_ios() {
 		die "errors in the log"
 	fi
 	echo "finished in $SECONDS s"
+}
+
+# The Mobile renderer on this Mac's own graphics chip, through Metal: Apple's shader compiler and driver, without a phone.
+do_run_metal() {
+	local out
+	out=$(full_path "$1")
+	shift
+	mkdir -p "$out"
+	"$GODOT" --path "$root/docs/bench/$scene" --rendering-driver metal --rendering-method mobile --resolution 640x360 \
+		--fixed-fps 30 -- "--out=$out/$name" "$@" > "$out/log.txt" 2>&1 &
+	watch $! "${LIMIT:-900}" || true
+	grep -E "MOBILE_SMOKE|PHONE_SCENE|ERROR|Metal" "$out/log.txt" | cut -c1-300 | head -60 || true
+	grep -qE "$end" "$out/log.txt" || die "the scene did not finish: stopped, or over ${LIMIT:-900} s"
+	! grep -qE "PHONE_SCENE $name FAIL|^(SHADER |SCRIPT |USER )?ERROR" "$out/log.txt" || die "it failed, or errors in the log"
+}
+
+# watch PID SECONDS: waits for a program of ours, and ends it when it takes longer.
+watch() {
+	SECONDS=0
+	while kill -0 "$1" 2> /dev/null; do
+		[ $SECONDS -lt "$2" ] || {
+			kill -9 "$1"
+			return 1
+		}
+		sleep 2
+	done
 }
 
 do_emulator() {
@@ -209,12 +236,13 @@ do_compare() {
 	python3 "$root/tools/mobile_smoke_compare.py" "$out/$scene" "$out/desktop" "$@" --min-psnr "${MIN_PSNR:-26}"
 }
 
-[ $# -ge 1 ] || die "export, emulator, run or compare (see the head of this file)"
+[ $# -ge 1 ] || die "a command is missing (see the head of this file)"
 command=$1
 shift
 case $command in
 	export | emulator | run | compare) "do_$command" "$@" ;;
 	export-ios) do_export_ios "$@" ;;
 	run-ios) do_run_ios "$@" ;;
+	run-metal) do_run_metal "$@" ;;
 	*) die "unknown command $command" ;;
 esac
