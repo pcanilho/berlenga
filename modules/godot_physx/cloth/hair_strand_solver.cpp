@@ -40,7 +40,9 @@ constexpr int PARAMS_BYTES = 7 * 16 + 4 * 64 + HairStrandSolverGPU::MAX_SPHERES 
 constexpr int SDF_PARAMS = (7 * 16 + 4 * 64 + HairStrandSolverGPU::MAX_SPHERES * 16) / 4; // float index
 constexpr uint32_t GROUP = 64; // local_size_x
 constexpr int MOVED_BUCKETS = 48; // hair_strands.glsl
-constexpr uint64_t ANCHOR_REACH_UM = 1000; // points anchor anew past 1 mm: less can be a tremble around one pose
+// Points anchor anew past 1 mm: less can be a tremble around one pose. So a move from one side of the anchor to the other,
+// under 2 mm in all, can read as none.
+constexpr uint64_t ANCHOR_REACH_UM = 1000;
 constexpr int ANCHOR_WAIT_STEPS = 16; // for the read-back of new anchors; it may never come (its passes dropped with a freed cloth)
 constexpr int SORT_BLOCK = 1024; // strands a thread group sorts in shared memory (hair_strands.glsl)
 
