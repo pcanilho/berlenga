@@ -7806,6 +7806,7 @@ void RenderForwardClustered::_render_shadow_pass(RID p_light, RID p_shadow_atlas
 		view.viewport_size = p_viewport_size;
 		view.main_cam_transform = p_main_cam_transform;
 		view.moving_casters = cached;
+		view.own_target = render_cubemap;
 		shadow_lamp_pending.push_back(view);
 	};
 	// Step 5f: this cascade's receiver mask, for the casters that may be culled to it (those that move when cached).
@@ -8597,12 +8598,13 @@ void RenderForwardClustered::_render_shadow_append_lamps(const ShadowViewPending
 	for (uint32_t v = 1; v < p_count; v++) {
 		region = region.merge(p_views[v].rect);
 	}
-	const Size2i screen_size = RD::get_singleton()->framebuffer_get_size(p_views[0].framebuffer);
+	const Size2i framebuffer_size = RD::get_singleton()->framebuffer_get_size(p_views[0].framebuffer);
 	const uint32_t scene_size = RenderSceneDataRD::get_scene_data_size_bytes();
 	thread_local LocalVector<uint8_t> data;
 	data.resize(SHADOW_VIEWS_HEADER + p_count * scene_size);
 	memset(data.ptr(), 0, SHADOW_VIEWS_HEADER);
 	float *rects = reinterpret_cast<float *>(data.ptr() + SHADOW_VIEWS_RECTS);
+	float *origins = reinterpret_cast<float *>(data.ptr() + SHADOW_VIEWS_ORIGINS);
 
 	constexpr uint64_t CLUSTERED = UINT64_MAX;
 	// A plain surface in one face. Equal keys draw alike (as _fill_instance_data() joins neighbours), whatever the face.
@@ -8656,6 +8658,13 @@ void RenderForwardClustered::_render_shadow_append_lamps(const ShadowViewPending
 	uint32_t uniform_buffer_index = 0;
 	for (uint32_t v = 0; v < p_count; v++) {
 		const ShadowViewPending &view = p_views[v];
+		// A material that cuts itself by SCREEN_UV or FRAGCOORD sees a cube's face as its own target, wherever it lies
+		// among the others, and a spot's square as its part of the atlas.
+		const Size2i screen_size = view.own_target ? view.rect.size : framebuffer_size;
+		if (view.own_target) {
+			origins[v * 4] = view.rect.position.x;
+			origins[v * 4 + 1] = view.rect.position.y;
+		}
 		const double sx = double(view.rect.size.x) / region.size.x;
 		const double sy = double(view.rect.size.y) / region.size.y;
 		const double cx = -1.0 + (2.0 * (view.rect.position.x - region.position.x) + view.rect.size.x) / region.size.x;
