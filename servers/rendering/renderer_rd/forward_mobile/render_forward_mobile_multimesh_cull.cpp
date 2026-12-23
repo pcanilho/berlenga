@@ -225,7 +225,10 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 	if (p_surface->shader && p_surface->shader->uses_point_size) {
 		return 0;
 	}
-	if (p_surface->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) {
+	// A particle_trails surface of a MultiMesh skins instance bones (animated crowds, rigged plants): the cull layout
+	// lists instances, never bones (MeshStorage::multimesh_get_cull_layout()), and the vertex stage reads the instance's
+	// consecutive bone records from the entry. Particle systems' trails were left out above.
+	if ((p_surface->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) && inst->trail_steps < 2) {
 		return 0;
 	}
 	const bool ranges = _mm_cull_record_ranges(inst);
@@ -311,8 +314,9 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 		RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->transform, job.node);
 		// The mesh's box (custom AABB when set), grown by a third of its longest side for wind and other vertex motion,
 		// or by the material's declared vertex_motion_bound when larger.
-		const AABB aabb = mesh_storage->mesh_get_aabb(layout.mesh, RID());
+		AABB aabb = mesh_storage->mesh_get_aabb(layout.mesh, RID());
 		const float margin = MAX(0.33f * float(aabb.get_longest_axis_size()), inst->motion_bound);
+		aabb.grow_by(layout.motion_margin); // A baked pose's reach, in the record's space: scaled with it.
 		job.aabb_position[0] = aabb.position.x;
 		job.aabb_position[1] = aabb.position.y;
 		job.aabb_position[2] = aabb.position.z;

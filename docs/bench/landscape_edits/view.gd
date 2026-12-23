@@ -3,7 +3,7 @@
 # Prints the VT pages baked over 120 frames with nothing changing and over the 120 after the edit (--edit-off=150 puts
 # the crater off the view's own pages: only the pages over it rebake).
 # xvfb-run -a godot --path docs/bench/landscape_edits --rendering-driver vulkan --script view.gd -- --out=DIR
-#     [--raster] [--snow=MM] [--spp=4] [--radius=5] [--plain] [--uplift=0.3] [--up=2.5 --back=3] [--lset=prop:value,...] [--edit-off=DX] [--vt-frames=300]
+#     [--raster] [--snow=MM] [--spp=4] [--radius=5] [--plain] [--uplift=0.3] [--up=2.5 --back=3] [--lset=prop:value,...] [--mset=prop:value,...] [--edit-off=DX] [--scans=DIR] [--sea=y] [--only-after] [--vt-frames=300] [--exposure=1]
 # (size: the engine's --resolution 960x540 before --script)
 extends SceneTree
 
@@ -17,8 +17,8 @@ func _pt_ready() -> bool:
 	return (int(RenderingServer.get_rendering_not_ready_reasons()) & mask) == 0
 
 
-# Frames until the view settled: the VT has no page wanted, the path tracer nothing pending (two traced frames
-# first), then a few more so the samples converge.
+# Frames until the view settled: the VT has no page wanted, the path tracer nothing pending (twelve frames
+# first: nothing is pending either before the ground's meshes come in), then a few more so the samples converge.
 func _settle(what: String) -> void:
 	var start := Time.get_ticks_msec()
 	var n := 0
@@ -33,7 +33,7 @@ func _settle(what: String) -> void:
 			baked += vt.get_baked_last_frame()
 		# The VT keeps asking for pages while its feedback moves; past --vt-frames it counts as settled.
 		var vt_done := vt == null or (vt.is_ready() and (vt.get_wanted_count() == 0 or n >= int(args.get("vt-frames", "300"))))
-		if n >= 4 and vt_done and (raster or (n >= 2 and _pt_ready())):
+		if n >= (4 if raster else 12) and vt_done and (raster or _pt_ready()):
 			break
 	for i in int(args.get("frames", "2" if raster else "6")):
 		await RenderingServer.frame_post_draw
@@ -79,6 +79,7 @@ func _initialize() -> void:
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.pathtracing_sky_shader_enabled = true
 	env.tonemap_mode = Environment.TONE_MAPPER_AGX
+	env.tonemap_exposure = float(args.get("exposure", "1"))
 	env.pathtracing_enabled = not raster
 	env.pathtracing_samples_per_pixel = int(args.get("spp", "4"))
 	env.pathtracing_max_bounces = 2
@@ -102,7 +103,20 @@ func _initialize() -> void:
 		sm.albedo_color = Color(0.35, 0.3, 0.22)
 		land.material = sm
 	else:
-		land.material = TerrainMaterial3D.new()
+		var tm := TerrainMaterial3D.new()
+		tm.use_generator(gen)
+		tm.sea_level = float(args.get("sea", str(tm.sea_level))) # --sea=y: far below the ground, no beach sand
+		# --scans=DIR: a folder of ground scans (scans.cfg, as docs/bench/landscape/fetch_art.sh leaves in art/terrain_layers).
+		if args.has("scans"):
+			tm.update_shader()
+			print("ground scans: %d layers" % tm.load_scan_set(args["scans"]))
+			tm.update_shader()
+		# --mset=prop:value,...: the material's properties, as --lset is the landscape's.
+		if args.has("mset"):
+			for kv in args["mset"].split(","):
+				var pv: PackedStringArray = kv.split(":")
+				tm.set(pv[0], float(pv[1]))
+		land.material = tm
 	world.add_child(land)
 	land.source = land.get_path_to(gen)
 	land.rebuild()
@@ -147,12 +161,13 @@ func _initialize() -> void:
 	print("crater centre projects to %s of %s" % [cam.unproject_position(at), get_root().get_visible_rect().size])
 	var out: String = args.get("out", "/tmp")
 	var tag := "raster" if raster else "pt"
-	await _settle("before")
-	get_root().get_texture().get_image().save_png("%s/crater_before_%s.png" % [out, tag])
+	if not args.has("only-after"): # --only-after: the crater's still alone, in half the time
+		await _settle("before")
+		get_root().get_texture().get_image().save_png("%s/crater_before_%s.png" % [out, tag])
 	# Pages the VT bakes over 120 frames with nothing changing, then over the 120 after the edit.
 	var vt: TerrainVirtualTexture = land.get_virtual_texture()
 	var idle := 0
-	if vt:
+	if vt and not args.has("only-after"):
 		for i in 120:
 			await RenderingServer.frame_post_draw
 			idle += vt.get_baked_last_frame()
@@ -162,7 +177,7 @@ func _initialize() -> void:
 	ep.y = land.get_height(ep)
 	land.add_crater(ep, r)
 	land.flush_edits()
-	if vt:
+	if vt and not args.has("only-after"):
 		var after := 0
 		for i in 120:
 			await RenderingServer.frame_post_draw

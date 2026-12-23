@@ -224,6 +224,7 @@ var _shots: Array = [] # --shots=FILE: each line's per-shot arguments (the first
 var _shot_base := {} # args before the first shot's were merged in
 var _weather_prop0 := {} # the WeatherMap3D properties any shot's --weather-props sets, as the bench built them
 var _sky_param0 := {} # the same for --sky-params
+var _sky_switched := false # a shot switched the sky's shader (see _sky_shader_wait())
 var _cloud_cover0 := -1.0 # the weather's cloud cover before --cloud-cover (a shot without it goes back to this)
 var _rocks_center := Vector3.INF # where the stones were built round (shots far from it build there too)
 var global_overrides := {} # --global-param values, re-set each capture frame with --global-every
@@ -3935,12 +3936,12 @@ func _build_weather() -> void:
 		for pair in String(sh.get("sky-params", "")).split(",", false):
 			var sn := pair.split(":")[0]
 			if not _sky_param0.has(sn):
-				_sky_param0[sn] = sky_mat.get_shader_parameter(sn)
+				_sky_param0[sn] = _sky_param(sn)
 	if args.has("sky-params"):
 		# --sky-params=name:value,...: the sky's shader parameters, for A/B docs frames (e.g. cloud_light_grid_enabled:0).
 		for pair in String(args["sky-params"]).split(","):
 			var nv := pair.split(":")
-			sky_mat.set_shader_parameter(nv[0], float(nv[1]))
+			_set_sky_param(nv[0], float(nv[1]))
 	var sky := Sky.new()
 	sky.sky_material = sky_mat
 	sky.process_mode = Sky.PROCESS_MODE_INCREMENTAL
@@ -11307,6 +11308,32 @@ func _rockfall_cam() -> void:
 	_log("rockfall: %d physics steps run, physics %s" % [steps, "frozen" if args.get("rockfall-freeze", "1") != "0" else "running"])
 
 
+# A sky-params name: a shader parameter, or a property of the material itself (cloud_merged_march, which picks another shader).
+func _sky_param(p_name: String) -> Variant:
+	return sky_mat.get(p_name) if p_name == "cloud_merged_march" else sky_mat.get_shader_parameter(p_name)
+
+
+func _set_sky_param(p_name: String, p_value: Variant) -> void:
+	if p_name == "cloud_merged_march":
+		if bool(sky_mat.get(p_name)) != bool(p_value):
+			sky_mat.set(p_name, bool(p_value))
+			_sky_switched = true
+	else:
+		sky_mat.set_shader_parameter(p_name, p_value)
+
+
+# After a switch to another sky shader: its pipelines compile on workers while the sky draws without them, so nothing is
+# timed until they are in (600 s at most).
+func _sky_shader_wait() -> void:
+	var flag := RenderingServer.RENDERING_NOT_READY_PIPELINE_COMPILATION
+	var t0 := Time.get_ticks_msec()
+	for i in 4: # the switch reaches the renderer and asks for its pipelines
+		await RenderingServer.frame_post_draw
+	while (int(RenderingServer.get_rendering_not_ready_reasons()) & flag) != 0 and Time.get_ticks_msec() - t0 < 600000:
+		await RenderingServer.frame_post_draw
+	_log("sky shader ready after %.1f s" % ((Time.get_ticks_msec() - t0) / 1000.0))
+
+
 # --shots=FILE: several pictures of one built world in one launch. Each non-empty line of FILE (# starts a comment)
 # holds one shot's arguments, e.g.
 #   --cam=200,-150,700 --look=-300,-20,-1800 --time=15 --taa --raster --frames=48 --out=heroes/hero_aerial.png
@@ -11393,6 +11420,8 @@ func _apply_shot_sets(p_shot: Dictionary) -> void:
 	for sv in p_shot.get("set", []):
 		_shot_set_saved[sv[0]] = ProjectSettings.get_setting(sv[0])
 		ProjectSettings.set_setting(sv[0], str_to_var(sv[1]))
+		if String(sv[0]).ends_with("sky/specialized_compute"):
+			_sky_switched = true # it compiles on first use
 		_log("shot setting %s = %s" % [sv[0], str(ProjectSettings.get_setting(sv[0]))])
 
 
@@ -11432,10 +11461,13 @@ func _shot_setup() -> void:
 		weather.snap_to_settings()
 	if sky_mat != null:
 		for sn in _sky_param0:
-			sky_mat.set_shader_parameter(sn, _sky_param0[sn])
+			_set_sky_param(sn, _sky_param0[sn])
 		for pair in String(args.get("sky-params", "")).split(",", false):
 			var nv := pair.split(":")
-			sky_mat.set_shader_parameter(nv[0], float(nv[1]))
+			_set_sky_param(nv[0], float(nv[1]))
+		if _sky_switched:
+			_sky_switched = false
+			await _sky_shader_wait()
 	var raster := args.has("raster")
 	var aa: bool = raster and args.get("aa", "1") != "0"
 	env.pathtracing_enabled = not raster

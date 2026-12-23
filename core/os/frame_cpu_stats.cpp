@@ -42,6 +42,9 @@ HashMap<ObjectID, OwnerCost> owner_costs;
 HashMap<String, OwnerCost> shader_costs; // Material updates by shader.
 HashMap<String, OwnerCost> param_costs; // material_set_param calls by parameter ("=" marks an unchanged value).
 
+HashMap<String, OwnerCost> pass_costs; // Render thread CPU time by pass.
+String pass_name;
+uint64_t pass_begin = 0;
 HashMap<String, OwnerCost> requeue_costs; // Materials queued by what is not a parameter of theirs.
 
 // The dearest (then most frequent) entries of a map as " [name count/ms]" per frame; clears the map.
@@ -168,6 +171,21 @@ void FrameCpuStats::material_requeue(const String &p_cause, uint32_t p_materials
 	requeue_costs[p_cause].count += p_materials;
 }
 
+void FrameCpuStats::pass(const String &p_name) {
+	if (!enabled()) {
+		return;
+	}
+	const uint64_t now = OS::get_singleton()->get_ticks_usec();
+	MutexLock lock(owner_mutex);
+	if (!pass_name.is_empty()) {
+		OwnerCost &c = pass_costs[pass_name];
+		c.usec += now - pass_begin;
+		c.count++;
+	}
+	pass_name = p_name;
+	pass_begin = now;
+}
+
 void FrameCpuStats::end_frame() {
 	if (!enabled()) {
 		return;
@@ -238,12 +256,15 @@ void FrameCpuStats::end_frame() {
 	String shaders;
 	String params;
 	String requeues;
+	String passes;
 	{
 		MutexLock lock(owner_mutex);
+		passes = take_top(pass_costs, n, TOP_OBJECTS * 3);
 		shaders = take_top(shader_costs, n, TOP_OBJECTS);
 		params = take_top(param_costs, n, TOP_OBJECTS * 5);
 		requeues = take_top(requeue_costs, n, TOP_OBJECTS);
 	}
+	print_line(vformat("FRAME_CPU_PASSES frames=%d render thread by pass (count/ms per frame):%s", frames, passes));
 	print_line(vformat("FRAME_CPU_MATERIALS frames=%d by shader (count/ms per frame):%s | requeued by (materials per frame):%s | parameters set (count per frame, = unchanged):%s", frames, shaders, requeues, params));
 
 	for (int i = 0; i < PART_MAX; i++) {

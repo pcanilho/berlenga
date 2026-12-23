@@ -330,6 +330,7 @@ private:
 			Vector2 xz;
 			float scale = 1.0f;
 			float crown = 0.0f; // m, measured (0 unknown)
+			float height = 0.0f; // m, measured
 			int species = -1;
 			int variant = 0;
 		};
@@ -754,6 +755,18 @@ private:
 	};
 	LocalVector<CanopySpecies> canopy_species;
 	LocalVector<Ref<PlantSpecies>> canopy_sp; // Per canopy species: its PlantSpecies.
+	// Surveyed trees (plant_survey) of the canopy species, for the far trees: each drawn at its own place and height
+	// past where its streamed form ends, as the far tiles' generated trees stand for the site rules' (the placed meshes
+	// at their cheapest level of detail, as Unreal's World Partition "Instancing" HLOD layers replace them).
+	struct CanopyKnown {
+		Vector2 xz;
+		float height = 0.0f; // m
+		float shade = 0.0f; // m^2: its crown's area times its opacity (pi r^2 o), its share of the cell's k times the cell's area
+		int species = -1; // canopy species
+		int field_species = -1; // the field's species (for removals)
+	};
+	LocalVector<CanopyKnown> canopy_known;
+	HashMap<int64_t, LocalVector<uint32_t>> canopy_known_cells; // per canopy cell (z * canopy_w + x): its records
 	// Far trees (docs/ideas/steep-ranges.md, "Forest impostor band"): past where the streamed trees end, out to
 	// far_trees_range, the canopy map's trees drawn one by one as octahedral impostors of their crown hulls (raster;
 	// the hulls themselves when path traced), thinned with the square of the distance as the streamed tail is, the
@@ -811,6 +824,7 @@ private:
 	bool far_trees_traced = false;
 	float _tree_end() const;
 	float _far_tree_start(const FarTreeKind &p_kind) const;
+	float _far_known_start(const FarTreeKind &p_kind) const;
 	void _far_tree_kinds();
 	bool _update_far_trees(const Vector2 &p_centre, uint64_t p_t0, uint64_t p_budget);
 	void _build_far_tree_tile(const Vector3i &p_key, const Vector2 &p_centre, float p_start, FarTreeTile &r_tile);
@@ -845,6 +859,12 @@ private:
 		LocalVector<LocalVector<float>> crown_k; // per canopy species, as CoverJob.crown_k
 		LocalVector<uint8_t> k; // out: per cell and species
 		LocalVector<float> ground; // out: per cell
+		// Surveyed trees (plant_survey): their own crowns' k per cell and canopy species, which stands for the site
+		// rules' where the survey is complete (known_area) and adds to them elsewhere.
+		LocalVector<float> known_k;
+		Rect2 known_area;
+		bool known_complete = false;
+		LocalVector<CanopyKnown> known;
 		WorkerThreadPool::GroupID group = WorkerThreadPool::INVALID_TASK_ID;
 		uint64_t t0 = 0;
 		SafeNumeric<uint64_t> row_usec; // the rows' own time, summed over the threads

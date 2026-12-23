@@ -43,7 +43,7 @@ def template_platforms(path):
 # zip name part -> (build, what it runs)
 BUILDS = [
     ("windows-x86_64", "Windows x86_64", "Vulkan, path tracing, DLSS Ray Reconstruction (NVIDIA DLLs not included, see below)"),
-    ("macos-universal", "macOS universal", "Apple Silicon and Intel; raster only"),
+    ("macos-universal", "macOS universal", "Apple Silicon and Intel; raster only, PhysX on the CPU"),
     ("linux-x86_64", "Linux x86_64", "Vulkan, path tracing (no DLSS)"),
     ("linux-arm64", "Linux arm64", "Vulkan, path tracing (no DLSS)"),
     # precision=double (Large World Coordinates): the same builds with 64-bit positions
@@ -103,10 +103,15 @@ def main():
         if os.path.exists(path):
             rows.append(row(f"Export templates{label}", f"{template_platforms(path)}; debug and release; PhysX libraries included", path))
             double |= bool(tag)
-        for group, name in (("web", "Web"), ("android", "Android"), ("macos", "macOS"), ("ios", "iOS")):
+        for group, name, physx in (
+            ("web", "Web", "no PhysX"),
+            ("android", "Android", "PhysX on the CPU (arm64)"),
+            ("macos", "macOS", "PhysX on the CPU"),
+            ("ios", "iOS", "PhysX on the CPU (devices, not the simulator)"),
+        ):
             path = os.path.join(dist, f"berlenga-export-templates-{group}{tag}-{version}.tpz")
             if os.path.exists(path):
-                rows.append(row(f"Export templates, {name}{label}", f"{template_platforms(path)}; debug and release; no PhysX", path))
+                rows.append(row(f"Export templates, {name}{label}", f"{template_platforms(path)}; debug and release; {physx}", path))
                 double |= bool(tag)
         path = os.path.join(dist, f"berlenga-gdextension-api{tag}-{version}.zip")
         if os.path.exists(path):
@@ -121,7 +126,7 @@ def main():
         "- Windows: the DLSS, Streamline and Reflex DLLs are not included. Take them from NVIDIA's Streamline and DLSS SDKs (or the NVIDIA-RTX/godot releases) and place them next to the exe; they stay under NVIDIA's terms.",
     ]
     if tpz:
-        out.append("- Export templates: in the editor, Editor > Manage Export Templates > Install from File, and pick the .tpz. The main one holds Windows and Linux, and exports to them carry the PhysX libraries the game needs. Web, Android, macOS and iOS each have their own .tpz: install the ones you export to, next to the main one. They run without PhysX (no SDK for them): use Jolt or Godot Physics there, and the Compatibility renderer on the Web.")
+        out.append("- Export templates: in the editor, Editor > Manage Export Templates > Install from File, and pick the .tpz. The main one holds Windows and Linux, and exports to them carry the PhysX libraries the game needs. Web, Android, macOS and iOS each have their own .tpz: install the ones you export to, next to the main one. Android (arm64), macOS and iOS (devices) run PhysX on the CPU, built into the template. The Web has no PhysX: use Jolt or Godot Physics there, and the Compatibility renderer.")
     if api:
         out.append("- GDExtension API: build C++ (godot-cpp) or Rust (godot-rust) extensions against it to use Berlenga's classes; see Getting started on berlenga.dev.")
     if double:

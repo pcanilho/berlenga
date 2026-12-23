@@ -263,6 +263,7 @@ void Utilities::update_dirty_resources() {
 	{
 		FRAME_CPU_SCOPE(SETUP_RES_MULTIMESHES);
 		MeshStorage::get_singleton()->_update_dirty_multimeshes();
+		MeshStorage::get_singleton()->_update_animated_multimeshes();
 	}
 	{
 		FRAME_CPU_SCOPE(SETUP_RES_SKELETONS);

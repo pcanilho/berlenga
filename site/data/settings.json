@@ -759,6 +759,14 @@
    "about": "If `true` and `rendering/pathtracing/opacity_micromaps` is on, indirect rays (bounces, caustic photons and the specular ray) read opacity micromaps in their two-state form: micro-triangles of unknown opacity count as opaque, so alpha-tested foliage needs no any-hit shader there."
   },
   {
+   "name": "rendering/pathtracing/opacity_micromap_2state_sky_visibility",
+   "type": "bool",
+   "default": "false",
+   "about": "If `true` and `rendering/pathtracing/opacity_micromap_2state_indirect` is in effect, the sky's visibility ray (the shadow ray of the sky light's sample at each hit) reads opacity micromaps in their two-state form, as the bounce ray it stands in for does: the sky's sample and a bounce that finds the sky then see the same leaves, and alpha-tested foliage runs no any-hit shader for that ray.",
+   "page": "open-worlds",
+   "title": "Open worlds"
+  },
+  {
    "name": "rendering/pathtracing/opacity_micromap_budget_mb",
    "type": "int",
    "default": "512",
@@ -3693,6 +3701,18 @@
    "topic": "Growth"
   },
   {
+   "name": "Measured crowns",
+   "settings": [
+    "TreeGenerator.preset",
+    "forest_shade"
+   ],
+   "note": "",
+   "what": "31 species grow to the crown width, outline, crown base and leaf height measured on real trees, open-grown or in a stand, under sky light that falls through the crown layer by layer.",
+   "page": "trees",
+   "title": "Trees",
+   "topic": "Growth"
+  },
+  {
    "name": "Stand and open forms",
    "settings": [
     "forest_shade",
@@ -4791,6 +4811,29 @@
    ],
    "note": "",
    "what": "clouds draw a sixteenth of their pixels each frame and reproject the rest (Nubis), still full resolution.",
+   "page": "sky-and-clouds",
+   "title": "Sky and clouds",
+   "topic": ""
+  },
+  {
+   "name": "Merged cloud march",
+   "settings": [
+    "WeatherSkyMaterial.cloud_merged_march"
+   ],
+   "note": "",
+   "what": "the cloud march and its lighting share one loop and one copy of the density code; the image is the same.",
+   "page": "sky-and-clouds",
+   "title": "Sky and clouds",
+   "topic": ""
+  },
+  {
+   "name": "Specialized sky shaders",
+   "settings": [
+    "rendering/environment/sky/specialized_compute",
+    "hint_specialize"
+   ],
+   "note": "",
+   "what": "with `rendering/environment/sky/async_compute`, sky shaders compile a second, smaller version for uniforms left at their defaults and use it while a material keeps them there; the image is the same.",
    "page": "sky-and-clouds",
    "title": "Sky and clouds",
    "topic": ""
@@ -6186,6 +6229,17 @@
    "topic": "Path tracing"
   },
   {
+   "name": "Two-state micromaps for sky rays",
+   "settings": [
+    "rendering/pathtracing/opacity_micromap_2state_sky_visibility"
+   ],
+   "note": "",
+   "what": "sky visibility rays skip the alpha test at leaf edges, so they see the same leaves as bounce rays.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Path tracing"
+  },
+  {
    "name": "Mesh LOD in the path tracer",
    "settings": [
     "rendering/pathtracing/mesh_lod"
@@ -7304,6 +7358,19 @@
    ],
    "note": "",
    "what": "skeleton modifiers can rest while the skeleton is hidden or off screen.",
+   "page": "characters",
+   "title": "Characters",
+   "topic": ""
+  },
+  {
+   "name": "Animated crowds",
+   "settings": [
+    "MultiMesh.baked_animation",
+    "set_animated_instance()",
+    "BakedBoneAnimation.bake()"
+   ],
+   "note": "",
+   "what": "a skinned mesh's animations are baked once, and one MultiMesh plays them on hundreds of figures, each with its own clip, rate, offset and blend to a second clip; figures are culled and change level of detail one by one.",
    "page": "characters",
    "title": "Characters",
    "topic": ""

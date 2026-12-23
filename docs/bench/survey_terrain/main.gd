@@ -12,6 +12,9 @@ extends Node3D
 #   --lines        item 3 instead: a Landscape3D with a 2 m quay wall and an oblique 15 cm kerb as breaklines
 #                  (with --test: heights either side, the wall mesh, collision rays; with --out: the shots)
 #   --no-lines     with --lines: the same ground without its breaklines (the before frame)
+#   --forest       a complete PlantSurvey of 4000 trees over 2 km, the camera at one end: past where the streamed trees
+#                  stop, the far trees (VegetationField3D.far_trees) stand at the surveyed places and heights (with
+#                  --test: checked; with --out: the shot; --forest=all: every tree in full instead, the reference)
 #   --showcase     with --out: one frame of all four together for the site, no stand-in plants: a marked asphalt road,
 #                  a 15 cm kerb up to a paved walk, and a 2 m quay wall down to gravel (--res=1920x1080)
 
@@ -69,6 +72,10 @@ func _ready() -> void:
 		await _showcase()
 		get_tree().quit()
 		return
+	if kv.has("forest"):
+		await _forest()
+		get_tree().quit(1 if fails else 0)
+		return
 	if kv.has("lines"):
 		await _lines()
 		get_tree().quit(1 if fails else 0)
@@ -125,6 +132,168 @@ func _ready() -> void:
 	if kv.has("out"):
 		await _shots(String(kv["out"]))
 	get_tree().quit()
+
+# A surveyed forest 2 km deep: stands with a 300 m clearing (a lake) in front of the camera's far shore. The surveyed
+# species' own site rules keep it off this ground altogether, so only the survey can put a tree here. A second species
+# grows by its rules, and the complete survey keeps it out too.
+const FOREST := 2000.0
+const FOREST_TREES := 4000
+
+func _forest() -> void:
+	var tree := PlantSpecies.new()
+	tree.meshes = [_cone(10.0, 2.2)]
+	tree.spacing = 6.0
+	tree.footprint = 2.0
+	tree.density = 0.7
+	tree.canopy_radius = 2.2
+	tree.canopy_opacity = 0.9
+	tree.visibility_range = 300.0
+	tree.far_color = Color(0.07, 0.16, 0.08, 0.8)
+	tree.set_rule_range(PlantSpecies.RULE_SLOPE, Vector2(60, 90)) # cliffs only
+	tree.set_rule_fade(PlantSpecies.RULE_SLOPE, 0.0)
+	var other: PlantSpecies = tree.duplicate()
+	other.meshes = [_cone(6.0, 1.5)]
+	other.set_rule_range(PlantSpecies.RULE_SLOPE, Vector2(0, 90))
+	survey = PlantSurvey.new()
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 7
+	var truth := {}
+	while survey.get_count() < FOREST_TREES:
+		var x := rng.randf_range(-FOREST * 0.5, FOREST * 0.5)
+		var z := rng.randf_range(-FOREST * 0.5, FOREST * 0.5)
+		if z < -FOREST * 0.5 + 300.0 and absf(x) < 200.0:
+			continue
+		var h := rng.randf_range(6.0, 18.0)
+		survey.add_plant(Vector3(x, 0, z), h, 0.0, 0)
+		var at := survey.get_position(survey.get_count() - 1) # as stored
+		truth[Vector2(at.x, at.z).snapped(Vector2(0.01, 0.01))] = survey.get_height(survey.get_count() - 1)
+	survey.complete = true
+	var all: bool = kv["forest"] == "all"
+	if all:
+		tree.visibility_range = 0.0
+	var ground := MeshInstance3D.new()
+	var pm := PlaneMesh.new()
+	pm.size = Vector2(FOREST, FOREST) * 1.2
+	var gm := StandardMaterial3D.new()
+	gm.albedo_color = Color(0.36, 0.38, 0.22)
+	pm.material = gm
+	ground.mesh = pm
+	add_child(ground)
+	var body := StaticBody3D.new()
+	var cs := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = Vector3(FOREST * 1.2, 1.0, FOREST * 1.2)
+	cs.shape = box
+	cs.position = Vector3(0, -0.5, 0)
+	body.add_child(cs)
+	add_child(body)
+	cam = Camera3D.new()
+	cam.fov = 50.0
+	cam.far = 5000.0
+	add_child(cam)
+	cam.position = Vector3(0, 30.0, -FOREST * 0.5 + 5.0)
+	cam.look_at(Vector3(0, 5.0, -FOREST * 0.5 + 700.0))
+	cam.make_current()
+	data_map = TerrainDataMap3D.new()
+	data_map.size = FOREST * 1.1
+	data_map.resolution = 256
+	add_child(data_map)
+	field = VegetationField3D.new()
+	field.populate_on_ready = false
+	field.far_shell = false # not under test here
+	var b := Biome.new()
+	b.species = [tree, other]
+	field.biome = b
+	field.plant_survey = survey
+	add_child(field)
+	field.data_map = field.get_path_to(data_map)
+	field.stream_target = field.get_path_to(cam)
+	field.stream_radius = 300.0
+	field.far_trees_range = 4000.0
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	data_map.bake()
+	if all:
+		field.populate()
+	else:
+		field.streaming = true
+		field.stream_budget_msec = 500.0
+		var n := 0
+		while (not field.is_stream_idle() or n < 20) and n < 3000:
+			await get_tree().process_frame
+			n += 1
+		field.stream_budget_msec = 2.0
+	if kv.has("test"):
+		_forest_test(truth)
+		print("SURVEY_TERRAIN_FOREST %s (%d failed)" % ["PASS" if fails == 0 else "FAIL", fails])
+	if kv.has("out"):
+		await _shots(String(kv["out"]), false)
+
+func _forest_test(truth: Dictionary) -> void:
+	var eye := Vector2(cam.position.x, cam.position.z)
+	var area := survey.get_complete_area() # rule-grown trees belong outside it
+	var far := {}
+	var strays := 0
+	var twice := 0
+	var tall := 0
+	for holder in field.get_children(true):
+		if not String(holder.name).begins_with("FarTrees"):
+			continue
+		for mmi in holder.get_children():
+			var mm: MultiMesh = mmi.multimesh
+			for i in mm.instance_count:
+				var t := mm.get_instance_transform(i)
+				var at := Vector2(t.origin.x, t.origin.z).snapped(Vector2(0.01, 0.01))
+				if not truth.has(at):
+					strays += 1 if area.has_point(Vector2(t.origin.x, t.origin.z)) else 0
+					continue
+				twice += 1 if far.has(at) else 0
+				# A thinned tree's survivor is widened, a third as much upward (_build_far_tree_tile).
+				var wide := t.basis.x.length()
+				var up := t.basis.y.length()
+				var h: float = truth[at]
+				tall += 1 if up * 10.0 < h * 0.98 or up * 10.0 > h * 1.22 or wide * 10.0 > h * 1.62 else 0
+				far[at] = true
+	print("INFO far trees %d (field counts %d), nearest %.0f m, farthest %.0f m" % [far.size(), field.get_far_tree_count(), far.keys().map(func(a): return a.distance_to(eye)).min() if far.size() > 0 else 0.0, far.keys().map(func(a): return a.distance_to(eye)).max() if far.size() > 0 else 0.0])
+	check(far.size() > 0, "surveyed trees stand past the streamed ones")
+	check(strays == 0, "every far tree is a surveyed one (%d are not)" % strays)
+	check(twice == 0, "no surveyed tree drawn twice by the far tiles (%d)" % twice)
+	check(tall == 0, "far trees at their surveyed heights (%d off)" % tall)
+	var missing := 0
+	for d in range(0, 2000, 200):
+		var there := 0
+		var drawn := 0
+		for at in truth:
+			var e: float = at.distance_to(eye)
+			if e >= d and e < d + 200:
+				there += 1
+				drawn += 1 if far.has(at) else 0
+		missing += there - drawn if d >= 400 else 0
+		print("INFO %4d-%4d m: %d surveyed, %d far trees" % [d, d + 200, there, drawn])
+	check(missing == 0, "every surveyed tree past 400 m has its far tree (%d missing)" % missing)
+
+# A cone crown on a stem, its foot at the origin.
+func _cone(h: float, r: float) -> ArrayMesh:
+	var cone := CylinderMesh.new()
+	cone.top_radius = 0.0
+	cone.bottom_radius = r
+	cone.height = h * 0.8
+	cone.radial_segments = 8
+	cone.rings = 1
+	var stem := CylinderMesh.new()
+	stem.top_radius = 0.12
+	stem.bottom_radius = 0.2
+	stem.height = h * 0.25
+	stem.radial_segments = 6
+	stem.rings = 1
+	var st := SurfaceTool.new()
+	st.append_from(cone, 0, Transform3D(Basis(), Vector3(0, h * 0.6, 0)))
+	st.append_from(stem, 0, Transform3D(Basis(), Vector3(0, h * 0.125, 0)))
+	var m := StandardMaterial3D.new()
+	m.albedo_color = Color(0.07, 0.16, 0.08)
+	m.roughness = 0.85
+	st.set_material(m)
+	return st.commit()
 
 # One tree species with two forms, 8 m and 12 m tall, crowns 2 m and 2.5 m.
 func _plants() -> void:
@@ -278,9 +447,9 @@ func _test() -> void:
 	placed = _placed()
 	check(placed.size() == known.size(), "complete survey: only the surveyed plants (%d)" % placed.size())
 
-func _shots(out: String) -> void:
+func _shots(out: String, place := true) -> void:
 	var spp := int(kv.get("pt-spp", "64"))
-	if field:
+	if field and place:
 		await get_tree().physics_frame
 		await get_tree().physics_frame
 		data_map.bake()

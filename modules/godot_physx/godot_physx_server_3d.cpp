@@ -1633,10 +1633,12 @@ void GodotPhysXServer3D::finish() {
 	}
 	GodotPhysXSpace3D::flush_material_releases(); // (bodies freed since the last step)
 	GodotPhysXCookCache::clear(); // its meshes go before the SDK
+#ifdef GODOT_PHYSX_GPU // The class is only declared where PhysX supports CUDA (not on Apple).
 	if (px_cuda) {
 		px_cuda->release();
 		px_cuda = nullptr;
 	}
+#endif
 	if (px_dispatcher) {
 		px_dispatcher->release();
 		px_dispatcher = nullptr;
