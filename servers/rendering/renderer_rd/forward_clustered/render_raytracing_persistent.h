@@ -218,13 +218,31 @@ struct RTPersistentInstances {
 		float record_scale = 1.0f;
 		RT_GeometryData geometry; // An entry's row before its per-entry words (_push_tlas_entry()) and records address.
 		RID blas;
+		RID merged; // Its entry in RenderRaytracing::merged_mm_pool.
 	};
 	struct PartEntry {
 		const void *surf = nullptr; // Its surface cache.
 		uint32_t merge = UINT32_MAX; // In part_merges; UINT32_MAX: not live.
 		uint32_t tlas = 0;
 		uint32_t row = 0;
+		uint32_t group = 0; // The plant mesh's instance, 0 for none, and the owner record: the plant (MergedPlant).
+		uint32_t record = 0;
+		uint32_t plant = UINT32_MAX; // In plants, while that traces the part: the entry's mask is then 0, and
+		uint8_t mask = 0; // this is its own.
 	};
+	// A plant whose kept parts trace as one BLAS (RenderRaytracing::PlantBlas): one TLAS entry after the slots', and a copy
+	// of its parts' rows, one after another. The parts keep their entries, out of the build, and their rows, whose changes
+	// go to the copy too (mirror_rows()). It is undone as soon as one of them is written again or goes.
+	struct MergedPlant {
+		LocalVector<uint32_t> parts; // Empty: free.
+		uint32_t tlas = 0;
+		uint32_t row = 0;
+		uint32_t capacity = 0; // Rows.
+	};
+	LocalVector<MergedPlant> plants;
+	LocalVector<uint32_t> free_plants;
+	LocalVector<uint32_t> row_mirrors; // By row: its copy in a plant's, UINT32_MAX for none.
+	HashSet<uint32_t> plant_groups; // Groups with parts written or plants undone since they were last merged.
 	LocalVector<PartMerge> part_merges;
 	LocalVector<uint32_t> free_part_merges;
 	HashMap<uint64_t, uint32_t> part_merge_by_key;
@@ -508,14 +526,96 @@ struct RTPersistentInstances {
 	void disable_parts(const Range &p_range) {
 		for (uint32_t i = p_range.begin; i < p_range.begin + p_range.count; i++) {
 			if (parts[i].merge != UINT32_MAX) {
+				plant_groups.insert(parts[i].group);
 				part_merges[parts[i].merge].refs--;
 				parts[i].merge = UINT32_MAX;
 			}
 		}
 	}
 
+	// Traces the plant's parts by their own entries again.
+	void undo_plant(uint32_t p_plant) {
+		MergedPlant &plant = plants[p_plant];
+		if (plant.parts.is_empty()) {
+			return;
+		}
+		for (uint32_t i : plant.parts) {
+			PartEntry &part = parts[i];
+			tlas[part.tlas].mask = part.mask;
+			changed_tlas.push_back(part.tlas);
+			row_mirrors[part.row] = UINT32_MAX;
+			part.plant = UINT32_MAX;
+			plant_groups.insert(part.group);
+		}
+		plant.parts.clear();
+		disable_entry(tlas[plant.tlas], false);
+		free_plants.push_back(p_plant);
+	}
+
+	void undo_plants_of(const Range &p_parts) {
+		for (uint32_t i = p_parts.begin; i < p_parts.begin + p_parts.count; i++) {
+			if (parts[i].merge != UINT32_MAX && parts[i].plant != UINT32_MAX) {
+				undo_plant(parts[i].plant);
+			}
+		}
+	}
+
+	// A plant of p_parts, its entry and rows placed but not written.
+	uint32_t add_plant(const LocalVector<uint32_t> &p_parts) {
+		uint32_t index = UINT32_MAX;
+		for (uint32_t f = 0; f < free_plants.size(); f++) {
+			if (plants[free_plants[f]].capacity >= p_parts.size()) {
+				index = free_plants[f];
+				free_plants.remove_at_unordered(f);
+				break;
+			}
+		}
+		if (index == UINT32_MAX) {
+			index = plants.size();
+			MergedPlant plant;
+			plant.tlas = tlas_end++;
+			plant.row = rows_end;
+			plant.capacity = p_parts.size();
+			rows_end += plant.capacity;
+			plants.push_back(plant);
+			tlas.resize(tlas_end);
+			tlas_owner.resize(tlas_end);
+			tlas_bounds.resize(tlas_end);
+			tlas[plant.tlas] = RD::AccelerationStructureInstance();
+			tlas[plant.tlas].mask = 0;
+			rows.resize(rows_end);
+			motion.resize(rows_end);
+			material_slots.resize(rows_end);
+			for (uint32_t i = plant.row; i < rows_end; i++) {
+				rows[i] = RT_GeometryData();
+				motion[i] = -1;
+				material_slots[i] = UINT32_MAX;
+			}
+		}
+		plants[index].parts = p_parts;
+		return index;
+	}
+
+	// Rows written since the last upload that a plant holds a copy of: the copy follows.
+	void mirror_rows() {
+		const uint32_t count = dirty_rows.size();
+		for (uint32_t i = 0; i < count; i++) {
+			const uint32_t row = dirty_rows[i];
+			const uint32_t copy = row < row_mirrors.size() ? row_mirrors[row] : UINT32_MAX;
+			if (copy != UINT32_MAX) {
+				rows[copy] = rows[row];
+				motion[copy] = motion[row];
+				material_slots[copy] = material_slots[row];
+				dirty_rows.push_back(copy);
+			}
+		}
+	}
+
 	// Gives a part's entry its merge's new BLAS and geometry, as patch_merged().
 	void patch_part(const PartEntry &p_entry, const RT_GeometryData &p_before, const RT_GeometryData &p_now, RID p_blas) {
+		if (p_entry.plant != UINT32_MAX) {
+			undo_plant(p_entry.plant);
+		}
 		RD::AccelerationStructureInstance &entry = tlas[p_entry.tlas];
 		if (entry.mask == 0) {
 			return; // Its BLAS was lost: written again next frame.
@@ -746,6 +846,7 @@ struct RTPersistentInstances {
 
 	void disable_slot(uint32_t p_rt_index) {
 		Slot &slot = slots[p_rt_index];
+		undo_plants_of(slot.parts); // Their entries get their masks back first.
 		disable_entries(tlas, slot.tlas, false);
 		disable_entries(transparent, slot.transparent, true);
 		disable_jobs(slot.jobs);
@@ -806,6 +907,10 @@ struct RTPersistentInstances {
 		parts.clear();
 		part_records.clear();
 		dirty_parts.clear();
+		plants.clear();
+		free_plants.clear();
+		row_mirrors.clear();
+		plant_groups.clear();
 		parts_end = 0;
 		tlas_end = transparent_end = rows_end = jobs_end = cage_jobs_end = merged_end = 0;
 		dirty_rows.clear();

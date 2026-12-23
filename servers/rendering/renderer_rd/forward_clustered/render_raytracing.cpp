@@ -1844,6 +1844,7 @@ void RenderRaytracing::cleanup_caches() {
 	}
 	plane_aggregate_cache.clear();
 
+	_drop_plant_blas(false);
 	// Free all merged MultiMesh BLAS data.
 	{
 		LocalVector<RID> live = merged_mm_pool.get_owned_list();
@@ -2391,6 +2392,7 @@ void RenderRaytracing::_evict_merged_mm_over_budget(uint32_t p_frame) {
 
 void RenderRaytracing::prepare_frame() {
 	tlas_instances.clear();
+	plant_parts.clear();
 	tlas_transparent_instances.clear();
 	geometry_data.clear();
 	coverage_entry_words.clear();
@@ -9881,6 +9883,17 @@ static void _rt_persistent_drop_lost(RTPersistentInstances &r_persistent) {
 		lost.insert(blas);
 	}
 	r_persistent.lost_blas.clear();
+	// A plant traced as one goes back to its parts' entries first: theirs may be the lost one.
+	for (uint32_t i = 0; i < r_persistent.plants.size(); i++) {
+		const RTPersistentInstances::MergedPlant &plant = r_persistent.plants[i];
+		bool holds = plant.parts.is_empty() || !lost.has(r_persistent.tlas[plant.tlas].blas);
+		for (uint32_t k = 0; holds && k < plant.parts.size(); k++) {
+			holds = !lost.has(r_persistent.tlas[r_persistent.parts[plant.parts[k]].tlas].blas);
+		}
+		if (!holds) {
+			r_persistent.undo_plant(i);
+		}
+	}
 	const auto drop = [&](LocalVector<RD::AccelerationStructureInstance> &r_entries, const LocalVector<uint32_t> &p_owners, uint32_t p_end, bool p_transparent) {
 		for (uint32_t i = 0; i < p_end; i++) {
 			RD::AccelerationStructureInstance &entry = r_entries[i];
@@ -10105,11 +10118,422 @@ void RenderRaytracing::_persistent_open(RTViewportState *p_state, const RenderDa
 	}
 }
 
+// ---------------------------------------------------------------------------
+// One BLAS a plant (PlantBlas; docs/ideas/plant-one-blas.md)
+// ---------------------------------------------------------------------------
+
+// A part's entry as _merge_plant_parts() groups them: a run of one plant, and of one kind of TLAS instance, becomes one.
+struct RenderRaytracing::PlantRun {
+	uint64_t plant = 0; // Group and owner record.
+	uint64_t kind = 0; // The instance's hit group, mask and flags.
+	RID merged;
+	uint32_t index = 0; // In plant_parts, or the slots' parts.
+
+	bool operator<(const PlantRun &p_other) const {
+		if (plant != p_other.plant) {
+			return plant < p_other.plant;
+		}
+		if (kind != p_other.kind) {
+			return kind < p_other.kind;
+		}
+		return merged != p_other.merged ? merged < p_other.merged : index < p_other.index;
+	}
+};
+
+static uint64_t _rt_plant_run_kind(uint32_t p_sbt_offset, uint32_t p_flags, uint8_t p_mask) {
+	return (uint64_t(p_sbt_offset) << 32) | (uint64_t(p_flags & 0xFFFFFFu) << 8) | p_mask;
+}
+
+// Lets go of the plants' BLASes that no longer stand for their parts: one baked again or gone, or not used for a while.
+void RenderRaytracing::_sweep_plant_blas() {
+	static constexpr uint32_t KEEP_FRAMES = 120;
+	RD *rd = RD::get_singleton();
+	const uint32_t frame = RSG::rasterizer->get_frame_number();
+	const bool baked = plant_blas_serial != static_bake_serial;
+	plant_blas_serial = static_bake_serial;
+	LocalVector<uint64_t> gone;
+	for (KeyValue<uint64_t, PlantBlas> &kv : plant_blas) {
+		PlantBlas &plant = kv.value;
+		// RD frees a BLAS with any buffer or micromap it was built from.
+		bool holds = rd->acceleration_structure_is_valid(plant.blas);
+		for (uint32_t i = 0; holds && (baked || plant.captured) && i < plant.parts.size(); i++) {
+			const RTMergedMMEntry *entry = merged_mm_pool.get_or_null(plant.parts[i]);
+			holds = entry && (plant.captured ? entry->blas == plant.part_blas[i] : entry->bake_serial == plant.serials[i]);
+		}
+		if (holds && frame - plant.last_used_frame > KEEP_FRAMES) {
+			holds = _persistent_blas_referenced(plant.blas);
+			plant.last_used_frame = frame;
+		}
+		if (!holds) {
+			_persistent_blas_freed(plant.blas);
+			if (rd->acceleration_structure_is_valid(plant.blas)) {
+				rd->free_rid(plant.blas);
+			}
+			gone.push_back(kv.key);
+		}
+	}
+	for (const uint64_t key : gone) {
+		plant_blas.erase(key);
+	}
+}
+
+// Frees the plants' BLASes, all or those queued this frame (their build failed).
+void RenderRaytracing::_drop_plant_blas(bool p_this_frame_only) {
+	RD *rd = RD::get_singleton();
+	const uint32_t frame = RSG::rasterizer->get_frame_number();
+	LocalVector<uint64_t> gone;
+	for (const KeyValue<uint64_t, PlantBlas> &kv : plant_blas) {
+		if (p_this_frame_only && kv.value.built_frame != frame) {
+			continue;
+		}
+		_persistent_blas_freed(kv.value.blas);
+		if (rd->acceleration_structure_is_valid(kv.value.blas)) {
+			rd->free_rid(kv.value.blas);
+		}
+		gone.push_back(kv.key);
+	}
+	for (const uint64_t key : gone) {
+		plant_blas.erase(key);
+	}
+}
+
+// The BLAS of the run's parts, queued to build when it is new; null when they can't share one, or not yet (r_waits).
+RenderRaytracing::PlantBlas *RenderRaytracing::_plant_blas_for(const PlantRun *p_run, uint32_t p_count, LocalVector<RID> &r_dirty_blas_list, LocalVector<RID> &r_dirty_blas_update_list, bool &r_waits) {
+	// Triangles of new plants a frame, one plant at least. A meadow's settle in a few frames; the others trace by part.
+	static constexpr uint64_t MAX_TRIANGLES_PER_FRAME = 2000000;
+	const uint32_t frame = RSG::rasterizer->get_frame_number();
+	const bool captured = uint32_t(p_run[0].plant) == UINT32_MAX;
+	LocalVector<RTMergedMMEntry *> entries;
+	entries.resize(p_count);
+	uint64_t key = 0;
+	uint64_t check = 0x9E3779B97F4A7C15ull;
+	for (uint32_t i = 0; i < p_count; i++) {
+		RTMergedMMEntry *entry = merged_mm_pool.get_or_null(p_run[i].merged);
+		if (!entry || !entry->blas_built_once || entry->cluster_instance || !entry->blas.is_valid() || !entry->blas_geometry.geometry.triangles.vertex_buffer.is_valid()) {
+			return nullptr;
+		}
+		entries[i] = entry;
+		key = hash_murmur3_one_64(p_run[i].merged.get_id(), uint32_t(key));
+		const uint64_t content = captured ? entry->blas.get_id() : entry->bake_serial;
+		key = hash_murmur3_one_64(content, uint32_t(key));
+		check = hash_djb2_one_64(content, hash_djb2_one_64(p_run[i].merged.get_id(), check));
+	}
+	key = (key << 32) | uint32_t(check);
+	const auto part_triangles = [&](uint32_t p_part) {
+		const RD::AccelerationStructureGeometry::Triangles &t = entries[p_part]->blas_geometry.geometry.triangles;
+		return uint64_t(t.index_buffer.is_valid() ? t.index_count : t.vertex_count) / 3;
+	};
+	// The captured parts' bakes of this frame go to the plant's BLAS instead of their own.
+	const auto take_update = [&](uint32_t p_part, bool &r_rebuilds) {
+		RTMergedMMEntry *entry = entries[p_part];
+		const int64_t refit = r_dirty_blas_update_list.find(entry->blas);
+		const int64_t build = r_dirty_blas_list.find(entry->blas);
+		if (refit >= 0) {
+			r_dirty_blas_update_list.remove_at_unordered(refit);
+		}
+		if (build >= 0) {
+			r_dirty_blas_list.remove_at_unordered(build);
+		}
+		r_rebuilds = build >= 0;
+		entry->blas_behind = entry->blas_behind || refit >= 0 || build >= 0;
+	};
+	if (PlantBlas *found = plant_blas.getptr(key)) {
+		bool same = found->parts.size() == p_count && found->captured == captured;
+		for (uint32_t i = 0; same && i < p_count; i++) {
+			same = found->parts[i] == p_run[i].merged && (captured ? found->part_blas[i] == entries[i]->blas : found->serials[i] == entries[i]->bake_serial);
+		}
+		if (!same) {
+			return nullptr; // Two plants under one key.
+		}
+		found->last_used_frame = frame;
+		bool changed = false;
+		for (uint32_t i = 0; captured && i < p_count; i++) {
+			if (found->serials[i] == entries[i]->bake_serial) {
+				continue;
+			}
+			bool rebuilds = false;
+			take_update(i, rebuilds);
+			found->serials[i] = entries[i]->bake_serial;
+			found->rebuild_triangles += rebuilds ? part_triangles(i) : 0;
+			changed = true;
+		}
+		if (changed) {
+			// The scheduler asks for a rebuild part by part, as each one's refits loosened its boxes.
+			if (found->rebuild_triangles * 3 > found->triangles) {
+				r_dirty_blas_list.push_back(found->blas);
+				found->rebuild_triangles = 0;
+				plant_blas_stats[3] += found->triangles;
+			} else {
+				r_dirty_blas_update_list.push_back(found->blas);
+				plant_blas_stats[5] += found->triangles;
+			}
+		}
+		return found;
+	}
+
+	uint64_t triangles = 0;
+	bool parts_build = true;
+	LocalVector<RD::AccelerationStructureGeometry> geometries;
+	geometries.resize(p_count);
+	for (uint32_t i = 0; i < p_count; i++) {
+		geometries[i] = entries[i]->blas_geometry;
+		triangles += part_triangles(i);
+		// New parts are built this frame either way, in the plant's BLAS instead of theirs.
+		parts_build = parts_build && captured && r_dirty_blas_list.find(entries[i]->blas) >= 0;
+	}
+	if (plant_blas_frame != frame) {
+		plant_blas_frame = frame;
+		plant_blas_triangles = 0;
+	}
+	if (!parts_build && plant_blas_triangles > 0 && plant_blas_triangles + triangles > MAX_TRIANGLES_PER_FRAME) {
+		r_waits = true;
+		return nullptr;
+	}
+	RD *rd = RD::get_singleton();
+	const RID blas = rd->blas_create(geometries, captured ? entries[0]->blas_flags : BitField<RD::AccelerationStructureFlagBits>(RD::ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT));
+	ERR_FAIL_COND_V(!blas.is_valid(), nullptr);
+	rd->set_resource_name(blas, "RT plant BLAS");
+	r_dirty_blas_list.push_back(blas);
+	plant_blas_triangles += parts_build ? 0 : triangles;
+	plant_blas_stats[3] += triangles;
+	PlantBlas &plant = plant_blas.insert(key, PlantBlas())->value;
+	plant.blas = blas;
+	plant.last_used_frame = plant.built_frame = frame;
+	plant.captured = captured;
+	plant.triangles = triangles;
+	plant.parts.resize(p_count);
+	plant.serials.resize(p_count);
+	plant.part_blas.resize(p_count);
+	for (uint32_t i = 0; i < p_count; i++) {
+		plant.parts[i] = p_run[i].merged;
+		plant.serials[i] = entries[i]->bake_serial;
+		plant.part_blas[i] = entries[i]->blas;
+		bool rebuilds = false;
+		if (captured) {
+			take_update(i, rebuilds);
+		}
+	}
+	return &plant;
+}
+
+// Enters each plant's parts as one BLAS: the parts written this frame, then those the slots keep, of the plants that
+// changed. A part's own entry leaves the build (mask 0) and its row is copied after the plant's others.
+void RenderRaytracing::_merge_plant_parts(RTViewportState *p_state, LocalVector<RID> &r_dirty_blas_list, LocalVector<RID> &r_dirty_blas_update_list) {
+	plant_instances_saved = 0;
+	RTPersistentInstances *persistent = p_state->persistent && p_state->persistent->active ? p_state->persistent : nullptr;
+	// A captured part traced by its own BLAS again, whose last bakes went to its plant's: built from the last one. Not a
+	// refit: it may never have been built.
+	const auto catch_up = [&]() {
+		for (const PlantPart &part : plant_parts) {
+			RTMergedMMEntry *entry = part.record == UINT32_MAX && tlas_instances.masks[part.tlas] != 0 ? merged_mm_pool.get_or_null(part.merged) : nullptr;
+			if (!entry || !entry->blas_behind) {
+				continue;
+			}
+			const int64_t refit = r_dirty_blas_update_list.find(entry->blas);
+			if (refit >= 0) {
+				r_dirty_blas_update_list.remove_at_unordered(refit);
+			}
+			if (r_dirty_blas_list.find(entry->blas) < 0) {
+				r_dirty_blas_list.push_back(entry->blas);
+			}
+			entry->blas_behind = false;
+		}
+	};
+	if (!GLOBAL_GET_CACHED(bool, "rendering/pathtracing/merge_plant_parts")) {
+		catch_up();
+		if (persistent) {
+			for (uint32_t i = 0; i < persistent->plants.size(); i++) {
+				persistent->undo_plant(i);
+			}
+		}
+		if (!plant_blas.is_empty()) {
+			_drop_plant_blas(false);
+		}
+		return;
+	}
+
+	LocalVector<PlantRun> runs;
+	const auto each_run = [&](auto &&p_merge) {
+		runs.sort();
+		for (uint32_t begin = 0, end = 0; begin < runs.size(); begin = end) {
+			end = begin + 1;
+			while (end < runs.size() && runs[end].plant == runs[begin].plant && runs[end].kind == runs[begin].kind) {
+				end++;
+			}
+			if (end - begin > 1) {
+				p_merge(&runs[begin], end - begin);
+			}
+		}
+	};
+	const auto grow = [](RTInstanceBounds &r_bounds, const RTInstanceBounds &p_other) {
+		if (!(r_bounds.radius > 0.0f) || !(p_other.radius > 0.0f)) {
+			r_bounds.radius = 0.0f; // Not known: never tiny.
+			return;
+		}
+		r_bounds.radius = MAX(r_bounds.radius, float(r_bounds.center.distance_to(p_other.center)) + p_other.radius);
+	};
+
+	for (uint32_t i = 0; i < plant_parts.size(); i++) {
+		const PlantPart &part = plant_parts[i];
+		if (part.alone) {
+			continue;
+		}
+		PlantRun run;
+		run.plant = (uint64_t(part.group) << 32) | part.record;
+		run.kind = _rt_plant_run_kind(tlas_instances.sbt_offsets[part.tlas], tlas_instances.flags[part.tlas], tlas_instances.masks[part.tlas]);
+		run.merged = part.merged;
+		run.index = i;
+		runs.push_back(run);
+	}
+	each_run([&](const PlantRun *p_run, uint32_t p_count) {
+		const uint32_t first = plant_parts[p_run[0].index].tlas;
+		const Transform3D transform = tlas_instances.transforms[first];
+		RTInstanceBounds bounds = tlas_instances.bounds[first];
+		for (uint32_t i = 1; i < p_count; i++) {
+			const uint32_t entry = plant_parts[p_run[i].index].tlas;
+			if (tlas_instances.transforms[entry] != transform) {
+				return;
+			}
+			grow(bounds, tlas_instances.bounds[entry]);
+		}
+		bool waits = false;
+		const PlantBlas *plant = _plant_blas_for(p_run, p_count, r_dirty_blas_list, r_dirty_blas_update_list, waits);
+		if (!plant) {
+			plant_blas_stats[2] += p_count;
+			return;
+		}
+		tlas_instances.push_copy(tlas_instances, first, tlas_instances.masks[first]);
+		const uint32_t entry = tlas_instances.blass.size() - 1;
+		tlas_instances.blass[entry] = plant->blas;
+		tlas_instances.custom_indices[entry] = geometry_data.size();
+		tlas_instances.bounds[entry] = bounds;
+		for (uint32_t i = 0; i < p_count; i++) {
+			const PlantPart &part = plant_parts[p_run[i].index];
+			tlas_instances.masks[part.tlas] = 0; // RenderingDevice leaves it out of the build.
+			const RT_GeometryData row = geometry_data[part.row];
+			const int32_t motion = motion_indices[part.row];
+			geometry_data.push_back(row);
+			motion_indices.push_back(motion);
+			if (part.row < geometry_material_slots.size()) {
+				const uint32_t slot = geometry_material_slots[part.row];
+				geometry_material_slots.push_back(slot);
+			}
+			RT_VALIDATE(const RTGeometrySources sources = geometry_sources[part.row]; geometry_sources.push_back(sources));
+			if (part.coverage_records) {
+				coverage_register(geometry_data.size() - 1, part.coverage_owner, part.coverage_records->captured.ptr(), part.coverage_records->captured.size(), part.coverage_divisor);
+			} else if (part.coverage_owner != 0) {
+				coverage_register(geometry_data.size() - 1, part.coverage_owner, &part.record, 1, UINT32_MAX);
+			}
+		}
+		plant_blas_stats[0]++;
+		plant_blas_stats[1] += p_count;
+		plant_blas_stats[4] += plant->captured ? 1 : 0;
+		plant_instances_saved += p_count - 1;
+	});
+
+	catch_up();
+
+	if (!persistent) {
+		return;
+	}
+	RTPersistentInstances &p = *persistent;
+	if (!p.plant_groups.is_empty()) {
+		runs.clear();
+		const LocalVector<uint8_t> &tiny_base = p_state->tiny_base_masks;
+		// The entry's own mask: tiny_far_cull may have moved it to its lane (_apply_tiny_far_cull()).
+		const auto own_mask = [&](uint32_t p_tlas) {
+			return !p.changed_all && p_tlas < tiny_base.size() && tiny_base[p_tlas] != 0 ? tiny_base[p_tlas] : uint8_t(p.tlas[p_tlas].mask);
+		};
+		for (uint32_t i = 0; i < p.parts_end; i++) {
+			const RTPersistentInstances::PartEntry &part = p.parts[i];
+			if (part.merge == UINT32_MAX || part.group == 0 || part.plant != UINT32_MAX || !p.plant_groups.has(part.group)) {
+				continue;
+			}
+			const RD::AccelerationStructureInstance &entry = p.tlas[part.tlas];
+			const uint32_t owner = p.tlas_owner[part.tlas];
+			// A moving part is written again next frame, and a light keeps the row its candidate names.
+			if (entry.mask == 0 || p.motion[part.row] >= 0 || p.slots[owner].emissive) {
+				continue;
+			}
+			PlantRun run;
+			run.plant = (uint64_t(part.group) << 32) | part.record;
+			run.kind = _rt_plant_run_kind(uint32_t(uint64_t(entry.hit_sbt_range) & 0xFFFFFFFFu), uint32_t(entry.flags), own_mask(part.tlas));
+			run.merged = p.part_merges[part.merge].merged;
+			run.index = i;
+			runs.push_back(run);
+		}
+		p.plant_groups.clear();
+		LocalVector<uint32_t> members;
+		each_run([&](const PlantRun *p_run, uint32_t p_count) {
+			const uint32_t first = p.parts[p_run[0].index].tlas;
+			RTInstanceBounds bounds = p.tlas_bounds[first];
+			for (uint32_t i = 1; i < p_count; i++) {
+				const uint32_t entry = p.parts[p_run[i].index].tlas;
+				if (p.tlas[entry].transform != p.tlas[first].transform) {
+					return;
+				}
+				grow(bounds, p.tlas_bounds[entry]);
+			}
+			bool waits = false;
+			const PlantBlas *plant = _plant_blas_for(p_run, p_count, r_dirty_blas_list, r_dirty_blas_update_list, waits);
+			if (!plant) {
+				if (waits) {
+					p.plant_groups.insert(p.parts[p_run[0].index].group);
+				}
+				return;
+			}
+			members.resize(p_count);
+			for (uint32_t i = 0; i < p_count; i++) {
+				members[i] = p_run[i].index;
+			}
+			const uint32_t index = p.add_plant(members);
+			const RTPersistentInstances::MergedPlant &merged = p.plants[index];
+			RD::AccelerationStructureInstance entry = p.tlas[first];
+			entry.mask = own_mask(first);
+			entry.blas = plant->blas;
+			entry.id = merged.row;
+			p.tlas[merged.tlas] = entry;
+			p.tlas_owner[merged.tlas] = p.tlas_owner[first];
+			p.tlas_bounds[merged.tlas] = bounds;
+			p.changed_tlas.push_back(merged.tlas);
+			p.ref_blas(plant->blas);
+			const uint32_t mirrors = p.row_mirrors.size();
+			if (mirrors < p.rows_end) {
+				p.row_mirrors.resize(p.rows_end);
+				for (uint32_t i = mirrors; i < p.rows_end; i++) {
+					p.row_mirrors[i] = UINT32_MAX;
+				}
+			}
+			for (uint32_t i = 0; i < p_count; i++) {
+				RTPersistentInstances::PartEntry &part = p.parts[members[i]];
+				part.plant = index;
+				part.mask = own_mask(part.tlas);
+				p.row_mirrors[part.row] = merged.row + i;
+				p.dirty_rows.push_back(part.row); // Copied by mirror_rows().
+			}
+			for (uint32_t i = 0; i < p_count; i++) {
+				const uint32_t part_tlas = p.parts[members[i]].tlas;
+				p.tlas[part_tlas].mask = 0;
+				p.changed_tlas.push_back(part_tlas);
+			}
+		});
+	}
+	for (const RTPersistentInstances::MergedPlant &plant : p.plants) {
+		if (!plant.parts.is_empty()) {
+			plant_blas_stats[0]++;
+			plant_blas_stats[1] += plant.parts.size();
+			plant_instances_saved += plant.parts.size() - 1;
+		}
+	}
+}
+
 // Ends the frame's writes: disables the slots of instances that left the list, and adds the slots' emissive
 // surfaces. Per-frame geometry entries follow the persistent rows, so their indices shift by rows_end.
-void RenderRaytracing::_persistent_finish(RTViewportState *p_state) {
+void RenderRaytracing::_persistent_finish(RTViewportState *p_state, LocalVector<RID> &r_dirty_blas_list, LocalVector<RID> &r_dirty_blas_update_list) {
 	RTPersistentInstances *persistent = p_state->persistent;
+	_sweep_plant_blas();
 	if (!persistent || !persistent->active) {
+		_merge_plant_parts(p_state, r_dirty_blas_list, r_dirty_blas_update_list);
 		geometry_row_count = geometry_data.size();
 		return;
 	}
@@ -10124,6 +10548,7 @@ void RenderRaytracing::_persistent_finish(RTViewportState *p_state) {
 	}
 	p.sweep_row_blocks();
 	p.sweep_part_merges();
+	_merge_plant_parts(p_state, r_dirty_blas_list, r_dirty_blas_update_list); // Before rows_end is read: it adds persistent rows.
 	// Per-frame copies reading a persistent row block: the cage pass adds rows_end to every entry.
 	for (CageJob &job : cage_jobs) {
 		if (job.persistent_rows) {
@@ -10489,6 +10914,7 @@ void RenderRaytracing::finalize_buffers(RTViewportState *p_state) {
 	RTPersistentInstances *persistent = p_state->persistent && p_state->persistent->active ? p_state->persistent : nullptr;
 	if (persistent) {
 		LocalVector<RTMaterialTable::Range> ranges;
+		persistent->mirror_rows();
 		if (!persistent->upload_all) {
 			RTMaterialTable::merge_ranges(persistent->dirty_rows, RTMaterialTable::MERGE_GAP, ranges);
 		}
@@ -10953,9 +11379,16 @@ bool RenderRaytracing::_build_merged_mm_blas(
 				RD::ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT;
 		entry.blas = rd->blas_create({ &as_geom, 1 }, as_flags);
 		ERR_FAIL_COND_V(!entry.blas.is_valid(), false);
+		entry.blas_geometry = as_geom;
+		entry.blas_flags = as_flags;
+		entry.blas_behind = false;
 		rd->set_resource_name(entry.blas, "RT MM merged BLAS [" + itos(cache_key) + "]");
 	}
 
+	if (needs_rebake) {
+		entry.bake_serial = ++merged_bake_serial;
+		static_bake_serial += p_inputs.captured ? 0 : 1;
+	}
 	if (needs_rebake && !cluster_blas.is_valid()) {
 		if (!entry.blas_built_once || p_action == RT_SCHEDULER_REBUILD) {
 			r_dirty_blas_list.push_back(entry.blas);
@@ -11615,6 +12048,7 @@ private:
 		uint32_t pending_index = 0;
 		uint32_t tlas = 0; // From the instance's first ones.
 		uint32_t row = 0;
+		uint32_t record = 0; // Its owner record.
 		RTAssemblyRecords records;
 	};
 	LocalVector<PartInfo> part_infos;
@@ -12174,6 +12608,7 @@ void RTTlasBuilder::_persistent_store(const Instance &p_inst, const RTPersistent
 		p.slots[index] = RTPersistentInstances::Slot();
 	}
 	if (p.flags[index] & RTPersistentInstances::SLOT_VALIDATE) {
+		p.undo_plants_of(p.slots[index].parts);
 		// A kept slot's merged entries are patched every frame (_bake_kept_merged()), so they are here first.
 		const RTPersistentInstances::Range kept = p.slots[index].merged;
 		for (uint32_t i = 0; i < kept.count && kept.count == merged_infos.size(); i++) {
@@ -12379,9 +12814,14 @@ void RTTlasBuilder::_persistent_store(const Instance &p_inst, const RTPersistent
 		merge.instance_alpha = pending.instance_alpha;
 		merge.lod = pending.bake.lod;
 		merge.record_scale = pending.bake.record_scale;
+		merge.merged = rt._shared_merged_mm_handle(pending.source, pending.surface_key);
 		merge.leader = dst;
 		merge.refs++;
 		entry.merge = merge_index;
+		entry.group = pending.ray_planes ? 0u : pending.assembly_group;
+		entry.record = info.record;
+		entry.plant = UINT32_MAX;
+		p.plant_groups.insert(entry.group);
 		// Its records move to the slot's own; a buffer that must grow gives every entry its new address (upload_part_records()).
 		p.part_records[dst] = info.records;
 		p.dirty_parts.push_back(dst);
@@ -12660,6 +13100,7 @@ void RTTlasBuilder::add_multimesh_surfaces() {
 }
 
 void RTTlasBuilder::finish() {
+	tlas_instance_count -= MIN(rt.plant_instances_saved, tlas_instance_count); // Entered as parts, traced as plants.
 	if (persistent) {
 		// Slots kept this frame: enabled ones not written this frame, after RenderRaytracing::_persistent_finish's sweep.
 		tlas_instance_count += uint32_t(persistent->enabled_instances - persistent->written_instances);
@@ -14199,6 +14640,11 @@ void RTTlasBuilder::_enter_owner_records(const PendingMMSurface &p_pending, cons
 	// where none is hidden (RenderRaytracing::slot_parts_hold()).
 	const uint64_t owner_id = p_pending.owner_records.get_id();
 	const bool counted = !p_mark && RenderRaytracing::coverage_wanted() && rt.record_split(p_pending.owner_records) != nullptr;
+	// Its plants' other parts join it under one BLAS (RenderRaytracing::_merge_plant_parts()). A slot's do from there. The
+	// far planes and cards stand in for a whole plant: they have no other parts.
+	const bool joins = !p_mark && p_pending.assembly_group != 0 && !p_pending.transparent && !p_pending.aggregate && !p_pending.ray_planes;
+	const RID merged = joins ? rt._shared_merged_mm_handle(p_pending.source, p_pending.surface_key) : RID();
+	const uint32_t emissive = rt.emissive_candidates.size();
 	for (uint32_t e = 0; e < entries; e++) {
 		const uint32_t r = listed ? owner_record_lists[p_pending.owner_first + e] : e;
 		geom.instance_data_address = _push_assembly_records(p_pending, r, p_sources.instance_data);
@@ -14209,6 +14655,7 @@ void RTTlasBuilder::_enter_owner_records(const PendingMMSurface &p_pending, cons
 			info.pending_index = p_pending_index;
 			info.tlas = rt.tlas_instances.blass.size() - p_mark->tlas;
 			info.row = rt.geometry_data.size() - p_mark->rows;
+			info.record = r;
 			info.records = _make_assembly_records(p_pending, r);
 			part_infos.push_back(info);
 		}
@@ -14218,6 +14665,17 @@ void RTTlasBuilder::_enter_owner_records(const PendingMMSurface &p_pending, cons
 				prev_world != world ? _push_motion_transform(prev_world) : -1, p_pending.material_slot);
 		if (counted) {
 			rt.coverage_register(rt.geometry_data.size() - 1, owner_id, &r, 1, UINT32_MAX);
+		}
+		if (merged.is_valid()) {
+			RenderRaytracing::PlantPart part;
+			part.group = p_pending.assembly_group;
+			part.record = r;
+			part.merged = merged;
+			part.tlas = rt.tlas_instances.blass.size() - 1;
+			part.row = rt.geometry_data.size() - 1;
+			part.alone = rt.emissive_candidates.size() != emissive; // A light keeps its own row, which its candidate names.
+			part.coverage_owner = counted ? owner_id : 0;
+			rt.plant_parts.push_back(part);
 		}
 	}
 	_record_stats(_dirty_mark(), entries, uint32_t(MIN(uint64_t(p_geometry.primitive_count) * entries, uint64_t(UINT32_MAX))), 0);
@@ -14295,6 +14753,7 @@ void RTTlasBuilder::_bake_kept_parts(const LocalVector<uint32_t> &p_merges, uint
 		RTGeometrySources sources;
 		_parts_geometry(pending, instance_data, baked, geometry, sources);
 		persistent->update_part_merge(p_merges[k], geometry, baked.blas);
+		persistent->part_merges[p_merges[k]].merged = rt._shared_merged_mm_handle(pending.source, pending.surface_key);
 		if (mesh_storage->mesh_buffer_residency_active()) { // As _bake_kept_merged().
 			for (const RID &rid : { sources.vertex, sources.attribute, sources.index }) {
 				if (rid.is_valid()) {
@@ -14421,6 +14880,7 @@ bool RTTlasBuilder::_add_merged_mm_surface(const PendingMMSurface &p_pending, co
 			geom.flags |= RT_GEOM_FLAG_INSTANCE_XFORM;
 		}
 	}
+	const uint32_t emissive = rt.emissive_candidates.size();
 	const uint32_t facing_flags = _push_tlas_instance(p_pending.instance_transform, merged_sd.blas, p_pending.aabb, p_pending.key, p_pending.transparent, p_pending.raster_mirror);
 	RT_ROW_SITE(4);
 	_push_tlas_entry(geom, sources, facing_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha,
@@ -14429,6 +14889,21 @@ bool RTTlasBuilder::_add_merged_mm_surface(const PendingMMSurface &p_pending, co
 		// A capture of some owner records: copy k (k x kept parts + part, for parts) is the split's k-th captured record.
 		const RenderRaytracing::RecordSplit &split = *p_pending.record_split;
 		rt.coverage_register(rt.geometry_data.size() - 1, split.owner, split.captured.ptr(), split.captured.size(), MAX(p_pending.assembly_parts, 1u));
+	}
+	if (p_pending.bake.captured && p_pending.assembly_parts != 0 && p_pending.assembly_group != 0) {
+		RenderRaytracing::PlantPart part;
+		part.group = p_pending.assembly_group;
+		part.record = UINT32_MAX;
+		part.merged = p_pending.capture_entry;
+		part.tlas = rt.tlas_instances.blass.size() - 1;
+		part.row = rt.geometry_data.size() - 1;
+		part.alone = p_pending.transparent || p_pending.ray_planes || rt.emissive_candidates.size() != emissive;
+		if (p_pending.record_split && p_pending.record_split->owner != 0 && !p_pending.record_split->captured.is_empty()) {
+			part.coverage_owner = p_pending.record_split->owner;
+			part.coverage_records = p_pending.record_split;
+			part.coverage_divisor = MAX(p_pending.assembly_parts, 1u);
+		}
+		rt.plant_parts.push_back(part);
 	}
 	_record_stats(mark, 1, merged_sd.geometry.primitive_count, merged_sd.geometry.primitive_count);
 	return true;
@@ -15702,7 +16177,7 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 	builder.add_multimesh_surfaces();
 	cpu_t[3] = cpu_stats_interval > 0 ? OS::get_singleton()->get_ticks_usec() : 0;
 	builder.ensure_mm_record_view();
-	_persistent_finish(state);
+	_persistent_finish(state, builder.dirty_blas_list, builder.dirty_blas_update_list);
 	builder.finish();
 	SceneShaderRaytracing::get_singleton()->finalize_custom_shaders();
 
@@ -15721,7 +16196,8 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 	cpu_t[5] = cpu_stats_interval > 0 ? OS::get_singleton()->get_ticks_usec() : 0;
 	_record_memory_info(p_render_data);
 	if (build_err != OK) {
-		// The patches queued this frame were not built.
+		// The plants' BLASes and the patches queued this frame were not built.
+		_drop_plant_blas(true);
 		for (KeyValue<const void *, RestTile> &E : rest_tiles) {
 			if (E.value.patch_frame == RSG::rasterizer->get_frame_number()) {
 				E.value.patch_current = false;
@@ -15793,6 +16269,11 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 			print_line(vformat("RT_GRASS_PATCHES a frame: tiles %d with %d blades as one instance each, tiles %d with %d blades as an instance a blade; patches baked %d of %d triangles",
 					int64_t(rest_patch_stats[0] / frames), int64_t(rest_patch_stats[1] / frames), int64_t(rest_patch_stats[2] / frames), int64_t(rest_patch_stats[3] / frames), int64_t(rest_patch_stats[4]), int64_t(rest_patch_stats[5])));
 			for (uint64_t &v : rest_patch_stats) {
+				v = 0;
+			}
+			print_line(vformat("RT_PLANT_BLAS a frame: %d entries (%d of swaying plants) instead of %d for their parts, %d parts waiting; %d BLASes held; triangles built %d, refitted a frame %d",
+					int64_t(plant_blas_stats[0] / frames), int64_t(plant_blas_stats[4] / frames), int64_t(plant_blas_stats[1] / frames), int64_t(plant_blas_stats[2] / frames), plant_blas.size(), int64_t(plant_blas_stats[3]), int64_t(plant_blas_stats[5] / frames)));
+			for (uint64_t &v : plant_blas_stats) {
 				v = 0;
 			}
 			print_line(vformat("RT_TLAS_MERGE merged BLAS calls, rebakes, merge dispatches and capture copies a frame, ms recording them, ms in the calls: %d, %d, %d, %.3f, %.3f",
