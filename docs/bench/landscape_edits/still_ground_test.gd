@@ -1,7 +1,7 @@
 # Path tracing: ground a GroundSurface3D does not reach keeps its traced geometry while prints are pressed
 # (docs/ideas/still-ground-captures.md). Needs a device with ray tracing pipelines.
 # godot --path docs/bench/landscape_edits --script still_ground_test.gd --resolution 96x54 [-- --out=DIR --terrain]
-# --terrain: TerrainMaterial3D in place of a plain material (minutes of shader compiles on a software device).
+# --terrain: TerrainMaterial3D in place of a plain material (minutes of shader compiles on a software device; --wait=S, 1200).
 # --out=DIR: a still with prints pressed, and one after the field has moved away, at --spp=16 samples a pixel.
 extends SceneTree
 
@@ -124,7 +124,8 @@ func _initialize() -> void:
 	cam.make_current()
 
 	var waited := 0
-	while waited < 400 and (waited < 8 or info(Viewport.RENDER_INFO_RT_PENDING_SURFACES) > 0 or info(Viewport.RENDER_INFO_RT_DYNAMIC_BUDGET_LIMITED) > 0):
+	var started := Time.get_ticks_msec()
+	while Time.get_ticks_msec() - started < 1000 * int(args.get("wait", "1200")) and (waited < 8 or info(Viewport.RENDER_INFO_RT_PENDING_SURFACES) > 0 or info(Viewport.RENDER_INFO_RT_DYNAMIC_BUDGET_LIMITED) > 0):
 		await process_frame
 		waited += 1
 	print("surfaces ready after %d frames, %d traced, %d pending" % [waited, info(Viewport.RENDER_INFO_RT_TLAS_INSTANCES), info(Viewport.RENDER_INFO_RT_PENDING_SURFACES)])
