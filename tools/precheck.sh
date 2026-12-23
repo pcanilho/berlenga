@@ -27,7 +27,9 @@
 #                       on any uniform set or texture type error; then docs/bench/mobile_smoke with the Mobile renderer,
 #                       Forward+ and Compatibility (sky, sun/omni/spot shadows, decal, MultiMesh ranges, a PREV_TIME
 #                       shader, fog, MSAA, SSAO, SDFGI), failing on any shader, uniform or render graph error, and on a
-#                       Mobile still that is mostly black or far from the Forward+ one (tools/mobile_smoke_compare.py)
+#                       Mobile still that is mostly black or far from the Forward+ one (tools/mobile_smoke_compare.py);
+#                       then docs/bench/material_switches on the three renderers: every StandardMaterial3D switch
+#                       flipped, failing on any shader error
 #   memory   (~12 min)  one lavapipe launch of docs/bench/grass path traced (wind, 160x90, 120 frames) with
 #                       RD_MEMORY_REPORT; tools/vram_gate.py fails when any memory category grows in 3 samples in a row
 #                       (a cache with no bound) and warns on the per-category meadow budget (docs/ideas/vram-budget.md).
@@ -426,12 +428,13 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	bench_snapshot docs/bench/persistent_mm
 	timeout 600 xvfb-run -a "$GODOT" --headless --path docs/bench/persistent_mm --import > "$OUT/smoke_persistent_import.log" 2>&1
 	p_fail=""
-	for slots in off on; do
+	# The first launch on an empty shader cache draws a different still (frames pass while pipelines compile): not compared.
+	for slots in warm off on; do
 		pids=""
 		for scene in mixed cages; do
 			compare=""; [ $slots = on ] && compare="--compare=$OUT/smoke_persistent_${scene}_off.png"
 			timeout 900 env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/persistent_mm --rendering-driver vulkan --fixed-fps 30 --resolution 160x90 -- \
-				--scene=$scene --slots=$slots --out="$OUT/smoke_persistent_${scene}_$slots.png" $compare > "$OUT/smoke_persistent_${scene}_$slots.log" 2>&1 &
+				--scene=$scene --slots=${slots/warm/off} --out="$OUT/smoke_persistent_${scene}_$slots.png" $compare > "$OUT/smoke_persistent_${scene}_$slots.log" 2>&1 &
 			pids="$pids $!"
 		done
 		wait $pids
@@ -462,6 +465,30 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 		echo "$hits"; result FAIL "smoke terrain shader overlays (rc=$rc; see $OUT/smoke_terrain_shader.log)"
 	else
 		result PASS "smoke terrain shader overlays (every overlay scan compiles)"
+	fi
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/material_switches/project.godot ]; then
+	echo "== smoke: every StandardMaterial3D switch on Forward+, Mobile and Compatibility (lavapipe)"
+	BAD_S='SCRIPT ERROR|SHADER ERROR|Shader compilation failed|Error compiling|failed to compile|Program crashed|Segmentation fault|Aborted|ERROR: .*(pipeline|shader|uniform)'
+	bench_snapshot docs/bench/material_switches
+	s_fail=""
+	for method in forward_plus mobile gl_compatibility; do
+		driver=vulkan; [ "$method" = gl_compatibility ] && driver=opengl3
+		log="$OUT/smoke_switches_$method.log"
+		launch_watched 600 300 "$log" "$BAD_S" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/material_switches \
+			--rendering-driver $driver --rendering-method $method --resolution 160x90
+		rc=$?
+		hits=$(grep -E "$BAD_S" "$log" | sort | uniq -c | sort -rn | head -8)
+		if [ $rc -ne 0 ] || [ -n "$hits" ] || ! grep -q '^MATERIAL_SWITCHES done' "$log"; then
+			echo "$hits"; echo "last built: $(grep '^switch ' "$log" | tail -n1)"; s_fail="$s_fail $method(rc=$rc)"
+		fi
+	done
+	bench_restore docs/bench/material_switches
+	if [ -n "$s_fail" ]; then
+		result FAIL "smoke material switches:$s_fail (see $OUT/smoke_switches_*.log)"
+	else
+		result PASS "smoke material switches ($(grep -o 'switches=[0-9]*' "$OUT/smoke_switches_forward_plus.log") on 3 renderers)"
 	fi
 fi
 
