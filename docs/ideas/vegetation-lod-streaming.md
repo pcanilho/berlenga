@@ -429,6 +429,41 @@ The meadow bench's view, on top of section 8, same frame: camera plant triangles
 3 33.5 to 31.0 M, 4 to 6 43.1 to 37.7 M. The full meshes, which the path tracer draws, are the same triangle by triangle
 for all 405 surfaces. No GPU time measured yet.
 
+## 10. The rows of a blade (23 Dec)
+
+A blade is a strip of rows, three vertices each (margin, midrib, margin), as many as its nearest view needs. The first
+level that drew it with fewer was the flat one, four triangles a leaf, and it waits for the leaf of the plant that bends
+the most: a silver grass drew 40 triangles a blade until its error was 10 cm (90 m at 1080p), a raspberry bush 56 a
+leaflet until 1.6 cm.
+
+The levels before it now keep, blade by blade, only the rows the bend and the outline need: from each row the longest span
+that stays within the level's error on both margins and the midrib (polygonal approximation, Imai and Iri 1988), as long
+as the span holds the strip's area within 6%. The area test keeps a blade that is narrower than the error at its width,
+the same aim as Nanite's Preserve Area. No vertices are added, and a level is kept only where it saves a quarter.
+
+The flat level had a fault of its own. Its four triangles join a leaf's widest points, and on a long blade that bends over
+those lie across the bend: a nodding sedge's leaves held 14 times their area, tufted hair-grass and silver grass 6 times,
+reed 2.5. Far grasses stood thicker than near ones. A blade whose flat outline holds over 110% of its area now keeps its
+rows there as well.
+
+Triangles over all 405 plant surfaces, one of each, by the level's error:
+
+| | 5 mm | 2 cm | 5 cm |
+| --- | --- | --- | --- |
+| Section 9 | 514,000 | 191,000 | 90,000 |
+| Now | 454,000 | 198,000 | 94,000 |
+
+The coarser two rise a little: blades that were too wide now carry the rows that keep them thin.
+
+Six tall species, raster at 1080p, leaf pixels as a share of what every triangle draws, one distance at a time:
+
+| | 10 m | 20 m | 40 m | 70 m | 110 m |
+| --- | --- | --- | --- | --- | --- |
+| Section 9 | 1.00 | 0.99 | 1.64 | 1.71 | 2.09 |
+| Now | 0.99 | 0.99 | 1.00 | 1.05 | 0.85 |
+
+At 110 m the six plants cover 117 pixels together, so that column is rough.
+
 ## References
 
 - Epic Games, "Instanced Static Mesh Component", Unreal Engine documentation (hierarchical instanced static meshes).
