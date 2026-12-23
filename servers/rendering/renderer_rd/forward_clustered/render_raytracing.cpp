@@ -325,12 +325,23 @@ static bool _rt_source_alive(uint64_t p_id) {
 	return mesh_storage->owns_multimesh(source) || mesh_storage->owns_mesh(source) || RendererRD::ParticlesStorage::get_singleton()->owns_particles(source);
 }
 
-// prepare_frame evicts expired entries; entries never used (last_used_frame 0) don't expire.
 // Frames a merged entry may sit unused before it is freed while the capture budget is exceeded.
 static constexpr uint32_t RT_BUDGET_EVICT_FRAMES = 30;
 // Most mesh LOD levels a MultiMesh record picks from (mesh_lod_per_record); coarser ones trace the last.
 static constexpr uint32_t RT_RECORD_LOD_MAX = 16;
 
+// Frames the entry went untraced, for the memory budgets; 0 for one never traced. One that a view binds again after a
+// break (path tracing paused, a hidden plant shown) starts over: it is about to be traced, and its views bind their
+// captures before prepare_frame() evicts.
+static uint32_t _rt_merged_mm_idle_frames(const RTMergedMMEntry &p_entry, uint32_t p_frame) {
+	if (p_entry.last_used_frame == 0) {
+		return 0;
+	}
+	const uint32_t idle = p_frame - p_entry.last_used_frame;
+	return p_entry.bound_frame == p_frame ? MIN(idle, p_frame - p_entry.bound_since) : idle;
+}
+
+// prepare_frame evicts expired entries; entries never used (last_used_frame 0) don't expire.
 static bool _rt_merged_mm_entry_expired(const RTMergedMMEntry &p_entry, uint32_t p_frame) {
 	static const uint32_t MM_BLAS_CACHE_TTL = (uint32_t)GLOBAL_GET("rendering/pathtracing/multimesh_blas_cache_ttl_frames");
 	return p_entry.last_used_frame != 0 && p_frame - p_entry.last_used_frame > MM_BLAS_CACHE_TTL;
@@ -1930,15 +1941,38 @@ RTMergedMMEntry *RenderRaytracing::_access_merged_mm_slot(RID &r_handle) {
 
 // _access_capture_entry for MultiMesh and particle captures; build_tlas marks the entry once it's traced.
 RTMergedMMEntry *RenderRaytracing::_access_captured_mm_entry(RID &r_handle) {
+	const uint32_t frame = RSG::rasterizer->get_frame_number();
 	RTMergedMMEntry *entry = merged_mm_pool.get_or_null(r_handle);
 	if (!entry) {
 		r_handle = merged_mm_pool.make_rid();
-		return merged_mm_pool.get_or_null(r_handle);
-	}
-	if (_rt_merged_mm_entry_expired(*entry, RSG::rasterizer->get_frame_number())) {
+		entry = merged_mm_pool.get_or_null(r_handle);
+		ERR_FAIL_NULL_V(entry, nullptr);
+	} else if (_rt_merged_mm_entry_expired(*entry, frame)) {
 		_reset_merged_mm_entry(*entry);
 	}
+	if (entry->bound_frame != frame) {
+		if (entry->bound_frame == UINT32_MAX || entry->bound_frame + 1 != frame) {
+			entry->bound_since = frame;
+		}
+		entry->bound_frame = frame;
+	}
 	return entry;
+}
+
+// Frees an idle merged entry for a memory budget. One a view bound this frame keeps its slot, emptied, since the
+// trace still looks its capture up by the handle.
+void RenderRaytracing::_evict_merged_mm_entry(RID p_handle, uint32_t p_frame) {
+	RTMergedMMEntry *entry = merged_mm_pool.get_or_null(p_handle);
+	if (!entry || entry->bound_frame != p_frame) {
+		_free_merged_mm_entry(p_handle);
+		return;
+	}
+	const uint64_t source_id = entry->source_id;
+	const uint32_t bound_since = entry->bound_since;
+	_reset_merged_mm_entry(*entry);
+	entry->source_id = source_id;
+	entry->bound_frame = p_frame;
+	entry->bound_since = bound_since;
 }
 
 void RenderRaytracing::_free_merged_mm_entry(RID p_handle) {
@@ -2228,7 +2262,7 @@ void RenderRaytracing::_evict_merged_mm_over_budget(uint32_t p_frame) {
 		const uint64_t bytes = uint64_t(e->vtx_capacity_bytes) + e->prev_pos_capacity_bytes +
 				(e->blas.is_valid() ? RD::get_singleton()->acceleration_structure_get_memory_size(e->blas) : 0);
 		total += bytes;
-		if (e->last_used_frame != 0 && p_frame - e->last_used_frame > RESIDENT_MIN_IDLE) {
+		if (_rt_merged_mm_idle_frames(*e, p_frame) > RESIDENT_MIN_IDLE) {
 			idle.push_back({ e->last_used_frame, bytes, rid });
 		}
 	}
@@ -2245,7 +2279,7 @@ void RenderRaytracing::_evict_merged_mm_over_budget(uint32_t p_frame) {
 		if (total <= budget) {
 			break;
 		}
-		_free_merged_mm_entry(i.handle);
+		_evict_merged_mm_entry(i.handle, p_frame);
 		total -= MIN(total, i.bytes);
 		merged_mm_budget_evicted++;
 	}
@@ -2284,9 +2318,10 @@ void RenderRaytracing::prepare_frame() {
 	// the memory they held comes back.
 	const bool budget_over = capture_budget.over;
 	_rt_sweep_pool(merged_mm_sweep, merged_mm_pool, [&](RID p_handle, RTMergedMMEntry &p_entry) {
-		if (_rt_merged_mm_entry_expired(p_entry, current_frame) || (p_entry.source_id != 0 && !_rt_source_alive(p_entry.source_id)) ||
-				(budget_over && p_entry.last_used_frame != 0 && current_frame - p_entry.last_used_frame > RT_BUDGET_EVICT_FRAMES)) {
+		if (_rt_merged_mm_entry_expired(p_entry, current_frame) || (p_entry.source_id != 0 && !_rt_source_alive(p_entry.source_id))) {
 			_free_merged_mm_entry(p_handle);
+		} else if (budget_over && _rt_merged_mm_idle_frames(p_entry, current_frame) > RT_BUDGET_EVICT_FRAMES) {
+			_evict_merged_mm_entry(p_handle, current_frame);
 		}
 	});
 	_evict_merged_mm_over_budget(current_frame);
