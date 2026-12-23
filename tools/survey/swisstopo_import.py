@@ -11,14 +11,22 @@
 #   ortho.png      the photo at 0.5 m, for checks only (not drawn)
 #   place.json     bbox, sizes, plant survey records, breaklines, markings, roads, provenance
 # Needs numpy, scipy, scikit-image, tifffile, laspy[lazrs], Pillow.
-import argparse, json, math, os, re, sys, urllib.request, zipfile
+import argparse
+import json
+import math
+import os
+import re
+import urllib.request
+import zipfile
+
+import laspy
 import numpy as np
-import tifffile, laspy
+import tifffile
 from PIL import Image
 from scipy import ndimage as ndi
-from skimage.morphology import skeletonize
 from scipy.spatial import cKDTree
 from skimage.measure import label, regionprops
+from skimage.morphology import skeletonize
 
 STAC = "https://data.geo.admin.ch/api/stac/v0.9/collections/"
 API = "https://api3.geo.admin.ch/rest/services/api/MapServer/"
@@ -337,8 +345,8 @@ def main():
             with zipfile.ZipFile(z) as zf:
                 zf.extract(zf.namelist()[0], a.raw)
                 os.replace(os.path.join(a.raw, zf.namelist()[0]), las_path)
-        l = laspy.read(las_path)
-        x, y, zz, c = np.asarray(l.x), np.asarray(l.y), np.asarray(l.z), np.asarray(l.classification)
+        las = laspy.read(las_path)
+        x, y, zz, c = np.asarray(las.x), np.asarray(las.y), np.asarray(las.z), np.asarray(las.classification)
         m = (x >= b[0]) & (x < b[2]) & (y >= b[1]) & (y < b[3])
         x, y, zz, c = x[m], y[m], zz[m], c[m]
         ix = np.clip(((x - b[0]) / SP).astype(int), 0, W - 1)
@@ -349,11 +357,11 @@ def main():
         np.maximum.at(veg, (iy[v], ix[v]), zz[v].astype(np.float32))
         k = c == 6
         bld[iy[k], ix[k]] = True
-        last = np.asarray(l.return_number)[m] == np.asarray(l.number_of_returns)[m]
+        last = np.asarray(las.return_number)[m] == np.asarray(las.number_of_returns)[m]
         np.add.at(last_g, (iy[last & (c == 2)], ix[last & (c == 2)]), 1)
         np.add.at(last_v, (iy[last & (c == 3)], ix[last & (c == 3)]), 1)
-        if hasattr(l, "gps_time") and m.any():
-            flown.append(float(np.median(np.asarray(l.gps_time)[m])))
+        if hasattr(las, "gps_time") and m.any():
+            flown.append(float(np.median(np.asarray(las.gps_time)[m])))
     chm = np.where(veg > -1e8, veg - dtm, 0.0).astype(np.float32)
     chm = np.maximum(chm, 0.0)
 
@@ -470,7 +478,7 @@ def main():
     cut = ndi.binary_opening((cls == CLASS_GRASS) & straw & ~canopy & ~water, iterations=3)
     cut = ndi.binary_closing(cut, iterations=4)
     lab = label(cut, connectivity=1)
-    from skimage.measure import find_contours, approximate_polygon
+    from skimage.measure import approximate_polygon, find_contours
     for rp in regionprops(lab):
         if rp.area * SP * SP < 2000:
             continue

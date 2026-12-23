@@ -15,9 +15,8 @@ import os
 import zipfile
 
 import numpy as np
-import tifffile
-
 import swisstopo_import as si
+import tifffile
 
 WALL = 0.55  # linear reflectance of light render
 

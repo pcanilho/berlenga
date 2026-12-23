@@ -16,15 +16,13 @@ Data: Federal Office of Topography swisstopo; forest mix rate: Federal Office fo
 """
 import argparse
 import json
-import math
 import os
 
 import numpy as np
 import scipy.ndimage as ndi
+import swisstopo_import as si
 import tifffile
 from PIL import Image
-
-import swisstopo_import as si
 
 R = 2.0  # the backdrop's spacing, m
 PAD = 80  # half-metre cells read past a tile's edge, so crowns on it are found once and whole
