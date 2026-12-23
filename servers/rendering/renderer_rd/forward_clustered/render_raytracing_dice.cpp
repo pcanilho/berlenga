@@ -801,8 +801,23 @@ float RTDisplacementDicer::_dice_bound(const void *p_surf, const Basis &p_basis)
 }
 
 uint64_t RTDisplacementDicer::get_fade_stamp(const void *p_surf, const Basis &p_basis, const AABB &p_world_box) const {
+	if (dice_view_orthogonal) {
+		return 0;
+	}
+	// The camera's cell of p_size metres.
+	auto camera_cell = [&](float p_size) {
+		const Vector3 cell = (dice_view_camera / real_t(MAX(p_size, 1e-3f))).floor();
+		uint32_t h = hash_murmur3_one_64(uint64_t(int64_t(cell.x)));
+		h = hash_murmur3_one_64(uint64_t(int64_t(cell.y)), h);
+		h = hash_murmur3_one_64(uint64_t(int64_t(cell.z)), h);
+		return uint64_t(hash_fmix32(h)) + 2;
+	};
+	const float bound = _dice_bound(p_surf, p_basis);
+	if (Math::is_finite(bound) && bound > 0.0f && _dice_view_distance(p_world_box) < 2.0f * bound) {
+		return camera_cell(bound / 12.0f); // The relief gives way to the eye there (displacement_fade()).
+	}
 	const float end = _dice_fade_distance(p_surf, p_basis);
-	if (!Math::is_finite(end) || dice_view_orthogonal) {
+	if (!Math::is_finite(end)) {
 		return 0;
 	}
 	if (end <= 0.0f) {
@@ -817,11 +832,7 @@ uint64_t RTDisplacementDicer::get_fade_stamp(const void *p_surf, const Basis &p_
 	}
 	// A point's relief spans up to p = displacement_fade_start_pixels at `start`; moving the camera by d changes that by
 	// at most p d / start pixels, and the faded height by a few times as much.
-	const Vector3 cell = (dice_view_camera / real_t(MAX(start / 24.0f, 1e-3f))).floor();
-	uint32_t h = hash_murmur3_one_64(uint64_t(int64_t(cell.x)));
-	h = hash_murmur3_one_64(uint64_t(int64_t(cell.y)), h);
-	h = hash_murmur3_one_64(uint64_t(int64_t(cell.z)), h);
-	return uint64_t(hash_fmix32(h)) + 2;
+	return camera_cell(start / 24.0f);
 }
 
 void RTDisplacementDicer::get_view_fade(float r_fade[4]) const {
@@ -829,7 +840,7 @@ void RTDisplacementDicer::get_view_fade(float r_fade[4]) const {
 	const bool active = dice_fade_end > 0.0f && dice_view_px > 0.0f;
 	r_fade[0] = active ? 1.0f / range : 0.0f;
 	r_fade[1] = active ? -dice_fade_end / range : 0.0f;
-	const float pixel = active ? 1.0f / dice_view_px : 0.0f;
+	const float pixel = dice_view_px > 0.0f ? 1.0f / dice_view_px : 0.0f; // the fade off too: displacement_fade() eases at the eye
 	r_fade[2] = dice_view_orthogonal ? 0.0f : pixel;
 	r_fade[3] = dice_view_orthogonal ? pixel : 0.0f;
 }
