@@ -285,7 +285,8 @@ What the newest sources do about non-cacheable casters:
   bias, range and paraboloid flags stay each lamp's own.
 - Cube faces are drawn into one shared 2D depth texture, then copied to each lamp's cube. The step from cube to atlas
   is unchanged.
-- The sort key's depth layer is zero in shadow lists: a shadow map keeps the nearest depth in any order, and the layer
+- The sort key's depth layer is left out of shadow lists (its place says whether the shadow is double-sided, which
+  must not join a one-sided copy; it did before, and the shadow flickered: bench kinds quad,double, 32 dB): a shadow map keeps the nearest depth in any order, and the layer
   kept the same mesh from joining across faces. The sun gains too: 36.3 -> 12.6 draws a frame in the shadow_cache bench
   (cached, sun turning 0.05 deg a frame, 150 frames), pictures byte-identical.
 - Drawn as before, per face but inside the same pass: MultiMeshes, particles, assembly parts, diced surfaces and
@@ -294,14 +295,16 @@ What the newest sources do about non-cacheable casters:
 - Counters: `BERLENGA_FRAME_CPU_STATS` prints FRAME_CPU_SHADOWS, with the time of listing, sorting, instance data,
   uniform sets and recording, and the passes, elements and draws.
 
-| Same scene, cloud, draws not sent to the driver | One pass per face | One pass |
+| Same scene, both ways in one launch, cloud, draws not sent to the driver | One pass per face | One pass |
 |---|---|---|
-| Passes a frame | 48 | 9 |
-| Draws a frame | 7,260 | 3,410 |
-| List, sort, instance data, sets, record (ms) | 9.5 | 6.9 |
+| Passes a frame | 45 | 9 |
+| Draws a frame | 6,970 | 2,960 |
+| List, sort, instance data, sets, record (ms) | 8.8 | 6.0 |
 
-- The driver's own work per draw is not in that table, so the saving on a real GPU should be larger. Not timed there yet.
-- Picture: `docs/bench/lamp_passes` renders off, on, off, on in one launch with nine kinds of caster under spot, omni,
+- The driver's own work per draw is not in that table, so the saving on a real GPU should be larger. Not timed there yet: watch
+  the GPU time of the shadow passes too, since the lists no longer go front to back.
+- Memory: the cubes' shared texture grows to what a frame needs, 64 MB at most, and does not shrink.
+- Picture: `docs/bench/lamp_passes` renders off, on, off, on in one launch with ten kinds of caster under spot, omni,
   reversed-cull and moving lamps. Off and on each repeat byte
   for byte. Between them at most 86 of 1.5 million colour values differ by more than 2 of 255 (75 dB, worst kind: many
   small MultiMesh pieces): edges land on samples a hair differently once a face's projection is mapped into its
