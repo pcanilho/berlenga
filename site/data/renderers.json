@@ -85,6 +85,8 @@
 "terrain#landscape3d-collision": "YYYY",
 "terrain#collision-on-drawn-relief": "YYYY",
 "terrain#terrain-deformation": "YYYY",
+"terrain#run-time-edits": "YYYY",
+"terrain#edits-other-systems-follow": "YYYY",
 "ground#footprints-in-ground": "YYYY",
 "ground#soft-ground": "YYYY",
 "ground#deep-mud": "YYYY",
@@ -1118,6 +1120,20 @@
 "title": "Terrain",
 "name": "Terrain deformation",
 "id": "terrain-deformation",
+"r": "YYYY"
+},
+{
+"page": "terrain",
+"title": "Terrain",
+"name": "Run-time edits",
+"id": "run-time-edits",
+"r": "YYYY"
+},
+{
+"page": "terrain",
+"title": "Terrain",
+"name": "Edits other systems follow",
+"id": "edits-other-systems-follow",
 "r": "YYYY"
 },
 {
