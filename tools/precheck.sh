@@ -27,7 +27,9 @@
 #                       on any uniform set or texture type error; then docs/bench/mobile_smoke with the Mobile renderer,
 #                       Forward+ and Compatibility (sky, sun/omni/spot shadows, decal, MultiMesh ranges, a PREV_TIME
 #                       shader, fog, MSAA, SSAO, SDFGI), failing on any shader, uniform or render graph error, and on a
-#                       Mobile still that is mostly black or far from the Forward+ one (tools/mobile_smoke_compare.py)
+#                       Mobile still that is mostly black or far from the Forward+ one (tools/mobile_smoke_compare.py);
+#                       then docs/bench/material_switches on the three renderers: every StandardMaterial3D switch
+#                       flipped, failing on any shader error
 #   memory   (~12 min)  one lavapipe launch of docs/bench/grass path traced (wind, 160x90, 120 frames) with
 #                       RD_MEMORY_REPORT; tools/vram_gate.py fails when any memory category grows in 3 samples in a row
 #                       (a cache with no bound) and warns on the per-category meadow budget (docs/ideas/vram-budget.md).
@@ -280,7 +282,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	# Everything around the cluster builds runs without VK_NV_cluster_acceleration_structure: page requests, GPU-written
 	# CLAS records, level pool, persistent slots (docs/ideas/geometry-streaming-pool.md "Dry run"). The pixel error is
 	# scaled down so 160x90 picks the levels a full-size view would. The pictures prove nothing: cluster-traced rocks are missing.
-	BAD='SCRIPT ERROR|Program crashed|Segmentation fault|Aborted|Validation Error|RD lifetime:|read_quantized_positions'
+	BAD='SCRIPT ERROR|Program crashed|Segmentation fault|Aborted|Validation Error|RD lifetime:|read_quantized_positions|Acceleration structure build failed'
 	for run in "still|0|--still --frames=400 --fly=300" "sway|16|--frames=130"; do
 		pool=${run#*|}; pool=${pool%%|*}
 		d="$OUT/cluster_dry_${run%%|*}"
@@ -298,6 +300,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 			streaming/quantized_positions=true
 			streaming/geometry_pool_mb=$pool
 			streaming/level_blas_pool_mb=1
+			streaming/release_mesh_buffers=true
 			streaming/geometry_page_cache=""
 		CFG
 		launch_watched 900 300 "$OUT/smoke_cluster_dry_${run%%|*}.log" "$BAD" "" env VK_ICD_FILENAMES=$ICD BERLENGA_CLUSTER_DRY_RUN=1 BERLENGA_PAGE_CLAS_RECORDS_VERIFY=1 \
@@ -409,6 +412,30 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 		result FAIL "smoke Mobile renderer:$m_fail (see $OUT/smoke_mobile_*.log)"
 	else
 		result PASS "smoke Mobile renderer (5 stills against Forward+, Compatibility drew, no shader or graph errors)"
+	fi
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/material_switches/project.godot ]; then
+	echo "== smoke: every StandardMaterial3D switch on Forward+, Mobile and Compatibility (lavapipe)"
+	BAD_S='SCRIPT ERROR|SHADER ERROR|Shader compilation failed|Error compiling|failed to compile|Program crashed|Segmentation fault|Aborted|ERROR: .*(pipeline|shader|uniform)'
+	bench_snapshot docs/bench/material_switches
+	s_fail=""
+	for method in forward_plus mobile gl_compatibility; do
+		driver=vulkan; [ "$method" = gl_compatibility ] && driver=opengl3
+		log="$OUT/smoke_switches_$method.log"
+		launch_watched 600 300 "$log" "$BAD_S" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/material_switches \
+			--rendering-driver $driver --rendering-method $method --resolution 160x90
+		rc=$?
+		hits=$(grep -E "$BAD_S" "$log" | sort | uniq -c | sort -rn | head -8)
+		if [ $rc -ne 0 ] || [ -n "$hits" ] || ! grep -q '^MATERIAL_SWITCHES done' "$log"; then
+			echo "$hits"; echo "last built: $(grep '^switch ' "$log" | tail -n1)"; s_fail="$s_fail $method(rc=$rc)"
+		fi
+	done
+	bench_restore docs/bench/material_switches
+	if [ -n "$s_fail" ]; then
+		result FAIL "smoke material switches:$s_fail (see $OUT/smoke_switches_*.log)"
+	else
+		result PASS "smoke material switches ($(grep -o 'switches=[0-9]*' "$OUT/smoke_switches_forward_plus.log") on 3 renderers)"
 	fi
 fi
 

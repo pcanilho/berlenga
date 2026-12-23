@@ -2257,7 +2257,8 @@ RTSurfaceData *RenderRaytracing::process_surface_cached(
 			entry->cached_rid_version != mesh_version ||
 			entry->cached_counter != p_surface_invalidation_counter;
 
-	if (!needs_refresh && entry->ptr->blas.is_valid()) {
+	// RD frees a BLAS with the buffers it was built from: gone after rendering/streaming/release_mesh_buffers released them.
+	if (!needs_refresh && entry->ptr->blas.is_valid() && RD::get_singleton()->acceleration_structure_is_valid(entry->ptr->blas)) {
 		cache_hits++;
 		entry->last_used_frame = current_frame;
 		return entry->ptr;
@@ -2303,7 +2304,8 @@ RTSurfaceData *RenderRaytracing::process_surface_lod(
 		entry = &surface_lod_cache.insert(key, RTCacheEntry())->value;
 	}
 	const uint32_t current_frame = RSG::rasterizer->get_frame_number();
-	if (entry->ptr && entry->ptr->blas.is_valid() && entry->cached_rid_version == p_mesh_rid_version && entry->cached_counter == p_surface_invalidation_counter) {
+	if (entry->ptr && entry->ptr->blas.is_valid() && entry->cached_rid_version == p_mesh_rid_version && entry->cached_counter == p_surface_invalidation_counter &&
+			RD::get_singleton()->acceleration_structure_is_valid(entry->ptr->blas)) { // As above.
 		entry->last_used_frame = current_frame;
 		return entry->ptr;
 	}

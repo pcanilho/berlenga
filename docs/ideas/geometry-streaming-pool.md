@@ -568,6 +568,8 @@ What it found:
 - Quantized positions failed wherever the host decodes them (GPU records off, or the verify mode): the host copy of a
   page ended before the position blocks.
 - Compressed meshes (unorm16 positions) never took the page path, though pages hold their positions as floats.
+- With `release_mesh_buffers`, a copy falling back to full detail while its level loads took a cached BLAS that RD had
+  freed with the released buffers: path tracing skipped that frame. The cache now checks the BLAS still exists.
 - Page-built levels ignored the page pool's pressure. They now coarsen with `quality_scale()`, as the raster's and the
   captured copies' cuts do.
 
