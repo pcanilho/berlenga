@@ -1257,7 +1257,8 @@ void ShaderRD::enable_group(int p_group) {
 
 	group_enabled.write[p_group] = true;
 
-	// Compile all versions again to include the new group. The lock keeps them from being freed meanwhile.
+	// Compile all versions again to include the new group. The lock keeps them from being freed meanwhile. Waiting here
+	// for a version whose owner waits for its compiles is safe, as that thread runs the compiles nobody took.
 	MutexLock versions_lock(versions_mutex);
 	for (const RID &version_rid : version_owner.get_owned_list()) {
 		Version *version = version_owner.get_or_null(version_rid);
