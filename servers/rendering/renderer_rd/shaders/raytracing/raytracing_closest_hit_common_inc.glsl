@@ -1614,9 +1614,6 @@ vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_
 	rt_shadow_flat = rt_hit_flat;
 	uint layers = geometries[h.geometry_idx].layers;
 	uint shadow_mask = rt_receiver_shadow_mask(h.geometry_idx);
-#ifdef RT_SHADOW_DEFER_NEE
-	uint light_req = 0xFFFFFFFFu; // the lights' queued shadow ray (the hit's first, 0), if they queued one (rt_shadow_select_sky())
-#endif
 	if (RT_GET_MAX_BOUNCES() == 0u) {
 		// Direct only: one ray per light group, plus the rasterizer's ambient.
 		lit += lights_evaluate_direct_lighting_per_group(hit_pos_offset, N, V, material,
@@ -1626,50 +1623,43 @@ vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_
 		// ReSTIR PT (raytracing_restir_pt_inc.glsl): the positional light's sample also goes to the reservoirs.
 		lit += rt_pt_x1_lights(hit_pos_offset, N, V, material, rng_state, light_count, layers, shadow_mask);
 	} else {
-#ifdef RT_SHADOW_DEFER_NEE
-		light_req = rt_shadow_req_count;
-#endif
 		lit += lights_evaluate_direct_lighting(hit_pos_offset, N, V, material,
 				rng_state, p_is_indirect, light_count, layers, shadow_mask);
-#ifdef RT_SHADOW_DEFER_NEE
-		light_req = rt_shadow_req_count > light_req ? light_req : 0xFFFFFFFFu;
-#endif
 	}
 	if (rt_emissive_count() > 0u) {
 		lit += lights_emissive_sample(hit_pos_offset, N, V, material, shadow_mask, rng_state);
 	}
 	// Under bounces only: every vertex that bounces sampled the sky here, which the miss shader's weight relies on.
+	vec3 sky_light = vec3(0.0);
+	vec3 sky_origin = vec3(0.0);
+	vec3 sky_dir = vec3(0.0);
 	if (RT_GET_MAX_BOUNCES() > 0u && rt_sky_nee_active()) {
-		vec3 sky_origin;
-		vec3 sky_dir;
-		vec3 sky_light = rt_sky_light_candidate(hit_pos_offset, N, V, material, rng_state, sky_origin, sky_dir);
-		if (any(greaterThan(sky_light, vec3(0.0)))) {
+		sky_light = rt_sky_light_candidate(hit_pos_offset, N, V, material, rng_state, sky_origin, sky_dir);
+	}
 #ifdef RT_SHADOW_DEFER_NEE
-			// rendering/pathtracing/bounce_light_selection: past a diffuse bounce, one ray for the lights' and the
-			// sky's samples together (rt_shadow_select_sky()). The camera's hit and points seen in mirrors keep both.
-			if (p_is_indirect && light_req == 0u && rt_material_feature(RT_MATERIAL_FEATURE_BOUNCE_LIGHT_SELECTION)) {
-				sky_light *= rt_shadow_select_sky(sky_light, rng_state);
-			}
+	// rendering/pathtracing/bounce_light_selection: past a diffuse bounce, one ray for the lights', the emissive
+	// surfaces' and the sky's samples together. The camera's hit and points seen in mirrors keep them all.
+	if (p_is_indirect && rt_material_feature(RT_MATERIAL_FEATURE_BOUNCE_LIGHT_SELECTION)) {
+		sky_light *= rt_shadow_select_one(sky_light, rng_state);
+	}
 #endif
-			if (any(greaterThan(sky_light, vec3(0.0)))) {
+	if (any(greaterThan(sky_light, vec3(0.0)))) {
 #ifdef RT_STAGE_SHADE
-				// rendering/pathtracing/path_core 2: the ray goes in the resume pass. rt_sky_visibility() is 0 blocked and
-				// 1 through (no simulated gas where the wavefront runs), so both sums are this one's.
-				rt_sh_sky_pending = true;
-				rt_sh_sky_origin = sky_origin;
-				rt_sh_sky_dir = sky_dir;
-				rt_sh_sky_rng = rng_state;
-				rt_sh_lit_open = lit + sky_light * vec3(1.0);
-				lit += sky_light * vec3(0.0);
+		// rendering/pathtracing/path_core 2: the ray goes in the resume pass. rt_sky_visibility() is 0 blocked and
+		// 1 through (no simulated gas where the wavefront runs), so both sums are this one's.
+		rt_sh_sky_pending = true;
+		rt_sh_sky_origin = sky_origin;
+		rt_sh_sky_dir = sky_dir;
+		rt_sh_sky_rng = rng_state;
+		rt_sh_lit_open = lit + sky_light * vec3(1.0);
+		lit += sky_light * vec3(0.0);
 #elif defined(RT_SKY_RESOLVE_AT_END)
-				rt_sky_req_light = sky_light;
-				rt_sky_req_origin = sky_origin;
-				rt_sky_req_dir = sky_dir;
+		rt_sky_req_light = sky_light;
+		rt_sky_req_origin = sky_origin;
+		rt_sky_req_dir = sky_dir;
 #else
-				lit += sky_light * rt_sky_visibility(sky_origin, sky_dir, rng_state);
+		lit += sky_light * rt_sky_visibility(sky_origin, sky_dir, rng_state);
 #endif
-			}
-		}
 	}
 #if defined(RT_SHADOW_DEFER_NEE) && !defined(RT_SHADOW_RESOLVE_AT_END)
 	lit += rt_shadow_resolve(rng_state);

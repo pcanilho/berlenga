@@ -57,13 +57,21 @@ No 2025-2026 source traces more than one light ray at a later bounce in a shippe
 ## Built
 
 1. **One light ray per bounce point** (`rendering/pathtracing/bounce_light_selection`, read every frame, off by
-   default, RT_MATERIAL_FEATURE bit 512). At a point reached after a diffuse bounce, the light sample (sun or lamp,
-   queued by the single shadow site) and the sky's sample are both drawn and weighed as before; then one is kept
-   with a probability proportional to its unshadowed light (Rec. 709 luminance) and divided by that probability,
-   and the other's ray is never traced (`rt_shadow_select_sky()`). The two are terms of one sum, so the estimate stays
-   unbiased and the sky's multiple importance weight against the bounce ray is untouched. The camera's hit and points
-   seen through mirrors keep both rays. Needs `shadow_single_site` (on by default). With it off the shaders draw the
-   same random numbers in the same order as main.
+   default, RT_MATERIAL_FEATURE bit 512). At a point reached after a diffuse bounce, the light sample (sun or lamp),
+   the emissive surfaces' sample (since 23 Dec; both queued by the single shadow site) and the sky's sample are drawn
+   and weighed as before; then one is kept with a probability proportional to its unshadowed light (Rec. 709 luminance)
+   and divided by that probability, and the others' rays are never traced (`rt_shadow_select_one()`). They are terms of
+   one sum, so the estimate stays unbiased and the multiple importance weights against the bounce ray are untouched. The
+   camera's hit and points seen through mirrors keep all three. Needs `shadow_single_site` (on by default). With it off
+   the shaders draw the same random numbers in the same order as main.
+   Where only the sky brings light, or only one lamp, nothing is dropped: the gain is in lit night scenes and rooms with
+   lamps, glowing surfaces and a sky outside, where a point used to trace three rays. The meadow's "no gain" (A9) says
+   nothing about those: it has no emissive surface and its points had two.
+   Checked on lavapipe (23 Dec): an open room with two lamps, a glowing strip and a sky, 3 bounces, 160 x 90, raw
+   frames in linear light. Mean of 400 frames on against off: +0.005% +- 0.018%, no region out of line; a pixel's noise
+   0.285 against 0.276. That is with the radiance cache off. With it on (the default) the frame time does not change at
+   all, because nearly every bounce ends in the cache before it samples a light: the gain can only be as large as the
+   share of bounces the cache misses (moving things, mirrors, a new view).
 2. **SER termination hint** (`rendering/pathtracing/ser_termination_hint`, read every frame, off by default,
    RT_MATERIAL_FEATURE bit 1024). Before the reorder, the raygen runs the closest hit's cheap tests for an early end
    on the hit object's distance and point (`rt_ser_hit_ends_early()`): ray kind, bounce count, the path's footprint

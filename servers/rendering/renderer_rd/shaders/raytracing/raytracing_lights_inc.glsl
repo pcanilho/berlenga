@@ -946,29 +946,39 @@ bool rt_shadow_deferred(float p_visible, float p_scale, uint p_region, uint p_sl
 }
 
 // rendering/pathtracing/bounce_light_selection: past the first diffuse bounce a shaded point traces one light ray, not
-// one for the lights and one for the sky. The lights' queued sample (the hit's first request, rt_shadow_req[0]) and
-// the sky's sample (its unshadowed light p_sky) are two terms of one sum; one is kept with a probability proportional
-// to its unshadowed light (Rec. 709 luminance) and divided by it, and the other's ray is never traced. The expectation
-// is unchanged (each term keeps its own weight, so the sky's multiple importance weight against the bounce ray
-// stands); only the noise of the bounce's light changes. As one-sample selection between strategies (Veach 1997,
-// 9.2.4) by resampled importance (Talbot et al. 2005), and as Capcom's RE Engine path tracer (GDC 2026), which traces
-// two or three shadow rays at the camera's hit and one at every later bounce. Returns the factor for the sky's sample:
-// 0 when the lights' was kept (its weight is divided here), else 1 / its probability (the lights' request is marked
-// dropped, max_dist -1, and rt_shadow_resolve() skips it). Constant indices only: a dynamic one costs registers.
-float rt_shadow_select_sky(vec3 p_sky, inout uint rng_state) {
+// one each for the lights, the emissive surfaces and the sky. The queued samples (the lights' first when it queued one,
+// then the emissive surfaces': rt_shadow_req[0] and [1]) and the sky's (its unshadowed light p_sky) are terms of one
+// sum; one is kept with a probability proportional to its unshadowed light (Rec. 709 luminance) and divided by it, and
+// the others' rays are never traced. The expectation is unchanged (each term keeps its own weight, so the multiple
+// importance weights against the bounce ray stand); only the noise of the bounce's light changes. As one-sample
+// selection between strategies (Veach 1997, 9.2.4) by resampled importance (Talbot et al. 2005), and as Capcom's RE
+// Engine path tracer (GDC 2026), which traces two or three shadow rays at the camera's hit and one at every later
+// bounce. Returns the factor for the sky's sample: 0 when a queued one was kept (its weight is divided here), else 1 /
+// its probability. A dropped request's max_dist is -1 and rt_shadow_resolve() skips it. Constant indices only: a
+// dynamic one costs registers.
+float rt_shadow_select_one(vec3 p_sky, inout uint rng_state) {
 	const vec3 luma = vec3(0.2126, 0.7152, 0.0722);
-	float wl = max(dot(rt_shadow_req[0].weight, luma), 0.0);
-	float ws = max(dot(p_sky, luma), 0.0);
-	if (!(wl + ws > 0.0)) {
+	const float w0 = rt_shadow_req_count > 0u ? max(dot(rt_shadow_req[0].weight, luma), 0.0) : 0.0;
+	const float w1 = rt_shadow_req_count > 1u ? max(dot(rt_shadow_req[1].weight, luma), 0.0) : 0.0;
+	const float ws = max(dot(p_sky, luma), 0.0);
+	const float sum = w0 + w1 + ws;
+	// Nothing to choose between: no light, or all of it in one term.
+	if (!(sum > max(w0, max(w1, ws)))) {
 		return 1.0;
 	}
-	float p_l = wl / (wl + ws);
-	if (rand(rng_state) < p_l) {
-		rt_shadow_req[0].weight /= p_l;
+	const float u = rand(rng_state) * sum;
+	if (u < w0) {
+		rt_shadow_req[0].weight *= sum / w0;
+		rt_shadow_req[1].max_dist = -1.0;
 		return 0.0;
 	}
 	rt_shadow_req[0].max_dist = -1.0;
-	return 1.0 / (1.0 - p_l);
+	if (u < w0 + w1 || !(ws > 0.0)) {
+		rt_shadow_req[1].weight *= sum / w1;
+		return 0.0;
+	}
+	rt_shadow_req[1].max_dist = -1.0;
+	return sum / ws;
 }
 #endif
 
@@ -1740,7 +1750,7 @@ vec3 rt_shadow_resolve(inout uint rng_state) {
 	SHADER_LOOP_DONT_UNROLL for (uint k = 0u; k < n; k++) {
 		RTShadowRequest r = rt_shadow_req[k];
 		if (!(r.max_dist > 0.0)) {
-			continue; // dropped by rt_shadow_select_sky()
+			continue; // dropped by rt_shadow_select_one()
 		}
 		vec3 t = lights_trace_shadow_ray(r.origin, r.direction, r.max_dist, r.mask, rng_state);
 		if (r.opacity >= 0.0) {

@@ -176,7 +176,7 @@ void rt_wf_resume_hit(uint p_local) {
 		const vec3 origin = rt_wf_load3(f, p_local);
 		const float max_dist = uintBitsToFloat(rt_wf_load(f + 3u, p_local));
 		if (!(max_dist > 0.0)) {
-			continue; // dropped by rt_shadow_select_sky()
+			continue; // dropped by rt_shadow_select_one()
 		}
 		const vec3 direction = rt_wf_load3(f + 4u, p_local);
 		vec3 t = lights_trace_shadow_ray_pipeline(origin, direction, max_dist, rt_wf_load(f + 7u, p_local), rng);
