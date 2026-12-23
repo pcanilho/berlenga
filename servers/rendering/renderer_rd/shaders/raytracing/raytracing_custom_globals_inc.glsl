@@ -82,7 +82,7 @@ float specular = 0.5;
 vec3 emission = vec3(0.0);
 // BAKE_OUTPUT0..3 have no bake pass here (render_material()'s, Forward+ only): written and dropped.
 vec4 bake_output_unused;
-uvec2 page_feedback_unused; // PAGE_FEEDBACK: the raster colour pass only
+uvec2 page_feedback = uvec2(0u); // PAGE_FEEDBACK: a page this hit wants (0 none); the camera's hits store it
 float emission_indirect = 1.0;
 vec3 normal_map = vec3(0.5, 0.5, 1.0);
 vec3 bent_normal_map = vec3(0.5, 0.5, 1.0); // written by BENT_NORMAL_MAP, unused: the path tracer traces the ambient light itself
