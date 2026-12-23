@@ -7,6 +7,7 @@ extends Node2D
 #   godot --path docs/bench/canvas_polygons --rendering-driver vulkan --fixed-fps 30 -- [options]
 #     --shared=0|1      rendering/2d/batching/shared_polygon_buffers (1)
 #     --items=N         items redrawn each frame (200)
+#     --still=N         N more items drawn once, every third freed at frame 20 (0): with --items=50, few of many change
 #     --frames=N        frames drawn (240), --shots=F,F,... saved as --out=prefix: prefix_F.png (60,150,239)
 #   The log ends with RESULT frame_ms=... (mean over the frames after 30). BERLENGA_FRAME_CPU_STATS=60 prints the
 #   render thread's queued_calls (Separate thread model) and "RD next frame" (the frees).
@@ -18,6 +19,7 @@ var frame := 0
 var usec := 0
 var texture: Texture2D
 var items: Array[Shape] = []
+var still: Array[Shape] = []
 
 
 class Shape extends Node2D:
@@ -104,6 +106,13 @@ func _ready() -> void:
 		(view if into_view else self).add_child(s)
 		if i < count: # The last 40 are drawn once and kept.
 			items.push_back(s)
+	for i in int(args.get("still", "0")):
+		var s := Shape.new()
+		s.index = i
+		s.bench = self
+		s.position = Vector2(fmod(i * 61.7, RES.x), fmod(i * 37.9, RES.y))
+		add_child(s)
+		still.push_back(s)
 	var shown := Sprite2D.new()
 	shown.texture = view.get_texture()
 	shown.position = Vector2(140, 90)
@@ -121,6 +130,10 @@ func _process(_delta: float) -> void:
 
 
 func _drawn() -> void:
+	if frame == 20:
+		for i in still.size():
+			if i % 3 == 0:
+				still[i].queue_free()
 	if frame == 30:
 		usec = Time.get_ticks_usec()
 	var shots: PackedStringArray = args.get("shots", "60,150,239").split(",")

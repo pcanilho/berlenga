@@ -3,5 +3,5 @@
 - `BERLENGA_FRAME_CPU_STATS` prints `queued_calls`, the server calls the render thread runs between frames.
 
 ### Fixed
-- 2D polygons with bones and weights are drawn; they were refused unless they had four indices per vertex.
-- `canvas_item_add_triangle_array()` with a `count` below its number of indices no longer writes past the end of its index buffer.
+- 2D polygons with bones and weights are drawn, in their rest pose; they were refused unless they had four indices per vertex.
+- `canvas_item_add_triangle_array()` with a `count` below its number of indices no longer writes past the end of its index buffer, and draws nothing with a `count` of 0.

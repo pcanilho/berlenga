@@ -2442,12 +2442,21 @@ bool RenderingDevice::_unlabelled_copy_label_begin(const Buffer *p_buffer, RID p
 }
 
 Error RenderingDevice::_buffer_update(Buffer *p_buffer, RID p_buffer_id, uint32_t p_offset, uint32_t p_size, const void *p_data) {
-	copy_bytes_count += p_size;
+	const BufferUpdateRange range = { p_offset, p_size, p_data };
+	return _buffer_update_ranges(p_buffer, p_buffer_id, range);
+}
+
+Error RenderingDevice::_buffer_update_ranges(Buffer *p_buffer, RID p_buffer_id, VectorView<BufferUpdateRange> p_ranges) {
+	for (uint32_t i = 0; i < p_ranges.size(); i++) {
+		copy_bytes_count += p_ranges[i].size;
+	}
 
 	if (p_buffer->usage.has_flag(RDD::BUFFER_USAGE_DYNAMIC_PERSISTENT_BIT)) {
 		uint8_t *dst_data = driver->buffer_persistent_map_advance(p_buffer->driver_id, frames_drawn);
 
-		memcpy(dst_data + p_offset, p_data, p_size);
+		for (uint32_t i = 0; i < p_ranges.size(); i++) {
+			memcpy(dst_data + p_ranges[i].offset, p_ranges[i].data, p_ranges[i].size);
+		}
 		direct_copy_count++;
 		buffer_flush(p_buffer_id);
 		return OK;
@@ -2455,59 +2464,61 @@ Error RenderingDevice::_buffer_update(Buffer *p_buffer, RID p_buffer_id, uint32_
 
 	_check_transfer_worker_buffer(p_buffer);
 
-	// Submitting may get chunked for various reasons, so convert this to a task.
-	size_t to_submit = p_size;
-	size_t submit_from = 0;
-
 	thread_local LocalVector<RDG::RecordedBufferCopy> command_buffer_copies_vector;
 	command_buffer_copies_vector.clear();
 
-	const uint8_t *src_data = reinterpret_cast<const uint8_t *>(p_data);
 	const uint32_t required_align = 32;
-	while (to_submit > 0) {
-		uint32_t block_write_offset;
-		uint32_t block_write_amount;
-		StagingRequiredAction required_action;
+	for (uint32_t i = 0; i < p_ranges.size(); i++) {
+		const BufferUpdateRange &range = p_ranges[i];
+		const uint8_t *src_data = reinterpret_cast<const uint8_t *>(range.data);
+		// Submitting may get chunked for various reasons, so convert this to a task.
+		size_t to_submit = range.size;
+		size_t submit_from = 0;
+		while (to_submit > 0) {
+			uint32_t block_write_offset;
+			uint32_t block_write_amount;
+			StagingRequiredAction required_action;
 
-		Error err = _staging_buffer_allocate(upload_staging_buffers, MIN(to_submit, upload_staging_buffers.block_size), required_align, block_write_offset, block_write_amount, required_action);
-		if (err) {
-			return err;
-		}
-
-		if (!command_buffer_copies_vector.is_empty() && required_action == STAGING_REQUIRED_ACTION_FLUSH_AND_STALL_ALL) {
-			if (_buffer_make_mutable(p_buffer, p_buffer_id)) {
-				// The buffer must be mutable to be used as a copy destination.
-				draw_graph.add_synchronization();
+			Error err = _staging_buffer_allocate(upload_staging_buffers, MIN(to_submit, upload_staging_buffers.block_size), required_align, block_write_offset, block_write_amount, required_action);
+			if (err) {
+				return err;
 			}
 
-			const bool labelled = _unlabelled_copy_label_begin(p_buffer, p_buffer_id, "copy");
-			draw_graph.add_buffer_update(p_buffer->driver_id, p_buffer->draw_tracker, command_buffer_copies_vector);
-			if (labelled) {
-				draw_graph.end_label();
+			if (!command_buffer_copies_vector.is_empty() && required_action == STAGING_REQUIRED_ACTION_FLUSH_AND_STALL_ALL) {
+				if (_buffer_make_mutable(p_buffer, p_buffer_id)) {
+					// The buffer must be mutable to be used as a copy destination.
+					draw_graph.add_synchronization();
+				}
+
+				const bool labelled = _unlabelled_copy_label_begin(p_buffer, p_buffer_id, "copy");
+				draw_graph.add_buffer_update(p_buffer->driver_id, p_buffer->draw_tracker, command_buffer_copies_vector);
+				if (labelled) {
+					draw_graph.end_label();
+				}
+				command_buffer_copies_vector.clear();
 			}
-			command_buffer_copies_vector.clear();
+
+			_staging_buffer_execute_required_action(upload_staging_buffers, required_action);
+
+			// Copy to staging buffer.
+			memcpy(upload_staging_buffers.blocks[upload_staging_buffers.current].data_ptr + block_write_offset, src_data + submit_from, block_write_amount);
+
+			// Insert a command to copy this.
+			RDD::BufferCopyRegion region;
+			region.src_offset = block_write_offset;
+			region.dst_offset = submit_from + range.offset;
+			region.size = block_write_amount;
+
+			RDG::RecordedBufferCopy buffer_copy;
+			buffer_copy.source = upload_staging_buffers.blocks[upload_staging_buffers.current].driver_id;
+			buffer_copy.region = region;
+			command_buffer_copies_vector.push_back(buffer_copy);
+
+			upload_staging_buffers.blocks.write[upload_staging_buffers.current].fill_amount = block_write_offset + block_write_amount;
+
+			to_submit -= block_write_amount;
+			submit_from += block_write_amount;
 		}
-
-		_staging_buffer_execute_required_action(upload_staging_buffers, required_action);
-
-		// Copy to staging buffer.
-		memcpy(upload_staging_buffers.blocks[upload_staging_buffers.current].data_ptr + block_write_offset, src_data + submit_from, block_write_amount);
-
-		// Insert a command to copy this.
-		RDD::BufferCopyRegion region;
-		region.src_offset = block_write_offset;
-		region.dst_offset = submit_from + p_offset;
-		region.size = block_write_amount;
-
-		RDG::RecordedBufferCopy buffer_copy;
-		buffer_copy.source = upload_staging_buffers.blocks[upload_staging_buffers.current].driver_id;
-		buffer_copy.region = region;
-		command_buffer_copies_vector.push_back(buffer_copy);
-
-		upload_staging_buffers.blocks.write[upload_staging_buffers.current].fill_amount = block_write_offset + block_write_amount;
-
-		to_submit -= block_write_amount;
-		submit_from += block_write_amount;
 	}
 
 	if (!command_buffer_copies_vector.is_empty()) {
@@ -2543,6 +2554,21 @@ Error RenderingDevice::buffer_update(RID p_buffer, uint32_t p_offset, uint32_t p
 	ERR_FAIL_COND_V_MSG(p_offset + p_size > buffer->size, ERR_INVALID_PARAMETER, "Attempted to write buffer (" + itos((p_offset + p_size) - buffer->size) + " bytes) past the end.");
 
 	return _buffer_update(buffer, p_buffer, p_offset, p_size, p_data);
+}
+
+Error RenderingDevice::buffer_update_ranges(RID p_buffer, VectorView<BufferUpdateRange> p_ranges) {
+	ERR_RENDER_THREAD_GUARD_V(ERR_UNAVAILABLE);
+
+	ERR_FAIL_COND_V_MSG(draw_list.active || compute_list.active || raytracing_list.active, ERR_INVALID_PARAMETER,
+			"Updating buffers is forbidden during creation of a draw, compute or raytracing list.");
+
+	Buffer *buffer = _get_buffer_from_owner(p_buffer);
+	ERR_FAIL_NULL_V_MSG(buffer, ERR_INVALID_PARAMETER, "Buffer argument is not a valid buffer of any type.");
+	for (uint32_t i = 0; i < p_ranges.size(); i++) {
+		ERR_FAIL_COND_V_MSG((uint64_t)p_ranges[i].offset + p_ranges[i].size > buffer->size, ERR_INVALID_PARAMETER, "Attempted to write past the end of a buffer.");
+	}
+
+	return _buffer_update_ranges(buffer, p_buffer, p_ranges);
 }
 
 Error RenderingDevice::driver_callback_add(RDD::DriverCallback p_callback, void *p_userdata, VectorView<CallbackResource> p_resources, bool p_after_all_recorded) {

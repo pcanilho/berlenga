@@ -24,13 +24,15 @@
 // The vertices or the indices of 2D polygons (circles, lines, triangle arrays) in shared buffers, as Unity's UI
 // renderer keeps its elements in pages and Skia Graphite its draws in a buffer manager (docs/ideas/canvas-geometry-pool.md):
 // an item redrawn every frame then makes and frees no buffer. What is written is kept in memory and sent once, before
-// the frame's first canvas is drawn, one copy per page. Freed ranges are reused at once: the copy is ordered after the
+// the frame's first canvas is drawn, one command per page that copies the ranges written and not the page's still ones. Freed ranges are reused at once: the copy is ordered after the
 // last frame's draws on the GPU's own timeline.
 class CanvasGeometryPool {
 public:
 	static constexpr uint32_t ALIGNMENT = 16;
 	// Frames an empty page is kept for, so an item hidden for a moment does not make it again.
 	static constexpr uint32_t EMPTY_PAGE_FRAMES = 120;
+	// Ranges written this close together go in one copy: that many bytes cost less than another copy.
+	static constexpr uint32_t JOIN_BYTES = 1024;
 
 	struct Allocation {
 		uint32_t page = UINT32_MAX;
@@ -40,14 +42,21 @@ public:
 		bool is_valid() const { return page != UINT32_MAX; }
 	};
 
+	struct Span {
+		uint32_t from = 0;
+		uint32_t to = 0;
+
+		bool operator<(const Span &p_other) const { return from < p_other.from; }
+	};
+	// Sorts them and joins those that overlap or lie within JOIN_BYTES.
+	static void join_spans(LocalVector<Span> &r_spans);
+
 private:
 	struct Page {
 		RID buffer;
 		LocalVector<uint8_t> memory;
 		DeferredRangeAllocator ranges;
-		// The bytes written since the last flush().
-		uint32_t dirty_from = UINT32_MAX;
-		uint32_t dirty_to = 0;
+		LocalVector<Span> written; // Since the last flush().
 		uint32_t used = 0;
 		uint32_t empty_frames = 0;
 	};

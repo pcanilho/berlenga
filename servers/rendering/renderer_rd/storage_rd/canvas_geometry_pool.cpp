@@ -93,10 +93,26 @@ void CanvasGeometryPool::free(const Allocation &p_allocation) {
 
 uint8_t *CanvasGeometryPool::write(const Allocation &p_allocation) {
 	Page &page = pages[p_allocation.page];
-	page.dirty_from = MIN(page.dirty_from, p_allocation.offset);
-	page.dirty_to = MAX(page.dirty_to, p_allocation.offset + p_allocation.size);
+	page.written.push_back({ p_allocation.offset, p_allocation.offset + p_allocation.size });
 	dirty = true;
 	return page.memory.ptr() + p_allocation.offset;
+}
+
+void CanvasGeometryPool::join_spans(LocalVector<Span> &r_spans) {
+	if (r_spans.is_empty()) {
+		return;
+	}
+	r_spans.sort();
+	uint32_t last = 0;
+	for (uint32_t i = 1; i < r_spans.size(); i++) {
+		const Span span = r_spans[i];
+		if (span.from <= r_spans[last].to + JOIN_BYTES) {
+			r_spans[last].to = MAX(r_spans[last].to, span.to);
+		} else {
+			r_spans[++last] = span;
+		}
+	}
+	r_spans.resize(last + 1);
 }
 
 void CanvasGeometryPool::flush() {
@@ -104,13 +120,18 @@ void CanvasGeometryPool::flush() {
 		return;
 	}
 	dirty = false;
+	LocalVector<RD::BufferUpdateRange> ranges;
 	for (Page &page : pages) {
-		if (page.dirty_from >= page.dirty_to) {
+		if (page.written.is_empty()) {
 			continue;
 		}
-		RD::get_singleton()->buffer_update(page.buffer, page.dirty_from, page.dirty_to - page.dirty_from, page.memory.ptr() + page.dirty_from);
-		page.dirty_from = UINT32_MAX;
-		page.dirty_to = 0;
+		join_spans(page.written);
+		ranges.clear();
+		for (const Span &span : page.written) {
+			ranges.push_back({ span.from, span.to - span.from, page.memory.ptr() + span.from });
+		}
+		RD::get_singleton()->buffer_update_ranges(page.buffer, ranges);
+		page.written.clear();
 	}
 }
 

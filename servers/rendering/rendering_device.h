@@ -235,7 +235,16 @@ private:
 		uint32_t size = 0;
 	};
 
+public:
+	struct BufferUpdateRange {
+		uint32_t offset = 0;
+		uint32_t size = 0;
+		const void *data = nullptr;
+	};
+
+private:
 	Error _buffer_update(Buffer *p_buffer, RID p_buffer_id, uint32_t p_offset, uint32_t p_size, const void *p_data);
+	Error _buffer_update_ranges(Buffer *p_buffer, RID p_buffer_id, VectorView<BufferUpdateRange> p_ranges);
 	bool _unlabelled_copy_label_begin(const Buffer *p_buffer, RID p_buffer_id, const char *p_kind);
 
 public:
@@ -283,6 +292,8 @@ public:
 	 * @return				Status result of the operation.
 	 */
 	Error buffer_update(RID p_buffer, uint32_t p_offset, uint32_t p_size, const void *p_data, bool p_skip_check = false);
+	// Several ranges of a buffer in one command (one buffer_update() each would wait for the one before). No two may overlap.
+	Error buffer_update_ranges(RID p_buffer, VectorView<BufferUpdateRange> p_ranges);
 	Error buffer_clear(RID p_buffer, uint32_t p_offset, uint32_t p_size);
 	Vector<uint8_t> buffer_get_data(RID p_buffer, uint32_t p_offset = 0, uint32_t p_size = 0); // This causes stall, only use to retrieve large buffers for saving.
 	Error buffer_get_data_async(RID p_buffer, const Callable &p_callback, uint32_t p_offset = 0, uint32_t p_size = 0);
