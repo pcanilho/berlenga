@@ -222,6 +222,7 @@
 "vegetation#gpu-placed-instances": "YYYN",
 "vegetation#instance-bones": "YYYN",
 "trees#tree-generator": "YYYY",
+"trees#measured-crowns": "????",
 "trees#stand-and-open-forms": "YYYY",
 "trees#conifer-crowns": "YYYY",
 "trees#scanned-bark": "YYYY",
@@ -315,6 +316,8 @@
 "sky-and-clouds#clouds-that-never-repeat": "YYYY",
 "sky-and-clouds#evolving-clouds": "YYYY",
 "sky-and-clouds#cloud-reprojection": "YYYN",
+"sky-and-clouds#merged-cloud-march": "YYY?",
+"sky-and-clouds#specialized-sky-shaders": "YYYN",
 "sky-and-clouds#cloud-shadows": "YYYN",
 "sky-and-clouds#sky-light-under-clouds": "YYYY",
 "sky-and-clouds#sun-projector": "YYYN",
@@ -526,7 +529,7 @@
 "characters#gaze": "YYYY",
 "characters#foot-placement": "YYYY",
 "characters#resting-off-screen": "YYYY",
-"characters#animated-crowds": "?YYN",
+"characters#animated-crowds": "YYYN",
 "characters#spring-followers": "YYYY"
 },
 "rows": [
@@ -2738,6 +2741,20 @@
 {
 "page": "sky-and-clouds",
 "title": "Sky and clouds",
+"name": "Merged cloud march",
+"id": "merged-cloud-march",
+"r": "YYY?"
+},
+{
+"page": "sky-and-clouds",
+"title": "Sky and clouds",
+"name": "Specialized sky shaders",
+"id": "specialized-sky-shaders",
+"r": "YYYN"
+},
+{
+"page": "sky-and-clouds",
+"title": "Sky and clouds",
 "name": "Cloud shadows",
 "id": "cloud-shadows",
 "r": "YYYN"
@@ -4217,7 +4234,7 @@
 "title": "Characters",
 "name": "Animated crowds",
 "id": "animated-crowds",
-"r": "?YYN"
+"r": "YYYN"
 },
 {
 "page": "characters",
