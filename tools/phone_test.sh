@@ -45,10 +45,12 @@ do_export() {
 
 do_emulator() {
 	local gpu=${1:-swiftshader} tools
+	export ANDROID_AVD_HOME=${ANDROID_AVD_HOME:-$HOME/.android/avd}
+	mkdir -p "$ANDROID_AVD_HOME"
 	tools=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin | tail -1)
 	echo no | "$tools/avdmanager" create avd --force --name phone_test --package "$image" --device pixel_6 > /dev/null
 	# 640x360: every pixel is drawn by a processor here.
-	cat >> "${ANDROID_AVD_HOME:-$HOME/.android/avd}/phone_test.avd/config.ini" <<-EOF
+	cat >> "$ANDROID_AVD_HOME/phone_test.avd/config.ini" <<-EOF
 		hw.lcd.width=360
 		hw.lcd.height=640
 		hw.lcd.density=160
