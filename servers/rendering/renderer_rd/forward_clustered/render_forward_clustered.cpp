@@ -10762,15 +10762,19 @@ RenderForwardClustered::RenderForwardClustered() {
 			defines += "\n#define SPECULAR_OCCLUSION_DISABLED\n";
 		}
 
+		if (GLOBAL_GET("rendering/driver/depth_prepass/enable")) {
+			// Opaque colour passes write no depth: a material that writes feedback may force early fragment tests.
+			defines += "\n#define OPAQUE_DEPTH_PREPASS\n";
+		}
+		if (OS::get_singleton()->has_environment("BERLENGA_LATE_DEPTH_TESTS")) {
+			// Diagnosis: leaves the materials that write feedback to the driver's late depth tests, to measure their cost.
+			defines += "\n#define FEEDBACK_LATE_DEPTH_TESTS\n";
+		}
+
 #ifdef MODULE_TEXTURE_STREAMING_ENABLED
 		bool texture_streaming = GLOBAL_GET("rendering/textures/streaming/enabled");
 		if (texture_streaming) {
 			defines += "\n#define TEXTURE_STREAMING\n";
-
-			bool prepass_enabled = GLOBAL_GET("rendering/driver/depth_prepass/enable");
-			if (prepass_enabled) {
-				defines += "\n#define TEXTURE_STREAMING_DEPTH_PREPASS\n";
-			}
 		}
 #endif
 

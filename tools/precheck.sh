@@ -60,7 +60,7 @@ set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd); cd "$ROOT"
 QUICK=0; SMOKE=1; MEMORY=1; TESTS=1; KEEP_SPV=0; BASE=""; GODOT="$ROOT/bin/godot.linuxbsd.editor.x86_64"; OUT="${TMPDIR:-/tmp}/precheck"
 # Bench projects whose live materials the shader pass compiles; DIR|ARGS passes ARGS to the project.
-PROJECTS="docs/bench/mesh_shading docs/bench/rt_gi|--shots=pt docs/bench/shadow_rays|--custom docs/bench/shadow_rays|--scene=forest|--custom docs/bench/materials docs/bench/grass docs/bench/cloth_pt"
+PROJECTS="docs/bench/mesh_shading docs/bench/rt_gi|--shots=pt docs/bench/shadow_rays|--custom docs/bench/shadow_rays|--scene=forest|--custom docs/bench/materials docs/bench/ground_shader docs/bench/grass docs/bench/cloth_pt"
 FRAMES=${PRECHECK_FRAMES:-3}
 while [ $# -gt 0 ]; do
 	case $1 in
@@ -229,6 +229,15 @@ if [ $QUICK = 0 ]; then
 				if [ "$bad" -eq 0 ]; then result PASS "spirv-val $name ($n modules)"; else
 					python3 tools/precheck_spirv_summary.py "$dump"
 					result FAIL "spirv-val $name ($bad of $n modules invalid)"
+				fi
+			fi
+			# A colour shader that writes a buffer without early depth tests shades every hidden layer (the ground's page
+			# feedback, 23 Dec): no picture or validation layer shows it.
+			if [ -f "$dump/index.tsv" ]; then
+				if early=$(python3 tools/early_depth_gate.py "$dump" 2>&1); then
+					result PASS "early depth tests $name ($(echo "$early" | tail -n1))"
+				else
+					echo "$early"; result FAIL "early depth tests $name ($(echo "$early" | tail -n1))"
 				fi
 			fi
 			# Keep only what explains a failure (the SPIR-V of a full run is ~200 MB): invalid modules, their .val
