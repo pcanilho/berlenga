@@ -2371,11 +2371,15 @@ void MaterialStorage::Shader::update_rt_hashes() {
 		code_rt_hash_b = 0;
 		return;
 	}
-	const CharString utf8 = source.utf8();
+	shader_code_rt_hash(source, code_rt_hash, code_rt_hash_b);
+}
+
+void MaterialStorage::shader_code_rt_hash(const String &p_code, uint64_t &r_a, uint64_t &r_b) {
+	const CharString utf8 = p_code.utf8();
 	uint64_t digest[2];
 	CryptoCore::md5((const uint8_t *)utf8.get_data(), utf8.length(), (unsigned char *)digest);
-	code_rt_hash = digest[0];
-	code_rt_hash_b = digest[1];
+	r_a = digest[0];
+	r_b = digest[1];
 }
 
 void MaterialStorage::shader_set_code(RID p_shader, const String &p_code) {

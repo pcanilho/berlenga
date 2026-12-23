@@ -564,6 +564,8 @@ public:
 	// Halves of the cached 128-bit identity of the material's RT shader source (see Shader::code_rt_hash).
 	uint64_t material_get_shader_code_rt_hash(RID p_material) const;
 	uint64_t material_get_shader_code_rt_hash_b(RID p_material) const;
+	// Both, for code that no material holds.
+	static void shader_code_rt_hash(const String &p_code, uint64_t &r_a, uint64_t &r_b);
 
 	virtual void material_set_param(RID p_material, const StringName &p_param, const Variant &p_value) override;
 	virtual Variant material_get_param(RID p_material, const StringName &p_param) const override;
