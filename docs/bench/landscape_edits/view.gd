@@ -3,7 +3,7 @@
 # Prints the VT pages baked over 120 frames with nothing changing and over the 120 after the edit (--edit-off=150 puts
 # the crater off the view's own pages: only the pages over it rebake).
 # xvfb-run -a godot --path docs/bench/landscape_edits --rendering-driver vulkan --script view.gd -- --out=DIR
-#     [--raster | --both] [--snow=MM] [--spp=4] [--radius=5] [--plain] [--uplift=0.3] [--up=2.5 --back=3] [--lset=prop:value,...] [--mset=prop:value,...] [--edit-off=DX] [--scans=DIR] [--sea=y] [--only-after] [--vt-frames=300] [--exposure=1] [--grass] [--scale=0.75] [--mirror] [--time=20]
+#     [--raster | --both] [--snow=MM] [--spp=4] [--radius=5] [--plain] [--uplift=0.3] [--up=2.5 --back=3] [--lset=prop:value,...] [--mset=prop:value,...] [--edit-off=DX] [--scans=DIR] [--sea=y] [--only-after] [--vt-frames=300] [--exposure=1] [--grass] [--scale=0.75] [--mirror] [--sun=X:Y:Z] [--time=20] [--sun-turn=6 --sun-step=0.2] [--move=8] [--leave]
 # (size: the engine's --resolution 960x540 before --script)
 extends SceneTree
 
@@ -156,7 +156,9 @@ func _initialize() -> void:
 	cam.make_current()
 	print("camera at %s looking at %s (ground %.1f under it)" % [cam.global_position, at, land.get_height(cam.global_position)])
 	land.camera = land.get_path_to(cam)
-	sun.look_at_from_position(at + Vector3(-300, 300, -120), at)
+	# --sun=X:Y:Z: where the sun stands, from the view's centre.
+	var sf: PackedStringArray = args.get("sun", "-300:300:-120").split(":")
+	sun.look_at_from_position(at + Vector3(float(sf[0]), float(sf[1]), float(sf[2])), at)
 
 	# --snow=MM: a snow cover over the ground (MM of water, new snow at 100 kg/m3) before the crater.
 	if args.has("snow"):
@@ -219,6 +221,20 @@ func _initialize() -> void:
 		print("VT pages baked in 120 frames: %d with nothing changing, %d after the edit" % [idle, after])
 	await _settle("after")
 	get_root().get_texture().get_image().save_png("%s/crater_after_%s.png" % [out, tag])
+	# --sun-turn=DEG: the sun goes round by DEG in steps of --sun-step a frame, a still as it stops (ledge shadows baked
+	# for an earlier sun), then one settled.
+	if args.has("sun-turn"):
+		var step := float(args.get("sun-step", "0.2"))
+		var turned := 0
+		for i in int(float(args["sun-turn"]) / step):
+			sun.rotate_y(deg_to_rad(step))
+			land.update_lods_from_camera()
+			await RenderingServer.frame_post_draw
+			turned += vt.get_baked_last_frame() if vt else 0
+		print("VT pages baked as the sun turned: %d" % turned) # none in a path traced view
+		get_root().get_texture().get_image().save_png("%s/sun_moving_%s.png" % [out, tag])
+		await _settle("sun still")
+		get_root().get_texture().get_image().save_png("%s/sun_still_%s.png" % [out, tag])
 	# --time=N: the still view's GPU time over N frames, for A/Bs of the ground's shader (--mset).
 	if args.has("time"):
 		var vp := get_root().get_viewport_rid()
@@ -230,11 +246,36 @@ func _initialize() -> void:
 				ms.append(RenderingServer.viewport_get_measured_render_time_gpu(vp))
 		ms.sort()
 		print("GPU_TIME median=%.2f min=%.2f ms over %d frames" % [ms[ms.size() / 2], ms[0], ms.size()])
+	# --move=M: the camera goes forward M metres over 40 frames, a still every 4th (pages missing on the way, tiles changing
+	# shader), with the draws on the page shader at each.
+	if args.has("move"):
+		var draws := PackedInt32Array()
+		var shadow_tris := 0 # drawn into the sun's cached shadows on the way: a tile changing shader must add none
+		for i in 40:
+			cam.global_position -= cam.global_basis.z * float(args["move"]) / 40.0
+			land.update_lods_from_camera()
+			await RenderingServer.frame_post_draw
+			draws.append(land.get_stats()["page_shader_draws"])
+			shadow_tris += RenderingServer.viewport_get_render_info(get_root().get_viewport_rid(), RenderingServer.VIEWPORT_RENDER_INFO_TYPE_SHADOW, RenderingServer.VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME)
+			if i % 4 == 3:
+				get_root().get_texture().get_image().save_png("%s/move_%02d_%s.png" % [out, i, tag])
+		print("MOVE page shader draws per frame: ", draws)
+		print("MOVE shadow triangles drawn: ", shadow_tris)
 	if args.has("both"):
 		raster = false
 		env.pathtracing_enabled = true
 		await _settle("path traced")
 		get_root().get_texture().get_image().save_png("%s/crater_after_pt.png" % out)
 	var st := land.get_stats()
-	print("edit: %.2f ms, %d chunks, %d meshes built since; crater floor %.2f m down" % [st["last_edit_msec"], st["last_edit_chunks"], int(st["mesh_builds"]) - builds0, -land.get_edit_offset(ep)])
+	print("edit: %.2f ms, %d chunks, %d meshes built since; crater floor %.2f m down; page shader on %d of %d draws" % [st["last_edit_msec"], st["last_edit_chunks"], int(st["mesh_builds"]) - builds0, -land.get_edit_offset(ep), st["page_shader_draws"], st["instances"]])
+	# --leave: the landscape goes as when a level closes; its page cache's memory must go with it (run it with
+	# --render-thread separate too, where only the render thread may free it).
+	if args.has("leave"):
+		vt = null
+		var held := RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TEXTURE_MEM_USED)
+		land.free()
+		for i in 8:
+			await RenderingServer.frame_post_draw
+		var left := RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TEXTURE_MEM_USED)
+		print("LEAVE texture memory %.0f MB with the landscape, %.0f MB after it" % [held / 1048576.0, left / 1048576.0])
 	quit(0)

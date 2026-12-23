@@ -87,8 +87,9 @@ again) and waiting for the page reads, as a touch-up does. `flush_edits()` appli
   through the exclusion registry, a grid shape per layer tile. The shape carries how far the
   soil is turned at each point and is read between the points over the band the soil is drawn in, so blades thin where
   soil shows (whole 1 m cells before, a stepped edge). Grass's far ring tiles over an edit are built again as its near
-  tiles are (blades past the near radius stayed standing over the bowl before; the far voxel shell, past the rings,
-  still does not read keep-out areas).
+  tiles are (blades past the near radius stayed standing over the bowl before). The far voxel shell past the rings and
+  the path tracer's grass stand-ins do the same: a column's suitability is multiplied by the share of its ground outside
+  keep-out areas (up to 4 x 4 points a column, about one a metre), and only the tiles over the edit are built again.
 - `WorldGround.albedo_at` (TerrainMaterial3D): its slope and the marks follow the layer (the material asks the
   landscape drawing its generator).
 - The marks reach the terrain material through the stand map: disturbed soil as fresh turned soil (g and a: the rooting

@@ -457,6 +457,58 @@ box filtered (9 samples a pixel): pages 34.2 dB, pages with the old refusals 34.
 The bench prints the hit rate: `PAGE_CACHE hit=... asked=... held=... size=...` (`get_feedback_held_share()`);
 `debug_view` = Side tints every pixel by why it reads no page.
 
+### Ledge shadows in the pages (23 Dec)
+
+Snag: on the 4090 the valley's opaque pass stayed at 50 ms with nearly every pixel reading its page (68 ms with none).
+What such a pixel still paid, measured in landscape_edits (steep view, 640 x 360, lavapipe, the frame's GPU time): 264 ms;
+159 without `cliff_self_shadow`; 148 without the other overlays as well; 134 with a plain StandardMaterial3D. The ledge
+shadow marched the relief's noise toward the sun in up to 12 steps for each cliff pixel, page or no page.
+
+Research (latest first): Fourier-compressed horizon maps (Fast Planetary Shadows, HPG 2025) keep every direction's
+horizon in 16 coefficients, and at 16-bit floats; for one sun a single value does. Horizon mapping (Max 1988; Sloan and
+Cohen 2000), which the far sun shadows (docs/ideas/terrain-material.md) already use for the hills. Call of Duty's terrain
+(Advances 2023) shades from the virtual texture's samples alone.
+
+Built: the page bake marches once (40 steps, no jitter) and keeps the steepest angle over the face's plane at which the
+relief hides the sky toward the sun (layer 3's alpha). A pixel compares the sun's angle over its face with it, over the
+sun's disc. It takes the channel that said "the normal looks down": normals are now kept in the page's own axes (from
+above x and z, a side page lateral and height), where the component toward the page's camera is never negative. That
+sign, filtered across a ledge's lip, had drawn single black pixels (454 to 105 in the view below,
+640 x 360). The pages take no more memory. Pixels that run the blend still march.
+
+The sun moves: the bake's sun is `terrain_vt_sun` (`RenderingMethod::scenario_get_sun_direction`, the light
+`sun_direction()` gives the shader). Once it has turned half a degree the pages with ground over 35 degrees bake again
+within the bake budget, read as they were until then; the next step waits for the round, so under a fast day all pages
+lag by a round at most and none starves. The sun's height over the face is compared as it is now, only its bearing along
+the face lags. A still sun costs nothing.
+
+Result, the same view: 264 to 163 ms.
+
+### A second shader for ground whose pages serve it (23 Dec)
+
+Ask: with nearly every pixel reading a page, what does such a pixel still execute, and what is the smallest shader for it?
+It ran the full ground shader and branched round the blend. A branch not taken still costs its registers (they are set for
+the whole shader, so fewer pixels run at once) and its code.
+
+Research (latest first): Unreal 5.4's compute materials bin visible pixels by shader and shade each bin alone; Uncharted 4
+(Advances 2016) classifies screen tiles and gives each the smallest shader that does; Call of Duty's terrain (Advances
+2023) shades from the pages alone, a missing one read coarser, with the page wanted reported per pixel. The ground here is
+drawn forward, so the bin is the draw: a chunk, tile or batch of Landscape3D.
+
+Built: `TerrainMaterial3D.get_page_material` is the same material compiled without the blend. A pixel's reads are the full
+shader's; where that one would run the blend it reads a coarser page. Both shaders report through the page feedback, every
+other frame, whether the pixel's page served it (`tm_vt_report`: a 16 m cell, and why not). Landscape3D draws a tile with
+the page shader after 16 frames of reports without a need, and goes back at the first one: for 16 frames after a page that
+was not held yet, for 120 after what no page holds (scree in parallax, moraine stones, prints). So ground coming into view
+starts on the full shader. Only the colour pass changes shader (`RenderingServer.instance_geometry_set_color_material`):
+the page bakes, depth, shadows and the path tracer keep the ground's own material, and a tile waits on the full shader
+until the page shader's pipelines are compiled. (As a material override, the first try, a tile dropped out of the bakes.)
+Rejected: drawing the full shader over the page shader where needed (two draws of the ground, and its registers for a
+test); a stencil mark for it (a stencil written after a discard gives up the early depth test).
+
+Settings: `rendering/terrain/virtual_texture/page_shader` (on); `raster_pages_only_test` puts all ground in view on it, the
+most it can save. `get_stats()["page_shader_draws"]` counts the draws on it.
+
 ### Cheaper terrain hits for path-traced bounces (8 Dec)
 
 Ask (coordinator, from the register survey docs/ideas/pt-register-survey.md on the inline-shadow branch): the

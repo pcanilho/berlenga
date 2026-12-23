@@ -297,6 +297,11 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 				rt_shader->request_wavefront_kernels(SceneShaderRaytracing::path_wavefront_flags(rt_flags));
 			}
 		}
+		// The transparents' light grid's variant (one raygen, beside any path core): until it is built, transparents take
+		// the raster lights.
+		if (use_rt && RenderRaytracing::light_grid_wanted()) {
+			rt_shader->request_pipeline_bundle(SceneShaderRaytracing::light_grid_flags(rt_flags));
+		}
 		if (use_rt) {
 			last_traced_rt_flags = rt_flags;
 			rt_shader->set_traced_variant(rt_flags);
@@ -683,7 +688,10 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	}
 
 	// Built after the fog update, which the trace samples.
+	const uint32_t light_grid_flags = SceneShaderRaytracing::light_grid_flags(rt_flags);
 	if (rt_state) {
+		rt_state->light_cache_wanted = RenderRaytracing::light_grid_wanted() && !render_list[RENDER_LIST_ALPHA].elements.is_empty() &&
+				raytracing->get_shader()->is_pipeline_bundle_ready(light_grid_flags) && raytracing->get_shader()->get_raytracing_pipeline(light_grid_flags).is_valid();
 		rt_uniform_set = raytracing->update_uniform_set(rt_state, p_render_data, rt_flags);
 	}
 
@@ -990,6 +998,38 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			}
 		}
 		RD::get_singleton()->capture_timestamp(trace_end_name + itos(int64_t(width * height * spp)) + " " + itos(int64_t(content_change_trace)));
+
+		// The transparents' light grid (scene_raytracing_raygen.glsl plight_update()): how far each tile sees in the depth
+		// the trace just wrote, then the cells up to there. A list each, so each waits for the last.
+		if (rt_state->light_cache_active) {
+			// A material without the depth test shows through walls and reads the cells behind them: refresh every cell.
+			bool every_cell = false;
+			for (const GeometryInstanceSurfaceDataCache *surf : render_list[RENDER_LIST_ALPHA].elements) {
+				if (surf->shader->depth_test != SceneShaderForwardClustered::ShaderData::DEPTH_TEST_ENABLED) {
+					every_cell = true;
+					break;
+				}
+			}
+			RENDER_TIMESTAMP("PT Light Grid");
+			const RID grid_pipeline = raytracing->get_shader()->get_raytracing_pipeline(light_grid_flags);
+			const RID grid_hit_sbt = raytracing->get_shader()->get_hit_sbt(light_grid_flags);
+			static constexpr uint32_t RT_PASS_GRID_REACH = 10u; // raytracing_common_inc.glsl
+			static constexpr uint32_t RT_PASS_GRID_CELLS = 11u;
+			for (uint32_t pass = RT_PASS_GRID_REACH; pass <= RT_PASS_GRID_CELLS; pass++) {
+				RD::RaytracingListID grid_list = RD::get_singleton()->raytracing_list_begin();
+				RD::get_singleton()->raytracing_list_bind_raytracing_pipeline(grid_list, grid_pipeline);
+				RD::get_singleton()->raytracing_list_bind_uniform_set(grid_list, rt_uniform_set, 0);
+				if (bindless_set.is_valid()) {
+					RD::get_singleton()->raytracing_list_bind_uniform_set(grid_list, bindless_set, 1);
+				}
+				for (uint32_t y = 0; y < (uint32_t)height; y += band_rows) {
+					const uint32_t band[10] = { y, (uint32_t)height, every_cell ? 1u : 0u, 0u, pass, 0u, (uint32_t)width & 0xffffu, 0u, reuse_grid, prev_size };
+					RD::get_singleton()->raytracing_list_set_push_constant(grid_list, band, sizeof(band));
+					RD::get_singleton()->raytracing_list_trace_rays(grid_list, 0, grid_hit_sbt, (uint32_t)width, MIN(band_rows, (uint32_t)height - y), 1);
+				}
+				RD::get_singleton()->raytracing_list_end();
+			}
+		}
 
 		// Indirect light reuse (raytracing_indirect_reuse_inc.glsl): the trace left each pixel's initial reservoir;
 		// a temporal pass resamples it with last frame's, a pair pass traces the paired spatial shifts, then a spatial
@@ -1465,8 +1505,9 @@ void RenderForwardClusteredPT::_record_rt_captures(const RenderDataRD *p_render_
 	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(rt_capture_framebuffer);
 	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, render_base_uniform_set, SCENE_UNIFORM_SET);
 	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, render_pass_uniform_set, RENDER_PASS_UNIFORM_SET);
+	RTCaptureRecordState record_state;
 	for (uint32_t i = 0; i < rt_capture_requests.size(); i++) {
-		rt_capture_requests[i].recorded = _record_rt_capture(draw_list, i);
+		rt_capture_requests[i].recorded = _record_rt_capture(draw_list, i, record_state);
 	}
 	RD::get_singleton()->draw_list_end();
 	RD::get_singleton()->draw_command_end_label();
@@ -1548,17 +1589,26 @@ void RenderForwardClusteredPT::_mesh_generate_extra_pipelines_for_surface_cache(
 // Records the capture draw of request p_element: a non-indexed point draw of every vertex of every instance (of vertex
 // 0 of every instance for a rest record pass).
 // False while its shader variant or pipeline is still compiling; the surface is then skipped for this frame.
-bool RenderForwardClusteredPT::_record_rt_capture(RD::DrawListID p_draw_list, uint32_t p_element) {
+bool RenderForwardClusteredPT::_record_rt_capture(RD::DrawListID p_draw_list, uint32_t p_element, RTCaptureRecordState &r_state) {
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	const RTCaptureRequest &request = rt_capture_requests[p_element];
 	const GeometryInstanceSurfaceDataCache *surf = static_cast<const GeometryInstanceSurfaceDataCache *>(request.surf);
 	SceneShaderForwardClustered::ShaderData *shader = surf->shader;
 	const SceneShaderForwardClustered::PipelineVersion version = SceneShaderForwardClustered::PIPELINE_VERSION_RT_CAPTURE;
-	if (!_rt_capture_variant_ready(shader)) {
+	if (r_state.shader != shader) {
+		r_state.shader = shader;
+		r_state.shader_ready = _rt_capture_variant_ready(shader);
+		r_state.multimesh_flags = UINT32_MAX;
+		if (r_state.shader_ready) {
+			r_state.input_mask = _rt_capture_input_mask(shader);
+			r_state.shader_rid = shader->get_shader_variant(version, 0, false);
+		}
+	}
+	if (!r_state.shader_ready) {
 		return false;
 	}
 
-	const uint64_t input_mask = _rt_capture_input_mask(shader);
+	const uint64_t input_mask = r_state.input_mask;
 	RID vertex_array;
 	RD::VertexFormatID vertex_format = 0;
 	RID dice_args;
@@ -1578,24 +1628,44 @@ bool RenderForwardClusteredPT::_record_rt_capture(RD::DrawListID p_draw_list, ui
 		mesh_storage->mesh_surface_get_vertex_arrays_and_format(surf->surface, input_mask, false, false, vertex_array, vertex_format);
 	}
 
-	const SceneShaderForwardClustered::ShaderData::PipelineKey pipeline_key = _rt_capture_pipeline_key(surf, vertex_format);
-	const RID pipeline = shader->pipeline_hash_map.get_pipeline(pipeline_key, pipeline_key.hash(), false, RSE::PIPELINE_SOURCE_SPECIALIZATION);
-	if (pipeline.is_null()) {
+	// The instance flags _rt_capture_pipeline_key() reads.
+	const uint32_t multimesh_flags = surf->owner->base_flags & (INSTANCE_DATA_FLAG_MULTIMESH | INSTANCE_DATA_FLAG_MULTIMESH_FORMAT_2D | INSTANCE_DATA_FLAG_MULTIMESH_HAS_COLOR | INSTANCE_DATA_FLAG_MULTIMESH_HAS_CUSTOM_DATA);
+	if (r_state.multimesh_flags != multimesh_flags || r_state.vertex_format != vertex_format) {
+		const SceneShaderForwardClustered::ShaderData::PipelineKey pipeline_key = _rt_capture_pipeline_key(surf, vertex_format);
+		r_state.pipeline = shader->pipeline_hash_map.get_pipeline(pipeline_key, pipeline_key.hash(), false, RSE::PIPELINE_SOURCE_SPECIALIZATION);
+		r_state.multimesh_flags = multimesh_flags;
+		r_state.vertex_format = vertex_format;
+	}
+	if (r_state.pipeline.is_null()) {
 		return false;
 	}
 
 	RD *rd = RD::get_singleton();
-	rd->draw_list_bind_render_pipeline(p_draw_list, pipeline);
+	rd->draw_list_bind_render_pipeline(p_draw_list, r_state.pipeline);
 	rd->draw_list_bind_vertex_array(p_draw_list, vertex_array);
-	rd->draw_list_bind_uniform_set(p_draw_list, surf->owner->transforms_uniform_set.is_valid() ? surf->owner->transforms_uniform_set : scene_shader.default_vec4_xform_uniform_set, TRANSFORMS_UNIFORM_SET);
-	if (surf->material_uniform_set.is_valid() && rd->uniform_set_is_valid(surf->material_uniform_set)) {
+	// A set bound twice in a row is bound again for the driver at the next draw: only changed ones.
+	const RID transforms_set = surf->owner->transforms_uniform_set.is_valid() ? surf->owner->transforms_uniform_set : scene_shader.default_vec4_xform_uniform_set;
+	if (r_state.bound_transforms != transforms_set) {
+		r_state.bound_transforms = transforms_set;
+		rd->draw_list_bind_uniform_set(p_draw_list, transforms_set, TRANSFORMS_UNIFORM_SET);
+	}
+	if (surf->material_uniform_set.is_valid() && r_state.bound_material != surf->material_uniform_set && rd->uniform_set_is_valid(surf->material_uniform_set)) {
+		r_state.bound_material = surf->material_uniform_set;
 		rd->draw_list_bind_uniform_set(p_draw_list, surf->material_uniform_set, MATERIAL_UNIFORM_SET);
 	}
-	const RID capture_uniform_set = UniformSetCacheRD::get_singleton()->get_cache(shader->get_shader_variant(version, 0, false), RT_CAPTURE_UNIFORM_SET,
-			RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, raytracing->get_capture_params_buffer()),
-			RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, request.output.is_valid() ? request.output : raytracing->get_capture_arena()),
-			RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, raytracing->get_capture_records_buffer()));
-	rd->draw_list_bind_uniform_set(p_draw_list, capture_uniform_set, RT_CAPTURE_UNIFORM_SET);
+	const RID output = request.output.is_valid() ? request.output : raytracing->get_capture_arena();
+	if (r_state.capture_shader != r_state.shader_rid || r_state.output != output) {
+		r_state.capture_shader = r_state.shader_rid;
+		r_state.output = output;
+		r_state.capture_set = UniformSetCacheRD::get_singleton()->get_cache(r_state.shader_rid, RT_CAPTURE_UNIFORM_SET,
+				RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, raytracing->get_capture_params_buffer()),
+				RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, output),
+				RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, raytracing->get_capture_records_buffer()));
+	}
+	if (r_state.bound_capture != r_state.capture_set) {
+		r_state.bound_capture = r_state.capture_set;
+		rd->draw_list_bind_uniform_set(p_draw_list, r_state.capture_set, RT_CAPTURE_UNIFORM_SET);
+	}
 
 	SceneState::PushConstant push_constant = {};
 	push_constant.base_index = p_element;

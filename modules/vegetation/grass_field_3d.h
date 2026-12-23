@@ -358,8 +358,10 @@ private:
 		MultiMeshInstance3D *mmi = nullptr;
 		uint32_t generation = 0;
 		float built_near = 0.0f; // Holds every blade kept at this distance or farther.
+		uint64_t wanted = 0; // tile_stamp of the last update that kept it.
 	};
 	HashMap<Vector3i, RingTile> ring_tiles;
+	uint64_t tile_stamp = 0; // Counts ring and shell updates.
 	bool blade_shadows_on = true; // rendering/vegetation/grass_cast_shadows as last applied
 	int _blade_shadows(int p_level) const; // A GeometryInstance3D::ShadowCastingSetting
 	void _follow_blade_shadows();
@@ -543,6 +545,8 @@ private:
 		MeshInstance3D *mi = nullptr;
 		uint32_t generation = 0;
 		int cells = 0; // Columns a side.
+		uint64_t wanted = 0; // tile_stamp of the last update that kept it.
+		int columns = 0; // Columns with sward.
 	};
 	HashMap<Vector2i, ShellTile> shell_tiles;
 	Ref<ShaderMaterial> shell_material;
@@ -562,6 +566,7 @@ private:
 		MeshInstance3D *shell = nullptr; // A child of targets[0].
 		LocalVector<MultiMeshInstance3D *> targets; // The layers' tiles linked to it.
 		int tris = 0;
+		bool stale = false; // The sward under it changed (_ray_shells_changed()).
 		Transform3D world; // The building field's, whose space its vertices are in.
 	};
 	static HashMap<Vector2i, RayShellArea> ray_shell_areas;
@@ -578,6 +583,8 @@ private:
 	void _attach_ray_shell(MultiMeshInstance3D *p_mmi, TerrainDataMap3D *p_map);
 	void _attach_ring_ray_shell(MultiMeshInstance3D *p_mmi, const Vector2i &p_key, float p_tile, TerrainDataMap3D *p_map);
 	void _detach_ray_shell(MultiMeshInstance3D *p_mmi);
+	void _ray_shells_changed(const Rect2 &p_area);
+	void _update_stale_ray_shells(TerrainDataMap3D *p_map);
 	void _count_ray_shell_free(MultiMeshInstance3D *p_mmi);
 	void _free_shell_tile(ShellTile &p_tile);
 	void _free_shell();

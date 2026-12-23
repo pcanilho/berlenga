@@ -815,6 +815,14 @@ protected:
 		SceneShaderForwardClustered::ShaderData *shader = nullptr;
 		SceneShaderForwardClustered::MaterialData *material = nullptr;
 
+		// instance_geometry_set_color_material(): what the opaque colour pass draws instead, from the first frame none of its
+		// pipelines is still compiling.
+		SceneShaderForwardClustered::MaterialData *color_material = nullptr;
+		bool color_ready = false;
+		SceneShaderForwardClustered::MaterialData *get_color_material() const { return color_ready ? color_material : material; }
+		SceneShaderForwardClustered::ShaderData *get_color_shader() const { return color_ready ? color_material->shader_data : shader; }
+		RID get_color_uniform_set() const { return color_ready ? color_material->uniform_set : material_uniform_set; }
+
 		void *surface_shadow = nullptr;
 		RID material_uniform_set_shadow;
 		SceneShaderForwardClustered::ShaderData *shader_shadow = nullptr;
@@ -1001,6 +1009,7 @@ protected:
 		bool can_use_lightmap = false;
 		bool uses_oit = false; // blend_oit: drawn in the weighted blended OIT pass.
 		bool uses_screen_texture = false; // Drawn depth-only with its own material by the refraction second layer.
+		bool color_only = false; // color_material: no other pass draws it.
 	};
 
 	struct GlobalPipelineData {
@@ -1154,6 +1163,8 @@ protected:
 	void _render_shadow_set_copy(RID p_from, RID p_to, const Vector3 &p_to_pos, const Vector3 &p_size, uint32_t p_layer, int p_from_layer = -1);
 	void _render_shadow_add_copy(RID p_from, uint32_t p_from_layer, const Vector3 &p_from_pos, RID p_to, uint32_t p_to_layer, const Vector3 &p_to_pos, const Vector3 &p_size);
 	void _render_shadow_begin();
+	void _shadow_texel_lod(RenderSceneDataRD &r_scene_data, const Projection &p_projection, const Transform3D &p_transform, bool p_dual_paraboloid, int p_texels, int p_view_width, float p_screen_mesh_lod_threshold);
+	bool shadow_lamp_layer = false; // the shadow being appended is a lamp's kept layer of still casters
 	void _render_shadow_append(RID p_framebuffer, const PagedArray<RenderGeometryInstance *> &p_instances, const Projection &p_projection, const Transform3D &p_transform, float p_zfar, float p_bias, float p_normal_bias, bool p_reverse_cull_face, bool p_use_dp, bool p_use_dp_flip, bool p_use_pancake, float p_lod_distance_multiplier = 0.0, float p_screen_mesh_lod_threshold = 0.0, const Rect2i &p_rect = Rect2i(), bool p_flip_y = false, bool p_clear_region = true, bool p_begin = true, bool p_end = true, RenderingServerTypes::RenderInfo *p_render_info = nullptr, const Size2i &p_viewport_size = Size2i(1, 1), const Transform3D &p_main_cam_transform = Transform3D());
 	void _render_shadow_process();
 	// Single-pass cascades: a directional light's cached cascades gathered by _render_shadow_pass() and drawn over
@@ -1413,6 +1424,10 @@ protected:
 		float view_dag_threshold = 0.0;
 		float view_dag_multiplier = 1.0;
 		float view_dag_floor = 0.0;
+		// A lamp's shadow view: the lamp, and its texel LOD multiplier (RenderSceneDataRD::shadow_lod_multiplier). 0: none.
+		Vector3 view_lod_light;
+		float view_lod_light_multiplier = 0.0;
+		float view_dag_light_multiplier = 0.0; // the cluster hierarchy's
 
 		LocalVector<Job> jobs;
 		LocalVector<RID> job_multimesh;
@@ -1493,8 +1508,9 @@ protected:
 			// Flag 16: its small clusters go to the software rasterizer (docs/ideas/software-raster.md), sized by these.
 			float sw_pixel_scale; // pixels a world unit covers at view depth 1
 			float sw_max_edge; // rendering/gpu_driven/software_raster_max_edge_px
+			float lod_light[4]; // MultiMeshCullJobRD::lod_light
 		};
-		static_assert(sizeof(ClusterJob) == 240);
+		static_assert(sizeof(ClusterJob) == 256);
 		RID pipeline_cluster;
 		RID pipeline_cluster_fill;
 		LocalVector<ClusterJob> cluster_jobs;

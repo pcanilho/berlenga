@@ -709,6 +709,9 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	if [ -f "$OUT/test_material_updates.log" ]; then
 		if gate=$(python3 tools/material_updates_gate.py "$OUT/test_material_updates.log"); then result PASS "$gate"; else result FAIL "$gate"; fi
 	fi
+	# Meshes made on 32 worker threads at once, whatever this machine has (a plant set loading from the world cache):
+	# unlocked shared lists crashed a start on a many-core PC that four cores never showed (23 Dec).
+	run_suite worker_meshes WORKERMESH docs/bench/worker_meshes 1
 	run_suite vegetation VEG docs/bench/vegetation 1
 	run_suite grass GRASS docs/bench/grass 0
 	run_suite landscape_edits EDITS docs/bench/landscape_edits 0 edits_test.gd
