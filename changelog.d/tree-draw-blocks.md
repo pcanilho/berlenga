@@ -3,4 +3,4 @@
 
 ### Fixed
 - Cached sun shadows no longer draw trees past their range or in both their near and far form (#714).
-- Large plant blocks no longer draw finer levels of detail than asked for (#714).
+- Large groups of plants and rocks draw the level of detail asked for: rock scale and plant scale were counted twice (#714).
