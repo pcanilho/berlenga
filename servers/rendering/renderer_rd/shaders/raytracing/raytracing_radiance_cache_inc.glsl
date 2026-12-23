@@ -54,7 +54,7 @@
 // count, the short mean and the variance of one sample (luminance, two halves), the latest
 // frame (+1) a path met a shiny surface in the cell (atomicMax, folded in by the next resolve,
 // so a mark made during a trace never changes reads in that trace), the mean RGB as floats,
-// then its sample count (half) and the frames left of the shiny mark (upper 16 bits).
+// then its sample count, the frames left of the shiny mark and bits of its key (rt_rc_pack_count()).
 
 #define RT_RC_BINDING 45
 // Not coherent (RT_TABLE_COHERENT, raytracing_inc.glsl): the means a trace reads are rt_rc_resolve()'s, from before it.
@@ -151,6 +151,19 @@ uint rt_rc_key(vec3 p, vec3 N) {
 	return max(rt_rc_hash(h ^ (floatBitsToUint(cell) | (axis << 1u) | side)), 1u);
 }
 
+// The mean's sample count (half), the frames left of the shiny mark (7 bits, RT_RC_SHINY_HOLD at most) and 9 bits of the
+// key both belong to. A cell that takes a slot over changes its key at once, but a shader core may still hold the mean of
+// the cell before in its own cache (the buffer is not coherent, and the two are apart in it): under the new key that
+// mean counts as none.
+uint rt_rc_pack_count(uint p_key, float p_count, uint p_shiny) {
+	return (packHalf2x16(vec2(p_count, 0.0)) & 0xffffu) | (p_shiny << 16u) | (p_key << 23u);
+}
+
+// The count and the shiny mark (upper 16 bits) under key p_key, 0 when they are another cell's.
+uint rt_rc_own_count(uint p_key, uint p_packed) {
+	return ((p_packed ^ (p_key << 23u)) >> 23u) == 0u ? p_packed & 0x7fffffu : 0u;
+}
+
 uint rt_rc_home(uint p_key) {
 	return rt_rc_hash(p_key ^ 0x27d4eb2fu) % RT_RC_ENTRIES;
 }
@@ -167,7 +180,7 @@ vec4 rt_rc_lookup(vec3 p, vec3 N, out uint r_base, out bool r_shiny) {
 		uint k = rt_rc.data[base];
 		if (k == key) {
 			r_base = base;
-			uint count = rt_rc.data[base + 15u];
+			uint count = rt_rc_own_count(key, rt_rc.data[base + 15u]);
 			r_shiny = (count >> 16u) != 0u;
 			if (unpackHalf2x16(count).x < RT_RC_MIN_SAMPLES) {
 				return vec4(0.0);
@@ -188,6 +201,7 @@ void rt_rc_write_key(uint key, vec3 p_radiance, inout uint rng_state) {
 		return;
 	}
 	uint frame = rt_rc_frame();
+	uint stamp = max(frame, 1u); // 0: a slot claimed a moment ago
 	uint s = rt_rc_home(key);
 	for (uint i = 0u; i < RT_RC_PROBES; i++) {
 		uint base = s * RT_RC_ENTRY_UINTS;
@@ -197,16 +211,27 @@ void rt_rc_write_key(uint key, vec3 p_radiance, inout uint rng_state) {
 			uint prev = atomicCompSwap(rt_rc.data[base], 0u, key);
 			ours = prev == 0u || prev == key;
 		} else if (!ours && frame - rt_rc.data[base + 1u] > RT_RC_STALE) {
-			// Unwritten for a while: hand the slot to this cell, from an empty mean.
-			if (atomicCompSwap(rt_rc.data[base], k, key) == k) {
-				rt_rc.data[base + 10u] = 0u;
-				rt_rc.data[base + 11u] = 0u;
-				rt_rc.data[base + 15u] = 0u;
-				ours = true;
+			// Unwritten for a while: hand the slot to this cell, from an empty mean. Looked at again through atomics, as
+			// the plain reads may be older than this trace; the stamp is taken before the key, so of two newcomers one
+			// gets the slot.
+			k = atomicOr(rt_rc.data[base], 0u);
+			if (k != key) {
+				uint old_stamp = atomicOr(rt_rc.data[base + 1u], 0u);
+				if (old_stamp != 0u && frame - old_stamp > RT_RC_STALE &&
+						atomicCompSwap(rt_rc.data[base + 1u], old_stamp, stamp) == old_stamp) {
+					atomicExchange(rt_rc.data[base + 15u], 0u);
+					atomicExchange(rt_rc.data[base + 10u], 0u);
+					atomicExchange(rt_rc.data[base + 11u], 0u);
+					atomicExchange(rt_rc.data[base], key);
+					k = key;
+				}
 			}
+			ours = k == key;
 		}
 		if (ours) {
-			rt_rc.data[base + 1u] = frame;
+			if (rt_rc.data[base + 1u] != stamp) {
+				atomicExchange(rt_rc.data[base + 1u], stamp);
+			}
 			uint acc = base + 2u + 4u * (frame & 1u);
 			vec3 v = min(max(p_radiance, vec3(0.0)), vec3(RT_RC_CLAMP)) * RT_RC_SCALE;
 			// Dithered rounding keeps dim light from rounding away.
@@ -229,10 +254,12 @@ void rt_rc_resolve(uint p_thread, uint p_threads, float p_slower) {
 	uint parity = (frame + 1u) & 1u;
 	for (uint s = p_thread; s < RT_RC_ENTRIES; s += p_threads) {
 		uint base = s * RT_RC_ENTRY_UINTS;
-		if (rt_rc.data[base] == 0u) {
+		uint key = rt_rc.data[base];
+		if (key == 0u) {
 			continue;
 		}
-		uint count = rt_rc.data[base + 15u];
+		uint packed_count = rt_rc.data[base + 15u];
+		uint count = rt_rc_own_count(key, packed_count);
 		uint shiny = count >> 16u;
 		shiny -= min(shiny, 1u);
 		if (rt_rc.data[base + 11u] != 0u) {
@@ -246,8 +273,8 @@ void rt_rc_resolve(uint p_thread, uint p_threads, float p_slower) {
 		uint acc = base + 2u + 4u * parity;
 		uint samples = rt_rc.data[acc + 3u];
 		if (samples == 0u) {
-			uint aged = (packHalf2x16(vec2(old_n, 0.0)) & 0xffffu) | (shiny << 16u);
-			if (aged != count) {
+			uint aged = rt_rc_pack_count(key, old_n, shiny);
+			if (aged != packed_count) {
 				rt_rc.data[base + 15u] = aged;
 			}
 			continue;
@@ -283,7 +310,7 @@ void rt_rc_resolve(uint p_thread, uint p_threads, float p_slower) {
 		rt_rc.data[base + 12u] = floatBitsToUint(mean.r);
 		rt_rc.data[base + 13u] = floatBitsToUint(mean.g);
 		rt_rc.data[base + 14u] = floatBitsToUint(mean.b);
-		rt_rc.data[base + 15u] = (packHalf2x16(vec2(min(total, RT_RC_HISTORY), 0.0)) & 0xffffu) | (shiny << 16u);
+		rt_rc.data[base + 15u] = rt_rc_pack_count(key, min(total, RT_RC_HISTORY), shiny);
 	}
 }
 

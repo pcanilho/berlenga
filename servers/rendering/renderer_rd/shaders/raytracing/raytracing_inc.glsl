@@ -6,10 +6,11 @@
 
 #define MAX_VIEWS 2
 
-// The tables hits read by the dozen (light visibility memory, radiance cache, caustics maps). A trace changes them only
-// through atomics, into counters nothing reads until the fold dispatch before the next trace, so they need no coherent:
-// it would make every read skip the shader core's own cache for the one the whole GPU shares. A slot's key read stale
-// costs nothing: it is claimed by atomicCompSwap(), which sees the real one.
+// The tables hits read by the dozen (light visibility memory, radiance cache, caustics maps). What a trace reads in them
+// the fold dispatch before it wrote; what it adds goes through atomics into counters nothing reads until the next fold.
+// So they need no coherent, which would make every read skip the shader core's own cache for the one the whole GPU
+// shares. The exception is a slot that changes hands during the trace: a plain read of its key or stamp may be old, so
+// whoever claims one decides by atomics, which see the real ones (lights_vis_record(), rt_rc_write_key()).
 #ifdef RT_COHERENT_TABLES
 #define RT_TABLE_COHERENT coherent
 #else
