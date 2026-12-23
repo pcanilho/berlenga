@@ -2017,6 +2017,17 @@
 				Sets the largest scale among the instances of the MultiMesh the instance draws. Equivalent to [member MultiMeshInstance3D.lod_record_scale].
 			</description>
 		</method>
+		<method name="instance_geometry_set_color_material">
+			<return type="void" />
+			<param index="0" name="instance" type="RID" />
+			<param index="1" name="material" type="RID" />
+			<param index="2" name="pick_material" type="RID" default="RID()" />
+			<description>
+				Sets a material the opaque color pass draws the instance's surfaces with, in place of their own. Their depth, shadows, material bakes and the path tracer keep their own material. Meant for a cheaper shader that gives the same picture: it has to place the vertices exactly as the instance's own material does. Until its pipelines are compiled the instance's own material is drawn. An empty [RID] removes it.
+				With [param pick_material], [param material] draws only the pixels [param pick_material] does not discard, and the instance's own material draws the rest. The pick is a depth-only draw that marks the highest bit of the stencil buffer. In a view with a depth prepass off, or with any material that uses the stencil, the instance's own material draws everything.
+				[b]Note:[/b] Only used by the Forward+ renderer, for opaque materials.
+			</description>
+		</method>
 		<method name="instance_geometry_set_material_overlay">
 			<return type="void" />
 			<param index="0" name="instance" type="RID" />
@@ -4117,6 +4128,17 @@
 			<param index="1" name="path" type="String" />
 			<description>
 				Sets the path hint for the specified shader. This should generally match the [Shader] resource's [member Resource.resource_path].
+			</description>
+		</method>
+		<method name="shader_set_region_gate">
+			<return type="void" />
+			<param index="0" name="shader" type="RID" />
+			<param index="1" name="gate" type="int" />
+			<param index="2" name="regions" type="PackedStringArray" />
+			<description>
+				Names the regions of the world a spatial shader's effect lives in, so draws out of their reach are compiled without it. In the shader, the effect is guarded by the built-in constant [code]REGION_REACH0[/code] to [code]REGION_REACH7[/code] of its [param gate], which is [code]false[/code] in the fragment function of an opaque draw none of [param regions] reaches, and [code]true[/code] in every other pass and stage and in the path tracer.
+				Each region is the name of a global shader parameter, with how to read it after a colon: [code]rect[/code] (the default) for a [Vector4] holding the corner's X and Z and the size along X and Z in meters, [code]square[/code] for a [Vector4] holding the corner's X and Z and one size, and [code]set[/code] for an effect that reaches everywhere while the parameter is set (a [Vector4] whose Z is above 0, a texture, a number other than 0). A size of 0 is no region. The effect must do nothing outside its regions. An empty array removes the gate.
+				[b]Note:[/b] Only the Forward+ renderer compiles effects out, and only with [member ProjectSettings.rendering/shading/region_gates]; elsewhere the constants are always [code]true[/code].
 			</description>
 		</method>
 		<method name="skeleton_allocate_data">

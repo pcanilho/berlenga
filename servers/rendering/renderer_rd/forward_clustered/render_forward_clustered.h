@@ -373,6 +373,10 @@ protected:
 		// The camera's normal-roughness prepass: each element's specialization, for the software rasterizer's
 		// normal-roughness resolve (visibility_resolve.prepass_specialization).
 		SceneShaderForwardClustered::ShaderSpecialization *prepass_specialization_out = nullptr;
+		// The colour pass of the camera's list draws the surfaces that share their pixels between two materials in three
+		// rounds of their own after the others (_render_list_with_draw_list()); elsewhere their own material draws them.
+		bool split_colors = false;
+		SceneShaderForwardClustered::ShaderData::ColorSplit color_split = SceneShaderForwardClustered::ShaderData::COLOR_SPLIT_NONE;
 
 		RenderListParameters(GeometryInstanceSurfaceDataCache **p_elements, RenderElementInfo *p_element_info, int p_element_count, bool p_reverse_cull, PassMode p_pass_mode, uint32_t p_color_pass_flags, bool p_no_gi, bool p_use_directional_soft_shadows, RID p_render_pass_uniform_set, bool p_force_wireframe = false, const Vector2 &p_uv_offset = Vector2(), float p_lod_distance_multiplier = 0.0, float p_screen_mesh_lod_threshold = 0.0, uint32_t p_view_count = 1, uint32_t p_element_offset = 0, SceneShaderForwardClustered::ShaderSpecialization p_base_specialization = {}, bool p_use_material_feedback = false) {
 			elements = p_elements;
@@ -621,6 +625,8 @@ protected:
 		bool used_sss = false;
 		bool used_lightmap = false;
 		bool used_opaque_stencil = false;
+		bool used_stencil = false; // by any surface in the camera's lists
+		uint32_t color_splits = 0; // surfaces in the opaque list that share their pixels between two materials
 
 		struct ShadowPass {
 			uint32_t element_from;
@@ -809,10 +815,25 @@ protected:
 		bool prepass_motion = false; // Moving: its prepass draw writes its motion vectors (step 3h), no motion pass.
 		bool in_opaque_list = false; // The last colour fill put it in the opaque list, so in the depth prepass too.
 
+		// The camera's list: bit n, no region of gate n of the shader reaches it (ShaderData::region_off()), for the shader
+		// of the depth passes and for the colour pass's.
+		uint8_t region_off = 0;
+		uint8_t color_region_off = 0;
+
 		void *surface = nullptr;
 		RID material_uniform_set;
 		SceneShaderForwardClustered::ShaderData *shader = nullptr;
 		SceneShaderForwardClustered::MaterialData *material = nullptr;
+
+		// instance_geometry_set_color_material(): what the opaque colour pass draws instead, from the first frame none of its
+		// pipelines is still compiling.
+		SceneShaderForwardClustered::MaterialData *color_material = nullptr;
+		bool color_ready = false;
+		SceneShaderForwardClustered::MaterialData *pick_material = nullptr; // picks the pixels color_material draws
+		bool is_color_split() const { return color_ready && pick_material; }
+		SceneShaderForwardClustered::MaterialData *get_color_material() const { return color_ready ? color_material : material; }
+		SceneShaderForwardClustered::ShaderData *get_color_shader() const { return color_ready ? color_material->shader_data : shader; }
+		RID get_color_uniform_set() const { return color_ready ? color_material->uniform_set : material_uniform_set; }
 
 		void *surface_shadow = nullptr;
 		RID material_uniform_set_shadow;
@@ -1004,6 +1025,8 @@ protected:
 		bool can_use_lightmap = false;
 		bool uses_oit = false; // blend_oit: drawn in the weighted blended OIT pass.
 		bool uses_screen_texture = false; // Drawn depth-only with its own material by the refraction second layer.
+		bool color_only = false; // color_material: no other pass draws it.
+		SceneShaderForwardClustered::ShaderData::ColorSplit color_split = SceneShaderForwardClustered::ShaderData::COLOR_SPLIT_NONE; // with color_only
 	};
 
 	struct GlobalPipelineData {

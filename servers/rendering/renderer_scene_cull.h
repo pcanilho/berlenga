@@ -395,6 +395,7 @@ public:
 	virtual void scenario_bake_material(RID p_scenario, RID p_material, const AABB &p_aabb, const Transform3D &p_camera, const Projection &p_projection, RID p_framebuffer, const Rect2i &p_region);
 	virtual void scenario_bake_material_prepare(RID p_framebuffer);
 	virtual bool scenario_bake_material_is_ready(RID p_scenario, RID p_material, const AABB &p_aabb);
+	virtual Vector3 scenario_get_sun_direction(RID p_scenario);
 	virtual void scenario_set_reflection_atlas_size(RID p_scenario, int p_reflection_size, int p_reflection_count);
 	virtual bool is_scenario(RID p_scenario) const;
 	virtual RID scenario_get_environment(RID p_scenario);
@@ -425,6 +426,8 @@ public:
 		RID skeleton;
 		RID material_override;
 		RID material_overlay;
+		RID color_material; // the colour pass's own
+		RID pick_material; // picks the pixels it draws
 
 		RID mesh_instance; //only used for meshes and when skeleton/blendshapes exist
 		// Internal instances drawing the base mesh's parts (mesh_set_parts), following this one's state.
@@ -533,8 +536,7 @@ public:
 		// A MultiMesh with instance bones (rigged trees): its record writes are poses. With a vertex_motion_bound they are
 		// sway within it, as a swaying material's (_pose_sway()), not a change.
 		bool pose_records = false;
-		// Queued by pose writes alone (_instance_queue_update()): the update moves no cached shadow.
-		bool update_pose_only = false;
+		uint32_t update_causes = 0; // UpdateCause: what queued its update
 		// The frame it entered a scenario.
 		uint64_t placed_frame = 0;
 
@@ -556,7 +558,7 @@ public:
 				} break;
 				case Dependency::DEPENDENCY_CHANGED_AABB: {
 					// A MultiMesh's box follows its records: a pose's when they are sway.
-					singleton->_instance_queue_update(instance, true, false, singleton->_pose_sway(instance));
+					singleton->_instance_queue_update(instance, true, false, singleton->_pose_sway(instance) ? UPDATE_CAUSE_POSE : UPDATE_CAUSE_ANY);
 				} break;
 				case Dependency::DEPENDENCY_CHANGED_MULTIMESH_VISIBLE_INSTANCES:
 				case Dependency::DEPENDENCY_CHANGED_MATERIAL: {
@@ -566,7 +568,7 @@ public:
 					// Instance records written (with a custom AABB, nothing else tells): the instance changed,
 					// so cached shadows (still casters' layers and pages) see it move. Bone poses within the
 					// instance's vertex_motion_bound are sway instead (_shadow_caster_moving()).
-					singleton->_instance_queue_update(instance, false, false, singleton->_pose_sway(instance));
+					singleton->_instance_queue_update(instance, false, false, singleton->_pose_sway(instance) ? UPDATE_CAUSE_POSE : UPDATE_CAUSE_ANY);
 				} break;
 				case Dependency::DEPENDENCY_CHANGED_MESH_VERTICES: {
 					// Kept shadows only, as below; whatever the instance's vertex_motion_bound, for that is its material's motion.
@@ -617,6 +619,9 @@ public:
 				}
 				if (p_dependency == instance->material_overlay) {
 					singleton->instance_geometry_set_material_overlay(instance->self, RID());
+				}
+				if (p_dependency == instance->color_material || p_dependency == instance->pick_material) {
+					singleton->instance_geometry_set_color_material(instance->self, RID());
 				}
 				for (int i = 0; i < instance->materials.size(); i++) {
 					if (p_dependency == instance->materials[i]) {
@@ -695,7 +700,12 @@ public:
 	};
 
 	mutable SelfList<Instance>::List _instance_update_list;
-	void _instance_queue_update(Instance *p_instance, bool p_update_aabb, bool p_update_dependencies = false, bool p_pose = false) const;
+	enum UpdateCause {
+		UPDATE_CAUSE_ANY = 1,
+		UPDATE_CAUSE_POSE = 2, // bone poses alone: within the motion bound they move no cached shadow
+		UPDATE_CAUSE_COLOR_MATERIAL = 4, // instance_geometry_set_color_material(): no shadow draws it
+	};
+	void _instance_queue_update(Instance *p_instance, bool p_update_aabb, bool p_update_dependencies = false, UpdateCause p_cause = UPDATE_CAUSE_ANY) const;
 	_FORCE_INLINE_ static bool _pose_sway(const Instance *p_instance) { return p_instance->pose_records && p_instance->vertex_motion_bound >= 0.0f; }
 
 	struct InstanceGeometryData : public InstanceBaseData {
@@ -1355,6 +1365,7 @@ public:
 	void _rt_resolve_rest_variant_sets(PagedArray<RenderGeometryInstance *> &r_rt_instances);
 	virtual void instance_geometry_set_material_override(RID p_instance, RID p_material);
 	virtual void instance_geometry_set_material_overlay(RID p_instance, RID p_material);
+	virtual void instance_geometry_set_color_material(RID p_instance, RID p_material, RID p_pick_material = RID());
 
 	virtual void instance_geometry_set_visibility_range(RID p_instance, float p_min, float p_max, float p_min_margin, float p_max_margin, RSE::VisibilityRangeFadeMode p_fade_mode);
 

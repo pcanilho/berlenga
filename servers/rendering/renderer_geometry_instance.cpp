@@ -56,6 +56,14 @@ void RenderGeometryInstanceBase::set_material_overlay(RID p_overlay) {
 	data->dirty_dependencies = true;
 }
 
+void RenderGeometryInstanceBase::set_color_material(RID p_material, RID p_pick_material) {
+	data->color_material = p_material;
+	data->pick_material = p_pick_material;
+
+	_mark_dirty();
+	data->dirty_dependencies = true;
+}
+
 void RenderGeometryInstanceBase::set_surface_materials(const Vector<RID> &p_materials) {
 	bump_rt_generation();
 	data->surface_materials = p_materials;

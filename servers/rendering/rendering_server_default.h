@@ -349,6 +349,7 @@ public:
 	FUNC2(shader_set_code_rt, RID, const String &)
 	FUNC2(shader_set_builtin_standard_3d, RID, bool)
 	FUNC2(shader_set_path_hint, RID, const String &)
+	FUNC3(shader_set_region_gate, RID, int, const PackedStringArray &)
 	FUNC1RC(String, shader_get_code, RID)
 
 	FUNC2SC(get_shader_parameter_list, RID, List<PropertyInfo> *)
@@ -1095,6 +1096,7 @@ public:
 	FUNC2(instance_set_rt_rest_variants, RID, const TypedArray<RID> &)
 	FUNC2(instance_geometry_set_material_override, RID, RID)
 	FUNC2(instance_geometry_set_material_overlay, RID, RID)
+	FUNC3(instance_geometry_set_color_material, RID, RID, RID)
 
 	FUNC6(instance_geometry_set_visibility_range, RID, float, float, float, float, RSE::VisibilityRangeFadeMode)
 	FUNC4(instance_geometry_set_lightmap, RID, RID, const Rect2 &, int)

@@ -82,6 +82,46 @@ public:
 	void test_func_8(const Variant **p_args, int p_argcount, Callable::CallError &r_error) {}
 };
 
+// Several bases: MSVC's pointers to its methods then end in 4 bytes of padding.
+class TestSecondBase {
+public:
+	virtual ~TestSecondBase() {}
+	int second = 0;
+};
+
+class TestClassTwoBases : public Object, public TestSecondBase {
+	GDCLASS(TestClassTwoBases, Object);
+
+public:
+	void test_func_1() {}
+	void test_func_2() {}
+	int test_func_3() const { return 0; }
+};
+
+template <typename M>
+static _NO_INLINE_ Callable _callable_over_garbage(TestClassTwoBases *p_object, M p_method, uint8_t p_garbage) {
+	// The method pointer copied into bytes that held something else.
+	alignas(M) uint8_t bytes[sizeof(M)];
+	memset(bytes, p_garbage, sizeof(M));
+	M *method = new (bytes) M(p_method);
+	return callable_mp(p_object, *method);
+}
+
+TEST_CASE("[Callable] Callables to one method of a class with several bases are equal") {
+	TestClassTwoBases *object = memnew(TestClassTwoBases);
+
+	const Callable a = _callable_over_garbage(object, &TestClassTwoBases::test_func_1, 0x11);
+	const Callable b = _callable_over_garbage(object, &TestClassTwoBases::test_func_1, 0xEE);
+	CHECK(a == b);
+	CHECK_EQ(a.hash(), b.hash());
+	CHECK(a != _callable_over_garbage(object, &TestClassTwoBases::test_func_2, 0x11));
+
+	const Callable c = _callable_over_garbage(object, &TestClassTwoBases::test_func_3, 0x11);
+	CHECK(c == _callable_over_garbage(object, &TestClassTwoBases::test_func_3, 0xEE));
+
+	memdelete(object);
+}
+
 TEST_CASE("[Callable] Argument count") {
 	TestClass *my_test = memnew(TestClass);
 
