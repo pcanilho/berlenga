@@ -11,3 +11,4 @@
 - Lamps, decals and reflection probes reach the last pixel rows and columns of windows whose size is just past a multiple of 32.
 - Rigged trees with parts broken off keep them off past TreeWind3D's wind range, however small the part looks, and are posed as rarely as whole trees far away.
 - Far grass (GrassField3D's far rings and shell) no longer grows on sealed ground (roads, roofs) where the near blades leave it bare.
+- Screen-space contact shadows no longer darken leaves lit from behind: the leaf took itself for what stands in its light.
