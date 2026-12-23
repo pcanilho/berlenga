@@ -27,6 +27,7 @@ struct WorldExclusionShape {
 		TYPE_BOX,
 		TYPE_AREA, // a closed curve's polygon
 		TYPE_TRACK, // an open curve's band of width
+		TYPE_GRID, // a raster of kind bits (a WorldExclusionSource's: Landscape3D's run-time clearings)
 	};
 	uint32_t kinds = 0;
 	Type type = TYPE_BOX;
@@ -37,9 +38,23 @@ struct WorldExclusionShape {
 	real_t fade = 0.0;
 	Rect2 bounds; // world (x, z), fade included
 	ObjectID fill_target; // a WorldFill3D's field (else a keep-out)
+	// TYPE_GRID: grid_size cells of kind bits (WorldExclusion3D::Kind), cell (i, j) at to_local's (i, j); a cell keeps out
+	// the reader whose kind (grid_kind, set when read) it holds. Nearest cell, no fade.
+	Vector<uint8_t> grid;
+	Vector2i grid_size;
+	uint32_t grid_kind = 0;
 
 	// 1 inside (past the fade), 0 outside.
 	float keep_out(const Vector2 &p_xz) const;
+};
+
+// Keep-out areas that are not nodes (Landscape3D's run-time clearings, docs/ideas/landscape-runtime-edits.md): a source
+// appends its current shapes of p_kind when a system reads the registry (main thread). A source announces its changes
+// itself (WorldContracts.exclusions_changed).
+class WorldExclusionSource {
+public:
+	virtual void exclusion_shapes(uint32_t p_kind, LocalVector<WorldExclusionShape> &r_shapes) const = 0;
+	virtual ~WorldExclusionSource() {}
 };
 
 // The keep-out areas of a world, as one list for worker threads, and the fill areas (WorldFill3D) of the system that
@@ -81,6 +96,7 @@ private:
 	bool change_queued = false;
 
 	static LocalVector<WorldExclusion3D *> registry;
+	static LocalVector<WorldExclusionSource *> sources;
 
 protected:
 	void _changed();
@@ -92,6 +108,8 @@ protected:
 	static void _bind_methods();
 
 public:
+	static void register_source(WorldExclusionSource *p_source);
+	static void unregister_source(WorldExclusionSource *p_source);
 	static void read_all(uint32_t p_kind, LocalVector<WorldExclusionShape> &r_shapes, ObjectID p_reader = ObjectID(), LocalVector<WorldExclusionShape> *r_fills = nullptr);
 	virtual ObjectID get_fill_target() const { return ObjectID(); }
 

@@ -26,6 +26,7 @@
 
 #include "core/os/thread.h"
 
+#include "landscape_3d.h"
 #include "terrain_brush_3d.h"
 #include "terrain_coast.h"
 #include "terrain_deformer_3d.h"
@@ -6436,7 +6437,10 @@ real_t TerrainGenerator3D::get_water_table_depth_at(const Vector3 &p_global_posi
 	if (Math::is_nan(wt)) {
 		return NAN;
 	}
-	return _ground(p_global_position.x, p_global_position.z) - (wt - DUNE_SUMMER_DROP);
+	// From the ground as a landscape drawing this generator has it edited at run time (a crater in a slack reaches the
+	// table; Landscape3D.edit_heights).
+	const real_t edit = Landscape3D::edits_for_source_at(this, p_global_position).x;
+	return _ground(p_global_position.x, p_global_position.z) + edit - (wt - DUNE_SUMMER_DROP);
 }
 
 // The ground a river on it measures (PhysXRiver3D.base_height_source): the final ground at full resolution, so a
