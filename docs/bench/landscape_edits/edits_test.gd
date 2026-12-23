@@ -159,6 +159,7 @@ func _initialize() -> void:
 
 	land = _landscape("Land")
 	land.material = TerrainMaterial3D.new()
+	check(land.material.get_page_material(false).is_valid() and land.material.get_page_pick_material().is_valid(), "the ground's page shader and the one that picks its pixels are made")
 	var target := Node3D.new()
 	world.add_child(target)
 	land.collision_target = land.get_path_to(target)

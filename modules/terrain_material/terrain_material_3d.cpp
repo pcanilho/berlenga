@@ -4785,7 +4785,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		const bool bounce_only = bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/virtual_texture/bounce_pages_only", true));
 		const bool vt_on = bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/virtual_texture/enabled", true));
 		const bool cheap_hits = bool(ProjectSettings::get_singleton()->get_setting("rendering/pathtracing/cheap_camera_hits", true));
-		c = c.replace("TM_VT_CHEAP", vt_on && vt_driven && cheap_hits && !pages_only && !p_page_shader ? "RAY_CHEAP_HIT" : "false");
+		c = c.replace("TM_VT_CHEAP", vt_on && vt_driven && !ground_patch && cheap_hits && !pages_only && !p_page_shader ? "RAY_CHEAP_HIT" : "false");
 		// TM_FAR: past a diffuse scatter (bounce_lod) the overlays' noise, normals and glints are left out, their means
 		// kept: a sample there stands for far more ground than they span. Constant in the diffuse hit groups
 		// (rendering/pathtracing/diffuse_hit_groups), where their code goes too; mirrors keep everything.
@@ -4820,10 +4820,12 @@ TM_SC_TINT	sn = normalize(wn + dn);
 	if (p_kind == GROUND_SHADER_PICK) {
 		// Depth only, no page asked for and nothing reported: a write would keep the depth test from running first.
 		const String ask = "\t\t\tPAGE_FEEDBACK = vt_key;\n";
-		const int report = c.find("\tif (!IN_BAKE_PASS && !IN_RAY_TRACING && terrain_vt_params.w > 0.5 && terrain_vt_params2.w > 1.5 &&");
+		// The report's block, found by what it writes: its condition may change.
+		const int report_write = c.find("\t\tPAGE_FEEDBACK = tm_vt_report(");
+		const int report = report_write < 0 ? -1 : c.rfind("\n\tif (", report_write) + 1;
 		const int report_end = report < 0 ? -1 : c.find("\n\t}\n", report);
 		const String guard = "\tif (!IN_DEPTH_ONLY_PASS) {\n";
-		ERR_FAIL_COND_V(!c.contains(ask) || report_end < 0 || !c.contains(guard), String());
+		ERR_FAIL_COND_V(!c.contains(ask) || report <= 0 || report_end < 0 || !c.contains(guard), String());
 		c = c.substr(0, report) + "\tif (!tm_vt_may || tm_vt_why != 0.0) {\n\t\tdiscard; // the blend per pixel draws it\n\t}\n" + c.substr(report_end + 4);
 		c = c.replace(ask, "").replace(guard, "\tif (true) {\n");
 	}
@@ -5705,7 +5707,12 @@ MAT_SETTER_CODE(bool, grass_tint_enabled)
 void TerrainMaterial3D::set_vt_driven(bool p_driven) {
 	if (vt_driven != p_driven) {
 		vt_driven = p_driven;
-		update_shader();
+		if (get_shader() == shader) {
+			update_shader();
+		} else {
+			// A copy still on its source's shader: one of its own if it needs one, once whoever made it is done with it.
+			callable_mp(this, &TerrainMaterial3D::_keep_own_shader).call_deferred();
+		}
 	}
 }
 
@@ -5756,8 +5763,12 @@ RID TerrainMaterial3D::get_page_pick_material() {
 		return RID();
 	}
 	if (pick_material.is_null()) {
+		const String code = _generate_shader_code(GROUND_SHADER_PICK);
+		if (code.is_empty()) {
+			return RID(); // the ground is drawn whole, as without the split
+		}
 		pick_shader.instantiate();
-		pick_shader->set_code(_generate_shader_code(GROUND_SHADER_PICK));
+		pick_shader->set_code(code);
 		pick_material.instantiate();
 		pick_material->set_shader(pick_shader);
 		for (const KeyValue<StringName, Variant> &kv : _get_shader_parameters()) {

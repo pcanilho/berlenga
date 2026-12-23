@@ -4511,6 +4511,10 @@ void GroundSurface3D::_update_patch_material() {
 		const Vector3 sc = bm->get_uv1_scale();
 		bm->set_uv1_offset(patch_uv_offset + Vector3(Math::fposmod(float(center.x * sc.x), 1.0f), Math::fposmod(float(center.y * sc.y), 1.0f), 0.0f));
 	} else if (ShaderMaterial *sm = Object::cast_to<ShaderMaterial>(patch_material.ptr())) {
+		// Not a stored property, so the copy lacks it: with it, light bounces on the patch read the landscape's pages too.
+		if (src->has_method("is_vt_driven")) {
+			sm->call("set_vt_driven", src->call("is_vt_driven"));
+		}
 		sm->set_shader_parameter("ground_deform_patch", true);
 	}
 	if (mesh_instance) {
