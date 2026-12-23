@@ -94,6 +94,30 @@ Software Vulkan (lavapipe, no reordering), a room with two lamps, the sun, a sky
 - The panes hidden for 10 frames: the first frame back is 17% off the settled light, as any settled frame is, and was 39%
   off when the grid stopped at once.
 
+## Old light: the cells age
+
+A cell of the radiance cache kept its mean of 64 samples however long ago they came, so after a lamp went out its light
+stayed, on glass and also in the path tracer's own bounces, which read the same cells. The cache's resolve now ages every
+cell (raytracing_radiance_cache_inc.glsl): the sample count decays by 1/64 a frame, a cell unwritten for 32 frames is no
+longer read (both as SHaRC 1.8's frame limits), and a short mean beside the long one tells when the light changed (the
+multiscale mean estimator of surfel GI, Halen et al. 2021), which makes the long mean forget.
+
+- Cells at a 1280x720 trace's sample rate, light left 28 and 44 frames after the lamps go off: 55% and 42% before, 31% and
+  20% now. Nothing moving: the same mean, frame to frame noise of a cell 2.9% (2.4% before), 0.5% of cells unread, as
+  before.
+- A door shut on a room lit through it, light left after 12, 20 and 30 frames. Panes: 25%, 12%, 4.5% with the grid
+  shading its own hits (before the cache), 30%, 15%, 5.5% now. Opaque surfaces: 16%, 10%, 7% before, 9%, 4%, 2% now.
+- A dark tunnel sliding over the room at 15 m/s: the panes fade alike with the cache off, with the old rule and with this.
+- The grid's rays no longer count as training rays (they record nothing), and are diffuse bounces, so a hit they shade
+  takes `light_indirect_energy`. Bias against the 8 bounce reference +0.35% before, -0.37% after, both inside the 4% that
+  means of 200 updates wander.
+
+- A cell needs about one sample every 7 frames to stay readable. A gorge 2 km long traced at 1920x1080, first bounces after
+  30 frames: 5.7% shade their hit against 4.6% with the old rule, 49% end in the cache, 45% leave to the sky. The ray
+  traced GI tier trains with about an eighth of the samples, so its cells live 8 times longer.
+
+Not measured: the 4090's cost, and the ray traced GI tier's share of unread cells.
+
 ## Glass showed the grid (23 Dec 2026)
 
 RTX 4090 stills: the windows of a lit carriage at night, seen from inside, had soft blotches a cell or more wide. In a small

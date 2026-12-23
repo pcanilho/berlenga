@@ -523,8 +523,9 @@ void plight_bounce(uint p_thread, mat4 p_inv_view, uint p_frame) {
 	ps.radiance = vec3(0.0);
 	ps.throughput = vec3(1.0);
 	// A bounce ray's hit, not a camera ray's: it ends in the radiance cache where that knows the surface, before the
-	// material runs. bsdf_pdf 0: nothing here samples emissive surfaces or the sky, so what the ray finds counts in full.
-	ps.packed_bounces_flags = pack_bounces(1u, 0u) | NON_SINGULAR_PATH_FLAG | LAST_BOUNCE_DIFFUSE_FLAG;
+	// material runs. A diffuse bounce, as most of what the cells learnt, so that a hit it shades takes the lights' and
+	// materials' indirect energy too. bsdf_pdf 0: nothing here samples emissive surfaces or the sky, so what the ray finds counts in full.
+	ps.packed_bounces_flags = pack_bounces(1u, 1u) | NON_SINGULAR_PATH_FLAG | LAST_BOUNCE_DIFFUSE_FLAG;
 	ps.offset_normal = vec3(0.0, 0.0, 1.0);
 	ps.next_ray_dir = dir;
 	ps.rng_state = init_rng(RT_LAUNCH_ID.xy, p_frame, 1237u);
@@ -1734,7 +1735,7 @@ float rt_hgi_roughness(float p_w) {
 // cache's resolve and the light visibility memory's fold, as main()'s RT_LAUNCH_RC_RESOLVE dispatch does.
 void rt_hgi_fold_last_frame(uint p_thread, uint p_threads) {
 	if (rt_rc_enabled()) {
-		rt_rc_resolve(p_thread, p_threads);
+		rt_rc_resolve(p_thread, p_threads, RT_RC_HGI_SLOWER);
 	}
 	lights_vis_fold(p_thread, p_threads);
 }
@@ -1935,7 +1936,7 @@ void main() {
 	// The radiance cache's resolve, its own dispatch before the trace (render_forward_clustered_pt.cpp).
 	if (rt_launch_band.sample_end == RT_LAUNCH_RC_RESOLVE) {
 		if (rt_rc_enabled()) {
-			rt_rc_resolve(RT_LAUNCH_ID.y * RT_LAUNCH_SIZE.x + RT_LAUNCH_ID.x, RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y);
+			rt_rc_resolve(RT_LAUNCH_ID.y * RT_LAUNCH_SIZE.x + RT_LAUNCH_ID.x, RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y, 1.0);
 		}
 		lights_vis_fold(RT_LAUNCH_ID.y * RT_LAUNCH_SIZE.x + RT_LAUNCH_ID.x, RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y);
 		return;
