@@ -66,6 +66,12 @@ public:
 		SETUP_PARTS_REFRESH, // MultiMesh mesh parts refresh
 		SETUP_PARTICLE_COLLIDERS,
 		SETUP_CANVAS,
+		// Shadow maps on the render thread, after the scene cull listed their casters (part of DRAW_VIEWPORTS).
+		SHADOW_LIST, // each view's surfaces listed, with their levels of detail
+		SHADOW_SORT,
+		SHADOW_INSTANCES, // instance data written, equal neighbours joined into instanced draws
+		SHADOW_SETS, // cull jobs sent, instance buffers flushed, a uniform set per pass
+		SHADOW_RECORD, // draws recorded into the RenderingDevice's lists
 		PART_MAX,
 	};
 
@@ -85,6 +91,9 @@ public:
 		MULTIMESH_AABB_REBUILDS,
 		MULTIMESH_AABB_INSTANCES, // instances read by those rebuilds
 		SKELETONS_UPDATED,
+		SHADOW_PASSES, // render passes of shadow maps
+		SHADOW_ELEMENTS, // surfaces listed in them, one per view each is in
+		SHADOW_DRAWS, // draws they were joined into
 		COUNT_MAX,
 	};
 
