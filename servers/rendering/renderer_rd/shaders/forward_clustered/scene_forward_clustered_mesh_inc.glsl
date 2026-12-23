@@ -311,6 +311,9 @@ layout(triangles, max_vertices = MESH_MAX_VERTICES, max_primitives = MESH_MAX_TR
 
 // Vertex built-ins the vertex code writes or reads (ShaderRD renames them in this stage).
 vec4 mesh_gl_position;
+// As the vertex path's gl_Position (scene_forward_clustered.glsl VS_INVARIANT_POSITION). On its own line: glslang gives a
+// global declared "precise vec4 x;" no storage class and makes it a local of one function, invalid SPIR-V in the others.
+precise mesh_gl_position;
 float mesh_gl_point_size;
 uint mesh_vertex_index;
 uint mesh_instance_offset;

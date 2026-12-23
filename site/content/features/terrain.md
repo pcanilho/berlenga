@@ -203,3 +203,5 @@ Prints, ruts, mud, frozen ground and sand: [Prints, mud and sand]({{< relref "gr
 - **Collision on drawn relief** (`Landscape3D.collision_relief`, `collision_relief_radius`): near the player, ground collision follows the drawn ledges, slumps and grazing steps, so feet and wheels stand on them.
 
 - **Terrain deformation** (`TerrainDeformer3D`, `TerrainBrush3D`): non-destructive height brushes (rivers, craters, plots) over Terrain3D or a height map; moving a brush restores the ground.
+- **Run-time edits** (`Landscape3D.edit_heights`, `add_crater`, `clear_edits`, `height_edits`): craters and trenches cut into the drawn ground while the game runs and are saved with the scene; collision, paths, rocks and plants follow. A crater takes the bowl, lip and ejecta of a surface burst, with turned soil and scorch on the ground.
+- **Edits other systems follow** (`WorldGround.ground_edited`): snow, weather, ground puddles, lakes and rivers read again only the edited area. Snow over a crater is thrown out or buried, a crater on a stream fills to its sill, and drifts fill the bowl over later storms.

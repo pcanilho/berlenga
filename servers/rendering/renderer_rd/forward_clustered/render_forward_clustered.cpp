@@ -4195,6 +4195,11 @@ bool RenderForwardClustered::_pages_wanted(GeometryInstanceSurfaceDataCache *p_s
 			(p_surface->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) || (p_surface->shader && p_surface->shader->uses_point_size)) {
 		return false;
 	}
+	if (p_surface->shader && p_surface->shader->uses_vertex && !RendererRD::MeshStorage::get_singleton()->mesh_surface_cluster_lod_holds(p_surface->surface)) {
+		// Its shape is the shader's: no coarser group can stand in for it, even while its pages load, so it draws from its
+		// buffers.
+		return false;
+	}
 	return page_raster->prepare_table(p_surface->surface);
 }
 
@@ -4213,7 +4218,7 @@ float RenderForwardClustered::_mesh_declared_reach(RID p_mesh) {
 uint32_t RenderForwardClustered::_pages_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_cull_command, uint32_t p_cull_bands) {
 	const GeometryInstanceForwardClustered *inst = p_surface->owner;
 	if (!(inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH)) {
-		return page_raster->add_job(p_surface->surface, inst->transform);
+		return page_raster->add_job(p_surface->surface, inst->transform, inst->lod_bias);
 	}
 	// A MultiMesh's copies: the records its cull job keeps in this view (docs/ideas/cluster-blas-main.md, "Paged
 	// MultiMesh copies"), as _mm_cull_visible_list() gives them; 3D records of one view only.
@@ -4239,7 +4244,7 @@ uint32_t RenderForwardClustered::_pages_element(GeometryInstanceSurfaceDataCache
 	source.base = cj.base;
 	source.stride = cj.stride;
 	page_raster->set_multimesh_buffers(list.list_buffer, list.counter_buffer);
-	return page_raster->add_job(p_surface->surface, inst->transform, &source);
+	return page_raster->add_job(p_surface->surface, inst->transform, inst->lod_bias, &source);
 }
 
 void RenderForwardClustered::_pages_dispatch() {
@@ -4452,10 +4457,11 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		// a plant past its rest box, and a cut that is too tight shows as a plant or shadow popping at the view's edge.
 		// A mesh part's: its part records' box in the record's space, grown by the scale its thinning gives the kept
 		// records at the job's deepest band (MeshStorage::multimesh_get_thinned_aabb()).
-		const AABB aabb = parts ? mesh_storage->multimesh_get_thinned_aabb(inst->assembly_part, inst->assembly >> ASSEMBLY_THIN_SHIFT, RendererRD::MeshStorage::parts_thin_level(_mm_band_lod(p_lod_index, bands > 1 ? band_skip : 0, bands - 1), mesh_storage->mesh_surface_get_shadow_only_lod_count(lod_surface))) : mesh_storage->mesh_get_aabb(layout.mesh, RID());
+		AABB aabb = parts ? mesh_storage->multimesh_get_thinned_aabb(inst->assembly_part, inst->assembly >> ASSEMBLY_THIN_SHIFT, RendererRD::MeshStorage::parts_thin_level(_mm_band_lod(p_lod_index, bands > 1 ? band_skip : 0, bands - 1), mesh_storage->mesh_surface_get_shadow_only_lod_count(lod_surface))) : mesh_storage->mesh_get_aabb(layout.mesh, RID());
 		// A declared vertex_motion_bound is the most the material moves a vertex (as UE's
 		// MaxWorldPositionOffsetDisplacement grows the bounds its shadow and instance culling test): never less than it.
 		const float margin = MAX(0.33f * float(aabb.get_longest_axis_size()), inst->motion_bound);
+		aabb.grow_by(layout.motion_margin); // A baked pose's reach, in the record's space: scaled with it.
 		job.aabb_position[0] = aabb.position.x;
 		job.aabb_position[1] = aabb.position.y;
 		job.aabb_position[2] = aabb.position.z;
@@ -4714,8 +4720,9 @@ uint32_t RenderForwardClustered::_mm_cull_multi_view_job(GeometryInstanceSurface
 
 	MultiMeshCull::Job job = {};
 	RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->transform, job.node);
-	const AABB aabb = mesh_storage->mesh_get_aabb(layout.mesh, RID());
+	AABB aabb = mesh_storage->mesh_get_aabb(layout.mesh, RID());
 	const float margin = MAX(0.33f * float(aabb.get_longest_axis_size()), inst->motion_bound); // as _mm_cull_element()
+	aabb.grow_by(layout.motion_margin); // A baked pose's reach, in the record's space: scaled with it.
 	job.aabb_position[0] = aabb.position.x;
 	job.aabb_position[1] = aabb.position.y;
 	job.aabb_position[2] = aabb.position.z;
@@ -4781,6 +4788,9 @@ uint32_t RenderForwardClustered::_mm_cluster_element(GeometryInstanceSurfaceData
 	if (p_surface->owner->assembly & ASSEMBLY_PART_COUNT_MASK) {
 		return 0; // A mesh part under the records draws by its records x part records (_mm_cull_element()).
 	}
+	if ((p_surface->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) && inst->trail_steps > 1) {
+		return 0; // Instance bones skin the vertices past their clusters' rest bounds and cones: the records draw whole.
+	}
 	if (multimesh && c.jobs[p_instance_job].views != 0) {
 		return 0; // A multi-view job's lists interleave its views: its records draw whole (single-pass cascades).
 	}
@@ -4834,7 +4844,8 @@ uint32_t RenderForwardClustered::_mm_cluster_element(GeometryInstanceSurfaceData
 	job.displacement = MAX(0.0f, _mesh_declared_reach(moved_mesh));
 	job.instance_job = multimesh ? p_instance_job : 0xFFFFFFFF;
 	job.record_count = record_count;
-	job.lod_threshold = c.view_dag_threshold / MAX(inst->lod_bias, 1e-4f); // A bias over 1 asks for finer detail.
+	// A bias over 1 asks for finer detail; 0 draws the original triangles, where the shader makes the shape.
+	job.lod_threshold = !moves || mesh_storage->mesh_surface_cluster_lod_holds(p_surface->surface) ? c.view_dag_threshold / MAX(inst->lod_bias, 1e-4f) : 0.0f;
 	job.lod_floor = c.view_dag_floor;
 	job.lod_eye[0] = c.view_eye.x;
 	job.lod_eye[1] = c.view_eye.y;
@@ -5751,11 +5762,11 @@ void RenderForwardClustered::_dynamic_render_size_hold(Ref<RenderSceneBuffersRD>
 		reason = p_reason;
 	}
 	static const char *last_reason = nullptr;
-	if (reason && reason != last_reason && p_render_buffers->get_render_size() != p_render_buffers->get_internal_size()) {
-		print_verbose(vformat("DYNRES held at the internal size: %s (docs/ideas/dynamic-resolution.md).", reason));
-		if (OS::get_singleton()->get_environment("BERLENGA_DYNRES_LOG") == "1" || !OS::get_singleton()->get_environment("BERLENGA_DYNRES_FORCE").is_empty()) {
-			print_line(vformat("DYNRES held at the internal size: %s.", reason));
-		}
+	// Said once per reason whenever dynamic resolution is on, not only after a scale change: a feature that holds the
+	// frame from its first frame otherwise left no line at all (22 Dec valley A/B: no DYNRES line, scale never moved).
+	const bool dynres_on = GLOBAL_GET_CACHED(bool, "rendering/scaling_3d/dynamic_resolution") || p_render_buffers->get_render_size() != p_render_buffers->get_internal_size();
+	if (reason && reason != last_reason && dynres_on) {
+		print_line(vformat("DYNRES held at the internal size: %s (docs/ideas/dynamic-resolution.md).", reason));
 	}
 	last_reason = reason;
 	p_render_buffers->set_dynamic_render_size_blocked(reason != nullptr);

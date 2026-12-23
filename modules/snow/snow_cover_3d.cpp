@@ -37,6 +37,7 @@
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
+#include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/os/os.h"
 
@@ -280,6 +281,10 @@ void SnowCover3D::_allocate() {
 	_finish_sx(true);
 	const int nn = resolution * resolution;
 	cell_ground.resize(nn);
+	cell_edit.resize(nn);
+	cell_edit.fill(0.0f);
+	cell_edge.resize(nn);
+	cell_edge.fill(EDGE_NONE);
 	cell_swe.resize(nn);
 	cell_liquid.resize(nn);
 	cell_density.resize(nn);
@@ -378,6 +383,7 @@ void SnowCover3D::_sample_heights(int p_from_row, int p_to_row, const Vector<uin
 	const int n = resolution;
 	const GroundQuery q = _ground_query();
 	const float cs = _cell_size();
+	const WorldGround *wg = WorldContracts::ground();
 	for (int z = p_from_row; z < p_to_row; z++) {
 		for (int x = 0; x < n; x++) {
 			const int i = z * n + x;
@@ -423,6 +429,9 @@ void SnowCover3D::_sample_heights(int p_from_row, int p_to_row, const Vector<uin
 			// With no height source the ground is a downward ray on the collision mask: whatever it hit may be a roof.
 			cell_shelter.write[i] = q.has_source() ? shelter : 1.0f;
 			cell_ground.write[i] = Math::is_finite(h) ? h : q.y0;
+			if (cell_edit.size() == n * n) {
+				cell_edit.write[i] = wg ? wg->edit_at(at) : 0.0f;
+			}
 		}
 	}
 	steep_dirty = true;
@@ -460,7 +469,7 @@ void SnowCover3D::_shift(Vector2i p_new_origin) {
 	const Vector2i d = p_new_origin - origin_cell;
 	// The pack is history: cells that stay keep theirs. Cells entering the square take the world tier's pack
 	// where there is one, else the state of the nearest cell that was inside it.
-	Vector<float> *fields[] = { &cell_ground, &cell_shelter, &cell_swe, &cell_liquid, &cell_density, &cell_albedo, &cell_runoff, &cell_sx, &cell_new_depth, &cell_canopy, &cell_recess, &cell_canopy_load, &cell_crust, &cell_crust_cycles, &cell_crust_burial, &cell_crust_wet, &cell_hoar, &cell_hoar_layer, &cell_hoar_burial, &cell_hoar_age, &cell_cups, &cell_seal, &cell_slush, &cell_packed, &cell_glaze, &cell_wind_slab, &cell_slab_cover, &cell_depth_hoar, &cell_sas_x, &cell_sas_z, &cell_sun_dose, &cell_climate_precip, &cell_water, &cell_ice, &cell_white_ice, &cell_lap, &cell_lap_deep, &cell_lap_cover, &cell_lap_in, &cell_salt_pack, &cell_salt_seen };
+	Vector<float> *fields[] = { &cell_ground, &cell_edit, &cell_edge, &cell_shelter, &cell_swe, &cell_liquid, &cell_density, &cell_albedo, &cell_runoff, &cell_sx, &cell_new_depth, &cell_canopy, &cell_recess, &cell_canopy_load, &cell_crust, &cell_crust_cycles, &cell_crust_burial, &cell_crust_wet, &cell_hoar, &cell_hoar_layer, &cell_hoar_burial, &cell_hoar_age, &cell_cups, &cell_seal, &cell_slush, &cell_packed, &cell_glaze, &cell_wind_slab, &cell_slab_cover, &cell_depth_hoar, &cell_sas_x, &cell_sas_z, &cell_sun_dose, &cell_climate_precip, &cell_water, &cell_ice, &cell_white_ice, &cell_lap, &cell_lap_deep, &cell_lap_cover, &cell_lap_in, &cell_salt_pack, &cell_salt_seen };
 	Vector<uint8_t> fresh;
 	fresh.resize(n * n);
 	for (Vector<float> *f : fields) {
@@ -502,6 +511,14 @@ void SnowCover3D::_shift(Vector2i p_new_origin) {
 					layer_liq.write[i * L + k] = ol[j * L + k];
 					layer_kind.write[i * L + k] = ok[j * L + k];
 				}
+			}
+		}
+	}
+	if (cell_edge.size() == n * n) {
+		// No bared edge is known in cells coming in.
+		for (int i = 0; i < n * n; i++) {
+			if (fresh[i]) {
+				cell_edge.write[i] = EDGE_NONE;
 			}
 		}
 	}
@@ -2918,6 +2935,7 @@ void SnowCover3D::_publish_cells() {
 		return; // a climate bake: read by nobody until it is done
 	}
 	pub.swe = cell_swe;
+	pub.edge = cell_edge;
 	pub.liquid = cell_liquid;
 	pub.density = cell_density;
 	pub.albedo = cell_albedo;
@@ -3043,6 +3061,7 @@ void SnowCover3D::_build_upload() {
 	Vector<uint8_t> bytes;
 	bytes.resize(n * n * 8);
 	uint16_t *w = reinterpret_cast<uint16_t *>(bytes.ptrw());
+	const float *edge = cell_edge.size() == n * n ? cell_edge.ptr() : nullptr;
 	for (int i = 0; i < n * n; i++) {
 		const float swe = cell_swe[i];
 		const float depth = swe > SWE_MIN ? swe / cell_density[i] : 0.0f;
@@ -3053,7 +3072,8 @@ void SnowCover3D::_build_upload() {
 			// Over 1: the share of the pack's depth that is slush (saturated from the base up).
 			wet = 1.0f + CLAMP(slush_height(swe, cell_liquid[i], cell_density[i], sl) / depth, 0.0f, 1.0f);
 		}
-		w[i * 4 + 0] = Math::make_half_float(depth);
+		// Signed near an edge an edit bared (drawn_depth): the materials read its positive part.
+		w[i * 4 + 0] = Math::make_half_float(edge ? drawn_depth(cell_swe.ptr(), cell_density.ptr(), edge, n, i % n, i / n) : depth);
 		w[i * 4 + 1] = Math::make_half_float(pub.albedo.size() == n * n ? pub.albedo[i] : cell_albedo[i]);
 		w[i * 4 + 2] = Math::make_half_float(wet);
 		w[i * 4 + 3] = Math::make_half_float(cell_density[i] / 1000.0f);
@@ -4544,6 +4564,7 @@ void SnowCover3D::clear() {
 		f->fill(0.0f);
 	}
 	layer_n.fill(0);
+	cell_edge.fill(EDGE_NONE);
 	_upload();
 }
 
@@ -4735,6 +4756,217 @@ void SnowCover3D::refresh_heights() {
 	}
 }
 
+void SnowCover3D::_clear_cell_pack(int p_i) {
+	const int nn = resolution * resolution;
+	cell_swe.write[p_i] = 0.0f;
+	cell_liquid.write[p_i] = 0.0f;
+	cell_density.write[p_i] = 100.0f;
+	cell_albedo.write[p_i] = ALBEDO_FRESH;
+	for (Vector<float> *f : { &cell_new_depth, &cell_crust, &cell_crust_cycles, &cell_crust_burial, &cell_crust_wet, &cell_hoar, &cell_hoar_layer, &cell_hoar_burial, &cell_hoar_age, &cell_cups, &cell_slush, &cell_packed, &cell_glaze, &cell_wind_slab, &cell_slab_cover, &cell_depth_hoar, &cell_sas_x, &cell_sas_z, &cell_lap, &cell_lap_deep, &cell_lap_cover, &cell_lap_in }) {
+		if (f->size() == nn) {
+			f->write[p_i] = 0.0f;
+		}
+	}
+	if (layer_n.size() == nn) {
+		layer_n.write[p_i] = 0;
+	}
+}
+
+float SnowCover3D::drawn_depth(const float *p_swe, const float *p_density, const float *p_edge, int p_n, int p_x, int p_z) {
+	auto depth_of = [&](int i) { return p_swe[i] > SWE_MIN ? p_swe[i] / MAX(p_density[i], 30.0f) : 0.0f; };
+	const int i = p_z * p_n + p_x;
+	const float depth = depth_of(i);
+	if (!p_edge) {
+		return depth;
+	}
+	const float e = p_edge[i];
+	// Only an edge that still parts pack from bare ground: snow fallen since on the bared side, or the pack's
+	// melt-out on the other, leaves the field continuous and the depth its own.
+	if (depth > 0.0f ? (e <= 0.0f || e >= 1.0f) : (e >= 0.0f || e <= -EDGE_NONE)) {
+		return depth;
+	}
+	// The slope across the edge: the deepest pack within 3 cells, a cell's distance.
+	float near = 0.0f;
+	for (int z = MAX(p_z - 3, 0); z <= MIN(p_z + 3, p_n - 1); z++) {
+		for (int x = MAX(p_x - 3, 0); x <= MIN(p_x + 3, p_n - 1); x++) {
+			near = MAX(near, depth_of(z * p_n + x));
+		}
+	}
+	return depth > 0.0f ? MIN(depth, near * e) : near * e;
+}
+
+// The ground an edit bared, and the edge of it at sub-cell precision (docs/ideas/snow.md, "Edges between cells").
+// Dug ground (the edit lowered it by over BARE_DUG) has lost its pack; raised ground buried it where the spoil
+// stands over BARE_BURY, the depth soil hides what lies under it. The edge's signed distance is found from the
+// criterion sampled finer than the cells (Green 2007: a distance field from a higher resolution mask), bilinear
+// between cell centres at 8 x 8 points a cell: its zero crossings are placed along each sample row and column by
+// linear interpolation, and each cell takes the distance to the nearest. That distance is then smoothed over the
+// cells as the materials' cubic B-spline smooths (weights 1/6, 4/6, 1/6): at a spoil's thin outer reach the edit
+// layer's own lattice (its bilinear steps) draws kinks into the criterion's edge, and a distance field, linear
+// across the edge, keeps its place under that smoothing where the raw criterion (steep inside, flat outside)
+// would be dragged outward. The cells the smoothed distance puts on the bare side are cleared, and the region
+// joins any bared before (their union: the smaller signed distance). Returns the cells cleared.
+int SnowCover3D::_bare_from_edit(const Vector<float> &p_before, int p_x0, int p_x1, int p_z0, int p_z1) {
+	const int n = resolution;
+	if (cell_edge.size() != n * n) {
+		cell_edge.resize(n * n);
+		cell_edge.fill(EDGE_NONE);
+	}
+	const int R = int(EDGE_NONE);
+	const int ex0 = MAX(p_x0 - R, 0), ex1 = MIN(p_x1 + R, n - 1);
+	const int ez0 = MAX(p_z0 - R, 0), ez1 = MIN(p_z1 + R, n - 1);
+	const int W = ex1 - ex0 + 1, H = ez1 - ez0 + 1;
+	if (W < 2 || H < 2) {
+		return 0;
+	}
+	const bool roofs = _ground_query().has_source(); // without a source every cell is marked as maybe under a roof
+	// Cells the edit cannot bare: under a roof's or ice's cover (shelter, not the ground that moved), or outside
+	// the edit (not re-read).
+	LocalVector<uint8_t> keep;
+	keep.resize(W * H);
+	// The criterion, over 0 where the edit bares the ground.
+	LocalVector<float> psi;
+	psi.resize(W * H);
+	bool any = false;
+	for (int z = 0; z < H; z++) {
+		for (int x = 0; x < W; x++) {
+			const int gx = x + ex0, gz = z + ez0;
+			const int i = gz * n + gx;
+			keep[z * W + x] = (roofs && cell_shelter.size() == n * n && cell_shelter[i] > 0.0f) || gx < p_x0 || gx > p_x1 || gz < p_z0 || gz > p_z1;
+			const float d = cell_edit[i] - p_before[i];
+			const float v = keep[z * W + x] ? -BARE_DUG : (d < 0.0f ? -d - BARE_DUG : d - BARE_BURY);
+			psi[z * W + x] = v;
+			any = any || v > 0.0f;
+		}
+	}
+	if (!any) {
+		return 0;
+	}
+	// The fine samples, in cell-centre coordinates (cell x spans x - 0.5 to x + 0.5).
+	const int S = 8;
+	const int FW = (W - 1) * S + 1, FH = (H - 1) * S + 1;
+	LocalVector<float> f;
+	f.resize(FW * FH);
+	for (int b = 0; b < FH; b++) {
+		const int cz = MIN(b / S, H - 2);
+		const float tz = float(b - cz * S) / S;
+		for (int a = 0; a < FW; a++) {
+			const int cx = MIN(a / S, W - 2);
+			const float tx = float(a - cx * S) / S;
+			const float *p = psi.ptr() + cz * W + cx;
+			f[b * FW + a] = Math::lerp(Math::lerp(p[0], p[1], tx), Math::lerp(p[W], p[W + 1], tx), tz);
+		}
+	}
+	// The crossings, bucketed by the cell they fall in.
+	LocalVector<LocalVector<Vector2>> cross;
+	cross.resize(W * H);
+	auto add = [&](float p_x, float p_z) {
+		const int cx = CLAMP(int(Math::round(p_x)), 0, W - 1), cz = CLAMP(int(Math::round(p_z)), 0, H - 1);
+		cross[cz * W + cx].push_back(Vector2(p_x, p_z));
+	};
+	for (int b = 0; b < FH; b++) {
+		for (int a = 0; a < FW; a++) {
+			const float v = f[b * FW + a];
+			if (a + 1 < FW) {
+				const float u = f[b * FW + a + 1];
+				if ((v > 0.0f) != (u > 0.0f)) {
+					add((a + v / (v - u)) / S, float(b) / S);
+				}
+			}
+			if (b + 1 < FH) {
+				const float u = f[(b + 1) * FW + a];
+				if ((v > 0.0f) != (u > 0.0f)) {
+					add(float(a) / S, (b + v / (v - u)) / S);
+				}
+			}
+		}
+	}
+	LocalVector<float> dist;
+	dist.resize(W * H);
+	for (int z = 0; z < H; z++) {
+		for (int x = 0; x < W; x++) {
+			float d2 = EDGE_NONE * EDGE_NONE;
+			for (int bz = MAX(z - R, 0); bz <= MIN(z + R, H - 1); bz++) {
+				for (int bx = MAX(x - R, 0); bx <= MIN(x + R, W - 1); bx++) {
+					for (const Vector2 &c : cross[bz * W + bx]) {
+						d2 = MIN(d2, (c - Vector2(x, z)).length_squared());
+					}
+				}
+			}
+			dist[z * W + x] = psi[z * W + x] > 0.0f ? -Math::sqrt(d2) : Math::sqrt(d2);
+		}
+	}
+	// Smoothed along x, then z (the window's edge cells repeat outward).
+	LocalVector<float> row;
+	row.resize(W * H);
+	for (int z = 0; z < H; z++) {
+		for (int x = 0; x < W; x++) {
+			const float *r = dist.ptr() + z * W;
+			row[z * W + x] = (r[MAX(x - 1, 0)] + 4.0f * r[x] + r[MIN(x + 1, W - 1)]) / 6.0f;
+		}
+	}
+	int cleared = 0;
+	for (int z = 0; z < H; z++) {
+		for (int x = 0; x < W; x++) {
+			float e = (row[MAX(z - 1, 0) * W + x] + 4.0f * row[z * W + x] + row[MIN(z + 1, H - 1) * W + x]) / 6.0f;
+			if (keep[z * W + x]) {
+				e = MAX(e, 0.0f);
+			}
+			const int i = (z + ez0) * n + x + ex0;
+			if (e < 0.0f) {
+				_clear_cell_pack(i);
+				cleared++;
+			}
+			cell_edge.write[i] = MIN(cell_edge[i], e);
+		}
+	}
+	return cleared;
+}
+
+// A crater or trench made at run time (Landscape3D.edit_heights through WorldGround.ground_edited). The cells over
+// it read their ground again (the ground query carries the edit layer). Where the ground moved the pack went with
+// the soil: thrown out of the bowl, or buried under the lip and ejecta, which land on the snow (winter shelling
+// leaves the bowl bare inside a dark ring of thrown soil, white snow past it): _bare_from_edit. Sx is baked again
+// from the new ground, so drift fills the bowl over the next storms.
+void SnowCover3D::_on_ground_edited(const Rect2 &p_area) {
+	const int n = resolution;
+	if (owner || !origin_valid || cell_ground.size() != n * n || cell_swe.size() != n * n) {
+		return;
+	}
+	const float cs = _cell_size();
+	const int x0 = MAX(int(Math::floor(p_area.position.x / cs)) - origin_cell.x, 0);
+	const int x1 = MIN(int(Math::floor(p_area.get_end().x / cs)) - origin_cell.x, n - 1);
+	const int z0 = MAX(int(Math::floor(p_area.position.y / cs)) - origin_cell.y, 0);
+	const int z1 = MIN(int(Math::floor(p_area.get_end().y / cs)) - origin_cell.y, n - 1);
+	if (x0 > x1 || z0 > z1) {
+		return;
+	}
+	_finish_background(true);
+	_finish_sx(true);
+	Vector<uint8_t> only;
+	only.resize(n * n);
+	only.fill(0);
+	for (int z = z0; z <= z1; z++) {
+		for (int x = x0; x <= x1; x++) {
+			only.write[z * n + x] = 1;
+		}
+	}
+	// What the edit layer held under each cell when its ground was last read: the edit moved the ground by the
+	// difference (a re-read of unedited ground can differ by more than a millimetre from a coarser first read).
+	if (cell_edit.size() != n * n) {
+		cell_edit.resize(n * n);
+		cell_edit.fill(0.0f);
+	}
+	const Vector<float> before = cell_edit;
+	_sample_heights(z0, z1 + 1, &only);
+	ground_edit_cells += _bare_from_edit(before, x0, x1, z0, z1);
+	sx_valid = false;
+	last_step_hours = 0.0f;
+	update_count++;
+	_publish_cells();
+	_upload();
+}
+
 // ---------------------------------------------------------------------------------------------------------
 // Queries
 
@@ -4801,9 +5033,7 @@ float SnowCover3D::get_surface_depth_at(Vector3 p_position) const {
 	for (int j = 0; j < 4; j++) {
 		for (int i = 0; i < 4; i++) {
 			const int x = CLAMP(bx + i - 1, 0, n - 1), z = CLAMP(bz + j - 1, 0, n - 1);
-			const int c = z * n + x;
-			const float swe = pub.swe[c];
-			const float v = swe > SWE_MIN ? swe / MAX(pub.density[c], 30.0f) : 0.0f;
+			const float v = MAX(drawn_depth(pub.swe.ptr(), pub.density.ptr(), pub.edge.size() == n * n ? pub.edge.ptr() : nullptr, n, x, z), 0.0f);
 			sum += v * wx[i] * wz[j];
 			if (i >= 1 && i <= 2 && j >= 1 && j <= 2) {
 				lo = MIN(lo, v);
@@ -5402,6 +5632,12 @@ void SnowCover3D::_notification(int p_what) {
 			active = this;
 			if (!owner) {
 				WorldContracts::register_snow(this);
+				if (WorldGround *g = WorldContracts::ground()) {
+					const Callable cb = callable_mp(this, &SnowCover3D::_on_ground_edited);
+					if (!g->is_connected(SNAME("ground_edited"), cb)) {
+						g->connect(SNAME("ground_edited"), cb);
+					}
+				}
 			}
 			if (cell_swe.size() != resolution * resolution) {
 				_allocate();
@@ -5437,6 +5673,12 @@ void SnowCover3D::_notification(int p_what) {
 		case NOTIFICATION_EXIT_TREE: {
 			_finish_background(true);
 			WorldContracts::unregister_snow(this);
+			if (WorldGround *g = WorldContracts::ground()) {
+				const Callable cb = callable_mp(this, &SnowCover3D::_on_ground_edited);
+				if (g->is_connected(SNAME("ground_edited"), cb)) {
+					g->disconnect(SNAME("ground_edited"), cb);
+				}
+			}
 			if (WeatherMap3D *weather = WeatherMap3D::get_active()) {
 				weather->clear_surface_water_source(this);
 			}
@@ -5770,6 +6012,7 @@ void SnowCover3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("add_drift", "position", "radius", "depth", "density"), &SnowCover3D::add_drift, DEFVAL(300.0f));
 	ClassDB::bind_method(D_METHOD("add_mound", "position", "radius", "volume", "density", "ceiling", "taper"), &SnowCover3D::add_mound, DEFVAL(300.0f), DEFVAL(1e30f), DEFVAL(0.8f)); // 1e30, not INF: binding generators (godot-rust) need a finite literal.
 	ClassDB::bind_method(D_METHOD("refresh_heights"), &SnowCover3D::refresh_heights);
+	ClassDB::bind_method(D_METHOD("get_ground_edit_cells"), &SnowCover3D::get_ground_edit_cells);
 	ClassDB::bind_method(D_METHOD("get_map_rect"), &SnowCover3D::get_map_rect);
 	ClassDB::bind_method(D_METHOD("get_depth_at", "position"), &SnowCover3D::get_depth_at);
 	ClassDB::bind_method(D_METHOD("get_swe_at", "position"), &SnowCover3D::get_swe_at);

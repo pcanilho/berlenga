@@ -39,6 +39,7 @@
 #include "core/io/file_access.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "core/os/frame_cpu_stats.h"
 #include "core/os/os.h"
 #include "core/profiling/profiling.h"
 #include "core/templates/fixed_vector.h"
@@ -888,6 +889,30 @@ Error RenderingDevice::cluster_build(const ClusterBuildInfo &p_build) {
 		ERR_FAIL_COND_V(p_build.dst_sizes_offset % sizeof(uint32_t) != 0 || p_build.dst_sizes_offset + uint64_t(p_build.count) * sizeof(uint32_t) > dst_sizes->size, ERR_INVALID_PARAMETER);
 		_check_transfer_worker_buffer(dst_sizes);
 		build.dst_sizes = driver->buffer_get_device_address(dst_sizes->driver_id) + p_build.dst_sizes_offset;
+	}
+	if (caps.dry_run) {
+		// What the build would report: consecutive structures in the implicit block, each of the worst-case size.
+		uint64_t size = 0;
+		uint64_t scratch_size = 0;
+		driver->cluster_get_build_sizes(p_build.limits, size, scratch_size);
+		const uint64_t one = implicit ? size / p_build.limits.max_count : size;
+		if (implicit) {
+			LocalVector<uint64_t> addresses;
+			addresses.resize(p_build.count);
+			for (uint32_t i = 0; i < p_build.count; i++) {
+				addresses[i] = implicit_data + i * one;
+			}
+			buffer_update(p_build.dst_addresses, uint32_t(p_build.dst_addresses_offset), addresses.size() * sizeof(uint64_t), addresses.ptr());
+		}
+		if (p_build.dst_sizes.is_valid()) {
+			LocalVector<uint32_t> sizes;
+			sizes.resize(p_build.count);
+			for (uint32_t i = 0; i < p_build.count; i++) {
+				sizes[i] = uint32_t(one);
+			}
+			buffer_update(p_build.dst_sizes, uint32_t(p_build.dst_sizes_offset), sizes.size() * sizeof(uint32_t), sizes.ptr());
+		}
+		return OK;
 	}
 	draw_graph.add_cluster_build(build);
 	return OK;
@@ -9688,10 +9713,19 @@ void RenderingDevice::swap_buffers(bool p_present) {
 	}
 
 	GodotProfileZoneGroupedFirst(_profile_zone, "_end_frame");
+	if (is_main_instance) {
+		FrameCpuStats::pass("(RD graph compile and record)");
+	}
 	_end_frame();
 
 	GodotProfileZoneGrouped(_profile_zone, "_execute_frame");
+	if (is_main_instance) {
+		FrameCpuStats::pass("(RD submit and present)");
+	}
 	_execute_frame(p_present);
+	if (is_main_instance) {
+		FrameCpuStats::pass("(RD next frame: pacing wait, frees)");
+	}
 
 	// Advance to the next frame and begin recording again.
 	frame = (frame + 1) % frames.size();
@@ -9699,6 +9733,9 @@ void RenderingDevice::swap_buffers(bool p_present) {
 
 	GodotProfileZoneGrouped(_profile_zone, "_begin_frame");
 	_begin_frame(true);
+	if (is_main_instance) {
+		FrameCpuStats::pass(String());
+	}
 }
 
 void RenderingDevice::submit() {
@@ -10083,7 +10120,9 @@ void RenderingDevice::_log_memory_report() {
 			cat_multimesh += e.size;
 		} else if (name.begins_with("RT MM") || name.begins_with("RT vertex capture") || name.begins_with("RT cage") || name.begins_with("RT deformed") ||
 				name.begins_with("RT cluster") || name.begins_with("RT OMM") || name.begins_with("RT swept sphere") || name.begins_with("RT procedural") ||
-				name.begins_with("RT BLAS")) {
+				name.begins_with("RT BLAS") || name.begins_with("RT grass rest records")) {
+			// Grass rest records are the copies' rest transforms and variants, geometry the hits read in place of a
+			// capture (render_raytracing.cpp, RestTile), so they count with it rather than as path tracer state.
 			cat_rt_geometry += e.size;
 		} else if (name.begins_with("RT ")) {
 			cat_pt_state += e.size;
@@ -10209,7 +10248,14 @@ uint32_t RenderingDevice::_dispose_count(int p_frame) const {
 void RenderingDevice::_begin_frame(bool p_presented) {
 	GodotProfileZoneGroupedFirst(_profile_zone, "_stall_for_frame");
 	// Before writing to this frame, wait for it to be finished.
-	_stall_for_frame(frame);
+	if (unlikely(FrameCpuStats::enabled()) && p_presented && is_main_instance) {
+		// Frame CPU split: the frame pacing wait (the GPU is still on the frame this one reuses).
+		const uint64_t wait_begin = OS::get_singleton()->get_ticks_usec();
+		_stall_for_frame(frame);
+		FrameCpuStats::add(FrameCpuStats::DRAW_END_FRAME_WAIT, OS::get_singleton()->get_ticks_usec() - wait_begin);
+	} else {
+		_stall_for_frame(frame);
+	}
 
 	if (recording_settings_dirty.is_set()) {
 		recording_settings_dirty.clear();
@@ -10297,7 +10343,17 @@ void RenderingDevice::_begin_frame(bool p_presented) {
 		SWAP(frames[frame].timestamp_cpu_values, frames[frame].timestamp_cpu_result_values);
 	}
 
-	frames[frame].timestamp_result_count = frames[frame].timestamp_count;
+	// A flush in the middle of a frame (texture_get_data()) begins the same frame again and reads its timestamps here.
+	// The next frame's slot is then empty when that one was flushed too, and the flushed results are the latest: they
+	// are served until newer ones come, or a program that reads an image back every frame would never see a GPU time.
+	const bool has_timestamps = frames[frame].timestamp_count > 0;
+	if (has_timestamps || (p_presented && !timestamp_results_flushed)) {
+		timestamp_results_frame = frame;
+	}
+	timestamp_results_flushed = !p_presented && (has_timestamps || timestamp_results_flushed);
+	if (has_timestamps || p_presented) { // A flush with none of its own leaves the results already read in place.
+		frames[frame].timestamp_result_count = frames[frame].timestamp_count;
+	}
 	frames[frame].timestamp_count = 0;
 	frames[frame].index = Engine::get_singleton()->get_frames_drawn();
 }
@@ -11507,29 +11563,29 @@ uint64_t RenderingDevice::get_device_allocs_by_object_type(uint32_t type) const 
 
 uint32_t RenderingDevice::get_captured_timestamps_count() const {
 	ERR_RENDER_THREAD_GUARD_V(0);
-	return frames[frame].timestamp_result_count;
+	return frames[timestamp_results_frame].timestamp_result_count;
 }
 
 uint64_t RenderingDevice::get_captured_timestamps_frame() const {
 	ERR_RENDER_THREAD_GUARD_V(0);
-	return frames[frame].index;
+	return frames[timestamp_results_frame].index;
 }
 
 uint64_t RenderingDevice::get_captured_timestamp_gpu_time(uint32_t p_index) const {
 	ERR_RENDER_THREAD_GUARD_V(0);
-	ERR_FAIL_UNSIGNED_INDEX_V(p_index, frames[frame].timestamp_result_count, 0);
-	return driver->timestamp_query_result_to_time(frames[frame].timestamp_result_values[p_index]);
+	ERR_FAIL_UNSIGNED_INDEX_V(p_index, frames[timestamp_results_frame].timestamp_result_count, 0);
+	return driver->timestamp_query_result_to_time(frames[timestamp_results_frame].timestamp_result_values[p_index]);
 }
 
 uint64_t RenderingDevice::get_captured_timestamp_cpu_time(uint32_t p_index) const {
 	ERR_RENDER_THREAD_GUARD_V(0);
-	ERR_FAIL_UNSIGNED_INDEX_V(p_index, frames[frame].timestamp_result_count, 0);
-	return frames[frame].timestamp_cpu_result_values[p_index];
+	ERR_FAIL_UNSIGNED_INDEX_V(p_index, frames[timestamp_results_frame].timestamp_result_count, 0);
+	return frames[timestamp_results_frame].timestamp_cpu_result_values[p_index];
 }
 
 String RenderingDevice::get_captured_timestamp_name(uint32_t p_index) const {
-	ERR_FAIL_UNSIGNED_INDEX_V(p_index, frames[frame].timestamp_result_count, String());
-	return frames[frame].timestamp_result_names[p_index];
+	ERR_FAIL_UNSIGNED_INDEX_V(p_index, frames[timestamp_results_frame].timestamp_result_count, String());
+	return frames[timestamp_results_frame].timestamp_result_names[p_index];
 }
 
 uint64_t RenderingDevice::limit_get(Limit p_limit) const {

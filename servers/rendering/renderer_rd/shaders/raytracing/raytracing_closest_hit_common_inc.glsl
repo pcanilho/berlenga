@@ -1361,7 +1361,7 @@ vec3 rt_sky_visibility(vec3 p_origin, vec3 p_dir, inout uint rng_state) {
 	shadow_ps.offset_normal = vec3(0.0, 0.0, 1.0);
 	shadow_ps.next_ray_dir = vec3(0.0, 0.0, 1.0);
 	path_pack(payload, shadow_ps);
-	const uint flags = RT_RAY_FLAGS | gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT;
+	uint flags = RT_SKY_VISIBILITY_RAY_FLAGS | gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT;
 #ifdef USE_SER
 	hitObjectEXT hitObject;
 	hitObjectTraceRayEXT(hitObject, tlas, flags, RT_BOUNCE_MASK, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), 0, 0, p_origin, 0.001, p_dir, 10000.0, 0);
@@ -1438,7 +1438,11 @@ float rt_emissive_hit_weight(uint p_geometry_idx, uint p_prim, vec3 p_from, vec3
 // Terminator", Ray Tracing Gems II (2021), ch. 4: lift the shadow ray's origin onto the curved surface
 // the vertex normals imply, by projecting the hit onto each vertex's tangent plane where it lies below
 // it and blending those by the barycentrics. Points already above every tangent plane do not move.
-vec3 rt_terminator_shadow_point(HitData h) {
+// r_flat: rt_shadow_flat for rt_shadow_origin(): the triangle's flat normal on the shaded side times its size, and how
+// hollow the surface is over it; 0 where it is not, or where the vertex normals lean over 25 degrees from the triangle
+// (bent on purpose, as on foliage cards).
+vec3 rt_terminator_shadow_point(HitData h, out vec4 r_flat) {
+	r_flat = vec4(0.0);
 #ifdef ENABLE_INTERSECTION_SHADERS
 	if ((geometries[h.geometry_idx].flags & FLAG_PROCEDURAL) != 0u) {
 		return h.hit_pos;
@@ -1484,6 +1488,17 @@ vec3 rt_terminator_shadow_point(HitData h) {
 	vec3 lift = bary.x * min(0.0, dot(p - p0, n0)) * n0 + bary.y * min(0.0, dot(p - p1, n1)) * n1 + bary.z * min(0.0, dot(p - p2, n2)) * n2;
 	// Keep it local: a lift past a fraction of the triangle's size means a broken normal, not curvature.
 	float size = max(max(distance(p0, p1), distance(p1, p2)), distance(p2, p0));
+	vec3 e01 = normalize(p1 - p0), e12 = normalize(p2 - p1), e20 = normalize(p0 - p2);
+	float hollow = max(max(max(dot(e01, n0), -dot(e20, n0)), max(dot(e12, n1), -dot(e01, n1))), max(dot(e20, n2), -dot(e12, n2)));
+	// Under half a degree the mesh is flat here (normals stored in 16 bits).
+	if (hollow > 0.01) {
+		vec3 flat_normal = cross(e01, e12);
+		float area = length(flat_normal);
+		float facing = dot(flat_normal, h.geometry_normal);
+		if (area > 0.0 && abs(facing) > 0.9 * area) {
+			r_flat = vec4(flat_normal * ((facing < 0.0 ? -size : size) / area), hollow);
+		}
+	}
 	float len = length(lift);
 	if (len > 0.25 * size) {
 		lift *= 0.25 * size / len;
@@ -1522,8 +1537,10 @@ vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_
 	vec3 lit = m.emissive * emission_weight;
 	MaterialProperties material = material_properties_from_result(h, m, N, V);
 	uint light_count = uint(get_rt_param(RT_PARAM_LIGHT_COUNT));
-	vec3 hit_pos_offset = offset_ray_origin(rt_terminator_shadow_point(h), h.geometry_normal, gl_HitTEXT);
+	vec4 terminator_flat;
+	vec3 hit_pos_offset = offset_ray_origin(rt_terminator_shadow_point(h, terminator_flat), h.geometry_normal, gl_HitTEXT);
 	rt_set_shadow_origins(hit_pos_offset, offset_ray_origin(h.hit_pos, -h.geometry_normal, gl_HitTEXT), h.geometry_normal);
+	rt_shadow_flat = terminator_flat;
 	uint layers = geometries[h.geometry_idx].layers;
 	uint shadow_mask = rt_receiver_shadow_mask(h.geometry_idx);
 #ifdef RT_SHADOW_DEFER_NEE

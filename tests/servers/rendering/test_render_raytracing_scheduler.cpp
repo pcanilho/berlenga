@@ -146,6 +146,11 @@ TEST_CASE("[RTDynamicScheduler] Particle systems rebuild every frame outside the
 	CHECK(rt_particles_rebuild_every_frame(true, RSE::RT_BLAS_UPDATE_REBUILD));
 	CHECK_FALSE(rt_particles_rebuild_every_frame(true, RSE::RT_BLAS_UPDATE_REFIT));
 	CHECK_FALSE(rt_particles_rebuild_every_frame(false, RSE::RT_BLAS_UPDATE_AUTO));
+
+	const Vector3 emitter(1, 2, 3);
+	CHECK(Math::is_nan(rt_particles_dead_position(true, false, emitter).x));
+	CHECK(rt_particles_dead_position(true, true, emitter) == emitter);
+	CHECK(rt_particles_dead_position(false, false, emitter) == emitter);
 }
 
 TEST_CASE("[RTDynamicScheduler] Only held builds count as unbuilt; items held past the staleness bound as overdue") {

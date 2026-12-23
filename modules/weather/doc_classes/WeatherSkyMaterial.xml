@@ -84,6 +84,9 @@
 		<member name="atmosphere_model" type="int" setter="set_atmosphere_model" getter="get_atmosphere_model" enum="WeatherSkyMaterial.AtmosphereModel" default="1">
 			The air's model. [constant ATMOSPHERE_SCATTERING] is Hillaire's (2020): Rayleigh, Mie and ozone marched per pixel over a transmittance table and a multiple scattering table baked once at start (about 0.3 s), lit by the sun and the moon, from the ground to space, through golden hour, twilight and the Earth's shadow. The clouds are seen through the air in front of them (aerial perspective) and reach the horizon. [constant ATMOSPHERE_PHYSICAL_SKY] is the older Preetham-based model of [PhysicalSkyMaterial], fitted to daylight, with clouds cut at [code]cloud_far[/code].
 		</member>
+		<member name="cloud_merged_march" type="bool" setter="set_cloud_merged_march" getter="is_cloud_merged_march_enabled" default="false">
+			Makes the density reads of a cloud sample's lighting from the march's own loop, one a turn, so the shader holds one copy of the density code instead of one per kind of read. The image is the same. It pays on GPUs where the clouds wait on instruction fetches rather than on arithmetic or textures. Changing it switches to another shader, which compiles on first use.
+		</member>
 		<member name="cloud_reprojection" type="bool" setter="set_cloud_reprojection" getter="is_cloud_reprojection_enabled" default="true">
 			Temporal reprojection of the clouds, as Guerrilla's Nubis does: each frame one pixel of every 4x4 block is marched, in an order that covers all of them in 16 frames, and the rest are carried over from the frames before through the camera's turn (the sky shader's [code]half_res_reprojection[/code] render mode). The clouds come out at full resolution for a quarter of the half resolution pass's marching. Off, every half resolution pixel is marched every frame. Clouds that change fast trail by up to 16 frames.
 		</member>

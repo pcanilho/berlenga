@@ -30,6 +30,7 @@
 
 #include "scene_tree.h"
 
+#include "core/os/frame_cpu_stats.h"
 #include "core/os/slow_call_trace.h"
 
 STATIC_ASSERT_INCOMPLETE_TYPE(class, RenderingServer);
@@ -87,6 +88,10 @@ static uint64_t slow_tick_gpu_begin = 0;
 static String _slow_tick_owner_name(uint64_t p_id) {
 	Node *n = ObjectDB::get_instance<Node>(ObjectID(p_id));
 	return n == nullptr ? String("(freed)") : (n->is_inside_tree() ? String(n->get_path()) : String(n->get_name()));
+}
+
+static String _frame_cpu_owner_name(ObjectID p_id) {
+	return _slow_tick_owner_name(uint64_t(p_id));
 }
 
 static void _slow_tick_server_snapshot() {
@@ -2250,6 +2255,10 @@ SceneTree::SceneTree() {
 		slow_tick.threshold_usec = (uint64_t)MAX(OS::get_singleton()->get_environment("BERLENGA_SLOW_TICK_MS").to_float() * 1000.0, 1.0);
 		SlowCallTrace::enable_from_environment();
 		SlowCallTrace::owner_name = &_slow_tick_owner_name;
+	}
+	if (OS::get_singleton()->has_environment("BERLENGA_FRAME_CPU_STATS")) {
+		FrameCpuStats::init_from_environment();
+		FrameCpuStats::owner_name = &_frame_cpu_owner_name;
 	}
 	if (singleton == nullptr) {
 		singleton = this;

@@ -76,6 +76,13 @@ void Utilities::base_update_dependency(RID p_base, DependencyTracker *p_instance
 	if (RendererDummy::MeshStorage::get_singleton()->owns_mesh(p_base)) {
 		DummyMesh *mesh = RendererDummy::MeshStorage::get_singleton()->get_mesh(p_base);
 		p_instance->update_dependency(&mesh->dependency);
+	} else if (RendererDummy::MeshStorage::get_singleton()->owns_multimesh(p_base)) {
+		p_instance->update_dependency(RendererDummy::MeshStorage::get_singleton()->multimesh_get_dependency(p_base));
+
+		const RID mesh = RendererDummy::MeshStorage::get_singleton()->multimesh_get_mesh(p_base);
+		if (mesh.is_valid()) {
+			base_update_dependency(mesh, p_instance);
+		}
 	}
 }
 

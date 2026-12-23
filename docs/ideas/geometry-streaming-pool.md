@@ -246,7 +246,8 @@ buffers are freed, so devices without mesh shading keep the resident buffers (ge
 ### Step 4 as built (15 Dec)
 
 Branch `claude/project-thread-qajf2f`, stacked on the cluster BLAS PR (544). Setting `rendering/streaming/raster_pages`
-(off, read every frame) and `rendering/streaming/raster_pixel_error` (1.0).
+(off, read every frame) and `rendering/streaming/raster_pixel_error` (0.25 since 23 Dec, 1.0 before: see "Displaced
+surfaces").
 
 - **Traversal** `geometry_page_traversal.glsl`, host `storage_rd/geometry_page_raster.*`. One job per (view,
   streamed instance), one thread per hierarchy row, the same resident cut as `rt_cluster_cut.h` (so raster and path
@@ -544,6 +545,38 @@ What it caught:
   131088 bytes"); the leaves thread's fix (32-byte records + alignment slack, CLUSTER_DAG_VERSION 3) makes it 0.
   At 40 or 56 bytes the rocks' groups stay under a page (max 120 KB), which is why the leaves bench found it first.
 
+## Dry run (23 Dec): the cluster path without the extension
+
+Path traced pages, page CLAS records, the level pool and hit streaming run only where clusters do
+(`rendering/pathtracing/cluster_acceleration_structures` on a device with VK_NV_cluster_acceleration_structure). Every
+4090 line of 22 Dec compared nothing because its overrides left that setting out, and no cloud run could have shown it.
+
+`BERLENGA_CLUSTER_DRY_RUN=1` plans all of it on any ray tracing device: the driver reports RTX limits, a build writes
+only the addresses and sizes it would report, and instances of cluster BLASes hold a real BLAS shrunk to a point
+(lavapipe crashes in a TLAS with many inactive instances). Pages load, compute passes write the records, pools fill and
+evict. The clusters are missing from the image, so its pictures and times prove nothing.
+`docs/bench/cluster_lod --meshes=24 --fly=300` with `cluster_lod_pixel_error` scaled by (height / 1440) picks the levels
+of a 1440p view at 160x90. The Precheck runs it ("smoke cluster dry run"); judge a 4090 line on the same figures first:
+resident > 0, built_levels and held_levels past frame 180, and registered > 0 for swaying copies only (still copies
+trace cached levels, never hit streaming).
+
+The still run reads its pages from page files, as the default `geometry_page_cache` does; cold and warm runs load the same
+pages and levels as one from system memory.
+
+What it found:
+- Cached levels that only persistent instance slots trace expired after 120 frames, plain or cluster. The caches now ask
+  the slots, and a slot is told when its level goes.
+- A slot kept the first level its copy got: full detail when the level was still loading, and the same level however far
+  the camera went. A slot now waits for its level and keeps it only while the camera moves less than the distance to the
+  next switch (`lod_keep`, as MultiMesh records do).
+- Quantized positions failed wherever the host decodes them (GPU records off, or the verify mode): the host copy of a
+  page ended before the position blocks.
+- Compressed meshes (unorm16 positions) never took the page path, though pages hold their positions as floats.
+- With `release_mesh_buffers`, a copy falling back to full detail while its level loads took a cached BLAS that RD had
+  freed with the released buffers: path tracing skipped that frame. The cache now checks the BLAS still exists.
+- Page-built levels ignored the page pool's pressure. They now coarsen with `quality_scale()`, as the raster's and the
+  captured copies' cuts do.
+
 ## Page path gaps closed (15 Dec): omni dual paraboloid, multiview
 
 - **Dual paraboloid** omni shadow halves draw from pages. Page-only shader version
@@ -564,3 +597,23 @@ What it caught:
   Cloud: every variant compiles and passes spirv-val; a draw needs the 4090 (`--xr=1` on the gate scene through the
   Native mobile interface). Seen on the way: the fork's XR path logs uniform-set/texture-type errors on lavapipe
   with streaming OFF too (not this branch), so the 4090 line waits on that being fixed.
+
+## Displaced surfaces and the error budget (23 Dec)
+
+Two faults seen on lavapipe in the rocks scene with raster pages on, both general:
+
+- A surface whose material writes `VERTEX` is simplified by errors measured on its rest shape. That holds for sway and
+  small offsets, not for a surface the shader makes: a flat grid raised to a heightfield (ground prints, snow), a water
+  grid, a cloth read from a texture. There every group's error is 0, so the coarsest cut draws. The resident raster
+  cluster LOD (on by default) and the path tracer's cluster LOD of captured surfaces had it too. Unreal's
+  landscape builds its Nanite mesh from the heightfield itself, not a flat grid raised in the material (Epic, "Bringing
+  Nanite to Fortnite Battle Royale in Chapter 4"), as Landscape3D does here. Rule (`MeshStorage::mesh_surface_cluster_lod_holds()`): under such a material the
+  hierarchy stands in only if the mesh brings LODs of its own (also made on the rest shape), if its owner called
+  `RenderingServer.mesh_set_cluster_lod(mesh, true)` (Landscape3D, TreeWind3D's pieces) or if it is a foliage hierarchy.
+  Otherwise the raster draws the hierarchy's leaves, still culled by cluster, the pages leave it to its buffers, and the
+  path tracer traces the whole captured copy.
+- The pages allowed 1 px of error where the resident cluster LOD allows 0.25 (`cluster_lod_threshold_scale` x the mesh LOD
+  threshold), and ignored `lod_bias`. Same default now, and the bias divides it.
+
+`docs/bench/displaced_lod` (Precheck "smoke displaced LOD") holds both: grids raised by the material and grids with a high
+LOD bias differ from the whole draw by 0 px, by clusters and from pages. Before: 13,839 and 6,380 of 28,800.
