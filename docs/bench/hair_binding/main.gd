@@ -99,7 +99,44 @@ func _ready() -> void:
 	for i in 10:
 		await get_tree().process_frame
 	_report("deformed", 1.0)
-	get_tree().quit()
+	# The same hair from far away, drawn by its clumps' thick strands: they ride the skin too, and the
+	# hair's bounds (culling, deep shadows) go where the skin went.
+	h.card_count = 48
+	h.cards_enabled = true
+	cam.look_at_from_position(sk.position + Vector3(0, 6, 8), sk.position)
+	for i in 10:
+		await get_tree().process_frame
+	_report_thick(1.0)
+	get_tree().quit(fails)
+
+var fails := 0
+
+func _report_thick(w: float) -> void:
+	var tex: Texture2DRD = null
+	var box := AABB()
+	for c in h.get_children(true):
+		if c is MeshInstance3D and c.visible and not c.is_queued_for_deletion() and c.material_override is ShaderMaterial and c.material_override.get_shader_parameter("hair_positions") is Texture2DRD:
+			tex = c.material_override.get_shader_parameter("hair_positions")
+			box = c.global_transform * c.custom_aabb
+	var f := RenderingServer.get_rendering_device().texture_get_data(tex.texture_rd_rid, 0).to_float32_array()
+	var skin := PackedVector3Array()
+	for i in verts.size():
+		skin.append(_deform(i, w))
+	var worst := 0.0
+	var outside := 0
+	for c in h.card_count: # the clumps' strands fill the first slots, PPS points each
+		var o := c * PPS * 4
+		var p := h.global_transform * Vector3(f[o], f[o + 1], f[o + 2])
+		var best := 1e9
+		for v in skin:
+			best = minf(best, p.distance_to(v))
+		worst = maxf(worst, best)
+		if not box.has_point(p):
+			outside += 1
+	# The skin's vertices are 8.3 mm apart and a clump's root is the mean of its strands' roots.
+	var ok := worst < 0.01 and outside == 0
+	fails += 0 if ok else 1
+	print("BIND thick strands: %s, %d roots, worst %.1f mm from the skin, %d outside the hair's bounds" % ["PASS" if ok else "FAIL", h.card_count, 1000.0 * worst, outside])
 
 func _deform(i: int, w: float) -> Vector3:
 	var v := verts[i] + deltas[i] * w

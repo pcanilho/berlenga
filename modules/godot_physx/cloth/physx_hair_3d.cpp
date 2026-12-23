@@ -893,7 +893,7 @@ void PhysXHair3D::_update_wetness(double p_delta) {
 	float rain = 0.0f;
 	if (weather_wetting && dt > 0.0f && is_inside_tree()) {
 		if (const WorldWeather *weather = WorldContracts::weather(); weather->has_provider()) {
-			const Vector3 at = render_instance ? render_instance->get_global_transform().xform(render_instance->get_aabb()).get_center() : get_global_transform().origin;
+			const Vector3 at = render_instance ? render_instance->get_global_transform().xform(hair_bounds).get_center() : get_global_transform().origin;
 			rain = weather->precipitation_at(at);
 			if (rain > 0.0f) {
 				rain *= 1.0f - CLAMP(weather->canopy_closure_at(at), 0.0f, 1.0f);
@@ -906,7 +906,7 @@ void PhysXHair3D::_update_wetness(double p_delta) {
 					if (space) {
 						Vector3 top = at;
 						if (render_instance) {
-							const AABB box = render_instance->get_global_transform().xform(render_instance->get_aabb());
+							const AABB box = render_instance->get_global_transform().xform(hair_bounds);
 							top.y = box.position.y + box.size.y;
 						}
 						PhysicsDirectSpaceState3D::RayParameters ray;
@@ -1597,7 +1597,10 @@ void PhysXHair3D::_build() {
 	mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, Array(), Dictionary(), format);
 	render_instance->set_mesh(mesh);
 	// Strands swing up to their length away from where they were groomed.
-	render_instance->set_custom_aabb(bounds.grow(longest + 0.05f));
+	rest_bounds = bounds;
+	hair_bounds = bounds;
+	strand_reach = longest + 0.05f;
+	render_instance->set_custom_aabb(rest_bounds.grow(strand_reach));
 
 	solver = memnew(HairStrandSolver);
 	if (!solver->is_available()) {
@@ -1896,6 +1899,21 @@ void PhysXHair3D::_step(double p_delta) {
 	}
 	_body_triangles(s.body_triangles);
 	_binding_positions(s.bind_positions);
+	if (!s.bind_positions.is_empty() && render_instance) {
+		// The bound roots are where the skin is, not where the node is: the culling, the deep shadow
+		// maps and the screen size all read these bounds.
+		const Transform3D to_local = render_instance->get_global_transform().affine_inverse();
+		AABB now(to_local.xform(s.bind_positions[0]), Vector3());
+		for (const Vector3 &v : s.bind_positions) {
+			now.expand_to(to_local.xform(v));
+		}
+		hair_bounds = now.grow(binding_cache.margin);
+		if (!binding_cache.every_strand) {
+			now.merge_with(rest_bounds);
+			hair_bounds.merge_with(rest_bounds);
+		}
+		_set_bounds(now.grow(strand_reach));
+	}
 	_cloth_settings(s);
 	s.body_cell_size = collision_cell_size;
 	s.volume_enabled = volume_enabled;
@@ -1940,7 +1958,7 @@ void PhysXHair3D::_step(double p_delta) {
 		if (camera && render_instance && thick_width_max > 0.0f && !path_traced) {
 			const float view_h = MAX(get_viewport()->get_visible_rect().size.y, 1.0f);
 			const float size = MAX(_screen_size(camera), 1e-6f);
-			px = render_instance->get_global_transform().xform(render_instance->get_aabb()).size.length() / (size * view_h);
+			px = render_instance->get_global_transform().xform(hair_bounds).size.length() / (size * view_h);
 			all_thick = thick_width_max / px <= (card_mode ? 2.1f : 2.0f);
 			any_thick = thick_width_min / px <= 2.0f;
 		}
@@ -1980,7 +1998,7 @@ void PhysXHair3D::_step(double p_delta) {
 	int snow_slot = -1;
 	float slots[HairStrandSolverGPU::DOM_SLOTS * 16] = {};
 	if (deep_shadows && hair_shading && render_instance && (render_material.is_null() || render_material->get_shader().is_null())) {
-		const AABB box = render_instance->get_global_transform().xform(render_instance->get_aabb());
+		const AABB box = render_instance->get_global_transform().xform(hair_bounds);
 		HairStrandSolver::Settings::DeepShadowLight hair;
 		hair.center = box.get_center();
 		hair.radius = 0.5f * box.size.length();
@@ -2080,6 +2098,14 @@ void PhysXHair3D::_step(double p_delta) {
 // materials out of them): the hair shades the face, neck and shoulders under it, as the strands
 // in Unreal and TressFX do. Not with a material of the user's own (its shader is not ours), and
 // not under the path tracer, whose rays meet the strands themselves.
+void PhysXHair3D::_set_bounds(const AABB &p_bounds) {
+	for (MeshInstance3D *mi : { render_instance, card_instance, snow_instance, shadow_instance }) {
+		if (mi && !mi->get_custom_aabb().is_equal_approx(p_bounds)) {
+			mi->set_custom_aabb(p_bounds);
+		}
+	}
+}
+
 void PhysXHair3D::_make_shadow_copy() {
 	if (shadow_instance) {
 		shadow_instance->queue_free();
@@ -2729,8 +2755,8 @@ void PhysXHair3D::_body_triangles(PackedVector3Array &r_tris) {
 // root triangles (HairGroom.root_triangles, indices into binding_surface's triangles, as grow_on_mesh
 // writes them) and barycentrics, the triangles' vertices gathered into slots. The solver builds each
 // root's triangle frame at rest from the slots' rest positions (the groom is in the mesh's space) and
-// each frame from _binding_positions(). Strands without a triangle (hair cards, a groom without
-// roots) follow the node.
+// each frame from _binding_positions(). A clump's strand (thick strands) takes a triangle from its
+// clump. Strands without a triangle (a groom without roots) follow the node.
 void PhysXHair3D::_binding_setup() {
 	BindingCache &c = binding_cache;
 	c = BindingCache();
@@ -2811,6 +2837,44 @@ void PhysXHair3D::_binding_setup() {
 		b[2] = root_bary[s].z;
 		bound++;
 	}
+	// A clump's strand rides the triangle of the bound strand whose root is nearest its own, as
+	// Unreal skins its guide-based cards to the nearest guide: the frame carries any rest point near it.
+	if (total > strands && card_bake->strand_card.size() == strands) {
+		const PackedVector3Array points = groom->get_points();
+		const PackedInt32Array point_counts = groom->get_strand_point_counts();
+		const int cards = total - strands;
+		LocalVector<int> nearest;
+		LocalVector<real_t> nearest_d2;
+		nearest.resize(cards);
+		nearest_d2.resize(cards);
+		for (int card = 0; card < cards; card++) {
+			nearest[card] = -1;
+			nearest_d2[card] = Math::INF;
+		}
+		int start = 0;
+		for (int s = 0; s < strands; s++) {
+			const int card = card_bake->strand_card[s];
+			if (card >= 0 && card < cards && point_counts[s] > 0 && slots[s * 4 + 3] == 1) {
+				const real_t d2 = points[start].distance_squared_to(card_bake->points[card * card_bake->samples]);
+				if (d2 < nearest_d2[card]) {
+					nearest_d2[card] = d2;
+					nearest[card] = s;
+				}
+			}
+			start += MAX(point_counts[s], 0);
+		}
+		int32_t *w = slots.ptrw();
+		float *b = bary.ptrw();
+		for (int card = 0; card < cards; card++) {
+			if (nearest[card] < 0) {
+				continue;
+			}
+			for (int k = 0; k < 4; k++) {
+				w[(strands + card) * 4 + k] = w[nearest[card] * 4 + k];
+				b[(strands + card) * 4 + k] = b[nearest[card] * 4 + k];
+			}
+		}
+	}
 	const int n = slot_vertex.size();
 	if (n == 0) {
 		solver->set_binding(PackedInt32Array(), PackedFloat32Array(), PackedFloat32Array());
@@ -2861,6 +2925,14 @@ void PhysXHair3D::_binding_setup() {
 		}
 	}
 	c.valid = true;
+	c.every_strand = bound == strands;
+	AABB skin_rest(c.base[0], Vector3());
+	for (const Vector3 &v : c.base) {
+		skin_rest.expand_to(v);
+	}
+	const Vector3 below = skin_rest.position - rest_bounds.position;
+	const Vector3 above = rest_bounds.get_end() - skin_rest.get_end();
+	c.margin = MAX(MAX(below[below.max_axis_index()], above[above.max_axis_index()]), (real_t)0.0);
 	print_verbose(vformat("PhysXHair3D: %d of %d strands bound to %d vertices of %s (surface %d, %d blend shapes, %s).", bound, strands, n, mi->get_name(), binding_surface, c.shape_count, has_skin ? "skinned" : "rigid"));
 	solver->set_binding(slots, bary, rest);
 }
@@ -3233,7 +3305,7 @@ int PhysXHair3D::get_card_count() const {
 
 // The hair's bounding sphere's diameter over the camera's view height (Unreal's screen size).
 float PhysXHair3D::_screen_size(const Camera3D *p_camera) const {
-	const AABB box = render_instance->get_global_transform().xform(render_instance->get_aabb());
+	const AABB box = render_instance->get_global_transform().xform(hair_bounds);
 	const float diameter = box.size.length();
 	const Projection proj = p_camera->get_camera_projection();
 	if (p_camera->get_projection() == Camera3D::PROJECTION_ORTHOGONAL) {
