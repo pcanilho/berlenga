@@ -158,6 +158,7 @@ public:
 	// rendering/pathtracing/path_core 2 (Form B, the wavefront): its raygen variant, sample mode field 2, for the bounce
 	// passes' extend and resume dispatches (RT_PASS_PATH_EXTEND/RESUME); the camera and finish passes are path_core 1's.
 	static uint32_t path_wavefront_flags(uint32_t p_rt_flags);
+	static bool emissive_pool_enabled(); // rendering/pathtracing/emissive_light_pool
 	// The wavefront's shade kernels (scene_raytracing_raygen.glsl #[closest_hit] under RT_STAGE_SHADE): each hit group's
 	// closest hit compiled as a compute shader, with the specialization constants of its camera and its bounce hit
 	// group in p_wf_flags' pipeline. Built on a worker for the hit groups that pipeline holds, again when it changes.
