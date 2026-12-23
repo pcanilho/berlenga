@@ -1545,7 +1545,17 @@ void RendererSceneRenderRD::_update_vrs(Ref<RenderSceneBuffersRD> p_render_buffe
 
 			RID vrs_fb = FramebufferCacheRD::get_singleton()->get_cache_multipass(textures, passes, p_render_buffers->get_view_count());
 
-			vrs->update_vrs_texture(vrs_fb, p_render_buffers->get_render_target());
+			// Dynamic resolution draws the render size's part of the internal-size buffers, at the origin: the source covers
+			// that part's texels, and is laid out again when the size moves, also where the update mode would not copy it.
+			const Size2i render_size = p_render_buffers->get_render_size();
+			const Size2i written_size = p_render_buffers->get_vrs_render_size();
+			Rect2i region;
+			if (render_size != p_render_buffers->get_internal_size()) {
+				region = Rect2i(Point2i(), vrs->get_vrs_texture_size(render_size));
+			}
+			if (vrs->update_vrs_texture(vrs_fb, p_render_buffers->get_render_target(), region, written_size != Size2i() && written_size != render_size)) {
+				p_render_buffers->set_vrs_render_size(render_size);
+			}
 		}
 	}
 }
