@@ -341,6 +341,10 @@ The grass bench's own split (wind, settled, `RT_TLAS_MM`, 22 Dec) reordered the 
 4.1 ms (captured and merged stand-ins), GPU record jobs 1.4 ms, rest variant tiles 0.2 ms (195 tiles). So C2 does the
 rested stand-ins first and leaves rest variant tiles for later, and C4 comes before C3.
 - **C5:** dirty-only row upload for all persistent rows, and the per-frame row array cut to declared dynamic kinds.
+  Not built: after C3 the grass bench writes 512 rows a frame (the rest variants and their tiles), and listing them takes
+  0.17 ms of a 14.5 ms fill (39.2 ms with the slots off, same settled frames). What is left there is the driver's
+  build call (7.7 ms on lavapipe), queueing the kept jobs (2.1) and the gather (1.1). The meadow's own split on the 4090
+  says whether any of these is worth a step.
 - **4090:** the meadow line of next-batch-ptlas.md section 11, with RT_TLAS_* lines, frame time and stills against
   A13.
 
@@ -442,6 +446,10 @@ GPU day's split says which kind dominates (lesson 33).
   tracing is ready, in a new viewport state and without the automatic switch to inline shadow rays: with an empty shader
   cache the first launch used to differ from the later ones (141 and 221 px), as the frames that compiles take were
   counted. The grass bench has the same dependency, so its pairs need a warm cache on both sides.
+- After the merge with main (shadow roulette on by default), grass stills with slots on and off differ in 379 of 14,400
+  pixels at frame 160, though each side repeats exactly: the roulette's draw hashes the TLAS instance index, and slots
+  give copies other indices. With `shadow_transmittance_roulette` 0 on both sides: 0 px, and 0 mismatches in
+  validation mode with it on. So on/off stills need the roulette off; `docs/bench/persistent_mm` sets that.
 
 ### Captured merges are copies (22 Dec)
 
