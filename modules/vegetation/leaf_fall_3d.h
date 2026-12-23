@@ -132,7 +132,27 @@ private:
 	float _ground_at(const Vector3 &p_p) const;
 	int _spawn(const Vector3 &p_p, const Vector3 &p_v, int p_kind, bool p_lying); // the slot, -1 none
 	void _step(float p_delta);
-	void _step_leaf(Leaf &p_leaf, float p_delta, const class WorldWeather *p_weather);
+	// A leaf's step worked out ahead on the worker threads (_step_ahead).
+	struct StepAhead {
+		Vector3 at; // where air was sampled
+		Vector3 air;
+		Vector3 p, v;
+		Basis b;
+		Vector3 w;
+		bool valid = false;
+	};
+	struct StepAheadPass {
+		const class WorldWeather *weather = nullptr;
+		float delta = 0.0f;
+		bool fire = false; // the fires' indraft needs the surface under the leaf: its flight waits for _step_leaf()
+	};
+	static constexpr uint32_t STEP_AHEAD_CHUNK = 128;
+	LocalVector<StepAhead> step_ahead;
+	void _step_ahead(uint32_t p_chunk, StepAheadPass *p_pass);
+	void _fly(const Kind &p_kind, float p_scale, const Vector3 &p_air, float p_delta, Vector3 &r_p, Vector3 &r_v, Basis &r_b, Vector3 &r_w) const;
+	void _step_leaf(Leaf &p_leaf, float p_delta, const class WorldWeather *p_weather, const StepAhead *p_ahead);
+	LocalVector<Vector<float>> upload_buffers; // per kind
+	bool upload_pending = false;
 	void _rebuild_draws();
 	void _upload();
 	void _refresh_auto_crowns(const class WorldWeather *p_weather, const Vector3 &p_camera);
@@ -162,7 +182,10 @@ public:
 	NodePath get_weather_map() const { return weather_map; }
 	void set_auto_crowns(bool p_v);
 	bool is_auto_crowns() const { return auto_crowns; }
-	void set_vegetation_field(const NodePath &p_v) { vegetation_field = p_v; auto_timer = 0.0f; }
+	void set_vegetation_field(const NodePath &p_v) {
+		vegetation_field = p_v;
+		auto_timer = 0.0f;
+	}
 	NodePath get_vegetation_field() const { return vegetation_field; }
 	void set_leaf_area_index(float p_v) { leaf_area_index = MAX(p_v, 0.0f); }
 	float get_leaf_area_index() const { return leaf_area_index; }
