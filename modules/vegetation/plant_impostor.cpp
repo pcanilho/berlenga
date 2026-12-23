@@ -241,7 +241,7 @@ struct BakeSurface {
 struct BakeSample {
 	Vector3 albedo; // Linear.
 	Vector3 normal; // Object space, towards the viewer.
-	float back = 0.0f; // Back light over albedo luminance.
+	Vector3 back; // Light through over the albedo, as the material's BACKLIGHT.
 	float visibility = 1.0f; // Sky visibility (1 - crown occlusion): the material's AO.
 	float tint = 0.0f; // The share of the per-tree crown tone (BakeSurface::tint).
 	float depth = -1e30f; // Towards the viewer, from the centre.
@@ -307,10 +307,9 @@ bool shade(const BakeSurface &p_s, const Vector3 &p_bary, int p_i0, int p_i1, in
 	if (p_s.occlusion.size()) {
 		r_out.visibility = 1.0f - CLAMP(p_s.occlusion[p_i0] * p_bary.x + p_s.occlusion[p_i1] * p_bary.y + p_s.occlusion[p_i2] * p_bary.z, 0.0f, 1.0f);
 	}
-	const float luma = MAX(albedo.dot(Vector3(0.2126f, 0.7152f, 0.0722f)), 1e-4f);
 	r_out.albedo = albedo;
 	r_out.normal = n;
-	r_out.back = back.dot(Vector3(0.2126f, 0.7152f, 0.0722f)) / luma;
+	r_out.back = back;
 	return true;
 }
 
@@ -854,7 +853,7 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 	// crowns: a solid's own form is in its normals.
 	bool leafy = false;
 	for (const BakeSurface &s : surfaces) {
-		leafy = leafy || s.occlusion.size() || s.cut >= 0.0f || s.hashed;
+		leafy = leafy || s.occlusion.size() || s.cut >= 0.0f || s.hashed || s.tint > 0.0f;
 	}
 	const bool has_sun = p_filtered_light && leafy;
 	CrownLight crown;
@@ -880,6 +879,11 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 	uint8_t *sd_ptr = has_shade ? shade_data.ptrw() : nullptr;
 	uint8_t *su_ptr[2] = { has_sun ? sun_data[0].ptrw() : nullptr, has_sun ? sun_data[1].ptrw() : nullptr };
 	Color *rect_ptr = rects.ptrw();
+	// The atlas holds how much light the leaves let through over what they reflect; its colour is one for the plant.
+	const Vector3 LUMA(0.2126f, 0.7152f, 0.0722f);
+	LocalVector<Vector3> frame_reflected, frame_through;
+	frame_reflected.resize_initialized(frames * frames);
+	frame_through.resize_initialized(frames * frames);
 	// Each frame on its own worker: they write disjoint parts of the atlas.
 	auto bake_frame = [&](uint32_t p_index) {
 		const int fx = int(p_index) % frames;
@@ -964,8 +968,9 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 		for (int y = 0; y < size; y++) {
 			for (int x = 0; x < size; x++) {
 				Vector3 alb;
+				float alb_w = 0.0f;
 				Vector3 n;
-				float back = 0.0f;
+				Vector3 through; // Albedo times back light: what the leaves let through.
 				float depth = 0.0f;
 				float vis = 0.0f;
 				float tint = 0.0f;
@@ -975,24 +980,31 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 					for (int sx = 0; sx < SS; sx++) {
 						const BakeSample &b = samples[(y * SS + sy) * hi + x * SS + sx];
 						if (b.depth > -1e29f) {
-							alb += b.albedo;
-							n += b.normal;
-							back += b.back;
-							depth += b.depth;
-							vis += b.visibility;
-							tint += b.tint;
-							hits++;
+							float w = 1.0f;
 							if (has_sun) {
 								const float qr = ((x * SS + sx + 0.5f) / hi * 2.0f - 1.0f) * half.x + mid.x;
 								const float qu = (1.0f - (y * SS + sy + 0.5f) / hi * 2.0f) * half.y + mid.y;
 								const Vector3 q = right * qr + up * qu + d * b.depth;
+								// The colour is that of the light leaving the texel: each sample weighed by the light it gets
+								// (over the sky). A birch's white limbs stand in the shade of its leaves; a plain mean of colour
+								// times a mean of light made its far crowns grey.
+								w = 0.02f;
 								for (int k = 0; k < CrownLight::DIRS; k++) {
 									if (crown.leaf_lit(q, k)) {
+										w += crown.wts[k];
 										lit[0][k] += 1.0f;
 										lit[1][k] += MAX(b.normal.dot(crown.dirs[k]), 0.0f);
 									}
 								}
 							}
+							alb += b.albedo * w;
+							alb_w += w;
+							n += b.normal;
+							through += b.albedo * b.back * w;
+							depth += b.depth;
+							vis += b.visibility;
+							tint += b.tint * w;
+							hits++;
 						}
 					}
 				}
@@ -1001,7 +1013,10 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 					continue;
 				}
 				filled[o / 4] = 1;
-				alb /= float(hits);
+				frame_reflected[p_index] += alb;
+				frame_through[p_index] += through;
+				const float back_r = CLAMP(through.dot(LUMA) / MAX(alb.dot(LUMA), 1e-6f), 0.0f, p_filtered_light ? 1e6f : 2.0f);
+				alb /= alb_w;
 				const float spread = MIN(n.length() / float(hits), 1.0f);
 				n = n.length_squared() > 1e-12f ? n.normalized() : d;
 				const Vector2 on = oct_encode(n);
@@ -1016,11 +1031,10 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 				nd[0] = uint8_t(Math::round(CLAMP(on.x, 0.0f, 1.0f) * 255.0f));
 				nd[1] = uint8_t(Math::round(CLAMP(on.y, 0.0f, 1.0f) * 255.0f));
 				nd[2] = uint8_t(Math::round(CLAMP(depth / float(hits) / radius * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f));
-				const float back_r = CLAMP(back / float(hits), 0.0f, p_filtered_light ? 1e6f : 2.0f);
 				nd[3] = uint8_t(Math::round(CLAMP(back_r / (back_r + 1.0f), 0.0f, 1.0f) * 255.0f));
 				if (sd_ptr) {
 					sd_ptr[o] = uint8_t(Math::round(CLAMP(vis / float(hits), 0.0f, 1.0f) * 255.0f));
-					sd_ptr[o + 1] = uint8_t(Math::round(CLAMP(tint / float(hits), 0.0f, 1.0f) * 255.0f));
+					sd_ptr[o + 1] = uint8_t(Math::round(CLAMP(tint / alb_w, 0.0f, 1.0f) * 255.0f));
 					sd_ptr[o + 2] = uint8_t(Math::round((p_filtered_light ? spread : 1.0f) * 255.0f));
 				}
 				for (int c = 0; c < 8 && has_sun; c++) {
@@ -1176,6 +1190,15 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 		mat->set_shader_parameter("impostor_sun_facing", ImageTexture::create_from_image(sun_img[1]));
 		mat->set_shader_parameter("has_sun", true);
 		mat->set_shader_parameter("half_size", box.size * 0.5f);
+	}
+	Vector3 reflected, let_through;
+	for (int k = 0; k < frames * frames; k++) {
+		reflected += frame_reflected[k];
+		let_through += frame_through[k];
+	}
+	if (let_through.dot(LUMA) > 1e-6f) {
+		const Vector3 ratio = let_through / reflected.maxf(1e-6f);
+		mat->set_shader_parameter("back_tint", ratio * (reflected.dot(LUMA) / let_through.dot(LUMA)));
 	}
 	mat->set_shader_parameter("frames", float(frames));
 	Ref<Image> rect_img = Image::create_empty(frames, frames, false, Image::FORMAT_RGBAF);
@@ -1335,6 +1358,7 @@ uniform float wind_lin = 0.0;
 uniform bool depth_offset = true; // Off: the quad's own depth (cheaper, but it cuts into the ground).
 // A tree's leaves (TreeGenerator): r the sky visibility of the crown's inside (its AO), g the share of the per-tree
 // crown tone the texel takes (leaves, not bark).
+uniform vec3 back_tint = vec3(1.0); // the colour of the light let through, over the albedo (the atlas has its amount)
 uniform sampler2D impostor_shade : hint_default_white, filter_linear_mipmap, repeat_disable;
 uniform bool has_shade = false;
 #ifdef FILTERED_LIGHT
@@ -1546,7 +1570,6 @@ void fragment() {
 	vec4 b1 = frame_tex(impostor_normal, v_f01.zw, v_uv01.zw, dx, dy);
 	vec4 b2 = frame_tex(impostor_normal, v_f2, v_uv2, dx, dy);
 	vec3 albedo = a0.rgb * wn.x + a1.rgb * wn.y + a2.rgb * wn.z;
-	vec3 back_albedo = albedo; // the leaf shader's back light takes no crown tone
 	float sky_vis = 1.0;
 	vec3 spread = vec3(1.0);
 	if (has_shade) {
@@ -1648,7 +1671,7 @@ void fragment() {
 	ROUGHNESS = rough;
 	METALLIC = metallic;
 	SPECULAR = specular;
-	BACKLIGHT = back_albedo * back * (1.0 - snow);
+	BACKLIGHT = back_tint * (back * (1.0 - snow));
 }
 
 #ifdef FILTERED_LIGHT
@@ -1901,7 +1924,7 @@ bool PlantGenerator::add_ray_planes(const Ref<ArrayMesh> &p_mesh, int p_size) {
 							}
 							hit.depth = z;
 							out = hit;
-							back_samples[y * hi + x] = hit.albedo * hit.back;
+							back_samples[y * hi + x] = hit.albedo * hit.back; // light through; over the albedo below, as BACKLIGHT is
 						}
 					}
 				}
@@ -1943,7 +1966,7 @@ bool PlantGenerator::add_ray_planes(const Ref<ArrayMesh> &p_mesh, int p_size) {
 					}
 					const int ti = (side * 3 + p_k) * texels + y * size + x;
 					t_albedo[ti] = alb / float(hits);
-					t_back[ti] = back / float(hits);
+					t_back[ti] = back / alb.maxf(1e-6f);
 					t_normal[ti] = nrm;
 					t_vis_refl[ti] = lit_refl / float(hits);
 					t_vis_trans[ti] = lit_trans / float(hits);
@@ -2512,7 +2535,7 @@ bool PlantGenerator::add_ray_cards(const Ref<ArrayMesh> &p_mesh, float p_error, 
 						}
 						hit.depth = z;
 						out = hit;
-						back_samples[y * hw + x] = hit.albedo * hit.back;
+						back_samples[y * hw + x] = hit.albedo * hit.back; // light through; over the albedo below, as BACKLIGHT is
 					}
 				}
 			}
@@ -2557,7 +2580,7 @@ bool PlantGenerator::add_ray_cards(const Ref<ArrayMesh> &p_mesh, float p_error, 
 						continue;
 					}
 					t_albedo[ti] = alb / float(hits);
-					t_back[ti] = back / float(hits);
+					t_back[ti] = back / alb.maxf(1e-6f);
 					t_normal[ti] = nrm;
 					t_vis_refl[ti] = lit_refl / float(hits);
 					t_vis_trans[ti] = lit_trans / float(hits);
