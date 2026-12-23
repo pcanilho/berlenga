@@ -223,6 +223,8 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 	ClusterAccelerationStructureCapabilities cluster_capabilities;
 	MeshShaderCapabilities mesh_shader_capabilities;
 	PartitionedTLASCapabilities ptlas_capabilities;
+	// LIMIT_CONCURRENT_INVOCATIONS: from VK_NV_shader_sm_builtins or VK_AMD_shader_core_properties, 0 when neither.
+	uint64_t concurrent_invocations = 0;
 	bool ray_query_support = false;
 	RaytracingCapabilities raytracing_capabilities;
 	DescriptorIndexingCapabilities descriptor_indexing_capabilities;
