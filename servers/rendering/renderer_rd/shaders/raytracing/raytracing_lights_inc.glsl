@@ -157,7 +157,8 @@ uint lights_grid_light(uint i, uint global_start, uint global_count, uint cell_s
 //   lights hashed to that entry this frame.
 
 #define RT_LIGHT_VIS_BINDING 44
-layout(set = 0, binding = RT_LIGHT_VIS_BINDING, std430) coherent buffer LightVisibilityBuffer {
+// Not coherent (RT_TABLE_COHERENT, raytracing_inc.glsl): what a trace reads here only lights_vis_fold() writes, before it.
+layout(set = 0, binding = RT_LIGHT_VIS_BINDING, std430) RT_TABLE_COHERENT buffer LightVisibilityBuffer {
 	uint data[];
 }
 rt_light_vis;
