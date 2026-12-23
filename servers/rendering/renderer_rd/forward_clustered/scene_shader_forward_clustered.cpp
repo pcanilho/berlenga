@@ -1701,7 +1701,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["IN_CLUSTER_PAGES"] = "in_cluster_pages"; // True in the paged mesh variants (scene_forward_clustered_inc.glsl).
 		actions.renames["VIEWPORT_SIZE"] = "read_viewport_size";
 
-		actions.renames["FRAGCOORD"] = "gl_FragCoord";
+		actions.renames["FRAGCOORD"] = "FS_FRAG_COORD";
 		actions.renames["FRONT_FACING"] = "gl_FrontFacing";
 		actions.renames["NORMAL_MAP"] = "normal_map";
 		actions.renames["NORMAL_MAP_DEPTH"] = "normal_map_depth";

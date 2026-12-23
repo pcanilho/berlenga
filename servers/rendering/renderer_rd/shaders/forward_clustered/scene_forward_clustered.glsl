@@ -139,7 +139,13 @@ bool vs_front_facing;
 #else
 #define FS_IN(m_location, m_type, m_name) layout(location = m_location) in m_type m_name;
 #define FS_IN_FLAT(m_location, m_type, m_name) layout(location = m_location) in flat m_type m_name;
+#ifdef SHADOW_VIEWS_USED
+// Where the fragment is in its own view's target: a face drawn beside others counts from its own corner (main()).
+vec4 fs_frag_coord;
+#define FS_FRAG_COORD fs_frag_coord
+#else
 #define FS_FRAG_COORD gl_FragCoord
+#endif
 #define FS_FRONT_FACING gl_FrontFacing
 #endif
 
@@ -3198,6 +3204,12 @@ void fragment_shader(in SceneData scene_data) {
 #include "visibility_resolve_inc.glsl"
 #else
 void main() {
+#ifdef SHADOW_VIEWS_USED
+	fs_frag_coord = gl_FragCoord;
+	if (sc_shadow_views()) {
+		fs_frag_coord.xy -= shadow_views.origin[shadow_view_interp].xy;
+	}
+#endif
 #ifdef UBERSHADER
 	bool front_facing = FS_FRONT_FACING;
 	if (uc_cull_mode() == POLYGON_CULL_BACK && !front_facing) {
