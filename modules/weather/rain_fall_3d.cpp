@@ -963,7 +963,6 @@ void RainFall3D::_update(double p_delta) {
 	if (drips_enabled) {
 		_update_sources(center, p_delta);
 	}
-	_update_bodies(center);
 	const float fall_time = 1.5f;
 	drip_process->set_shader_parameter("ratio", 1.0f);
 	drip_process->set_shader_parameter("drip_d", drip_size);
@@ -976,6 +975,9 @@ void RainFall3D::_update(double p_delta) {
 		shelter_live = 10.0;
 	} else {
 		shelter_live = MAX(shelter_live - p_delta, 0.0);
+	}
+	if (shelter_live > 0.0) {
+		_update_bodies(center); // Only drops read them, and the search costs a physics query a frame.
 	}
 	if (shelter && shelter_live > 0.0) {
 		RS::get_singleton()->particles_collision_height_field_update(shelter->get_base());

@@ -342,6 +342,7 @@ private:
 		Vector2 shadow_corner;
 		float air_temperature = 15.0f;
 		float air_humidity = 0.45f;
+		float dew_point = 0.0f; // C, get_air_dew_point()
 		WeatherClouds::CoverNoiseFrame cover_noise; // the cover noise's constants for this pass
 	};
 	CellPass cell_pass;
@@ -349,7 +350,8 @@ private:
 	Gust gusts[GUST_COUNT];
 	float gust_sigma_scale = 1.0f; // turbulence intensity of the base wind, for shaders
 	double weather_time = 0.0;
-	double update_accum = 0.0;
+	double update_accum = 0.0; // weather seconds since the last cell update
+	double update_clock = -0.11; // real seconds since it; starts off the beat of the ground's half-second steps
 	Vector2 cloud_drift; // m, how far the cloud noise has drifted
 
 	Ref<Image> wind_image;
@@ -989,6 +991,7 @@ private:
 	float _ground_mist_effective_amount() const;
 	void _apply_ground_mist(bool p_active, const Vector3 &p_at, float p_reach, float p_dt);
 	float _cold_pool_at(const Vector3 &p_position) const;
+	void _air_at(const Vector3 &p_position, float p_dew_point, float &r_temperature, float &r_humidity) const;
 	Vector<float> cell_fog; // g/m3 of cloud water at the canopy
 	Vector<float> cell_fog_drip; // mm/h, the fog's share of the drainage
 	// The height each cell's canopy is read at for the fog (ground + 0.7 of the canopy, at least 1 m) and that lift:
