@@ -145,16 +145,23 @@ func _ready() -> void:
 	get_tree().quit()
 
 
-# Ready: no pipeline or hit group compiling, no surface pending; two frames first, since nothing is pending before
-# the first frame has looked at the scene (as the how-to templates' _pt_ready()).
+# Ready: no pipeline or hit group compiling, no surface pending, for READY_CLEAR_FRAMES frames in a row (as the
+# how-to templates' _pt_ready(), which waits two frames first). One clear frame is not enough: a traced frame can
+# start another variant once the first is built (the automatic inline shadow rays pick theirs after the first frame
+# has counted the traced custom materials), and on a cold cache that variant took 5.3 s on the 4090 (22 Dec), longer
+# than the shot's frames, so the tier still showed the raster ambient light.
+const READY_CLEAR_FRAMES := 8
+
 func _wait_ready(p_shot: String) -> void:
 	var mask := RenderingServer.RENDERING_NOT_READY_PIPELINE_COMPILATION | RenderingServer.RENDERING_NOT_READY_RT_SHADER_COMPILATION | RenderingServer.RENDERING_NOT_READY_RT_PENDING_SURFACES
 	var start := Time.get_ticks_msec()
 	var limit := float(kv.get("wait-max", "900")) * 1000.0
 	var n := 0
-	while n < 2 or ((int(RenderingServer.get_rendering_not_ready_reasons()) & mask) != 0 and Time.get_ticks_msec() - start < limit):
+	var clear := 0
+	while n < 2 or (clear < READY_CLEAR_FRAMES and Time.get_ticks_msec() - start < limit):
 		await RenderingServer.frame_post_draw
 		n += 1
+		clear = clear + 1 if (int(RenderingServer.get_rendering_not_ready_reasons()) & mask) == 0 else 0
 	print("RT_GI shot %s ready after %d frames, %.1f s" % [p_shot, n, (Time.get_ticks_msec() - start) / 1000.0])
 
 

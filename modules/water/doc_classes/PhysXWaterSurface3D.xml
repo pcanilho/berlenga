@@ -204,6 +204,12 @@
 				Phase lag g of a constituent ([enum TideConstituent]), degrees, referred to Greenwich (UT).
 			</description>
 		</method>
+		<method name="get_water_sighting_range" qualifiers="const">
+			<return type="float" />
+			<description>
+				The black-disc sighting range of [member water_type] in meters (how far a dark object stays visible through the water, the field measure the types are checked against), or [code]0.0[/code] for Custom.
+			</description>
+		</method>
 		<method name="get_water_volume" qualifiers="const">
 			<return type="float" />
 			<description>
@@ -683,6 +689,9 @@
 		<member name="tide_s2_phase" type="float" setter="set_tide_phase" getter="get_tide_phase" default="146.2">
 			S2 Greenwich phase lag, degrees. The default is NOAA's for Boston (station 8443970).
 		</member>
+		<member name="underwater_caustic_shafts" type="bool" setter="set_underwater_caustic_shafts" getter="get_underwater_caustic_shafts" default="false">
+			Light shafts through the waves in raster's view from under the water: the light scattered toward the eye takes the waves' focusing from the caustics map ([member caustics_enabled]), even just under the surface and sharpening with depth along each refracted sun ray, so the pattern draws out into slanting shafts. The path tracer has them from its own water medium.
+		</member>
 		<member name="underwater_enabled" type="bool" setter="set_underwater_enabled" getter="get_underwater_enabled" default="true">
 			The view from under the water, in raster: while the camera is under the surface (or within reach of the waves), a full screen pass fogs what lies under the water by the distance the light travels in it, with the medium of the path traced water ([code]pathtraced_absorption[/code], [code]pathtraced_scattering[/code] and [code]pathtraced_scattering_anisotropy[/code] on [member water_material]), lit by the first visible [DirectionalLight3D] refracted into the water and by the environment's sky. The image splits where the surface crosses the lens, and the surface seen from below shows the world above through Snell's window, refracted, and a mirror of the water past the critical angle (total internal reflection). Surfaces under the water lose the light the water above them absorbed. Off, or with the camera away from the water, nothing extra is drawn. The path tracer needs no setting: it starts the camera's rays in the water by itself (with [code]rendering/pathtracing/refraction[/code] on). Transparent objects under the water are not fogged in raster.
 		</member>
@@ -696,6 +705,9 @@
 		</member>
 		<member name="water_material" type="ShaderMaterial" setter="set_water_material" getter="get_water_material">
 			The material driving the surface mesh's displacement/shading. A default is created automatically if left unset -- assign your own only if you need to customize the look; it must keep sampling [code]ripple_height_tex[/code]/[code]ocean_height_tex[/code] in its vertex shader the same way the default does, or the mesh will stop moving.
+		</member>
+		<member name="water_type" type="int" setter="set_water_type" getter="get_water_type" default="0">
+			A measured water type, written into [member water_material]'s medium ([code]pathtraced_absorption[/code], [code]pathtraced_scattering[/code], [code]pathtraced_scattering_anisotropy[/code]), which both the path tracer and raster's clear water and underwater view read. [code]0[/code] (Custom) keeps the material's own values. The sea types are Jerlov's optical water types as measured by Williamson and Hollins (2022): Open ocean (IB, about 26 m sighting range), Ocean (II), Productive ocean (III), Clear coastal (1C), Coastal (3C), Turbid coastal (5C, about 3.6 m). The inland types are pure water plus humic matter and a little silt: Clear spring (Blue Lake, 75 m), Tannin river (the Rio Negro, 1.7 m, tea brown) and Blackwater swamp (1 m, near black over depth). Suspended load from the WorldWater sediment still adds on top. See docs/ideas/water-types.md.
 		</member>
 		<member name="wave_amplitude" type="float" setter="set_wave_amplitude" getter="get_wave_amplitude" default="1.0">
 			Linear height multiplier for the FFT ocean waves. At [code]1.0[/code] they have physical heights for the JONSWAP spectrum at [member wind_speed] and [member fetch] (in meters); below 1 reduces them proportionally, 0 removes the FFT ocean waves. This does not scale local ripple disturbances.

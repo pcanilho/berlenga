@@ -1675,7 +1675,7 @@ uint32_t SceneShaderRaytracing::compute_scene_elision_flags() {
 	if (!used.wetness_canopy) {
 		flags |= RT_FLAG_SCENE_NO_CANOPY_WET;
 	}
-	if (!used.wetness_moving) {
+	if (!used.wetness_moving && !used.wetness_body) {
 		flags |= RT_FLAG_SCENE_NO_MOVING_WET;
 	}
 	if (!used.hair) {
@@ -3255,7 +3255,10 @@ void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
 		bounce_hg[i] = UINT32_MAX;
 	}
 	if (p_task->bounce_hit_groups) {
-		Vector<RD::PipelineSpecializationConstant> bounce_spec = p_task->spec_constants;
+		// The hit stages' bits only, as the camera's records: the path core's variants and the sample counts (ray
+		// generation only) share these libraries too. With the whole flags each path core switch built every bounce
+		// hit group again (minutes of driver compiles a variant on a busy scene).
+		Vector<RD::PipelineSpecializationConstant> bounce_spec = _hit_stage_spec_constants(p_task->rt_flags);
 		RD::PipelineSpecializationConstant sc;
 		sc.constant_id = RT_BOUNCE_HIT_GROUP_CONSTANT_ID;
 		sc.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_BOOL;
@@ -3808,6 +3811,8 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		actions.renames["FOG"] = "fog";
 		actions.renames["RADIANCE"] = "custom_radiance";
 		actions.renames["IRRADIANCE"] = "custom_irradiance";
+		actions.renames["SIX_WAY_RTB"] = "six_way_rtb";
+		actions.renames["SIX_WAY_LBF"] = "six_way_lbf";
 		actions.renames["BONE_INDICES"] = "bone_attrib";
 		actions.renames["BONE_WEIGHTS"] = "weight_attrib";
 		actions.renames["CUSTOM0"] = "custom0_attrib";

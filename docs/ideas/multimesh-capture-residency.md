@@ -38,3 +38,19 @@ Run with `RT_MM_RESIDENT_IDLE_FRAMES=4` (lavapipe draws a frame in tens of secon
 
 The traced set alone (about 330 MB) passes a 256 MB budget, so the pool settles a little above the traced set:
 the soft limit. No timing claim from lavapipe; the 4090 check is in pc-jobs/next-batch-rt-tier.md.
+
+## CPU transform mirror on by default (RTX 4090, 22 Dec)
+
+`rendering/pathtracing/multimesh_cache_cpu_transforms` keeps a RAM copy of each MultiMesh buffer so the path tracer
+reads instance transforms without a first-use GPU readback. Grass bench meadow PT (`--bamboo-shot --weather
+--wind=7,0 --day=200 --realtime=0.75`, `--fixed-fps 30`, 2560x1440), one launch a side:
+
+| | off | on |
+|---|---|---|
+| first frame at | 12.97 s | 12.87 s |
+| worst frame | 201 ms | 192 ms |
+| median frame | 94.69 ms | 94.25 ms |
+| peak working set | 5834 MB | 5307 MB |
+
+Video memory was the same; the stills differ only by frame noise (31.3 dB, no missing or moved instances in the diff
+map). The RAM copy is smaller than launch-to-launch spread, so the setting is on by default.

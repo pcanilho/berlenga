@@ -18,6 +18,7 @@ share: "ocean-swell.jpg"
   *Refraction off, then on: the posts shift at the surface and the floor darkens with depth.*
 
 - **Murky water** (same setting): scattering media; `IOR`, `ABSORPTION` and `SCATTERING` in shaders; glTF `KHR_materials_scatter` draft.
+- **Water types** (`water_type` on sea, lakes and rivers): measured water from clear open ocean through coastal and turbid water to clear springs, tannin rivers and blackwater swamps, raster and path traced; `get_water_sighting_range()`.
 - **Scattering cap** (`rendering/pathtracing/medium_max_scatter_events`): past the cap, paths in water go on scattering in the similar medium, keeping its multiple scattering.
 - **River colour** (`PhysXRiver3D.dissolved_organic_absorption`, `clarity`): rivers carry dissolved organic matter and fine silt from measured stream data, and light leaving water follows the n-squared radiance law in raster and path tracing, so rivers read darker and browner, as real ones do.
 
@@ -58,6 +59,8 @@ share: "ocean-swell.jpg"
   ![Sea surface height from above, 160 m at 14 m/s, four spreading models](media/ocean-spreading.jpg)
 
   *Wave spreading: cos² gave long parallel crests; the measured spreading breaks them up, and swell adds long crests back.*
+
+- **One-pass ocean transform** (`physics/physx_3d/water/shared_memory_fft`): each wave layer's transform runs whole in shared memory, two passes a step instead of one per stage; the same waves.
 
 - **Whitecaps by wind speed** (`whitecap_auto`; `whitecap_cover_scale`): whitecap cover follows the wind speed as measured at sea (Monahan 1980), whatever the wave settings.
 
@@ -188,3 +191,6 @@ Rivers, currents, waterfalls and floods: [Rivers and currents]({{< relref "river
   ![The camera dives through the water surface](media/underwater-dive.gif)
 
   *Under water: light scattering and the surface seen from below.*
+
+- **Bubbles** (`PhysXWaterBubbles3D`): air bubbles from moving bodies, entries, propellers and breath, sized and rising as measured, growing toward the surface, reflecting the water's light and catching the sun.
+- **Light shafts** (`rendering/pathtracing/caustics_volume`; raster `underwater_caustic_shafts`): sunlight focused by the waves runs down through the water in shafts, seen from below.

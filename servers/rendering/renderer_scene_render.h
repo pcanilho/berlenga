@@ -380,6 +380,17 @@ public:
 		uint32_t positional_light_count;
 	};
 
+	// A particle smoke caster of the transmittance (smoke) shadow (docs/ideas/smoke-shadows-six-way.md).
+	struct SmokeShadowCaster {
+		RID base; // particles, MultiMesh or mesh
+		RSE::InstanceType type = RSE::INSTANCE_NONE;
+		Transform3D transform;
+		AABB aabb; // world space
+		float density = 0.0f; // peak optical depth of one fully opaque particle
+	};
+	// The smoke casters of the next render_scene() (valid until it returns); renderers without smoke shadows ignore it.
+	virtual void set_smoke_shadow_casters(const SmokeShadowCaster *p_casters, uint32_t p_count) {}
+
 	struct RTCullData {
 		const PagedArray<RenderGeometryInstance *> *instances = nullptr;
 		const PagedArray<RID> *lights = nullptr;

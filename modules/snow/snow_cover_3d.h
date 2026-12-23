@@ -141,6 +141,7 @@ class SnowCover3D : public Node3D, public WorldSnowProvider {
 	Vector2i origin_cell;
 	bool origin_valid = false;
 	Vector<float> cell_ground; // m
+	Vector<float> cell_edit; // m, the run-time ground edit (WorldGround.edit_at) when the cell's ground was read
 	Vector<float> cell_swe; // mm water, ice and liquid
 	Vector<float> cell_liquid; // mm
 	Vector<float> cell_density; // kg/m3
@@ -258,6 +259,7 @@ private:
 	double update_accum = 0.0;
 	double update_msec = 0.0;
 	uint64_t update_count = 0;
+	uint64_t ground_edit_cells = 0; // cells whose pack a ground edit took (_on_ground_edited)
 	float last_step_hours = 0.0f;
 	float last_drift = 0.0f;
 
@@ -423,6 +425,10 @@ private:
 	void _traffic_step(double p_delta);
 	void _apply_traffic(Vector<float> &r_packed, Vector<float> &r_glaze, const LocalVector<TrafficMark> &p_marks, uint32_t p_from) const;
 	void _refresh_cell_inputs(int p_from_row, int p_to_row, const Vector<uint8_t> *p_only);
+	// Run-time ground edits (WorldGround.ground_edited; docs/ideas/landscape-runtime-edits.md, "Snow and water over
+	// edits"): the cells over the edit read their ground again; where it moved the pack went with the soil.
+	void _on_ground_edited(const Rect2 &p_area);
+	void _clear_cell_pack(int p_i);
 	void _refresh_fire();
 	void _refresh_obstacles();
 	void _update_begin(double p_weather_dt, bool p_blocking);
@@ -723,6 +729,7 @@ public:
 	float get_snowfall_rate_at(Vector3 p_position) const; // mm/h of water falling as snow
 	uint64_t get_update_count() const { return update_count; }
 	float get_last_step_hours() const { return last_step_hours; }
+	int64_t get_ground_edit_cells() const { return int64_t(ground_edit_cells); }
 	float get_drift_factor() const { return last_drift; } // 0..1, wind above the blowing threshold
 	float get_total_water() const; // kg (mm over m2) on the whole map
 	double get_update_time_msec() const { return update_msec; }

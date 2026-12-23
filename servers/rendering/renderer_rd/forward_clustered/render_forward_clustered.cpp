@@ -5750,11 +5750,11 @@ void RenderForwardClustered::_dynamic_render_size_hold(Ref<RenderSceneBuffersRD>
 		reason = p_reason;
 	}
 	static const char *last_reason = nullptr;
-	if (reason && reason != last_reason && p_render_buffers->get_render_size() != p_render_buffers->get_internal_size()) {
-		print_verbose(vformat("DYNRES held at the internal size: %s (docs/ideas/dynamic-resolution.md).", reason));
-		if (OS::get_singleton()->get_environment("BERLENGA_DYNRES_LOG") == "1" || !OS::get_singleton()->get_environment("BERLENGA_DYNRES_FORCE").is_empty()) {
-			print_line(vformat("DYNRES held at the internal size: %s.", reason));
-		}
+	// Said once per reason whenever dynamic resolution is on, not only after a scale change: a feature that holds the
+	// frame from its first frame otherwise left no line at all (22 Dec valley A/B: no DYNRES line, scale never moved).
+	const bool dynres_on = GLOBAL_GET_CACHED(bool, "rendering/scaling_3d/dynamic_resolution") || p_render_buffers->get_render_size() != p_render_buffers->get_internal_size();
+	if (reason && reason != last_reason && dynres_on) {
+		print_line(vformat("DYNRES held at the internal size: %s (docs/ideas/dynamic-resolution.md).", reason));
 	}
 	last_reason = reason;
 	p_render_buffers->set_dynamic_render_size_blocked(reason != nullptr);
@@ -8230,7 +8230,7 @@ void RenderForwardClustered::_update_render_base_uniform_set() {
 		RD::get_singleton()->buffer_update(cloud_sky_buffer, 0, sizeof(cloud_sky_data), cloud_sky_data);
 	}
 
-	if (render_base_uniform_set.is_null() || !RD::get_singleton()->uniform_set_is_valid(render_base_uniform_set) || render_base_uniform_set_depth.is_null() || !RD::get_singleton()->uniform_set_is_valid(render_base_uniform_set_depth) || (lightmap_texture_array_version != light_storage->lightmap_array_get_version()) || volume_shadow_texture_bound != light_storage->directional_volume_shadow_get_texture() || gas_glow_texture_bound != light_storage->gas_glow_get_texture() || cloud_sky_texture_bound != sky_texture) {
+	if (render_base_uniform_set.is_null() || !RD::get_singleton()->uniform_set_is_valid(render_base_uniform_set) || render_base_uniform_set_depth.is_null() || !RD::get_singleton()->uniform_set_is_valid(render_base_uniform_set_depth) || (lightmap_texture_array_version != light_storage->lightmap_array_get_version()) || volume_shadow_texture_bound != light_storage->directional_volume_shadow_get_texture() || smoke_shadow_bound[0] != light_storage->directional_smoke_shadow_get_texture(0) || smoke_shadow_bound[1] != light_storage->directional_smoke_shadow_get_texture(1) || gas_glow_texture_bound != light_storage->gas_glow_get_texture() || cloud_sky_texture_bound != sky_texture) {
 		if (render_base_uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(render_base_uniform_set)) {
 			RD::get_singleton()->free_rid(render_base_uniform_set);
 		}
@@ -8467,6 +8467,11 @@ void RenderForwardClustered::_update_render_base_uniform_set() {
 			u.uniform_type = RD::UNIFORM_TYPE_UNIFORM_BUFFER;
 			u.append_id(cloud_sky_buffer);
 			uniforms.push_back(u);
+		}
+		// The particle smoke's transmittance map (smoke_shadow_inc.glsl).
+		for (int k = 0; k < 2; k++) {
+			smoke_shadow_bound[k] = light_storage->directional_smoke_shadow_get_texture(k);
+			uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_TEXTURE, 27 + k, smoke_shadow_bound[k]));
 		}
 
 		render_base_uniform_set = RD::get_singleton()->uniform_set_create(uniforms, scene_shader.default_shader_rd, SCENE_UNIFORM_SET);

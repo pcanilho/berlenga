@@ -72,6 +72,11 @@ Paulo picked the grass shadow LOD (card, 9 Dec 13:34Z). Its first part, the scre
 - Cloud check (shadow_cache bench, lavapipe, shot 120): against the same frame with a 16384 px 32-bit shadow map,
   the whole frame goes from 39.06 to 39.18 dB, and the 586 pixels it darkens are nearer the reference (mean error
   22.2 to 20.3). It only darkens; off is the frame without it.
+- Edge pixels ignored (Bend's `IgnoreEdgePixels`, 22 Dec): with it off, far flat ground at a grazing view showed
+  1 px dark lines along its depth bands (survey terrain bench `--lines`, plateau 35-66 m away; no shadow map setting
+  changed them, `BERLENGA_SCREEN_SPACE_SHADOWS=0` removed them). With it on, the lines are gone, contact shadows at the
+  foot of casters are unchanged, and the dotted dark rim on lit cylinder silhouettes goes too (whole frames differ by
+  0.006-0.008 grey levels on average).
 - Pitfalls: `texelFetch` on a texture needs `GL_EXT_samplerless_texture_functions`; reading the 1x1 stand-in at
   `gl_FragCoord` is out of bounds (0, black), so the fetch is clamped to its size.
 

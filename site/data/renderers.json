@@ -12,15 +12,20 @@
 "lighting#flickering-lights": "YYYY",
 "lighting#cached-far-sun-shadows": "NYYN",
 "lighting#cached-shadows-on-mobile": "NNYN",
+"lighting#smoke-shadows": "NYYN",
 "lighting#bounced-light-on-mobile": "NYYN",
+"lighting#thin-geometry-ambient-occlusion": "NYYN",
 "lighting#ambient-occlusion-on-mobile": "NNYN",
 "materials#back-lighting": "YYYY",
 "materials#transmission": "YYYY",
 "materials#raster-refraction-through-solids": "NYYY",
 "materials#clearcoat": "YYYY",
 "materials#normal-maps-at-grazing-views": "YNNN",
+"materials#glints-on-tiny-curved-surfaces": "YNNN",
+"materials#six-way-lit-smoke": "NYYN",
 "materials#subsurface-scattering": "YNNN",
 "materials#wet-surfaces": "YYYY",
+"materials#wet-skin": "YYYY",
 "materials#stochastic-texture-filtering": "YYNN",
 "exposure#histogram-metering": "YYYN",
 "exposure#dark-scene-key": "YYYN",
@@ -32,7 +37,6 @@
 "terrain#mountain-generation": "YYYY",
 "terrain#world-cache": "YYYY",
 "terrain#live-water-edits": "YYYY",
-"terrain#imported-heightmaps": "YYYY",
 "terrain#terrain-guides": "YYYY",
 "terrain#coast-and-beach-guides": "YYYY",
 "terrain#touch-ups": "YYYY",
@@ -48,6 +52,10 @@
 "terrain#scree": "YYYY",
 "terrain#fallen-blocks": "YYYY",
 "terrain#rounded-knobs": "YYYY",
+"terrain#imported-heightmaps": "YYYY",
+"terrain#surface-class-maps": "YYYY",
+"terrain#breaklines": "YYYY",
+"terrain#road-markings": "YYYN",
 "terrain#river-deposition": "YYYY",
 "terrain#meandering-rivers": "YYYY",
 "terrain#rivers-fed-by-rain-and-snowmelt": "YYYY",
@@ -63,7 +71,9 @@
 "terrain#climate-maps": "YYYY",
 "terrain#terrain-data-maps": "YYYY",
 "terrain#ground-material": "YYYY",
+"terrain#ground-material-on-compatibility": "NNNY",
 "terrain#ground-page-cache": "YYYN",
+"terrain#ground-pages-by-view": "NYNN",
 "terrain#far-sun-shadows": "NYYY",
 "terrain#sky-occlusion": "NYYY",
 "terrain#rock-detail": "YYYY",
@@ -75,9 +85,8 @@
 "terrain#landscape3d-collision": "YYYY",
 "terrain#collision-on-drawn-relief": "YYYY",
 "terrain#terrain-deformation": "YYYY",
-"terrain#surface-class-maps": "YYYY",
-"terrain#breaklines": "YYYY",
-"terrain#road-markings": "YYYN",
+"terrain#run-time-edits": "YYYY",
+"terrain#edits-other-systems-follow": "YYYY",
 "ground#footprints-in-ground": "YYYY",
 "ground#soft-ground": "YYYY",
 "ground#deep-mud": "YYYY",
@@ -114,6 +123,7 @@
 "ground#wet-sand": "YYYY",
 "ground#swash-marks": "YYYY",
 "ground#runoff-channels": "YYYY",
+"ground#street-decals": "YYYN",
 "rocks#rock-generator": "YYYY",
 "rocks#tafoni": "YYYY",
 "rocks#close-up-detail": "YYYY",
@@ -313,6 +323,7 @@
 "water#refraction": "YNNN",
 "water#two-layer-refraction": "NYNN",
 "water#murky-water": "YNNN",
+"water#water-types": "YYYN",
 "water#scattering-cap": "YNNN",
 "water#river-colour": "YYYN",
 "water#caustics": "YYYN",
@@ -321,6 +332,7 @@
 "water#path-traced-ocean": "YNNN",
 "water#ocean-swell": "YYYN",
 "water#measured-wave-spreading": "YYYN",
+"water#one-pass-ocean-transform": "YYYN",
 "water#whitecaps-by-wind-speed": "YYYN",
 "water#storm-seas": "YYYN",
 "water#torn-spray-sheets": "YYYN",
@@ -346,6 +358,8 @@
 "water#shore-wetness": "YYYY",
 "water#rock-contact-foam": "YYYN",
 "water#camera-under-water": "YYYN",
+"water#bubbles": "YYYN",
+"water#light-shafts": "YYYN",
 "rivers#currents": "YYYN",
 "rivers#live-flow": "YYYN",
 "rivers#live-water": "YYYN",
@@ -600,8 +614,22 @@
 {
 "page": "lighting",
 "title": "Lighting",
+"name": "Smoke shadows",
+"id": "smoke-shadows",
+"r": "NYYN"
+},
+{
+"page": "lighting",
+"title": "Lighting",
 "name": "Bounced light on Mobile",
 "id": "bounced-light-on-mobile",
+"r": "NYYN"
+},
+{
+"page": "lighting",
+"title": "Lighting",
+"name": "Thin-geometry ambient occlusion",
+"id": "thin-geometry-ambient-occlusion",
 "r": "NYYN"
 },
 {
@@ -649,6 +677,20 @@
 {
 "page": "materials",
 "title": "Materials",
+"name": "Glints on tiny curved surfaces",
+"id": "glints-on-tiny-curved-surfaces",
+"r": "YNNN"
+},
+{
+"page": "materials",
+"title": "Materials",
+"name": "Six-way lit smoke",
+"id": "six-way-lit-smoke",
+"r": "NYYN"
+},
+{
+"page": "materials",
+"title": "Materials",
 "name": "Subsurface scattering",
 "id": "subsurface-scattering",
 "r": "YNNN"
@@ -658,6 +700,13 @@
 "title": "Materials",
 "name": "Wet surfaces",
 "id": "wet-surfaces",
+"r": "YYYY"
+},
+{
+"page": "materials",
+"title": "Materials",
+"name": "Wet skin",
+"id": "wet-skin",
 "r": "YYYY"
 },
 {
@@ -735,13 +784,6 @@
 "title": "Terrain",
 "name": "Live water edits",
 "id": "live-water-edits",
-"r": "YYYY"
-},
-{
-"page": "terrain",
-"title": "Terrain",
-"name": "Imported heightmaps",
-"id": "imported-heightmaps",
 "r": "YYYY"
 },
 {
@@ -852,6 +894,34 @@
 {
 "page": "terrain",
 "title": "Terrain",
+"name": "Imported heightmaps",
+"id": "imported-heightmaps",
+"r": "YYYY"
+},
+{
+"page": "terrain",
+"title": "Terrain",
+"name": "Surface class maps",
+"id": "surface-class-maps",
+"r": "YYYY"
+},
+{
+"page": "terrain",
+"title": "Terrain",
+"name": "Breaklines",
+"id": "breaklines",
+"r": "YYYY"
+},
+{
+"page": "terrain",
+"title": "Terrain",
+"name": "Road markings",
+"id": "road-markings",
+"r": "YYYN"
+},
+{
+"page": "terrain",
+"title": "Terrain",
 "name": "River deposition",
 "id": "river-deposition",
 "r": "YYYY"
@@ -957,9 +1027,23 @@
 {
 "page": "terrain",
 "title": "Terrain",
+"name": "Ground material on Compatibility",
+"id": "ground-material-on-compatibility",
+"r": "NNNY"
+},
+{
+"page": "terrain",
+"title": "Terrain",
 "name": "Ground page cache",
 "id": "ground-page-cache",
 "r": "YYYN"
+},
+{
+"page": "terrain",
+"title": "Terrain",
+"name": "Ground pages by view",
+"id": "ground-pages-by-view",
+"r": "NYNN"
 },
 {
 "page": "terrain",
@@ -1041,23 +1125,16 @@
 {
 "page": "terrain",
 "title": "Terrain",
-"name": "Surface class maps",
-"id": "surface-class-maps",
+"name": "Run-time edits",
+"id": "run-time-edits",
 "r": "YYYY"
 },
 {
 "page": "terrain",
 "title": "Terrain",
-"name": "Breaklines",
-"id": "breaklines",
+"name": "Edits other systems follow",
+"id": "edits-other-systems-follow",
 "r": "YYYY"
-},
-{
-"page": "terrain",
-"title": "Terrain",
-"name": "Road markings",
-"id": "road-markings",
-"r": "YYYN"
 },
 {
 "page": "ground",
@@ -1310,6 +1387,13 @@
 "name": "Runoff channels",
 "id": "runoff-channels",
 "r": "YYYY"
+},
+{
+"page": "ground",
+"title": "Prints, mud and sand",
+"name": "Street decals",
+"id": "street-decals",
+"r": "YYYN"
 },
 {
 "page": "rocks",
@@ -2707,6 +2791,13 @@
 {
 "page": "water",
 "title": "Water",
+"name": "Water types",
+"id": "water-types",
+"r": "YYYN"
+},
+{
+"page": "water",
+"title": "Water",
 "name": "Scattering cap",
 "id": "scattering-cap",
 "r": "YNNN"
@@ -2758,6 +2849,13 @@
 "title": "Water",
 "name": "Measured wave spreading",
 "id": "measured-wave-spreading",
+"r": "YYYN"
+},
+{
+"page": "water",
+"title": "Water",
+"name": "One-pass ocean transform",
+"id": "one-pass-ocean-transform",
 "r": "YYYN"
 },
 {
@@ -2933,6 +3031,20 @@
 "title": "Water",
 "name": "Camera under water",
 "id": "camera-under-water",
+"r": "YYYN"
+},
+{
+"page": "water",
+"title": "Water",
+"name": "Bubbles",
+"id": "bubbles",
+"r": "YYYN"
+},
+{
+"page": "water",
+"title": "Water",
+"name": "Light shafts",
+"id": "light-shafts",
 "r": "YYYN"
 },
 {

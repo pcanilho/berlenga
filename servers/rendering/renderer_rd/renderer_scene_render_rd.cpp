@@ -1721,6 +1721,17 @@ void RendererSceneRenderRD::render_scene(const Ref<RenderSceneBuffers> &p_render
 		clear_color = RSG::texture_storage->get_default_clear_color();
 	}
 
+	// The particle smoke's transmittance shadow for this camera, before the scene shaders read it.
+	// Made on first use, so a project that never turns it on compiles nothing for it.
+	if (!smoke_shadow && p_reflection_probe.is_null() && GLOBAL_GET_CACHED(int, "rendering/lights_and_shadows/smoke_shadows/mode") != 0) {
+		smoke_shadow = memnew(RendererRD::SmokeShadow);
+	}
+	if (smoke_shadow && p_reflection_probe.is_null()) {
+		smoke_shadow->render(p_camera_data->main_transform, p_lights, smoke_shadow_casters, smoke_shadow_caster_count);
+	}
+	smoke_shadow_casters = nullptr;
+	smoke_shadow_caster_count = 0;
+
 	//calls _pre_opaque_render between depth pre-pass and opaque pass
 	_render_scene(&render_data, clear_color);
 }
@@ -2244,6 +2255,9 @@ RendererSceneRenderRD::~RendererSceneRenderRD() {
 	}
 	if (vrs) {
 		memdelete(vrs);
+	}
+	if (smoke_shadow) {
+		memdelete(smoke_shadow);
 	}
 	if (fsr) {
 		memdelete(fsr);

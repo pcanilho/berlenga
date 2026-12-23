@@ -16,11 +16,24 @@
 				Whether a world point lies over the road.
 			</description>
 		</method>
+		<method name="get_built_inlets" qualifiers="const">
+			<return type="PackedVector2Array" />
+			<description>
+				The storm inlets as last built: x along the road, y the side (-1 the -Z kerb, +1 the +Z). Each grate is 0.9 m long and a gutter wide. Empty before the first build.
+			</description>
+		</method>
 		<method name="get_height_at" qualifiers="const">
 			<return type="float" />
 			<param index="0" name="world_position" type="Vector3" />
 			<description>
 				The height (world Y) of the road surface above or below [param world_position], or -INF where the point is not over the road. Water, props and characters read the same surface the mesh shows.
+			</description>
+		</method>
+		<method name="get_lane_center_z" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="lane" type="int" />
+			<description>
+				Where lane [param lane]'s centre runs across the road (Z in the road's frame), lanes counted from the -Z kerb.
 			</description>
 		</method>
 		<method name="get_pond_depth_at" qualifiers="const">
@@ -35,6 +48,15 @@
 			<param index="0" name="world_position" type="Vector3" />
 			<description>
 				The same height as [method get_height_at], read from the built mesh's triangles (as drawn and as the collider has them) instead of the relief's function: far cheaper, for anything sampling many points, such as [StreetWater3D]'s bed. -INF off the road or before the first build.
+			</description>
+		</method>
+		<method name="get_wheel_path_z" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="lane" type="int" />
+			<param index="1" name="side" type="int" />
+			<param index="2" name="x" type="float" />
+			<description>
+				Where lane [param lane]'s wheel path on [param side] (-1 or +1) runs at [param x] along the road: the bottom of its rut, the sideways wander included. Traffic's marks and fatigue cracks gather there ([GroundDecalScatter3D]).
 			</description>
 		</method>
 		<method name="is_inlet_at" qualifiers="const">
