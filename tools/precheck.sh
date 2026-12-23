@@ -503,6 +503,21 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	fi
 fi
 
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/leaf_cover/project.godot ]; then
+	echo "== smoke: leaves drawn alike by the depth prepass and the colour passes (lavapipe)"
+	bench_snapshot docs/bench/leaf_cover
+	launch_watched 1200 600 "$OUT/smoke_leaf_cover.log" 'SCRIPT ERROR|SHADER ERROR|Program crashed|Segmentation fault|Aborted' "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/leaf_cover \
+		--rendering-driver vulkan --fixed-fps 30 --resolution 320x320
+	rc=$?
+	bench_restore docs/bench/leaf_cover
+	grep '^leaf_cover' "$OUT/smoke_leaf_cover.log"
+	if [ $rc -ne 0 ] || ! grep -q '^LEAF_COVER done PASS' "$OUT/smoke_leaf_cover.log"; then
+		result FAIL "smoke leaf cover (rc=$rc; see $OUT/smoke_leaf_cover.log)"
+	else
+		result PASS "smoke leaf cover (no sky through needles and leaflets, near and far)"
+	fi
+fi
+
 if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/dice/project.godot ]; then
 	echo "== smoke: diced copies of a displaced MultiMesh against dense ones (lavapipe)"
 	# 144 copies, past the count the GPU cull takes: 23 Dec, the cull's list was read by record and most copies vanished.
