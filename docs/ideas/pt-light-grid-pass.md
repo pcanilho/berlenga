@@ -49,12 +49,16 @@ sample mode 3, so no new flag bit), timed as `PT Light Grid Reach`, `Bounce` and
 
 1. `RT_PASS_GRID_REACH`: each tile finds the farthest surface in its pixels from the depth the trace wrote. The sky
    counts as every slice.
-2. `RT_PASS_GRID_BOUNCE`: each block of cells takes one ray for the sky and the light bounced off the scene, from a
-   random point in the block in a random direction, its hit reordered before it is shaded.
-   `transparent_lighting/bounce_block` sets the block: 1 (default), 2 or 4 cells a side, so 2 is an eighth of the rays. Above 1
-   the light can cross a thin wall by up to a block and blurs next to glowing surfaces, so it is off.
-3. `RT_PASS_GRID_CELLS`: each cell takes its sun and lamp rays as before, and the indirect light from the 8 blocks around
-   it, weighted by distance. That average also carries less noise than the cell's own ray did.
+2. `RT_PASS_GRID_BOUNCE`: each cell takes one ray for the sky and the light bounced off the scene, from a random point in
+   it in a random direction, its hit reordered before it is shaded. The ray is a bounce ray: where the radiance cache
+   knows the surface it meets, it reads the light there and the material never runs, as the paths' own bounces do and as
+   Lumen's translucency volume reads its world-space cache. A camera ray's hit, as before, ran the whole material and
+   its light samples, and left out light that had bounced more than once. Glowing surfaces that are light sources are
+   still shaded: their cells hold an emission weighted for paths that also sampled it, and this ray does not.
+   `transparent_lighting/bounce_block` lets a block of 2 or 4 cells a side share a ray. It is 1, since blocks showed: see
+   below.
+3. `RT_PASS_GRID_CELLS`: each cell takes its sun and lamp rays as before, and the indirect light from its own ray, or
+   with blocks from the 8 around it, weighted by distance.
 
 Blocks and cells deeper than the tile and the 8 around it can read are written as empty without a ray: nothing drawn there
 passes the depth test. The filter between slices and tiles is covered by one slice and one tile, and one more slice is
@@ -76,17 +80,21 @@ Software Vulkan (lavapipe, no reordering), a room with two lamps, the sun, a sky
   difference 1.5e-5. The same panes without the depth test, seen through the walls: 59 of 59 frames identical.
 - Skipped cells filled with a value of 10,000 instead of 0: 60 of 60 frames identical, so nothing reads them. With the
   limit drawn 6 slices too near, the same fill shows at once, so the test would have caught it.
-- Blocks of 2 against a ray a cell, ten opaque panes at 480x270, the mean of 250 frames: the median pixel differs by 3.5%
-  and three in four by under 7.0%, the same as two halves of one run differ (3.5% and 6.9%). The worst 1% differ by 41%
-  against 22%: a pane 0.3 m from a glowing strip, whose light changes within a block. The mean is 2.0% lower, the noise
-  from frame to frame 12.7% against 14.7%. A block spans 16 pixels here too, so at the game's sizes it covers a smaller
-  part of the view than in this test.
+- Against a reference that follows each cell's ray for up to 8 more bounces without the cache, ten opaque panes, the mean
+  of 500 frames whose grid averages 200 updates:
+
+  | | Mean light | RMS difference |
+  | --- | --- | --- |
+  | A camera ray's hit a cell (before) | -7.8% | 9.5% |
+  | The same, shared by blocks of 2 | -9.9% | 16.2% |
+  | A bounce ray a cell, with the cache | -1.4% | 2.3% |
+
+- Blocks of 2 lose light next to walls and floors (up to 7.7% on a pane near the floor), since they blend in rays that
+  start inside them, let it cross a wall, and smear the pool of light under a glowing strip.
 - The panes hidden for 10 frames: the first frame back is 17% off the settled light, as any settled frame is, and was 39%
   off when the grid stopped at once.
 
 ## Next, if it still costs much
 
-- Shade the random ray as a bounce (the bounce hit group and the radiance cache) and not as a camera hit. This changes
-  the light slightly, since the cache carries further bounces.
 - The sun and lamp rays: 3.4 ms of the measured frame. Sampling them for the fog's volume and this grid at once, as
   MegaLights does, or fewer cells.

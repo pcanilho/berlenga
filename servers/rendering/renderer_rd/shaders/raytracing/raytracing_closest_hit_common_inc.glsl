@@ -2286,6 +2286,11 @@ bool rt_rc_end_before_material_lookup(HitData h, uint flags) {
 	if ((RT_FLAGS & RT_FLAG_FOG_ENABLED) != 0u && (rt_entry_material_flags(h.geometry_idx) & RT_MAT_FLAG_FOG_DISABLED) != 0u) {
 		return false; // under fog, a fog-disabled surface neither reads nor trains (as in shade_and_bounce())
 	}
+	// A cell holds its surface's emission as training paths weigh it, beside the light sample they drew. A ray that comes
+	// with no such sample must find it in full: shade the glowing surface itself.
+	if (!(payload.bsdf_pdf > 0.0) && rt_emissive_entry_of(h.geometry_idx) != 0u) {
+		return false;
+	}
 	uint bounces = rt_hit_bounces(flags);
 	bool every = rt_rc_every_bounce();
 	// Every bounce: the path's footprint here, the ray cone or, after a diffuse scatter, the segment (as
