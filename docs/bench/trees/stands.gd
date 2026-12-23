@@ -384,6 +384,8 @@ func _flood_field_check() -> void:
 			continue
 		var fm: Vector2 = mm.mesh.get_meta("tree_flood", Vector2(0.0, -1.0))
 		for k in mm.instance_count:
+			if _hidden_record(mm, k):
+				continue
 			var t: Transform3D = c.global_transform * mm.get_instance_transform(k)
 			var o := t.origin
 			if absf(o.x) < 4.0:
@@ -528,6 +530,8 @@ func _avalanche_check() -> void:
 			if mm == null or not keep[s].meshes.has(mm.mesh):
 				continue
 			for k in mm.instance_count:
+				if _hidden_record(mm, k):
+					continue
 				var t: Transform3D = mmi.global_transform * mm.get_instance_transform(k)
 				var o := t.origin
 				var e := 2.0
@@ -621,6 +625,8 @@ func _browse_field_check() -> void:
 			var mm: MultiMesh = c.multimesh
 			var is_b: bool = mm.mesh.has_meta("tree_browse")
 			for k in mm.instance_count:
+				if _hidden_record(mm, k):
+					continue
 				var o: Vector3 = (c.global_transform * mm.get_instance_transform(k)).origin
 				var d := Vector2(o.x - center.x, o.z - center.z).length()
 				if d >= r0 and d <= r1:
@@ -677,7 +683,8 @@ func _strike_stream_check() -> void:
 		var n := 0
 		for c in f.find_children("*", "MultiMeshInstance3D", true, false):
 			if c is MultiMeshInstance3D and c.multimesh != null and c.multimesh.mesh != null and c.multimesh.mesh.has_meta("tree_lightning_years"):
-				n += c.multimesh.instance_count
+				for k in c.multimesh.instance_count:
+					n += 0 if _hidden_record(c.multimesh, k) else 1
 		return n
 	for k in 600:
 		await get_tree().process_frame
@@ -751,6 +758,8 @@ func _strike_field_check() -> void:
 			var mm: MultiMesh = c.multimesh
 			var is_struck: bool = mm.mesh.has_meta("tree_lightning_years")
 			for k in mm.instance_count:
+				if _hidden_record(mm, k):
+					continue
 				var o: Vector3 = (c.global_transform * mm.get_instance_transform(k)).origin
 				if Vector2(o.x - center.x, o.z - center.z).length() <= radius:
 					n_all += 1
@@ -1160,6 +1169,8 @@ func _stand_checks(only := -1) -> void:
 					if vi < 0:
 						continue
 					for k in mm.instance_count:
+						if _hidden_record(mm, k):
+							continue
 						var o3: Vector3 = (mmi.global_transform * mm.get_instance_transform(k)).origin
 						pts.append([Vector2(o3.x, o3.z), vi])
 				var same := 0
@@ -1279,8 +1290,10 @@ func _stand_checks(only := -1) -> void:
 					var mm: MultiMesh = mmi.multimesh
 					if mm == null or not sps[s].meshes.has(mm.mesh):
 						continue
-					checked += mm.instance_count
 					for k in mm.instance_count:
+						if _hidden_record(mm, k):
+							continue
+						checked += 1
 						var x: Vector3 = mm.get_instance_transform(k).basis.x
 						if Vector2(x.x, x.z).normalized().dot(dir) < cos(0.5):
 							off += 1
@@ -1345,6 +1358,8 @@ func _stand_checks(only := -1) -> void:
 					if mm == null or not sps[s].meshes.has(mm.mesh):
 						continue
 					for k in mm.instance_count:
+						if _hidden_record(mm, k):
+							continue
 						var xf: Transform3D = mmi.global_transform * mm.get_instance_transform(k)
 						var o := xf.origin
 						var gx := dm.get_water_distance_at(o + Vector3(1.5, 0, 0)) - dm.get_water_distance_at(o - Vector3(1.5, 0, 0))
@@ -2184,6 +2199,11 @@ func _render_plot(i: int, args: Dictionary) -> void:
 	while TreeGenerator.get_near_builds() > 0:
 		await RenderingServer.frame_post_draw
 	get_tree().quit(1 if fails > 0 else 0)
+
+
+# A draw block's unused slot (VegetationField3D.draw_block_size): no extent, not a plant.
+func _hidden_record(mm: MultiMesh, i: int) -> bool:
+	return mm.get_instance_transform(i).basis.determinant() == 0.0
 
 
 # The frame's draws: one per surface of each MultiMesh (and of each of its mesh's parts) a pass draws.

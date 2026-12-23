@@ -1256,6 +1256,13 @@ func _oasis_checks(ground: VegetationField3D, dset: Array[PlantSpecies], cam: Ca
 func _hidden_record(mm: MultiMesh, i: int) -> bool:
 	return mm.get_instance_transform(i).basis.determinant() == 0.0
 
+# A MultiMesh's plants, without a draw block's unused slots.
+func _record_count(mm: MultiMesh) -> int:
+	var n := 0
+	for i in mm.instance_count:
+		n += 0 if _hidden_record(mm, i) else 1
+	return n
+
 # Signed distance from a closed outline (negative inside); far for an empty one.
 func _outline_distance(o: PackedVector2Array, q: Vector2) -> float:
 	if o.size() < 3:
@@ -4267,11 +4274,11 @@ func _checks() -> void:
 		if not is_tree:
 			continue
 		if is_near:
-			near_n += mm.instance_count
+			near_n += _record_count(mm)
 			if not is_equal_approx(ch.visibility_range_end, 30.0) or ch.visibility_range_begin != 0.0:
 				bad_range += 1
 		else:
-			far_n += mm.instance_count
+			far_n += _record_count(mm)
 			if not is_equal_approx(ch.visibility_range_begin, 30.0):
 				bad_range += 1
 		for i in mm.instance_count:
@@ -4348,11 +4355,11 @@ func _checks() -> void:
 			continue
 		var m: Mesh = ch.multimesh.mesh
 		if m.has_meta("impostor_of"):
-			imp_n += ch.multimesh.instance_count
+			imp_n += _record_count(ch.multimesh)
 			if not real_meshes.has(m.get_meta("impostor_of")) or m.get_faces().size() != 6 or not is_equal_approx(ch.visibility_range_begin, 30.0):
 				bad_imp += 1
 		elif real_meshes.has(m):
-			mesh_n += ch.multimesh.instance_count
+			mesh_n += _record_count(ch.multimesh)
 	_check("impostors: each tree drawn as its mesh near and its impostor far", imp_n == mesh_n and imp_n == field.get_placements(0).size() and bad_imp == 0, [imp_n, mesh_n, field.get_placements(0).size(), bad_imp])
 	tree_sp.meshes = real_meshes
 	tree_sp.near_meshes = []
@@ -5750,6 +5757,7 @@ func _heavy_stream_check() -> void:
 		st.far_volume = false
 		st.populate_on_ready = false
 		st.tile_size = 128.0
+		st.draw_block_size = 0.0 # Cells, as path traced: in blocks the GPU picks per tree.
 		st.biome = b
 		add_child(st)
 		st.data_map = st.get_path_to(dm)
@@ -5896,11 +5904,13 @@ func _bamboo_check() -> void:
 	_check("bamboo: groves placed, their crowns give LeafFall3D bamboo leaves", placed > 20 and crowns_n > 0 and kinds_n >= 1, [placed, crowns_n, kinds_n])
 	field.queue_free()
 	# Heavy meshes in big tiles: drawn in cells of at most 16 m, so each picks its own mesh LOD (a camera inside a
-	# 128 m tile drew every tree in it at full detail: Godot's LOD distance is to the whole MultiMesh's box).
+	# 128 m tile drew every tree in it at full detail: Godot's LOD distance is to the whole MultiMesh's box). Without draw
+	# blocks (as path traced), where the GPU picks per tree instead.
 	var big := VegetationField3D.new()
 	big.far_volume = false
 	big.populate_on_ready = false
 	big.tile_size = 128.0
+	big.draw_block_size = 0.0
 	big.biome = b
 	add_child(big)
 	big.data_map = big.get_path_to(dm)

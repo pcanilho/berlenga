@@ -74,8 +74,8 @@ Lavapipe (software renderer), 160 m oak stand, one mesh per species, near meshes
 | --- | --- | --- |
 | MultiMeshes | 322 | 50 |
 | Draws, camera | 4,535 | 661 |
-| Draws, camera and sun shadow | 5,300 | 756 |
-| CPU time to record the frame, camera only | 15.6 ms | 7.3 ms |
+| Draws, camera and sun shadow | 4,660 | 834 |
+| CPU time to record that frame | 17.2 ms | 8.0 ms |
 | Triangles, camera | 17.9 M | 11.7 M |
 
 The picture, camera only, 480x270, against the same view with every mesh at full detail (`--no-lod`), box blurred by 3
