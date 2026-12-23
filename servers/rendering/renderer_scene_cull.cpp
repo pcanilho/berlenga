@@ -2758,7 +2758,7 @@ static CachedCascadeWindow _cached_cascade_window(const Basis &p_basis, const Ve
 	real_t expand = 0.0;
 	if (p_soft_angle > 0.0) {
 		const float z_range = (z_vec.dot(p_center) + p_radius + p_pancake_size) - z_min_cam;
-		expand = Math::tan(Math::deg_to_rad(p_soft_angle)) * z_range;
+		expand = Math::tan(Math::deg_to_rad(p_soft_angle * real_t(0.5))) * z_range; // The sun's angular radius.
 	}
 	const double r = double(p_radius) + double(expand);
 	const double u = r * 4.0 / p_texture_size;
@@ -2962,7 +2962,7 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 			// cached shadow angle threshold, sized so it cannot show). Shading takes the light's true direction.
 			const InstanceLightData::CachedCascade &cc = light->cached_cascades[i];
 			const real_t soft_angle = RSG::light_storage->light_get_param(p_instance->base, RSE::LIGHT_PARAM_SIZE);
-			const real_t expand = soft_angle > 0.0 ? Math::tan(Math::deg_to_rad(soft_angle)) * (cached_radius * 2.0 + pancake_size) : 0.0;
+			const real_t expand = soft_angle > 0.0 ? Math::tan(Math::deg_to_rad(soft_angle * real_t(0.5))) * (cached_radius * 2.0 + pancake_size) : 0.0;
 			const real_t texel = (cached_radius + expand) * 2.0 / texture_size;
 			const real_t depth_range = (cached_radius * 2.0 + pancake_size) * 1.25;
 			const real_t hold = turn_texels * texel / depth_range;
@@ -3066,7 +3066,7 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 
 				if (soft_shadow_angle > 0.0) {
 					float z_range = (z_vec.dot(center) + radius + pancake_size) - z_min_cam;
-					soft_shadow_expand = Math::tan(Math::deg_to_rad(soft_shadow_angle)) * z_range;
+					soft_shadow_expand = Math::tan(Math::deg_to_rad(soft_shadow_angle * 0.5f)) * z_range;
 
 					x_max += soft_shadow_expand;
 					y_max += soft_shadow_expand;

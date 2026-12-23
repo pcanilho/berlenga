@@ -240,7 +240,7 @@ private:
 		float shadow_normal_bias[4];
 		float shadow_transmittance_bias[4];
 		float shadow_z_range[4];
-		float shadow_range_begin[4];
+		float shadow_soft_reach[4];
 		float shadow_split_offsets[4];
 		float shadow_matrices[4][16];
 		float uv_scale1[2];
