@@ -81,6 +81,7 @@ void RenderingServerDefault::request_frame_drawn_callback(const Callable &p_call
 }
 
 void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step, void *p_frame_token) {
+	const uint64_t draw_begin = create_thread && FrameCpuStats::enabled() ? OS::get_singleton()->get_ticks_usec() : 0;
 #ifdef STREAMLINE_ENABLED
 	StreamlineContext::get().render_token = (sl::FrameToken *)p_frame_token;
 #endif
@@ -285,6 +286,9 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step, void 
 	if (post_steps_begin) {
 		FrameCpuStats::add(FrameCpuStats::DRAW_POST_STEPS, OS::get_singleton()->get_ticks_usec() - post_steps_begin);
 	}
+	if (unlikely(draw_begin != 0)) {
+		FrameCpuStats::draw_usec.fetch_add(OS::get_singleton()->get_ticks_usec() - draw_begin, std::memory_order_relaxed);
+	}
 }
 
 void RenderingServerDefault::_run_post_draw_steps() {
@@ -354,6 +358,7 @@ void RenderingServerDefault::init() {
 		DisplayServer::get_singleton()->release_rendering_thread();
 		WorkerThreadPool::TaskID tid = WorkerThreadPool::get_singleton()->add_task(callable_mp(this, &RenderingServerDefault::_thread_loop), true, "Rendering Server pump task", true);
 		command_queue.set_pump_task_id(tid);
+		command_queue.set_frame_cpu_stats(true);
 		command_queue.push(this, &RenderingServerDefault::_assign_mt_ids, tid);
 		command_queue.push_and_sync(this, &RenderingServerDefault::_init);
 		DEV_ASSERT(server_task_id == tid);
