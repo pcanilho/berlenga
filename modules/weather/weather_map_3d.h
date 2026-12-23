@@ -545,6 +545,10 @@ private:
 	float near_ground_timer = 1.0f;
 	Color near_ground_albedo;
 	bool near_ground_valid = false;
+	int near_ground_point = -1; // the next point of the reading under way, -1: none
+	float near_ground_waited = 0.0f; // s between this reading's start and the last one's
+	Vector3 near_ground_centre;
+	Color near_ground_sum; // rgb: the colours by weight, a: the weights
 
 	// Wind near the ground: canopy and obstacle shelter on a fine square, and gust patches.
 	WeatherShelter shelter;
