@@ -3283,6 +3283,9 @@ layout(set = 0, binding = 5, std430) readonly buffer MaterialBuffer {
 
 // clang-format off
 #include "raytracing_entry_material_inc.glsl"
+#ifdef RT_REST_VARIANTS
+#include "raytracing_rest_patch_inc.glsl"
+#endif
 // Before the lights: inline shadow rays read their candidates' materials (raytracing_shadow_inline_inc.glsl).
 #include "raytracing_material_eval_inc.glsl"
 #ifdef RT_SHADOW_SINGLE_SITE
@@ -4838,6 +4841,19 @@ void rt_wf_record() {
 void rt_closest_hit_main() {
 #else
 void main() {
+#endif
+#ifdef RT_REST_VARIANTS
+#ifndef RT_STAGE_SHADE
+	rt_rest_load_hit();
+	// The extend pass records the hit as it is (below); its shade kernel resolves it then.
+	if (payload.hit_t != RT_WF_RECORD_T)
+#endif
+	{
+		rt_rest_patch_resolve();
+#if defined(RT_LSS) && defined(RT_STAGE_SHADE)
+		rt_hit_primitive = rt_rest_patch_hit ? gl_PrimitiveID : rt_hit_primitive;
+#endif
+	}
 #endif
 #if defined(RT_LSS) && !defined(RT_STAGE_SHADE)
 	rt_lss_resolve();
@@ -6457,6 +6473,9 @@ layout(set = 0, binding = 5, std430) readonly buffer MaterialBuffer {
 // clang-format on
 
 #include "raytracing_entry_material_inc.glsl"
+#ifdef RT_REST_VARIANTS
+#include "raytracing_rest_patch_inc.glsl"
+#endif
 
 layout(set = 1, binding = 0) uniform texture2D bindless_textures[];
 
@@ -6501,6 +6520,9 @@ void rt_lss_resolve() {
 #define RT_AH_IGNORE ignoreIntersectionEXT
 
 void main() {
+#ifdef RT_REST_VARIANTS
+	rt_rest_load_hit();
+#endif
 #ifdef RT_LSS
 	rt_lss_resolve();
 #endif
@@ -6705,6 +6727,9 @@ layout(set = 0, binding = 5, std430) readonly buffer MaterialBuffer {
 // clang-format on
 
 #include "raytracing_entry_material_inc.glsl"
+#ifdef RT_REST_VARIANTS
+#include "raytracing_rest_patch_inc.glsl"
+#endif
 
 layout(set = 1, binding = 0) uniform texture2D bindless_textures[];
 
