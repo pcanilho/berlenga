@@ -9077,6 +9077,7 @@ void RenderRaytracing::_persistent_finish(RTViewportState *p_state) {
 // shader masks to 24 bits). A BLAS that moved since the jobs were encoded gets its address words encoded again.
 void RenderRaytracing::_persistent_queue_jobs(RTPersistentInstances &p) {
 	if (p.jobs_end == 0) {
+		_persistent_queue_cage_jobs(p); // Kept without any GPU record job: a scene whose only expanded MultiMeshes are caged.
 		return;
 	}
 	RD *rd = RD::get_singleton();
