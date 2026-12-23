@@ -263,9 +263,11 @@ public:
 		float fade_bias = 0.0f;
 		float pixel_per_metre = 0.0f;
 		float pixel = 0.0f;
-		uint32_t pad = 0;
+		// The dicing outside the view (RTDisplacementDicer::get_view_off_view()): its scale, and the view's sides.
+		float off_view_scale = 0.0f;
+		float view_sides[4] = {};
 	};
-	static_assert(sizeof(DrawParams) == 128, "Must match RTCaptureDraw in rt_capture_inc.glsl.");
+	static_assert(sizeof(DrawParams) == 144, "Must match RTCaptureDraw in rt_capture_inc.glsl.");
 
 	// p_arena_offset must be 4-byte aligned. p_dead_position is in capture space.
 	static DrawParams make_draw_params(const Layout &p_layout, uint32_t p_arena_offset, const Transform3D &p_local_to_world, const Transform3D &p_camera, const Vector3 &p_dead_position) {

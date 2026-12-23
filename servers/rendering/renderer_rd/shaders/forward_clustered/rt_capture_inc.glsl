@@ -23,7 +23,9 @@ struct RTCaptureDraw {
 	float fade_bias;
 	float pixel_per_metre;
 	float pixel;
-	uint pad0;
+	// dice_off_view()'s scale and sides.
+	float off_view_scale;
+	vec4 view_sides;
 };
 
 #define RT_CAPTURE_FLAG_NORMAL (1u << 0)
@@ -147,6 +149,12 @@ void rt_capture_store_block(RTCaptureDraw p_draw, uint p_idx, uint p_position_of
 float rt_capture_displacement_spacing(float p_distance) {
 	RTCaptureDraw draw = rt_capture_params.data[draw_call.instance_index];
 	return draw.dice_spacing_per_metre * p_distance + draw.dice_spacing;
+}
+
+// How much wider that spacing is at p_point (view space) for lying outside the view (dice_off_view()).
+float rt_capture_off_view(vec3 p_point) {
+	RTCaptureDraw draw = rt_capture_params.data[draw_call.instance_index];
+	return dice_off_view(p_point, draw.view_sides, draw.off_view_scale);
 }
 
 // The share of a displacement of at most p_bound metres kept at p_distance from the camera (displacement_fade()).

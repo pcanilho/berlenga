@@ -53,12 +53,12 @@ struct DiceParams {
 	uint32_t first_instance;
 	uint32_t cluster_capacity;
 	float fade_distance;
-	float view_planes[16]; // Outward normals of the view's four sides, padded.
+	float view_planes[20]; // Outward normals of the view's four sides and of its back, padded.
 	float off_view_scale;
 	float bound;
 	float pad[2];
 };
-static_assert(sizeof(DiceParams) == 192);
+static_assert(sizeof(DiceParams) == 208);
 
 void _dice_free_rid(RID &r_rid) {
 	if (r_rid.is_valid()) {
@@ -544,11 +544,13 @@ void RTDisplacementDicer::dispatch_dicing(const RenderDataRD *p_render_data, con
 	bool orthogonal = false;
 	const float px = _dice_pixels_per_unit(p_render_data, orthogonal);
 	const Vector3 camera = scene_data->cam_transform.origin;
-	Vector3 side_normals[4];
+	Vector3 side_normals[5];
 	constexpr Projection::Planes SIDES[4] = { Projection::PLANE_LEFT, Projection::PLANE_TOP, Projection::PLANE_RIGHT, Projection::PLANE_BOTTOM };
 	for (int side = 0; side < 4; side++) {
 		side_normals[side] = scene_data->cam_transform.basis.xform(scene_data->cam_projection.get_projection_plane(SIDES[side]).normal).normalized();
 	}
+	// In a narrow view the ground behind the camera is barely past any side.
+	side_normals[4] = scene_data->cam_transform.basis.get_column(Vector3::AXIS_Z).normalized();
 
 	bool any = false;
 	for (const RTCaptureRequest &request : p_requests) {
@@ -583,7 +585,7 @@ void RTDisplacementDicer::dispatch_dicing(const RenderDataRD *p_render_data, con
 		const bool bounded = Math::is_finite(job->bound) && !orthogonal;
 		params.off_view_scale = bounded ? MAX(float(GLOBAL_GET("rendering/pathtracing/displacement_off_view_scale")), 1.0f) : 1.0f;
 		params.bound = bounded ? job->bound : 0.0f;
-		for (int side = 0; side < 4; side++) {
+		for (int side = 0; side < 5; side++) {
 			params.view_planes[side * 4 + 0] = float(side_normals[side].x);
 			params.view_planes[side * 4 + 1] = float(side_normals[side].y);
 			params.view_planes[side * 4 + 2] = float(side_normals[side].z);
@@ -667,16 +669,18 @@ void RTDisplacementDicer::_on_dice_stats_read(const PackedByteArray &p_data) {
 	const uint32_t slots = uint32_t(p_data.size() / sizeof(uint32_t));
 	uint64_t total = 0;
 	uint32_t surfaces = 0;
+	float bound = 0.0f;
 	for (KeyValue<DiceKey, DiceJob> &kv : dice_owner->dice_jobs) {
 		if (kv.value.stats_requested && kv.value.stats_slot < slots) {
 			kv.value.stats_requested = false;
 			kv.value.needed = needed[kv.value.stats_slot];
 			total += kv.value.needed;
 			surfaces++;
+			bound = MAX(bound, kv.value.bound);
 		}
 	}
 	if (dice_owner->dice_rate_log) {
-		print_line(vformat("DICE_NEEDS frame %d surfaces %d triangles %d", int64_t(RSG::rasterizer->get_frame_number()), surfaces, int64_t(total)));
+		print_line(vformat("DICE_NEEDS frame %d surfaces %d triangles %d relief up to %.3f m", int64_t(RSG::rasterizer->get_frame_number()), surfaces, int64_t(total), bound));
 	}
 	dice_owner->dice_stats_needed = total;
 	dice_owner->dice_stats_scale = dice_owner->dice_request_scale;
@@ -848,6 +852,19 @@ void RTDisplacementDicer::set_view(const RenderDataRD *p_render_data) {
 	dice_view_camera = p_render_data->scene_data->cam_transform.origin;
 	dice_fade_start = GLOBAL_GET_CACHED(float, "rendering/pathtracing/displacement_fade_start_pixels");
 	dice_fade_end = GLOBAL_GET_CACHED(float, "rendering/pathtracing/displacement_fade_end_pixels");
+	memset(dice_view_off_view, 0, sizeof(dice_view_off_view));
+	if (!dice_view_orthogonal) {
+		constexpr Projection::Planes SIDES[4] = { Projection::PLANE_LEFT, Projection::PLANE_TOP, Projection::PLANE_RIGHT, Projection::PLANE_BOTTOM };
+		for (int side = 0; side < 4; side++) {
+			const Vector3 normal = p_render_data->scene_data->cam_projection.get_projection_plane(SIDES[side]).normal;
+			dice_view_off_view[side] = float(normal.z / MAX(Math::abs(side % 2 == 0 ? normal.x : normal.y), real_t(1e-6)));
+		}
+		dice_view_off_view[4] = MAX(float(GLOBAL_GET_CACHED(float, "rendering/pathtracing/displacement_off_view_scale")), 1.0f);
+	}
+}
+
+void RTDisplacementDicer::get_view_off_view(float r_off_view[5]) const {
+	memcpy(r_off_view, dice_view_off_view, sizeof(dice_view_off_view));
 }
 
 bool RTDisplacementDicer::get_view_spacing(float &r_spacing) const {

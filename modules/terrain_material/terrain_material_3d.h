@@ -198,7 +198,7 @@ private:
 	bool rock_detail_enabled = true;
 	// The layers' scanned relief as real displacement on dice draws (tessellated displacement), from the virtual
 	// texture's pages.
-	bool relief_displacement = true;
+	bool relief_displacement = false; // Until the pages always hold the level its spacing reads.
 	float rock_detail_scale = 1.0f;
 	float scree_blocks_distance = 0.0f;
 	Ref<Texture2D> cover_near, cover_far;

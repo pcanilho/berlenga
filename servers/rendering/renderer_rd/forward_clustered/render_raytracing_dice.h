@@ -77,6 +77,7 @@ public:
 	float dice_view_px = 0.0f; // _dice_pixels_per_unit of the view whose captures are prepared.
 	bool dice_view_orthogonal = false;
 	Vector3 dice_view_camera;
+	float dice_view_off_view[5] = {}; // get_view_off_view().
 	float dice_fade_start = 0.0f; // displacement_fade_start_pixels and _end_pixels, read by set_view().
 	float dice_fade_end = 0.0f;
 	// Records of the merged MultiMesh surface p_surf to dice on their own this view, nearest need first.
@@ -182,6 +183,9 @@ public:
 	// The view's displacement fade as displacement_fade() reads it (scene_data_inc.glsl): scale and bias on the relief's
 	// height in pixels, then the metres a pixel spans, per metre of distance and flat. Scale 0: no fade.
 	void get_view_fade(float r_fade[4]) const;
+	// The dicing outside that view as dice_off_view() reads it (scene_data_inc.glsl): the tangents between the view axis
+	// and its left, top, right and bottom sides, then displacement_off_view_scale (0 in an orthogonal view: none).
+	void get_view_off_view(float r_off_view[5]) const;
 	// What an undiced capture of p_surf depends on through the fade: 0 while the whole box keeps its relief (or the
 	// material bounds none), 1 once it has none, else the camera's cell, fine enough that a capture kept across it is
 	// off by a quarter of a pixel at most.

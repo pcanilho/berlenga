@@ -982,6 +982,7 @@ protected:
 	float raster_dice_spacing_per_metre = 0.0f;
 	float raster_dice_spacing = 0.0f;
 	float raster_dice_fade[4] = {}; // RenderSceneDataRD::dice_fade, likewise.
+	float raster_dice_off_view[5] = {}; // RenderSceneDataRD::dice_off_view, likewise.
 	uint32_t geometry_instance_rt_index_count = 0;
 	uint64_t geometry_instance_rt_surfaces_version = 0;
 	PagedAllocator<GeometryInstanceLightmapSH> geometry_instance_lightmap_sh;

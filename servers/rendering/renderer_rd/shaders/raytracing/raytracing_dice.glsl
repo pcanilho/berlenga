@@ -100,7 +100,7 @@ layout(set = 0, binding = 3, std430) restrict readonly buffer Job {
 	uint first_instance; // The capture draw's first instance: a MultiMesh record diced on its own.
 	uint cluster_capacity; // Cluster list entries; 0 without cluster templates.
 	float fade_distance; // From here on the material's relief has faded out: edges are not split. Infinite for none.
-	vec4 view_planes[4]; // xyz: outward normals of the view's sides, through the camera.
+	vec4 view_planes[5]; // xyz: outward normals of the view's sides and of its back, through the camera.
 	float off_view_scale; // The dice rate's factor well outside the view; 1 for none.
 	float bound; // The most the relief stands off the surface (metres), where off_view_scale is over 1.
 	float pad0;
@@ -398,7 +398,7 @@ float edge_distance(vec3 a, vec3 b) {
 float edge_off_view(vec3 a, vec3 b) {
 	vec3 to_middle = (a + b) * 0.5 - job.camera_px.xyz;
 	float past = -distance(a, b);
-	for (uint k = 0u; k < 4u; k++) {
+	for (uint k = 0u; k < 5u; k++) {
 		past = max(past, dot(job.view_planes[k].xyz, to_middle) - 0.5 * distance(a, b) - job.bound);
 	}
 	return mix(1.0, job.off_view_scale, smoothstep(0.1, 0.4, past / max(length(to_middle), 1e-4)));

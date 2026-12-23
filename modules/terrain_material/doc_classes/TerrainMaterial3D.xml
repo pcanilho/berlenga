@@ -337,7 +337,7 @@
 		<member name="paving_surface" type="TerrainMaterialLayer" setter="set_surface" getter="get_surface">
 			The paving slot. Default: concrete pavers (0.23 albedo in situ, Karam et al. 2024) at 15% porosity.
 		</member>
-		<member name="relief_displacement" type="bool" setter="set_relief_displacement" getter="is_relief_displacement" default="true">
+		<member name="relief_displacement" type="bool" setter="set_relief_displacement" getter="is_relief_displacement" default="false">
 			If [code]true[/code], the layers' scans displace the ground on tessellated draws (with [member ProjectSettings.rendering/pathtracing/tessellated_displacement], in raster and path tracing alike): the layer blend's relief in metres ([member TerrainMaterialLayer.displacement] about [member TerrainMaterialLayer.displacement_midlevel], blended as the colour is) is baked into the ground's virtual texture and read back at the dice spacing, so it is band-limited to what the tessellation can hold. Needs the virtual texture; faces steeper than its pages from above keep the cliff relief alone. The relief eases out where it spans under [member ProjectSettings.rendering/pathtracing/displacement_fade_start_pixels] pixels, and past [member ProjectSettings.rendering/pathtracing/displacement_fade_end_pixels] the ground is not tessellated. Off, the scans' normal maps still shade the relief, in raster and path tracing alike.
 		</member>
 		<member name="rock_detail_enabled" type="bool" setter="set_rock_detail_enabled" getter="is_rock_detail_enabled" default="true">
