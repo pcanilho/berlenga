@@ -614,6 +614,10 @@ Error RenderingDeviceDriverVulkan::_initialize_device_extensions() {
 	_register_requested_device_extension(VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME, false); // Required by VK_KHR_ray_tracing_pipeline when using pipeline libraries.
 	_register_requested_device_extension(VK_KHR_RAY_QUERY_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_EXT_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME, false);
+	// Properties only: the device's multiprocessors and the subgroups each keeps resident (LIMIT_CONCURRENT_INVOCATIONS),
+	// which size the path tracer's dispatches (render_forward_clustered_pt.cpp). No feature of either is turned on.
+	_register_requested_device_extension(VK_NV_SHADER_SM_BUILTINS_EXTENSION_NAME, false);
+	_register_requested_device_extension(VK_AMD_SHADER_CORE_PROPERTIES_EXTENSION_NAME, false);
 	pipeline_stats_enabled = OS::get_singleton()->has_environment("BERLENGA_PIPELINE_STATS");
 	rt_library_log_enabled = OS::get_singleton()->has_environment("BERLENGA_RT_LIBRARY_LOG");
 	if (pipeline_stats_enabled) {
@@ -1341,6 +1345,8 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 		VkPhysicalDeviceClusterAccelerationStructurePropertiesNV cluster_properties = {};
 		VkPhysicalDeviceMeshShaderPropertiesEXT mesh_shader_properties = {};
 		VkPhysicalDevicePartitionedAccelerationStructurePropertiesNV ptlas_properties = {};
+		VkPhysicalDeviceShaderSMBuiltinsPropertiesNV sm_builtins_properties = {};
+		VkPhysicalDeviceShaderCorePropertiesAMD shader_core_properties = {};
 		VkPhysicalDeviceProperties2 physical_device_properties_2 = {};
 
 		const bool use_1_1_properties = physical_device_properties.apiVersion >= VK_API_VERSION_1_1;
@@ -1416,10 +1422,33 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 			ptlas_properties.pNext = next_properties;
 			next_properties = &ptlas_properties;
 		}
+		const bool sm_builtins = enabled_device_extension_names.has(VK_NV_SHADER_SM_BUILTINS_EXTENSION_NAME);
+		if (sm_builtins) {
+			sm_builtins_properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SM_BUILTINS_PROPERTIES_NV;
+			sm_builtins_properties.pNext = next_properties;
+			next_properties = &sm_builtins_properties;
+		}
+		const bool shader_core = enabled_device_extension_names.has(VK_AMD_SHADER_CORE_PROPERTIES_EXTENSION_NAME);
+		if (shader_core) {
+			shader_core_properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_CORE_PROPERTIES_AMD;
+			shader_core_properties.pNext = next_properties;
+			next_properties = &shader_core_properties;
+		}
 
 		physical_device_properties_2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
 		physical_device_properties_2.pNext = next_properties;
 		functions.GetPhysicalDeviceProperties2(physical_device, &physical_device_properties_2);
+
+		// Invocations resident at once: NVIDIA reports its SMs and the warps each holds (an RTX 4090: 128 x 48 x 32 =
+		// 196608), AMD its compute units (engines x arrays x units a array), SIMDs a unit and wavefronts a SIMD.
+		if (sm_builtins && sm_builtins_properties.shaderSMCount > 0 && sm_builtins_properties.shaderWarpsPerSM > 0 && subgroup_properties.subgroupSize > 0) {
+			concurrent_invocations = uint64_t(sm_builtins_properties.shaderSMCount) * sm_builtins_properties.shaderWarpsPerSM * subgroup_properties.subgroupSize;
+		} else if (shader_core && shader_core_properties.computeUnitsPerShaderArray > 0) {
+			concurrent_invocations = uint64_t(shader_core_properties.shaderEngineCount) * shader_core_properties.shaderArraysPerEngineCount *
+					shader_core_properties.computeUnitsPerShaderArray * shader_core_properties.simdPerComputeUnit *
+					shader_core_properties.wavefrontsPerSimd * shader_core_properties.wavefrontSize;
+		}
+		print_verbose("- Vulkan concurrent invocations: " + (concurrent_invocations > 0 ? itos(concurrent_invocations) : String("not reported")));
 
 		subgroup_capabilities.size = subgroup_properties.subgroupSize;
 		subgroup_capabilities.min_size = subgroup_properties.subgroupSize;
@@ -10369,6 +10398,8 @@ uint64_t RenderingDeviceDriverVulkan::limit_get(Limit p_limit) {
 			return subgroup_capabilities.supported_stages_flags_rd();
 		case LIMIT_SUBGROUP_OPERATIONS:
 			return subgroup_capabilities.supported_operations_flags_rd();
+		case LIMIT_CONCURRENT_INVOCATIONS:
+			return concurrent_invocations;
 		case LIMIT_MAX_SHADER_VARYINGS:
 			// The Vulkan spec states that built in varyings like gl_FragCoord should count against this, but in
 			// practice, that doesn't seem to be the case. The validation layers don't even complain.

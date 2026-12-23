@@ -38,6 +38,7 @@
 #include "core/templates/safe_refcount.h"
 #include "core/templates/self_list.h"
 #include "servers/rendering/renderer_compositor.h"
+#include "servers/rendering/renderer_rd/shaders/multimesh_animation.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/skeleton.glsl.gen.h"
 #include "servers/rendering/rendering_server_globals.h"
 #include "servers/rendering/storage/mesh_storage.h"
@@ -502,6 +503,29 @@ private:
 		RID state_compute_set; // The records and the state, for the compute pass (uniform set of its set 1).
 		RID cull_compute_set; // The records alone, for the culling pass (docs/ideas/gpu-driven-plants.md, step 2).
 
+		// Baked bone animation (multimesh_set_baked_animation(), docs/ideas/mobile-animated-crowds.md): a compute pass
+		// writes every animated instance's bone records each frame from its clip, time and blend.
+		struct BakedAnimation {
+			uint32_t bone_count = 0;
+			uint32_t clip_count = 0;
+			AABB bounds; // Every baked pose of the mesh, in its own space.
+			RID frames; // Skin matrix rows per frame and bone.
+			RID clips; // vec4 per clip.
+			RID instances; // 6 vec4 per animated instance.
+			uint32_t instance_count = 0;
+			AABB aabb; // The instances' placements of bounds.
+			double time = 0.0;
+			float speed = 1.0f;
+			uint64_t frame = UINT64_MAX; // Frame the records were last written in.
+			bool written = false; // Records match the current inputs (a paused animation needs no pass).
+			RID uniform_set;
+			RID uniform_set_records; // The records buffer uniform_set was made for.
+			LocalVector<Transform3D> root_frames; // Bone 0's skin matrix per frame, for the cull margin.
+			AABB margin_mesh_aabb; // Mesh box cull_margin was measured against.
+			float cull_margin = -1.0f; // < 0: not measured yet.
+		};
+		BakedAnimation *animation = nullptr;
+
 		bool dirty = false;
 		MultiMesh *dirty_list = nullptr;
 
@@ -513,6 +537,27 @@ private:
 	mutable RID_Owner<MultiMesh, true> multimesh_owner;
 
 	MultiMesh *multimesh_dirty_list = nullptr;
+
+	struct MultiMeshAnimationShader {
+		struct PushConstant {
+			uint32_t instance_count;
+			uint32_t bone_count;
+			uint32_t clip_count;
+			uint32_t record_base;
+
+			float time;
+			uint32_t pad[3];
+		};
+
+		MultimeshAnimationShaderRD shader;
+		RID version;
+		RID version_shader;
+		RID pipeline;
+	} multimesh_animation_shader;
+
+	HashSet<RID> animated_multimeshes;
+	uint64_t animated_multimeshes_frame = UINT64_MAX;
+	void _multimesh_free_animation(MultiMesh *multimesh);
 
 	void _multimesh_make_local(MultiMesh *multimesh) const;
 	void _multimesh_enable_motion_vectors(MultiMesh *multimesh);
@@ -1392,6 +1437,13 @@ public:
 	virtual void _multimesh_mark_buffer_rd_changed(RID p_multimesh) override;
 	virtual void _multimesh_set_buffer_range(RID p_multimesh, int p_first_instance, const Vector<float> &p_buffer) override;
 	virtual void multimesh_set_shadow_thinning(RID p_multimesh, float p_blade_width, float p_keep_min) override;
+	virtual void multimesh_set_baked_animation(RID p_multimesh, int p_bone_count, const Vector<float> &p_frames, const Vector<float> &p_clips, const AABB &p_bounds) override;
+	virtual void multimesh_set_animated_instances(RID p_multimesh, const Vector<float> &p_instances) override;
+	virtual void multimesh_set_animation_time(RID p_multimesh, double p_time) override;
+	virtual double multimesh_get_animation_time(RID p_multimesh) const override;
+	virtual void multimesh_set_animation_speed(RID p_multimesh, float p_speed) override;
+	// Once per frame, before culling: advance and write the records of every animated MultiMesh.
+	void _update_animated_multimeshes();
 	virtual void _multimesh_set_bones_per_instance(RID p_multimesh, int p_bones) override;
 	virtual int _multimesh_get_bones_per_instance(RID p_multimesh) const override;
 	virtual void _multimesh_set_rt_instanced(RID p_multimesh, bool p_instanced) override;
@@ -1574,6 +1626,9 @@ public:
 		bool format_2d = false;
 		float shadow_thin_width = 0.0f; // multimesh_set_shadow_thinning()
 		float shadow_thin_keep_min = 1.0f;
+		// Animated crowds: how far a baked pose reaches past the mesh's box placed by the first (root) bone record;
+		// the cull grows the box by this in the records' space.
+		float motion_margin = 0.0f;
 	};
 	bool multimesh_get_cull_layout(RID p_multimesh, MultiMeshCullLayout &r_layout);
 	RID multimesh_get_cull_compute_set(RID p_multimesh, RID p_shader, uint32_t p_set);
