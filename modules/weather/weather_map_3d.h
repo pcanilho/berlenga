@@ -953,6 +953,7 @@ private:
 	float ground_mist_pixel_distance = 3000.0f; // m, drawn per pixel this close (FogVolume.pixel_distance)
 	float ground_mist_override = -1.0f; // the amount forced, 0..1; < 0 follows the weather
 	float ground_mist_amount = 0.0f; // 0..1, the mist formed so far
+	uint64_t ground_mist_snap_serial = 0; // the snap_serial the mist last jumped with
 	static constexpr int GROUND_MIST_N = 512; // over the froxels' reach (1.5 km: 5.9 m texels, fine enough for hollows)
 	LocalVector<float> ground_mist_ground; // per texel: ground height (m), the depth's factor (hollow, slope)
 	Vector2 ground_mist_origin;
