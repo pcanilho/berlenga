@@ -12,6 +12,8 @@ surfaces its first surface's. A field or a tree's merged leaves with its origin 
 whole and threw no shadow, near blades too (grass bench, view to the horizon: the ground came out twice as bright).
 Every TLAS entry now carries the bounds of its whole BLAS (`RTInstanceBounds`), and one without bounds is never tiny.
 `offscreen_record_cull` and `mesh_lod_per_record` read the mesh's own box for the same reason.
+Checked on lavapipe: that grass view has the same brightness on and off in every band (nearest rows 23.4 against 23.6; 44.5 before the
+fix), and the open world bench moves 9,259 of 11,761 entries to the lane with 79 of 129,600 pixels more than 2/255 apart (58 dB).
 
 ## Why
 
