@@ -1244,7 +1244,7 @@ Vector2 Landscape3D::_relief_weights(const Vector3 &n) {
 // sharp cliff foot (the slope eases from 62 to 50 degrees in a metre there): a fold along the foot drawn as black
 // dashes. Spread over some 10 m (relief 1 m), the fade's slope stays under a sixth of the reach's.
 // None on soil an edit turned over: ledges and slumps are what weather does to a face over years, and a fresh crater's
-// wall is loose soil (a slump's scarp drew a pale ledge round its bowl).
+// wall is loose soil.
 Vector2 Landscape3D::_relief_weights_at(real_t p_fx, real_t p_fz) const {
 	const real_t unturned = 1.0 - Math::smoothstep(real_t(0.0), real_t(0.5), _marks_at_local(p_fx, p_fz).x);
 	if (unturned <= 0.0) {

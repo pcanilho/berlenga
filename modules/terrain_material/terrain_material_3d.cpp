@@ -2147,13 +2147,14 @@ vec2 tm_cl_weights_at(vec2 xz) {
 		}
 	}
 )";
-	// Terracettes on the landscape's mesh (CUSTOM0 its undisplaced point, CUSTOM1 the heightfield normal), filtered to
+	// Terracettes on the landscape's mesh (CUSTOM3 its undisplaced point in the chunk's own space, CUSTOM1 the
+	// heightfield normal; CUSTOM0 is that point in landscape space, which MODEL_MATRIX would offset twice), filtered to
 	// twice its vertex spacing (and wider with distance, where coarser levels draw): narrower, a grid of a metre or so
 	// sampled each 3 m step at two or three vertices and drew them as a sawtooth along contours across its diagonals.
 	c += R"(	tm_tc_p = vec4(0.0);
 	tm_tc_g = vec2(0.0);
-	if (terrain_bank_relief.y > 0.0 && dot(CUSTOM1.xyz, CUSTOM1.xyz) > 0.5) {
-		vec3 tc_p = (MODEL_MATRIX * vec4(CUSTOM0.xyz, 1.0)).xyz;
+	if (terrain_bank_relief.y > 0.0 && CUSTOM3.w > 0.5 && dot(CUSTOM1.xyz, CUSTOM1.xyz) > 0.5) {
+		vec3 tc_p = (MODEL_MATRIX * vec4(CUSTOM3.xyz, 1.0)).xyz;
 		vec3 tc_n = normalize(mat3(MODEL_MATRIX) * CUSTOM1.xyz);
 		vec2 tc_g = -tc_n.xz / max(tc_n.y, 0.05);
 		tm_tc_p = vec4(tc_p, 1.0);

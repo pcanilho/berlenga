@@ -3,7 +3,7 @@
 # Prints the VT pages baked over 120 frames with nothing changing and over the 120 after the edit (--edit-off=150 puts
 # the crater off the view's own pages: only the pages over it rebake).
 # xvfb-run -a godot --path docs/bench/landscape_edits --rendering-driver vulkan --script view.gd -- --out=DIR
-#     [--raster] [--snow=MM] [--spp=4] [--radius=5] [--plain] [--uplift=0.3] [--up=2.5 --back=3] [--lset=prop:value,...] [--edit-off=DX] [--scans=DIR] [--sea=y] [--only-after] [--vt-frames=300]
+#     [--raster] [--snow=MM] [--spp=4] [--radius=5] [--plain] [--uplift=0.3] [--up=2.5 --back=3] [--lset=prop:value,...] [--mset=prop:value,...] [--edit-off=DX] [--scans=DIR] [--sea=y] [--only-after] [--vt-frames=300]
 # (size: the engine's --resolution 960x540 before --script)
 extends SceneTree
 
@@ -110,6 +110,11 @@ func _initialize() -> void:
 			tm.update_shader()
 			print("ground scans: %d layers" % tm.load_scan_set(args["scans"]))
 			tm.update_shader()
+		# --mset=prop:value,...: the material's properties, as --lset is the landscape's.
+		if args.has("mset"):
+			for kv in args["mset"].split(","):
+				var pv: PackedStringArray = kv.split(":")
+				tm.set(pv[0], float(pv[1]))
 		land.material = tm
 	world.add_child(land)
 	land.source = land.get_path_to(gen)
