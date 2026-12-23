@@ -2341,6 +2341,7 @@ void VegetationField3D::_read_plant_survey(PlaceSetup &r_setup) const {
 		k.xz = Vector2(pos.x, pos.z);
 		k.scale = h / forms[s][best].x;
 		k.crown = c;
+		k.height = h;
 		k.species = s;
 		k.variant = best;
 		r_setup.known.push_back(k);
@@ -5118,10 +5119,13 @@ void VegetationField3D::_commit_species(const PlaceSetup &p_setup, const TileOut
 				}
 				extra = true;
 			}
+			// A surveyed tree (rank 0) is never thinned, so it does not widen for the thinned ones either: it keeps the
+			// size it was surveyed at.
+			extra = extra || Math::fmod(so.customs[v][i].r, 1.0f) == 0.0f;
 			const Vector3 o = p_setup.global_xf.xform(so.xforms[v][i].origin);
 			const int cx = CLAMP(int((o.x - tile_origin.x) / ts * cells), 0, cells - 1);
 			const int cz = CLAMP(int((o.z - tile_origin.y) / ts * cells), 0, cells - 1);
-			// A kept skyline tree is marked (top bit): it stands as it is, not widened for the tail it is not part of.
+			// A kept skyline tree (or a surveyed one) is marked (top bit): it stands as it is, not widened for the tail it is not part of.
 			buckets[cz * cells + cx].push_back(extra ? (i | 0x80000000u) : i);
 		}
 		// Draw blocks (raster): a tile that would be one cell joins its block's MultiMesh instead, when nothing about it
@@ -5438,6 +5442,10 @@ constexpr float FAR_SHELL_TILE = 64.0f;
 constexpr int FAR_SHELL_LEVELS = 3;
 constexpr float FAR_SHELL_SPLIT[FAR_SHELL_LEVELS - 1] = { 400.0f, 1600.0f };
 constexpr int FAR_SHELL_CELLS = 32;
+// The far trees of a plant survey: thinned past where a crown is two pixels of a 2160 line picture at a 50 degree
+// field of view, and past fewer of them than this.
+constexpr float FAR_KNOWN_ANGLE = 0.0008f;
+constexpr uint32_t FAR_KNOWN_BUDGET = 262144;
 
 uint32_t far_shell_hash(int p_x, int p_z, uint32_t p_salt) {
 	return hash_murmur3_one_32(uint32_t(p_x), hash_murmur3_one_32(uint32_t(p_z), p_salt));
@@ -6891,6 +6899,14 @@ void VegetationField3D::_canopy_row(void *p_job, uint32_t p_row) {
 				const int i = MIN(int(qv), 9);
 				kv = Math::lerp(job.crown_k[k][i], job.crown_k[k][i + 1], qv - i);
 			}
+			// Surveyed trees: a complete survey lists every tree in its area, so none of the site rules' is there (as
+			// placement keeps generated crowned plants out); elsewhere they add to them.
+			if (job.known_complete && job.known_area.has_point(xz)) {
+				kv = 0.0f;
+			}
+			if (!job.known_k.is_empty()) {
+				kv += job.known_k[c * S + k];
+			}
 			k_before += kv;
 			k_conifer += job.species[k].conifer ? kv : 0.0f;
 			job.k[c * S + k] = uint8_t(CLAMP(kv / CANOPY_K_MAX * 255.0f + 0.5f, 0.0f, 255.0f));
@@ -6924,12 +6940,20 @@ float VegetationField3D::_far_tree_start(const FarTreeKind &p_kind) const {
 	return MIN(0.75f * p_kind.reach, cut);
 }
 
+// Where a species' surveyed trees pass to the far trees. The streamed tail never thins them (rank 0), but the plant
+// shader shrinks them away once its keep x 1.12 falls under 0.12 (vegetation_far_scale()): at d0 / sqrt(0.107) = 1.53
+// ranges on a tail, 93% of the range without one. The far tree stands at the same place and size from there on, so
+// the two overlap unseen while the near one goes.
+float VegetationField3D::_far_known_start(const FarTreeKind &p_kind) const {
+	return MIN(_far_tree_start(p_kind), (p_kind.reach <= p_kind.range ? 0.93f : 1.53f) * p_kind.range);
+}
+
 // Where the far trees begin round the stream centre: the nearest species' start.
 float VegetationField3D::_tree_end() const {
 	float start = 1e30f;
 	for (const FarTreeKind &kind : far_tree_kinds) {
 		if (kind.valid) {
-			start = MIN(start, _far_tree_start(kind));
+			start = MIN(start, canopy_known.is_empty() ? _far_tree_start(kind) : _far_known_start(kind));
 		}
 	}
 	return start >= 1e30f ? 0.0f : start;
@@ -7262,38 +7286,48 @@ bool VegetationField3D::_update_far_trees(const Vector2 &p_centre, uint64_t p_t0
 	};
 	LocalVector<Want> want;
 	HashSet<Vector3i> wanted;
-	float size = FAR_SHELL_TILE;
-	for (int level = 0; level < FAR_SHELL_LEVELS; level++, size *= 4.0f) {
-		const float cell = size / FAR_SHELL_CELLS;
-		float lo_d, hi_d;
-		far_shell_band(level, start, end, lo_d, hi_d);
-		if (hi_d <= lo_d) {
-			continue;
-		}
-		const Vector2i lo(int(Math::floor((p_centre.x - hi_d) / size)), int(Math::floor((p_centre.y - hi_d) / size)));
-		const Vector2i hi(int(Math::floor((p_centre.x + hi_d) / size)), int(Math::floor((p_centre.y + hi_d) / size)));
+	// A quadtree of the far shell's tile sizes: a tile nearer than its level's split gives way to its 4 x 4 smaller
+	// ones, so each place is in one tile and no tree is drawn by two (as rings of tiles overlapping at the splits did).
+	constexpr int TOP = FAR_SHELL_LEVELS - 1;
+	LocalVector<Vector3i> open;
+	{
+		const float size = FAR_SHELL_TILE * float(1 << (2 * TOP));
+		const Vector2i lo(int(Math::floor((p_centre.x - end) / size)), int(Math::floor((p_centre.y - end) / size)));
+		const Vector2i hi(int(Math::floor((p_centre.x + end) / size)), int(Math::floor((p_centre.y + end) / size)));
 		for (int z = lo.y; z <= hi.y; z++) {
 			for (int x = lo.x; x <= hi.x; x++) {
-				const Vector2 p0(x * size, z * size);
-				const Vector2 nearest(CLAMP(p_centre.x, p0.x, p0.x + size), CLAMP(p_centre.y, p0.y, p0.y + size));
-				const float d_near = nearest.distance_to(p_centre);
-				const float d_far = Vector2(MAX(Math::abs(p_centre.x - p0.x), Math::abs(p_centre.x - p0.x - size)), MAX(Math::abs(p_centre.y - p0.y), Math::abs(p_centre.y - p0.y - size))).length();
-				if (d_near > hi_d || d_far < lo_d || !canopy_rect.intersects(Rect2(p0, Vector2(size, size)))) {
-					continue;
-				}
-				const Vector3i k(x, z, level);
-				wanted.insert(k);
-				const FarTreeTile *have = far_tree_tiles.getptr(k);
-				// On a band's edge: built again once the centre has moved a cell (each tree's thinning and widening
-				// follow its distance, so the inner edge keeps meeting the streamed tail).
-				const bool edge = d_near < lo_d + cell * 2.0f || d_far > hi_d;
-				// The skyline from another eye (up or down as well as across) is another: built again once the eye
-				// has moved a tenth of the way, as the streamed tiles' skyline trees (trees.md 9c).
-				const bool eye_moved = stream_eye_valid && (!have || !have->built_eye_valid || have->built_eye.distance_to(stream_eye) > 0.1f * MAX(d_near, 1.0f));
-				if (!have || (edge && have->built_at.distance_to(p_centre) > cell) || have->built_at.distance_to(p_centre) > 0.1f * MAX(d_near, 1.0f) || eye_moved) {
-					want.push_back({ k, d_near });
-				}
+				open.push_back(Vector3i(x, z, TOP));
 			}
+		}
+	}
+	while (!open.is_empty()) {
+		const Vector3i k = open[open.size() - 1];
+		open.resize(open.size() - 1);
+		const float size = FAR_SHELL_TILE * float(1 << (2 * k.z));
+		const float cell = size / FAR_SHELL_CELLS;
+		const Vector2 p0(k.x * size, k.y * size);
+		const Vector2 nearest(CLAMP(p_centre.x, p0.x, p0.x + size), CLAMP(p_centre.y, p0.y, p0.y + size));
+		const float d_near = nearest.distance_to(p_centre);
+		const float d_far = Vector2(MAX(Math::abs(p_centre.x - p0.x), Math::abs(p_centre.x - p0.x - size)), MAX(Math::abs(p_centre.y - p0.y), Math::abs(p_centre.y - p0.y - size))).length();
+		if (d_near > end || d_far < start || !canopy_rect.intersects(Rect2(p0, Vector2(size, size)))) {
+			continue;
+		}
+		if (k.z > 0 && d_near < FAR_SHELL_SPLIT[k.z - 1]) {
+			for (int c = 0; c < 16; c++) {
+				open.push_back(Vector3i(k.x * 4 + (c & 3), k.y * 4 + (c >> 2), k.z - 1));
+			}
+			continue;
+		}
+		wanted.insert(k);
+		const FarTreeTile *have = far_tree_tiles.getptr(k);
+		// On the band's inner or outer edge: built again once the centre has moved a cell (each tree's thinning and
+		// widening follow its distance, so the inner edge keeps meeting the streamed tail).
+		const bool edge = d_near < start + cell * 2.0f || d_far > end;
+		// The skyline from another eye (up or down as well as across) is another: built again once the eye has moved
+		// a tenth of the way, as the streamed tiles' skyline trees (trees.md 9c).
+		const bool eye_moved = stream_eye_valid && (!have || !have->built_eye_valid || have->built_eye.distance_to(stream_eye) > 0.1f * MAX(d_near, 1.0f));
+		if (!have || (edge && have->built_at.distance_to(p_centre) > cell) || have->built_at.distance_to(p_centre) > 0.1f * MAX(d_near, 1.0f) || eye_moved) {
+			want.push_back({ k, d_near });
 		}
 	}
 	want.sort();
@@ -7319,7 +7353,8 @@ bool VegetationField3D::_update_far_trees(const Vector2 &p_centre, uint64_t p_t0
 	}
 	LocalVector<Vector3i> drop;
 	for (const KeyValue<Vector3i, FarTreeTile> &kv : far_tree_tiles) {
-		if (!wanted.has(kv.key)) {
+		// Kept until the tiles that take its place are all built: the same trees at the same places meanwhile.
+		if (!busy && !wanted.has(kv.key)) {
 			drop.push_back(kv.key);
 		}
 	}
@@ -7338,7 +7373,8 @@ bool VegetationField3D::_update_far_trees(const Vector2 &p_centre, uint64_t p_t0
 // constant), so the far trees continue the tail's density where it ends; inside the tail's reach only the share the
 // tail has faded out is drawn here. Survivors widen by 1 / sqrt(keep) (at most 1.6, a third as much upward so the
 // skyline does not rise), as the tail's do; past 3/4 of far_trees_range they fade out without widening, onto the
-// ground's canopy band.
+// ground's canopy band. A surveyed forest is the trees that are there, not a density to hold, so its trees thin only
+// once too small to see one by one.
 void VegetationField3D::_build_far_tree_tile(const Vector3i &p_key, const Vector2 &p_centre, float p_start, FarTreeTile &r_tile) {
 	r_tile.trees = 0;
 	r_tile.skyline_trees = 0;
@@ -7357,30 +7393,85 @@ void VegetationField3D::_build_far_tree_tile(const Vector3i &p_key, const Vector
 	const float area = cs.x * cs.y;
 	const float fade_from = 0.75f * far_trees_range;
 	const float tail_cut = streaming ? stream_radius : 1e30f;
-	LocalVector<float> kind_start;
+	LocalVector<float> kind_start, known_start;
 	kind_start.resize(S);
+	known_start.resize(S);
 	for (int s = 0; s < S; s++) {
 		kind_start[s] = _far_tree_start(far_tree_kinds[s]);
+		known_start[s] = _far_known_start(far_tree_kinds[s]);
 	}
+	// Surveyed trees stay one by one while they can be seen: thinned only past where a crown is FAR_KNOWN_ANGLE wide,
+	// nearer when the survey holds more than FAR_KNOWN_BUDGET of them (that distance by the root of the share, as the
+	// trees inside it go with its square).
+	const float known_share = MIN(1.0f, Math::sqrt(float(FAR_KNOWN_BUDGET) / float(MAX(canopy_known.size(), 1u))));
 	LocalVector<LocalVector<Transform3D>> &xforms = r_tile.xforms; // Per species and look
 	xforms.resize(S * FAR_TREE_VARIANTS);
+	// One far tree of species p_s at p_q, scale p_sc and yaw p_yaw (0..1), drawn when p_kept (under the thinning), else
+	// only while its crown breaks the skyline.
+	auto emit = [&](int p_s, const Vector2 &q, float sc, float p_yaw, bool p_kept, float tail, float drawn) {
+		const FarTreeKind &kind = far_tree_kinds[p_s];
+		bool on_skyline = false;
+		float y = 0.0f;
+		if (!p_kept) {
+			// Thinned, unless its crown breaks the skyline from the eye (trees.md 9c: silhouettes are what a
+			// simplified far view keeps; Luebke and Erikson 1997, Sander et al. 2000). The ground band past the trees
+			// has colour but no outline, so a ridge's crowns stay to the band's end. Where the streamed tail still
+			// draws, it keeps its own skyline trees.
+			if (!kind.skyline || kind.top <= 0.0f || !stream_eye_valid || drawn > 0.0f) {
+				return;
+			}
+			y = map->get_height_at(Vector3(q.x, 0.0f, q.y));
+			if (!Math::is_finite(y) || !_on_skyline(map, stream_eye, Vector3(q.x, y + kind.top * sc, q.y), true)) {
+				return;
+			}
+			on_skyline = true;
+		} else {
+			y = map->get_height_at(Vector3(q.x, 0.0f, q.y));
+			if (!Math::is_finite(y)) {
+				return;
+			}
+		}
+		const float widen = on_skyline ? 1.0f : MIN(1.0f / Math::sqrt(MAX(tail, 1e-4f)), 1.6f); // not part of the thinned tail
+		if (kind.dry_rooted && WorldContracts::water()->height_at(Vector3(q.x, y, q.y)) > y - DRY_ROOT_MARGIN) {
+			return; // Off open water, as the streamed trees (the canopy map's cells are wider than a stream).
+		}
+		Basis b(Vector3(0, 1, 0), p_yaw * Math::TAU);
+		b.scale_local(Vector3(sc * widen, sc * (1.0f + (widen - 1.0f) / 3.0f), sc * widen));
+		int look = 0;
+		if (!kind.band_look.is_empty()) {
+			const int band = CLAMP(int((y - canopy_ground_range.x) / CANOPY_SEASON_STEP + 0.5f), 0, int(kind.band_look.size()) - 1);
+			look = MIN(int(kind.band_look[band]), int(kind.impostor.size()) - 1);
+		}
+		xforms[p_s * FAR_TREE_VARIANTS + look].push_back(Transform3D(b, Vector3(q.x, y, q.y)));
+		r_tile.skyline_trees += on_skyline ? 1 : 0;
+	};
 	for (int tz = z0; tz <= z1; tz++) {
 		for (int tx = x0; tx <= x1; tx++) {
 			const Vector2 c(canopy_rect.position.x + (tx + 0.5f) * cs.x, canopy_rect.position.y + (tz + 0.5f) * cs.y);
-			if (!tile.has_point(c)) {
-				continue; // each cell in one tile
-			}
 			const float dc = c.distance_to(p_centre);
 			if (dc < p_start - cs.length() || dc > far_trees_range + cs.length()) {
 				continue;
 			}
-			for (int s = 0; s < S; s++) {
+			// The cell's k holds its surveyed trees' crowns too (for the ground's far band and the shade rules); they
+			// are drawn as themselves below, so the generated trees stand only for the rest.
+			const LocalVector<uint32_t> *kc = canopy_known_cells.getptr(int64_t(tz) * canopy_w + tx);
+			for (int s = 0; s < S && tile.has_point(c); s++) { // each cell's in one tile
 				const FarTreeKind &kind = far_tree_kinds[s];
 				const uint8_t kb = canopy_k[(int64_t(tz) * canopy_w + tx) * S + s];
 				if (kb == 0 || !kind.valid || kind.radius <= 0.0f) {
 					continue;
 				}
-				const float k = kb / 255.0f * CANOPY_K_MAX;
+				float k = kb / 255.0f * CANOPY_K_MAX;
+				if (kc) {
+					for (const uint32_t ki : *kc) {
+						if (canopy_known[ki].species == s) {
+							k -= canopy_known[ki].shade / area;
+						}
+					}
+					if (k <= 0.5f / 255.0f * CANOPY_K_MAX) {
+						continue; // (the cell's rounding)
+					}
+				}
 				const float n = MIN(k * area / (Math::PI * kind.radius * kind.radius * kind.opacity), 256.0f);
 				const int whole = int(n);
 				const int count = whole + 1;
@@ -7395,6 +7486,9 @@ void VegetationField3D::_build_far_tree_tile(const Vector3i &p_key, const Vector
 					if (d < kind_start[s] || d > far_trees_range) {
 						continue;
 					}
+					if (stream_setup.known_complete && stream_setup.known_area.has_point(q)) {
+						continue; // a cell across the edge of a complete survey: none but its trees stand inside
+					}
 					// The streamed tail's thinning at d, less what the tail still draws there (_far_keep: it fades over
 					// its reach's last quarter, and nothing past the streamed tiles).
 					const float tail = kind.d0 * kind.d0 / MAX(d * d, kind.d0 * kind.d0);
@@ -7402,41 +7496,32 @@ void VegetationField3D::_build_far_tree_tile(const Vector3i &p_key, const Vector
 					const float fade = 1.0f - CLAMP((d - fade_from) / MAX(far_trees_range - fade_from, 1.0f), 0.0f, 1.0f);
 					const float keep = MAX(tail - drawn, 0.0f) * fade;
 					const float sc = Math::lerp(float(kind.scale.x), float(kind.scale.y), far_shell_unit(far_shell_hash(tx + i, tz - i, h1), 0));
-					bool on_skyline = false;
-					float y = 0.0f;
-					if (far_shell_unit(h1, 16) >= keep) {
-						// Thinned, unless its crown breaks the skyline from the eye (trees.md 9c: silhouettes are what
-						// a simplified far view keeps; Luebke and Erikson 1997, Sander et al. 2000). The ground band
-						// past the trees has colour but no outline, so a ridge's crowns stay to the band's end. Where
-						// the streamed tail still draws, it keeps its own skyline trees.
-						if (!kind.skyline || kind.top <= 0.0f || !stream_eye_valid || drawn > 0.0f) {
-							continue;
-						}
-						y = map->get_height_at(Vector3(q.x, 0.0f, q.y));
-						if (!Math::is_finite(y) || !_on_skyline(map, stream_eye, Vector3(q.x, y + kind.top * sc, q.y), true)) {
-							continue;
-						}
-						on_skyline = true;
-					} else {
-						y = map->get_height_at(Vector3(q.x, 0.0f, q.y));
-						if (!Math::is_finite(y)) {
-							continue;
-						}
+					emit(s, q, sc, far_shell_unit(h1, 8), far_shell_unit(h1, 16) < keep, tail, drawn);
+				}
+			}
+			// The cell's surveyed trees (plant_survey), each at its own place and height, from where the streamed form
+			// ends.
+			if (kc) {
+				for (const uint32_t ki : *kc) {
+					const CanopyKnown &kr = canopy_known[ki];
+					if (kr.species < 0 || kr.species >= S || !tile.has_point(kr.xz)) {
+						continue;
 					}
-					const float widen = on_skyline ? 1.0f : MIN(1.0f / Math::sqrt(MAX(tail, 1e-4f)), 1.6f); // not part of the thinned tail
-					if (kind.dry_rooted && WorldContracts::water()->height_at(Vector3(q.x, y, q.y)) > y - DRY_ROOT_MARGIN) {
-						continue; // Off open water, as the streamed trees (the canopy map's cells are wider than a stream).
+					const FarTreeKind &kind = far_tree_kinds[kr.species];
+					if (!kind.valid || kind.radius <= 0.0f) {
+						continue;
 					}
-					const float yaw = far_shell_unit(h1, 8) * Math::TAU;
-					Basis b(Vector3(0, 1, 0), yaw);
-					b.scale_local(Vector3(sc * widen, sc * (1.0f + (widen - 1.0f) / 3.0f), sc * widen));
-					int look = 0;
-					if (!kind.band_look.is_empty()) {
-						const int band = CLAMP(int((y - canopy_ground_range.x) / CANOPY_SEASON_STEP + 0.5f), 0, int(kind.band_look.size()) - 1);
-						look = MIN(int(kind.band_look[band]), int(kind.impostor.size()) - 1);
+					const float d = kr.xz.distance_to(p_centre);
+					if (d < known_start[kr.species] || d > far_trees_range || stream_setup.removed_at(kr.xz, kr.field_species)) {
+						continue;
 					}
-					xforms[s * FAR_TREE_VARIANTS + look].push_back(Transform3D(b, Vector3(q.x, y, q.y)));
-					r_tile.skyline_trees += on_skyline ? 1 : 0;
+					const float d1 = MAX(2.0f * kind.radius / FAR_KNOWN_ANGLE * known_share, kind.d0);
+					const float tail = d1 * d1 / MAX(d * d, d1 * d1);
+					const float fade = 1.0f - CLAMP((d - fade_from) / MAX(far_trees_range - fade_from, 1.0f), 0.0f, 1.0f);
+					// Its surveyed height: the far tree's top (kind.top at scale 1) at it.
+					const float sc = kind.top > 0.0f && kr.height > 0.0f ? kr.height / kind.top : 0.5f * (kind.scale.x + kind.scale.y);
+					const uint32_t hk = far_shell_hash(int(Math::floor(kr.xz.x * 8.0f)), int(Math::floor(kr.xz.y * 8.0f)), 0x51ED270Bu);
+					emit(kr.species, kr.xz, sc, far_shell_unit(hk, 8), far_shell_unit(far_shell_hash(int(hk), kr.species, hk), 0) < tail * fade, tail, 0.0f);
 				}
 			}
 		}
@@ -7469,15 +7554,33 @@ void VegetationField3D::_build_canopy(const PlaceSetup &p_setup, bool p_async) {
 	// Crowns without a far colour: a sunlit broadleaf or needle crown from above (linear), as the cover map's.
 	const Vector3 broadleaf(0.045f, 0.075f, 0.025f);
 	const Vector3 needles(0.025f, 0.045f, 0.022f);
+	// Species with surveyed trees (plant_survey) are canopy species even with no pattern of their own (placed from the
+	// survey only).
+	LocalVector<uint8_t> surveyed;
+	surveyed.resize(p_setup.species.size());
+	for (uint8_t &v : surveyed) {
+		v = 0;
+	}
+	for (const PlaceSetup::Known &k : p_setup.known) {
+		if (k.species >= 0 && k.species < int(surveyed.size())) {
+			surveyed[k.species] = 1;
+		}
+	}
+	LocalVector<int> canopy_of; // field species -> canopy species, -1 none
+	canopy_of.resize(p_setup.species.size());
+	for (int &v : canopy_of) {
+		v = -1;
+	}
 	for (uint32_t s = 0; s < p_setup.species.size(); s++) {
 		const PlaceSpecies &ps = p_setup.species[s];
-		if (ps.sp.is_null() || ps.sp->get_canopy_radius() <= 0.0f || ps.sp->get_canopy_opacity() <= 0.0f || ps.pattern.points.is_empty() || _context_only(ps.sp.ptr())) {
+		if (ps.sp.is_null() || ps.sp->get_canopy_radius() <= 0.0f || ps.sp->get_canopy_opacity() <= 0.0f || (ps.pattern.points.is_empty() && !surveyed[s]) || _context_only(ps.sp.ptr())) {
 			continue;
 		}
 		LocalVector<float> table = _crown_k_table(ps, p_setup.tile_size);
-		if (table[10] < 0.02f) {
+		if (table[10] < 0.02f && !surveyed[s]) {
 			continue; // crowns too thin to close anything (snags)
 		}
+		canopy_of[s] = job->species.size();
 		CanopySpecies cs;
 		cs.preset = int(ps.sp->get_meta(SNAME("preset"), -1));
 		cs.conifer = ps.sp->is_canopy_conifer();
@@ -7512,6 +7615,38 @@ void VegetationField3D::_build_canopy(const PlaceSetup &p_setup, bool p_async) {
 	job->samples = cell < 24.0f ? 2 : 1;
 	job->k.resize(int64_t(job->w) * job->h * job->species.size());
 	job->ground.resize(int64_t(job->w) * job->h);
+	// The surveyed trees' own crowns, per cell: a crown of radius r and opacity o adds pi r^2 o / A to the cell's k
+	// (the Poisson relation the far trees are counted back out with). Its measured crown radius, else the species'
+	// at the record's scale.
+	{
+		const int S = job->species.size();
+		const Vector2 csz(job->rect.size.x / job->w, job->rect.size.y / job->h);
+		const float cell_area = csz.x * csz.y;
+		for (const PlaceSetup::Known &k : p_setup.known) {
+			if (k.species < 0 || k.species >= int(canopy_of.size()) || canopy_of[k.species] < 0 || !job->rect.has_point(k.xz) || p_setup.removed_at(k.xz, k.species)) {
+				continue;
+			}
+			const PlaceSpecies &ps = p_setup.species[k.species];
+			const int cx = CLAMP(int((k.xz.x - job->rect.position.x) / csz.x), 0, job->w - 1);
+			const int cz = CLAMP(int((k.xz.y - job->rect.position.y) / csz.y), 0, job->h - 1);
+			if (job->known_k.is_empty()) {
+				job->known_k.resize(int64_t(job->w) * job->h * S);
+				memset(job->known_k.ptr(), 0, job->known_k.size() * sizeof(float));
+			}
+			const float r = k.crown > 0.0f ? k.crown : ps.sp->get_canopy_radius() * k.scale;
+			const float shade = Math::PI * r * r * ps.sp->get_canopy_opacity();
+			job->known_k[(int64_t(cz) * job->w + cx) * S + canopy_of[k.species]] += shade / cell_area;
+			CanopyKnown ck;
+			ck.xz = k.xz;
+			ck.height = k.height;
+			ck.shade = shade;
+			ck.species = canopy_of[k.species];
+			ck.field_species = k.species;
+			job->known.push_back(ck);
+		}
+		job->known_area = p_setup.known_area;
+		job->known_complete = p_setup.known_complete;
+	}
 	WorkerThreadPool *wtp = WorkerThreadPool::get_singleton();
 	job->group = wtp->add_native_group_task(&VegetationField3D::_canopy_row, job, job->h, -1, true, "VegetationField3D canopy");
 	canopy_job = job;
@@ -7540,6 +7675,14 @@ void VegetationField3D::_canopy_finish() {
 	canopy_h = job->h;
 	canopy_k = job->k;
 	canopy_ground = job->ground;
+	canopy_known = job->known;
+	canopy_known_cells.clear();
+	for (uint32_t i = 0; i < canopy_known.size(); i++) {
+		const Vector2 &p = canopy_known[i].xz;
+		const int cx = CLAMP(int((p.x - canopy_rect.position.x) / (canopy_rect.size.x / canopy_w)), 0, canopy_w - 1);
+		const int cz = CLAMP(int((p.y - canopy_rect.position.y) / (canopy_rect.size.y / canopy_h)), 0, canopy_h - 1);
+		canopy_known_cells[int64_t(cz) * canopy_w + cx].push_back(i);
+	}
 	canopy_ground_range = Vector2(1e30f, -1e30f);
 	for (const float g : canopy_ground) {
 		canopy_ground_range.x = MIN(canopy_ground_range.x, g);
@@ -7750,6 +7893,8 @@ void VegetationField3D::_canopy_clear() {
 	canopy_species.clear();
 	canopy_k.clear();
 	canopy_ground.clear();
+	canopy_known.clear();
+	canopy_known_cells.clear();
 	canopy_w = canopy_h = 0;
 	if (tree_reach > 0.0f) {
 		tree_reach = 0.0f;

@@ -223,6 +223,8 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 	ClusterAccelerationStructureCapabilities cluster_capabilities;
 	uint64_t cluster_dry_run_stand_in = 0; // BERLENGA_CLUSTER_DRY_RUN: a real BLAS, held by instances of cluster BLASes.
 	MeshShaderCapabilities mesh_shader_capabilities;
+	// LIMIT_CONCURRENT_INVOCATIONS: from VK_NV_shader_sm_builtins or VK_AMD_shader_core_properties, 0 when neither.
+	uint64_t concurrent_invocations = 0;
 	bool ray_query_support = false;
 	RaytracingCapabilities raytracing_capabilities;
 	DescriptorIndexingCapabilities descriptor_indexing_capabilities;

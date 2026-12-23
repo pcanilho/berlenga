@@ -95,9 +95,15 @@ class PhysXHair3D : public Node3D {
 		LocalVector<float> shapes; // per blend shape, per slot: x, y, z (relative: offsets; normalized: positions)
 		int shape_count = 0;
 		bool normalized = false;
+		bool every_strand = false; // false: some strands follow the node
+		float margin = 0.0f; // how far the groomed points reach past the bound vertices at rest (m)
 	} binding_cache;
 	void _binding_setup();
 	void _binding_positions(PackedVector3Array &r_world);
+	AABB rest_bounds; // the groomed points, node space
+	AABB hair_bounds; // the hair where it is now, before any swing, node space (rest_bounds without a binding)
+	float strand_reach = 0.0f; // how far a point can be from its root (m)
+	void _set_bounds(const AABB &p_bounds);
 	NodePath collision_cloth; // a PhysXSkinnedCloth3D the hair rests on
 	float cloth_thickness = 0.005f;
 	float collision_cell_size = 0.01f;

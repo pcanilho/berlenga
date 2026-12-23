@@ -9712,10 +9712,19 @@ void RenderingDevice::swap_buffers(bool p_present) {
 	}
 
 	GodotProfileZoneGroupedFirst(_profile_zone, "_end_frame");
+	if (is_main_instance) {
+		FrameCpuStats::pass("(RD graph compile and record)");
+	}
 	_end_frame();
 
 	GodotProfileZoneGrouped(_profile_zone, "_execute_frame");
+	if (is_main_instance) {
+		FrameCpuStats::pass("(RD submit and present)");
+	}
 	_execute_frame(p_present);
+	if (is_main_instance) {
+		FrameCpuStats::pass("(RD next frame: pacing wait, frees)");
+	}
 
 	// Advance to the next frame and begin recording again.
 	frame = (frame + 1) % frames.size();
@@ -9723,6 +9732,9 @@ void RenderingDevice::swap_buffers(bool p_present) {
 
 	GodotProfileZoneGrouped(_profile_zone, "_begin_frame");
 	_begin_frame(true);
+	if (is_main_instance) {
+		FrameCpuStats::pass(String());
+	}
 }
 
 void RenderingDevice::submit() {
@@ -10107,7 +10119,9 @@ void RenderingDevice::_log_memory_report() {
 			cat_multimesh += e.size;
 		} else if (name.begins_with("RT MM") || name.begins_with("RT vertex capture") || name.begins_with("RT cage") || name.begins_with("RT deformed") ||
 				name.begins_with("RT cluster") || name.begins_with("RT OMM") || name.begins_with("RT swept sphere") || name.begins_with("RT procedural") ||
-				name.begins_with("RT BLAS")) {
+				name.begins_with("RT BLAS") || name.begins_with("RT grass rest records")) {
+			// Grass rest records are the copies' rest transforms and variants, geometry the hits read in place of a
+			// capture (render_raytracing.cpp, RestTile), so they count with it rather than as path tracer state.
 			cat_rt_geometry += e.size;
 		} else if (name.begins_with("RT ")) {
 			cat_pt_state += e.size;
@@ -10328,7 +10342,17 @@ void RenderingDevice::_begin_frame(bool p_presented) {
 		SWAP(frames[frame].timestamp_cpu_values, frames[frame].timestamp_cpu_result_values);
 	}
 
-	frames[frame].timestamp_result_count = frames[frame].timestamp_count;
+	// A flush in the middle of a frame (texture_get_data()) begins the same frame again and reads its timestamps here.
+	// The next frame's slot is then empty when that one was flushed too, and the flushed results are the latest: they
+	// are served until newer ones come, or a program that reads an image back every frame would never see a GPU time.
+	const bool has_timestamps = frames[frame].timestamp_count > 0;
+	if (has_timestamps || (p_presented && !timestamp_results_flushed)) {
+		timestamp_results_frame = frame;
+	}
+	timestamp_results_flushed = !p_presented && (has_timestamps || timestamp_results_flushed);
+	if (has_timestamps || p_presented) { // A flush with none of its own leaves the results already read in place.
+		frames[frame].timestamp_result_count = frames[frame].timestamp_count;
+	}
 	frames[frame].timestamp_count = 0;
 	frames[frame].index = Engine::get_singleton()->get_frames_drawn();
 }
@@ -11538,29 +11562,29 @@ uint64_t RenderingDevice::get_device_allocs_by_object_type(uint32_t type) const 
 
 uint32_t RenderingDevice::get_captured_timestamps_count() const {
 	ERR_RENDER_THREAD_GUARD_V(0);
-	return frames[frame].timestamp_result_count;
+	return frames[timestamp_results_frame].timestamp_result_count;
 }
 
 uint64_t RenderingDevice::get_captured_timestamps_frame() const {
 	ERR_RENDER_THREAD_GUARD_V(0);
-	return frames[frame].index;
+	return frames[timestamp_results_frame].index;
 }
 
 uint64_t RenderingDevice::get_captured_timestamp_gpu_time(uint32_t p_index) const {
 	ERR_RENDER_THREAD_GUARD_V(0);
-	ERR_FAIL_UNSIGNED_INDEX_V(p_index, frames[frame].timestamp_result_count, 0);
-	return driver->timestamp_query_result_to_time(frames[frame].timestamp_result_values[p_index]);
+	ERR_FAIL_UNSIGNED_INDEX_V(p_index, frames[timestamp_results_frame].timestamp_result_count, 0);
+	return driver->timestamp_query_result_to_time(frames[timestamp_results_frame].timestamp_result_values[p_index]);
 }
 
 uint64_t RenderingDevice::get_captured_timestamp_cpu_time(uint32_t p_index) const {
 	ERR_RENDER_THREAD_GUARD_V(0);
-	ERR_FAIL_UNSIGNED_INDEX_V(p_index, frames[frame].timestamp_result_count, 0);
-	return frames[frame].timestamp_cpu_result_values[p_index];
+	ERR_FAIL_UNSIGNED_INDEX_V(p_index, frames[timestamp_results_frame].timestamp_result_count, 0);
+	return frames[timestamp_results_frame].timestamp_cpu_result_values[p_index];
 }
 
 String RenderingDevice::get_captured_timestamp_name(uint32_t p_index) const {
-	ERR_FAIL_UNSIGNED_INDEX_V(p_index, frames[frame].timestamp_result_count, String());
-	return frames[frame].timestamp_result_names[p_index];
+	ERR_FAIL_UNSIGNED_INDEX_V(p_index, frames[timestamp_results_frame].timestamp_result_count, String());
+	return frames[timestamp_results_frame].timestamp_result_names[p_index];
 }
 
 uint64_t RenderingDevice::limit_get(Limit p_limit) const {
