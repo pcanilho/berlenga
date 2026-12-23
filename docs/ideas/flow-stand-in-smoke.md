@@ -69,3 +69,7 @@ Moving 100 puffs took about 0.1 ms on one desktop core. No phone has run it.
 
 Not matched: curls and holes inside the plume, smoke filling a room (a puff stops at a wall but doesn't pile up),
 cloth and moving bodies stirring it, light from flames onto the smoke beyond the fire light, heat shimmer.
+
+Under the path tracer the cards draw, but it follows four transparent layers a ray
+(`rendering/pathtracing/max_transparency_layers`), so a deep plume comes out thinner than in raster. A GPU that traces
+paths runs Flow, so this only shows with `simulation` set to Puffs.

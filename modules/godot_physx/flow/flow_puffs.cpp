@@ -1,5 +1,5 @@
 /**************************************************************************/
-/*  physx_burnable_3d.h                                                   */
+/*  flow_puffs.cpp                                                        */
 /**************************************************************************/
 /*                         This file is part of:                          */
 /*                                BERLENGA                                */
@@ -245,8 +245,10 @@ void vertex() {
 	// A puff the eye is in thins out instead of filling the view with one flat card.
 	float near = smoothstep(0.2, 1.0, far / max(size, 1e-4));
 	puff = vec4(COLOR.a * depth_scale * near / stretch, COLOR.b, 1.0 / max(0.35 * size, 0.05), INSTANCE_CUSTOM.w);
-	toward = floor(INSTANCE_CUSTOM.xyz / 128.0) / 127.0;
-	away = mod(INSTANCE_CUSTOM.xyz, 128.0) / 127.0;
+	vec3 packed_light = floor(INSTANCE_CUSTOM.xyz + 0.5);
+	toward = floor((packed_light + 0.5) / 45.0);
+	away = (packed_light - toward * 45.0) / 44.0;
+	toward /= 44.0;
 	float tile = floor(COLOR.g + 0.5);
 	UV = (UV + vec2(mod(tile, 4.0), floor(tile * 0.25 + 0.01))) * vec2(0.25, 0.5);
 }
@@ -580,7 +582,9 @@ void FlowPuffs::step(PhysXFlow3D *p_owner, const LocalVector<FlowBackend::Emitte
 		const float sigma_draw = 0.5f * p.radius;
 		const float depth = p_extinction * mass / (float(Math::TAU) * sigma_draw * sigma_draw);
 		p.depth = depth;
-		if ((depth < MIN_OPTICAL_DEPTH && p.fuel <= 0.0f) || p.age > MAX_AGE || !p.position.is_finite()) {
+		// Clear gas still counts while it burns: it is about to make smoke.
+		const bool burning = p_settings.combustion && p.fuel > 1e-4f && p.temperature > p_settings.ignition_temperature;
+		if ((depth < MIN_OPTICAL_DEPTH && !burning) || p.age > MAX_AGE || !p.position.is_finite()) {
 			puffs.remove_at_unordered(i);
 			continue;
 		}
@@ -652,6 +656,8 @@ void FlowPuffs::_create(PhysXFlow3D *p_owner) {
 	instance->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
 	p_owner->add_child(instance, false, Node::INTERNAL_MODE_BACK);
 	instance->set_as_top_level(true);
+	// The rows are written every frame in a new order: blending them with the last tick's would mix up the puffs.
+	instance->set_physics_interpolation_mode(Node::PHYSICS_INTERPOLATION_MODE_OFF);
 }
 
 void FlowPuffs::draw(PhysXFlow3D *p_owner, const Look &p_look, const Vector3 &p_eye) {
@@ -701,6 +707,7 @@ void FlowPuffs::draw(PhysXFlow3D *p_owner, const Look &p_look, const Vector3 &p_
 	// The splat that casts the smoke shadow spreads its peak over a Gaussian of half the card's half size; the card's own
 	// is SPRITE_SIGMA of it. The same smoke, so less at the peak.
 	const float shadow = (SPRITE_SIGMA / 0.5f) * (SPRITE_SIGMA / 0.5f);
+	AABB reach; // what the cards cover, stretched ones along their way
 	for (uint32_t n = 0; n < count; n++) {
 		const Puff &p = puffs[order[n].second];
 		// Its neighbours' shade, from the world's axes to the card's (the shader builds the same frame).
@@ -719,8 +726,8 @@ void FlowPuffs::draw(PhysXFlow3D *p_owner, const Look &p_look, const Vector3 &p_
 				toward += w * p.lit[positive ? k : k + 3];
 				away += w * p.lit[positive ? k + 3 : k];
 			}
-			// Two 7 bit values in a float.
-			shade[a] = Math::round(toward * 127.0f) * 128.0f + Math::round(away * 127.0f);
+			// Two values in one, below 2048: Compatibility keeps custom data as half floats, exact up to there.
+			shade[a] = Math::round(toward * 44.0f) * 45.0f + Math::round(away * 44.0f);
 		}
 		// A top-hat plume of radius r has the mass and spread of a Gaussian of sigma r / 2.
 		const float sigma = 0.5f * p.radius;
@@ -731,6 +738,9 @@ void FlowPuffs::draw(PhysXFlow3D *p_owner, const Look &p_look, const Vector3 &p_
 		const Vector3 third = cross.cross(along) * size;
 		const Vector3 first = cross * size;
 		along *= size * p.stretch;
+		const Vector3 half = along.abs() + Vector3(size, size, size) * float(Math::SQRT2);
+		const AABB card(p.position - origin - half, half * 2.0f);
+		reach = n == 0 ? card : reach.merge(card);
 		float *r = w + n * STRIDE;
 		const float row[STRIDE] = {
 			(float)first.x, (float)along.x, (float)third.x, (float)(p.position.x - origin.x),
@@ -743,9 +753,7 @@ void FlowPuffs::draw(PhysXFlow3D *p_owner, const Look &p_look, const Vector3 &p_
 	}
 	RS::get_singleton()->multimesh_set_buffer(multimesh->get_rid(), buffer);
 	multimesh->set_visible_instance_count(count);
-	AABB reach = stats.bounds; // the cards are a quarter wider than their puffs
-	reach.position -= origin;
-	instance->set_custom_aabb(reach.grow(0.15f * (float)reach.get_longest_axis_size()));
+	instance->set_custom_aabb(reach);
 	instance->set_transmittance_shadow_density(p_look.cast_shadows ? DEPTH_SCALE * shadow : 0.0f);
 }
 

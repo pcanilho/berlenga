@@ -6,12 +6,14 @@ extends Node3D
 #   --modes=1,2              physics/physx_3d/flow/simulation of each run: 1 Flow, 2 puffs
 #   --time=S                 seconds before the still (8)
 #   --out=DIR                where the stills go
+#   --after=S                then switch the emitter off and count what is left S seconds later
 # Prints a line a run; exit code 1 when a run of puffs drew none.
 
 var cases := "column,wind,dust,steam,fire"
 var modes := "1,2"
 var time := 8.0
 var out := ""
+var after := 0.0
 
 
 func _ready() -> void:
@@ -19,6 +21,7 @@ func _ready() -> void:
 		if a.begins_with("--cases="): cases = a.get_slice("=", 1)
 		elif a.begins_with("--modes="): modes = a.get_slice("=", 1)
 		elif a.begins_with("--time="): time = float(a.get_slice("=", 1))
+		elif a.begins_with("--after="): after = float(a.get_slice("=", 1))
 		elif a.begins_with("--out="): out = a.get_slice("=", 1)
 	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-40, -50, 0)
@@ -100,6 +103,14 @@ func _run(case: String, mode: int) -> bool:
 	var st: Dictionary = flow.call("get_stats")
 	var b: AABB = st.get("puff_bounds" if mode == 2 else "block_bounds", AABB())
 	print("FLOW_PUFFS %s mode %d: %d puffs, %d blocks, from %s to %s, smoke %.2f, step %.3f ms" % [case, mode, st.get("puffs", 0), st.get("active_blocks", 0), b.position, b.end, st.get("puff_smoke", 0.0), st.get("puff_step_ms", 0.0)])
+	if after > 0.0:
+		e.set("enabled", false)
+		t = 0.0
+		while t < after:
+			await get_tree().process_frame
+			t += get_process_delta_time()
+		var left: Dictionary = flow.call("get_stats")
+		print("FLOW_PUFFS %s mode %d: %d puffs, %d blocks %.0f s after its source stopped" % [case, mode, left.get("puffs", 0), left.get("active_blocks", 0), after])
 	flow.queue_free()
 	for i in 4:
 		await get_tree().process_frame
