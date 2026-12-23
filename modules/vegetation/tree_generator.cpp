@@ -2158,6 +2158,9 @@ float TreeGenerator::_crown_base_share(float p_height, int p_year) const {
 	if ((preset == PRESET_STONE_PINE || preset == PRESET_MARITIME_PINE) && crown_room <= 0.0f) {
 		return 0.55f; // On a clear bole in a stand too (5y, 5ac).
 	}
+	if (open && preset == PRESET_HOLLY) {
+		return 0.0f; // Shade-tolerant, leafy to the ground: beech's clear trunk is not its own.
+	}
 	if (f && open && (preset == PRESET_SCOTS_PINE || preset == PRESET_WHITE_PINE) && crown_room <= 0.0f) {
 		return 0.26f;
 	}
