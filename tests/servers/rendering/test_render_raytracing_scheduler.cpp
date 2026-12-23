@@ -308,6 +308,7 @@ TEST_CASE("[RTDynamicScheduler] Rebuild-only items never refit") {
 		RTSchedulerBudgets budgets;
 		budgets.build_triangles = 100;
 		h.scheduler.set_budgets(budgets);
+		h.context.pixels_per_metre = 1000.0f;
 		LocalVector<RTSchedulerItem> items = make_items_with(1, RSE::RT_BLAS_UPDATE_REBUILD, 1000);
 		for (uint32_t f = 0; f < 3; f++) {
 			items[0].aabb.position.x += 0.1f;
@@ -327,14 +328,58 @@ TEST_CASE("[RTDynamicScheduler] Rebuild-only items never refit") {
 			CHECK(h.scheduler.get_stats().overdue == 0);
 		}
 		CHECK(h.frame(items)[0] == RT_SCHEDULER_REBUILD);
-		// Too small a move to see waits, small moves add up, and growing in place counts too.
-		items[0].aabb.position.x += 0.004f;
-		CHECK(h.frame(items)[0] == RT_SCHEDULER_HOLD);
-		items[0].aabb.position.x += 0.006f;
+	}
+	SUBCASE("one over the build budget rebuilds once it could be a pixel behind on screen") {
+		Harness h;
+		RTSchedulerBudgets budgets;
+		budgets.build_triangles = 100;
+		h.scheduler.set_budgets(budgets);
+		LocalVector<RTSchedulerItem> items = make_items_with(1, RSE::RT_BLAS_UPDATE_REBUILD, 1000);
+		items[0].aabb = AABB(Vector3(-0.5, -0.5, -10.5), Vector3(1, 1, 1));
+		// 540 pixels a metre at 1 m, so about 59 at its near side: a turn alone is 2.7 pixels a frame.
+		h.context.pixels_per_metre = 540.0f;
+		for (uint32_t f = 0; f < 4; f++) {
+			CHECK(h.frame(items)[0] == RT_SCHEDULER_REBUILD);
+		}
+		// Ten times as far, just under a quarter of a pixel a frame.
+		items[0].aabb.position.z = -100.5f;
+		CHECK(h.frame(items)[0] == RT_SCHEDULER_REBUILD); // It moved there.
+		for (uint32_t f = 0; f < 5; f++) {
+			CHECK(h.frame(items)[0] == (f == 4 ? RT_SCHEDULER_REBUILD : RT_SCHEDULER_HOLD));
+		}
+		// Its bounds' own motion counts too.
+		items[0].aabb.position.x += 0.2f;
 		CHECK(h.frame(items)[0] == RT_SCHEDULER_REBUILD);
-		items[0].aabb.size.y += 0.1f;
-		CHECK(h.frame(items)[0] == RT_SCHEDULER_REBUILD);
-		CHECK(h.frame(items)[0] == RT_SCHEDULER_HOLD);
+		// Out of view only the budget's pace is left.
+		items[0].aabb = AABB(Vector3(-0.5, -0.5, 9.5), Vector3(1, 1, 1));
+		items[0].in_frustum = false;
+		h.frame(items);
+		for (uint32_t f = 1; f < 9; f++) {
+			items[0].aabb.position.x += 0.01f;
+			CHECK(h.frame(items)[0] == RT_SCHEDULER_HOLD);
+		}
+	}
+	SUBCASE("one over the build budget and the budget's own builds don't hold each other") {
+		Harness h;
+		RTSchedulerBudgets budgets;
+		budgets.build_triangles = 250;
+		h.scheduler.set_budgets(budgets);
+		h.context.pixels_per_metre = 1e6f;
+		LocalVector<RTSchedulerItem> items = make_items_with(4, RSE::RT_BLAS_UPDATE_REBUILD);
+		items[1].triangle_count = 1000;
+		items[3].triangle_count = 1000;
+		h.frame(items);
+		uint32_t updates[2] = {};
+		for (uint32_t f = 0; f < 6; f++) {
+			const LocalVector<RTSchedulerAction> &actions = h.frame(items);
+			CHECK(actions[0] == RT_SCHEDULER_REBUILD);
+			CHECK(actions[2] == RT_SCHEDULER_REBUILD);
+			CHECK(count_actions(actions, RT_SCHEDULER_REBUILD) == 3);
+			updates[0] += actions[1] == RT_SCHEDULER_REBUILD;
+			updates[1] += actions[3] == RT_SCHEDULER_REBUILD;
+		}
+		CHECK(updates[0] == 3);
+		CHECK(updates[1] == 3);
 	}
 	SUBCASE("a huge one still updates within the staleness bound") {
 		Harness h;

@@ -116,7 +116,7 @@ public:
 		float vsp_coeff = 0.8f; // share of the head's motion that carries the strand along (VSP)
 		float vsp_accel_threshold = 50.0f; // m/s^2: root acceleration above which VSP is total
 		float max_speed = 12.0f; // m/s, speed clamp
-		float teleport_distance = 3.0f; // m the head may move in one step before the strands start over there; 0: never
+		float teleport_distance = 3.0f; // m the head may move in one step (1/60 s) before the strands start over there; 0: never
 		Vector3 gravity = Vector3(0, -9.8f, 0);
 		Vector3 wind; // air velocity, m/s
 		float gust = 0.3f; // 0..1, how much the wind rises and falls per strand
