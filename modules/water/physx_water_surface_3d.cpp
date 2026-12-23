@@ -3776,13 +3776,14 @@ float PhysXWaterSurface3D::contract_water_height_at(const Vector3 &p_position) c
 	// surface is at rest, as sample_depth() takes it: a NaN here dropped the body from the water contract, so its
 	// depth, flow and load read as no water at all.
 	const float rest_y = _origin_y() + _level();
-	float h = sample_height(p_position);
+	float h = _own_height(p_position);
 	if (!Math::is_finite(h)) {
 		h = rest_y;
 	}
 	if (_rest_depth_at(p_position.x - grid_center.x, p_position.z - grid_center.y) + (h - rest_y) <= 0.0f) {
-		return -Math::INF;
+		return -Math::INF; // the world asks every body of water about every place: only an answer is a read
 	}
+	read_outside.set();
 	return h;
 }
 
@@ -7605,7 +7606,7 @@ Vector2 PhysXWaterSurface3D::_ocean_flow_sample2(const float *p_a, const float *
 }
 
 Vector3 PhysXWaterSurface3D::sample_flow(Vector3 p_world_pos) const {
-	if (live_flow) {
+	if (live_flow && is_wet(p_world_pos)) {
 		read_outside.set();
 	}
 	return _own_flow(p_world_pos);
@@ -9502,15 +9503,38 @@ void PhysXWaterSurface3D::_frame_update() {
 	_after_step();
 }
 
+// Whether the breaking lips are so near that heights as old as a resting surface's would show: a crest rises about 1 m/s,
+// and until the water is awake again its lips stand up to a rest's steps and a readback behind. Farther off that is
+// less than a pixel.
+bool PhysXWaterSurface3D::_lips_near_camera() const {
+	const Viewport *vp = get_viewport();
+	const Camera3D *cam = vp != nullptr ? vp->get_camera_3d() : nullptr;
+	if (breaker_stat_points <= 0 || breaker_instance == nullptr || cam == nullptr) {
+		return false;
+	}
+	const float height = MAX((float)vp->get_visible_rect().size.y, 1.0f);
+	const float lag = float(WaterSolver::REST_REFRESH_STEPS + 3) * MIN((float)get_process_delta_time(), 0.1f);
+	const float reach = cam->get_projection() == Camera3D::PROJECTION_ORTHOGONAL ? INFINITY : lag * height / (2.0f * Math::tan(Math::deg_to_rad((float)cam->get_fov()) * 0.5f));
+	const AABB placed = breaker_instance->get_custom_aabb(); // the lips shaped on the GPU
+	const AABB lips = breaker_instance->get_global_transform().xform(placed.has_volume() ? placed : breaker_instance->get_aabb());
+	const Vector3 eye = cam->get_global_position();
+	return eye.distance_to(eye.clamp(lips.position, lips.get_end())) < reach;
+}
+
 // What keeps the water from resting, or null.
 const char *PhysXWaterSurface3D::_why_awake() {
 	const double delta = get_process_delta_time();
 	unseen_frames = solver.take_seen() ? 0 : MIN(unseen_frames + 1, REST_UNSEEN_FRAMES);
+	// A body reads every tick. A single look (a map that scans the ground now and then) takes the heights as they are,
+	// a few frames older than usual.
+	unread_frames = MIN(unread_frames + 1, REST_UNREAD_FRAMES);
+	last_read_frames = MIN(last_read_frames + 1, REST_UNREAD_FRAMES);
 	if (read_outside.is_set()) {
 		read_outside.clear();
-		unread_frames = 0;
-	} else {
-		unread_frames = MIN(unread_frames + 1, REST_UNREAD_FRAMES);
+		if (last_read_frames <= REST_STEADY_FRAMES) {
+			unread_frames = 0;
+		}
+		last_read_frames = 0;
 	}
 	rest_hold = MAX(rest_hold - float(delta), 0.0f);
 	if (solver.take_changed()) {
@@ -9535,8 +9559,9 @@ const char *PhysXWaterSurface3D::_why_awake() {
 	if (rest_hold > 0.0f) {
 		return "stirred";
 	}
-	// Drawn or thrown from the heights read back, near the camera: they need this frame's.
-	if (breaker_stat_points > 0 || !sheets.is_empty() || (impact_spray_node != nullptr && impact_spray_node->is_emitting())) {
+	// Drawn or thrown from the heights read back, near the camera: they need this frame's. (Sheets and spray only are
+	// near it.)
+	if (_lips_near_camera() || !sheets.is_empty() || (impact_spray_node != nullptr && impact_spray_node->is_emitting())) {
 		return "breaking";
 	}
 	return nullptr;
@@ -9895,7 +9920,9 @@ float PhysXWaterSurface3D::_ocean_height_at(bool p_previous, float p_x, float p_
 }
 
 float PhysXWaterSurface3D::sample_vertical_speed(Vector3 p_world_pos) const {
-	read_outside.set();
+	if (is_wet(p_world_pos)) {
+		read_outside.set();
+	}
 	return _own_vertical_speed(p_world_pos);
 }
 
@@ -9960,8 +9987,11 @@ float PhysXWaterSurface3D::_sample_height_excluding_wake_bind(Vector3 p_world_po
 }
 
 float PhysXWaterSurface3D::sample_height_excluding_wake(Vector3 p_world_pos, ObjectID p_wake) const {
-	read_outside.set();
-	return _sample_height_at(p_world_pos, p_wake, _origin_y());
+	const float h = _sample_height_at(p_world_pos, p_wake, _origin_y());
+	if (Math::is_finite(h)) {
+		read_outside.set();
+	}
+	return h;
 }
 
 float PhysXWaterSurface3D::_origin_y() const {

@@ -1278,13 +1278,16 @@ private:
 	// out in that frame.
 	static constexpr int REST_UNSEEN_FRAMES = 30; // more than the readback's few, so turning round doesn't flip it
 	static constexpr int REST_UNREAD_FRAMES = 60;
+	static constexpr int REST_STEADY_FRAMES = 4; // two reads this close are one reader that goes on reading
 	mutable SafeFlag read_outside; // sample_height() and its kind were called from outside
 	int unseen_frames = 0;
 	int unread_frames = 0;
+	int last_read_frames = REST_UNREAD_FRAMES;
 	int rest_frame = 0;
 	float rest_hold = 0.0f; // seconds the ripples still need to run
 	const char *awake_reason = "starting";
 	const char *_why_awake(); // null: it may rest
+	bool _lips_near_camera() const;
 	AABB _seen_box() const;
 	void _after_step();
 	void _render_caustics();
