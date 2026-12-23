@@ -225,6 +225,7 @@ void PlantGenerator::_build_anthill() {
 // at scale 1, the surface a loose layer of needles lying every way, a few dark entrances round the lower flanks.
 void PlantGenerator::_build_wood_ant_nest() {
 	const int still_from = builders[SURFACE_CENTRE].uv2s.size();
+	const int thatch_from = builders[SURFACE_STEM].uv2s.size();
 	const float r = 0.6f * _rand(0.9f, 1.1f);
 	const float h = r * _rand(0.6f, 0.95f);
 	// The bank: low, mossy earth round the base.
@@ -293,6 +294,7 @@ void PlantGenerator::_build_wood_ant_nest() {
 		_add_head(SURFACE_CENTRE, Transform3D(mound_frame(n, Vector3(0, 1, 0)), p - n * 0.002f), hr, hr * 0.15f, Color(0.18f, 0.16f, 0.15f), 2, 8);
 	}
 	mound_still(builders[SURFACE_CENTRE].uv2s, still_from, &builders[SURFACE_CENTRE].colors);
+	mound_still(builders[SURFACE_STEM].uv2s, thatch_from); // The thatch's needles and twigs lie on it.
 	for (int sf = 0; sf < SURFACE_MAX; sf++) {
 		PackedColorArray &cl = builders[sf].colors; // Alpha only: nothing on a mound wilts.
 		for (int k = 0; k < cl.size(); k++) {
