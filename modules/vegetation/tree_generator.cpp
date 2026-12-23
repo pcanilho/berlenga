@@ -24128,6 +24128,9 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 	}
 	Ref<ArrayMesh> mesh;
 	mesh.instantiate();
+	// A tree's own levels keep its leaf area (thinned leaves grown to hold it). A cluster hierarchy built by edge collapse
+	// takes it out instead: a lone spruce past about 250 m stood bare, a birch lost a tenth of its leaves.
+	mesh->set_cluster_lod(false);
 	Builder fungi;
 	_grow_fungi(bark, fungi);
 	Builder crown_parts;

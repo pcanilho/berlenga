@@ -218,6 +218,9 @@
 		<member name="blend_shape_mode" type="int" setter="set_blend_shape_mode" getter="get_blend_shape_mode" enum="Mesh.BlendShapeMode" default="1">
 			The blend shape mode.
 		</member>
+		<member name="cluster_lod" type="bool" setter="set_cluster_lod" getter="is_cluster_lod_enabled" default="true">
+			If [code]false[/code], the mesh draws by its own levels of detail instead of a cluster LOD hierarchy, which takes area out of leaves and needles as it simplifies. Turn it off for foliage whose levels keep their leaf area; trees from [TreeGenerator] have it off. Set it before adding surfaces. See [method RenderingServer.mesh_set_cluster_lod].
+		</member>
 		<member name="custom_aabb" type="AABB" setter="set_custom_aabb" getter="get_custom_aabb" default="AABB(0, 0, 0, 0, 0, 0)">
 			Overrides the [AABB] with one defined by user for use with frustum culling. Especially useful to avoid unexpected culling when using a shader to offset vertices.
 		</member>
