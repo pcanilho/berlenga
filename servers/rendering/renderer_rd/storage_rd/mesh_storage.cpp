@@ -2310,37 +2310,43 @@ RenderingServerTypes::SurfaceData MeshStorage::mesh_get_surface(RID p_mesh, int 
 	if (s.buffers_released) {
 		const_cast<MeshStorage *>(this)->_buffers_restore(&s); // Read back what the host copy makes again (rare: editor, tools).
 	}
-	if (s.vertex_buffer.is_valid()) {
-		sd.vertex_data = RD::get_singleton()->buffer_get_data(s.vertex_buffer);
-		_trim_vertex_padding(sd);
-	}
-	if (s.attribute_buffer.is_valid()) {
-		sd.attribute_data = RD::get_singleton()->buffer_get_data(s.attribute_buffer);
-	}
-	if (s.skin_buffer.is_valid()) {
-		sd.skin_data = RD::get_singleton()->buffer_get_data(s.skin_buffer);
-	}
+	// Every buffer for one wait: a plant generator or a cut mesh reads hundreds of surfaces in a row.
+	LocalVector<RID> buffers;
+	LocalVector<Vector<uint8_t> *> targets;
+	const auto read = [&](const RID &p_buffer, Vector<uint8_t> &r_target) {
+		if (p_buffer.is_valid()) {
+			buffers.push_back(p_buffer);
+			targets.push_back(&r_target);
+		}
+	};
+	read(s.vertex_buffer, sd.vertex_data);
+	read(s.attribute_buffer, sd.attribute_data);
+	read(s.skin_buffer, sd.skin_data);
 	sd.vertex_count = s.vertex_count;
 	sd.index_count = s.index_count;
 	sd.primitive = s.primitive;
-
 	if (sd.index_count) {
-		sd.index_data = RD::get_singleton()->buffer_get_data(s.index_buffer);
+		read(s.index_buffer, sd.index_data);
 	}
 	sd.aabb = s.aabb;
 	sd.uv_scale = s.uv_scale;
+	sd.lods.resize(s.lod_count);
 	for (uint32_t i = 0; i < s.lod_count; i++) {
-		RenderingServerTypes::SurfaceData::LOD lod;
+		RenderingServerTypes::SurfaceData::LOD &lod = sd.lods.write[i];
 		lod.edge_length = s.lods[i].edge_length;
-		lod.index_data = RD::get_singleton()->buffer_get_data(s.lods[i].index_buffer);
-		sd.lods.push_back(lod);
+		read(s.lods[i].index_buffer, lod.index_data);
 	}
-
 	sd.bone_aabbs = s.bone_aabbs;
 	sd.mesh_to_skeleton_xform = s.mesh_to_skeleton_xform;
+	read(s.blend_shape_buffer, sd.blend_shape_data);
 
-	if (s.blend_shape_buffer.is_valid()) {
-		sd.blend_shape_data = RD::get_singleton()->buffer_get_data(s.blend_shape_buffer);
+	LocalVector<Vector<uint8_t>> data;
+	RD::get_singleton()->buffers_get_data(buffers, data);
+	for (uint32_t i = 0; i < data.size(); i++) {
+		*targets[i] = data[i];
+	}
+	if (!sd.vertex_data.is_empty()) {
+		_trim_vertex_padding(sd);
 	}
 
 	return sd;

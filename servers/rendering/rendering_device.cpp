@@ -2733,6 +2733,61 @@ Vector<uint8_t> RenderingDevice::buffer_get_data(RID p_buffer, uint32_t p_offset
 	return buffer_data;
 }
 
+void RenderingDevice::buffers_get_data(const LocalVector<RID> &p_buffers, LocalVector<Vector<uint8_t>> &r_data) {
+	r_data.clear();
+	r_data.resize(p_buffers.size());
+	ERR_RENDER_THREAD_GUARD();
+
+	constexpr uint64_t ALIGN = 16;
+	uint64_t total = 0;
+	for (const RID &rid : p_buffers) {
+		const Buffer *buffer = _get_buffer_from_owner(rid);
+		ERR_CONTINUE_MSG(!buffer, "Buffer is either invalid or this type of buffer can't be retrieved.");
+		total += Math::division_round_up(uint64_t(buffer->size), ALIGN) * ALIGN;
+	}
+	if (total == 0) {
+		return;
+	}
+	const RDD::BufferID tmp_buffer = driver->buffer_create(total, RDD::BUFFER_USAGE_TRANSFER_TO_BIT, RDD::MEMORY_ALLOCATION_TYPE_CPU, frames_drawn);
+	ERR_FAIL_COND(!tmp_buffer);
+
+	uint64_t offset = 0;
+	for (const RID &rid : p_buffers) {
+		Buffer *buffer = _get_buffer_from_owner(rid);
+		if (!buffer) {
+			continue;
+		}
+		_check_transfer_worker_buffer(buffer);
+		RDD::BufferCopyRegion region;
+		region.dst_offset = offset;
+		region.size = buffer->size;
+		draw_graph.add_buffer_get_data(buffer->driver_id, buffer->draw_tracker, tmp_buffer, region);
+		offset += Math::division_round_up(uint64_t(buffer->size), ALIGN) * ALIGN;
+	}
+
+	{
+		SlowGpuWait gpu_wait("buffers_get_data (synchronous readback)", total);
+		_flush_and_stall_for_all_frames();
+	}
+
+	const uint8_t *mem = driver->buffer_map(tmp_buffer);
+	if (mem) {
+		offset = 0;
+		for (uint32_t i = 0; i < p_buffers.size(); i++) {
+			const Buffer *buffer = _get_buffer_from_owner(p_buffers[i]);
+			if (!buffer) {
+				continue;
+			}
+			r_data[i].resize(buffer->size);
+			memcpy(r_data[i].ptrw(), mem + offset, buffer->size);
+			offset += Math::division_round_up(uint64_t(buffer->size), ALIGN) * ALIGN;
+		}
+		driver->buffer_unmap(tmp_buffer);
+	}
+	driver->buffer_free(tmp_buffer);
+	ERR_FAIL_NULL(mem);
+}
+
 Error RenderingDevice::buffer_get_data_async(RID p_buffer, const Callable &p_callback, uint32_t p_offset, uint32_t p_size) {
 	ERR_RENDER_THREAD_GUARD_V(ERR_UNAVAILABLE);
 

@@ -12873,8 +12873,9 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 				(captured || source.prev_offset != source.current_offset ||
 						(pending.bake.billboard_index != UINT32_MAX && state->merge_billboards[pending.bake.billboard_index] != state->merge_billboards[pending.bake.prev_billboard_index]));
 		// Expanded surfaces, and merged ones that fall back to expanding (add_multimesh_surfaces), read the CPU
-		// records; captured surfaces never do.
-		if (!is_particles && !pending.bake.captured) {
+		// records; captured surfaces never do, nor a tile on its rest variants (_add_rest_variant_records()): its
+		// records, written on the GPU, stay there. Reading them back here stopped the renderer once a new tile.
+		if (!is_particles && !pending.bake.captured && !pending.rest_variants) {
 			needs_cpu_records = true;
 		}
 		if (pending.owner_records.is_valid()) {
