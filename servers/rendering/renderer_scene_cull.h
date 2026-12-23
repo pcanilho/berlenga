@@ -877,8 +877,12 @@ public:
 			Vector3 camera;
 			Basis camera_basis;
 			Projection camera_projection;
+			real_t turn = 0; // How far the camera may turn and the cascade still be kept.
 			Vector3 direction;
 		} kept_cascades[4];
+		// The camera of the last frame that set up the cascades, whichever it drew.
+		uint64_t kept_view_frame = 0;
+		Basis kept_view_basis;
 		// A cascade kept in two parts (near_cascades_cached, far_cascades_cached; docs/ideas/shadow-caching.md): its
 		// still casters' layer as last drawn. The window moves by whole texels, so the layer scrolls with it and only
 		// the pages newly exposed or whose still casters changed are drawn again.
@@ -1271,10 +1275,13 @@ public:
 	RendererSceneRender::RenderShadowData render_shadow_data[MAX_UPDATE_SHADOWS];
 	// How long a caster stays among a shadow's moving casters after it last changed.
 	static constexpr uint64_t SHADOW_MOVING_FRAMES = 90;
-	// How far (metres) and how much (radians, one degree) the camera may move and turn between the frame a cascade culled
-	// to its receivers is drawn for and the next, for which it is kept (far_cascades_every_other_frame).
+	// How far (metres) and how much (radians) the camera may move and turn between the frame a cascade culled to its
+	// receivers is drawn for and the next, for which it is kept (far_cascades_every_other_frame). The turn is one degree,
+	// or while the camera turns KEPT_CASCADE_TURN_AHEAD times what it turned in the last frame, up to eight degrees.
 	static constexpr real_t KEPT_CASCADE_MOVE = 0.25;
 	static constexpr real_t KEPT_CASCADE_TURN = 0.0174533;
+	static constexpr real_t KEPT_CASCADE_TURN_MAX = 0.139626;
+	static constexpr real_t KEPT_CASCADE_TURN_AHEAD = 1.5;
 	// How long after entering a scenario an instance's updates are its placing, not moves.
 	static constexpr uint64_t SHADOW_PLACED_FRAMES = 10;
 	// Lamps nearer than this redraw their movers' shadow every frame; further, every 2nd to 4th.

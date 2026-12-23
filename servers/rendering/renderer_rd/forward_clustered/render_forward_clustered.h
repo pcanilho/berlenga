@@ -132,6 +132,7 @@ protected:
 public:
 	virtual bool supports_cached_shadows() const override { return true; }
 	virtual bool supports_multimesh_record_ranges(uint32_t p_view_count = 1) const override;
+	virtual bool shadow_receiver_masks_used(const Ref<RenderSceneBuffers> &p_render_buffers) const override;
 	virtual void set_shadow_record_eye(const Vector3 &p_eye) override { mm_cull.shadow_record_eye = p_eye; }
 
 	/* Framebuffer */
