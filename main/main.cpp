@@ -52,8 +52,10 @@
 #include "core/object/class_db.h"
 #include "core/object/message_queue.h"
 #include "core/object/script_language.h"
+#include "core/os/frame_cpu_stats.h"
 #include "core/os/os.h"
 #include "core/os/process_id.h"
+#include "core/os/slow_call_trace.h"
 #include "core/os/time.h"
 #include "core/profiling/profiling.h"
 #include "core/register_core_types.h"
@@ -5191,6 +5193,9 @@ bool Main::iteration() {
 
 		physics_process_ticks = MAX(physics_process_ticks, OS::get_singleton()->get_ticks_usec() - physics_begin); // keep the largest one for reference
 		main_work_usec += OS::get_singleton()->get_ticks_usec() - physics_begin;
+		if (unlikely(FrameCpuStats::enabled())) {
+			FrameCpuStats::add(FrameCpuStats::MAIN_PHYSICS, OS::get_singleton()->get_ticks_usec() - physics_begin);
+		}
 		physics_process_max = MAX(OS::get_singleton()->get_ticks_usec() - physics_begin, physics_process_max);
 
 		Engine::get_singleton()->_in_physics = false;
@@ -5201,6 +5206,7 @@ bool Main::iteration() {
 	}
 
 	uint64_t process_begin = OS::get_singleton()->get_ticks_usec();
+	const uint64_t process_server_usec = SlowCallTrace::enabled ? SlowCallTrace::server_usec : 0;
 
 	GodotProfileZoneGrouped(_profile_zone, "process");
 	if (OS::get_singleton()->get_main_loop()->process(process_step * time_scale)) {
@@ -5223,6 +5229,12 @@ bool Main::iteration() {
 
 	main_work_usec += OS::get_singleton()->get_ticks_usec() - process_begin;
 	Engine::get_singleton()->_main_thread_work_usec = main_work_usec;
+	if (unlikely(FrameCpuStats::enabled())) {
+		FrameCpuStats::add(FrameCpuStats::MAIN_PROCESS, OS::get_singleton()->get_ticks_usec() - process_begin);
+		if (SlowCallTrace::enabled) {
+			FrameCpuStats::add(FrameCpuStats::MAIN_PROCESS_SERVER, SlowCallTrace::server_usec - process_server_usec);
+		}
+	}
 
 	// The device's heat (docs/ideas/mobile-thermal-scaling.md): OS.thermal_state_changed, and the quality ladder's
 	// thermal steps (rendering/quality/thermal/enabled), before this frame is drawn.
@@ -5234,7 +5246,11 @@ bool Main::iteration() {
 	}
 
 	GodotProfileZoneGrouped(_profile_zone, "RenderingServer::sync");
-	RenderingServer::get_singleton()->sync(); //sync if still drawing from previous frames.
+	{
+		FRAME_CPU_SCOPE(MAIN_RS_SYNC);
+		RenderingServer::get_singleton()->sync(); //sync if still drawing from previous frames.
+	}
+	const uint64_t rs_draw_begin = FrameCpuStats::enabled() ? OS::get_singleton()->get_ticks_usec() : 0;
 
 	GodotProfileZoneGrouped(_profile_zone, "RenderingServer::draw");
 	const bool has_pending_resources_for_processing = RD::get_singleton() && RD::get_singleton()->has_pending_resources_for_processing();
@@ -5258,6 +5274,10 @@ bool Main::iteration() {
 
 	process_ticks = OS::get_singleton()->get_ticks_usec() - process_begin;
 	process_max = MAX(process_ticks, process_max);
+	const uint64_t other_begin = rs_draw_begin ? OS::get_singleton()->get_ticks_usec() : 0;
+	if (rs_draw_begin) {
+		FrameCpuStats::add(FrameCpuStats::MAIN_RS_DRAW, other_begin - rs_draw_begin);
+	}
 	uint64_t frame_time = OS::get_singleton()->get_ticks_usec() - ticks;
 
 	GodotProfileZoneGrouped(_profile_zone, "GDExtensionManager::frame");
@@ -5273,6 +5293,11 @@ bool Main::iteration() {
 
 	if (EngineDebugger::is_active()) {
 		EngineDebugger::get_singleton()->iteration(frame_time, process_ticks, physics_process_ticks, physics_step);
+	}
+
+	if (unlikely(other_begin != 0)) {
+		FrameCpuStats::add(FrameCpuStats::MAIN_OTHER, OS::get_singleton()->get_ticks_usec() - other_begin);
+		FrameCpuStats::end_frame();
 	}
 
 	frames++;

@@ -1,0 +1,7 @@
+; Material switches smoke (tools/precheck.sh): every StandardMaterial3D switch compiles on every renderer.
+config_version=5
+
+[application]
+
+config/name="material_switches"
+run/main_scene="res://main.tscn"
