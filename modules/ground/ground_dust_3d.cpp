@@ -53,7 +53,10 @@ static Ref<ImageTexture3D> _worley_texture() {
 		pts.resize(c * c * c);
 		RandomPCG rng(1234 + o);
 		for (int i = 0; i < c * c * c; i++) {
-			pts[i] = Vector3(rng.randf(), rng.randf(), rng.randf());
+			const float draw_1 = rng.randf();
+			const float draw_2 = rng.randf();
+			const float draw_3 = rng.randf();
+			pts[i] = Vector3(draw_3, draw_2, draw_1);
 		}
 		for (int z = 0; z < n; z++) {
 			for (int y = 0; y < n; y++) {

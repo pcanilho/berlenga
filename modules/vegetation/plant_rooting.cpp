@@ -108,12 +108,16 @@ void PlantGenerator::_build_rooted_sod() {
 			for (int k = 0; k < roots; k++) {
 				const float ra = _rand(0.0f, Math::TAU);
 				const Vector3 o = top + b.xform(Vector3(Math::cos(ra), Math::sin(ra), 0.0f)) * r * _rand(0.0f, 0.7f);
-				Vector3 d = (up * _rand(0.3f, 1.0f) + b.xform(Vector3(Math::cos(ra), Math::sin(ra), 0.0f)) * _rand(0.4f, 1.0f)).normalized();
+				const float draw_1 = _rand(0.4f, 1.0f);
+				const float draw_2 = _rand(0.3f, 1.0f);
+				Vector3 d = (up * draw_2 + b.xform(Vector3(Math::cos(ra), Math::sin(ra), 0.0f)) * draw_1).normalized();
 				d.y = MAX(d.y, 0.15f); // Roots splay over the clod, not down into the ground.
 				d.normalize();
 				const int from = builders[SURFACE_STEM].colors.size();
 				const float rad = _rand(0.0004f, 0.0009f);
-				_add_stem(Transform3D(rooting_frame(d, up), o), _rand(0.01f, 0.04f), rad, rad * 0.5f, _rand(0.3f, 0.9f), 3, 0.0f);
+				const float draw_3 = _rand(0.3f, 0.9f);
+				const float draw_4 = _rand(0.01f, 0.04f);
+				_add_stem(Transform3D(rooting_frame(d, up), o), draw_4, rad, rad * 0.5f, draw_3, 3, 0.0f);
 				_tint_since(SURFACE_STEM, from, Color(1, 1, 1).lerp(Color(0.55f, 0.48f, 0.4f), rot) * _rand(0.85f, 1.1f));
 			}
 			// The grass, now under: a few blades poke out from the clod's rim and lie on the ground.
@@ -130,7 +134,10 @@ void PlantGenerator::_build_rooted_sod() {
 				l.twist = _rand(-0.5f, 0.5f);
 				l.segments = 3;
 				const Color dry = Color(1, 1, 1).lerp(Color(2.1f, 1.45f, 1.0f), wilt);
-				_add_leaf(SURFACE_LEAF, Transform3D(rooting_frame(rooting_dir(ea + _rand(-0.5f, 0.5f), _rand(0.02f, 0.2f)), Vector3(0, 1, 0)), o), l, 0.0f, 0.7f, dry * _rand(0.85f, 1.1f));
+				const float draw_5 = _rand(0.85f, 1.1f);
+				const float draw_6 = _rand(0.02f, 0.2f);
+				const float draw_7 = _rand(-0.5f, 0.5f);
+				_add_leaf(SURFACE_LEAF, Transform3D(rooting_frame(rooting_dir(ea + draw_7, draw_6), Vector3(0, 1, 0)), o), l, 0.0f, 0.7f, dry * draw_5);
 			}
 		} else {
 			// Grass side up but tipped: the tuft leans with the clod, its blades splayed and drying.
@@ -138,7 +145,9 @@ void PlantGenerator::_build_rooted_sod() {
 			for (int k = 0; k < blades; k++) {
 				const float ba = _rand(0.0f, Math::TAU);
 				const Vector3 o = top + b.xform(Vector3(Math::cos(ba), Math::sin(ba), 0.0f)) * r * 0.6f * Math::sqrt(_rand(0.0f, 1.0f));
-				const Vector3 d = (up * _rand(0.4f, 1.0f) + b.xform(Vector3(Math::cos(ba), Math::sin(ba), 0.0f)) * _rand(0.2f, 0.8f)).normalized();
+				const float draw_8 = _rand(0.2f, 0.8f);
+				const float draw_9 = _rand(0.4f, 1.0f);
+				const Vector3 d = (up * draw_9 + b.xform(Vector3(Math::cos(ba), Math::sin(ba), 0.0f)) * draw_8).normalized();
 				Leaf l;
 				l.shape = LEAF_LINEAR;
 				l.length = _rand(0.05f, 0.15f) * (1.0f - 0.4f * wilt);
@@ -166,7 +175,9 @@ void PlantGenerator::_build_rooted_sod() {
 		l.fold = 0.3f;
 		l.bend = _rand(0.1f, 0.5f);
 		l.segments = 3;
-		_add_leaf(SURFACE_LEAF, Transform3D(rooting_frame(rooting_dir(_rand(0.0f, Math::TAU), _rand(0.9f, 1.4f)), Vector3(0, 1, 0)), Vector3(Math::cos(a) * rr, 0.0f, Math::sin(a) * rr)), l, 0.0f, 0.9f, Color(1.05f, 1.1f, 0.95f));
+		const float draw_10 = _rand(0.9f, 1.4f);
+		const float draw_11 = _rand(0.0f, Math::TAU);
+		_add_leaf(SURFACE_LEAF, Transform3D(rooting_frame(rooting_dir(draw_11, draw_10), Vector3(0, 1, 0)), Vector3(Math::cos(a) * rr, 0.0f, Math::sin(a) * rr)), l, 0.0f, 0.9f, Color(1.05f, 1.1f, 0.95f));
 	}
 }
 

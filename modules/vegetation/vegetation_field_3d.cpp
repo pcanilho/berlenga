@@ -111,7 +111,9 @@ void poisson_torus(float p_size, float p_r, RandomPCG &p_rng, LocalVector<Vector
 		active.push_back(r_points.size());
 		r_points.push_back(p);
 	};
-	add(Vector2(p_rng.randf() * p_size, p_rng.randf() * p_size));
+	const float draw_1 = p_rng.randf();
+	const float draw_2 = p_rng.randf();
+	add(Vector2(draw_2 * p_size, draw_1 * p_size));
 	const int k = 30;
 	while (!active.is_empty()) {
 		const uint32_t ai = p_rng.rand(active.size());

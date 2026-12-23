@@ -46,7 +46,10 @@ constexpr float DIRECTIONAL_FROM = 400.0f; // m: farther flashes light the raste
 
 // p_dir turned by p_angle about a random axis across it.
 Vector3 turn(const Vector3 &p_dir, float p_angle, RandomPCG &p_rng) {
-	Vector3 axis = p_dir.cross(Vector3(p_rng.randf() * 2.0f - 1.0f, p_rng.randf() * 2.0f - 1.0f, p_rng.randf() * 2.0f - 1.0f));
+	const float draw_1 = p_rng.randf();
+	const float draw_2 = p_rng.randf();
+	const float draw_3 = p_rng.randf();
+	Vector3 axis = p_dir.cross(Vector3(draw_3 * 2.0f - 1.0f, draw_2 * 2.0f - 1.0f, draw_1 * 2.0f - 1.0f));
 	if (axis.length_squared() < 1e-8f) {
 		axis = p_dir.get_any_perpendicular();
 	}
@@ -677,7 +680,9 @@ int WeatherLightning3D::_start_flash(const Vector3 &p_position, bool p_cloud_to_
 			f.canopy = p_map && p_map->get_canopy_height_at(f.ground) > 0.5f;
 		}
 		// The channel leaves the cloud base up to a few hundred metres to one side.
-		const Vector3 top(p_position.x + rng.randfn(0.0f, 300.0f), base + 100.0f, p_position.z + rng.randfn(0.0f, 300.0f));
+		const float draw_1 = rng.randfn(0.0f, 300.0f);
+		const float draw_2 = rng.randfn(0.0f, 300.0f);
+		const Vector3 top(p_position.x + draw_2, base + 100.0f, p_position.z + draw_1);
 		f.glow = top + Vector3(0.0f, 0.15f * top_height, 0.0f);
 		_grow_channel(f, top, f.ground);
 		_grow_in_cloud(f, top, MIN(p_storm_radius, 4000.0f), 0.3f * top_height);
@@ -867,7 +872,9 @@ void WeatherLightning3D::_storm_strikes(WeatherMap3D *p_map, double p_delta, con
 			continue;
 		}
 		// Near the rain core.
-		const Vector2 at = s.position + Vector2(rng.randfn(0.0f, 0.5f * s.radius), rng.randfn(0.0f, 0.5f * s.radius));
+		const float draw_1 = rng.randfn(0.0f, 0.5f * s.radius);
+		const float draw_2 = rng.randfn(0.0f, 0.5f * s.radius);
+		const Vector2 at = s.position + Vector2(draw_2, draw_1);
 		const bool cg = rng.randf() < ground_flash_fraction(top, freezing);
 		_start_flash(Vector3(at.x, 0.0f, at.y), cg, p_map, s.radius);
 	}

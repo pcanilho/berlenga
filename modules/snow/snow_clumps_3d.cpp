@@ -108,7 +108,10 @@ Ref<ArrayMesh> SnowClumps3D::make_shape(int p_seed) {
 	const float az = r.randf() * float(Math::TAU);
 	const Vector3 cut_n = Vector3(Math::cos(az), r.random(-0.35f, 0.25f), Math::sin(az)).normalized();
 	const float cut_d = r.random(0.25f, 0.45f);
-	const Vector3 squash(r.random(0.85f, 1.1f), r.random(0.6f, 0.75f), r.random(0.85f, 1.1f));
+	const float draw_1 = r.random(0.85f, 1.1f);
+	const float draw_2 = r.random(0.6f, 0.75f);
+	const float draw_3 = r.random(0.85f, 1.1f);
+	const Vector3 squash(draw_3, draw_2, draw_1);
 	for (Vector3 &v : verts) {
 		const Vector3 dir = v;
 		float rad = 1.0f + 0.22f * _lump(dir, uint32_t(p_seed)) + 0.07f * _lump(dir * 2.7f, uint32_t(p_seed) + 101u);
@@ -243,7 +246,9 @@ void SnowClumps3D::_scan(SnowSurface3D *p_surface, SnowCover3D *p_cover) {
 				break;
 			}
 			owed -= vol;
-			const Vector3 at = c + Vector3(rng.random(-0.5f, 0.5f) * scan.cell, 0.0f, rng.random(-0.5f, 0.5f) * scan.cell);
+			const float draw_1 = rng.random(-0.5f, 0.5f);
+			const float draw_2 = rng.random(-0.5f, 0.5f);
+			const Vector3 at = c + Vector3(draw_2 * scan.cell, 0.0f, draw_1 * scan.cell);
 			_spawn(p_surface, p_cover, at, g.out, size);
 		}
 	}
@@ -266,9 +271,15 @@ bool SnowClumps3D::_spawn(SnowSurface3D *p_surface, SnowCover3D *p_cover, const 
 	// Height of the shape is about 0.7 of its size: its centre a third of its size up, less what it sank.
 	c.position = Vector3(pos.x, ground_y + p_size * (0.34f - SINK), pos.z);
 	const Basis yaw(Vector3(0, 1, 0), rng.randf() * float(Math::TAU));
-	const Basis tilt(Vector3(rng.random(-1.0f, 1.0f), 0.0f, rng.random(-1.0f, 1.0f)).normalized(), rng.random(0.0f, 0.5f));
+	const float draw_1 = rng.random(0.0f, 0.5f);
+	const float draw_2 = rng.random(-1.0f, 1.0f);
+	const float draw_3 = rng.random(-1.0f, 1.0f);
+	const Basis tilt(Vector3(draw_3, 0.0f, draw_2).normalized(), draw_1);
 	// Each clump stretched its own way, so the few shared shapes do not read as copies.
-	const Basis stretch = Basis::from_scale(Vector3(rng.random(0.8f, 1.2f), rng.random(0.75f, 1.15f), rng.random(0.8f, 1.2f)));
+	const float draw_4 = rng.random(0.8f, 1.2f);
+	const float draw_5 = rng.random(0.75f, 1.15f);
+	const float draw_6 = rng.random(0.8f, 1.2f);
+	const Basis stretch = Basis::from_scale(Vector3(draw_6, draw_5, draw_4));
 	c.basis = tilt * yaw * stretch;
 	if (int(clumps.size()) < max_clumps) {
 		clumps.push_back(c);

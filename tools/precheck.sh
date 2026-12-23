@@ -8,7 +8,8 @@
 #   static   (seconds)  shader #if/#endif pairing per stage section, RT_FLAG bits and rt_params slots taken twice
 #                       or different in C++ and GLSL, hit group offsets built without RT_SBT_RAY_TYPES, C++ structs
 #                       whose asserted size differs from the GLSL struct's std430 size, hit-only built-ins reachable
-#                       from callables and the raygen inline shadows, GCC/Clang-only __builtin_ calls MSVC would compile
+#                       from callables and the raygen inline shadows, GCC/Clang-only __builtin_ calls MSVC would compile,
+#                       random draws whose order C++ leaves to the compiler (another plant on another compiler)
 #   clang    (minutes)  clang -fsyntax-only on the C++ files changed since --base (default: merge base with
 #                       origin/main), once in single and once with -DREAL_T_IS_DOUBLE (double-precision builds)
 #   shaders  (minutes)  needs a built editor (--godot, default bin/godot.linuxbsd.editor.x86_64): for each project,
@@ -138,7 +139,7 @@ launch_watched() {
 }
 
 echo "== static checks"
-for c in check_shader_preprocessor.py check_shader_allocations.py check_gpu_records.py check_rt_stage_builtins.py check_msvc_builtins.py; do
+for c in check_shader_preprocessor.py check_shader_allocations.py check_gpu_records.py check_rt_stage_builtins.py check_msvc_builtins.py check_rng_order.py; do
 	if python3 "tools/$c" "$ROOT"; then result PASS "$c"; else result FAIL "$c"; fi
 done
 

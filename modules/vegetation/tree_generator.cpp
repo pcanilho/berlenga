@@ -2780,7 +2780,9 @@ void TreeGenerator::_grow_date_palm() {
 	// A clump's parent stands near upright, its side trunks leaning out only a little and curving up: steep opposed
 	// leans from one foot read as two palms placed into each other (docs, oasis hero 20 Nov).
 	const bool clump = !tended && int(params[PARAM_STEMS]) > 1;
-	const Vector3 lean0 = (up + Vector3(_rand(-1.0f, 1.0f), 0.0f, _rand(-1.0f, 1.0f)) * (tended ? 0.09f : (clump ? 0.12f : 0.28f))).normalized();
+	const float draw_1 = _rand(-1.0f, 1.0f);
+	const float draw_2 = _rand(-1.0f, 1.0f);
+	const Vector3 lean0 = (up + Vector3(draw_2, 0.0f, draw_1) * (tended ? 0.09f : (clump ? 0.12f : 0.28f))).normalized();
 	palm(root, lean0, trunk_h, trunk_r, alive, dead, frond_len);
 	// A wild clump: more trunks from old offshoots, leaning out; and young offshoots round the foot, each its own
 	// small crown (the grower's cut leaves only the stumps, not modelled).
@@ -2798,7 +2800,9 @@ void TreeGenerator::_grow_date_palm() {
 			// Each its own rooted foot a stride off the parent's, not one shared point: offshoots root round the mother
 			// 0.5-1.5 m out (Zaid and de Wet 2002), so a clump stands as separate trunks, not a sharp V from a single
 			// base (docs, oasis hero 20 Nov: read as two palms placed into each other).
-			palm(root + out * (trunk_r * _rand(3.5f, 5.0f)), (up + out * _rand(0.2f, 0.4f)).normalized(), th, trunk_r * 0.85f, int(alive * 0.8f), dead / 2, frond_len * 0.9f);
+			const float draw_3 = _rand(0.2f, 0.4f);
+			const float draw_4 = _rand(3.5f, 5.0f);
+			palm(root + out * (trunk_r * draw_4), (up + out * draw_3).normalized(), th, trunk_r * 0.85f, int(alive * 0.8f), dead / 2, frond_len * 0.9f);
 		}
 		const int offs = years > 8.0f ? int(params[PARAM_BASAL_SPROUTS] * _rand(2.0f, 9.0f)) : 0;
 		const float off0 = _rand(0.0f, float(Math::TAU));
@@ -2807,7 +2811,9 @@ void TreeGenerator::_grow_date_palm() {
 			const Vector3 out(Math::cos(a), 0.0f, Math::sin(a));
 			const float og = _rand(0.15f, 0.5f);
 			const float oth = og > 0.35f ? _rand(0.0f, 1.2f) : 0.0f;
-			palm(root + out * (trunk_r * _rand(1.3f, 2.2f)), (up + out * _rand(0.3f, 0.7f)).normalized(), oth, trunk_r * Math::lerp(0.45f, 0.75f, og), int(Math::lerp(10.0f, 24.0f, og)), 0, frond_len * Math::lerp(0.35f, 0.6f, og));
+			const float draw_5 = _rand(0.3f, 0.7f);
+			const float draw_6 = _rand(1.3f, 2.2f);
+			palm(root + out * (trunk_r * draw_6), (up + out * draw_5).normalized(), oth, trunk_r * Math::lerp(0.45f, 0.75f, og), int(Math::lerp(10.0f, 24.0f, og)), 0, frond_len * Math::lerp(0.35f, 0.6f, og));
 		}
 	}
 }
@@ -5890,7 +5896,9 @@ Array TreeGenerator::_snow_cap_meshes(const LocalVector<CapSite> &p_sites) const
 			const float ph2 = r.randf() * float(Math::TAU);
 			const float a1 = 0.12f + 0.1f * r.randf();
 			const float a2 = 0.06f + 0.08f * r.randf();
-			const Vector2 crest(0.15f * (r.randf() - 0.5f), 0.3f * (r.randf() - 0.5f)); // Off-centre ridge.
+			const float draw_1 = r.randf();
+			const float draw_2 = r.randf();
+			const Vector2 crest(0.15f * (draw_2 - 0.5f), 0.3f * (draw_1 - 0.5f)); // Off-centre ridge.
 			auto place = [&](float p_u, float p_v, float p_h) {
 				const float uu = p_u * 0.5f * len;
 				verts.push_back(cs.center + cs.along * uu + side * (p_v * wid) + Vector3(0.0f, uu * cs.slope + p_h, 0.0f));
@@ -8194,7 +8202,9 @@ void TreeGenerator::_split_trunk() {
 	}
 	RandomPCG gr;
 	gr.seed(uint64_t(seed) * 0x9e3779b97f4a7c15ull + 0x6f6c6976u);
-	const float twist = (gr.randf() < 0.5f ? -1.0f : 1.0f) * Math::lerp(0.6f, 1.3f, gr.randf()); // Radians over a strand.
+	const float draw_1 = gr.randf();
+	const float draw_2 = gr.randf();
+	const float twist = (draw_1 < 0.5f ? -1.0f : 1.0f) * Math::lerp(0.6f, 1.3f, draw_2); // Radians over a strand.
 	// Strands stand apart round the hollow, a gap between them (the parted trunk of an old olive).
 	const float R = 1.3f * r_stem;
 	// The old stem and the root's other slots are rebuilt.
@@ -8717,8 +8727,15 @@ void TreeGenerator::_root_plate(Builder &r_bark) {
 		const float u = pr.randf();
 		const float sz = Math::lerp(0.03f, 0.22f, u * u * u) * (0.6f + 0.4f * R / 2.0f);
 		c.y = under(rho, c) + sz * Math::lerp(0.1f, 0.45f, pr.randf());
-		const Basis b = Basis(Vector3(pr.randf(), pr.randf(), pr.randf()).normalized(), pr.randf() * 3.0f);
-		const Vector3 sc(sz * Math::lerp(0.8f, 1.3f, pr.randf()), sz * Math::lerp(0.5f, 0.8f, pr.randf()), sz * Math::lerp(0.8f, 1.2f, pr.randf()));
+		const float draw_1 = pr.randf();
+		const float draw_2 = pr.randf();
+		const float draw_3 = pr.randf();
+		const float draw_4 = pr.randf();
+		const Basis b = Basis(Vector3(draw_4, draw_3, draw_2).normalized(), draw_1 * 3.0f);
+		const float draw_5 = pr.randf();
+		const float draw_6 = pr.randf();
+		const float draw_7 = pr.randf();
+		const Vector3 sc(sz * Math::lerp(0.8f, 1.3f, draw_7), sz * Math::lerp(0.5f, 0.8f, draw_6), sz * Math::lerp(0.8f, 1.2f, draw_5));
 		const float tone = 0.7f + 0.35f * pr.randf();
 		const Color stained = stone_c.lerp(mineral, Math::lerp(0.25f, 0.6f, pr.randf()));
 		lump(c, b, sc, 0.45f, Color(stained.r * tone, stained.g * tone, stained.b * tone), 1.8f, 6, 0.6f);
@@ -8734,8 +8751,15 @@ void TreeGenerator::_root_plate(Builder &r_bark) {
 		const float u = pr.randf();
 		const float sz = Math::lerp(0.05f, 0.24f, u * u) * (0.7f + 0.3f * R / 2.0f);
 		c.y = under(MIN(rho, 1.0f), c) + sz * 0.3f;
-		const Basis b = Basis(Vector3(pr.randf(), pr.randf(), pr.randf()).normalized(), pr.randf() * 3.0f);
-		const Vector3 sc(sz * Math::lerp(0.9f, 1.4f, pr.randf()), sz * Math::lerp(0.45f, 0.75f, pr.randf()), sz * Math::lerp(0.8f, 1.2f, pr.randf()));
+		const float draw_8 = pr.randf();
+		const float draw_9 = pr.randf();
+		const float draw_10 = pr.randf();
+		const float draw_11 = pr.randf();
+		const Basis b = Basis(Vector3(draw_11, draw_10, draw_9).normalized(), draw_8 * 3.0f);
+		const float draw_12 = pr.randf();
+		const float draw_13 = pr.randf();
+		const float draw_14 = pr.randf();
+		const Vector3 sc(sz * Math::lerp(0.9f, 1.4f, draw_14), sz * Math::lerp(0.45f, 0.75f, draw_13), sz * Math::lerp(0.8f, 1.2f, draw_12));
 		lump(c, b, sc, 0.6f, soil_colour(c, top(c) - c.y + 0.05f), 2.2f, 7);
 	}
 	// Crumbs: the soil of a torn face is crumb and small-block structure, not a smooth skin
@@ -8747,10 +8771,19 @@ void TreeGenerator::_root_plate(Builder &r_bark) {
 		const float rho = Math::lerp(0.1f, 1.0f, Math::sqrt(pr.randf()));
 		const Vector3 d(Math::cos(a), 0.0f, Math::sin(a));
 		Vector3 c = d * (rim_at(a) * rho);
-		const float sz = Math::lerp(0.012f, 0.045f, pr.randf() * pr.randf());
+		const float draw_15 = pr.randf();
+		const float draw_16 = pr.randf();
+		const float sz = Math::lerp(0.012f, 0.045f, draw_15 * draw_16);
 		c.y = under(rho, c) + sz * 0.35f;
-		const Basis b = Basis(Vector3(pr.randf(), pr.randf(), pr.randf()).normalized(), pr.randf() * 3.0f);
-		const Vector3 sc(sz * Math::lerp(0.8f, 1.3f, pr.randf()), sz * Math::lerp(0.6f, 0.9f, pr.randf()), sz * Math::lerp(0.8f, 1.2f, pr.randf()));
+		const float draw_17 = pr.randf();
+		const float draw_18 = pr.randf();
+		const float draw_19 = pr.randf();
+		const float draw_20 = pr.randf();
+		const Basis b = Basis(Vector3(draw_20, draw_19, draw_18).normalized(), draw_17 * 3.0f);
+		const float draw_21 = pr.randf();
+		const float draw_22 = pr.randf();
+		const float draw_23 = pr.randf();
+		const Vector3 sc(sz * Math::lerp(0.8f, 1.3f, draw_23), sz * Math::lerp(0.6f, 0.9f, draw_22), sz * Math::lerp(0.8f, 1.2f, draw_21));
 		lump(c, b, sc, 0.5f, soil_colour(c, top(c) - c.y + 0.03f * pr.randf()), 2.0f, 3);
 	}
 	// Leaf litter on the old surface: the forest floor the plate tore up is a mat of whole and broken
@@ -8782,7 +8815,9 @@ void TreeGenerator::_root_plate(Builder &r_bark) {
 			// Lying on the hummocks: tilted with the surface under it, and a little either way.
 			const float sx = (top(c + ax * 0.03f) - top(c - ax * 0.03f)) / 0.06f + 0.25f * (pr.randf() - 0.5f);
 			const float sz = (top(c + sd * 0.03f) - top(c - sd * 0.03f)) / 0.06f + 0.25f * (pr.randf() - 0.5f);
-			const float cup = wid * Math::lerp(0.1f, 0.45f, pr.randf()) * (pr.randf() < 0.7f ? 1.0f : -0.6f);
+			const float draw_24 = pr.randf();
+			const float draw_25 = pr.randf();
+			const float cup = wid * Math::lerp(0.1f, 0.45f, draw_24) * (draw_25 < 0.7f ? 1.0f : -0.6f);
 			const float age = pr.randf();
 			Color lc = Color(0.44f, 0.3f, 0.18f).srgb_to_linear().lerp(Color(0.2f, 0.14f, 0.09f).srgb_to_linear(), age);
 			lc = lc.lerp(Color(0.42f, 0.38f, 0.31f).srgb_to_linear(), pr.randf() < 0.12f ? 0.6f : 0.0f); // Bleached skeletons.
@@ -8923,7 +8958,9 @@ void TreeGenerator::_root_plate(Builder &r_bark) {
 		for (int sr = 0; sr < sides_n; sr++) {
 			const int at = 4 + int(pr.rand() % 6);
 			const Vector3 o = lp[at];
-			const float sa = Math::atan2(o.z, o.x) + (pr.randf() < 0.5f ? -1.0f : 1.0f) * Math::lerp(0.35f, 0.7f, pr.randf());
+			const float draw_26 = pr.randf();
+			const float draw_27 = pr.randf();
+			const float sa = Math::atan2(o.z, o.x) + (draw_26 < 0.5f ? -1.0f : 1.0f) * Math::lerp(0.35f, 0.7f, draw_27);
 			const float s0 = lr[at] * 0.55f;
 			LocalVector<Vector3> sp2;
 			LocalVector<float> sr2;
@@ -8965,7 +9002,10 @@ void TreeGenerator::_root_plate(Builder &r_bark) {
 			lp.push_back(at);
 			lr.push_back(r0 * Math::lerp(1.0f, 0.4f, f));
 			// Wiry and kinked: each piece turns off a little, and hangs as it goes.
-			head = (head + Vector3(pr.randf() - 0.5f, pr.randf() - 0.5f, pr.randf() - 0.5f) * 0.9f + Vector3(0, -0.15f, 0)).normalized();
+			const float draw_28 = pr.randf();
+			const float draw_29 = pr.randf();
+			const float draw_30 = pr.randf();
+			head = (head + Vector3(draw_30 - 0.5f, draw_29 - 0.5f, draw_28 - 0.5f) * 0.9f + Vector3(0, -0.15f, 0)).normalized();
 			at += head * (len / 6.0f);
 		}
 		root(lp, lr, false, 0, len * 0.5f);
@@ -8983,12 +9023,18 @@ void TreeGenerator::_root_plate(Builder &r_bark) {
 		const float u = pr.randf();
 		const float r0 = Math::lerp(0.008f, 0.04f, u * u) * (0.6f + 0.4f * tr / 0.3f);
 		const float len = Math::lerp(0.08f, 0.35f, pr.randf());
-		const Vector3 go = (Vector3(0, -1, 0) + d * Math::lerp(0.2f, 0.9f, pr.randf()) + Vector3(pr.randf() - 0.5f, 0.0f, pr.randf() - 0.5f) * 0.5f).normalized();
+		const float draw_31 = pr.randf();
+		const float draw_32 = pr.randf();
+		const float draw_33 = pr.randf();
+		const Vector3 go = (Vector3(0, -1, 0) + d * Math::lerp(0.2f, 0.9f, draw_33) + Vector3(draw_32 - 0.5f, 0.0f, draw_31 - 0.5f) * 0.5f).normalized();
 		lp.clear();
 		lr.clear();
 		for (int i = 0; i <= 3; i++) {
 			const float f = float(i) / 3.0f;
-			lp.push_back(o + go * (len * f) + Vector3(pr.randf() - 0.5f, pr.randf() - 0.5f, pr.randf() - 0.5f) * (0.02f * f));
+			const float draw_34 = pr.randf();
+			const float draw_35 = pr.randf();
+			const float draw_36 = pr.randf();
+			lp.push_back(o + go * (len * f) + Vector3(draw_36 - 0.5f, draw_35 - 0.5f, draw_34 - 0.5f) * (0.02f * f));
 			lr.push_back(r0 * Math::lerp(1.0f, 0.8f, f));
 		}
 		root(lp, lr, true);
@@ -9006,7 +9052,9 @@ void TreeGenerator::_root_plate(Builder &r_bark) {
 		const float y0 = under(0.0f, o) + 0.1f;
 		for (int i = 0; i <= 5; i++) {
 			const float f = float(i) / 5.0f;
-			lp.push_back(o + d * (0.12f * len * f) + Vector3(0, y0 - len * f, 0) + Vector3(pr.randf() - 0.5f, 0, pr.randf() - 0.5f) * (0.03f * f));
+			const float draw_37 = pr.randf();
+			const float draw_38 = pr.randf();
+			lp.push_back(o + d * (0.12f * len * f) + Vector3(0, y0 - len * f, 0) + Vector3(draw_38 - 0.5f, 0, draw_37 - 0.5f) * (0.03f * f));
 			lr.push_back(r0 * Math::lerp(1.0f, 0.45f, f));
 		}
 		root(lp, lr, true);
@@ -9101,7 +9149,9 @@ void TreeGenerator::_fracture(const Vector3 &p_end, const Vector3 &p_dir, float 
 	// short ones elsewhere; each a three-sided sliver tapering to a point, bent a little outwards.
 	const int count = 12 + int(sr.rand() % 9) + int(12.0f * green);
 	for (int q = 0; q < count; q++) {
-		const float a = (sr.randf() < 0.75f ? 0.0f : float(Math::PI)) + (sr.randf() - 0.5f) * 2.2f;
+		const float draw_1 = sr.randf();
+		const float draw_2 = sr.randf();
+		const float a = (draw_1 < 0.75f ? 0.0f : float(Math::PI)) + (draw_2 - 0.5f) * 2.2f;
 		const float pull = MAX(Math::cos(a), 0.0f);
 		const float rho = Math::lerp(0.5f, 0.92f, sr.randf());
 		const float len = p_r * Math::lerp(0.25f, 0.6f, sr.randf()) * (0.5f + (1.8f + 2.2f * green) * pull * pull);
@@ -9109,7 +9159,9 @@ void TreeGenerator::_fracture(const Vector3 &p_end, const Vector3 &p_dir, float 
 		const Vector3 radial = td * Math::cos(a) + sd * Math::sin(a);
 		const Vector3 tang = g.cross(radial);
 		const Vector3 base = p_end + radial * (p_r * rho) + g * (face_h(rho, a) * 0.6f);
-		const Vector3 dirs = (g + radial * Math::lerp(0.05f, 0.3f, sr.randf()) + tang * (sr.randf() - 0.5f) * 0.25f).normalized();
+		const float draw_3 = sr.randf();
+		const float draw_4 = sr.randf();
+		const Vector3 dirs = (g + radial * Math::lerp(0.05f, 0.3f, draw_4) + tang * (draw_3 - 0.5f) * 0.25f).normalized();
 		const int segs = 3;
 		const int s0 = w.verts.size();
 		for (int e = 0; e <= segs; e++) {
@@ -9253,7 +9305,9 @@ void TreeGenerator::_lightning_debris() {
 		};
 		if (rng.randf() < 0.6f) {
 			// A bark slab: a curled sheet as thick as the bark, arched over the ground or lying in its hollow.
-			const float len = Math::lerp(0.1f, 0.9f, rng.randf() * rng.randf());
+			const float draw_1 = rng.randf();
+			const float draw_2 = rng.randf();
+			const float len = Math::lerp(0.1f, 0.9f, draw_1 * draw_2);
 			const float wid = Math::lerp(0.03f, 0.14f, rng.randf());
 			const float th = MIN(0.004f + 0.02f * r0, 0.025f);
 			const float curl = 0.5f * MIN(1.0f, wid / MAX(r0, 0.05f)); // Half the arc (radians) it spanned: it flattens as it dries.
@@ -9307,7 +9361,9 @@ void TreeGenerator::_lightning_debris() {
 			}
 		} else {
 			// A splinter of sapwood: a three-sided sliver, wide across, thin, pointed at both ends.
-			const float len = Math::lerp(0.12f, 0.9f, rng.randf() * rng.randf());
+			const float draw_3 = rng.randf();
+			const float draw_4 = rng.randf();
+			const float len = Math::lerp(0.12f, 0.9f, draw_3 * draw_4);
 			const float wid = len * Math::lerp(0.015f, 0.05f, rng.randf());
 			Color sc = wood.lerp(heart, rng.randf() * 0.6f);
 			const float st = Math::lerp(0.75f, 1.05f, rng.randf());
@@ -9390,7 +9446,9 @@ void TreeGenerator::_nurse_seedlings(Builder &r_bark, Builder &r_leaves) {
 		side = side.length_squared() > 1e-6f ? side.normalized() : Vector3(0, 0, 1);
 		const Vector3 up = side.cross(along).normalized() * (side.cross(along).y >= 0.0f ? 1.0f : -1.0f);
 		// On the top, within about 50 degrees of it.
-		const float th = (nr.randf() - 0.5f) * 1.7f * Math::lerp(0.6f, 1.0f, nr.randf());
+		const float draw_1 = nr.randf();
+		const float draw_2 = nr.randf();
+		const float th = (draw_1 - 0.5f) * 1.7f * Math::lerp(0.6f, 1.0f, draw_2);
 		const Vector3 nrm = (up * Math::cos(th) + side * Math::sin(th)).normalized();
 		const Vector3 at = c + nrm * (g * 0.97f);
 		if (at.y - ground < 0.1f) {
@@ -9399,7 +9457,9 @@ void TreeGenerator::_nurse_seedlings(Builder &r_bark, Builder &r_leaves) {
 		// Heights: most a few centimetres, a long tail up to over a metre on old logs.
 		const float u = nr.randf();
 		const float h = Math::lerp(0.03f, 0.12f, nr.randf()) + u * u * u * u * Math::lerp(0.35f, 1.6f, older);
-		const Vector3 lean = Vector3(nr.randf() - 0.5f, 0.0f, nr.randf() - 0.5f) * 0.2f;
+		const float draw_3 = nr.randf();
+		const float draw_4 = nr.randf();
+		const Vector3 lean = Vector3(draw_4 - 0.5f, 0.0f, draw_3 - 0.5f) * 0.2f;
 		const float r = 0.0012f + 0.006f * h;
 		LocalVector<Vector3> sp;
 		LocalVector<float> sr;
@@ -9610,17 +9670,30 @@ void TreeGenerator::_flood_wrack() {
 		for (int q = 0; q < count; q++) {
 			// Lying across the limb along the flow, draped: both ends a little lower.
 			const float len = Math::lerp(0.12f, 0.5f, wr.randf());
-			const Vector3 dir = Vector3(1.0f, Math::lerp(-0.25f, 0.1f, wr.randf()), Math::lerp(-0.45f, 0.45f, wr.randf())).normalized();
-			const Vector3 mid = c + Vector3(Math::lerp(-0.08f, 0.04f, wr.randf()), wr.randf() * 0.03f, Math::lerp(-0.04f, 0.04f, wr.randf()));
-			stick(mid - dir * (len * 0.55f) - Vector3(0, len * 0.12f, 0), mid + dir * (len * 0.45f) - Vector3(0, len * 0.1f, 0), Math::lerp(0.002f, 0.006f, wr.randf()), jitter(twig), false);
+			const float draw_1 = wr.randf();
+			const float draw_2 = wr.randf();
+			const Vector3 dir = Vector3(1.0f, Math::lerp(-0.25f, 0.1f, draw_2), Math::lerp(-0.45f, 0.45f, draw_1)).normalized();
+			const float draw_3 = wr.randf();
+			const float draw_4 = wr.randf();
+			const float draw_5 = wr.randf();
+			const Vector3 mid = c + Vector3(Math::lerp(-0.08f, 0.04f, draw_5), draw_4 * 0.03f, Math::lerp(-0.04f, 0.04f, draw_3));
+			const Color draw_6 = jitter(twig);
+			const float draw_7 = wr.randf();
+			stick(mid - dir * (len * 0.55f) - Vector3(0, len * 0.12f, 0), mid + dir * (len * 0.45f) - Vector3(0, len * 0.1f, 0), Math::lerp(0.002f, 0.006f, draw_7), draw_6, false);
 		}
 		const int blades = 8 + int(wr.rand() % 14);
 		for (int q = 0; q < blades; q++) {
 			// Grass and reed blades hanging from the bundle, combed downstream.
-			const Vector3 top = c + Vector3(Math::lerp(-0.12f, 0.08f, wr.randf()), 0.01f, Math::lerp(-0.05f, 0.05f, wr.randf()));
+			const float draw_8 = wr.randf();
+			const float draw_9 = wr.randf();
+			const Vector3 top = c + Vector3(Math::lerp(-0.12f, 0.08f, draw_9), 0.01f, Math::lerp(-0.05f, 0.05f, draw_8));
 			const float len = Math::lerp(0.08f, 0.3f, wr.randf());
-			const Vector3 hang = Vector3(Math::lerp(0.2f, 0.6f, wr.randf()), -1.0f, Math::lerp(-0.2f, 0.2f, wr.randf())).normalized();
-			stick(top, top + hang * len, Math::lerp(0.002f, 0.004f, wr.randf()), jitter(straw), true);
+			const float draw_10 = wr.randf();
+			const float draw_11 = wr.randf();
+			const Vector3 hang = Vector3(Math::lerp(0.2f, 0.6f, draw_11), -1.0f, Math::lerp(-0.2f, 0.2f, draw_10)).normalized();
+			const Color draw_12 = jitter(straw);
+			const float draw_13 = wr.randf();
+			stick(top, top + hang * len, Math::lerp(0.002f, 0.004f, draw_13), draw_12, true);
 		}
 		bundles++;
 	}
@@ -9651,7 +9724,9 @@ void TreeGenerator::_flood_wrack() {
 				const Vector3 tang = Vector3(0, 1, 0).cross(out) * (Math::sin(a) > 0.0f ? -1.0f : 1.0f);
 				const float len = Math::lerp(0.08f, 0.25f, wr.randf());
 				const Vector3 dir = (Vector3(0, -1.0f, 0) + tang * Math::lerp(0.2f, 0.9f, wr.randf())).normalized();
-				stick(top, top + dir * len + out * 0.01f, Math::lerp(0.002f, 0.004f, wr.randf()), jitter(straw), true);
+				const Color draw_14 = jitter(straw);
+				const float draw_15 = wr.randf();
+				stick(top, top + dir * len + out * 0.01f, Math::lerp(0.002f, 0.004f, draw_15), draw_14, true);
 			}
 		}
 	}
@@ -9675,13 +9750,24 @@ void TreeGenerator::_flood_wrack() {
 		// Pressed against the stem across the current, curving round it a little.
 		const float side = Math::lerp(-1.0f, 1.0f, wr.randf());
 		const Vector3 c = foot + Vector3(-(r0 * 1.15f + Math::lerp(0.0f, 0.12f, wr.randf()) + 0.06f * (1.0f - hh / MAX(top, 0.01f))), hh + 0.01f, side * r0 * 0.5f);
-		const Vector3 dir = Vector3(Math::lerp(-0.25f, 0.25f, wr.randf()), Math::lerp(-0.05f, 0.05f, wr.randf()), 1.0f).normalized();
-		stick(c - dir * len * 0.5f, c + dir * len * 0.5f, Math::lerp(0.004f, 0.015f, wr.randf()), jitter(twig), false);
+		const float draw_16 = wr.randf();
+		const float draw_17 = wr.randf();
+		const Vector3 dir = Vector3(Math::lerp(-0.25f, 0.25f, draw_17), Math::lerp(-0.05f, 0.05f, draw_16), 1.0f).normalized();
+		const Color draw_18 = jitter(twig);
+		const float draw_19 = wr.randf();
+		stick(c - dir * len * 0.5f, c + dir * len * 0.5f, Math::lerp(0.004f, 0.015f, draw_19), draw_18, false);
 	}
 	for (int q = 0; q < count; q++) {
-		const Vector3 c = foot + Vector3(-(r0 * 1.1f + wr.randf() * 0.1f), top * wr.randf(), Math::lerp(-1.0f, 1.0f, wr.randf()) * r0 * 0.7f);
-		const Vector3 dir = Vector3(Math::lerp(-0.3f, 0.3f, wr.randf()), Math::lerp(-0.4f, 0.2f, wr.randf()), 1.0f).normalized();
-		stick(c, c + dir * Math::lerp(0.1f, 0.3f, wr.randf()), 0.003f, jitter(straw), true);
+		const float draw_20 = wr.randf();
+		const float draw_21 = wr.randf();
+		const float draw_22 = wr.randf();
+		const Vector3 c = foot + Vector3(-(r0 * 1.1f + draw_22 * 0.1f), top * draw_21, Math::lerp(-1.0f, 1.0f, draw_20) * r0 * 0.7f);
+		const float draw_23 = wr.randf();
+		const float draw_24 = wr.randf();
+		const Vector3 dir = Vector3(Math::lerp(-0.3f, 0.3f, draw_24), Math::lerp(-0.4f, 0.2f, draw_23), 1.0f).normalized();
+		const Color draw_25 = jitter(straw);
+		const float draw_26 = wr.randf();
+		stick(c, c + dir * Math::lerp(0.1f, 0.3f, draw_26), 0.003f, draw_25, true);
 	}
 }
 
@@ -10947,7 +11033,10 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_uni
 				for (int k = 0; k < first; k++) {
 					// Every way round the limb: the ball hangs below it as much as it stands above (the young shoots
 					// turn up a little, the old stems bow under their own weight).
-					Vector3 d = Vector3(cr.randf() - 0.5f, cr.randf() * 1.2f - 0.5f, cr.randf() - 0.5f).normalized();
+					const float draw_1 = cr.randf();
+					const float draw_2 = cr.randf();
+					const float draw_3 = cr.randf();
+					Vector3 d = Vector3(draw_3 - 0.5f, draw_2 * 1.2f - 0.5f, draw_1 - 0.5f).normalized();
 					stack.push_back({ at, d, 0, cr.randf() * float(Math::TAU) });
 				}
 				float reach = 0.0f;
@@ -11046,8 +11135,13 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_uni
 				// The infection's swelling: a lumpy gall of a few overlapping knobs, not one ball.
 				const int knobs = 3 + int(cr.randf() * 4.0f);
 				for (int q = 0; q < knobs; q++) {
-					const Vector3 o = Vector3(cr.randf() - 0.5f, cr.randf() - 0.3f, cr.randf() - 0.5f) * (hn.radius * 2.0f);
-					ball(at + o, hn.radius * Math::lerp(0.7f, 1.3f, cr.randf()), knob_c * Math::lerp(0.75f, 1.0f, cr.randf()));
+					const float draw_4 = cr.randf();
+					const float draw_5 = cr.randf();
+					const float draw_6 = cr.randf();
+					const Vector3 o = Vector3(draw_6 - 0.5f, draw_5 - 0.3f, draw_4 - 0.5f) * (hn.radius * 2.0f);
+					const float draw_7 = cr.randf();
+					const float draw_8 = cr.randf();
+					ball(at + o, hn.radius * Math::lerp(0.7f, 1.3f, draw_8), knob_c * Math::lerp(0.75f, 1.0f, draw_7));
 				}
 				// Then the broom, modelled (Taphrina betulina; Spanos and Woodward 1994): from the gall
 				// many shoots, each a run of short internodes kinked at every bud, branching again
@@ -11062,7 +11156,10 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_uni
 				LocalVector<Shoot> stack;
 				const int primaries = 16 + int(cr.randf() * 18.0f);
 				for (int q = 0; q < primaries; q++) {
-					const Vector3 d = (out * 0.4f + Vector3(0, 0.6f, 0) + Vector3(cr.randf() - 0.5f, cr.randf() - 0.4f, cr.randf() - 0.5f) * 1.8f).normalized();
+					const float draw_9 = cr.randf();
+					const float draw_10 = cr.randf();
+					const float draw_11 = cr.randf();
+					const Vector3 d = (out * 0.4f + Vector3(0, 0.6f, 0) + Vector3(draw_11 - 0.5f, draw_10 - 0.4f, draw_9 - 0.5f) * 1.8f).normalized();
 					stack.push_back({ at + d * (hn.radius * 1.1f), d, Math::lerp(0.0022f, 0.0032f, cr.randf()), 0 });
 				}
 				float reach = 0.0f;
@@ -11114,7 +11211,9 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_uni
 					seats.push_back(i);
 				}
 			}
-			const int brooms = MIN(int(seats.size()), 1 + int(cr.randf() * cr.randf() * 5.0f * MIN(witches_brooms, 2.0f)));
+			const float draw_12 = cr.randf();
+			const float draw_13 = cr.randf();
+			const int brooms = MIN(int(seats.size()), 1 + int(draw_12 * draw_13 * 5.0f * MIN(witches_brooms, 2.0f)));
 			const bool in_needle = in_days(140.0f, 285.0f); // Out in June, yellow through summer, shed in October.
 			const Color shoot_c = lin(0.5f, 0.42f, 0.28f);
 			const Color needle0 = lin(0.5f, 0.58f, 0.22f), needle1 = lin(0.66f, 0.7f, 0.3f);
@@ -11133,7 +11232,9 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_uni
 				const float sw = hn.radius * Math::lerp(1.35f, 1.7f, cr.randf());
 				spindle(at, hn.dir, MIN(0.15f, sw * 3.0f), hn.radius, sw, swell_c);
 				// The broom's age sets its height: 0.3-1.5 m.
-				const float size = Math::lerp(0.3f, 1.5f, cr.randf() * cr.randf());
+				const float draw_14 = cr.randf();
+				const float draw_15 = cr.randf();
+				const float size = Math::lerp(0.3f, 1.5f, draw_14 * draw_15);
 				struct Shoot {
 					Vector3 p, d;
 					float r, len;
@@ -11144,7 +11245,9 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_uni
 				for (int q = 0; q < primaries; q++) {
 					// From the swelling's top, splaying a little: a broom stands up off the limb.
 					const float t = (cr.randf() - 0.5f) * 2.0f;
-					const Vector3 d = (Vector3(0, 1, 0) + Vector3(cr.randf() - 0.5f, 0.0f, cr.randf() - 0.5f) * 1.2f).normalized();
+					const float draw_16 = cr.randf();
+					const float draw_17 = cr.randf();
+					const Vector3 d = (Vector3(0, 1, 0) + Vector3(draw_17 - 0.5f, 0.0f, draw_16 - 0.5f) * 1.2f).normalized();
 					stack.push_back({ at + hn.dir * (t * sw * 1.5f) + Vector3(0, sw * 0.7f, 0), d, Math::lerp(0.004f, 0.007f, cr.randf()) * MIN(1.0f, 0.4f + size), size * Math::lerp(0.35f, 0.6f, cr.randf()), 0 });
 				}
 				float reach = 0.0f;
@@ -12179,7 +12282,9 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_uni
 		switch (kind) {
 			case CONE_PINE: {
 				// One to three, ovoid, 4-7 cm, bent back on the shoot; grey-tipped scales.
-				const int k = 1 + int(cr.randf() * cr.randf() * 3.0f);
+				const float draw_18 = cr.randf();
+				const float draw_19 = cr.randf();
+				const int k = 1 + int(draw_18 * draw_19 * 3.0f);
 				for (int q = 0; q < k; q++) {
 					const Vector3 ax = (d * 0.2f + Vector3(0, -1, 0) + sd.rotated(d, q * 2.1f) * 0.6f).normalized();
 					const float len = Math::lerp(0.04f, 0.065f, cr.randf());
@@ -12371,7 +12476,9 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_uni
 				LocalVector<Vector3> subs;
 				const int nsub = ash ? 3 + int(cr.randf() * 3.0f) : 1;
 				for (int q = 0; q < nsub; q++) {
-					const Vector3 sd2 = (Vector3(0, -1, 0) + Vector3(cr.randf() - 0.5f, 0.0f, cr.randf() - 0.5f) * 1.4f).normalized();
+					const float draw_20 = cr.randf();
+					const float draw_21 = cr.randf();
+					const Vector3 sd2 = (Vector3(0, -1, 0) + Vector3(draw_21 - 0.5f, 0.0f, draw_20 - 0.5f) * 1.4f).normalized();
 					const Vector3 e = ash ? hub + sd2 * Math::lerp(0.015f, 0.035f, cr.randf()) : hub;
 					stalk(hub, e, 0.0009f, stalk_c);
 					subs.push_back(e);
@@ -12379,11 +12486,15 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_uni
 				for (int q = 0; q < k; q++) {
 					const Vector3 sub = subs[q % subs.size()];
 					const Vector3 from = ash ? hub.lerp(sub, Math::lerp(0.3f, 1.0f, cr.randf())) : hub;
-					const Vector3 kd = (Vector3(0, -1, 0) + Vector3(cr.randf() - 0.5f, 0.0f, cr.randf() - 0.5f) * 0.9f).normalized();
+					const float draw_22 = cr.randf();
+					const float draw_23 = cr.randf();
+					const Vector3 kd = (Vector3(0, -1, 0) + Vector3(draw_23 - 0.5f, 0.0f, draw_22 - 0.5f) * 0.9f).normalized();
 					const Vector3 st = from + kd * Math::lerp(0.006f, 0.015f, cr.randf());
 					stalk(from, st, 0.0006f, stalk_c);
 					if (ash) {
-						blade(st, kd, perp(kd).rotated(kd, cr.randf() * 3.0f), 0.035f, 0.008f, key_prof, Math::lerp(0.5f, 1.2f, cr.randf()), 0.05f, c0 * 0.8f, c1);
+						const float draw_24 = cr.randf();
+						const float draw_25 = cr.randf();
+						blade(st, kd, perp(kd).rotated(kd, draw_25 * 3.0f), 0.035f, 0.008f, key_prof, Math::lerp(0.5f, 1.2f, draw_24), 0.05f, c0 * 0.8f, c1);
 						// The seed: a slim swelling down the key's first third, darker.
 						LocalVector<Vector3> sp;
 						LocalVector<float> sr;
@@ -12581,7 +12692,10 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_uni
 				const Color stalk_c = lin(0.42f, 0.2f, 0.12f);
 				stalk(n.start + d * (n.length * 0.5f), hub, 0.0008f, stalk_c);
 				for (int q = 0; q < k; q++) {
-					const Vector3 o = Vector3(cr.randf() - 0.5f, (cr.randf() - 0.8f) * 0.8f, cr.randf() - 0.5f) * 0.03f;
+					const float draw_26 = cr.randf();
+					const float draw_27 = cr.randf();
+					const float draw_28 = cr.randf();
+					const Vector3 o = Vector3(draw_28 - 0.5f, (draw_27 - 0.8f) * 0.8f, draw_26 - 0.5f) * 0.03f;
 					const float rb = 0.0022f * Math::lerp(0.85f, 1.15f, cr.randf());
 					const Vector3 bc = hub + o;
 					const Vector3 away = o.length_squared() > 1e-10f ? o.normalized() : Vector3(0, -1, 0);
@@ -12661,9 +12775,13 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_uni
 					} else if (cherry) {
 						// Two umbels a spur (its tip and a bud below), round it on stalks 3-5 cm.
 						const Vector3 root = q % 2 == 0 ? at : n.start + n.dir * (n.length * 0.55f);
-						fc = root + sd.rotated(d, q * 2.4f + cr.randf()) * Math::lerp(0.025f, 0.045f, cr.randf()) + d * 0.01f - Vector3(0, 0.01f, 0);
+						const float draw_29 = cr.randf();
+						const float draw_30 = cr.randf();
+						fc = root + sd.rotated(d, q * 2.4f + draw_30) * Math::lerp(0.025f, 0.045f, draw_29) + d * 0.01f - Vector3(0, 0.01f, 0);
 					} else {
-						fc = n.start + n.dir * (n.length * Math::lerp(0.2f, 1.0f, cr.randf())) + sd.rotated(d, cr.randf() * float(Math::TAU)) * 0.006f;
+						const float draw_31 = cr.randf();
+						const float draw_32 = cr.randf();
+						fc = n.start + n.dir * (n.length * Math::lerp(0.2f, 1.0f, draw_32)) + sd.rotated(d, draw_31 * float(Math::TAU)) * 0.006f;
 					}
 					// Facing out from the shoot and up toward the light.
 					const Vector3 face = (sd.rotated(d, cr.randf() * float(Math::TAU)) * 0.7f + Vector3(0, 0.5f, 0) + d * 0.4f).normalized();
@@ -12730,7 +12848,9 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_uni
 					const Vector3 out = sd.rotated(d, cr.randf() * float(Math::TAU));
 					const float nr = Math::lerp(0.004f, 0.0055f, cr.randf());
 					const Vector3 fc = on + out * (nr * 1.6f) + Vector3(0, -nr * 0.4f, 0);
-					const Color bc = fresh.lerp(dry, CLAMP(fade + 0.25f * (cr.randf() - 0.5f), 0.0f, 1.0f)) * Math::lerp(0.85f, 1.1f, cr.randf());
+					const float draw_33 = cr.randf();
+					const float draw_34 = cr.randf();
+					const Color bc = fresh.lerp(dry, CLAMP(fade + 0.25f * (draw_34 - 0.5f), 0.0f, 1.0f)) * Math::lerp(0.85f, 1.1f, draw_33);
 					stalk(on, fc, 0.0006f, lin(0.4f, 0.38f, 0.28f));
 					// The nut, stretched along its axis.
 					const Vector3 ax = (out * 0.5f + d * 0.5f).normalized();
@@ -12744,7 +12864,10 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_uni
 							for (int j = 0; j < 3; j++) {
 								const float lat = Math::lerp(-1.0f, 1.0f, (j + 0.5f) / 3.0f) * 0.85f;
 								const Vector3 radial = (u1 * Math::cos(az) + u2 * Math::sin(az)) * Math::sqrt(MAX(1.0f - lat * lat, 0.05f)) + ax * lat;
-								const Vector3 jit = Vector3(cr.randf() - 0.5f, cr.randf() - 0.5f, cr.randf() - 0.5f) * 0.35f;
+								const float draw_35 = cr.randf();
+								const float draw_36 = cr.randf();
+								const float draw_37 = cr.randf();
+								const Vector3 jit = Vector3(draw_37 - 0.5f, draw_36 - 0.5f, draw_35 - 0.5f) * 0.35f;
 								const Vector3 bd = (radial + jit).normalized();
 								const Vector3 b0 = fc + radial * (nr * 0.8f);
 								const Vector3 w = perp(bd) * 0.00035f;
@@ -12776,7 +12899,10 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_uni
 					stalk(at, hub, 0.0013f, stalk_c);
 				}
 				for (int q = 0; q < k; q++) {
-					const Vector3 o = Vector3(cr.randf() - 0.5f, (cr.randf() - 0.8f) * 0.6f, cr.randf() - 0.5f) * (2.0f * spread);
+					const float draw_38 = cr.randf();
+					const float draw_39 = cr.randf();
+					const float draw_40 = cr.randf();
+					const Vector3 o = Vector3(draw_40 - 0.5f, (draw_39 - 0.8f) * 0.6f, draw_38 - 0.5f) * (2.0f * spread);
 					const float rb = br * Math::lerp(0.85f, 1.15f, cr.randf());
 					const Vector3 bc = hub + o;
 					const Vector3 away = o.length_squared() > 1e-10f ? o.normalized() : Vector3(0, -1, 0);
@@ -12948,7 +13074,9 @@ void TreeGenerator::_grow_fungi(const Builder &p_bark, Builder &r_fungi) {
 			// The foot: within the cluster's patch on the wood, a little inside it.
 			// Feet close together (the tuft grows from one point of the mycelium), stalks fanning out.
 			const float fan_a = (fr.randf() - 0.5f) * 2.4f;
-			const Vector3 foot = p_at + side * ((fr.randf() - 0.5f) * p_width * 0.35f) + lift * ((fr.randf() - 0.5f) * p_width * 0.2f) - p_normal * (rs * 1.5f);
+			const float draw_1 = fr.randf();
+			const float draw_2 = fr.randf();
+			const Vector3 foot = p_at + side * ((draw_2 - 0.5f) * p_width * 0.35f) + lift * ((draw_1 - 0.5f) * p_width * 0.2f) - p_normal * (rs * 1.5f);
 			// The stalk leaves the wood outwards and turns up (quadratic Bezier).
 			const Vector3 lean = (side * (fr.randf() - 0.5f) * 0.6f + lift * 0.1f).normalized() * 0.0f;
 			const Vector3 p1 = foot + (p_normal * 0.8f + side * Math::sin(fan_a) + lift * 0.2f).normalized() * (stalk_len * 0.5f) + lean;
@@ -13353,13 +13481,19 @@ void TreeGenerator::_grow_fungi(const Builder &p_bark, Builder &r_fungi) {
 					const float len = Math::lerp(0.05f, 0.16f, fr.randf());
 					for (int sidx = 0; sidx < strands; sidx++) {
 						LocalVector<Vector3> pts;
-						Vector3 p = base + side * ((fr.randf() - 0.5f) * 0.02f) + nd.dir * ((fr.randf() - 0.5f) * 0.03f);
-						Vector3 d = (side * (fr.randf() - 0.5f) * 1.6f + nd.dir * (fr.randf() - 0.5f) * 1.0f - up * 0.6f).normalized();
+						const float draw_3 = fr.randf();
+						const float draw_4 = fr.randf();
+						Vector3 p = base + side * ((draw_4 - 0.5f) * 0.02f) + nd.dir * ((draw_3 - 0.5f) * 0.03f);
+						const float draw_5 = fr.randf();
+						const float draw_6 = fr.randf();
+						Vector3 d = (side * (draw_6 - 0.5f) * 1.6f + nd.dir * (draw_5 - 0.5f) * 1.0f - up * 0.6f).normalized();
 						const float sl = len * Math::lerp(0.5f, 1.0f, fr.randf());
 						const int segs = 8;
 						pts.push_back(p);
 						for (int q = 0; q < segs; q++) {
-							d = (d - up * 0.3f + Vector3(fr.randf() - 0.5f, 0.0f, fr.randf() - 0.5f) * 0.25f).normalized();
+							const float draw_7 = fr.randf();
+							const float draw_8 = fr.randf();
+							d = (d - up * 0.3f + Vector3(draw_8 - 0.5f, 0.0f, draw_7 - 0.5f) * 0.25f).normalized();
 							p += d * (sl / segs);
 							pts.push_back(p);
 							if (q == 2 || q == 4) {
@@ -13380,7 +13514,10 @@ void TreeGenerator::_grow_fungi(const Builder &p_bark, Builder &r_fungi) {
 						for (uint32_t q = 1; q + 1 < pts.size(); q++) {
 							if (fr.randf() < 0.35f) {
 								const Vector3 t = (pts[q + 1] - pts[q - 1]).normalized();
-								Vector3 o = t.cross(Vector3(fr.randf() - 0.5f, fr.randf() - 0.5f, fr.randf() - 0.5f));
+								const float draw_9 = fr.randf();
+								const float draw_10 = fr.randf();
+								const float draw_11 = fr.randf();
+								Vector3 o = t.cross(Vector3(draw_11 - 0.5f, draw_10 - 0.5f, draw_9 - 0.5f));
 								if (o.length_squared() < 1e-6f) {
 									continue;
 								}
@@ -13406,7 +13543,9 @@ void TreeGenerator::_grow_fungi(const Builder &p_bark, Builder &r_fungi) {
 					const int lobes = 5 + int(fr.rand() % 5);
 					const int max_depth = 2 + int(fr.rand() % 2);
 					for (int sidx = 0; sidx < lobes; sidx++) {
-						const Vector3 d = (up * 0.7f + side * (fr.randf() - 0.5f) * 1.8f + nd.dir * (fr.randf() - 0.5f) * 1.0f).normalized();
+						const float draw_12 = fr.randf();
+						const float draw_13 = fr.randf();
+						const Vector3 d = (up * 0.7f + side * (draw_13 - 0.5f) * 1.8f + nd.dir * (draw_12 - 0.5f) * 1.0f).normalized();
 						stack.push_back({ base + nd.dir * ((fr.randf() - 0.5f) * 0.02f), d, Math::lerp(0.009f, 0.018f, fr.randf()), Math::lerp(0.004f, 0.006f, fr.randf()), 0 });
 					}
 					while (!stack.is_empty()) {
@@ -14062,7 +14201,9 @@ void TreeGenerator::_plan_wounds() {
 		w.s0 = 0.0f;
 		w.s1 = len * Math::lerp(0.7f, 0.95f, cr.randf());
 		w.az0 = -cliff_dead_az;
-		w.twist = (cr.randf() < 0.5f ? -1.0f : 1.0f) * float(Math::TAU) / Math::lerp(6.0f, 14.0f, cr.randf());
+		const float draw_1 = cr.randf();
+		const float draw_2 = cr.randf();
+		w.twist = (draw_1 < 0.5f ? -1.0f : 1.0f) * float(Math::TAU) / Math::lerp(6.0f, 14.0f, draw_2);
 		w.half_w = MIN(cliff_dead * 0.6f, 1.2f) * MAX(nodes[ms].radius, 0.03f);
 		w.age = Math::lerp(30.0f, 120.0f, cr.randf());
 		w.salt = cr.rand();
@@ -14101,9 +14242,15 @@ void TreeGenerator::_plan_wounds() {
 	RandomPCG rng;
 	rng.seed(uint64_t(seed) * 2654435761u + 0x776f756eu);
 	auto chance = [&](float p_base) { return rng.randf() < MIN(1.0f, p_base * bark_wounds); };
-	auto age = [&](float p_lo, float p_hi) { return Math::lerp(p_lo, p_hi, rng.randf() * rng.randf()); };
+	auto age = [&](float p_lo, float p_hi) {
+		const float draw_a = rng.randf();
+		const float draw_b = rng.randf();
+		return Math::lerp(p_lo, p_hi, draw_a * draw_b);
+	};
 	// The grain's spiral: a turn every 8-25 m, either hand.
-	const float twist = (rng.randf() < 0.5f ? -1.0f : 1.0f) * float(Math::TAU) / Math::lerp(8.0f, 25.0f, rng.randf());
+	const float draw_5 = rng.randf();
+	const float draw_6 = rng.randf();
+	const float twist = (draw_5 < 0.5f ? -1.0f : 1.0f) * float(Math::TAU) / Math::lerp(8.0f, 25.0f, draw_6);
 
 	// Lightning strikes the tallest trees of a stand most, oaks and conifers above all (Taylor
 	// 1974; Minko 1975). A scar from high in the crown to the foot, a few centimetres to a hand
@@ -15072,7 +15219,9 @@ void TreeGenerator::_grow_beetle_signs(Builder &p_bark, Builder &r_parts) {
 	for (int k = 0; k < beads; k++) {
 		Vector3 c, out;
 		int nd;
-		if (!place(Math::lerp(0.6f, top, br.randf()), Math::lerp(-float(Math::PI), float(Math::PI), br.randf()), c, out, nd)) {
+		const float draw_1 = br.randf();
+		const float draw_2 = br.randf();
+		if (!place(Math::lerp(0.6f, top, draw_2), Math::lerp(-float(Math::PI), float(Math::PI), draw_1), c, out, nd)) {
 			continue;
 		}
 		r_parts.bone = nd < int(node_bone.size()) ? node_bone[nd] : 0;
@@ -15117,14 +15266,19 @@ void TreeGenerator::_grow_beetle_signs(Builder &p_bark, Builder &r_parts) {
 	// the sign foresters look for first (Wermelinger 2004).
 	const int patches = int(Math::lerp(18.0f, 30.0f, br.randf()) * (1.0f - 0.6f * dry));
 	for (int k = 0; k < patches; k++) {
-		const float ph = Math::lerp(0.3f, 3.0f, br.randf() * br.randf());
+		const float draw_3 = br.randf();
+		const float draw_4 = br.randf();
+		const float ph = Math::lerp(0.3f, 3.0f, draw_3 * draw_4);
 		const float paz = Math::lerp(-float(Math::PI), float(Math::PI), br.randf());
 		const int crumbs = 12 + int(br.randf() * 20.0f);
 		for (int g = 0; g < crumbs; g++) {
 			Vector3 c, out;
 			int nd;
 			// A patch spreads round and down the stem (dust trickles down from the hole).
-			if (!place(MAX(ph - 0.25f * br.randf() + 0.04f * (br.randf() - 0.5f), 0.05f), paz + 0.12f * (br.randf() - 0.5f), c, out, nd)) {
+			const float draw_5 = br.randf();
+			const float draw_6 = br.randf();
+			const float draw_7 = br.randf();
+			if (!place(MAX(ph - 0.25f * draw_6 + 0.04f * (draw_7 - 0.5f), 0.05f), paz + 0.12f * (draw_5 - 0.5f), c, out, nd)) {
 				continue;
 			}
 			r_parts.bone = nd < int(node_bone.size()) ? node_bone[nd] : 0;
@@ -15146,7 +15300,9 @@ void TreeGenerator::_grow_beetle_signs(Builder &p_bark, Builder &r_parts) {
 		const int grains = 24 + int(br.randf() * 24.0f);
 		for (int g = 0; g < grains; g++) {
 			// Thickest against the bark, thinning out; spread along it.
-			const float o = 0.18f * br.randf() * br.randf();
+			const float draw_8 = br.randf();
+			const float draw_9 = br.randf();
+			const float o = 0.18f * draw_8 * draw_9;
 			const Vector3 at = Vector3(c.x, base_y, c.z) + out * (o + 0.005f) + side * (0.16f * (br.randf() - 0.5f));
 			const float gr = Math::lerp(0.006f, 0.014f, br.randf()) * (1.0f - 2.0f * o);
 			blob(at, Vector3(0, 1, 0), MAX(gr, 0.004f), 0.5f, 0.0f, dust_c * (0.85f + 0.3f * br.randf()));
@@ -15267,7 +15423,9 @@ void TreeGenerator::_grow_resin(Builder &r_resin) {
 			const Color col = fresh.lerp(old, CLAMP(0.25f + 0.75f * a, 0.0f, 1.0f));
 			if (rng.randf() < 0.55f * flow) {
 				// A run: from the edge down the bark, wandering a little, thickening to its drop.
-				const float run = Math::lerp(0.03f, 0.3f, rng.randf() * rng.randf()) * flow;
+				const float draw_1 = rng.randf();
+				const float draw_2 = rng.randf();
+				const float run = Math::lerp(0.03f, 0.3f, draw_1 * draw_2) * flow;
 				const float rm = Math::lerp(0.003f, 0.008f, rng.randf());
 				LocalVector<Vector3> rp;
 				LocalVector<float> rr;
@@ -15339,13 +15497,24 @@ Ref<Texture2D> TreeGenerator::_lichen_texture() {
 	rng.seed(0x6c696368u);
 	LocalVector<Colony> crusts, rosettes;
 	for (int i = 0; i < 9; i++) {
-		const float r = Math::lerp(0.08f, 0.24f, rng.randf() * rng.randf());
+		const float draw_1 = rng.randf();
+		const float draw_2 = rng.randf();
+		const float r = Math::lerp(0.08f, 0.24f, draw_1 * draw_2);
 		// Ids under 0.5 can be drawn orange (Xanthoria): only small colonies, as its rosettes are.
 		const float id = r < 0.11f ? rng.randf() : 0.5f + 0.5f * rng.randf();
-		crusts.push_back({ Vector2(rng.randf(), rng.randf()), r / LICHEN_TILE, id, 0, 0.0f, Math::lerp(1.0f, 1.5f, rng.randf()) });
+		const float draw_3 = rng.randf();
+		const float draw_4 = rng.randf();
+		const float draw_5 = rng.randf();
+		crusts.push_back({ Vector2(draw_4, draw_3), r / LICHEN_TILE, id, 0, 0.0f, Math::lerp(1.0f, 1.5f, draw_5) });
 	}
 	for (int i = 0; i < 7; i++) {
-		rosettes.push_back({ Vector2(rng.randf(), rng.randf()), Math::lerp(0.035f, 0.08f, rng.randf()) / LICHEN_TILE, rng.randf(), 7 + int(rng.rand() % 6), rng.randf() * float(Math::TAU), 1.0f });
+		const float draw_6 = rng.randf();
+		const float draw_7 = rng.randf();
+		const float draw_8 = rng.randf();
+		const float draw_9 = rng.randf();
+		const uint32_t draw_10 = rng.rand();
+		const float draw_11 = rng.randf();
+		rosettes.push_back({ Vector2(draw_7, draw_6), Math::lerp(0.035f, 0.08f, draw_8) / LICHEN_TILE, draw_9, 7 + int(draw_10 % 6), draw_11 * float(Math::TAU), 1.0f });
 	}
 	auto wrap = [](Vector2 d) {
 		d.x -= Math::round(d.x);
@@ -15899,7 +16068,12 @@ void TreeGenerator::_grow_climbers(Builder &r_bark, Builder &r_leaves) {
 	}
 	RandomPCG cr;
 	cr.seed(uint64_t(seed) * 1013904223u + uint64_t(climber) * 31u + 7u);
-	auto gauss = [&]() { return (cr.randf() + cr.randf() + cr.randf() - 1.5f) * 1.414f; };
+	auto gauss = [&]() {
+		const float draw_a = cr.randf();
+		const float draw_b = cr.randf();
+		const float draw_c = cr.randf();
+		return (draw_a + draw_b + draw_c - 1.5f) * 1.414f;
+	};
 	const Vector3 world_up(0, 1, 0);
 	// Per support: arc length at each point, tangents and a transported normal (as _tube does).
 	struct Frames {
@@ -16099,7 +16273,9 @@ void TreeGenerator::_grow_climbers(Builder &r_bark, Builder &r_leaves) {
 					pick = b;
 				}
 			}
-			const Vector3 side = Vector3(gauss(), 0.0f, gauss()).normalized();
+			const float draw_4 = gauss();
+			const float draw_5 = gauss();
+			const Vector3 side = Vector3(draw_5, 0.0f, draw_4).normalized();
 			if (pick >= 0 && cr.randf() < 0.6f) {
 				const Vector3 pb = supports[anchors[pick].x].pts[anchors[pick].y];
 				const int bone_b = supports[anchors[pick].x].bone[anchors[pick].y];
@@ -16690,7 +16866,13 @@ void TreeGenerator::_break_limbs() {
 			const Vector3 pivot = nodes[k].end();
 			const Vector3 d = nodes[next].dir;
 			Vector3 hd = Vector3(d.x, 0.0f, d.z);
-			hd = hd.length() > 0.05f ? hd.normalized() : Vector3(Math::cos(br.randf() * Math::TAU), 0.0f, Math::sin(br.randf() * Math::TAU));
+			if (hd.length() > 0.05f) {
+				hd.normalize();
+			} else {
+				const float draw_z = br.randf();
+				const float draw_x = br.randf();
+				hd = Vector3(Math::cos(draw_x * Math::TAU), 0.0f, Math::sin(draw_z * Math::TAU));
+			}
 			const Vector3 h = (Vector3(0, -1, 0) + hd * Math::lerp(0.15f, 0.55f, br.randf())).normalized();
 			Vector3 axis = d.cross(h);
 			if (axis.length() > 0.05f) {
@@ -17097,19 +17279,26 @@ void TreeGenerator::_apply_veteran() {
 		// Catfaces on Swedish pine run from a hand to two metres high, their base about a third of the girth.
 		// Flame height sets it more than girth does.
 		const float hh = Math::lerp(0.3f, 0.5f, vr.randf()) * (0.6f + 0.3f * float(fire_scars)) * CLAMP(r_stem / 0.22f, 0.6f, 1.3f);
-		add(VET_FIRE_SCAR, hh * 0.8f, hh, r_stem * Math::lerp(0.8f, 1.05f, vr.randf()) * (0.85f + 0.1f * float(fire_scars)), Math::lerp(0.12f, 0.2f, vr.randf()));
+		const float draw_1 = vr.randf();
+		const float draw_2 = vr.randf();
+		add(VET_FIRE_SCAR, hh * 0.8f, hh, r_stem * Math::lerp(0.8f, 1.05f, draw_2) * (0.85f + 0.1f * float(fire_scars)), Math::lerp(0.12f, 0.2f, draw_1));
 	}
 	// A basal hollow, opening at the root collar.
 	if (vr.randf() < 0.55f * veteran * big) {
 		const float hh = r_stem * Math::lerp(0.9f, 2.2f, vr.randf());
-		add(VET_BASAL_HOLLOW, hh * 0.85f, hh, r_stem * Math::lerp(0.5f, 0.9f, vr.randf()), Math::lerp(0.5f, 0.7f, vr.randf()));
+		const float draw_3 = vr.randf();
+		const float draw_4 = vr.randf();
+		add(VET_BASAL_HOLLOW, hh * 0.85f, hh, r_stem * Math::lerp(0.5f, 0.9f, draw_4), Math::lerp(0.5f, 0.7f, draw_3));
 	}
 	// Rot holes where a limb broke off long ago, on the stem below the crown.
 	const int rot = int(Math::floor(veteran * big * Math::lerp(0.5f, 2.5f, vr.randf())));
 	for (int k = 0; k < rot; k++) {
 		const float hh = Math::lerp(0.1f, 0.25f, vr.randf());
 		// Clear of the crotch: one cut into the first fork read as a missing polygon.
-		add(VET_ROT_HOLE, Math::lerp(1.2f, MAX(1.2f, crown - hh - 0.4f), vr.randf()), hh, hh * Math::lerp(0.5f, 0.8f, vr.randf()), Math::lerp(0.45f, 0.6f, vr.randf()));
+		const float draw_5 = vr.randf();
+		const float draw_6 = vr.randf();
+		const float draw_7 = vr.randf();
+		add(VET_ROT_HOLE, Math::lerp(1.2f, MAX(1.2f, crown - hh - 0.4f), draw_7), hh, hh * Math::lerp(0.5f, 0.8f, draw_6), Math::lerp(0.45f, 0.6f, draw_5));
 	}
 	// Woodpecker holes, round, 4-6 cm across (great spotted; black woodpecker 9-12 cm, oval).
 	const int pecks = int(Math::floor(veteran * Math::lerp(0.3f, 3.0f, vr.randf())));
@@ -17124,14 +17313,19 @@ void TreeGenerator::_apply_veteran() {
 		const float hh = r_stem * Math::lerp(0.3f, 0.7f, vr.randf());
 		// Clear of the ground: a burl reaching into the root flare ballooned out over the soil.
 		const float lo = MIN(MAX(0.4f, hh + 0.25f), crown);
-		add(VET_BURL, Math::lerp(lo, MAX(crown, lo), vr.randf()), hh, hh * Math::lerp(0.8f, 1.3f, vr.randf()), Math::lerp(0.3f, 0.55f, vr.randf()));
+		const float draw_8 = vr.randf();
+		const float draw_9 = vr.randf();
+		const float draw_10 = vr.randf();
+		add(VET_BURL, Math::lerp(lo, MAX(crown, lo), draw_10), hh, hh * Math::lerp(0.8f, 1.3f, draw_9), Math::lerp(0.3f, 0.55f, draw_8));
 	}
 	// Epicormic shoots: clusters from dormant buds on the stem, many on oak and lime.
 	if (!conifer) {
 		const bool prone = preset == PRESET_OAK || preset == PRESET_LIME || preset == PRESET_WHITE_OAK || preset == PRESET_RED_OAK;
 		const int clusters = int(Math::floor(veteran * (prone ? Math::lerp(3.0f, 8.0f, vr.randf()) : Math::lerp(0.0f, 2.5f, vr.randf()))));
 		for (int k = 0; k < clusters; k++) {
-			add(VET_EPICORMIC, Math::lerp(0.6f, crown, vr.randf()), 0.0f, 0.0f, Math::lerp(3.0f, 8.0f, vr.randf()));
+			const float draw_11 = vr.randf();
+			const float draw_12 = vr.randf();
+			add(VET_EPICORMIC, Math::lerp(0.6f, crown, draw_12), 0.0f, 0.0f, Math::lerp(3.0f, 8.0f, draw_11));
 		}
 	}
 }
@@ -22055,7 +22249,10 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 								bp += bo * MAX(0.0f, g.amount * MIN(br, vet_r_stem) * k0 * k0 * 0.8f - 0.01f);
 							}
 						}
-						const Vector3 dir = (bo * 0.75f + Vector3(0, 0.65f, 0) + Vector3(er.randf() - 0.5f, er.randf() * 0.3f, er.randf() - 0.5f) * 0.4f).normalized();
+						const float draw_1 = er.randf();
+						const float draw_2 = er.randf();
+						const float draw_3 = er.randf();
+						const Vector3 dir = (bo * 0.75f + Vector3(0, 0.65f, 0) + Vector3(draw_3 - 0.5f, draw_2 * 0.3f, draw_1 - 0.5f) * 0.4f).normalized();
 						const float age = er.randf();
 						const float len = Math::lerp(0.3f, 1.1f, age);
 						const float sr = Math::lerp(0.004f, 0.011f, age);
@@ -22084,7 +22281,9 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 							const float uu = seg == 0 ? u / 0.4f : (seg == 1 ? (u - 0.4f) / 0.35f : (u - 0.75f) / 0.25f);
 							const Vector3 at = sp[seg].lerp(sp[seg + 1], uu);
 							const float ar = Math::lerp(srr[seg], srr[seg + 1], uu) * 0.6f;
-							const Vector3 side = up_dir.cross(Vector3(er.randf() - 0.5f, 0.0f, er.randf() - 0.5f) + bo * 0.01f).normalized();
+							const float draw_4 = er.randf();
+							const float draw_5 = er.randf();
+							const Vector3 side = up_dir.cross(Vector3(draw_5 - 0.5f, 0.0f, draw_4 - 0.5f) + bo * 0.01f).normalized();
 							const Vector3 td = (side * 0.8f + up_dir * 0.6f).normalized();
 							const float tl = len * Math::lerp(0.2f, 0.4f, er.randf());
 							LocalVector<Vector3> tp;
@@ -25473,7 +25672,9 @@ void TreeGenerator::_grow_fire_regrowth(Builder &r_bark, Builder &r_leaves) {
 		for (int k = 0; k < sticks; k++) {
 			const float az = fr.randf() * float(Math::TAU);
 			const float d = 0.2f + spread * Math::sqrt(fr.randf());
-			const float r = Math::lerp(0.004f, 0.022f, fr.randf() * fr.randf()) * MAX(0.4f, MIN(height / 8.0f, 1.0f));
+			const float draw_1 = fr.randf();
+			const float draw_2 = fr.randf();
+			const float r = Math::lerp(0.004f, 0.022f, draw_1 * draw_2) * MAX(0.4f, MIN(height / 8.0f, 1.0f));
 			const float len = Math::lerp(0.15f, 0.9f, fr.randf()) * (0.5f + 30.0f * r);
 			const float ra = fr.randf() * float(Math::TAU);
 			const Vector3 run(Math::cos(ra), 0.0f, Math::sin(ra));
@@ -25516,7 +25717,9 @@ void TreeGenerator::_grow_fire_regrowth(Builder &r_bark, Builder &r_leaves) {
 	// One shoot: out from its bud, curving up to the light, side twigs once it is a year or two old, leaves along its
 	// upper two thirds.
 	auto shoot = [&](const Vector3 &p_at, const Vector3 &p_out, float p_len, float p_r, int p_bone, float p_leaf_k) {
-		const Vector3 dir = (p_out * 0.6f + Vector3(0, 0.8f, 0) + Vector3(fr.randf() - 0.5f, 0.0f, fr.randf() - 0.5f) * 0.35f).normalized();
+		const float draw_3 = fr.randf();
+		const float draw_4 = fr.randf();
+		const Vector3 dir = (p_out * 0.6f + Vector3(0, 0.8f, 0) + Vector3(draw_4 - 0.5f, 0.0f, draw_3 - 0.5f) * 0.35f).normalized();
 		const Vector3 up_dir = (dir + Vector3(0, 0.7f, 0)).normalized();
 		LocalVector<Vector3> sp;
 		LocalVector<float> sr;
@@ -25526,7 +25729,9 @@ void TreeGenerator::_grow_fire_regrowth(Builder &r_bark, Builder &r_leaves) {
 		sr.push_back(p_r * 0.75f);
 		sp.push_back(sp[1] + up_dir * (p_len * 0.35f));
 		sr.push_back(p_r * 0.5f);
-		sp.push_back(sp[2] + (up_dir + Vector3(fr.randf() - 0.5f, 0.2f, fr.randf() - 0.5f) * 0.3f).normalized() * (p_len * 0.3f));
+		const float draw_5 = fr.randf();
+		const float draw_6 = fr.randf();
+		sp.push_back(sp[2] + (up_dir + Vector3(draw_6 - 0.5f, 0.2f, draw_5 - 0.5f) * 0.3f).normalized() * (p_len * 0.3f));
 		sr.push_back(p_r * 0.25f);
 		r_bark.bone = p_bone;
 		Vector4i part;
@@ -25541,7 +25746,9 @@ void TreeGenerator::_grow_fire_regrowth(Builder &r_bark, Builder &r_leaves) {
 			const int seg = MIN(int(u * 3.0f), 2);
 			const Vector3 at = sp[seg].lerp(sp[seg + 1], u * 3.0f - seg);
 			const float ar = Math::lerp(sr[seg], sr[seg + 1], u * 3.0f - seg) * 0.6f;
-			const Vector3 side = up_dir.cross(Vector3(fr.randf() - 0.5f, 0.0f, fr.randf() - 0.5f)).normalized();
+			const float draw_7 = fr.randf();
+			const float draw_8 = fr.randf();
+			const Vector3 side = up_dir.cross(Vector3(draw_8 - 0.5f, 0.0f, draw_7 - 0.5f)).normalized();
 			const Vector3 td = (side * 0.8f + up_dir * 0.6f).normalized();
 			const float tl = p_len * Math::lerp(0.2f, 0.4f, fr.randf());
 			LocalVector<Vector3> tp;
@@ -25620,9 +25827,14 @@ void TreeGenerator::_grow_fire_regrowth(Builder &r_bark, Builder &r_leaves) {
 				const Vector3 at = n.start + n.dir * (n.length * t) + out * n.radius;
 				const int shoots = 2 + int(fr.randf() * 4.0f);
 				for (int q = 0; q < shoots && budget > 0; q++, budget--) {
-					const Vector3 o2 = (out + Vector3(fr.randf() - 0.5f, fr.randf() - 0.5f, fr.randf() - 0.5f) * 0.4f).normalized();
+					const float draw_9 = fr.randf();
+					const float draw_10 = fr.randf();
+					const float draw_11 = fr.randf();
+					const Vector3 o2 = (out + Vector3(draw_11 - 0.5f, draw_10 - 0.5f, draw_9 - 0.5f) * 0.4f).normalized();
 					const float len = len_k * Math::lerp(0.5f, 1.1f, fr.randf());
-					shoot(at + Vector3(0, (fr.randf() - 0.5f) * 0.08f, 0), o2, len, Math::lerp(0.003f, 0.006f, fr.randf()) * (1.0f + 0.5f * MIN(y, 4.0f)), node_bone.is_empty() ? 0 : node_bone[i], 2.2f);
+					const float draw_12 = fr.randf();
+					const float draw_13 = fr.randf();
+					shoot(at + Vector3(0, (draw_13 - 0.5f) * 0.08f, 0), o2, len, Math::lerp(0.003f, 0.006f, draw_12) * (1.0f + 0.5f * MIN(y, 4.0f)), node_bone.is_empty() ? 0 : node_bone[i], 2.2f);
 				}
 			}
 		}
@@ -25676,10 +25888,14 @@ void TreeGenerator::_grow_fire_regrowth(Builder &r_bark, Builder &r_leaves) {
 		for (int k = 0; k < count; k++) {
 			const float az = fr.randf() * float(Math::TAU);
 			// Densest a little out from the stem, thinning to the seed shadow's edge.
-			const float d = spread * Math::sqrt(fr.randf()) * Math::lerp(0.3f, 1.0f, fr.randf()) + 0.25f;
+			const float draw_14 = fr.randf();
+			const float draw_15 = fr.randf();
+			const float d = spread * Math::sqrt(draw_14) * Math::lerp(0.3f, 1.0f, draw_15) + 0.25f;
 			const Vector3 at = Vector3(nodes[0].start.x + Math::cos(az) * d, base_y - 0.01f, nodes[0].start.z + Math::sin(az) * d);
 			const float h = h_mean * Math::lerp(0.4f, 1.4f, fr.randf());
-			const Vector3 lean = Vector3(fr.randf() - 0.5f, 0.0f, fr.randf() - 0.5f) * 0.25f;
+			const float draw_16 = fr.randf();
+			const float draw_17 = fr.randf();
+			const Vector3 lean = Vector3(draw_17 - 0.5f, 0.0f, draw_16 - 0.5f) * 0.25f;
 			LocalVector<Vector3> sp;
 			LocalVector<float> sr;
 			const float r = 0.0015f + 0.006f * h;
@@ -30485,7 +30701,9 @@ Ref<ArrayMesh> TreeGenerator::generate() {
 		// ground (layering), so it stands on many stems.
 		const float sprouts = MAX(params[PARAM_BASAL_SPROUTS], 0.06f * krummholz);
 		if (sprouts > 0.0f && rng.randf() < sprouts && last_cut < 0) {
-			add_stem_bud(_rand(0.0f, Math::TAU), spread * _rand(0.3f, 1.0f));
+			const float draw_1 = _rand(0.3f, 1.0f);
+			const float draw_2 = _rand(0.0f, Math::TAU);
+			add_stem_bud(draw_2, spread * draw_1);
 		}
 		browse_now = browse > 0.0f && (browse_years <= 0 || y > years - browse_years);
 		if (y == 1) {

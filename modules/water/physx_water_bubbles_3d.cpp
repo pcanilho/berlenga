@@ -437,7 +437,10 @@ void PhysXWaterBubbles3D::_physics_step(double p_delta) {
 			const int burst = MIN(int(float(entry_bubbles) * scale), MAX_PER_TICK);
 			for (int i = 0; i < burst; i++) {
 				// The cavity it opens behind it, from the surface down about its own height.
-				const Vector3 p(pos.x + rng->randf_range(-1.0f, 1.0f) * ext.x, surface - rng->randf() * 2.0f * ext.y, pos.z + rng->randf_range(-1.0f, 1.0f) * ext.x);
+				const float draw_1 = rng->randf_range(-1.0f, 1.0f);
+				const float draw_2 = rng->randf();
+				const float draw_3 = rng->randf_range(-1.0f, 1.0f);
+				const Vector3 p(pos.x + draw_3 * ext.x, surface - draw_2 * 2.0f * ext.y, pos.z + draw_1 * ext.x);
 				_emit(w, p, _sample_radius(false), flow);
 			}
 		}
@@ -448,7 +451,10 @@ void PhysXWaterBubbles3D::_physics_step(double p_delta) {
 				const float scale = (ext.x / 0.3f) * (ext.x / 0.3f) * CLAMP(t.entry_speed / 5.0f, 0.0f, 2.0f);
 				const int n = _take(t, float(entry_bubbles) * scale * dt * (1.0f - t.entry_time));
 				for (int i = 0; i < n; i++) {
-					const Vector3 o(rng->randf_range(-0.7f, 0.7f) * ext.x, ext.y * rng->randf_range(0.5f, 1.0f), rng->randf_range(-0.7f, 0.7f) * ext.x);
+					const float draw_4 = rng->randf_range(-0.7f, 0.7f);
+					const float draw_5 = rng->randf_range(0.5f, 1.0f);
+					const float draw_6 = rng->randf_range(-0.7f, 0.7f);
+					const Vector3 o(draw_6 * ext.x, ext.y * draw_5, draw_4 * ext.x);
 					_emit(w, pos + o, _sample_radius(false), flow);
 				}
 			} else if (t.entry_time >= 1.0f) {
@@ -488,7 +494,9 @@ void PhysXWaterBubbles3D::_physics_step(double p_delta) {
 					const float r0 = _sample_radius(true);
 					const float r = radius_at_depth(r0, depth);
 					volume -= 4.0f / 3.0f * float(Math::PI) * r * r * r;
-					const Vector3 o(rng->randf_range(-0.05f, 0.05f), 0.0f, rng->randf_range(-0.05f, 0.05f));
+					const float draw_7 = rng->randf_range(-0.05f, 0.05f);
+					const float draw_8 = rng->randf_range(-0.05f, 0.05f);
+					const Vector3 o(draw_8, 0.0f, draw_7);
 					_emit(w, Vector3(pos.x, top, pos.z) + o, r0, flow);
 					count++;
 				}
@@ -521,8 +529,13 @@ void PhysXWaterBubbles3D::_physics_step(double p_delta) {
 		const Vector3 aft = -bx.basis.get_column(2).normalized() * (boat->get_applied_thrust() >= 0.0f ? 1.0f : -1.0f);
 		const Vector3 flow = w->sample_flow(prop);
 		for (int i = 0; i < n_prop; i++) {
-			const Vector3 o(rng->randf_range(-0.15f, 0.15f), rng->randf_range(-0.15f, 0.15f), rng->randf_range(-0.15f, 0.15f));
-			_emit(w, prop + aft * rng->randf() * 2.0f + o, _sample_radius(false), flow);
+			const float draw_9 = rng->randf_range(-0.15f, 0.15f);
+			const float draw_10 = rng->randf_range(-0.15f, 0.15f);
+			const float draw_11 = rng->randf_range(-0.15f, 0.15f);
+			const Vector3 o(draw_11, draw_10, draw_9);
+			const float draw_12 = _sample_radius(false);
+			const float draw_13 = rng->randf();
+			_emit(w, prop + aft * draw_13 * 2.0f + o, draw_12, flow);
 		}
 	}
 	tracked = next;

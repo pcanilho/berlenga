@@ -2326,11 +2326,24 @@ void TreeWind3D::_drop_clumps(Target &r_target, int p_instance, const Transform3
 		const Transform3D posed = p_world * read_record(r_target.buffer.ptr() + (size_t(p_instance) * r_target.bones + bone) * RECORD_FLOATS);
 		Clump c;
 		c.position = posed.xform(local);
-		c.velocity = Vector3(Math::lerp(-0.3f, 0.3f, r.randf()), Math::lerp(-0.5f, 0.2f, r.randf()), Math::lerp(-0.3f, 0.3f, r.randf()));
-		c.rotation = Basis(Vector3(r.randf() - 0.5f, r.randf() - 0.5f, r.randf() - 0.5f).normalized(), r.randf() * float(Math::TAU));
-		c.spin = Vector3(r.randf() - 0.5f, r.randf() - 0.5f, r.randf() - 0.5f) * 4.0f;
+		const float draw_1 = r.randf();
+		const float draw_2 = r.randf();
+		const float draw_3 = r.randf();
+		c.velocity = Vector3(Math::lerp(-0.3f, 0.3f, draw_3), Math::lerp(-0.5f, 0.2f, draw_2), Math::lerp(-0.3f, 0.3f, draw_1));
+		const float draw_4 = r.randf();
+		const float draw_5 = r.randf();
+		const float draw_6 = r.randf();
+		const float draw_7 = r.randf();
+		c.rotation = Basis(Vector3(draw_7 - 0.5f, draw_6 - 0.5f, draw_5 - 0.5f).normalized(), draw_4 * float(Math::TAU));
+		const float draw_8 = r.randf();
+		const float draw_9 = r.randf();
+		const float draw_10 = r.randf();
+		c.spin = Vector3(draw_10 - 0.5f, draw_9 - 0.5f, draw_8 - 0.5f) * 4.0f;
 		const float d = Math::lerp(0.08f, 0.28f, r.randf()) * MIN(scale, 1.5f);
-		c.size = Vector3(d * Math::lerp(0.8f, 1.3f, r.randf()), d * Math::lerp(0.6f, 1.0f, r.randf()), d * Math::lerp(0.8f, 1.3f, r.randf()));
+		const float draw_11 = r.randf();
+		const float draw_12 = r.randf();
+		const float draw_13 = r.randf();
+		c.size = Vector3(d * Math::lerp(0.8f, 1.3f, draw_13), d * Math::lerp(0.6f, 1.0f, draw_12), d * Math::lerp(0.8f, 1.3f, draw_11));
 		c.ground = ground;
 		clumps.push_back(c);
 	}
