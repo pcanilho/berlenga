@@ -9184,6 +9184,103 @@ void RenderRaytracing::_update_streaming_feedback() {
 #endif
 }
 
+// Whether a shader draws every point of its surfaces opaque: it neither blends, discards nor writes alpha.
+static bool _rt_shader_opaque_everywhere(const SceneShaderForwardClustered::ShaderData *p_shader) {
+	return p_shader && p_shader->rt_blend_class() == SceneShaderForwardClustered::ShaderData::RT_BLEND_OPAQUE &&
+			!p_shader->uses_discard && !p_shader->uses_alpha && !p_shader->uses_alpha_clip && !p_shader->uses_alpha_antialiasing && !p_shader->uses_depth_prepass_alpha;
+}
+
+// How well a uniform's name fits a surface's own colour: 2 names it outright, 1 may, 0 says nothing, -1 names another.
+static int _rt_albedo_name_score(const StringName &p_name) {
+	const String n = String(p_name).to_lower();
+	for (const char *other : { "emi", "glow", "subsurface", "sss", "backlight", "transmission", "specular", "rim", "detail", "mask", "wet", "dirt", "mud", "snow" }) {
+		if (n.contains(other)) {
+			return -1;
+		}
+	}
+	for (const char *own : { "albedo", "diffuse", "base_col", "basecol", "main_tex" }) {
+		if (n.contains(own)) {
+			return 2;
+		}
+	}
+	if (n == "color" || n == "colour" || n == "tint") {
+		return 2;
+	}
+	return n.contains("color") || n.contains("colour") || n.contains("base") ? 1 : 0;
+}
+
+// The look of a custom shader's surface while the default hit group stands in for its own (RTTlasBuilder::_hit_group_fallback_ok()).
+// The default one reads BaseMaterial3D's uniforms, which a hand-written shader need not have: without this such a
+// surface is plain white until its hit group is linked. Taken from the shader's declarations: its source_color texture
+// and tint, its hint_normal texture and its hint_roughness_* one, the best named of each and then the first declared.
+// A hit group of its own reads none of these fields.
+static void _rt_infer_stand_in(RID p_material, const SceneShaderRaytracing::CustomShaderEntry &p_entry, BindlessBlock *p_bindless, RT_MaterialData &r_mat) {
+	using Uniform = ShaderLanguage::ShaderNode::Uniform;
+	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
+	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
+
+	uint32_t albedo_index = 0;
+	int albedo_score = -1;
+	for (const SceneShaderRaytracing::TextureUniformInfo &t : p_entry.texture_uniforms) {
+		const bool roughness = t.hint >= Uniform::HINT_ROUGHNESS_R && t.hint <= Uniform::HINT_ROUGHNESS_GRAY;
+		const bool normal = t.hint == Uniform::HINT_NORMAL || t.hint == Uniform::HINT_ROUGHNESS_NORMAL;
+		const int score = t.use_color ? _rt_albedo_name_score(t.name) : -1;
+		if (t.is_global || !(score > albedo_score || (normal && r_mat.normal_texture.index == 0) || (roughness && r_mat.roughness_texture.index == 0))) {
+			continue;
+		}
+		const Variant value = material_storage->material_get_param(p_material, t.name);
+		if (value.get_type() != Variant::OBJECT && value.get_type() != Variant::RID) {
+			continue; // Unset, or an array of textures.
+		}
+		const RID texture = value;
+		// The default hit group samples 2D textures only.
+		if (!texture.is_valid() || texture_storage->texture_get_type(texture) != RendererRD::TextureStorage::TYPE_2D) {
+			continue;
+		}
+		const RID rd_texture = texture_storage->texture_get_rd_texture(texture, t.use_color);
+		if (!rd_texture.is_valid()) {
+			continue;
+		}
+		const uint32_t index = p_bindless->add_texture(rd_texture);
+		if (normal) {
+			r_mat.normal_texture.index = index;
+			r_mat.flags |= RT_MAT_FLAG_HAS_NORMAL_MAP;
+		} else if (roughness) {
+			r_mat.roughness_texture.index = index;
+			r_mat.roughness_texture.channel = uint32_t(RT_TEXTURE_CHANNEL_RED) + uint32_t(t.hint - Uniform::HINT_ROUGHNESS_R);
+		} else {
+			albedo_index = index;
+			albedo_score = score;
+		}
+	}
+	r_mat.albedo_texture.index = albedo_index;
+
+	// Beside a texture only a colour that is named as the surface's own: another could tint anything.
+	const Uniform *tint = nullptr;
+	StringName tint_name;
+	int tint_score = albedo_index != 0 ? 1 : -1;
+	for (const KeyValue<StringName, Uniform> &kv : p_entry.uniforms) {
+		const Uniform &u = kv.value;
+		if (u.is_texture() || u.scope != Uniform::SCOPE_LOCAL || u.array_size > 0 || u.hint != Uniform::HINT_SOURCE_COLOR ||
+				(u.type != ShaderLanguage::TYPE_VEC3 && u.type != ShaderLanguage::TYPE_VEC4)) {
+			continue;
+		}
+		const int score = _rt_albedo_name_score(kv.key);
+		if (score > tint_score || (tint && score == tint_score && u.order < tint->order)) {
+			tint = &u;
+			tint_name = kv.key;
+			tint_score = score;
+		}
+	}
+	if (tint) {
+		float color[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+		pack_uniform(*tint, material_storage->material_get_param(p_material, tint_name), reinterpret_cast<uint8_t *>(color));
+		for (int i = 0; i < 3; i++) {
+			r_mat.albedo_color[i] = color[i];
+		}
+	}
+}
+
 RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t p_material_invalidation_counter) {
 	if (!p_material_rid.is_valid()) {
 		return &_rt_default_material();
@@ -9515,6 +9612,19 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 				mat_data->uniform_buffer = RD::get_singleton()->storage_buffer_create(cse->uniform_total_size, ubo_data, 0, RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
 				RD::get_singleton()->set_resource_name(mat_data->uniform_buffer, String("RT Material UBO [sbt=") + itos(mat_data->rt_sbt_offset) + "]");
 				mat.uniform_address = RD::get_singleton()->buffer_get_device_address(mat_data->uniform_buffer);
+			}
+		}
+	}
+
+	// A shader that names its colour as BaseMaterial3D does is read above already.
+	if (!is_builtin_standard && !is_base_material && albedo_rd.is_null() && albedo_var.get_type() != Variant::COLOR) {
+		const SceneShaderForwardClustered::ShaderData *sd = static_cast<const SceneShaderForwardClustered::ShaderData *>(material_storage->material_get_shader_data(p_material_rid));
+		if (_rt_shader_opaque_everywhere(sd)) {
+			SceneShaderRaytracing *rt_shader = SceneShaderRaytracing::get_singleton();
+			const SceneShaderRaytracing::CustomShaderEntry *entry_code =
+					rt_shader->get_custom_shader_entry(rt_shader->register_custom_shader(material_storage->material_get_shader_id(p_material_rid), p_material_rid));
+			if (entry_code) {
+				_rt_infer_stand_in(p_material_rid, *entry_code, bindless_block, mat);
 			}
 		}
 	}
@@ -13437,7 +13547,7 @@ bool RTTlasBuilder::_plan_mesh_instance(const RTPlanContext &p_ctx, RTPlanScratc
 			return false;
 		}
 		// A custom hit group still compiling (async_shader_compilation): an opaque surface is traced with the default
-		// hit group meanwhile, from the material's standard parameters, so a body doesn't vanish for the seconds its
+		// hit group meanwhile, from the material's standard parameters or its best guess at them (_rt_infer_stand_in()), so a body doesn't vanish for the seconds its
 		// shader takes on a cold cache. One that discards or blends can't be stood in for (a hidden surface would
 		// show), so it waits. Either way it stays pending, so a still waits for the real shader.
 		bool hit_group_fallback = false;
@@ -15034,10 +15144,7 @@ bool RTTlasBuilder::_hit_group_ready(const RTMaterialData *p_mat_data) const {
 // Whether a surface whose custom hit group is still compiling can be traced with the default one meantime: opaque,
 // and a shader that never discards or writes alpha (it may hide the surface outright, as a cloth source's does).
 bool RTTlasBuilder::_hit_group_fallback_ok(const ShaderData *p_shader, ShaderData::RTBlendClass p_blend_class) {
-	if (p_blend_class != ShaderData::RT_BLEND_OPAQUE || p_shader == nullptr) {
-		return false;
-	}
-	return !p_shader->uses_discard && !p_shader->uses_alpha && !p_shader->uses_alpha_clip && !p_shader->uses_alpha_antialiasing && !p_shader->uses_depth_prepass_alpha;
+	return p_blend_class == ShaderData::RT_BLEND_OPAQUE && _rt_shader_opaque_everywhere(p_shader);
 }
 
 void RTTlasBuilder::_fill_surface_key(const ShaderData *p_shader, const RTMaterialData *p_mat_data, ShaderData::RTBlendClass p_blend_class, uint8_t p_tlas_mask,
