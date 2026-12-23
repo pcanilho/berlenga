@@ -187,6 +187,7 @@ public:
 				uint32_t dither_fade : 1; // A visibility-range fade drawn opaque, dithered (rendering/visibility_range/dithered_fade).
 				uint32_t color_after_prepass : 1; // Colour pass of a surface the depth prepass cut out already: no alpha-test or crossfade discard.
 				uint32_t instance_state_valid : 1; // The MultiMesh's instance state was written this frame: vertex() needs no fallback.
+				uint32_t motion_one_call : 1; // Nothing but time and the camera changed since last frame: PREVIOUS_VERTEX is certain to hold.
 			};
 		};
 
@@ -373,6 +374,7 @@ public:
 		bool uses_depth_texture = false;
 		bool uses_normal_texture = false;
 		bool uses_time = false;
+		bool uses_previous_vertex = false;
 		bool uses_vertex_time = false;
 		bool uses_fragment_time = false;
 		bool writes_modelview_or_projection = false;

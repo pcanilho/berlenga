@@ -230,6 +230,13 @@ bool sc_dither_fade() {
 	return ((sc_packed_1() >> 17) & 1U) != 0;
 }
 
+// The motion pass draws a MultiMesh whose vertices, records and transform are last frame's: the CPU knows it per draw, so
+// vertex() gives last frame's position in its one call (PREVIOUS_VERTEX), with no test, no second set of attributes and
+// transforms to read, and no second call compiled in.
+bool sc_motion_one_call() {
+	return ((sc_packed_1() >> 20) & 1U) != 0;
+}
+
 // A directional light's cascades drawn in one pass over the atlas (docs/ideas/shadow-caching.md, single-pass
 // cascades): each instance takes its cascade's scene data from ShadowViews and is placed in that cascade's rectangle.
 bool sc_shadow_views() {
