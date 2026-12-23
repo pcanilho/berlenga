@@ -123,3 +123,8 @@ drawn with the kept cascades' cull on and off. Pixels that differ over 24 frames
 | 0.2 m (12 m/s) and 0.8 degrees (48 a second) | 108 (16 frames) | 11 (16 frames) | 2, at most 9/255 |
 
 Casters drawn there: 2,970 unmasked, 1,650 masked.
+
+At 3 and 5 degrees a frame (a look around at 30 fps or less) no shadow is missing: 5 and 8 pixels differ by 1/255, on the one
+frame where the turn starts and the cascades are drawn again. Shadow triangles sent at 3 degrees a frame, before the GPU's
+culling: 19.0 M with a fixed limit of 1 degree, which drew both far cascades every frame, 14.3 M with the limit that follows
+the turn, the same as with the cull off.

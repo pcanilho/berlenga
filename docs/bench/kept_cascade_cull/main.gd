@@ -6,7 +6,8 @@ extends Node3D
 ##
 ##   godot --path docs/bench/kept_cascade_cull --fixed-fps 60 -- [--move=0.1] [--turn=0.5] [--frames=40]
 ##
-## Draws every camera step twice, the kept cascades' cull on and off, and prints the pixels that differ.
+## Draws every camera step twice, the kept cascades' cull on and off, and prints the pixels that differ and the shadow
+## triangles sent a frame, before the GPU's culling: how many cascades were drawn.
 
 const SETTING := "rendering/lights_and_shadows/directional_shadow/cull_hidden_casters_kept_cascades"
 
@@ -15,6 +16,7 @@ var turn := 0.0 # degrees a frame
 var frames := 40
 var out := ""
 var cam := Camera3D.new()
+var sent := {}
 
 
 func _multimesh(p_mesh: Mesh, p_count: int, p_near: float, p_far: float, p_spread: float, p_height: float, p_seed: int) -> void:
@@ -90,10 +92,13 @@ func _pass(p_on: bool) -> Array:
 	if Engine.get_frames_drawn() & 1:
 		await RenderingServer.frame_post_draw
 	var images := []
+	var sum := 0
 	for i in frames:
 		_pose(i)
 		await RenderingServer.frame_post_draw
 		images.append(get_viewport().get_texture().get_image())
+		sum += RenderingServer.viewport_get_render_info(get_viewport().get_viewport_rid(), RenderingServer.VIEWPORT_RENDER_INFO_TYPE_SHADOW, RenderingServer.VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME)
+	sent[p_on] = float(sum) / frames
 	return images
 
 
@@ -121,4 +126,5 @@ func _run() -> void:
 		worst = maxi(worst, n)
 		total += n
 	print("KEPT_CASCADE_CULL move %.2f m turn %.2f deg a frame: %d px differ over %d frames, worst frame %d" % [move, turn, total, frames, worst])
+	print("KEPT_CASCADE_CULL million shadow triangles a frame: %.1f off, %.1f on" % [sent[false] * 1e-6, sent[true] * 1e-6])
 	get_tree().quit(0 if total == 0 else 1)
