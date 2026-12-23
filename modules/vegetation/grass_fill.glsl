@@ -103,6 +103,16 @@ uint clump_hash(float x, float z, float size) {
 	return fmix32(best_h ^ 0x27D4EB2Fu);
 }
 
+// GrassField3D's blade_clump() and blade_yaw().
+uint blade_clump(float x, float z, float size, uint blade) {
+	const uint h = fmix32(blade ^ 0x165667B1u);
+	return clump_hash(x + (unit(h, 0) - 0.5) * 0.7 * size, z + (unit(h, 8) - 0.5) * 0.7 * size, size);
+}
+
+float blade_yaw(uint blade) {
+	return unit(blade, 24) * 6.28318530718;
+}
+
 float suitability(float x, float z) {
 	const int n = int(inp[H_SG_N]);
 	const int base = int(inp[H_OFF_SUIT]);
@@ -222,9 +232,9 @@ void ring_blade(uint i, uint b) {
 	const float light = light_at(x, z);
 	const float shade_t = 1.0 - clamp(light, 0.0, 1.0);
 	const float sun_t = smoothstep(1.0, 1.3, light);
-	const uint hc = clump_hash(x, z, inp[H_CLUMP]);
+	const uint hc = blade_clump(x, z, inp[H_CLUMP], hj);
 	const float height = mix(inp[H_HMIN], inp[H_HMAX], 0.65 * unit(hc, 0) + 0.35 * unit(hj, 16)) * (1.0 + 0.35 * shade_t - 0.15 * sun_t) * edge;
-	const float yaw = unit(hc, 8) * 6.28318530718 + (unit(hj, 24) - 0.5) * 1.6;
+	const float yaw = blade_yaw(hj);
 	const float c = cos(yaw);
 	const float s = sin(yaw);
 	const int t = H_XFORM;
@@ -285,16 +295,15 @@ void main() {
 		edge = round(mix(0.5, 1.0, smoothstep(0.0, 0.7, suitability(x, z))) * 16.0) / 16.0; // As _edge_height().
 		y = height_at(x, z);
 	}
-	// Clumps (Ghost of Tsushima): blades of a clump share height, facing and dryness.
-	const uint hc = clump_hash(x, z, inp[H_CLUMP]);
+	// Clumps (Ghost of Tsushima): blades of a clump share height, lean and dryness.
+	const uint hc = blade_clump(x, z, inp[H_CLUMP], hj);
 	const float clump_h = unit(hc, 0);
-	const float clump_yaw = unit(hc, 8) * 6.28318530718;
 	const float rnd = unit(hb, 16);
 	const float light = light_at(x, z);
 	const float shade_t = 1.0 - clamp(light, 0.0, 1.0);
 	const float sun_t = smoothstep(1.0, 1.3, light);
 	const float height = mix(inp[H_HMIN], inp[H_HMAX], 0.65 * clump_h + 0.35 * unit(hj, 16)) * (1.0 + 0.35 * shade_t - 0.15 * sun_t) * trample_scale(passes) * edge;
-	const float yaw = clump_yaw + (unit(hj, 24) - 0.5) * 1.6;
+	const float yaw = blade_yaw(hj);
 
 	// to_local * Transform3D(Basis(Y, yaw), (x, y, z)).
 	const float c = cos(yaw);
