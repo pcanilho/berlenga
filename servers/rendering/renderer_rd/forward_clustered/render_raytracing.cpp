@@ -14668,7 +14668,7 @@ bool RTTlasBuilder::_add_rest_variant_records(const PendingMMSurface &p_pending,
 	expanded_on_gpu = true;
 	if (collect_render_info) {
 		const DirtyMark mark = _dirty_mark();
-		_record_stats(mark, source.count, 0, 0);
+		_record_stats(mark, tile->live, 0, 0);
 	}
 	return true;
 }
