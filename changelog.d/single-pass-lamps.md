@@ -1,0 +1,2 @@
+### Added
+- Spot and omni lights draw what moves in their shadows in one pass over all of their faces, and a mesh that several faces see is one instanced draw. Scenes where many lamps light many moving objects record fewer than half the shadow draws. Setting `rendering/lights_and_shadows/positional_shadow/single_pass_lamps`, on by default; Forward+ only.

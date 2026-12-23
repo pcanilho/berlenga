@@ -651,6 +651,7 @@ protected:
 			bool copy_only = false;
 			// Single-pass cascades: the ShadowViews buffer (shadow_views_buffers) this pass draws with, -1: none.
 			int shadow_views = -1;
+			bool shadow_records = false; // Single-pass lamps: and the records buffer (shadow_records_buffers) of that index.
 			// Grouped shadow copies (group_shadow_cache_copies): a lone copy into the atlas goes with the other atlas copies,
 			// and a pass drawn over such copies (single-pass cascades) after them.
 			bool copy_to_atlas = false;
@@ -662,6 +663,11 @@ protected:
 		// and scene data; a one-cascade stand-in for every other pass.
 		LocalVector<RID> shadow_views_buffers;
 		uint32_t shadow_views_used = 0;
+		struct ShadowRecords {
+			RID buffer;
+			uint32_t capacity = 0;
+		};
+		LocalVector<ShadowRecords> shadow_records_buffers;
 		RID shadow_views_dummy;
 
 		void grow_instance_buffer(RenderListType p_render_list, uint32_t p_req_element_count, bool p_append);
@@ -726,6 +732,8 @@ protected:
 	void _render_list(RenderingDevice::DrawListID p_draw_list, RenderingDevice::FramebufferFormatID p_framebuffer_Format, RenderListParameters *p_params, uint32_t p_from_element, uint32_t p_to_element);
 	void _render_list_with_draw_list(RenderListParameters *p_params, RID p_framebuffer, BitField<RD::DrawFlags> p_draw_flags = RD::DRAW_DEFAULT_ALL, const Vector<Color> &p_clear_color_values = Vector<Color>(), float p_clear_depth_value = 0.0, uint32_t p_clear_stencil_value = 0, const Rect2 &p_region = Rect2());
 
+	void _make_instance_data(const GeometryInstanceSurfaceDataCache *p_surface, SceneState::InstanceData &r_data) const;
+	bool _map_instance_data(RenderListType p_render_list, uint32_t p_offset, uint32_t p_count);
 	void _fill_instance_data(RenderListType p_render_list, int *p_render_info = nullptr, uint32_t p_offset = 0, int32_t p_max_elements = -1, bool p_update_buffer = true);
 	void _fill_render_list(RenderListType p_render_list, const RenderDataRD *p_render_data, PassMode p_pass_mode, bool p_using_sdfgi = false, bool p_using_opaque_gi = false, bool p_using_motion_pass = false, bool p_append = false, bool p_alpha_only = false, bool p_screen_overlays_only = false);
 
@@ -808,6 +816,9 @@ protected:
 		uint32_t surface_index = 0;
 		uint32_t color_pass_inclusion_mask = 0;
 		bool prepass_motion = false; // Moving: its prepass draw writes its motion vectors (step 3h), no motion pass.
+		// Single-pass lamps: its object in the merged pass being filled, while the stamp is that pass's (shadow_object_stamp).
+		uint64_t shadow_object_stamp = 0;
+		uint32_t shadow_object = 0;
 		bool in_opaque_list = false; // The last colour fill put it in the opaque list, so in the depth prepass too.
 
 		void *surface = nullptr;
@@ -1170,6 +1181,11 @@ protected:
 	void _render_shadow_process();
 	// Single-pass cascades: a directional light's cached cascades gathered by _render_shadow_pass() and drawn over
 	// their copied layers in one pass per light when the shadows are processed.
+	// The ShadowViews buffer (scene_forward_clustered_inc.glsl): four words, a clip rectangle for each view it may hold, then
+	// the scene data of those it holds.
+	static constexpr uint32_t SHADOW_VIEWS_MAX = 128;
+	static constexpr uint32_t SHADOW_VIEWS_RECTS = 16;
+	static constexpr uint32_t SHADOW_VIEWS_HEADER = SHADOW_VIEWS_RECTS + SHADOW_VIEWS_MAX * 16;
 	struct ShadowViewPending {
 		RID light;
 		RID framebuffer;
@@ -1184,6 +1200,7 @@ protected:
 		float lod_distance_multiplier = 0.0;
 		float screen_mesh_lod_threshold = 0.0;
 		uint32_t receiver_mask = 0xFFFFFFFF;
+		bool moving_casters = false; // A lamp's, drawn over the kept layer of its still ones (mm_cull.lamp_moving_casters).
 		RenderingServerTypes::RenderInfo *render_info = nullptr;
 		Size2i viewport_size;
 		Transform3D main_cam_transform;
@@ -1196,6 +1213,40 @@ protected:
 	uint32_t fill_instance_capture_from = 0;
 	void _render_shadow_flush_views();
 	void _render_shadow_append_views(const ShadowViewPending *p_views, uint32_t p_count);
+	void _shadow_view_scene_data(const ShadowViewPending &p_view, const Projection &p_projection, RenderSceneDataRD &r_data) const;
+	static Projection _shadow_view_to_rect(double p_sx, double p_sy, double p_cx, double p_cy);
+	static void _shadow_view_clip_rect(double p_sx, double p_sy, double p_cx, double p_cy, bool p_flip_y, float *r_rect);
+	// Single-pass lamps (rendering/lights_and_shadows/positional_shadow/single_pass_lamps, docs/ideas/shadow-caching.md):
+	// the faces gathered by _render_shadow_pass(), what moves in them drawn in one pass per framebuffer.
+	LocalVector<ShadowViewPending> shadow_lamp_pending;
+	uint64_t shadow_object_stamp = 0; // the merged pass being filled (GeometryInstanceSurfaceDataCache::shadow_object_stamp)
+	bool shadow_append_pages_only = false; // _render_shadow_append() draws only the surfaces drawn from streamed pages
+	RID shadow_records_bind; // as shadow_views_bind, its elements' records
+	static constexpr int SHADOW_LAMP_FACES_SIZE = 4096; // the largest side of the texture the omni lights' cube faces share
+	struct ShadowLampFaces {
+		struct Lamp {
+			RID light;
+			RID cube;
+			RID atlas_fb;
+			Rect2i atlas_rect;
+			Vector2i second_half; // from the atlas square of one paraboloid to the other's, in squares
+			uint32_t atlas_size = 0;
+			float z_near = 0.0;
+			float z_far = 0.0;
+		};
+		bool active = false; // _render_shadow_pass() puts cube faces into it
+		RID texture;
+		RID framebuffer;
+		LocalVector<Rect2i> rects; // six per lamp
+		uint32_t next = 0;
+		LocalVector<Lamp> lamps;
+	} shadow_lamp_faces;
+	static bool _shadow_single_pass_lamps();
+	void _render_shadow_append_lamps(const ShadowViewPending *p_views, uint32_t p_count);
+	void _render_cube_shadows_merged(RenderDataRD *p_render_data, float p_lod_distance_multiplier, const Size2i &p_viewport_size);
+	void _render_shadow_cube_to_atlas(RID p_light, RID p_cube, RID p_atlas_fb, const Rect2i &p_atlas_rect, const Vector2i &p_second_half, uint32_t p_atlas_size, float p_z_near, float p_z_far);
+	void _render_shadow_add_clear(RID p_framebuffer, const Rect2i &p_rect);
+	RID _shadow_records_buffer(uint32_t p_index, uint32_t p_records);
 	RID _shadow_views_buffer(uint32_t p_index);
 	void _render_shadow_end();
 	static bool shadow_copies_grouped(); // rendering/lights_and_shadows/group_shadow_cache_copies, env RD_SHADOW_COPIES_GROUPED.
@@ -1626,6 +1677,7 @@ protected:
 	uint32_t _mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_job, uint32_t &r_band_skip, bool p_paged = false);
 	bool _mm_clusters_allowed(const GeometryInstanceSurfaceDataCache *p_surface) const;
 	// Step 5: the element's cluster job (1 + index, 0: none), for a mesh with clusters drawn at full detail.
+	bool _mm_cluster_candidate(const GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index) const;
 	uint32_t _mm_cluster_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t p_instance_job, uint32_t p_bands, uint32_t p_band_skip, uint32_t &r_cluster_bands);
 	void _mm_cluster_dispatch(RD::ComputeListID p_list, uint32_t p_from, bool p_occlusion, RID p_occlusion_set, uint32_t p_run);
 	static float _lod_drop_scale(const GeometryInstanceForwardClustered *p_instance);

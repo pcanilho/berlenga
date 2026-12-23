@@ -802,10 +802,22 @@ void vertex_stage_main() {
 #ifdef MODE_VISIBILITY_IDS
 	uint visibility_key = 0u;
 #endif
+	uint draw_instance = draw_call.instance_index;
+#ifdef SHADOW_VIEWS_USED
+	uint listed_record = 0u;
+	const bool shadow_records = sc_shadow_views() && shadow_views.records.x != 0u;
+	if (sc_shadow_views()) {
+		// Single-pass lamps: the instance is a face, its record says whose data it draws. The load stays in the buffer
+		// whatever the flag says (compilers may hoist it, see below).
+		const uint record_at = draw_call.instance_index - shadow_views.records.y + (sc_multimesh() ? 0u : uint(RAW_INSTANCE_INDEX));
+		listed_record = cull_list_views.data[min(shadow_records ? record_at : 0u, uint(cull_list_views.data.length()) - 1u)];
+		draw_instance = shadow_records ? listed_record & 0xFFFFFFu : draw_instance;
+	}
+#endif
 	{
 		// The pad holds 1 + the draw's cull list offset (RenderForwardClustered::_fill_instance_data()), 0: none.
 		// Each entry: the record's index, its visibility range fade in the top byte (multimesh_cull.glsl, step 4).
-		uint cull_list = floatBitsToUint(instances.data[draw_call.instance_index].compressed_aabb_position_pad.w);
+		uint cull_list = floatBitsToUint(instances.data[draw_instance].compressed_aabb_position_pad.w);
 		// A mesh part under MultiMesh records draws records x part records instances: the record's slot, then the part.
 		uint raw_instance = uint(RAW_INSTANCE_INDEX);
 		// Its draw's records start at its band's list start (band x count x views); each draws the first
@@ -842,8 +854,12 @@ void vertex_stage_main() {
 			vertex_instance_index = 0;
 		}
 	}
-	uint instance_index = draw_call.instance_index;
+	uint instance_index = draw_instance;
+#ifdef SHADOW_VIEWS_USED
+	if (!sc_multimesh() && !shadow_records) {
+#else
 	if (!sc_multimesh()) {
+#endif
 		instance_index += INSTANCE_INDEX;
 	}
 
@@ -944,7 +960,7 @@ void vertex_stage_main() {
 		// The cascade: from the culled record's slot for a GPU-culled MultiMesh, else from the instance's flags. Its
 		// scene data already maps the cascade onto its rectangle of the atlas; the clip planes keep it there.
 		uint view_flags = instances.data[instance_index].flags;
-		uint cull_list = floatBitsToUint(instances.data[draw_call.instance_index].compressed_aabb_position_pad.w);
+		uint cull_list = floatBitsToUint(instances.data[draw_instance].compressed_aabb_position_pad.w);
 		// Only a GPU-culled MultiMesh has a cull list: elsewhere the pad is not one (sc_multimesh(), as the record read
 		// above). The entry's index is chosen before the load and the load always reads inside the buffer: compilers
 		// may hoist a load above the condition that guards it (lavapipe does), and a hoisted read at "0 - 1 + index"
@@ -952,7 +968,7 @@ void vertex_stage_main() {
 		const bool view_from_cull = sc_multimesh() && bool(view_flags & INSTANCE_FLAGS_SHADOW_VIEW_FROM_CULL) && cull_list != 0u;
 		const uint view_at = min(view_from_cull ? cull_list - 1u + uint(RAW_INSTANCE_INDEX) : 0u, uint(cull_list_views.data.length()) - 1u);
 		const uint view_listed = cull_list_views.data[view_at];
-		uint view = view_from_cull ? view_listed : (view_flags >> INSTANCE_FLAGS_SHADOW_VIEW_SHIFT) & INSTANCE_FLAGS_SHADOW_VIEW_MASK;
+		uint view = shadow_records ? listed_record >> 24u : view_from_cull ? view_listed : (view_flags >> INSTANCE_FLAGS_SHADOW_VIEW_SHIFT) & INSTANCE_FLAGS_SHADOW_VIEW_MASK;
 		view = min(view, uint(shadow_views.data.length()) - 1u);
 		shadow_view_interp = view;
 		vertex_shader(vertex,
