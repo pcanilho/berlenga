@@ -180,6 +180,7 @@ private:
 	void _surface_class_code(String &r_code, int p_used) const;
 	void _class_weights_at(const Vector2 &p_xz, float r_weights[TARGET_MAX], float &r_rules) const;
 	Color _tint_at(const Vector2 &p_xz) const;
+	float _get_displacement_max() const; // metres; the shader's displacement_max
 	Color _layer_mean(int p_target) const; // linear albedo, a: porosity
 	bool geology_enabled = true;
 	bool sand_granule_ripples = true; // granule ripples on the interdune lag
@@ -197,7 +198,7 @@ private:
 	bool rock_detail_enabled = true;
 	// The layers' scanned relief as real displacement on dice draws (tessellated displacement), from the virtual
 	// texture's pages.
-	bool relief_displacement = false; // Until dicing is limited to where the relief shows (raster cost on open ground).
+	bool relief_displacement = false; // Until the pages always hold the level its spacing reads.
 	float rock_detail_scale = 1.0f;
 	float scree_blocks_distance = 0.0f;
 	Ref<Texture2D> cover_near, cover_far;
