@@ -4769,6 +4769,9 @@ void GrassField3D::_build_ring_tile(const Vector3i &p_key, float p_near, Terrain
 					if (v > 0.0f) {
 						v *= _burn_cover(r.ptr(), x, z);
 					}
+					if (v > 0.0f) {
+						v *= WorldContracts::ground()->plant_share_at(p); // sealed ground, as the near tiles
+					}
 					if (under && v > 0.0f) {
 						v *= 1.0f - under->get_sward_shade_at(p);
 					}
@@ -4879,6 +4882,9 @@ void GrassField3D::_build_ring_tile(const Vector3i &p_key, float p_near, Terrain
 				}
 				if (suit > 0.0f) {
 					suit *= _burn_cover(r.ptr(), x, z);
+				}
+				if (suit > 0.0f) {
+					suit *= WorldContracts::ground()->plant_share_at(p);
 				}
 				if (under && suit > 0.0f) {
 					suit *= 1.0f - under->get_sward_shade_at(p);
@@ -5089,7 +5095,11 @@ float GrassField3D::_shell_column(int p_x, int p_z, float p_cell, const PlantSpe
 		if (!p_map->get_map_rect().has_point(q)) {
 			return 0.0f;
 		}
-		suit = p_rules->get_suitability(p_map, Vector3(x, get_global_position().y, z)) * _burn_cover(p_rules, x, z);
+		const Vector3 p(x, get_global_position().y, z);
+		suit = p_rules->get_suitability(p_map, p) * _burn_cover(p_rules, x, z);
+		if (suit > 0.0f) {
+			suit *= WorldContracts::ground()->plant_share_at(p); // sealed ground, as the near tiles
+		}
 	}
 	if ((!crop_mask.is_empty() || !crop_mask.hedges.is_empty()) && crop_mask.contains(q)) {
 		suit = 0.0f;
@@ -8088,6 +8098,15 @@ void GrassField3D::_update_tiles(const Vector3 &p_center) {
 	}
 }
 
+void GrassField3D::_publish_wind() {
+	if (crop != CROP_NONE || !is_inside_tree()) {
+		return;
+	}
+	// The fallback wind and the response for the other plants (PlantGenerator's shader), so they sway with the grass.
+	RenderingServer::get_singleton()->global_shader_parameter_set("grass_wind", Vector4(fallback_wind.x, fallback_wind.y, wind_response, 0.0f));
+	VegetationMotionBound::set_wind_response(wind_response > 0.0f ? wind_response / 0.12f : 1.0f); // as plant_lean()
+}
+
 // Ground tint: where grass grows the ground under it takes the grass's colour, so the gaps
 // between blades read as more grass (thatch and shade) instead of bare soil. Coverage is the
 // rules' suitability on the data map's grid, published as grass_ground_* globals for the
@@ -8109,10 +8128,7 @@ void GrassField3D::_bake_ground(TerrainDataMap3D *p_map) {
 		crop_ground_dirty = true; // The fields' own ground (crop_ground()).
 		return;
 	}
-	if (is_inside_tree()) {
-		// The fallback wind for the other plants (PlantGenerator's shader), so they sway with the grass.
-		RenderingServer::get_singleton()->global_shader_parameter_set("grass_wind", Vector4(fallback_wind.x, fallback_wind.y, wind_response, 0.0f));
-	}
+	_publish_wind();
 	if (!ground_tint_enabled || !is_inside_tree()) {
 		return;
 	}
@@ -10038,6 +10054,7 @@ void GrassField3D::_set_season_height(float p_height) {
 	if (material.is_valid()) {
 		material->set_shader_parameter("season_height", season_height);
 	}
+	_motion_bump_tiles();
 	for (Ref<ShaderMaterial> m : { shell_material, ray_shell_material }) {
 		if (m.is_valid()) {
 			m->set_shader_parameter("season_height", season_height);
@@ -10125,13 +10142,14 @@ void GrassField3D::set_fallback_wind(const Vector2 &p_wind) {
 	if (material.is_valid()) {
 		material->set_shader_parameter("fallback_wind", fallback_wind);
 	}
-	ground_baked = false; // Republishes grass_wind for the other plants.
+	_publish_wind();
 }
 void GrassField3D::set_wind_response(float p_response) {
 	wind_response = MAX(p_response, 0.0f);
 	if (material.is_valid()) {
 		material->set_shader_parameter("wind_response", wind_response);
 	}
+	_publish_wind();
 }
 
 void GrassField3D::set_gpu_fill(bool p_enabled) {

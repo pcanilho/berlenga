@@ -357,7 +357,7 @@ public:
 		RID reflection_atlas;
 		uint64_t used_viewport_visibility_bits;
 		HashMap<RID, uint64_t> viewport_visibility_masks;
-		// Per viewport, where a sun's kept shadow layers measure the records' visibility ranges from (_shadow_record_eye()).
+		// Per viewport, where a sun's kept shadow layers measure distances to the camera from (shadow_record_eye).
 		HashMap<RID, Vector3> viewport_shadow_record_eyes;
 
 		SelfList<Instance>::List instances;
@@ -570,6 +570,17 @@ public:
 					// instance's vertex_motion_bound are sway instead (_shadow_caster_moving()).
 					singleton->_instance_queue_update(instance, false, false, singleton->_pose_sway(instance) ? UPDATE_CAUSE_POSE : UPDATE_CAUSE_ANY);
 				} break;
+				case Dependency::DEPENDENCY_CHANGED_MESH_VERTICES: {
+					// Kept shadows only, as below; whatever the instance's vertex_motion_bound, for that is its material's motion.
+					singleton->_instance_queue_update(instance, false, false);
+				} break;
+				case Dependency::DEPENDENCY_CHANGED_SHADOW_SHAPE: {
+					// Only kept shadows need telling: everything else reads the new values as it draws. A material's motion
+					// within the instance's vertex_motion_bound is sway (_shadow_caster_moving()).
+					if (instance->vertex_motion_bound < 0.0f) {
+						singleton->_instance_queue_update(instance, false, false);
+					}
+				} break;
 				case Dependency::DEPENDENCY_CHANGED_MESH:
 				case Dependency::DEPENDENCY_CHANGED_PARTICLES:
 				case Dependency::DEPENDENCY_CHANGED_MULTIMESH:
@@ -702,6 +713,7 @@ public:
 		HashSet<Instance *> lights;
 		bool can_cast_shadows;
 		bool material_is_animated;
+		bool shadow_follows_camera = false; // material_shadow_follows_camera() of any of its materials
 		uint32_t projector_count = 0;
 		uint32_t softshadow_count = 0;
 
@@ -1550,13 +1562,15 @@ public:
 	float _visibility_record_slack(const Instance *p_instance) const;
 	// A directional light's kept shadow layers draw a MultiMesh's records by their ranges from here: the camera where it
 	// last was SHADOW_RECORD_EYE_STEP away from it, so a still layer stays right and a page redraws once a step, only
-	// under the MultiMeshes with a range's edge among their records (_shadow_record_signature()).
+	// under the MultiMeshes with a range's edge among their records (_shadow_record_signature()) and the casters their
+	// material shapes by the camera's distance (_shadow_camera_signature()).
 	static constexpr float SHADOW_RECORD_EYE_STEP = 2.0f;
 	Vector3 shadow_record_eye;
 	uint32_t _shadow_record_signature(const InstanceVisibilityData &p_vis_data) const;
 	uint32_t _lamp_record_signature(const InstanceLightData *p_light) const;
 	bool _lamp_records_changed(const InstanceLightData *p_light, RID p_viewport) const;
 	void _lamp_records_drawn(InstanceLightData *p_light, RID p_viewport) const;
+	uint32_t _shadow_camera_signature(const Instance *p_instance, const AABB &p_aabb) const;
 
 	struct CullData {
 		Cull *cull = nullptr;

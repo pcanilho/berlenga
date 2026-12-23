@@ -594,6 +594,7 @@ RID RendererSceneCull::scenario_get_environment(RID p_scenario) {
 void RendererSceneCull::scenario_remove_viewport_visibility_mask(RID p_scenario, RID p_viewport) {
 	Scenario *scenario = scenario_owner.get_or_null(p_scenario);
 	ERR_FAIL_NULL(scenario);
+	scenario->viewport_shadow_record_eyes.erase(p_viewport);
 	if (!scenario->viewport_visibility_masks.has(p_viewport)) {
 		return;
 	}
@@ -601,7 +602,6 @@ void RendererSceneCull::scenario_remove_viewport_visibility_mask(RID p_scenario,
 	uint64_t mask = scenario->viewport_visibility_masks[p_viewport];
 	scenario->used_viewport_visibility_bits &= ~mask;
 	scenario->viewport_visibility_masks.erase(p_viewport);
-	scenario->viewport_shadow_record_eyes.erase(p_viewport);
 }
 
 void RendererSceneCull::scenario_add_viewport_visibility_mask(RID p_scenario, RID p_viewport) {
@@ -4482,6 +4482,29 @@ void RendererSceneCull::_lamp_records_drawn(InstanceLightData *p_light, RID p_vi
 	p_light->record_views[p_viewport] = { shadow_record_eye, visibility_record_ranges, _lamp_record_signature(p_light), frame };
 }
 
+// And where the main camera stands, for a caster its material shapes by the distance to it (a far plant shrinks and
+// drops out, the ones kept grow): its vertex_motion_bound tells the sway, not this. The held eye, in cells of at most a
+// tenth of the distance to the caster's box, for its parts lie at distances of their own (a block of plants the camera
+// stands in, or walks along). A bound of 0 says that nothing of the caster moves, whatever its material reads.
+uint32_t RendererSceneCull::_shadow_camera_signature(const Instance *p_instance, const AABB &p_aabb) const {
+	if (p_instance->vertex_motion_bound <= 0.0f || !static_cast<const InstanceGeometryData *>(p_instance->base_data)->shadow_follows_camera) {
+		return 0;
+	}
+	const real_t distance = shadow_record_eye.distance_to(shadow_record_eye.clamp(p_aabb.position, p_aabb.get_end()));
+	Vector3 eye = shadow_record_eye;
+	const real_t tenth = distance * real_t(0.1);
+	if (tenth > SHADOW_RECORD_EYE_STEP) {
+		real_t cell = SHADOW_RECORD_EYE_STEP;
+		while (cell * 2 <= tenth) {
+			cell *= 2;
+		}
+		eye = (eye / cell).floor() * cell;
+	}
+	uint32_t h = hash_murmur3_one_real(eye.x, 7);
+	h = hash_murmur3_one_real(eye.y, h);
+	return hash_murmur3_one_real(eye.z, h);
+}
+
 template <bool p_fade_check>
 int RendererSceneCull::_visibility_range_check(InstanceVisibilityData &r_vis_data, const Vector3 &p_camera_pos, uint64_t p_viewport_mask) {
 	float dist = p_camera_pos.distance_to(r_vis_data.position);
@@ -5100,8 +5123,10 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 									// so a page redraws when a still caster over it comes, goes or changes.
 									const uint32_t id_hash = hash_murmur3_one_64((uint64_t)idata.instance);
 									const uint32_t record_eye = idata.visibility_index == -1 ? 0 : _shadow_record_signature(cull_data.scenario->instance_visibility[idata.visibility_index]);
-									const uint64_t signature = (uint64_t(id_hash) << 32) | hash_murmur3_one_64(idata.instance->version, id_hash ^ record_eye);
-									cull_result.directional_shadows[j].cascade_still_casters[k].push_back({ idata.instance_geometry, _instance_bounds_aabb(cull_data.scenario->instance_aabbs[i]), signature });
+									const AABB bounds = _instance_bounds_aabb(cull_data.scenario->instance_aabbs[i]);
+									const uint32_t camera = _shadow_camera_signature(idata.instance, bounds);
+									const uint64_t signature = (uint64_t(id_hash) << 32) | hash_murmur3_one_64(idata.instance->version, id_hash ^ record_eye ^ camera);
+									cull_result.directional_shadows[j].cascade_still_casters[k].push_back({ idata.instance_geometry, bounds, signature });
 								}
 							} else if (cull_data.cull->shadows[j].cascades[k].masked) {
 								cull_result.directional_shadows[j].cascade_candidates[k].push_back({ idata.instance_geometry, _instance_bounds_aabb(cull_data.scenario->instance_aabbs[i]) });
@@ -5346,13 +5371,7 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 	// same conditions): the camera's raster views, not path traced, not reflection probes; under multiview on Mobile alone.
 	visibility_record_ranges = scene_render->supports_multimesh_record_ranges(p_camera_data->view_count) && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_visibility_range") && p_reflection_probe.is_null() && !scene_render->pathtracing_is_used(p_environment, p_viewport);
 
-	RENDER_TIMESTAMP("Update Visibility Dependencies");
-
-	if (scenario->instance_visibility.get_bin_count() > 0) {
-		if (!scenario->viewport_visibility_masks.has(p_viewport)) {
-			scenario_add_viewport_visibility_mask(scenario->self, p_viewport);
-		}
-
+	{
 		Vector3 *held = scenario->viewport_shadow_record_eyes.getptr(p_viewport);
 		if (!held) {
 			held = &scenario->viewport_shadow_record_eyes.insert(p_viewport, camera_position)->value;
@@ -5361,6 +5380,14 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 		}
 		shadow_record_eye = *held;
 		scene_render->set_shadow_record_eye(shadow_record_eye);
+	}
+
+	RENDER_TIMESTAMP("Update Visibility Dependencies");
+
+	if (scenario->instance_visibility.get_bin_count() > 0) {
+		if (!scenario->viewport_visibility_masks.has(p_viewport)) {
+			scenario_add_viewport_visibility_mask(scenario->self, p_viewport);
+		}
 
 		VisibilityCullData visibility_cull_data;
 		visibility_cull_data.scenario = scenario;
@@ -6427,6 +6454,7 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance) const {
 
 			bool can_cast_shadows = true;
 			bool is_animated = false;
+			bool follows_camera = false;
 
 			p_instance->instance_uniforms.materials_start();
 
@@ -6439,6 +6467,7 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance) const {
 					can_cast_shadows = false;
 				}
 				is_animated = RSG::material_storage->material_is_animated(p_instance->material_override);
+				follows_camera = RSG::material_storage->material_shadow_follows_camera(p_instance->material_override);
 				p_instance->instance_uniforms.materials_append(p_instance->material_override);
 			} else {
 				if (p_instance->base_type == RSE::INSTANCE_MESH) {
@@ -6459,6 +6488,7 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance) const {
 
 								if (RSG::material_storage->material_is_animated(mat)) {
 									is_animated = true;
+									follows_camera = follows_camera || RSG::material_storage->material_shadow_follows_camera(mat);
 								}
 
 								p_instance->instance_uniforms.materials_append(mat);
@@ -6490,6 +6520,7 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance) const {
 								}
 								if (RSG::material_storage->material_is_animated(mat)) {
 									is_animated = true;
+									follows_camera = follows_camera || RSG::material_storage->material_shadow_follows_camera(mat);
 								}
 
 								p_instance->instance_uniforms.materials_append(mat);
@@ -6528,6 +6559,7 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance) const {
 
 								if (RSG::material_storage->material_is_animated(mat)) {
 									is_animated = true;
+									follows_camera = follows_camera || RSG::material_storage->material_shadow_follows_camera(mat);
 								}
 
 								p_instance->instance_uniforms.materials_append(mat);
@@ -6546,6 +6578,7 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance) const {
 			if (p_instance->material_overlay.is_valid()) {
 				can_cast_shadows = can_cast_shadows && RSG::material_storage->material_casts_shadows(p_instance->material_overlay);
 				is_animated = is_animated || RSG::material_storage->material_is_animated(p_instance->material_overlay);
+				follows_camera = follows_camera || RSG::material_storage->material_shadow_follows_camera(p_instance->material_overlay);
 				p_instance->instance_uniforms.materials_append(p_instance->material_overlay);
 			}
 
@@ -6563,6 +6596,7 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance) const {
 			}
 
 			geom->material_is_animated = is_animated;
+			geom->shadow_follows_camera = follows_camera;
 			p_instance->pose_records = p_instance->base_type == RSE::INSTANCE_MULTIMESH && RSG::mesh_storage->multimesh_get_bones_per_instance(p_instance->base) > 1;
 
 			if (p_instance->instance_uniforms.materials_finish(p_instance->self)) {
@@ -6599,6 +6633,7 @@ static const char *_frame_cpu_instance_type_name(int p_type) {
 }
 
 void RendererSceneCull::update_dirty_instances() const {
+	RSG::material_storage->notify_shadow_shapes();
 	if (unlikely(FrameCpuStats::enabled())) {
 		FrameCpuStats::base_type_name = &_frame_cpu_instance_type_name;
 		// Frame CPU split (BERLENGA_FRAME_CPU_STATS): each instance's cost, by base type and owner node.

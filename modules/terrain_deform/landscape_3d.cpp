@@ -843,6 +843,16 @@ void Landscape3D::_release_chunk(int p_chunk) {
 	c.shade = PageShade();
 }
 
+// The material a ground instance draws with. TerrainMaterial3D eases its relief out with the main camera's distance, by
+// less than a pixel at a time, so a kept sun shadow stays right as the camera moves: a motion bound of 0 says so (a
+// caster whose vertex() reads the main camera is drawn again every frame otherwise). Any other shader is left unknown.
+static void _set_ground_material(RID p_instance, const Ref<Material> &p_material) {
+	RS *rs = RS::get_singleton();
+	rs->instance_geometry_set_material_override(p_instance, p_material.is_valid() ? p_material->get_rid() : RID());
+	const bool filtered = p_material.is_valid() && p_material->get_class_name() == StringName("TerrainMaterial3D");
+	rs->instance_geometry_set_motion_bound(p_instance, filtered ? 0.0f : -1.0f);
+}
+
 void Landscape3D::_ensure_instance(RID &r_instance, const Vector3 &p_corner) {
 	if (r_instance.is_valid() || !is_inside_tree() || get_world_3d().is_null()) {
 		return;
@@ -852,7 +862,7 @@ void Landscape3D::_ensure_instance(RID &r_instance, const Vector3 &p_corner) {
 	rs->instance_set_scenario(r_instance, get_world_3d()->get_scenario());
 	rs->instance_set_visible(r_instance, is_visible_in_tree());
 	rs->instance_set_transform(r_instance, get_global_transform() * Transform3D(Basis(), p_corner));
-	rs->instance_geometry_set_material_override(r_instance, material.is_valid() ? material->get_rid() : RID());
+	_set_ground_material(r_instance, material);
 	rs->instance_geometry_set_cast_shadows_setting(r_instance, cast_shadows ? RSE::SHADOW_CASTING_SETTING_ON : RSE::SHADOW_CASTING_SETTING_OFF);
 }
 
@@ -3401,10 +3411,9 @@ void Landscape3D::_update_transforms() {
 
 void Landscape3D::_apply_material() {
 	RS *rs = RS::get_singleton();
-	const RID mat = material.is_valid() ? material->get_rid() : RID();
 	for (Chunk &c : chunks) {
 		if (c.instance.is_valid()) {
-			rs->instance_geometry_set_material_override(c.instance, mat);
+			_set_ground_material(c.instance, material);
 			rs->instance_geometry_set_color_material(c.instance, RID());
 			c.shade.on = 0;
 			rs->instance_geometry_set_cast_shadows_setting(c.instance, cast_shadows ? RSE::SHADOW_CASTING_SETTING_ON : RSE::SHADOW_CASTING_SETTING_OFF);
@@ -3415,7 +3424,7 @@ void Landscape3D::_apply_material() {
 	}
 	for (KeyValue<uint32_t, TileDraw> &kv : tile_draws) {
 		if (kv.value.instance.is_valid()) {
-			rs->instance_geometry_set_material_override(kv.value.instance, mat);
+			_set_ground_material(kv.value.instance, material);
 			rs->instance_geometry_set_color_material(kv.value.instance, RID());
 			kv.value.shade.on = 0;
 			rs->instance_geometry_set_cast_shadows_setting(kv.value.instance, cast_shadows ? RSE::SHADOW_CASTING_SETTING_ON : RSE::SHADOW_CASTING_SETTING_OFF);

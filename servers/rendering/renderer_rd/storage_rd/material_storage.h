@@ -114,6 +114,13 @@ public:
 		virtual void set_code_rt(const String &p_code_rt) {}
 		virtual bool is_animated() const = 0;
 		virtual bool casts_shadows() const = 0;
+		// The uniforms that decide where a caster of this shader stands in a shadow map: those its vertex() reads if it
+		// moves vertices, and all it reads if it cuts pixels out.
+		HashSet<StringName> shadow_inputs;
+		// A caster shaped by where the main camera stands (thinned or grown with distance) moves with it.
+		bool shadow_follows_main_camera() const { return shadow_inputs.has(SNAME("MAIN_CAM_INV_VIEW_MATRIX")); }
+		// p_cuts_out: in the shadow passes too, so not BaseMaterial3D's camera cut-out (shader_discards_only_for_camera_cutout()).
+		void set_shadow_inputs(const ShaderCompiler::GeneratedCode &p_code, const String &p_source, bool p_moves_vertices, bool p_cuts_out);
 		virtual RenderingServerTypes::ShaderNativeSourceCode get_native_source_code() const = 0;
 		virtual Pair<ShaderRD *, RID> get_native_shader_and_version() const = 0;
 
@@ -579,6 +586,15 @@ public:
 
 	void _material_queue_update(Material *material, bool p_uniform, bool p_texture);
 	void _update_queued_materials();
+
+	// Parameters set since the last notify_shadow_shapes() that shape a caster (ShaderData::shadow_inputs), and the
+	// shaders reading each global one.
+	Mutex shadow_shape_mutex;
+	HashSet<RID> shadow_shape_materials;
+	HashSet<StringName> shadow_shape_globals;
+	HashMap<StringName, HashSet<RID>> shadow_global_shaders;
+	void _shadow_globals_update(RID p_shader, const ShaderData *p_data);
+	void _global_shadow_shape_changed(const StringName &p_name);
 	void _global_texture_mark_dirty(const StringName &p_name, GlobalShaderUniforms::Variable &r_variable);
 	void _apply_global_textures();
 
@@ -603,6 +619,8 @@ public:
 	virtual void material_set_render_priority(RID p_material, int priority) override;
 
 	virtual bool material_is_animated(RID p_material) override;
+	virtual bool material_shadow_follows_camera(RID p_material) override;
+	virtual void notify_shadow_shapes() override;
 	virtual bool material_casts_shadows(RID p_material) override;
 	virtual RSE::CullMode material_get_cull_mode(RID p_material) const override;
 
@@ -708,6 +726,25 @@ public:
 			}
 		}
 		return discards <= calls;
+	}
+
+	// Whether the camera cut-out leaves this shader's shadow alone, whatever else it cuts: every call of
+	// camera_cutout_discard() stands behind a !IN_SHADOW_PASS on its own line.
+	static bool shader_camera_cutout_skips_shadows(const String &p_code) {
+		static const char *call = "camera_cutout_discard(";
+		bool any = false;
+		for (int i = p_code.find(call); i >= 0; i = p_code.find(call, i + 1)) {
+			const int line = p_code.rfind_char('\n', i) + 1;
+			const String before = p_code.substr(line, i - line);
+			if (before.strip_edges() == "bool") {
+				continue; // Its definition.
+			}
+			if (!before.contains("if (!IN_SHADOW_PASS && ")) {
+				return false;
+			}
+			any = true;
+		}
+		return any;
 	}
 
 	// Whether the material's shader cuts itself round the player (BaseMaterial3D camera_cutout, or a shader that

@@ -10752,8 +10752,9 @@ void VegetationField3D::_motion_bound_step(double p_delta) {
 	}
 	motion_bound_clock = 0.5;
 	const float speed = VegetationMotionBound::wind_speed_bound();
-	if (speed != motion_bound_speed) {
+	if (speed != motion_bound_speed || VegetationMotionBound::wind_response() != motion_bound_response) {
 		motion_bound_speed = speed;
+		motion_bound_response = VegetationMotionBound::wind_response();
 		motion_offsets.clear();
 	}
 	for (int i = 0; i < get_child_count(true); i++) {

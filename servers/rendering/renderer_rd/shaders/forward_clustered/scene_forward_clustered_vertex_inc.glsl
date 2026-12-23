@@ -50,7 +50,9 @@ void vertex_shader(vec3 vertex_input,
 		in vec3 model_precision,
 #endif
 		out vec4 screen_pos) {
-	global_shadow_texel = scene_data.shadow_texel;
+	// Only where the GPU cull thins the records: a draw without a cull list (too light for a job, the cull off, its lists
+	// full) draws every one, and a material that widened them for the ones left out would cast several times the shadow.
+	global_shadow_texel = (sc_multimesh() && floatBitsToUint(instances.data[instance_index].compressed_aabb_position_pad.w) != 0u) ? scene_data.shadow_texel : 0.0;
 	vec4 instance_custom = vec4(0.0);
 #if defined(COLOR_USED)
 	color_interp = color_attrib;

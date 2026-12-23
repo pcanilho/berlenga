@@ -4771,9 +4771,38 @@ func _far_ring_checks() -> void:
 	# many blades in each.
 	var ratio := float(far) / maxf(near, 1)
 	_check("far rings: blades past the near tiles, thinning with the square of the distance", grass.get_ring_blade_count() > 1000 and bad == 0 and ratio > 0.7 and ratio < 1.4, [grass.get_ring_blade_count(), near, far, ratio, bad])
+	# Sealed ground (WorldGround.plant_share_at: a survey's roads and roofs) is bare in the rings as in the near tiles.
+	var sealed := GDScript.new()
+	sealed.source_code = "extends WorldGround\nvar x := 0.0\nfunc _plant_share_at(p: Vector3) -> float:\n\treturn 0.0 if p.x < x else 1.0\n"
+	sealed.reload()
+	var town: WorldGround = sealed.new()
+	town.x = c.x
+	WorldContracts.set_ground(town)
+	_fresh_rings()
+	var on_road := 0
+	var on_grass := 0
+	for ch in grass.get_children(true):
+		if ch is MultiMeshInstance3D and str(ch.name).begins_with("GrassRing"):
+			var mm: MultiMesh = ch.multimesh
+			for i in mm.instance_count:
+				if mm.get_instance_custom_data(i).r > 0.0:
+					var x: float = (ch.global_transform * mm.get_instance_transform(i).origin).x
+					on_road += 1 if x < c.x - 0.6 else 0
+					on_grass += 1 if x > c.x else 0
+	WorldContracts.set_ground(null)
+	_fresh_rings()
+	_check("far rings: none on sealed ground", on_road == 0 and on_grass > 500, [on_road, on_grass])
 	grass.far_rings = false
 	grass.update_at(cam.global_position)
 	_check("far rings off: none", grass.get_ring_blade_count() == 0 and grass.get_ring_tile_count() == 0, grass.get_ring_blade_count())
+	grass.far_rings = true
+	grass.update_at(cam.global_position)
+
+
+# Every ring tile built anew at once (a rebuild replaces them within a budget a frame).
+func _fresh_rings() -> void:
+	grass.far_rings = false
+	grass.update_at(cam.global_position)
 	grass.far_rings = true
 	grass.update_at(cam.global_position)
 

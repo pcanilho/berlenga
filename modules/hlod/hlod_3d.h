@@ -63,8 +63,10 @@ class HLOD3D : public Node3D {
 		GeometryInstance3D *node = nullptr;
 		Ref<Mesh> mesh;
 		LocalVector<Transform3D> xforms; // global, one per instance (a MultiMesh's records)
+		LocalVector<Color> colors; // one per instance: a MultiMesh's instance colours, else empty
 		AABB aabb; // global
 		bool cutout = false; // any surface alpha-tested or transparent: keeps its own shadow, no hull
+		bool casts = true; // throws a shadow (GeometryInstance3D.cast_shadow): its stand-in throws one only if it does
 		bool original = true; // one of the placed meshes, not a cell's stand-in
 		bool shared = false; // its mesh is placed many times (keep_instanced): left to the renderer's instancing at level 0
 		bool hull_only = false; // a finer cell's hull node: only hung on the coarser cell
@@ -72,6 +74,14 @@ class HLOD3D : public Node3D {
 		PackedVector3Array hull_vertices; // global: a finer cell's hulls, passed up the levels
 		PackedInt32Array hull_indices;
 	};
+	// What one stand-in of a cell holds: solid parts (their shadow may come from the hulls), parts with a cut-out or a
+	// shader of their own (they keep their own shadow, no hull), and parts of sources that throw no shadow.
+	enum PartGroup {
+		PART_OPAQUE,
+		PART_CUTOUT,
+		PART_UNSHADOWED,
+	};
+	static PartGroup _group_of(const Source &p_source) { return !p_source.casts ? PART_UNSHADOWED : (p_source.cutout ? PART_CUTOUT : PART_OPAQUE); }
 	struct Part {
 		// One material's triangles in a cell's frame.
 		Ref<Material> material;
@@ -86,19 +96,20 @@ class HLOD3D : public Node3D {
 		bool has_uv = true;
 		bool has_uv2 = true;
 		bool has_color = false;
-		bool cutout = false;
+		PartGroup group = PART_OPAQUE;
 	};
 	struct Cell {
 		Vector3 origin;
-		HashMap<Material *, int> part_of;
-		HashMap<Material *, int> cutout_part_of; // from cutout sources: all their surfaces keep their own shadow
+		HashMap<Material *, int> part_of; // of each group, by material
+		HashMap<Material *, int> cutout_part_of;
+		HashMap<Material *, int> unshadowed_part_of;
 		LocalVector<Part> parts;
 		PackedVector3Array hull_vertices;
 		PackedInt32Array hull_indices;
 		LocalVector<GeometryInstance3D *> children; // originals (level 0) or finer cells' nodes
 		// Sources to merge, appended only while the cell is built and freed after (one cell's geometry in memory at a
 		// time, as each HLOD actor is built from its own children alone).
-		LocalVector<Pair<const Source *, Transform3D>> pending;
+		LocalVector<Pair<const Source *, uint32_t>> pending; // the source and which of its instances
 		AABB aabb;
 		bool has_aabb = false;
 	};
@@ -115,8 +126,10 @@ class HLOD3D : public Node3D {
 	};
 	struct ImpostorCell {
 		int kind = -1;
+		bool casts = true;
 		Vector3 origin;
 		LocalVector<Transform3D> xforms; // global
+		LocalVector<Color> colors; // one per instance once any source has instance colours, else empty
 		LocalVector<GeometryInstance3D *> children;
 	};
 	// Runtime: the impostor nodes bake() made (or a loaded scene holds), swapped to their meshes while path traced.
@@ -130,6 +143,7 @@ class HLOD3D : public Node3D {
 	// Impostor nodes and the originals hung on them, set twice a second, never in the editor (scenes keep -1).
 	double motion_bound_clock = 0.0;
 	float motion_bound_speed = -1.0f;
+	float motion_bound_response = 1.0f;
 	bool motion_nodes_found = false;
 	LocalVector<ObjectID> motion_originals; // originals hung on impostor nodes whose bound was unknown (-1)
 	HashMap<ObjectID, float> motion_offsets; // by mesh, at motion_bound_speed
@@ -149,12 +163,12 @@ class HLOD3D : public Node3D {
 	static Ref<Material> _surface_material(GeometryInstance3D *p_node, const Ref<Mesh> &p_mesh, int p_surface);
 	static Array _simplify_part(const Part &p_part, real_t p_error, bool p_tangents);
 	static LocalVector<Array> _reduced_surfaces(const Ref<Mesh> &p_mesh, real_t p_error);
-	void _append(Cell &r_cell, const Source &p_source, const Transform3D &p_xform, HashMap<Mesh *, LocalVector<Array>> &r_arrays);
+	void _append(Cell &r_cell, const Source &p_source, uint32_t p_instance, HashMap<Mesh *, LocalVector<Array>> &r_arrays);
 	void _append_hull(Cell &r_cell, const Source &p_source, const Transform3D &p_xform, HashMap<Mesh *, Geometry3D::MeshData> &r_hulls);
-	Ref<ArrayMesh> _build(Cell &r_cell, bool p_cutout, real_t p_error, int64_t &r_triangles_in, int64_t &r_triangles_out, LocalVector<int> *r_made = nullptr);
+	Ref<ArrayMesh> _build(Cell &r_cell, PartGroup p_group, real_t p_error, int64_t &r_triangles_in, int64_t &r_triangles_out, LocalVector<int> *r_made = nullptr);
 	// A cell's stand-in: from bake_path when its inputs' hash matches the saved one, else built (and saved there).
-	Ref<ArrayMesh> _stand_in(Cell &r_cell, bool p_cutout, real_t p_error, const String &p_file, int64_t &r_triangles_in, int64_t &r_triangles_out, int &r_cached);
-	static uint64_t _parts_hash(const Cell &p_cell, bool p_cutout, real_t p_error);
+	Ref<ArrayMesh> _stand_in(Cell &r_cell, PartGroup p_group, real_t p_error, const String &p_file, int64_t &r_triangles_in, int64_t &r_triangles_out, int &r_cached);
+	static uint64_t _parts_hash(const Cell &p_cell, PartGroup p_group, real_t p_error);
 	void _save(const Ref<Resource> &p_res, const String &p_file, uint64_t p_hash);
 	Ref<Resource> _load(const String &p_file, uint64_t p_hash);
 	// Occluders per cell (Godot's occluder bake, per cell): the opaque surfaces of the originals at least

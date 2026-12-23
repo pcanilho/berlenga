@@ -93,6 +93,10 @@ public:
 	virtual void material_set_next_pass(RID p_material, RID p_next_material) = 0;
 
 	virtual bool material_is_animated(RID p_material) = 0;
+	// Whether a caster's shape depends on where the main camera stands (a plant thinned or grown with distance).
+	virtual bool material_shadow_follows_camera(RID p_material) { return false; }
+	// Tells the instances whose shadow a parameter set since the last call shapes (kept shadow layers draw them again).
+	virtual void notify_shadow_shapes() {}
 	virtual bool material_casts_shadows(RID p_material) = 0;
 	virtual RSE::CullMode material_get_cull_mode(RID p_material) const = 0;
 
