@@ -204,6 +204,7 @@ private:
 	// points past the valid ones take the last valid row's and column's.
 	void _add_edits(int p_gx0, int p_gz0, int p_step, int p_nx, int p_nz, float *p_buf, int p_stride) const;
 	float _edit_point(int p_x, int p_z) const; // the offset at a grid point (clamped to the valid ones)
+	float _edit_loose(int p_x, int p_z) const;
 	float _edit_at_local(real_t p_fx, real_t p_fz) const; // bilinear, grid units
 	Vector2 _marks_at_local(real_t p_fx, real_t p_fz) const; // (disturbed, scorch) 0..1, bilinear, grid units
 	float _source_point(int p_x, int p_z, float p_offset) const; // the source's height at a grid point
@@ -423,7 +424,7 @@ private:
 	bool have_camera = false;
 
 	// The stand's ground map (WorldStand worn trails and boar rooting) for TerrainMaterial3D: globals
-	// terrain_stand_map (RGBA8: r trail wear, g fresh rooting, b burn scars) and terrain_stand_rect, a STAND_SIZE
+	// terrain_stand_map (RGBA8: r trail wear, g fresh rooting, b burn scars, a soil turned by edits) and terrain_stand_rect, a STAND_SIZE
 	// square round the camera.
 	static constexpr int STAND_RES = 512;
 	static constexpr float BURN_YEARS = 10.0f; // the burn channel's span: 1 just burnt, near 0 this many years on
