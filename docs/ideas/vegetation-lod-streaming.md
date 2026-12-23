@@ -391,6 +391,11 @@ their flats lie inside the round, and to three at half the radius, as before.
 | Bamboo twig, leaves | 264, 132, then dropping leaves from 35 m | 264, 132 (0.8 mm), 33 (1.3 cm), then dropping leaves |
 | Bamboo stems | 35,584 | 35,584, 22,536 (1.3 mm), 16,146 (1 cm), 11,568 (3.4 cm) |
 
+Same meadow view after: the parts draw 0.9 M triangles (4.1 M before), all plants 3.9 M (8.2 M), in the same phase of
+the same frame. Bamboo crowns at 100% crop look the same; in a test scene they cover 1.9% less, since leaves of one branchlet share
+their wide ends, and are 1 to 3% brighter. Path traced pictures are bit for bit the same: the path tracer keeps the full
+mesh. The sun's shadows barely change (6.64 to 6.61 M): they take the shadow levels of section 7. No GPU time measured yet.
+
 ## References
 
 - Epic Games, "Instanced Static Mesh Component", Unreal Engine documentation (hierarchical instanced static meshes).
