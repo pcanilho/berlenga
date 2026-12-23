@@ -1261,6 +1261,7 @@ protected:
 		HashMap<const GeometryInstanceSurfaceDataCache *, uint32_t> forced_job;
 		uint32_t forced_commands = 0; // draw commands the forced jobs' elements still need (held back from the others)
 		bool element_multi_view = false;
+		bool list_blended = false; // _fill_instance_data() is filling the alpha list: its jobs keep record order
 		uint32_t job_view_capacity = 0;
 		uint32_t job_view_needed = 0;
 		uint32_t job_views_uploaded = 0;

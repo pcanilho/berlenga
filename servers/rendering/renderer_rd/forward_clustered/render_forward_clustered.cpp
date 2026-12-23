@@ -1482,6 +1482,7 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 		p_render_info[RSE::VIEWPORT_RENDER_INFO_OBJECTS_IN_FRAME] += element_total;
 	}
 
+	mm_cull.list_blended = p_render_list == RENDER_LIST_ALPHA;
 	uint32_t repeats = 0;
 	GeometryInstanceSurfaceDataCache *prev_surface = nullptr;
 	for (uint32_t i = 0; i < element_total; i++) {
@@ -4447,7 +4448,9 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 	// (multimesh_cull.glsl, MM_JOB_ORDERED), as the records draw with culling off. Its own job, so an opaque surface of
 	// the same instance keeps the cheaper unordered append (keyed apart by a constant over all 64 bits: the fields below
 	// already cover every bit).
-	const bool ordered = p_surface->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_ALPHA;
+	// Any surface of the alpha list counts, not only a blended material's: GeometryInstance3D.transparency and a
+	// visibility-range fade of the whole MultiMesh draw an opaque one there.
+	const bool ordered = c.list_blended || (p_surface->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_ALPHA);
 	// Surfaces sorted per LOD keep their own job: their bands start at their own distances. A paged surface's job is
 	// its own too (no occlusion, one band).
 	const uint64_t key = (uint64_t(uintptr_t(inst)) << 16) ^ uint64_t(c.view_id & 0x7FFF) ^ (occlusion ? 0x8000 : 0) ^ (bands > 1 ? (uint64_t(p_surface->surface_index + 1) << 56) : 0) ^ (p_paged ? (uint64_t(p_surface->surface_index + 1) << 40) ^ (uint64_t(1) << 63) : 0) ^ (ordered ? uint64_t(0x9E3779B97F4A7C15) : 0);
