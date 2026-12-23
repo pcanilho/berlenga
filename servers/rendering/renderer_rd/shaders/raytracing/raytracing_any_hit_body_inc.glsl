@@ -98,6 +98,9 @@
 	if (transmissive_shadow) {
 		// TRANSMISSION and BACKLIGHT, as BaseMaterial3D's Transmission and Back Lighting.
 		PathState shadow_ps = path_unpack(payload);
+		if (rt_is_thin_caster(entry_flags)) {
+			shadow_ps.packed_bounces_flags |= SHADOW_THIN_PASSED_FLAG;
+		}
 		shadow_ps.throughput *= rt_shadow_transmittance(hit_tint, shadow_transmission ? transmission : 0.0,
 				shadow_back_lighting ? backlight : vec3(0.0), specular, metallic);
 		if (ior >= 1.0 && shadow_transmission && rt_material_feature(RT_MATERIAL_FEATURE_REFRACTION) && !rt_front_face) {
@@ -141,6 +144,9 @@
 		// Glass and back-lit cloth or leaves: the light they let through, tinted (an even shadow, as
 		// transparent casters give).
 		PathState shadow_ps = path_unpack(payload);
+		if (rt_is_thin_caster(entry_flags)) {
+			shadow_ps.packed_bounces_flags |= SHADOW_THIN_PASSED_FLAG;
+		}
 		shadow_ps.throughput *= rt_material_shadow_transmittance(mat, hit_tint, hit_alpha, hit_layers, shadow_transmission, shadow_back_lighting);
 		if ((mat.flags & RT_MAT_FLAG_VOLUME) != 0u && rt_material_feature(RT_MATERIAL_FEATURE_REFRACTION) && !rt_triangle_front_facing(geom)) {
 			// Leaving a medium: the light was absorbed all the way from the shaded point (Beer-Lambert),

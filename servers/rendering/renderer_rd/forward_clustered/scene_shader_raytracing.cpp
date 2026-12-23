@@ -295,6 +295,11 @@ bool SceneShaderRaytracing::opaque_shadow_traversal() {
 	return enabled;
 }
 
+bool SceneShaderRaytracing::thin_casters_opaque() {
+	static const bool enabled = opaque_shadow_traversal() && float(GLOBAL_GET("rendering/pathtracing/thin_shadow_ray_share")) > 0.0f;
+	return enabled;
+}
+
 void SceneShaderRaytracing::ShaderData::set_code(const String &p_code) {
 	code = p_code;
 

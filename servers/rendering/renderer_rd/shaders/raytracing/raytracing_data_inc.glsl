@@ -124,6 +124,11 @@ struct InstanceMotionData {
 #define RT_BLEND_CLASS_OIT 3u
 #define RT_BLEND_CLASS_MUL 4u
 #define RT_BLEND_CLASS_PREMULT 5u
+// On an opaque surface, whose blend class is otherwise 0: a caster that passes only a small part of the light
+// (render_mode rt_thin_caster, or a BaseMaterial3D's dim back light). It keeps the opaque geometry flag; see
+// rt_thin_shadow_filters() in raytracing_common_inc.glsl.
+#define RT_BLEND_CLASS_THIN 6u
+#define rt_is_thin_caster(m_entry_flags) (((m_entry_flags) & (RT_MAT_FLAG_TRANSPARENT | RT_MAT_BLEND_CLASS_MASK)) == (RT_BLEND_CLASS_THIN << RT_MAT_BLEND_CLASS_SHIFT))
 // Godot diffuse mode (bits 28-29) and specular mode (bits 30-31), values GODOT_DIFFUSE_* / GODOT_SPECULAR_*.
 #define RT_MAT_DIFFUSE_MODE_SHIFT 28u
 #define RT_MAT_SPECULAR_MODE_SHIFT 30u
