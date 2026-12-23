@@ -1907,8 +1907,11 @@ Built: PollenCloud3D (pollen_cloud_3d.*), the landscape scale beside VegetationP
   the air round a camera in a June meadow with a sepia cast (landscape, 23 Nov).
 - Drawn: one PhysXFlow3D of its own, 0.5 m cells, smoke density 0.35, a little heavy (-0.03), slow fade (0.05),
   sulphur yellow, scattering albedo 0.85 (estimate), the weather's wind; sphere emitters with the wind's velocity.
+- What nobody sees isn't simulated (min_optical_depth 0.05): the sward's puffs reach 0.04 at a full release. Six of
+  them round a camera on dark ground against the sun moved the picture by 3 levels of 255 at most, while in a July
+  landscape the grid took milliseconds of GPU time. Conifer clouds (about 1.7 at a full release) are drawn as before.
 - Check: vegetation --test "pollen clouds" (10 crowns shed in dry wind, none damp, calm or in winter; nearest first).
-  Grass bench --pollen-cloud --day=165 sheds from 6 sward points with Flow running; the Flow gas is too slow on the
+  Grass bench --pollen-cloud --day=165 sheds from 6 sward points (min_optical_depth 0 there); the Flow gas is too slow on the
   cloud's software renderer to judge the look (50 frames at 640x360 take ten minutes): look shot on the PC queue.
 
 ## Turf overhangs on cut banks (round 7, third pick)

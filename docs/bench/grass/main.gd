@@ -3641,6 +3641,7 @@ func _pollen_cloud_view() -> void:
 	WorldContracts.set_weather(w)
 	var pc := PollenCloud3D.new()
 	pc.name = "PollenCloud"
+	pc.min_optical_depth = 0.0 # the sward alone is too thin to see: run its grid all the same
 	add_child(pc)
 	pc.update_sources()
 	print("GRASS_POLLEN release %.2f grass sources %d conifer %d flow %s" % [pc.get_release(), pc.get_grass_sources(), pc.get_conifer_sources(), str(pc.has_flow())])

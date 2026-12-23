@@ -1901,6 +1901,16 @@ func _pollen_cloud_check() -> void:
 		pc.update_sources()
 		res.append([case, pc.get_conifer_sources(), snappedf(pc.get_release(), 0.01)])
 	var srcs: Array = pc.get_sources()
+	# A release too thin to see runs no Flow grid.
+	w.day = 150
+	var pc2 := PollenCloud3D.new()
+	pc2.max_grass_sources = 0
+	pc2.min_optical_depth = 100.0
+	add_child(pc2)
+	pc2.update_sources()
+	var thin: bool = pc2.get_conifer_sources() > 0 and not pc2.has_flow()
+	pc2.free()
+	w.day = 20
 	pc.update_sources()
 	var near_first := true
 	var eye := get_viewport().get_camera_3d().global_position if get_viewport().get_camera_3d() else Vector3.ZERO
@@ -1911,8 +1921,8 @@ func _pollen_cloud_check() -> void:
 		last = dd
 	_check("pollen clouds: dry windy air in flower sheds from the nearest conifer crowns; damp, calm or out of season none",
 			rf[0] > 0.99 and rf[1] == 0.0 and rf[2] == 0.0 and rf[3] < 0.05 and rf[4] == 0.0 and rf[5] > 0.99 and rf[6] == 0.0
-			and res[0][1] > 0 and res[1][1] == 0 and res[2][1] == 0 and res[3][1] == 0 and near_first and srcs.is_empty(),
-			[rf, res, near_first])
+			and res[0][1] > 0 and res[1][1] == 0 and res[2][1] == 0 and res[3][1] == 0 and near_first and srcs.is_empty() and thin,
+			[rf, res, near_first, thin])
 	pc.free()
 	f.free()
 	WorldContracts.clear_overrides()
