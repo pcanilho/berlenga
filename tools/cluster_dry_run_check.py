@@ -4,7 +4,7 @@
 
 Usage: cluster_dry_run_check.py STILL_LOG SWAY_LOG
 
-STILL_LOG: docs/bench/cluster_lod with --still --meshes=24 --fly, a 1 MB level pool, quantized positions and
+STILL_LOG: docs/bench/cluster_lod with --still --meshes=24 --fly, a 1 MB level pool, quantized positions, released mesh buffers and
 BERLENGA_PAGE_CLAS_RECORDS_VERIFY=1. SWAY_LOG: the same bench without --still, on a 16 MB page pool. Prints one line of figures, then one
 line per failed rule; exits 1 when any rule fails.
 """
@@ -24,6 +24,7 @@ def main():
     levels = rows(still, "RT_STATIC_PAGES")
     pages = rows(still, "GEOMETRY_STREAMING")
     verify = rows(still, "PAGE_CLAS_RECORDS_VERIFY")
+    buffers = rows(still, "MESH_BUFFER_STATS")
     hits = rows(sway, "GEOMETRY_HIT_STATS")
     sway_pages = rows(sway, "GEOMETRY_STREAMING")
     failed = []
@@ -39,6 +40,7 @@ def main():
     rule(last.get("level_pool_evictions", 0) > 0, "the 1 MB level pool evicts")
     rule(pages and pages[-1].get("resident", 0) > 0, "pages are resident")
     rule(sway_pages and sway_pages[-1].get("evictions", 0) > 0, "the 16 MB page pool evicts")
+    rule(buffers and buffers[-1].get("released", 0) > 0, "mesh buffers that only pages stand for are released")
     records = sum(v.get("records", 0) for v in verify)
     positions = sum(v.get("positions", 0) for v in verify)
     wrong = sum(v.get("record_mismatches", 0) + v.get("position_mismatches", 0) for v in verify)

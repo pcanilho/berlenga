@@ -26,7 +26,7 @@ description: "Download Berlenga, turn on path tracing and find the settings."
 
 Game code can be written in C++ ([godot-cpp](https://github.com/godotengine/godot-cpp)) or Rust ([godot-rust](https://godot-rust.github.io)) as a GDExtension, with every Berlenga class available.
 
-- **API files**: `extension_api.json`, `gdextension_interface.json` and `gdextension_interface.h`, from the same build as the editor. Each release has them as `berlenga-gdextension-api-<build>.zip` ([Download](#download)), or the editor writes them into the current folder:
+- **API files**: `extension_api.json`, `gdextension_interface.json` and `gdextension_interface.h`, from the same build as the editor. Each release has them as `berlenga-gdextension-api-<version>.zip` ([Download](#download)), or the editor writes them into the current folder:
 
   ```sh
   godot --headless --dump-extension-api \

@@ -2510,3 +2510,41 @@ two, then falls. Same asset, same seeds.
 Hits: every physics step each contact body near the edge's box tested every icicle on the edge. The icicles are now
 indexed in runs of 16 neighbours, each with its own box (axis swing and thickest radius included), and a body tests
 only the runs it is in. No change in what breaks. Getters: get_debris_pending(), get_hit_checks().
+
+### Edges between cells (22 Dec 2026)
+
+A crater blown in a pack (Landscape3D run-time edits, docs/ideas/landscape-runtime-edits.md) drew its bare ground
+with the snow cover's cells' stairs. The pack was cleared cell by cell, and the materials read the depth map with a
+cubic B-spline and take the covered share as tanh of the depth over about a centimetre: across a step from 0.6 m to
+nothing the share stayed full out to the filter's tail, 1.7 cells into the bare cells, where its support is square.
+
+What is known about sub-cell edges:
+- Thresholding a filtered field, not filtering a thresholded one: Green (2007, Valve, SIGGRAPH course) magnifies a
+  low resolution distance field with bilinear filtering and an alpha test, straight edges at any zoom; the distance
+  field is built from a higher resolution mask. The edge's position is information a binary cell mask has lost.
+- Call of Duty's terrain (SIGGRAPH Advances 2023) blends layers by a threshold on a coarse weight with a reveal map
+  for its sub-cell shape. Ghost of Yotei (2025) and Ghost of Tsushima draw snow as a tessellated deformable layer;
+  their public notes do not describe the coverage edge.
+
+Measured first (a 40-cell grid, a circle of 11 cells; peak to peak of the reconstructed edge's radius): a binary mask
+read at any threshold 0.60 cells, the same signed (bare cells minus the pack nearby) 0.60, a true signed distance
+under 0.03. So the depth's sign alone does not help: the edge needs the distance.
+
+Built: SnowCover3D keeps per cell the signed distance (cells, + on the pack's side, within 3) to the edge of ground
+an edit bared, found as Green does from the criterion sampled finer than the cells: the edit layer's change,
+bilinear between cell centres at 8 x 8 points a cell, its zero crossings along each sample row and column. Ground
+dug lower than 1 mm has lost its pack; spoil over 5 mm hides it (light reaches 1 to 4 mm into soil, Tester and
+Morris 1987). The distance is smoothed with the B-spline's weights (1/6, 4/6, 1/6): at the ejecta's thin outer
+reach the edit layer's own 1 m lattice put kinks into the edge, and a distance field, linear across the edge, keeps
+its place under that smoothing (the raw criterion, steep inside and flat outside, was dragged a cell outward). The
+maps then draw, within a cell of the edge on the pack's side and within 3 on the bare side, the deepest pack nearby
+times the distance (negative on the bare side), so the cubic reconstruction crosses zero on the edge. Every reader
+takes the positive part; get_surface_depth_at reads the same drawn depth. Snow fallen since on the bared side, or
+the pack's melt-out, leaves an edge that no longer parts pack from bare ground, and the depth is the cell's own.
+
+Measured (crater of 5 m on 0.5 m cells, the edge's radius over 360 degrees from the uploaded map): before, the cell
+teeth; signed distance alone 0.34 m peak to peak in short regular lobes (the 1 m lattice at 1 mm); with the spoil
+threshold and smoothing 0.22 m peak to peak in long gentle swells, mean at 10.9 m for the ejecta's end at 10.75 m.
+
+Not covered: edges with no finer source than the cells (a melt-out along a shadow line held per cell) keep the
+cubic reconstruction of the cells; the world tier (16 m cells) does not take edits.

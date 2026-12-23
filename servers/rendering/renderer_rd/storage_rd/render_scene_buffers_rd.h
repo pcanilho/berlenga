@@ -169,6 +169,7 @@ private:
 		// Cache the data used to create our texture
 		RD::TextureFormat format;
 		bool is_unique; // If marked as unique, we return it into our pool
+		bool is_view = false; // Shares another named texture's data (create_texture_view()).
 
 		// Our texture objects, slices are lazy (i.e. only created when requested).
 		RID texture;
