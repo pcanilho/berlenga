@@ -59,6 +59,12 @@
 				Where lane [param lane]'s wheel path on [param side] (-1 or +1) runs at [param x] along the road: the bottom of its rut, the sideways wander included. Traffic's marks and fatigue cracks gather there ([GroundDecalScatter3D]).
 			</description>
 		</method>
+		<method name="is_building" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Whether the surface is still to be built, or is being built (see [member background_build]).
+			</description>
+		</method>
 		<method name="is_inlet_at" qualifiers="const">
 			<return type="bool" />
 			<param index="0" name="world_position" type="Vector3" />
@@ -82,6 +88,9 @@
 		</method>
 	</methods>
 	<members>
+		<member name="background_build" type="bool" setter="set_background_build" getter="is_background_build" default="false">
+			When enabled, the surface is made on a worker thread and arrives some frames later, so a long street costs the main thread next to nothing. Until then the road keeps the surface it had, or none after it was added to the tree: use it for streets built ahead, out of sight, and wait for [signal built] or [method is_building]. The collider is still made on the main thread. A property changed meanwhile waits for the build in progress.
+		</member>
 		<member name="cell" type="float" setter="set_cell" getter="get_cell" default="0.08">
 			The mesh grid's spacing (metres). The ruts and hollows are geometry at this scale; finer texture belongs in the material.
 		</member>
@@ -158,6 +167,13 @@
 			The road's width kerb to kerb (metres).
 		</member>
 	</members>
+	<signals>
+		<signal name="built">
+			<description>
+				Emitted when the road has a new surface.
+			</description>
+		</signal>
+	</signals>
 	<constants>
 		<constant name="ROUGHNESS_A" value="0" enum="RoughnessClass">
 			ISO 8608 class A, very good: Gd(n0) = 16e-6 m³.
