@@ -313,6 +313,12 @@ its shape there and is lower. Raster, shadows and the path tracer's captures sha
 surfaces are captured again as the eye moves near them (`get_fade_stamp()`). Only shaders that declare
 `displacement_max` have it, and not orthogonal views. Feet still sink by the relief's height at most.
 
+The bound holds at the vertices. A surface that is not diced (over the triangle budget, or not eligible) keeps its full
+relief on corners half a metre or more away, and a long triangle between them can still pass over an eye lying on the
+ground. Kept shadow maps: a material counts as following the camera when its own vertex code reads the main camera, as
+TerrainMaterial3D's does; one that only declares `displacement_max` can keep the shadow of relief from an earlier eye
+position until its shadow is next drawn.
+
 Check: docs/bench/dice `--coarse --bound --over=0.15`, the eye 10 cm under the relief's tops, raster and `--pt`: exits 1
 when the sky shows along the frame's lower edge. In the Precheck.
 
