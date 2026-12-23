@@ -278,6 +278,7 @@ private:
 			RID material;
 
 			uint32_t rt_invalidation_counter = 0; // Bump on geometry changes for RT cache invalidation.
+			uint32_t rt_content_counter = 0; // rt_invalidation_counter at the last change other than moved vertices.
 
 			// Meshlets for the mesh shading raster path, built on a worker after the surface is added
 			// (docs/ideas/raster-mesh-shader-clusters.md). meshlet_lods[0] is the full index buffer, then one
@@ -318,6 +319,7 @@ private:
 		uint32_t surface_count = 0;
 
 		bool has_bone_weights = false;
+		bool has_moving_vertices = false; // Any surface _surface_moves().
 
 		AABB aabb;
 		AABB custom_aabb;
@@ -406,6 +408,19 @@ private:
 	static void _meshlets_build_job(void *p_job);
 
 	uint32_t _next_rt_invalidation_counter() { return uint32_t(rt_invalidation_version.increment()); }
+	void _surface_rt_invalidate(Mesh::Surface *p_surface, bool p_moved_only = false) {
+		p_surface->rt_invalidation_counter = _next_rt_invalidation_counter();
+		if (!p_moved_only) {
+			p_surface->rt_content_counter = p_surface->rt_invalidation_counter;
+		}
+	}
+
+	// A surface whose vertices the CPU moves (cloth, soft bodies: ARRAY_FLAG_USE_DYNAMIC_UPDATE). Its instances get
+	// vertex buffers of their own, as skinned ones do, which keep the positions drawn before: motion vectors in both
+	// renderers, and an acceleration structure that is refitted instead of built anew.
+	static bool _surface_moves(uint64_t p_format) {
+		return (p_format & RSE::ARRAY_FLAG_USE_DYNAMIC_UPDATE) && (p_format & RSE::ARRAY_FORMAT_VERTEX) && !(p_format & (RSE::ARRAY_FLAG_USE_2D_VERTICES | RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES));
+	}
 
 	/* Mesh Instance API */
 
@@ -1179,6 +1194,12 @@ public:
 	_FORCE_INLINE_ uint32_t mesh_surface_get_rt_invalidation_counter(void *p_surface) const {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
 		return s->rt_invalidation_counter;
+	}
+
+	// The same without moved vertices, for what reads them from a mesh instance's own buffers.
+	_FORCE_INLINE_ uint32_t mesh_surface_get_rt_content_counter(void *p_surface) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		return s->rt_content_counter;
 	}
 
 	// Advances whenever any mesh surface's rt_invalidation_counter is assigned.

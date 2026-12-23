@@ -33,6 +33,7 @@
 #include "../cloth/xpbd_cloth_solver.h"
 
 #include "scene/3d/visual_instance_3d.h"
+#include "servers/rendering/rendering_server_types.h"
 
 #include "../cloth/cloth_wetness.h" // not Flow's: builds without flow_sdk need it too
 #ifdef GODOT_PHYSX_FLOW
@@ -143,6 +144,7 @@ private:
 	PackedVector3Array render_normals;
 	PackedVector2Array render_uvs;
 	PackedInt32Array render_indices;
+	RenderingServerTypes::SurfaceData drawn; // what the mesh holds
 
 	RID collision_sphere; // PhysicsServer sphere shape reused for the collision pass
 
@@ -155,6 +157,8 @@ private:
 	void _collide();
 	LocalVector<Vector3> pre_step_positions; // world, before the solver step, for swept collision
 	void _update_mesh(); // CPU: from the solver
+	void _draw_mesh(const Array &p_arrays);
+	void _clear_mesh();
 	bool _fill_uvs(int p_count);
 	void _update_gpu_mesh(); // GPU: from the server readback
 	Vector3 _sample_wind(double p_delta);
