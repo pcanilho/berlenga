@@ -439,6 +439,9 @@ Ours:
   written. The guides always solve in full and a follower's place comes from its guides alone, so the
   motion is the same at any count and a returning strand is where it would have been. A returning
   strand has no motion vector for one frame.
+  The size is that of the viewport that shows the hair largest, in the pixels it is shown at (the window's content
+  scale included); hair beside or behind the camera counts as if at the view's corner. With `simulating` off no more
+  steps follow the cameras, so the last one draws every strand (`docs/bench/hair_lod --rules` checks all of this).
 - **Opacity maps**: no more cells across than the hair has pixels (32 to 256).
 - **Render mesh**: also made with a quarter of the slots, a sixteenth and so on, and the smallest that
   holds the strands is drawn. The path tracer takes its strand count from these meshes, so its
