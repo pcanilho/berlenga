@@ -1468,14 +1468,23 @@ float PhysXFlow3D::puff_floor(const Vector3 &p_position) {
 	}
 #endif
 	PhysicsDirectSpaceState3D *space = get_world_3d().is_valid() ? get_world_3d()->get_direct_space_state() : nullptr;
-	if (space != nullptr) {
+	// As for Flow's grid: every body with collide_with_bodies, only the still ones (the ground) for terrain_floor alone.
+	if (space != nullptr && (collide_with_bodies || terrain_floor)) {
 		PhysicsDirectSpaceState3D::RayParameters ray;
 		ray.from = p_position + Vector3(0, 0.25f, 0);
 		ray.to = p_position - Vector3(0, 200.0f, 0);
 		ray.collision_mask = collision_mask;
-		PhysicsDirectSpaceState3D::RayResult hit;
-		if (space->intersect_ray(ray, hit)) {
+		for (int tries = 0; tries < 6; tries++) {
+			PhysicsDirectSpaceState3D::RayResult hit;
+			if (!space->intersect_ray(ray, hit)) {
+				break;
+			}
+			if (!collide_with_bodies && PhysicsServer3D::get_singleton()->body_get_mode(hit.rid) != PhysicsServer3D::BODY_MODE_STATIC) {
+				ray.exclude.insert(hit.rid);
+				continue;
+			}
 			h = MAX(h, (float)hit.position.y);
+			break;
 		}
 	}
 	puff_floors.insert(key, h);
@@ -1515,6 +1524,12 @@ void PhysXFlow3D::_step_puffs(double p_delta) {
 	look.strength = scattering_strength;
 	look.cast_shadows = cast_shadows;
 	const Camera3D *camera = get_viewport() ? get_viewport()->get_camera_3d() : nullptr;
+#ifdef TOOLS_ENABLED
+	if (Engine::get_singleton()->is_editor_hint() && EditorInterface::get_singleton() != nullptr) {
+		const SubViewport *view = EditorInterface::get_singleton()->get_editor_viewport_3d(0);
+		camera = view != nullptr ? view->get_camera_3d() : camera;
+	}
+#endif
 	puffs->draw(this, look, camera ? camera->get_global_position() : draw_center);
 }
 
