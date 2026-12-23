@@ -2595,7 +2595,7 @@ void SkyRD::_reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky 
 	}
 
 	// rendering/environment/sky/skip_hidden: what last frame's opaque surfaces hid is drawn every 21st frame only. All
-	// of it together, not a share each frame: the pass lasts as long as its longest ray (docs/ideas/clouds.md, Nsight),
+	// of it together (counted in this view's own frames: one drawn every third frame must not miss its turns), not a share each frame: the pass lasts as long as its longest ray (docs/ideas/clouds.md, Nsight),
 	// so a few hidden rays would cost as much as all. 21 shares no factor with the block's 16 or 64 frames, so every
 	// pixel still gets its turn. 16x16 settled has turns of its own.
 	// While the view turns, the resolve reads the history between its pixels every frame, which softens it a little each
@@ -2608,12 +2608,18 @@ void SkyRD::_reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky 
 		hidden_every = MAX(Math::abs(pixels), roll) > 0.1 ? 5 : 21;
 	}
 	const bool mask_on = !tiled && _skip_hidden_enabled() && sky_hidden_mask.pipeline.is_valid();
-	const bool skip_hidden = mask_on && sky_scene_state.ubo.frame_number % hidden_every != 0 && state->valid && state->mask_frame != 0 && state->mask_frame + 1 == state->frame && p_render_buffers->has_texture(RB_SCOPE_SKY, state->mask_index ? RB_HIDDEN_MASK_1 : RB_HIDDEN_MASK_0);
+	const bool skip_hidden = mask_on && state->frame % hidden_every != 0 && state->valid && state->mask_frame != 0 && state->mask_frame + 1 == state->frame && p_render_buffers->has_texture(RB_SCOPE_SKY, state->mask_index ? RB_HIDDEN_MASK_1 : RB_HIDDEN_MASK_0);
 	const bool gaps = tiled || skip_hidden; // some of the pass's pixels are not drawn
+	// The quarter resolution pass has no history to rescale to this frame's pre-exposure: while auto exposure moves it (by
+	// 0.5%, under one 8 bit step), it is drawn whole, or a part just revealed would show the air at the old brightness.
+	const bool skip_hidden_quarter = skip_hidden && Math::abs(p_luminance_multiplier - state->quarter_luminance) <= 0.005f * state->quarter_luminance;
+	if (!skip_hidden_quarter) {
+		state->quarter_luminance = p_luminance_multiplier;
+	}
 	if (gaps) {
 		// What sky.glsl's discard reads: whose turn it is, and last frame's view to tell the tiles it saw.
 		SkySceneState::UBO &u = sky_scene_state.ubo;
-		u.reproject_tile = tiled ? (tile_turn | 16u | (state->valid ? 32u : 0u)) : 64u;
+		u.reproject_tile = tiled ? (tile_turn | 16u | (state->valid ? 32u : 0u)) : (64u | (skip_hidden_quarter ? 128u : 0u));
 		u.hidden_mask_scale[0] = float(p_sky->screen_size.x) / HIDDEN_MASK_BLOCK;
 		u.hidden_mask_scale[1] = float(p_sky->screen_size.y) / HIDDEN_MASK_BLOCK;
 		const Basis to_prev = state->valid ? state->prev_orientation.inverse() * p_orientation : Basis();
@@ -2635,7 +2641,7 @@ void SkyRD::_reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky 
 
 	if (p_shader_data->uses_quarter_res) {
 		// It has no history: what it leaves out keeps the last full frame's colour, at most 20 frames old (4 in a turn).
-		_draw_quarter_res(p_render_buffers, p_sky, p_shader_data, p_material, p_time, p_projection, p_orientation, p_luminance_multiplier, p_brightness_multiplier, p_mode, skip_hidden);
+		_draw_quarter_res(p_render_buffers, p_sky, p_shader_data, p_material, p_time, p_projection, p_orientation, p_luminance_multiplier, p_brightness_multiplier, p_mode, skip_hidden_quarter);
 	}
 	RENDER_TIMESTAMP("Sky Half Res (Reprojected)");
 
@@ -2700,6 +2706,7 @@ void SkyRD::_reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky 
 		mask.size[0] = p_sky->screen_size.x;
 		mask.size[1] = p_sky->screen_size.y;
 		mask.history_valid = state->valid ? 1u : 0u;
+		state->mask_spread = 4 * divisor; // the reach of the resolve's clamp, in the mask's blocks
 		state->mask_wanted = state->frame;
 	}
 	pc.size[0] = size.x;
@@ -2859,7 +2866,7 @@ void SkyRD::update_hidden_mask(Ref<RenderSceneBuffersRD> p_render_buffers, RID p
 	for (uint32_t step = 0; step < 2; step++) {
 		const RD::Uniform u_source(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ nearest, step == 0 ? p_depth : find }));
 		const RD::Uniform u_dest(RD::UNIFORM_TYPE_IMAGE, 2, step == 0 ? find : masks[next]);
-		pc.spread = step;
+		pc.spread = step * state->mask_spread;
 		RD::ComputeListID list = rd->compute_list_begin();
 		rd->compute_list_bind_compute_pipeline(list, sky_hidden_mask.pipeline);
 		rd->compute_list_bind_uniform_set(list, cache->get_cache(sky_hidden_mask.shader_rd, 0, u_source, u_prev, u_dest), 0);

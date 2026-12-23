@@ -397,8 +397,13 @@ void main() {
 	// rendering/environment/sky/skip_hidden: where last frame's opaque surfaces hid the sky, with none of it near, and
 	// the history there has had all its samples, it is kept (cleared here as above). Every 21st frame (every 5th in a turn) draws
 	// all of it (sky.cpp), so the history is never missing where something moves aside, only older, and then bounded by the first
-	// samples drawn there. The quarter resolution pass leaves out the same. Whole 2 x 2 quads, so what is drawn has its derivatives.
-	if ((sky_scene_data.reproject_tile & 64u) != 0u) {
+	// samples drawn there. The quarter resolution pass leaves out the same, but not while the exposure moves. Whole 2 x 2 quads, so what is drawn has its derivatives.
+#ifdef USE_QUARTER_RES_PASS
+	const uint skip_hidden = 128u;
+#else
+	const uint skip_hidden = 64u;
+#endif
+	if ((sky_scene_data.reproject_tile & skip_hidden) != 0u) {
 		vec2 to_ndc = fwidth(uv_interp);
 		vec2 center = uv_interp + (vec2((ivec2(gl_FragCoord.xy) >> 1) * 2 + 1) - gl_FragCoord.xy) * to_ndc;
 		vec3 qv = vec3((center.x + params.projection.x) / params.projection.y, (center.y + params.projection.z) / params.projection.w, -1.0);

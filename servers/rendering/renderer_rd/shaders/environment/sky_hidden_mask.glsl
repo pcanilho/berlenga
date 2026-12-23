@@ -7,7 +7,7 @@
 // Which blocks of the screen no sky pixel is near (SkyRD::update_hidden_mask, rendering/environment/sky/skip_hidden),
 // for next frame's reprojected half resolution pass: sky.glsl keeps those as they are on most frames. Two steps of one shader.
 // find: a block shows sky where the opaque depth of any of its pixels is still the far plane (reverse Z: 0).
-// spread: the block or one within SPREAD of it shows sky; and how long the block's direction has been on screen,
+// spread: the block or one within params.spread of it shows sky; and how long the block's direction has been on screen,
 // carried by last frame's camera as sky_reproject.glsl carries the colour, so a block is only skipped once its
 // history holds as many samples as it ever would.
 
@@ -23,14 +23,13 @@ layout(push_constant, std430) uniform Params {
 	vec4 prev_projection;
 	ivec2 size; // the screen's, in pixels
 	ivec2 mask_size;
-	uint spread; // 0: find, 1: spread
+	uint spread; // 0: find; else the spread step's reach in blocks
 	uint history_valid;
 	ivec2 source_size; // the part of the source the frame was drawn in: the screen's size, less under dynamic resolution
 }
 params;
 
 #define BLOCK 8
-#define SPREAD 4
 
 void main() {
 	ivec2 b = ivec2(gl_GlobalInvocationID.xy);
@@ -56,8 +55,9 @@ void main() {
 	}
 
 	float near = 0.0;
-	for (int y = -SPREAD; y <= SPREAD; y++) {
-		for (int x = -SPREAD; x <= SPREAD; x++) {
+	int reach = int(params.spread);
+	for (int y = -reach; y <= reach; y++) {
+		for (int x = -reach; x <= reach; x++) {
 			near = max(near, texelFetch(source, clamp(b + ivec2(x, y), ivec2(0), params.mask_size - 1), 0).r);
 		}
 	}
