@@ -2510,6 +2510,8 @@ void MeshStorage::mesh_set_cluster_lod(RID p_mesh, bool p_enable) {
 		Mesh::Surface *s = mesh->surfaces[i];
 		if (s->cluster_dag || s->cluster_build) {
 			_surface_free_clusters(*s, true);
+			// The path tracer may hold levels of it, over index buffers that just went.
+			s->rt_invalidation_counter = _next_rt_invalidation_counter();
 		}
 	}
 }
@@ -2531,6 +2533,8 @@ void MeshStorage::mesh_set_cluster_foliage(RID p_mesh, bool p_enable) {
 			memdelete(s->cluster_pages);
 			s->cluster_pages = nullptr;
 			_surface_drop_streaming(*s);
+			// The path tracer may hold levels traced from those pages.
+			s->rt_invalidation_counter = _next_rt_invalidation_counter();
 		}
 		for (ClusterBuild *build : cluster_builds) {
 			if (s->cluster_pages_build && build->id == s->cluster_pages_build) {
