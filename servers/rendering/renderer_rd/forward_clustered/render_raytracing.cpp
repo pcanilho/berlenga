@@ -1254,6 +1254,11 @@ bool RenderRaytracing::path_core_wanted(uint32_t p_rt_flags) {
 	return (p_rt_flags & excluded) == 0 && !orca_wanted(p_rt_flags) && (path_core == 1 || path_core == 2);
 }
 
+bool RenderRaytracing::light_grid_wanted() {
+	return GLOBAL_GET_CACHED(bool, "rendering/pathtracing/transparent_lighting/enabled") &&
+			GLOBAL_GET_CACHED(int, "rendering/pathtracing/max_transparency_layers") == 0;
+}
+
 uint32_t RenderRaytracing::path_pool_paths() {
 	static const uint32_t paths = [] {
 		const int64_t value = OS::get_singleton()->get_environment("BERLENGA_PT_PATH_POOL").strip_edges().to_int();
@@ -15940,10 +15945,11 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		// holds last frame's, blended in where it is valid.
 		{
 			// Only for the raster transparent pass: with traced transparency (max_transparency_layers > 0) nothing reads it.
-			bool active = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/transparent_lighting/enabled") &&
-					GLOBAL_GET_CACHED(int, "rendering/pathtracing/max_transparency_layers") == 0;
+			// Kept allocated while the setting is on, refreshed only in frames that draw something that reads it.
+			const bool enabled = light_grid_wanted();
+			const bool active = enabled && p_state->light_cache_wanted;
 			Size2i internal = rb->get_internal_size();
-			_light_cache_ensure(p_state, internal, active);
+			_light_cache_ensure(p_state, internal, enabled);
 			p_state->light_cache_active = active;
 			if (active) {
 				p_state->light_cache_write ^= 1;
