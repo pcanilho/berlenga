@@ -96,6 +96,8 @@ private:
 		ADAPTIVE_FLAG_REPROJECT = 2,
 		ADAPTIVE_FLAG_QUARTER = 4,
 		ADAPTIVE_FLAG_STATS = 8,
+		ADAPTIVE_FLAG_FAR = 16,
+		ADAPTIVE_FLAG_SPREAD = 32,
 	};
 
 	struct AdaptiveShader {
@@ -120,8 +122,8 @@ public:
 	// update mode would skip. Returns true if the rate image was written.
 	bool update_vrs_texture(RID p_vrs_fb, RID p_render_target, const Rect2i &p_region = Rect2i(), bool p_relayout = false);
 
-	// Berlenga: Adaptive mode. Only renderers that run both passes every frame enable it (Forward+); elsewhere a
-	// viewport in Adaptive mode gets no rate attachment.
+	// Berlenga: Adaptive mode. Off where the device lacks what the two passes need: a viewport in Adaptive mode then
+	// gets no rate attachment.
 	void set_adaptive_available(bool p_available) { adaptive_available = p_available; }
 	bool is_adaptive_available() const;
 	// End of frame N: per rate tile, the estimated error of half-rate shading from the tonemapped image. p_source_size is
@@ -129,8 +131,9 @@ public:
 	void adaptive_analyse(const Ref<RenderSceneBuffersRD> &p_render_buffers, RID p_source_texture, const Size2i &p_source_size, bool p_decode_srgb);
 	// Frame N+1, before the colour pass: the shading rate image from frame N's analysis. p_depth (this frame's depth
 	// after the prepass) and p_reprojection (this frame's clip space to frame N's) reproject it; without a depth the
-	// tiles map one to one.
-	void adaptive_rate(const Ref<RenderSceneBuffersRD> &p_render_buffers, RID p_depth, const Projection &p_reprojection, bool p_full_rate = false);
+	// tiles map one to one, or, with p_assume_far, turn with the camera as if every point were far (at most 2x2 then), and
+	// p_spread takes the finest rate of a tile and its neighbours, for the parallax of a camera that moved.
+	void adaptive_rate(const Ref<RenderSceneBuffersRD> &p_render_buffers, RID p_depth, const Projection &p_reprojection, bool p_full_rate = false, bool p_assume_far = false, bool p_spread = false);
 };
 
 } // namespace RendererRD

@@ -129,6 +129,8 @@ void main() {
 #define FLAG_REPROJECT 2u // the depth is this frame's (after the prepass): reproject into frame N
 #define FLAG_QUARTER 4u // the device shades 4-wide coarse pixels
 #define FLAG_STATS 8u // count the tiles per rate (BERLENGA_VRS_STATS)
+#define FLAG_FAR 16u // with FLAG_REPROJECT, no depth: every point is far, which is exact for a turning camera
+#define FLAG_SPREAD 32u // the camera moved with no depth to follow it: the finest rate of the tile and its eight neighbours
 
 layout(set = 0, binding = 0) uniform sampler2D tile_stats;
 layout(set = 0, binding = 1) uniform sampler2D depth_buffer;
@@ -205,7 +207,10 @@ void main() {
 			vec2 prev_uv = uv;
 			if ((params.flags & FLAG_REPROJECT) != 0u) {
 				// The sky lies at depth 0 (reverse Z): a far point instead, so the reprojection stays finite.
-				float depth = max(texelFetch(depth_buffer, ivec2(px), 0).x, 1e-6);
+				float depth = 1e-6;
+				if ((params.flags & FLAG_FAR) == 0u) {
+					depth = max(texelFetch(depth_buffer, ivec2(px), 0).x, depth);
+				}
 				prev_uv = uv + derive_motion_vector(uv, depth, params.reprojection);
 			}
 			if (any(isnan(prev_uv)) || any(isinf(prev_uv))) {
@@ -219,6 +224,13 @@ void main() {
 			vec2 r;
 			ok = tile_ratio(prev_tile, r);
 			worst = max(worst, r);
+		}
+		if (ok && (params.flags & FLAG_SPREAD) != 0u) {
+			for (int i = 0; i < 9; i++) {
+				vec2 r;
+				tile_ratio(centre_prev + ivec2(i % 3, i / 3) - 1, r); // an unanalysed neighbour counts as full rate
+				worst = max(worst, r);
+			}
 		}
 		if (ok) {
 			lx = axis_level(worst.x);

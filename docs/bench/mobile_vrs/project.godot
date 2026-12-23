@@ -1,0 +1,17 @@
+; Adaptive variable rate shading on the Mobile renderer: see main.gd.
+config_version=5
+
+[application]
+
+config/name="mobile_vrs"
+run/main_scene="res://main.tscn"
+
+[display]
+
+window/size/viewport_width=960
+window/size/viewport_height=540
+
+[rendering]
+
+renderer/rendering_method="mobile"
+textures/vram_compression/import_etc2_astc=true

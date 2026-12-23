@@ -150,7 +150,7 @@ void VRS::adaptive_analyse(const Ref<RenderSceneBuffersRD> &p_render_buffers, RI
 	p_render_buffers->set_vrs_adaptive_analysed(RD::get_singleton()->get_frames_drawn(), render_size);
 }
 
-void VRS::adaptive_rate(const Ref<RenderSceneBuffersRD> &p_render_buffers, RID p_depth, const Projection &p_reprojection, bool p_full_rate) {
+void VRS::adaptive_rate(const Ref<RenderSceneBuffersRD> &p_render_buffers, RID p_depth, const Projection &p_reprojection, bool p_full_rate, bool p_assume_far, bool p_spread) {
 	if (!is_adaptive_available() || p_render_buffers.is_null()) {
 		return;
 	}
@@ -193,8 +193,13 @@ void VRS::adaptive_rate(const Ref<RenderSceneBuffersRD> &p_render_buffers, RID p
 	}
 	if (p_depth.is_valid()) {
 		flags |= ADAPTIVE_FLAG_REPROJECT;
+	} else if (p_assume_far) {
+		flags |= ADAPTIVE_FLAG_REPROJECT | ADAPTIVE_FLAG_FAR;
 	}
-	if (RD::get_singleton()->vrs_get_max_fragment_size().x >= 4 && RD::get_singleton()->vrs_get_max_fragment_size().y >= 4) {
+	if (p_spread) {
+		flags |= ADAPTIVE_FLAG_SPREAD;
+	}
+	if (!(flags & ADAPTIVE_FLAG_FAR) && RD::get_singleton()->vrs_get_max_fragment_size().x >= 4 && RD::get_singleton()->vrs_get_max_fragment_size().y >= 4) {
 		flags |= ADAPTIVE_FLAG_QUARTER;
 	}
 	if (adaptive_stats) {
@@ -204,7 +209,7 @@ void VRS::adaptive_rate(const Ref<RenderSceneBuffersRD> &p_render_buffers, RID p
 
 	RID nearest = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
 	RID tile_stats = p_render_buffers->get_texture(RB_SCOPE_VRS, RB_VRS_ADAPTIVE_TILES);
-	RID depth = p_depth.is_valid() ? p_depth : tile_stats; // Unread without FLAG_REPROJECT; any sampled texture fills the slot.
+	RID depth = p_depth.is_valid() ? p_depth : tile_stats; // Unread without a depth; any sampled texture fills the slot.
 	RD::Uniform u_tiles(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ nearest, tile_stats }));
 	RD::Uniform u_depth(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ nearest, depth }));
 	RD::Uniform u_rate(RD::UNIFORM_TYPE_IMAGE, 2, p_render_buffers->get_texture(RB_SCOPE_VRS, RB_TEXTURE));
