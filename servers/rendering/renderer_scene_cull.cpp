@@ -5716,7 +5716,7 @@ void RendererSceneCull::render_empty_scene(const Ref<RenderSceneBuffers> &p_rend
 #endif
 }
 
-bool RendererSceneCull::_render_reflection_probe_step(Instance *p_instance, int p_step, int p_face_from, int p_face_count) {
+bool RendererSceneCull::_render_reflection_probe_step(Instance *p_instance, int p_step, uint32_t p_faces) {
 	InstanceReflectionProbeData *reflection_probe = static_cast<InstanceReflectionProbeData *>(p_instance->base_data);
 	Scenario *scenario = p_instance->scenario;
 	ERR_FAIL_NULL_V(scenario, true);
@@ -5766,7 +5766,7 @@ bool RendererSceneCull::_render_reflection_probe_step(Instance *p_instance, int 
 			Vector3 edge = view_normals[face] * probe_size / 2;
 			float distance = Math::abs(view_normals[face].dot(edge) - view_normals[face].dot(origin_offset));
 			max_distance = MAX(max_distance, distance);
-			if ((int)face < p_face_from || (int)face >= p_face_from + p_face_count) {
+			if (!(p_faces & (1u << face))) {
 				continue; // Time-sliced: this face keeps what it last rendered (the far plane is as unsliced).
 			}
 
@@ -5783,6 +5783,7 @@ bool RendererSceneCull::_render_reflection_probe_step(Instance *p_instance, int 
 
 			RENDER_TIMESTAMP("Render ReflectionProbe, Face " + itos(face));
 			_render_scene(&camera_data, render_buffers, environment, RID(), RID(), RSG::light_storage->reflection_probe_get_cull_mask(p_instance->base), p_instance->scenario->self, RID(), shadow_atlas, reflection_probe->instance, face, mesh_lod_threshold, use_shadows);
+			reflection_probe->face_objects[face] = scene_cull_result.geometry_instances.size();
 		}
 
 		RSG::light_storage->reflection_probe_instance_end_render(reflection_probe->instance, scenario->reflection_atlas);
@@ -5793,6 +5794,56 @@ bool RendererSceneCull::_render_reflection_probe_step(Instance *p_instance, int 
 	}
 
 	return false;
+}
+
+// Splits a time-sliced probe's faces into turns that draw about as many objects each: the fullest face first, to the turn
+// with the least so far that has room (Graham's longest processing time rule). In fixed order opposite faces share a
+// turn, and along a street both of those are full, so one frame in three costs twice the others. A split stays until
+// another would make its fullest turn a tenth lighter, so that each face is mostly drawn at even intervals.
+void RendererSceneCull::_share_probe_faces(InstanceReflectionProbeData &r_probe, uint32_t p_faces_per_turn) {
+	const uint32_t turns = 6 / p_faces_per_turn;
+	uint32_t split[6] = {};
+	uint32_t objects[6] = {};
+	uint32_t faces[6] = {};
+	uint32_t left = 0x3F;
+	while (left != 0) {
+		int fullest = -1;
+		for (int face = 0; face < 6; face++) {
+			if ((left & (1u << face)) && (fullest < 0 || r_probe.face_objects[face] > r_probe.face_objects[fullest])) {
+				fullest = face;
+			}
+		}
+		left &= ~(1u << fullest);
+		int turn = -1;
+		for (uint32_t i = 0; i < turns; i++) {
+			if (faces[i] < p_faces_per_turn && (turn < 0 || objects[i] < objects[turn])) {
+				turn = i;
+			}
+		}
+		split[turn] |= 1u << fullest;
+		objects[turn] += r_probe.face_objects[fullest];
+		faces[turn]++;
+	}
+
+	bool usable = true; // The split in use, unless the setting changed.
+	uint32_t in_use = 0;
+	uint32_t wanted = 0;
+	for (uint32_t i = 0; i < turns; i++) {
+		uint32_t turn_objects = 0;
+		uint32_t turn_faces = 0;
+		for (int face = 0; face < 6; face++) {
+			if (r_probe.slice_faces[i] & (1u << face)) {
+				turn_objects += r_probe.face_objects[face];
+				turn_faces++;
+			}
+		}
+		usable = usable && turn_faces == p_faces_per_turn;
+		in_use = MAX(in_use, turn_objects);
+		wanted = MAX(wanted, objects[i]);
+	}
+	if (!usable || in_use * 9 > wanted * 10) {
+		memcpy(r_probe.slice_faces, split, sizeof(split));
+	}
 }
 
 void RendererSceneCull::render_probes() {
@@ -5836,7 +5887,7 @@ void RendererSceneCull::render_probes() {
 				} break;
 				case RSE::REFLECTION_PROBE_UPDATE_ALWAYS: {
 					// Time-sliced (rendering/reflections/reflection_probes/update_always_faces_per_frame < 6):
-					// only some of the cubemap's faces are re-rendered each frame, round robin, and the
+					// only some of the cubemap's faces are re-rendered each frame, in turns, and the
 					// whole cube is converted and filtered every frame, as Unity's "individual faces"
 					// time-slicing does. Only for a lone real-time probe: real-time probes share the
 					// atlas's cube render target, so another would overwrite the faces kept.
@@ -5844,14 +5895,19 @@ void RendererSceneCull::render_probes() {
 					if (faces_per_frame < 6 && probe_count == 1) {
 						// first time, a pass missed (hidden, other probes) or its atlas slot lost: all six
 						bool whole = rp->slice_atlas_index == -1 || rp->slice_pass + 1 != probe_pass || !RSG::light_storage->reflection_probe_has_atlas_index(rp->instance);
-						int from = whole ? 0 : rp->slice_face;
-						bool done = _render_reflection_probe_step(rp->owner, 0, from, whole ? 6 : faces_per_frame);
+						if (whole || rp->slice_turn * faces_per_frame >= 6) {
+							rp->slice_turn = 0;
+						}
+						if (!whole && rp->slice_turn == 0) {
+							_share_probe_faces(*rp, faces_per_frame);
+						}
+						bool done = _render_reflection_probe_step(rp->owner, 0, whole ? 0x3F : rp->slice_faces[rp->slice_turn]);
 						int step = 1;
 						while (!done) {
 							done = _render_reflection_probe_step(rp->owner, step);
 							step++;
 						}
-						rp->slice_face = whole ? 0 : (from + faces_per_frame) % 6;
+						rp->slice_turn += whole ? 0 : 1;
 						rp->slice_pass = probe_pass;
 						rp->slice_atlas_index = RSG::light_storage->reflection_probe_has_atlas_index(rp->instance) ? 0 : -1;
 						done_list.push_back(ref_probe);

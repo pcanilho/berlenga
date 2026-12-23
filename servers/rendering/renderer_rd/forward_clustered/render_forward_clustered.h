@@ -812,10 +812,10 @@ protected:
 		uint32_t surface_index = 0;
 		uint32_t color_pass_inclusion_mask = 0;
 		bool prepass_motion = false; // Moving: its prepass draw writes its motion vectors (step 3h), no motion pass.
+		bool in_opaque_list = false; // The last colour fill put it in the opaque list, so in the depth prepass too.
 		// Needs the depth prepass even where the rest does without: colour in the transparent pass, or a shader that may
 		// discard (with early depth tests it would write depth where it drew nothing).
 		bool depth_first = false;
-		bool in_opaque_list = false; // The last colour fill put it in the opaque list, so in the depth prepass too.
 
 		void *surface = nullptr;
 		RID material_uniform_set;
