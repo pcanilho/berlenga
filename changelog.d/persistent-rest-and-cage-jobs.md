@@ -8,5 +8,4 @@
 
 ### Fixed
 
-- Path tracing persistent instances: a MultiMesh kept its old material parameters in the path tracer after its material was edited.
 - Path tracing persistent instances: a MultiMesh whose rested surface was still waiting for its tet cage could keep a slot that went on tracing the plain mesh after the cage landed.

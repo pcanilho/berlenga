@@ -10547,7 +10547,7 @@ private:
 	uint32_t gpu_expands = 0; // Expanded surfaces written by GPU records (RT_TLAS_MM line).
 	uint32_t row_site = 0; // RT_ROW_SITE(): which caller pushes the next entry (BERLENGA_TLAS_CPU_STATS rows_by_site).
 	void _push_tlas_entry(const RT_GeometryData &p_geometry, const RTGeometrySources &p_sources, uint32_t p_facing_flags, const RTMaterialData *p_mat_data,
-			uint32_t p_material_flags, uint32_t p_layers, uint32_t p_uniforms_ofs, float p_instance_alpha, int32_t p_motion_index, uint32_t p_material_slot = UINT32_MAX);
+			uint32_t p_material_flags, uint32_t p_layers, uint32_t p_uniforms_ofs, float p_instance_alpha, int32_t p_motion_index, uint32_t p_material_slot);
 
 	// Persistent instance slots: the instance's entries move from the per-frame arrays into its slot.
 	RTPersistentInstances *persistent = nullptr;
