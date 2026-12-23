@@ -20,12 +20,16 @@
 #                       light and indirect reuse on (the reuse passes' own variant), failing on a crash, a script error,
 #                       a failed pipeline or a shader/uniform set error in the log (--no-smoke skips it); then one
 #                       launch of docs/bench/geometry_streaming with the streaming self-tests (residency, CLAS pool,
-#                       GPU page CLAS records), failing on any error they report; then one
+#                       GPU page CLAS records), failing on any error they report; then two of docs/bench/cluster_lod
+#                       with BERLENGA_CLUSTER_DRY_RUN=1 (path traced pages, hit streaming, quantized positions and
+#                       both pools, without the cluster extension; tools/cluster_dry_run_check.py); then one
 #                       launch of docs/bench/xr_smoke: a stereo multiview frame (Native mobile XR interface), failing
 #                       on any uniform set or texture type error; then docs/bench/mobile_smoke with the Mobile renderer,
 #                       Forward+ and Compatibility (sky, sun/omni/spot shadows, decal, MultiMesh ranges, a PREV_TIME
 #                       shader, fog, MSAA, SSAO, SDFGI), failing on any shader, uniform or render graph error, and on a
-#                       Mobile still that is mostly black or far from the Forward+ one (tools/mobile_smoke_compare.py)
+#                       Mobile still that is mostly black or far from the Forward+ one (tools/mobile_smoke_compare.py);
+#                       then docs/bench/material_switches on the three renderers: every StandardMaterial3D switch
+#                       flipped, failing on any shader error
 #   memory   (~12 min)  one lavapipe launch of docs/bench/grass path traced (wind, 160x90, 120 frames) with
 #                       RD_MEMORY_REPORT; tools/vram_gate.py fails when any memory category grows in 3 samples in a row
 #                       (a cache with no bound) and warns on the per-category meadow budget (docs/ideas/vram-budget.md).
@@ -273,6 +277,49 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	fi
 fi
 
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/cluster_lod/project.godot ]; then
+	echo "== smoke: path traced pages and hit streaming, cluster builds planned but not run (lavapipe)"
+	# Everything around the cluster builds runs without VK_NV_cluster_acceleration_structure: page requests, GPU-written
+	# CLAS records, level pool, persistent slots (docs/ideas/geometry-streaming-pool.md "Dry run"). The pixel error is
+	# scaled down so 160x90 picks the levels a full-size view would. The pictures prove nothing: cluster-traced rocks are missing.
+	BAD='SCRIPT ERROR|Program crashed|Segmentation fault|Aborted|Validation Error|RD lifetime:|read_quantized_positions|Acceleration structure build failed'
+	for run in "still|0|--still --frames=400 --fly=300" "sway|16|--frames=130"; do
+		pool=${run#*|}; pool=${pool%%|*}
+		d="$OUT/cluster_dry_${run%%|*}"
+		rm -rf "$d"; cp -r docs/bench/cluster_lod "$d"
+		cat > "$d/override.cfg" <<-CFG
+			[rendering]
+			pathtracing/cluster_acceleration_structures=true
+			pathtracing/cluster_lod=true
+			pathtracing/cluster_lod_static=true
+			pathtracing/cluster_lod_pixel_error=0.02
+			streaming/geometry_streaming=true
+			streaming/path_traced_pages=true
+			streaming/hit_streaming=true
+			streaming/gpu_page_clas_records=true
+			streaming/quantized_positions=true
+			streaming/geometry_pool_mb=$pool
+			streaming/level_blas_pool_mb=1
+			streaming/release_mesh_buffers=true
+			streaming/geometry_page_cache=""
+		CFG
+		launch_watched 900 300 "$OUT/smoke_cluster_dry_${run%%|*}.log" "$BAD" "" env VK_ICD_FILENAMES=$ICD BERLENGA_CLUSTER_DRY_RUN=1 BERLENGA_PAGE_CLAS_RECORDS_VERIFY=1 \
+			BERLENGA_GEOMETRY_STREAMING_STATS=60 xvfb-run -a -s "-screen 0 320x180x24" "$GODOT" --path "$d" --rendering-driver vulkan --resolution 160x90 --fixed-fps 30 -- \
+			--rocks=24 --segments=256 --meshes=24 ${run##*|} --out="$OUT/smoke_cluster_dry_${run%%|*}.png" &
+		if [ "${run%%|*}" = still ]; then still_pid=$!; else sway_pid=$!; fi
+	done
+	wait $still_pid; rc_still=$?
+	wait $sway_pid; rc_sway=$?
+	verdict=$(python3 tools/cluster_dry_run_check.py "$OUT/smoke_cluster_dry_still.log" "$OUT/smoke_cluster_dry_sway.log"); rc=$?
+	hits=$(grep -hE "$BAD" "$OUT"/smoke_cluster_dry_*.log | sort | uniq -c | sort -rn | head -8)
+	echo "$verdict"
+	if [ $rc_still -ne 0 ] || [ $rc_sway -ne 0 ] || [ $rc -ne 0 ] || [ -n "$hits" ]; then
+		echo "$hits"; result FAIL "smoke cluster dry run (rc=$rc_still/$rc_sway; see $OUT/smoke_cluster_dry_*.log)"
+	else
+		result PASS "smoke cluster dry run (path traced pages, hit streaming, both pools)"
+	fi
+fi
+
 if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/grass/project.godot ] && [ -f docs/bench/trees/project.godot ]; then
 	echo "== smoke: GPU-culled MultiMesh raster shadows, every shadow append on a new instance buffer (lavapipe)"
 	# 15 Dec crashes (JIT segfaults in the vertex stage, on lavapipe and the leaves thread's meadow): a shadow append that
@@ -365,6 +412,30 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 		result FAIL "smoke Mobile renderer:$m_fail (see $OUT/smoke_mobile_*.log)"
 	else
 		result PASS "smoke Mobile renderer (5 stills against Forward+, Compatibility drew, no shader or graph errors)"
+	fi
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/material_switches/project.godot ]; then
+	echo "== smoke: every StandardMaterial3D switch on Forward+, Mobile and Compatibility (lavapipe)"
+	BAD_S='SCRIPT ERROR|SHADER ERROR|Shader compilation failed|Error compiling|failed to compile|Program crashed|Segmentation fault|Aborted|ERROR: .*(pipeline|shader|uniform)'
+	bench_snapshot docs/bench/material_switches
+	s_fail=""
+	for method in forward_plus mobile gl_compatibility; do
+		driver=vulkan; [ "$method" = gl_compatibility ] && driver=opengl3
+		log="$OUT/smoke_switches_$method.log"
+		launch_watched 600 300 "$log" "$BAD_S" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/material_switches \
+			--rendering-driver $driver --rendering-method $method --resolution 160x90
+		rc=$?
+		hits=$(grep -E "$BAD_S" "$log" | sort | uniq -c | sort -rn | head -8)
+		if [ $rc -ne 0 ] || [ -n "$hits" ] || ! grep -q '^MATERIAL_SWITCHES done' "$log"; then
+			echo "$hits"; echo "last built: $(grep '^switch ' "$log" | tail -n1)"; s_fail="$s_fail $method(rc=$rc)"
+		fi
+	done
+	bench_restore docs/bench/material_switches
+	if [ -n "$s_fail" ]; then
+		result FAIL "smoke material switches:$s_fail (see $OUT/smoke_switches_*.log)"
+	else
+		result PASS "smoke material switches ($(grep -o 'switches=[0-9]*' "$OUT/smoke_switches_forward_plus.log") on 3 renderers)"
 	fi
 fi
 
