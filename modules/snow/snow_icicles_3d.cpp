@@ -306,7 +306,9 @@ void SnowIcicles3D::_place() {
 	drips.clear();
 	melt_hours = 0.0f;
 	for (float d = -DRIP_SPACING * Math::log(MAX(rnd(), 1e-6f)); d < total; d -= DRIP_SPACING * Math::log(MAX(rnd(), 1e-6f))) {
-		const float g = Math::sqrt(-2.0f * Math::log(MAX(rnd(), 1e-6f))) * Math::cos(float(Math::TAU) * rnd());
+		const float radius_draw = rnd();
+		const float angle_draw = rnd();
+		const float g = Math::sqrt(-2.0f * Math::log(MAX(radius_draw, 1e-6f))) * Math::cos(float(Math::TAU) * angle_draw);
 		drips.push_back(Vector3(d, Math::exp(g), 100.0f * rnd()));
 	}
 	for (uint32_t i = 0; i < icicles.size(); i++) {

@@ -253,6 +253,8 @@ public:
 	virtual TypedArray<RID> mesh_get_parts(RID p_mesh) const = 0;
 	virtual void mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level) = 0;
 	virtual void mesh_set_parts_ray_planes(RID p_mesh, RID p_planes, float p_error) = 0;
+	virtual void mesh_set_parts_ray_cards(RID p_mesh, RID p_cards, float p_error) = 0;
+	virtual void mesh_set_rt_bone_parts(RID p_mesh, bool p_enable) = 0;
 
 	virtual void mesh_surface_remove(RID p_mesh, int p_surface) = 0;
 	virtual void mesh_clear(RID p_mesh) = 0;
@@ -315,6 +317,8 @@ public:
 	virtual void multimesh_set_rt_merged(RID p_multimesh, bool p_merged) = 0;
 	virtual bool multimesh_is_rt_merged(RID p_multimesh) const = 0;
 	virtual void multimesh_set_rt_offscreen_cull(RID p_multimesh, float p_min_degrees) = 0;
+	virtual void multimesh_set_rt_bone_part_error(RID p_multimesh, float p_metres) = 0;
+	virtual void multimesh_set_rt_bone_merges(RID p_multimesh, const PackedInt32Array &p_representatives, const PackedFloat32Array &p_errors) = 0;
 	virtual float multimesh_get_rt_offscreen_cull(RID p_multimesh) const = 0;
 	virtual Vector<float> multimesh_get_buffer(RID p_multimesh) const = 0;
 
@@ -844,6 +848,7 @@ public:
 	virtual void instance_geometry_set_visibility_range(RID p_instance, float p_min, float p_max, float p_min_margin, float p_max_margin, RSE::VisibilityRangeFadeMode p_fade_mode) = 0;
 	virtual void instance_geometry_set_lightmap(RID p_instance, RID p_lightmap, const Rect2 &p_lightmap_uv_scale, int p_lightmap_slice) = 0;
 	virtual void instance_geometry_set_lod_bias(RID p_instance, float p_lod_bias) = 0;
+	virtual void instance_geometry_set_lod_record_scale(RID p_instance, float p_scale) = 0;
 	virtual void instance_geometry_set_transmittance_shadow_density(RID p_instance, float p_density) = 0;
 	virtual void instance_geometry_set_motion_bound(RID p_instance, float p_metres) = 0;
 	virtual void instance_geometry_bump_motion_version(RID p_instance) = 0;

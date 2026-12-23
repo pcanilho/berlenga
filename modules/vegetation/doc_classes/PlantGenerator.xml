@@ -27,6 +27,15 @@
 				Gives a [PlantSpecies] impostors of its meshes ([method make_impostor]): its meshes move to [member PlantSpecies.near_meshes] and are drawn up to [param range] metres, the impostors beyond, with a dithered crossfade. Raster only: under path tracing [VegetationField3D] draws the meshes at every distance, so path tracing keeps the plants' depth and shadows. The species must not have near meshes yet.
 			</description>
 		</method>
+		<method name="add_ray_cards" qualifiers="static">
+			<return type="bool" />
+			<param index="0" name="mesh" type="ArrayMesh" />
+			<param index="1" name="error" type="float" />
+			<param index="2" name="atlas_size" type="int" default="0" />
+			<description>
+				Cuts the parts of [param mesh] ([member ArrayMesh.parts]) into a tree of oriented boxes about five times [param error] across, as NVIDIA's RTX Mega Geometry forest demo cuts its plants, bakes each box's leaves onto three crossed cards through it (as [method add_ray_planes] bakes a crown, into one atlas at most [param atlas_size] texels wide; [code]0[/code] picks 2048 where the build can block-compress the atlas, BC7 at a quarter of the memory, and 1024 where it can't), and sets them as its [member ArrayMesh.ray_cards]: the path tracer's level between the parts and the planes. [member ArrayMesh.ray_cards_error] becomes the parts' area-weighted mean distance to their box's nearest card. Returns [code]false[/code] when the mesh has no parts, their materials can't be read, or the cards would not have under half as many triangles as the parts.
+			</description>
+		</method>
 		<method name="add_ray_planes" qualifiers="static">
 			<return type="bool" />
 			<param index="0" name="mesh" type="ArrayMesh" />

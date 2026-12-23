@@ -227,8 +227,14 @@ void PhysXDebrisSurge3D::_spawn_boulders(int p_surge) {
 		rb->add_child(cs);
 		MeshInstance3D *mi = memnew(MeshInstance3D);
 		mi->set_mesh(rock_mesh);
-		mi->set_scale(Vector3(d * (0.9f + 0.3f * _rand()), d * (0.6f + 0.3f * _rand()), d * (0.8f + 0.3f * _rand())));
-		mi->set_rotation(Vector3(_rand(), _rand(), _rand()) * Math::TAU);
+		const float draw_1 = _rand();
+		const float draw_2 = _rand();
+		const float draw_3 = _rand();
+		mi->set_scale(Vector3(d * (0.9f + 0.3f * draw_3), d * (0.6f + 0.3f * draw_2), d * (0.8f + 0.3f * draw_1)));
+		const float draw_4 = _rand();
+		const float draw_5 = _rand();
+		const float draw_6 = _rand();
+		mi->set_rotation(Vector3(draw_6, draw_5, draw_4) * Math::TAU);
 		rb->add_child(mi);
 		rb->set_mass(boulder_density * Math::PI / 6.0f * d * d * d);
 		rb->set_angular_damp(3.0f); // an irregular block does not roll on like the sphere it collides as
@@ -237,7 +243,9 @@ void PhysXDebrisSurge3D::_spawn_boulders(int p_surge) {
 		add_child(rb, false, INTERNAL_MODE_FRONT);
 		rb->set_as_top_level(true);
 		const Vector3 side = Vector3(-dir.z, 0.0f, dir.x);
-		rb->set_global_position(pos + side * (_rand() - 0.5f) * w * 0.6f - dir * _rand() * 3.0f + Vector3(0, d * 0.5f, 0));
+		const float draw_7 = _rand();
+		const float draw_8 = _rand();
+		rb->set_global_position(pos + side * (draw_8 - 0.5f) * w * 0.6f - dir * draw_7 * 3.0f + Vector3(0, d * 0.5f, 0));
 		Boulder bo;
 		bo.body = rb->get_instance_id();
 		bo.surge = p_surge;
@@ -383,10 +391,17 @@ void PhysXDebrisSurge3D::_step_spray(float p_delta) {
 		while (spray_carry >= 1.0f && drops.size() < 2000) {
 			spray_carry -= 1.0f;
 			Drop d;
-			d.p = pos + side * (_rand() - 0.5f) * w + Vector3(0, s.depth * (0.5f + 0.5f * _rand()), 0);
-			d.v = dir * s.speed * (0.8f + 0.6f * _rand()) + side * (_rand() - 0.5f) * 2.0f + Vector3(0, (1.0f + 3.0f * _rand()) * MIN(s.speed / 3.0f, 1.5f), 0);
+			const float draw_1 = _rand();
+			const float draw_2 = _rand();
+			d.p = pos + side * (draw_2 - 0.5f) * w + Vector3(0, s.depth * (0.5f + 0.5f * draw_1), 0);
+			const float draw_3 = _rand();
+			const float draw_4 = _rand();
+			const float draw_5 = _rand();
+			d.v = dir * s.speed * (0.8f + 0.6f * draw_5) + side * (draw_4 - 0.5f) * 2.0f + Vector3(0, (1.0f + 3.0f * draw_3) * MIN(s.speed / 3.0f, 1.5f), 0);
 			d.life = 0.6f + 0.8f * _rand();
-			d.size = 0.02f + 0.06f * _rand() * _rand();
+			const float draw_6 = _rand();
+			const float draw_7 = _rand();
+			d.size = 0.02f + 0.06f * draw_6 * draw_7;
 			drops.push_back(d);
 		}
 	}

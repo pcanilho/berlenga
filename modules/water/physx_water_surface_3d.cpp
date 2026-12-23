@@ -5418,7 +5418,10 @@ void PhysXWaterSurface3D::_update_breaker_spray(const LocalVector<Vector3> &p_po
 		box.expand_to(p_points[i]);
 		while (next < acc && used < POINTS) {
 			// Ihmsen et al. sample a cylinder around the emitter; a jitter of a few cm does it here.
-			const Vector3 j(breaker_rng.random(-0.08f, 0.08f), breaker_rng.random(0.0f, 0.06f), breaker_rng.random(-0.08f, 0.08f));
+			const float draw_1 = breaker_rng.random(-0.08f, 0.08f);
+			const float draw_2 = breaker_rng.random(0.0f, 0.06f);
+			const float draw_3 = breaker_rng.random(-0.08f, 0.08f);
+			const Vector3 j(draw_3, draw_2, draw_1);
 			const Vector3 p = p_points[i] + j;
 			pts->set_pixel(used, 0, Color(p.x, p.y, p.z));
 			dirs->set_pixel(used, 0, Color(p_dirs[i].x, p_dirs[i].y, p_dirs[i].z));
@@ -6039,7 +6042,10 @@ void PhysXWaterSurface3D::_update_impact_spray() {
 		acc += wts[i];
 		box.expand_to(pts[i]);
 		while (next < acc && used < POINTS) {
-			const Vector3 p = pts[i] + Vector3(impact_rng.random(-0.4f, 0.4f), impact_rng.random(0.0f, 0.2f), impact_rng.random(-0.4f, 0.4f));
+			const float draw_1 = impact_rng.random(-0.4f, 0.4f);
+			const float draw_2 = impact_rng.random(0.0f, 0.2f);
+			const float draw_3 = impact_rng.random(-0.4f, 0.4f);
+			const Vector3 p = pts[i] + Vector3(draw_3, draw_2, draw_1);
 			img->set_pixel(used, 0, Color(p.x, p.y, p.z));
 			nrm->set_pixel(used, 0, Color(dirs[i].x, dirs[i].y, dirs[i].z));
 			used++;
@@ -6188,7 +6194,10 @@ void PhysXWaterSurface3D::_update_crest_spray() {
 		acc += wts[i];
 		box.expand_to(pts[i]);
 		while (next < acc && used < POINTS) {
-			const Vector3 p = pts[i] + Vector3(crest_rng.random(-0.3f, 0.3f), crest_rng.random(0.0f, 0.15f), crest_rng.random(-0.3f, 0.3f));
+			const float draw_1 = crest_rng.random(-0.3f, 0.3f);
+			const float draw_2 = crest_rng.random(0.0f, 0.15f);
+			const float draw_3 = crest_rng.random(-0.3f, 0.3f);
+			const Vector3 p = pts[i] + Vector3(draw_3, draw_2, draw_1);
 			img->set_pixel(used, 0, Color(p.x, p.y, p.z));
 			used++;
 			next += step;

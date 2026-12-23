@@ -1873,6 +1873,11 @@ ProjectSettings::ProjectSettings() {
 	// The opaque colour pass skips meshlets behind the depth prepass (farthest-depth pyramid); read every frame.
 	GLOBAL_DEF("rendering/mesh_shading/occlusion_culling", true);
 	GLOBAL_DEF_RST("rendering/mesh_shading/cpu_devices", false);
+	// Read by the Vulkan driver too: whether to ask for VK_NV_partitioned_acceleration_structure, which changes the
+	// descriptor type of every acceleration structure binding.
+	GLOBAL_DEF_RST("rendering/pathtracing/partitioned_tlas", false); // Off until its 4090 A/B.
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/partitioned_tlas_zone_size", PROPERTY_HINT_RANGE, "1,4096,1,or_greater,suffix:m"), 16.0);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/partitioned_tlas_partition_instances", PROPERTY_HINT_RANGE, "64,65536,1"), 1024);
 
 	GLOBAL_DEF_RST("rendering/rendering_device/d3d12/max_resource_descriptors", 65536);
 	custom_prop_info["rendering/rendering_device/d3d12/max_resource_descriptors"] = PropertyInfo(Variant::INT, "rendering/rendering_device/d3d12/max_resource_descriptors", PROPERTY_HINT_RANGE, "512,1000000");
