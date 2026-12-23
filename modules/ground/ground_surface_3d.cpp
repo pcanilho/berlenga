@@ -5321,6 +5321,22 @@ void GroundSurface3D::_water_update(double p_delta) {
 	g_depth.resize(gn * gn);
 	g_speed.resize(gn * gn);
 	g_contact.resize(gn * gn);
+	// The level at every point, read together (a river's on workers): the slower read with its flow and load is then only
+	// for the points under water. A point with no level at or over it has none without this ground's own either.
+	LocalVector<float> g_top;
+	if (contract_water) {
+		LocalVector<Vector3> at;
+		at.resize(gn * gn);
+		g_top.resize(gn * gn);
+		for (int gz = 0; gz < gn; gz++) {
+			for (int gx = 0; gx < gn; gx++) {
+				const int lx = MIN(gx * step, n - 1);
+				const int lz = MIN(gz * step, n - 1);
+				at[gz * gn + gx] = Vector3((ground_origin.x + lx) * ground_spacing, ground[lz * n + lx], (ground_origin.y + lz) * ground_spacing);
+			}
+		}
+		ww->heights_at(at.ptr(), gn * gn, g_top.ptr(), true);
+	}
 	for (int gz = 0; gz < gn; gz++) {
 		for (int gx = 0; gx < gn; gx++) {
 			const int lx = MIN(gx * step, n - 1);
@@ -5333,7 +5349,7 @@ void GroundSurface3D::_water_update(double p_delta) {
 			if (contract_water) {
 				Vector3 flow;
 				Vector2 sed;
-				const float h = ww->height_except(p, this, &flow, &sed);
+				const float h = g_top[gz * gn + gx] >= p.y ? ww->height_except(p, this, &flow, &sed) : -Math::INF;
 				const float d = Math::is_finite(h) ? h - gh : 0.0f;
 				if (d > 0.0f) {
 					const float v = Vector2(flow.x, flow.z).length();
