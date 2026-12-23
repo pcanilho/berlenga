@@ -281,11 +281,15 @@ jobs:
       - name: Build the macOS template with godot_physx (x86_64, build only)
         run: |
           scons -k platform=macos arch=x86_64 target=template_debug optimize=speed lto=none debug_symbols=no accesskit=no \
-            $PHYSX_SCONS_ARGS cache_path="$SCONS_CACHE" cache_limit=7
-          bin=bin/godot.macos.template_debug.x86_64
-          nm "$bin" | grep -c "PxCreatePhysics"
-          nm "$bin" | grep -c "NvBlastAssetCreateFamily"
-          nm "$bin" | grep -c "NvFlowGetOpList"
+            $PHYSX_SCONS_ARGS cache_path="$SCONS_CACHE" cache_limit=7 linkflags="-Wl,-map,$RUNNER_TEMP/godot.map"
+          ls -la bin/
+          # The SDKs' symbols are hidden and the template links with -x, so nm can't name them: read the
+          # linker's map, minus what it dead-stripped.
+          for symbol in PxCreatePhysics NvBlastAssetCreateFamily NvFlowGetOpList; do
+            echo "$symbol:"
+            grep "$symbol" "$RUNNER_TEMP/godot.map" | grep -v "<<dead>>" | head -n 3 | tee "$RUNNER_TEMP/found.txt"
+            test -s "$RUNNER_TEMP/found.txt"
+          done
 
       - name: Save build cache
         if: ${{ !cancelled() }}
