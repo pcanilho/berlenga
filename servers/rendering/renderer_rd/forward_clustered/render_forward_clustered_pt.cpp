@@ -207,7 +207,11 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// them as the setting turns off), and tracing a variant that still reads them crashed the device. A feature
 		// switched on may wait (its resources are made and simply not read), as may a left-out scene feature
 		// (elision bits, set = left out) that the scene still lacks. The sample mode and bounce fields are counts.
-		const uint32_t feature_mask = ((1u << SceneShaderRaytracing::RT_SAMPLE_MODE_SHIFT) - 1u) & ~elision_mask;
+		// Fog switched off is the exception: the scene data then holds a fog of zero density and a froxel length of 0,
+		// so a variant with fog compiled in reads no froxels and draws the frame without fog. Without it, a cut from
+		// a foggy street to a room was drawn raster until the room's variant was built.
+		const uint32_t fog_mask = SceneShaderRaytracing::RT_FLAG_FOG_ENABLED | SceneShaderRaytracing::RT_FLAG_VOLUMETRIC_FOG_ENABLED;
+		const uint32_t feature_mask = ((1u << SceneShaderRaytracing::RT_SAMPLE_MODE_SHIFT) - 1u) & ~elision_mask & ~fog_mask;
 		const bool last_fits = last_traced_rt_flags != UINT32_MAX && last_traced_rt_flags != rt_flags && rt_shader->is_pipeline_bundle_ready(last_traced_rt_flags) &&
 				(last_traced_rt_flags & feature_mask & ~rt_flags) == 0 &&
 				(last_traced_rt_flags & elision_mask & ~rt_flags) == 0;
