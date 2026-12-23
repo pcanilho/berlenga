@@ -807,6 +807,8 @@ carries `ground_deform_serial`, bumped at most once a frame whenever the field's
 Its vertex() must also read the serial: the path tracer counts material parameters among a capture's dependencies
 only when vertex() reads one, so the declared but unread serial recaptured nothing (ruts under PT stayed shallow,
 covering pressed stones).
+The terrain round the patch reads the field's rect and skirt alone, so its material no longer carries the serial
+(docs/ideas/still-ground-captures.md).
 
 ### No glints on damp sand
 

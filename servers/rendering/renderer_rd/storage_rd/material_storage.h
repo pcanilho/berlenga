@@ -257,6 +257,9 @@ private:
 			// frame; _apply_global_textures() settles them once and only requeues materials if this one changed.
 			RID applied_texture;
 			bool texture_dirty = false;
+			// global_shader_parameter_set_region(): the world's XZ rectangle vertex() results depend on it in.
+			bool has_region = false;
+			Rect2 region;
 
 			RID get_texture() const {
 				const RID override_rid = override;
@@ -519,6 +522,7 @@ public:
 
 	virtual void global_shader_parameter_set(const StringName &p_name, const Variant &p_value) override;
 	virtual void global_shader_parameter_set_override(const StringName &p_name, const Variant &p_value) override;
+	virtual void global_shader_parameter_set_region(const StringName &p_name, const Rect2 &p_region) override;
 	virtual Variant global_shader_parameter_get(const StringName &p_name) const override;
 	virtual RSE::GlobalShaderParameterType global_shader_parameter_get_type(const StringName &p_name) const override;
 	RSE::GlobalShaderParameterType global_shader_parameter_get_type_internal(const StringName &p_name) const;
@@ -537,6 +541,8 @@ public:
 	RID global_shader_uniforms_get_storage_buffer() const;
 	// Returns the override (or value) RID for a global texture parameter, or RID() if not found.
 	RID global_shader_uniform_get_texture(const StringName &p_name) const;
+	// Null: no region set, the uniform reaches everything.
+	const Rect2 *global_shader_uniform_get_region(const StringName &p_name) const;
 	// Returns the buffer index for a scalar/vector global shader parameter, or -1 if not found.
 	int32_t global_shader_uniform_get_buffer_index(const StringName &p_name) const;
 
