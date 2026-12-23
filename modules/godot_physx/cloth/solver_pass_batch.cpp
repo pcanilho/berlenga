@@ -35,22 +35,48 @@ LocalVector<Waiting> waiting[SolverPassBatch::KIND_MAX];
 RenderingDevice *waiting_rd = nullptr;
 
 void run_chains(RenderingDevice *p_rd, const SolverPassBatch::Chain *const *p_chains, uint32_t p_count) {
-	uint32_t longest = 0;
+	uint32_t stages = 0;
 	for (uint32_t i = 0; i < p_count; i++) {
-		longest = MAX(longest, p_chains[i]->passes.size());
+		stages = MAX(stages, p_chains[i]->stages);
 	}
-	if (longest == 0) {
+	if (stages == 0) {
 		return;
+	}
+	// The passes in the order of their stages, a solver's together within one (fewer binds).
+	struct Entry {
+		const SolverPassBatch::Chain *chain = nullptr;
+		const SolverPassBatch::Pass *pass = nullptr;
+	};
+	LocalVector<uint32_t> starts;
+	starts.resize(stages + 1);
+	for (uint32_t &start : starts) {
+		start = 0;
+	}
+	for (uint32_t i = 0; i < p_count; i++) {
+		for (const SolverPassBatch::Pass &pass : p_chains[i]->passes) {
+			starts[pass.stage + 1]++;
+		}
+	}
+	for (uint32_t k = 0; k < stages; k++) {
+		starts[k + 1] += starts[k];
+	}
+	LocalVector<Entry> entries;
+	entries.resize(starts[stages]);
+	LocalVector<uint32_t> next(starts);
+	for (uint32_t i = 0; i < p_count; i++) {
+		for (const SolverPassBatch::Pass &pass : p_chains[i]->passes) {
+			entries[next[pass.stage]++] = { p_chains[i], &pass };
+		}
 	}
 	RD::ComputeListID cl = p_rd->compute_list_begin();
 	RID pipeline;
 	RID uniform_set;
-	for (uint32_t k = 0; k < longest; k++) {
-		for (uint32_t i = 0; i < p_count; i++) {
-			const SolverPassBatch::Chain &chain = *p_chains[i];
-			if (k >= chain.passes.size()) {
-				continue;
-			}
+	for (uint32_t k = 0; k < stages; k++) {
+		if (starts[k] == starts[k + 1]) {
+			continue;
+		}
+		for (uint32_t e = starts[k]; e < starts[k + 1]; e++) {
+			const SolverPassBatch::Chain &chain = *entries[e].chain;
 			if (chain.pipeline != pipeline) {
 				pipeline = chain.pipeline;
 				uniform_set = RID();
@@ -60,7 +86,7 @@ void run_chains(RenderingDevice *p_rd, const SolverPassBatch::Chain *const *p_ch
 				uniform_set = chain.uniform_set;
 				p_rd->compute_list_bind_uniform_set(cl, uniform_set, 0);
 			}
-			const SolverPassBatch::Pass &pass = chain.passes[k];
+			const SolverPassBatch::Pass &pass = *entries[e].pass;
 			p_rd->compute_list_set_push_constant(cl, pass.push_constant, chain.push_constant_size);
 			p_rd->compute_list_dispatch(cl, pass.groups, 1, 1);
 		}

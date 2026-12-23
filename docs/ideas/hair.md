@@ -446,10 +446,18 @@ Ours:
   (`BERLENGA_PT_HAIR_LOD=1` turns it on): when several heads change count at once, for example on a camera
   cut, those whose new structure waits for the build budget would be traced as groomed until it is
   built. Ray traced GI traces the same meshes, so with it on the full mesh stays.
-- **Sort**: 512 strands at a time in one thread group's shared memory (`MODE_SORT_BLOCK`), so 131,072
-  slots take 45 dispatches instead of 153. The path tracer doesn't blend, so there it isn't sorted.
+- **Sort**: 1024 strands at a time in one thread group's shared memory (`MODE_SORT_BLOCK`), and the
+  strides longer than that up to three a pass (`MODE_SORT_STEP`, a thread sorting the 8 strands they tie
+  together, as a radix 8 FFT does), so 131,072 slots take 21 dispatches instead of 153 and a distant
+  head's 1024 take 2. The path tracer doesn't blend, so there it isn't sorted.
 - **Waits** (`SolverPassBatch`): every cloth's and hair's passes are collected and run just before the
-  frame is drawn: the first pass of each side by side, one barrier, the second of each, and so on. Cloth
+  frame is drawn. Each pass has a stage, one past the last pass whose data it reads, and a stage's passes
+  run side by side, then one barrier: the dependency levels of a frame graph
+  ([O'Donnell, GDC 2017](https://www.gdcvault.com/play/1024612/FrameGraph-Extensible-Rendering-Architecture-in)).
+  In one groom the body's distance field is built beside the steps, the opacity maps beside each other and
+  beside the sort. With 131,072 slots, 4 maps and 4 substeps that is 32 rounds instead of 78, 13 instead of 36 for a
+  distant head, and other grooms fit in the same rounds. The picture is the same to the last bit
+  (`docs/bench/solver_batch --apart`, 900 to 70,000 strands a head). Cloth
   runs before hair, so hair resting on a cloth now meets this frame's cloth, not last frame's.
   `BERLENGA_SOLVERS_ONE_BY_ONE=1` runs them apart, for timing.
 

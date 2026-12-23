@@ -30,8 +30,8 @@
 //                three layers past it, and the first opaque depth (the collision spheres and body);
 //                the hair shader reads how much hair (and whether the head) lies toward the light.
 //   MODE_SORT_*  the draw order, far to near: a bitonic sort. Steps that stay inside SORT_BLOCK strands
-//                run together in one thread group's shared memory (MODE_SORT_BLOCK), the longer ones a
-//                dispatch each (MODE_SORT_STEP).
+//                run together in one thread group's shared memory (MODE_SORT_BLOCK), the longer ones up
+//                to three a dispatch (MODE_SORT_STEP).
 //   MODE_RESET   (first frame / teleport) every point placed on the groomed pose.
 //   MODE_OUTPUT  positions written, in the render copy's space, to an RGBA32F image the hair
 //                material reads (no CPU readback), and last frame's positions of the same points to
@@ -105,7 +105,7 @@ layout(push_constant, std430) uniform Pass {
 	int mode;
 	float frac; // substep fraction, for blending the head's transform
 	float frac_prev; // the previous substep's
-	int pad1; // MODE_SORT_KEYS: cards only, how many (0: every strand); MODE_SORT_STEP: the bitonic block size k (frac holds the stride j); MODE_SORT_BLOCK: the merge finished in the block (0: sort each block); MODE_SDF_JUMP: the step; MODE_OUTPUT: 1 with history
+	int pad1; // MODE_SORT_KEYS: cards only, how many (0: every strand); MODE_SORT_STEP: the bitonic block size k (frac holds the longest stride, frac_prev how many); MODE_SORT_BLOCK: the merge finished in the block (0: sort each block); MODE_SDF_JUMP: the step; MODE_OUTPUT: 1 with history
 	int count; // how many of ranked[] (or of its guide points, or of order[]) this pass works on
 	int active_now; // the strands drawn this frame, the first of ranked[]
 	int active_last; // and last frame: a strand past them has no history
@@ -113,7 +113,7 @@ layout(push_constant, std430) uniform Pass {
 }
 pass;
 
-#define SORT_BLOCK 512 // strands one thread group sorts, 8 a thread
+#define SORT_BLOCK 1024 // strands one thread group sorts, 16 a thread (8 KB of the 16 every device has)
 shared vec2 sort_block[SORT_BLOCK];
 
 layout(set = 0, binding = 1, std430) restrict readonly buffer Rest {
@@ -951,17 +951,35 @@ void main() {
 		return;
 	}
 	if (pass.mode == MODE_SORT_STEP) {
-		int j = int(pass.frac + 0.5);
-		int partner = id ^ j;
-		if (id >= pass.count || partner <= id) {
+		// Up to three strides of the merge at once: the longest j, then j / 2 and j / 4. A thread takes
+		// the 2, 4 or 8 strands they tie together, its number with zeros put in at the strides' bits.
+		if (id >= pass.count) {
 			return;
 		}
-		bool ascending = (id & pass.pad1) == 0;
-		vec2 a = order[id];
-		vec2 b = order[partner];
-		if ((a.x > b.x) == ascending) {
-			order[id] = b;
-			order[partner] = a;
+		int strides = int(pass.frac_prev + 0.5);
+		int size = 1 << strides;
+		int shortest = int(pass.frac + 0.5) >> (strides - 1);
+		int base = ((id & ~(shortest - 1)) << strides) | (id & (shortest - 1));
+		bool ascending = (base & pass.pad1) == 0;
+		vec2 held[8];
+		for (int i = 0; i < size; i++) {
+			held[i] = order[base + i * shortest];
+		}
+		for (int j = size >> 1; j > 0; j >>= 1) {
+			for (int i = 0; i < size; i++) {
+				if ((i & j) != 0) {
+					continue;
+				}
+				vec2 a = held[i];
+				vec2 b = held[i | j];
+				if ((a.x > b.x) == ascending) {
+					held[i] = b;
+					held[i | j] = a;
+				}
+			}
+		}
+		for (int i = 0; i < size; i++) {
+			order[base + i * shortest] = held[i];
 		}
 		return;
 	}
