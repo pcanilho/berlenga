@@ -52,6 +52,8 @@ limits on bright samples had taken their part.
 - Built: the pass before the trace weighs every triangle and sums the weights in groups of 256, three levels of them. A
   draw goes down the levels, 24 steps. Up to 2,097,152 triangles a frame, in up to 262,144 bins of consecutive ones; a
   draw in a bin of several goes through them. The weakest surfaces past that are found by bounce rays only.
+- Both weigh a triangle by its flux alone. The squared distance from the camera under ours is an addition: they resample
+  many candidates at each point, this pool draws once for the whole view.
 - The weights are summed again each frame, because they follow the camera and moving surfaces.
 
 `docs/bench/emissive_pool -- --joined`: 12 strips of 2 triangles and 24 caps of 200 in one mesh, 8 samples a pixel:
