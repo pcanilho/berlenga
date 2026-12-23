@@ -5095,14 +5095,18 @@ float GrassField3D::_shell_column(int p_x, int p_z, float p_cell, const PlantSpe
 		suit = 0.0f;
 	}
 	const float half = p_cell * 0.5f;
-	if (suit >= 0.15f && !exclusions.is_empty() && exclusions.any_in(Rect2(x - half, z - half, p_cell, p_cell))) {
-		// A keep-out area (WorldExclusion3D, a run-time ground edit): the share of the column's ground still under sward,
+	const Rect2 ground(x - half, z - half, p_cell, p_cell);
+	const bool kept = !exclusions.is_empty() && exclusions.any_in(ground);
+	const bool holed = !holes.is_empty() && holes.any_in(ground.grow(OBSTACLE_MARGIN));
+	if (suit >= 0.15f && (kept || holed)) {
+		// A keep-out area (WorldExclusion3D, a run-time ground edit) or an opening in the terrain: the share of the column's ground still under sward,
 		// about a point a metre, as the areas of edits hold one.
 		const int samples = CLAMP(int(Math::ceil(p_cell)), 1, 4);
 		float kept_out = 0.0f;
 		for (int j = 0; j < samples; j++) {
 			for (int i = 0; i < samples; i++) {
-				kept_out += exclusions.keep_out(q + Vector2((i + 0.5f) / samples - 0.5f, (j + 0.5f) / samples - 0.5f) * p_cell);
+				const Vector2 at = q + Vector2((i + 0.5f) / samples - 0.5f, (j + 0.5f) / samples - 0.5f) * p_cell;
+				kept_out += holed && _blade_in_hole(p_map, at.x, at.y, get_global_position().y) ? 1.0f : (kept ? exclusions.keep_out(at) : 0.0f);
 			}
 		}
 		suit *= 1.0f - kept_out / float(samples * samples);
@@ -5303,7 +5307,7 @@ void GrassField3D::_attach_ray_shell(MultiMeshInstance3D *p_mmi, TerrainDataMap3
 // The sward on p_area changed: the stand-ins over it are built again at the next update.
 void GrassField3D::_ray_shells_changed(const Rect2 &p_area) {
 	for (KeyValue<Vector2i, RayShellArea> &kv : ray_shell_areas) {
-		if (Rect2(Vector2(kv.key) * RAY_SHELL_AREA, Vector2(RAY_SHELL_AREA, RAY_SHELL_AREA)).intersects(p_area)) {
+		if (Rect2(Vector2(kv.key) * RAY_SHELL_AREA, Vector2(RAY_SHELL_AREA, RAY_SHELL_AREA)).intersects(p_area.grow(1.0f))) {
 			kv.value.stale = true;
 		}
 	}
@@ -5314,20 +5318,36 @@ void GrassField3D::_update_stale_ray_shells(TerrainDataMap3D *p_map) {
 	if (!_ray_shells_wanted()) {
 		return;
 	}
+	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
+	LocalVector<Vector2i> bare;
 	for (KeyValue<Vector2i, RayShellArea> &kv : ray_shell_areas) {
 		RayShellArea &area = kv.value;
 		if (!area.stale) {
+			continue;
+		}
+		if (OS::get_singleton()->get_ticks_usec() - t0 > uint64_t(RING_BUDGET_MSEC * 1000.0f)) {
+			last_built++; // Left for later updates.
 			continue;
 		}
 		area.stale = false;
 		int columns = 0;
 		const Ref<ArrayMesh> mesh = _shell_mesh(kv.key, RAY_SHELL_AREA, int(RAY_SHELL_AREA), p_map, true, columns);
 		ray_shell_triangles -= area.tris;
-		area.tris = mesh.is_valid() ? mesh->surface_get_array_index_len(0) / 3 : 0;
+		if (mesh.is_null()) {
+			// No sward left: the renderer drops the links with the instance.
+			area.shell->get_parent()->remove_child(area.shell);
+			memdelete(area.shell);
+			bare.push_back(kv.key);
+			continue;
+		}
+		area.tris = mesh->surface_get_array_index_len(0) / 3;
 		ray_shell_triangles += area.tris;
 		area.shell->set_mesh(mesh);
 		area.world = get_global_transform(); // This field's space now.
 		area.shell->set_global_transform(area.world);
+	}
+	for (const Vector2i &key : bare) {
+		ray_shell_areas.erase(key);
 	}
 }
 
@@ -9586,8 +9606,10 @@ void GrassField3D::_rings_changed(const Rect2 &p_area) {
 			kv.value.generation = generation - 1;
 		}
 	}
+	// A tile's border columns wall themselves off from the next tile's: a column (up to 3 m) more.
+	const Rect2 columns = p_area.grow(3.0f);
 	for (KeyValue<Vector2i, ShellTile> &kv : shell_tiles) {
-		if (Rect2(Vector2(kv.key) * SHELL_TILE, Vector2(SHELL_TILE, SHELL_TILE)).intersects(p_area)) {
+		if (Rect2(Vector2(kv.key) * SHELL_TILE, Vector2(SHELL_TILE, SHELL_TILE)).intersects(columns)) {
 			kv.value.generation = generation - 1;
 		}
 	}
