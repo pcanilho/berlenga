@@ -404,7 +404,7 @@ hair-grass 39,984 petal triangles at any distance, meadow foxtail 16,688, meadow
 
 Built after the same work as section 8 (Cook et al. 2007 stochastic simplification; Nanite's Preserve Area): each
 connected piece, and each stem tube, becomes one triangle where that moves its outline by less than the level's error.
-Where the pieces themselves are smaller than the error, a share of them is kept by rank and grown by the square root of
+Of the pieces no longer than the error, a share is kept by rank and grown by the square root of
 the area dropped, so the total holds.
 
 - A piece that faces many ways (a cup, a seed) shows from any side a quarter of a closed body's area on average (Cauchy).
@@ -420,7 +420,7 @@ Triangles over all 405 plant surfaces, one of each, by the level's error:
 | | 5 mm | 2 cm | 5 cm |
 | --- | --- | --- | --- |
 | Before | 754,000 | 533,000 | 454,000 |
-| After | 516,000 | 193,000 | 91,000 |
+| After | 514,000 | 191,000 | 90,000 |
 
 Ten flowering species at 1.5 to 60 m, raster: the mean colour of each distance band is within 0.5% of the full flowers'; one
 species' lane (background included) is off by up to 2.3%.
