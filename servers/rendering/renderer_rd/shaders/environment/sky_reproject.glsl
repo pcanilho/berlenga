@@ -76,7 +76,18 @@ vec4 sample_history(vec2 uv) {
 			textureLod(history, vec2(tc0.x, tc3.y), 0.0) * (w0.x * w3.y) +
 			textureLod(history, vec2(tc12.x, tc3.y), 0.0) * (w12.x * w3.y) +
 			textureLod(history, vec2(tc3.x, tc3.y), 0.0) * (w3.x * w3.y);
-	return max(c, vec4(0.0)); // the filter's negative lobes can ring below zero
+	// The filter's negative lobes ring beside a hard edge, and a sunlit rim is many times brighter than the sky next to it:
+	// the ring went below zero there and drew the rim a black outline. Held to the range of the four pixels round the point
+	// (the deringing of AMD's FSR 2 upsampling and reprojection filters).
+	ivec2 i0 = ivec2(floor(pos - 0.5));
+	vec4 lo = vec4(1e20);
+	vec4 hi = vec4(-1e20);
+	for (int i = 0; i < 4; i++) {
+		vec4 v = texelFetch(history, clamp(i0 + ivec2(i & 1, i >> 1), ivec2(0), params.size - 1), 0);
+		lo = min(lo, v);
+		hi = max(hi, v);
+	}
+	return clamp(c, lo, hi);
 }
 
 // Where a view direction at distance d (m; 0 at infinity) lay in last frame's screen, drifted with the layer.

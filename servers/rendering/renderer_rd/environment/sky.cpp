@@ -2591,12 +2591,15 @@ void SkyRD::_reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky 
 
 	// How far the view turned since last frame, in screen pixels.
 	real_t turned = 0.0;
+	real_t turned_edge = 0.0; // at the screen's edge, which moves the fastest
 	bool same_projection = false;
 	if (state->valid) {
 		const Basis turn = state->prev_orientation.inverse() * p_orientation;
 		const real_t pixels = turn.get_column(2).distance_to(Vector3(0, 0, 1)) * p_projection.columns[1][1] * 0.5 * size.y;
 		const real_t roll = turn.get_column(0).distance_to(Vector3(1, 0, 0)) * 0.5 * size.x;
 		turned = MAX(Math::abs(pixels), roll);
+		const real_t edge = MAX(1.0 / Math::abs(unjittered.columns[0][0]), 1.0 / Math::abs(unjittered.columns[1][1]));
+		turned_edge = turned * (1.0 + edge * edge);
 		// Not bit for bit: taking the jitter back out leaves its rounding.
 		same_projection = true;
 		for (const Vector2i &e : { Vector2i(0, 0), Vector2i(1, 1), Vector2i(2, 0), Vector2i(2, 1) }) {
@@ -2611,7 +2614,7 @@ void SkyRD::_reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky 
 	// A view that turns by more than a block a frame reveals a strip of sky that needs samples at once: it draws every
 	// frame, as does a new projection.
 	const uint32_t frame_number = sky_scene_state.ubo.frame_number;
-	const bool alternate = mode == 1 && _alternate_frames_enabled() && (!state->valid || (same_projection && turned <= block));
+	const bool alternate = mode == 1 && _alternate_frames_enabled() && (!state->valid || (same_projection && turned_edge <= block));
 	const bool draws = !alternate || !state->valid || (frame_number & 1) == 0 || frame_number != state->last_frame_number + 1;
 	state->last_frame_number = frame_number;
 	Vector2i grid(block, block);
