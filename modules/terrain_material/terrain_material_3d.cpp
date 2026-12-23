@@ -494,7 +494,7 @@ uniform vec4 tm_tundra_cover_color : source_color = vec4(0.33, 0.31, 0.22, 1.0);
 	// What Landscape3D publishes (relief for the far relief filter and the terracettes, the stand map for trails and
 	// burns), read with or without far_blend.
 	c += R"(
-global uniform sampler2D terrain_stand_map : hint_default_black, filter_linear; // Landscape3D: r trail wear, g fresh rooting, b burn (1 - years / 10.2, 0 never)
+global uniform sampler2D terrain_stand_map : hint_default_black, filter_linear; // Landscape3D: r trail wear, g fresh rooting, b burn (1 - years / 10.2, 0 never), a soil turned by a height edit
 global uniform vec4 terrain_stand_rect;
 global uniform vec4 terrain_cliff_relief; // Landscape3D: cliff_relief (m), grid spacing (m), grid origin (x, z); x 0 = none
 global uniform vec4 terrain_bank_relief; // Landscape3D: bank_relief (m) in x (0 = none), terracette_relief (share) in y
@@ -1217,10 +1217,11 @@ float tm_burn_cover(vec3 p, float b) {
 	float edge = smoothstep(0.35, 0.6, b * 6.0 * (0.75 + 0.5 * tm_vn(p * 0.33 + 139.0)));
 	return clamp(left * edge, 0.0, 1.0);
 }
-// The burnt ground's colour: char, with grey-white ash in drifts in the first months.
-vec3 tm_burn_tint(vec3 p, float b) {
+// The burnt ground's colour: char, with grey-white ash in drifts in the first months. Ash is burnt vegetation's: none
+// where an edit turned the soil (p_turned; a charge leaves soot).
+vec3 tm_burn_tint(vec3 p, float b, float p_turned) {
 	float age = (1.0 - b) * 10.2;
-	float ash = (1.0 - smoothstep(0.05, 0.4, age)) * smoothstep(0.45, 0.7, tm_vn(p * 0.9 + 149.0));
+	float ash = (1.0 - smoothstep(0.05, 0.4, age)) * smoothstep(0.45, 0.7, tm_vn(p * 0.9 + 149.0)) * (1.0 - smoothstep(0.0, 0.3, p_turned));
 	vec3 char_col = vec3(0.052, 0.047, 0.042) * (0.8 + 0.4 * tm_vn(p * 3.1 + 151.0));
 	return mix(char_col, vec3(0.32, 0.31, 0.29), ash);
 }
@@ -3276,6 +3277,7 @@ TM_SC_RISER		}
 	// Burn scars (the stand map's burn channel): char and ash over the soil, fading as the cover regrows.
 	float tm_om_burn = 0.0;
 	float tm_burn_b = 0.0;
+	float tm_turned = 0.0;
 	if (terrain_stand_rect.z > 0.0) {
 		vec2 suv = (wp.xz - terrain_stand_rect.xy) / terrain_stand_rect.zw;
 		if (all(greaterThan(suv, vec2(0.0))) && all(lessThan(suv, vec2(1.0)))) {
@@ -3283,6 +3285,7 @@ TM_SC_RISER		}
 			tm_om_trail = smoothstep(0.28, 0.48, tm_st.r + (tm_vn(wp * vec3(2.2, 0.0, 2.2) + 31.0) - 0.5) * 0.4);
 			if (tm_st.b > 0.01) {
 				tm_burn_b = tm_st.b;
+				tm_turned = tm_st.a;
 				tm_om_burn = tm_burn_cover(wp, tm_st.b);
 			}
 		}
@@ -3302,7 +3305,7 @@ TM_SC_RISER		}
 		vec3 d;
 		float h;
 		tm_soil(wp, tm_pn, cliff, tm_dpx, tm_dpy, tm_xi, tm_om_soil, tm_om2_soil, tm_lc, tm_lc_dn, a, r, d, h);
-		a *= mix(mix(mix(mix(tm_soil_color.rgb, tm_tundra_cover_color.rgb, tm_tundra), tm_cured_cover(wp, tm_fp0, tm_bare_soil_rgb), tm_cured), tm_bare_soil_rgb, tm_bare_k), tm_burn_tint(wp, tm_burn_b), tm_om_burn) / max(tm_soil_color.rgb, vec3(1e-3));
+		a *= mix(mix(mix(mix(tm_soil_color.rgb, tm_tundra_cover_color.rgb, tm_tundra), tm_cured_cover(wp, tm_fp0, tm_bare_soil_rgb), tm_cured), tm_bare_soil_rgb, tm_bare_k), tm_burn_tint(wp, tm_burn_b, tm_turned), tm_om_burn) / max(tm_soil_color.rgb, vec3(1e-3));
 		alb[2] = a;
 		rgh[2] = r;
 		dns[2] = d;
@@ -3314,7 +3317,7 @@ TM_SC_RISER		}
 		vec3 d;
 		float h;
 		tm_alluvium(wp, tm_pn, cliff, tm_dpx, tm_dpy, tm_xi, tm_om_alluvium, tm_om2_alluvium, tm_lc, tm_lc_dn, a, r, d, h);
-		a *= mix(mix(mix(mix(tm_alluvium_color.rgb, tm_tundra_cover_color.rgb, tm_tundra), tm_cured_cover(wp, tm_fp0, tm_bare_alluvium_rgb), 0.8 * tm_cured), tm_bare_alluvium_rgb, tm_bare_k), tm_burn_tint(wp, tm_burn_b), tm_om_burn) / max(tm_alluvium_color.rgb, vec3(1e-3));
+		a *= mix(mix(mix(mix(tm_alluvium_color.rgb, tm_tundra_cover_color.rgb, tm_tundra), tm_cured_cover(wp, tm_fp0, tm_bare_alluvium_rgb), 0.8 * tm_cured), tm_bare_alluvium_rgb, tm_bare_k), tm_burn_tint(wp, tm_burn_b, tm_turned), tm_om_burn) / max(tm_alluvium_color.rgb, vec3(1e-3));
 		alb[3] = a;
 		rgh[3] = r;
 		dns[3] = d;
@@ -3790,7 +3793,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 	c += R"(	if (terrain_stand_rect.z > 0.0) {
 		vec2 suv = (wp.xz - terrain_stand_rect.xy) / terrain_stand_rect.zw;
 		if (all(greaterThan(suv, vec2(0.0))) && all(lessThan(suv, vec2(1.0)))) {
-			vec2 st = textureLod(terrain_stand_map, suv, 0.0).rg;
+			vec4 st = textureLod(terrain_stand_map, suv, 0.0);
 			vec2 sedge = min(suv, 1.0 - suv);
 			float sfade = smoothstep(0.0, 0.06, min(sedge.x, sedge.y));
 			float sground = (1.0 - w[0]) * (1.0 - w[4]) * TM_SC_SGROUND smoothstep(0.55, 0.8, tm_macro_n.y) * sfade;
@@ -3830,10 +3833,18 @@ TM_SC_TINT	sn = normalize(wn + dn);
 				float tgr = (1.0 - smoothstep(0.01, 0.04, tm_hb_fp)) * tr;
 				albedo *= mix(1.0, tgrit > 0.72 ? 1.35 : (tgrit < 0.25 ? 0.7 : 1.0), 0.7 * tgr);
 			}
-			if (st.g > 0.0 && sground > 0.0) {
+			// Soil a height edit turned over (a crater, a trench's spoil): all of it, not in patches, on its walls too
+			// whatever lay there before, thinning to scattered clods at its edge.
+			float turned = 0.0;
+			if (st.a > 0.0) {
+				float tun = tm_vn(wp * 1.3 + 23.0) * 0.5 + tm_vn(wp * 4.1 + 3.0) * 0.5;
+				turned = smoothstep(0.4, 0.6, st.a + (tun - 0.5) * 0.8 * (1.0 - st.a)) * smoothstep(0.3, 0.45, tm_macro_n.y) * sfade;
+			}
+			if (st.g > 0.0 && max(sground, turned) > 0.0) {
 				// Rooted in patches (a sounder works the ground in strips and pits), the patch's edge ragged.
 				float rp = tm_vn(wp * 0.6 + 23.0) * 0.6 + tm_vn(wp * 2.1 + 3.0) * 0.4;
 				float rt = smoothstep(0.32, 0.5, rp * (0.6 + 0.5 * st.g)) * smoothstep(0.0, 0.25, st.g) * sground;
+				rt = st.a > 0.0 ? turned : rt;
 				if (rt > 0.0) {
 					// Clods: lumps a hand to a fist across, their faces catching the light.
 					float e = 0.02;
@@ -3848,7 +3859,9 @@ TM_SC_TINT	sn = normalize(wn + dn);
 					humus = mix(humus, tm_stand_bare * 0.75, (1.0 - fresh) * 0.6);
 					// Overturned sods among the humus: the turf's own colour on the clods' tops, browning as they die.
 					float sod = smoothstep(1.05, 1.25, c0) * smoothstep(0.4, 0.6, tm_vn(wp * 1.7 + 61.0));
-					humus = mix(humus, albedo * vec3(0.8, 0.7, 0.55), sod * 0.7);
+					humus = mix(humus, albedo * vec3(0.8, 0.7, 0.55), sod * 0.7 * (1.0 - smoothstep(0.5, 0.9, st.a)));
+					// The scorch on it: soot in the clods, over the soil's own light and dark.
+					humus = mix(humus, tm_burn_tint(wp, st.b, 1.0) * mix(0.75, 1.25, smoothstep(0.6, 1.4, c0)), st.b * smoothstep(0.0, 0.3, st.a));
 					albedo = mix(albedo, humus, rt * mix(0.55, 1.0, fresh));
 					rough = mix(rough, mix(0.97, 0.8, fresh * smoothstep(1.0, 0.5, c0)), rt);
 					sn = normalize(sn - vec3(cg.x, 0.0, cg.y) * rt * mix(0.4, 1.0, fresh));
@@ -5489,19 +5502,16 @@ Color TerrainMaterial3D::contract_ground_albedo_at(const Vector3 &p_position) co
 	Color out = finish(Color(c.r / total, c.g / total, c.b / total, c.a / total));
 	if (ed.y > 0.0f || ed.z > 0.0f) {
 		// The edits' marks as the shader draws them from the stand map, as means over a few metres: disturbed soil as
-		// fresh turned humus (its clods' mean, 0.086 0.066 0.047, over the patches it covers at full freshness, about
-		// 0.9 of the ground), scorch as a fresh burn's char (0.052 0.047 0.042) with its ash drifts (0.32 0.31 0.29 over
-		// about 0.42 of the ground in the first weeks).
-		const float soil = (1.0f - w[LAYER_ROCK]) * (1.0f - w[LAYER_SAND] * 0.5f);
-		const float dk = CLAMP(float(ed.y), 0.0f, 1.0f) * 0.9f * soil;
+		// fresh turned humus (its clods' mean, 0.086 0.066 0.047), all of the ground from about half a mark up, scorch as
+		// soot over it (0.052 0.047 0.042).
+		const float dk = Math::smoothstep(0.2f, 0.8f, CLAMP(float(ed.y), 0.0f, 1.0f));
 		out.r = Math::lerp(out.r, 0.086f, dk);
 		out.g = Math::lerp(out.g, 0.066f, dk);
 		out.b = Math::lerp(out.b, 0.047f, dk);
-		const float sk = CLAMP(float(ed.z), 0.0f, 1.0f) * soil;
-		const float ash = 0.42f;
-		out.r = Math::lerp(out.r, Math::lerp(0.052f, 0.32f, ash), sk);
-		out.g = Math::lerp(out.g, Math::lerp(0.047f, 0.31f, ash), sk);
-		out.b = Math::lerp(out.b, Math::lerp(0.042f, 0.29f, ash), sk);
+		const float sk = CLAMP(float(ed.z), 0.0f, 1.0f) * MAX(dk, (1.0f - w[LAYER_ROCK]) * (1.0f - w[LAYER_SAND] * 0.5f));
+		out.r = Math::lerp(out.r, 0.052f, sk);
+		out.g = Math::lerp(out.g, 0.047f, sk);
+		out.b = Math::lerp(out.b, 0.042f, sk);
 	}
 	return out;
 }

@@ -98,7 +98,7 @@ float Landscape3D::_coarse_h(int p_x, int p_z) const {
 // edge over two metres. There each axis takes the one-sided difference from the smoother side instead (the
 // essentially non-oscillatory choice, Harten et al. 1987: the stencil with the smaller second difference), so the
 // faces next to an edge keep their own slope and the edge stays sharp in the shading as in the geometry.
-static _FORCE_INLINE_ real_t _eno_slope(float a2, float a1, float c, float b1, float b2, real_t p_spacing) {
+static _FORCE_INLINE_ real_t _eno_slope(float a2, float a1, float c, float b1, float b2, real_t p_spacing, float p_loose) {
 	const real_t back = c - a1, fwd = b1 - c;
 	const real_t central = 0.5f * (back + fwd);
 	const real_t kink = Math::abs(fwd - back) / p_spacing;
@@ -107,7 +107,12 @@ static _FORCE_INLINE_ real_t _eno_slope(float a2, float a1, float c, float b1, f
 	}
 	const real_t eno = Math::abs(c - 2.0f * a1 + a2) <= Math::abs(b2 - 2.0f * b1 + c) ? back : fwd;
 	const real_t t = CLAMP((kink - 0.18f) / (0.35f - 0.18f), real_t(0.0), real_t(1.0));
-	return Math::lerp(central, eno, t * t * (3.0f - 2.0f * t));
+	// Loose soil (p_loose) holds no sharp edge: a crater's lip is a rounded crest narrower than a cell, not a crease.
+	// The one-sided slope there gives the vertices the wall's own normal, so nothing says the surface curves and the
+	// path tracer's shadow terminator lift (Hanika 2021) stays 0: whole triangles go black under a grazing sun. Bends
+	// past 45 degrees of wall to level ground (a trench cut in firm soil) keep their edge.
+	const real_t round = p_loose > 0.0f ? p_loose * (1.0f - CLAMP((kink - 1.0f) / 0.5f, real_t(0.0), real_t(1.0))) : real_t(0.0);
+	return Math::lerp(central, eno, t * t * (3.0f - 2.0f * t) * (1.0f - round));
 }
 
 // The grid normals around the cliff chunk this thread is building (_build_cliff_surface): its relief reads the same
@@ -179,8 +184,9 @@ void Landscape3D::_bump_height_gen() {
 
 Vector3 Landscape3D::_normal_eval(int p_x, int p_z) const {
 	const float c = _h(p_x, p_z);
-	const real_t sx = _eno_slope(_h(p_x - 2, p_z), _h(p_x - 1, p_z), c, _h(p_x + 1, p_z), _h(p_x + 2, p_z), spacing);
-	const real_t sz = _eno_slope(_h(p_x, p_z - 2), _h(p_x, p_z - 1), c, _h(p_x, p_z + 1), _h(p_x, p_z + 2), spacing);
+	const float loose = _edit_loose(p_x, p_z);
+	const real_t sx = _eno_slope(_h(p_x - 2, p_z), _h(p_x - 1, p_z), c, _h(p_x + 1, p_z), _h(p_x + 2, p_z), spacing, loose);
+	const real_t sz = _eno_slope(_h(p_x, p_z - 2), _h(p_x, p_z - 1), c, _h(p_x, p_z + 1), _h(p_x, p_z + 2), spacing, loose);
 	return Vector3(-sx, spacing, -sz).normalized();
 }
 
@@ -6579,7 +6585,8 @@ void Landscape3D::_update_stand_map(const Vector3 &p_camera) {
 		heights_lock.read_lock(); // the layer, read below (unlocked after the texels)
 	}
 	// RGBA8: r trail wear, g fresh rooting, b burn: 1 - years / BURN_YEARS (0 never burnt, so a scar as old as that
-	// still reads as burnt; TerrainMaterial3D fades the char over those years), a unused.
+	// still reads as burnt; TerrainMaterial3D fades the char over those years), a soil an edit turned over: all of it, not
+	// in patches as boar root, and its scorch is soot without a wood fire's ash.
 	Vector<uint8_t> data;
 	data.resize(R * R * 4);
 	uint8_t *w = data.ptrw();
@@ -6601,6 +6608,7 @@ void Landscape3D::_update_stand_map(const Vector3 &p_camera) {
 				bilerp(stand_rooting, gx, gz, g);
 			}
 			float b = 0.0f;
+			float turned = 0.0f;
 			if (stand_any_burn) {
 				// The four corners' burn values, not their ages (an unburnt corner is 0, not an age of -1).
 				const int ix = MIN(int(gx), G - 2);
@@ -6611,17 +6619,18 @@ void Landscape3D::_update_stand_map(const Vector3 &p_camera) {
 				b = Math::lerp(b0, b1, fz);
 			}
 			if (marks) {
-				// Disturbed soil reads as fresh turned soil (the rooting look), scorch as a fresh burn (char).
+				// Disturbed soil reads as fresh turned soil (the rooting look), scorch as char.
 				const Vector3 lp = stand_inv.xform(Vector3(origin.x + (x + 0.5) * texel, 0.0, origin.y + (z + 0.5) * texel));
 				const Vector2 m = _marks_at_local((lp.x - this->origin.x) / spacing, (lp.z - this->origin.y) / spacing);
 				g = MAX(g, float(m.x));
 				b = MAX(b, float(m.y));
+				turned = float(m.x);
 			}
 			const int i = (z * R + x) * 4;
 			w[i] = stand_any ? stand_trail[z * R + x] : 0;
 			w[i + 1] = uint8_t(CLAMP(g * 255.0f, 0.0f, 255.0f));
 			w[i + 2] = uint8_t(CLAMP(b * 255.0f + 0.5f, 0.0f, 255.0f));
-			w[i + 3] = 0;
+			w[i + 3] = uint8_t(CLAMP(turned * 255.0f + 0.5f, 0.0f, 255.0f));
 		}
 	}
 	if (marks) {

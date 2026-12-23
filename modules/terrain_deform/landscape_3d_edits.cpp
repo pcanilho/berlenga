@@ -104,6 +104,19 @@ float Landscape3D::_edit_point(int p_x, int p_z) const {
 	return t ? t->offset[(z % EDIT_TILE) * EDIT_TILE + x % EDIT_TILE] : 0.0f;
 }
 
+// How far an edit turned a grid point's soil over (its disturbed mark, 0 to 1).
+float Landscape3D::_edit_loose(int p_x, int p_z) const {
+	if (edit_tiles.is_empty()) {
+		return 0.0f;
+	}
+	const int x = CLAMP(p_x, 0, MAX(vw - 1, 0)), z = CLAMP(p_z, 0, MAX(vh - 1, 0));
+	if (!edit_points.has_point(Vector2i(x, z))) {
+		return 0.0f;
+	}
+	const EditTile *t = edit_tiles.getptr(Vector2i(x / EDIT_TILE, z / EDIT_TILE));
+	return t ? t->disturbed[(z % EDIT_TILE) * EDIT_TILE + x % EDIT_TILE] / 255.0f : 0.0f;
+}
+
 float Landscape3D::_edit_at_local(real_t p_fx, real_t p_fz) const {
 	if (edit_tiles.is_empty()) {
 		return 0.0f;
