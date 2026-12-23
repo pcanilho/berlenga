@@ -3639,6 +3639,9 @@
 		<member name="rendering/oit/extinction_revealage" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], [code]render_mode blend_oit[/code] surfaces (weighted blended order-independent transparency, Forward+ without MSAA) sum their optical depth [code]-ln(1 - ALPHA)[/code] into a 16-bit float target with additive blending, and the resolve takes [code]exp(-sum)[/code] as the share of the background still seen. If [code]false[/code], they multiply [code]1 - ALPHA[/code] into an 8-bit target instead. Both give the same coverage; the sum keeps more precision under many layers, and both targets then use the same blend. Takes effect after a restart.
 		</member>
+		<member name="rendering/particles/cache_heightfield_colliders" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], a [GPUParticlesCollisionHeightField3D] that updates every frame keeps what stands still in a depth texture of its own and draws only what moves over a copy of it. The still part is drawn again when the collider or something in it changes. This costs as much video memory again as the height field; colliders above 2048 texels are always drawn whole. The collision is unchanged. Followed at run time. Forward+ and Mobile only.
+		</member>
 		<member name="rendering/pathtracing/async_shader_compilation" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], path tracing ray hit shaders are compiled asynchronously in the background. This avoids frame stalls when new shader variants are first encountered during rendering. While a shader is compiling, a fallback shader may be used, which can cause temporary visual artifacts. Disable this if you require fully deterministic rendering from the first frame at the cost of potential stalls on shader warm-up.
 		</member>

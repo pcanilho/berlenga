@@ -439,6 +439,10 @@ public:
 	// no pipeline compilation (one still compiling is queued at high priority).
 	virtual bool material_bake_is_ready(const PagedArray<RenderGeometryInstance *> &p_instances) { return true; }
 	virtual void render_particle_collider_heightfield(RID p_collider, const Transform3D &p_transform, const PagedArray<RenderGeometryInstance *> &p_instances) = 0;
+	// The same height field in two parts: p_still drawn into a layer of its own when p_draw_still, then p_moving over a
+	// copy of that layer. Without p_moving and p_had_moving (what the last update drew over it) the field is that copy
+	// already. False when the renderer keeps no such layer; nothing is drawn then.
+	virtual bool render_particle_collider_heightfield_cached(RID p_collider, const Transform3D &p_transform, const PagedArray<RenderGeometryInstance *> &p_still, bool p_draw_still, const PagedArray<RenderGeometryInstance *> &p_moving, bool p_had_moving) { return false; }
 
 	virtual void set_scene_pass(uint64_t p_pass) = 0;
 	virtual void set_time(double p_time, double p_step) = 0;
