@@ -5451,7 +5451,7 @@
 			Flag used to mark that the array contains 2D vertices.
 		</constant>
 		<constant name="ARRAY_FLAG_USE_DYNAMIC_UPDATE" value="67108864" enum="ArrayFormat" is_bitfield="true">
-			Flag used to mark that the mesh data will use [code]GL_DYNAMIC_DRAW[/code] on GLES. Unused on Vulkan.
+			Flag used to mark that the vertices will be moved with [method mesh_surface_update_vertex_region]. Forward+ and Mobile then keep the last positions of an uncompressed 3D surface for motion vectors (TAA, upscaling, path tracing), at the cost of a copy of the vertices per instance. On Compatibility the mesh data uses [code]GL_DYNAMIC_DRAW[/code].
 		</constant>
 		<constant name="ARRAY_FLAG_USE_8_BONE_WEIGHTS" value="134217728" enum="ArrayFormat" is_bitfield="true">
 			Flag used to mark that the array uses 8 bone weights instead of 4.

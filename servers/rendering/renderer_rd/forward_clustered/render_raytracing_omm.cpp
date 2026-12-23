@@ -194,6 +194,12 @@ void RenderRaytracing::_omm_finalize() {
 	omm_enabled = false;
 }
 
+// Whether the surface still is what the counter was read from; moved vertices leave a micromap as it is.
+static bool _omm_surface_holds(void *p_mesh_surface, uint32_t p_counter) {
+	const RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	return mesh_storage->mesh_surface_get_rt_invalidation_counter(p_mesh_surface) == p_counter || mesh_storage->mesh_surface_get_rt_content_counter(p_mesh_surface) == p_counter;
+}
+
 RTOmmEntry *RenderRaytracing::_omm_request(const void *p_surf, uint32_t p_surface_counter, const RTMaterialData *p_material, uint32_t p_material_flags, float p_instance_alpha, bool p_hierarchy) {
 	if (!omm_enabled || p_material == nullptr || p_material->albedo_texture_rd.is_null() || p_material->data.albedo_texture.index == 0) {
 		return nullptr;
@@ -387,7 +393,7 @@ void RenderRaytracing::_omm_process() {
 		}
 		const RID mesh = RID::from_uint64(kv.key.mesh_id);
 		void *mesh_surface = mesh_storage->owns_mesh(mesh) ? mesh_storage->mesh_get_surface(mesh, kv.key.surface_index) : nullptr;
-		const bool gone = mesh_surface == nullptr || mesh_storage->mesh_surface_get_rt_invalidation_counter(mesh_surface) != kv.key.surface_counter;
+		const bool gone = mesh_surface == nullptr || !_omm_surface_holds(mesh_surface, kv.key.surface_counter);
 		if (gone || (frame - kv.value->last_used_frame > ttl && !_omm_referenced(kv.value))) {
 			expired.push_back(kv.value);
 		}
@@ -504,7 +510,7 @@ void RenderRaytracing::_omm_setup(RTOmmEntry *p_entry) {
 	// The surface as it was asked for: the same mesh, surface and contents.
 	const RID mesh = RID::from_uint64(p_entry->key.mesh_id);
 	void *mesh_surface = mesh_storage->owns_mesh(mesh) ? mesh_storage->mesh_get_surface(mesh, p_entry->key.surface_index) : nullptr;
-	if (mesh_surface == nullptr || mesh_storage->mesh_surface_get_rt_invalidation_counter(mesh_surface) != p_entry->key.surface_counter) {
+	if (mesh_surface == nullptr || !_omm_surface_holds(mesh_surface, p_entry->key.surface_counter)) {
 		fail("its surface changed or went away");
 		return;
 	}
