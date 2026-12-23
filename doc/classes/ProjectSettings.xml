@@ -2922,6 +2922,10 @@
 		<member name="rendering/2d/batching/item_buffer_size" type="int" setter="" getter="" default="16384">
 			Maximum number of canvas item commands that can be batched into a single draw call.
 		</member>
+		<member name="rendering/2d/batching/shared_polygon_buffers" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the polygons, circles, antialiased lines and triangle arrays that canvas items draw share a few large buffers, so items redrawn every frame make and free none. If [code]false[/code], each has buffers of its own. Polygons with more than 128 KB of vertices or 64 KB of indices always do.
+			[b]Note:[/b] Only effective in the Forward+ and Mobile renderers.
+		</member>
 		<member name="rendering/2d/batching/uniform_set_cache_size" type="int" setter="" getter="" default="4096">
 			Maximum number of uniform sets that will be cached by the 2D renderer when batching draw calls.
 			[b]Note:[/b] Increasing this value can improve performance if the project renders many unique sprite textures every frame.

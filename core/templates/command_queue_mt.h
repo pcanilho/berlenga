@@ -32,7 +32,9 @@
 
 #include "core/object/worker_thread_pool.h"
 #include "core/os/condition_variable.h"
+#include "core/os/frame_cpu_stats.h"
 #include "core/os/mutex.h"
+#include "core/os/os.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/simple_type.h"
 #include "core/templates/tuple.h"
@@ -122,6 +124,7 @@ class CommandQueueMT {
 	// updates were hundreds a frame). Guarded by the mutex.
 	bool pump_notified = false;
 	uint64_t flush_read_ptr = 0;
+	bool frame_cpu_stats = false;
 	std::atomic<bool> pending{ false };
 
 	template <typename T, typename... Args>
@@ -186,6 +189,7 @@ class CommandQueueMT {
 			return;
 		}
 
+		const uint64_t begin_usec = unlikely(frame_cpu_stats && FrameCpuStats::enabled()) ? OS::get_singleton()->get_ticks_usec() : 0;
 		alignas(uint64_t) char cmd_local_mem[MAX_COMMAND_SIZE];
 
 		while (flush_read_ptr < command_mem.size()) {
@@ -221,6 +225,10 @@ class CommandQueueMT {
 		pump_notified = false; // Empty again: the next command wakes the pump.
 
 		_prevent_sync_wraparound();
+
+		if (unlikely(begin_usec != 0)) {
+			FrameCpuStats::queue_run(OS::get_singleton()->get_ticks_usec() - begin_usec);
+		}
 
 		flushing = false;
 	}
@@ -285,6 +293,9 @@ public:
 		WorkerThreadPool::get_singleton()->wait_for_task_completion(pump_task_id);
 		_flush();
 	}
+
+	// The time its commands take counts as the render thread's queued calls (BERLENGA_FRAME_CPU_STATS).
+	void set_frame_cpu_stats(bool p_enable) { frame_cpu_stats = p_enable; }
 
 	void set_pump_task_id(WorkerThreadPool::TaskID p_task_id) {
 		MutexLock lock(mutex);
