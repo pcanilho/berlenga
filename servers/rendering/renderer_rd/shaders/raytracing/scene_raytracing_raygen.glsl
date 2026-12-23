@@ -376,11 +376,25 @@ void dlss_rr_replace_primary_surface(vec3 p_origin, vec3 p_dir, float p_hit_t) {
 #define PLIGHT_CANDIDATES 8u
 layout(set = 0, binding = 43, rgba16f) uniform image3D plight_images[5];
 // The images' fourth channels: the irradiance's holds how many updates its mean is made of (0: none, the cell was left
-// out), the direction's, in slice 0, the last slice a transparent in front of the tile can read (plight_reach()).
-#define PLIGHT_MEAN_UPDATES 10.0
+// out), the direction's, in slice 0, the last slice a transparent in front of the tile can read (plight_reach()), and in
+// the others the short mean of the irradiance's luminance (plight_mean_updates()).
+#define PLIGHT_MEAN_UPDATES 64.0
+// The updates a cell whose light changes averages, and those of the short mean that shows the change.
+#define PLIGHT_CHANGED_UPDATES 10.0
+#define PLIGHT_SHORT_UPDATES 8.0
 
 float plight_luma(vec3 c) {
 	return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+// How many updates a cell's mean may be made of: many while its light stands still, so that glass doesn't show the
+// cells' noise, few once the short mean has left the long one (as the two responsive means of Barre-Brisebois et al.,
+// "Hybrid Rendering for Real-Time Ray Tracing", 2019, and Halen et al., 2021). Both of the last update, not of this
+// one: a bright sample must not choose its own weight.
+float plight_mean_updates(vec4 p_irradiance, float p_short) {
+	float mean = plight_luma(p_irradiance.rgb);
+	float change = abs(p_short - mean) / max(max(p_short, mean), 1e-6);
+	return mix(PLIGHT_MEAN_UPDATES, PLIGHT_CHANGED_UPDATES, smoothstep(0.25, 0.5, change));
 }
 
 // A positional light's irradiance at a point facing it, unshadowed (as the raster light
@@ -687,12 +701,14 @@ void plight_update(uvec2 p_pixel, mat4 p_inv_view, uint p_frame) {
 				uint read = 1u - write;
 				prev_a = imageLoad(plight_images[read * 2u], pc);
 				prev_b = imageLoad(plight_images[read * 2u + 1u], pc);
-				alpha = 1.0 / min(prev_a.a + 1.0, PLIGHT_MEAN_UPDATES);
+				float updates = cell.z > 0u ? plight_mean_updates(prev_a, prev_b.a) : PLIGHT_CHANGED_UPDATES; // slice 0 has no short mean
+				alpha = 1.0 / min(prev_a.a + 1.0, updates);
 			}
 		}
 	}
 	vec4 a = vec4(mix(prev_a.rgb, e_sum, alpha), 1.0 / alpha);
-	vec4 b = vec4(mix(prev_b.rgb, dir_sum, alpha), own_reach);
+	float short_mean = mix(prev_b.a, plight_luma(e_sum), max(alpha, 1.0 / PLIGHT_SHORT_UPDATES));
+	vec4 b = vec4(mix(prev_b.rgb, dir_sum, alpha), cell.z > 0u ? short_mean : own_reach);
 	imageStore(plight_images[write * 2u], ivec3(cell), a);
 	imageStore(plight_images[write * 2u + 1u], ivec3(cell), b);
 }

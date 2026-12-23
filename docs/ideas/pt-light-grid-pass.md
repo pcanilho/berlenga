@@ -118,6 +118,35 @@ multiscale mean estimator of surfel GI, Halen et al. 2021), which makes the long
 
 Not measured: the 4090's cost, and the ray traced GI tier's share of unread cells.
 
+## Glass showed the grid (23 Dec 2026)
+
+RTX 4090 stills: the windows of a lit carriage at night, seen from inside, had soft blotches a cell or more wide. In a small
+lit room with a blended pane against the dark (lavapipe, 480x270, cells 8 pixels wide), three causes:
+
+1. A cell the pane cuts through holds a mix of the light on both sides, another mix in each cell. The pattern stood
+   still and the pane was 28% too dark. A surface now reads the grid off itself, on the viewer's side, as far as the cells the
+   filter reads reach along its normal. It is the surface bias of probe volumes (Majercik et al., *Dynamic Diffuse Global
+   Illumination with Ray-Traced Irradiance Fields*, JCGT 2019). Particles have no sides and read where they are.
+2. Ten updates' mean of one random ray flickers. A cell now averages up to 64, and goes back to 10 once a short mean of 8
+   has left the long one by a quarter to a half (the two means of Barre-Brisebois et al. 2019 and Halen et al. 2021). RTX
+   Remix averages up to 254. The short mean uses the direction image's free channel.
+3. The cell's mean direction was lit as a point light, so smooth glass got a spark in one cell and none in the next.
+   The highlight now is as wide as the light: a von Mises-Fisher lobe with the mean direction's length (Banerjee et al.
+   2005) adds 1 / (2 kappa) to the GGX lobe's squared width (Wang et al. 2009). Frostbite widens its lightmaps'
+   highlight by the same length (O'Donnell, GDC 2018), by a fit.
+
+| The pane | Before | Now | Fully traced (4 layers) |
+| --- | --- | --- | --- |
+| Mean light | 0.044 | 0.065 | 0.062 |
+| Blotches: spread of 4-pixel blocks round a smooth fit, mean of 24 frames (60 traced) | 12.1% | 6.1% | 3.9% |
+| Frame-to-frame noise of 8-pixel blocks | 8.8% | 2.1% | 14.5% (undenoised) |
+
+A lamp switched off, light left on glass after 8 / 12 / 20 / 30 frames: 44 / 34 / 23 / 20% before, 63 / 47 / 29 / 21%
+now. The bias reads past thin things right in front of a pane, closer than a cell.
+
+A pane whose material has a bright albedo still scatters light like paint, traced or not: clear glass wants a black one, or
+Transmission.
+
 ## Next, if it still costs much
 
 - The sun and lamp rays: 3.4 ms of the measured frame. Sampling them for the fog's volume and this grid at once, as
