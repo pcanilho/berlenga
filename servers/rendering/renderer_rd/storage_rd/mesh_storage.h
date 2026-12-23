@@ -978,6 +978,16 @@ public:
 		const float drop = MAX(lod.drop_distance * p_drop_scale * p_distance_multiplier, lod.drop_error * p_model_scale / p_mesh_lod_threshold);
 		return drop > p_floor ? MIN(start, drop) : start;
 	}
+	// Whether any level may start at a drop distance (mesh_surface_get_lod_start()), a distance from the camera.
+	_FORCE_INLINE_ bool mesh_surface_has_lod_drops(void *p_surface) const {
+		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
+		for (uint32_t i = 0; i < s->lod_count; i++) {
+			if (s->lods[i].drop_distance > 0.0f) {
+				return true;
+			}
+		}
+		return false;
+	}
 	// How many of the surface's levels are shadow-only (negative edge lengths; finer than every camera level, so the
 	// first in the list): LOD l is then the (l - that)th camera level past the full mesh, or full detail for shadows.
 	_FORCE_INLINE_ uint32_t mesh_surface_get_shadow_only_lod_count(void *p_surface) const {

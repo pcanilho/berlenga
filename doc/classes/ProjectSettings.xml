@@ -3588,8 +3588,8 @@
 			[b]Note:[/b] This property is only read when the project starts.
 		</member>
 		<member name="rendering/mesh_lod/lod_change/shadow_texel_lod" type="bool" setter="" getter="" default="true">
-			If [code]true[/code], a mesh drawn into a [DirectionalLight3D]'s shadow cascade uses the coarser of the camera's LOD and the LOD whose error fits one texel of that cascade, since detail finer than a texel cannot show in the shadow. Far cascades then draw far fewer primitives with no visible change. Forward+ only.
-			[b]Note:[/b] This property is only read when the project starts.
+			If [code]true[/code], a mesh drawn into a shadow map uses the coarser of the camera's LOD and the LOD whose error fits that map's own texels, since detail finer than a texel cannot show in the shadow. For a [DirectionalLight3D] that is the texel of each cascade; for an [OmniLight3D] or a [SpotLight3D], the texel at the mesh's distance from the light (at most half a texel of error). It also holds where [member Viewport.mesh_lod_threshold] is [code]0[/code], so the camera draws full meshes while their shadows draw far fewer primitives with no visible change. Forward+ only.
+			[b]Note:[/b] Forward+ reads this setting every frame, but shadows kept from earlier frames keep the detail they were drawn with until something in them changes. Mobile reads it when the project starts.
 		</member>
 		<member name="rendering/mesh_lod/lod_change/shader_dropped_triangles" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], a mesh whose shader shrinks some of its triangles to nothing with distance, such as a plant's leaf cards, stops sending them to the GPU from the distance they are gone (Forward+ raster and shadows only; see [method RenderingServer.mesh_surface_set_lod_drop_distances]). The image is the same with it off; only the vertex work changes. Read every frame.
