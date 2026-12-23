@@ -473,7 +473,7 @@ mat4 decode_prev_object_to_world(int motion_idx) {
 // their previous vertex buffer, everything else is static in object space.
 vec3 rt_prev_triangle_object_pos(GeometryData geom, uint p_primitive_id, vec2 p_bary, vec3 p_obj_pos) {
 	uint64_t prev_addr = packUint2x32(uvec2(geom.prev_vertex_address_lo, geom.prev_vertex_address_hi));
-	if ((geom.flags & FLAG_DEFORMED) == 0u || prev_addr == 0ul) {
+	if ((geom.flags & (FLAG_DEFORMED | FLAG_DICED)) != FLAG_DEFORMED || prev_addr == 0ul) {
 		return p_obj_pos;
 	}
 	uint i0, i1, i2;
@@ -1487,6 +1487,8 @@ float rt_emissive_hit_weight(uint p_geometry_idx, uint p_prim, vec3 p_from, vec3
 // r_flat: rt_shadow_flat for rt_shadow_origin(): the triangle's flat normal on the shaded side times its size, and how
 // hollow the surface is over it; 0 where it is not, or where the vertex normals lean over 25 degrees from the triangle
 // (bent on purpose, as on foliage cards).
+// A dice mesh's triangles are small flat pieces of a base triangle: the bend over each is close to none, but the surface
+// is as faceted as its base mesh, so both lifts are the base triangle's, at the hit's place on it.
 vec3 rt_terminator_shadow_point(HitData h, out vec4 r_flat) {
 	r_flat = vec4(0.0);
 #ifdef ENABLE_INTERSECTION_SHADERS
@@ -1504,8 +1506,15 @@ vec3 rt_terminator_shadow_point(HitData h, out vec4 r_flat) {
 	if (geom.normal_byte_offset == OFFSET_NONE || geom.vertex_address == 0ul) {
 		return h.hit_pos;
 	}
+	const bool diced = (geom.flags & FLAG_DICED) != 0u;
 	uint i0, i1, i2;
-	get_triangle_indices(geom, i0, i1, i2);
+	if (diced) {
+		i0 = Uint32Buffer(packUint2x32(uvec2(geom.prev_vertex_address_lo, geom.prev_vertex_address_hi))).v[uint(RT_HIT_PRIMITIVE_ID)] * 3u;
+		i1 = i0 + 1u;
+		i2 = i0 + 2u;
+	} else {
+		get_triangle_indices(geom, i0, i1, i2);
+	}
 	vec3 bary = vec3(1.0 - attribs.x - attribs.y, attribs.x, attribs.y);
 	mat4x3 o2w = gl_ObjectToWorldEXT;
 	mat3 nm = mat3(normalize(o2w[0]), normalize(o2w[1]), normalize(o2w[2]));
@@ -1525,17 +1534,39 @@ vec3 rt_terminator_shadow_point(HitData h, out vec4 r_flat) {
 	vec3 n0 = normalize(nm * t0.normal);
 	vec3 n1 = normalize(nm * t1.normal);
 	vec3 n2 = normalize(nm * t2.normal);
+	vec3 p = h.hit_pos;
+	if (diced) {
+		vec3 base_cross = cross(p1 - p0, p2 - p0);
+		float base_cross2 = dot(base_cross, base_cross);
+		if (!(base_cross2 > 0.0)) {
+			return p;
+		}
+		bary.y = clamp(dot(cross(p - p0, p2 - p0), base_cross) / base_cross2, 0.0, 1.0);
+		bary.z = clamp(dot(cross(p1 - p0, p - p0), base_cross) / base_cross2, 0.0, 1.0 - bary.y);
+		bary.x = 1.0 - bary.y - bary.z;
+	}
 	// Back faces of side-checked materials shade with the flipped normal: lift towards that side.
 	float side = dot(bary.x * n0 + bary.y * n1 + bary.z * n2, h.geometry_normal) < 0.0 ? -1.0 : 1.0;
 	n0 *= side;
 	n1 *= side;
 	n2 *= side;
-	vec3 p = h.hit_pos;
-	vec3 lift = bary.x * min(0.0, dot(p - p0, n0)) * n0 + bary.y * min(0.0, dot(p - p1, n1)) * n1 + bary.z * min(0.0, dot(p - p2, n2)) * n2;
+	// The hit's height over each corner's tangent plane.
+	vec3 rise = vec3(dot(p - p0, n0), dot(p - p1, n1), dot(p - p2, n2));
 	// Keep it local: a lift past a fraction of the triangle's size means a broken normal, not curvature.
 	float size = max(max(distance(p0, p1), distance(p1, p2)), distance(p2, p0));
 	vec3 e01 = normalize(p1 - p0), e12 = normalize(p2 - p1), e20 = normalize(p0 - p2);
 	float hollow = max(max(max(dot(e01, n0), -dot(e20, n0)), max(dot(e12, n1), -dot(e01, n1))), max(dot(e20, n2), -dot(e12, n2)));
+	if (diced) {
+		// The corners stand displaced by the relief, each by its own height, which their normals leave out: read
+		// against them, flat ground would count as bent and its relief's own shadows would be lifted away. The bend
+		// between two corners' normals along their edge does not have that tilt; along an arc each end rises over the
+		// other's tangent plane by half of it.
+		vec3 bend = 0.5 * vec3(dot(p1 - p0, n0 - n1), dot(p2 - p1, n1 - n2), dot(p0 - p2, n2 - n0));
+		rise = vec3(bary.y * bend.x + bary.z * bend.z, bary.z * bend.y + bary.x * bend.x, bary.x * bend.z + bary.y * bend.y);
+		hollow = 0.5 * max(max(dot(e01, n0 - n1), dot(e12, n1 - n2)), dot(e20, n2 - n0));
+	}
+	rise = min(vec3(0.0), rise);
+	vec3 lift = bary.x * rise.x * n0 + bary.y * rise.y * n1 + bary.z * rise.z * n2;
 	// Under half a degree the mesh is flat here (normals stored in 16 bits).
 	if (hollow > 0.01) {
 		vec3 flat_normal = cross(e01, e12);

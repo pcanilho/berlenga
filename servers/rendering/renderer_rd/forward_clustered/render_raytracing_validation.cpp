@@ -155,7 +155,8 @@ void RTValidation::check_view(const RTValidationView &p_view, LocalVector<String
 			check_address(geometry.index_buffer_address, uint64_t(geometry.primitive_count) * 3 * index_size, sources.index, "geometries", i, "index_buffer_address");
 		}
 		const uint64_t prev_address = (uint64_t(geometry.prev_vertex_buffer_address_hi) << 32) | geometry.prev_vertex_buffer_address_lo;
-		check_address(prev_address, vertices * 12, sources.prev_vertex, "geometries", i, "prev_vertex_buffer_address");
+		const uint64_t prev_extent = (geometry.flags & RT_GEOM_FLAG_DICED) ? uint64_t(geometry.primitive_count) * 4 : vertices * 12;
+		check_address(prev_address, prev_extent, sources.prev_vertex, "geometries", i, "prev_vertex_buffer_address");
 		if (geometry.instance_data_address != 0) {
 			const uint64_t stride_bytes = uint64_t(geometry.instance_data_layout & 0xFF) * sizeof(float);
 			const uint64_t records = geometry.instance_data_primitive_divisor ? geometry.primitive_count / geometry.instance_data_primitive_divisor : 1;

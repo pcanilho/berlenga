@@ -104,6 +104,7 @@ attribute buffers. So the diced points become such a mesh instead of a new compu
   so the BLAS (or cluster BLAS) builds over the capacity without a readback.
 - **Shading.** Hits on a diced job read the dice mesh's attributes like any captured mesh: no mapping back to base
   triangles is needed (step 4 folds into this), and varyings come from the same re-run of `vertex()` on rest inputs.
+  One thing does go back to the base triangle since 23 Dec: the shadow ray's lift (docs/ideas/bump-terminator.md).
 - **Formats.** Compressed source surfaces (octahedral-packed or quantized positions) are diced after decoding in the
   same compute pass; skinned and blend-shape surfaces dice their deformed vertex buffer.
 
