@@ -77,7 +77,7 @@ private:
 	RendererRD::VRS *vrs = nullptr;
 	uint64_t auto_exposure_version = 1;
 	RSE::ViewportVRSMode vrs_mode = RSE::VIEWPORT_VRS_DISABLED;
-	Size2i vrs_render_size; // The render size the rate image is laid out for (dynamic resolution); zero until written.
+	Size2i vrs_render_size; // The render size the rate image is laid out for (dynamic resolution); zero until written, -1 when the image was remade since.
 
 	// Our render target represents our final destination that we display on screen.
 	RID render_target;
