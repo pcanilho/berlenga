@@ -78,6 +78,7 @@ struct RTPersistentInstances {
 		// their corners are captured doesn't matter.
 		uint32_t rest_merged_mask = 0;
 		Range merged; // Merged surfaces (stage C3).
+		Range blocks; // In block_refs: the shared row blocks its cage jobs read.
 		uint32_t instances = 0; // Render info.
 		uint32_t primitives = 0;
 		bool emissive = false;
@@ -120,6 +121,25 @@ struct RTPersistentInstances {
 	LocalVector<int32_t> motion; // Parallel to rows.
 	LocalVector<uint32_t> material_slots; // Parallel to persistent rows.
 	uint32_t rows_end = 0;
+	// Rows many instances share, kept between frames: a tet cage's rows, every level's, are the same for every MultiMesh
+	// of one plant but for the record address, which each copy's job names instead (CageJob::mm_source). One block per
+	// CageEntryKey, counted by the slots whose jobs read it. A block nothing read for ROW_BLOCK_TTL builds goes.
+	static constexpr uint32_t ROW_BLOCK_TTL = 8;
+	struct RowBlock {
+		RenderRaytracing::CageEntryKey key;
+		uint32_t begin = 0;
+		uint32_t count = 0;
+		uint32_t refs = 0;
+		uint32_t used = 0; // Last build that read it.
+		bool live = false;
+		bool stale = false; // Its material changed: its readers are written again this build, onto a new block.
+		LocalVector<RID> buffers; // The mesh buffers its rows read, held while it lives.
+	};
+	LocalVector<RowBlock> row_blocks;
+	LocalVector<uint32_t> free_row_blocks; // Dead ones.
+	HashMap<RenderRaytracing::CageEntryKey, uint32_t, RenderRaytracing::CageEntryKey> row_block_by_key; // Live, not stale.
+	LocalVector<uint32_t> block_refs;
+	uint32_t block_refs_end = 0;
 	LocalVector<uint32_t> dirty_rows; // Persistent rows written since their last upload.
 	// GPU record jobs of the slots (stage C), queued again every frame by RenderRaytracing::_persistent_finish(). Their
 	// entries are persistent row indices; job_blas holds each level's BLAS (RenderRaytracing::MM_RECORD_LEVELS a job), so
@@ -142,6 +162,7 @@ struct RTPersistentInstances {
 		AABB box; // The copy's world box, for its off-view level scale.
 		uint32_t drawn = 0; // Drawn instance.
 		float scale = 1.0f; // Tolerance factor (tet_cage_lod_off_view_scale off view).
+		uint64_t record_address = 0; // Its MultiMesh's records, when it reads a shared row block (CageJob::persistent_rows).
 		uint32_t owner = 0;
 		bool live = false;
 		bool fixed_level = false; // Own entries of the picked level only (a moving copy): no level switch.
@@ -185,6 +206,18 @@ struct RTPersistentInstances {
 
 	// Inputs every slot depends on.
 	uint64_t global_key = 0;
+	// The key's plain inputs as last seen, and how often each reset every slot since the last RT_TLAS_RESET line
+	// (BERLENGA_TLAS_CPU_STATS); then a key change of any kind, new caster masks and a compaction.
+	static constexpr uint32_t RESET_KEY_INPUTS = 11;
+	static constexpr uint32_t RESET_ANY_KEY = 11;
+	static constexpr uint32_t RESET_CASTER_MASKS = 12;
+	static constexpr uint32_t RESET_COMPACT = 13;
+	static constexpr uint32_t RESET_CAUSES = 14;
+	uint64_t reset_inputs[RESET_KEY_INPUTS] = {};
+	uint32_t reset_causes[RESET_CAUSES] = {};
+	uint64_t uploaded_static_bytes = 0; // Geometry rows sent since the last line: kept rows written again,
+	uint64_t uploaded_frame_bytes = 0; // and this frame's own.
+	uint64_t uploaded_entries = 0; // TLAS entries sent.
 	// The trace origin the entries' transforms are relative to: a new one moves them all (no slot is written again).
 	Vector3 origin;
 	LocalVector<uint32_t> caster_masks; // Sorted.
@@ -277,7 +310,109 @@ struct RTPersistentInstances {
 		buffer_holds.clear();
 	}
 
-	~RTPersistentInstances() { drop_all_buffers(); }
+	// The live block for p_key, or UINT32_MAX.
+	uint32_t find_row_block(const RenderRaytracing::CageEntryKey &p_key) const {
+		const uint32_t *index = row_block_by_key.getptr(p_key);
+		return index ? *index : UINT32_MAX;
+	}
+
+	// A new block of p_rows at the end of the persistent rows. All of one material, none with motion.
+	uint32_t add_row_block(const RenderRaytracing::CageEntryKey &p_key, Span<const RT_GeometryData> p_rows, Span<const RID> p_buffers) {
+		uint32_t index = row_blocks.size();
+		if (free_row_blocks.is_empty()) {
+			row_blocks.push_back(RowBlock());
+		} else {
+			index = free_row_blocks[free_row_blocks.size() - 1];
+			free_row_blocks.resize(free_row_blocks.size() - 1);
+			row_blocks[index] = RowBlock();
+		}
+		RowBlock &block = row_blocks[index];
+		block.key = p_key;
+		block.live = true;
+		block.used = build;
+		block.begin = rows_end;
+		block.count = p_rows.size();
+		rows_end += block.count;
+		rows.resize(rows_end);
+		motion.resize(rows_end);
+		material_slots.resize(rows_end);
+		for (uint32_t i = 0; i < block.count; i++) {
+			const uint32_t row = block.begin + i;
+			rows[row] = p_rows[i];
+			motion[row] = -1;
+			material_slots[row] = p_key.material_slot;
+			dirty_rows.push_back(row);
+		}
+		RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+		for (const RID &rid : p_buffers) {
+			if (block.buffers.find(rid) < 0) {
+				block.buffers.push_back(rid);
+				mesh_storage->mesh_buffer_hold(rid);
+			}
+		}
+		row_block_by_key[p_key] = index;
+		return index;
+	}
+
+	// No later instance finds the block; the slots that read it keep it alive until they are written again.
+	void retire_row_block(uint32_t p_index) {
+		RowBlock &block = row_blocks[p_index];
+		if (!block.live || block.stale) {
+			return;
+		}
+		block.stale = true;
+		row_block_by_key.erase(block.key);
+	}
+
+	void free_row_block(uint32_t p_index) {
+		retire_row_block(p_index);
+		RowBlock &block = row_blocks[p_index];
+		RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+		if (mesh_storage) {
+			for (const RID &rid : block.buffers) {
+				mesh_storage->mesh_buffer_drop_hold(rid);
+			}
+		}
+		garbage += block.count;
+		block = RowBlock();
+		free_row_blocks.push_back(p_index);
+	}
+
+	void sweep_row_blocks() {
+		for (uint32_t i = 0; i < row_blocks.size(); i++) {
+			const RowBlock &block = row_blocks[i];
+			if (block.live && block.refs == 0 && build - block.used > (block.stale ? 0 : ROW_BLOCK_TTL)) {
+				free_row_block(i);
+			}
+		}
+	}
+
+	void unref_row_blocks(Range &r_range) {
+		for (uint32_t i = r_range.begin; i < r_range.begin + r_range.count; i++) {
+			RowBlock &block = row_blocks[block_refs[i]];
+			block.refs--;
+			block.used = build;
+		}
+		r_range.count = 0;
+	}
+
+	void clear_row_blocks() {
+		for (uint32_t i = 0; i < row_blocks.size(); i++) {
+			if (row_blocks[i].live) {
+				free_row_block(i);
+			}
+		}
+		row_blocks.clear();
+		free_row_blocks.clear();
+		row_block_by_key.clear();
+		block_refs.clear();
+		block_refs_end = 0;
+	}
+
+	~RTPersistentInstances() {
+		drop_all_buffers();
+		clear_row_blocks();
+	}
 
 	void ensure_slot(uint32_t p_rt_index) {
 		if (p_rt_index < slots.size()) {
@@ -323,6 +458,12 @@ struct RTPersistentInstances {
 			for (uint32_t i = rows_range.begin; i < rows_range.begin + rows_range.count; i++) {
 				const uint32_t material = material_slots[i];
 				if (material < material_changed.size() && material_changed[material]) {
+					return false;
+				}
+			}
+			const Range &blocks_range = slots[p_rt_index].blocks;
+			for (uint32_t i = blocks_range.begin; i < blocks_range.begin + blocks_range.count; i++) {
+				if (row_blocks[block_refs[i]].stale) {
 					return false;
 				}
 			}
@@ -422,6 +563,7 @@ struct RTPersistentInstances {
 		disable_entries(transparent, slot.transparent, true);
 		disable_jobs(slot.jobs);
 		disable_cage_jobs(slot.cage_jobs);
+		unref_row_blocks(slot.blocks);
 		if (flags[p_rt_index] & SLOT_ENABLED) {
 			enabled--;
 			enabled_instances -= slot.instances;
@@ -438,7 +580,7 @@ struct RTPersistentInstances {
 		}
 		disable_slot(p_rt_index);
 		Slot &slot = slots[p_rt_index];
-		garbage += slot.tlas.capacity + slot.transparent.capacity + slot.rows.capacity + slot.jobs.capacity + slot.cage_jobs.capacity + slot.merged.capacity;
+		garbage += slot.tlas.capacity + slot.transparent.capacity + slot.rows.capacity + slot.jobs.capacity + slot.cage_jobs.capacity + slot.merged.capacity + slot.blocks.capacity;
 		if (slot.emissive) {
 			emissive.erase(p_rt_index);
 		}
@@ -448,6 +590,7 @@ struct RTPersistentInstances {
 
 	// Forgets every slot; the next frame writes every instance again into fresh ranges.
 	void reset() {
+		clear_row_blocks();
 		for (uint32_t i = 0; i < slots.size(); i++) {
 			slots[i] = Slot();
 			flags[i] = 0;

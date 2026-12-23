@@ -2222,7 +2222,9 @@ private:
 		// Partitioned records: its partition (RD::acceleration_structure_tlas_place_gpu_records()); global by default.
 		uint32_t partition = UINT32_MAX;
 		uint32_t mm_source = 0; // Its MultiMesh's slot in the cage record sources, for entries shared across MultiMeshes.
-		uint32_t pad[3] = {};
+		// CPU only: entry_base is a persistent row (RTPersistentInstances::RowBlock), not one of this frame's.
+		uint32_t persistent_rows = 0;
+		uint32_t pad[2] = {};
 	};
 	static_assert(sizeof(CageJob) == 112, "Must match Job in tet_cage_transforms.glsl.");
 	LocalVector<CageJob> cage_jobs;
@@ -2234,7 +2236,8 @@ private:
 	uint32_t cage_records_size = 0; // Bytes of one record in cage_records_buffer (the driver's instance record size).
 	// Tet entries shared by every record of the MultiMesh surfaces of one cage, by CageEntryKey: their first entry.
 	// Every word a shared tet entry takes from its copy, so MultiMeshes of one mesh (grass tiles) share one set.
-	// Per level: a level's rows are pushed when its first copy uses it. A persistent slot's (stage C4) also by surface.
+	// Per level: a level's rows are pushed when its first copy uses it. With persistent instances, every level's rows are
+	// one block kept between frames (RTPersistentInstances::RowBlock).
 	struct CageEntryKey {
 		const void *cage = nullptr;
 		const void *mat_data = nullptr;
@@ -2246,11 +2249,10 @@ private:
 		uint32_t alpha_bits = 0;
 		uint32_t record_layout = 0;
 		uint32_t level = 0;
-		const void *surf = nullptr; // Only for a persistent slot's own rows.
 		bool operator==(const CageEntryKey &p_other) const {
 			return cage == p_other.cage && mat_data == p_other.mat_data && geometry_flags == p_other.geometry_flags && material_flags == p_other.material_flags &&
 					layers == p_other.layers && uniforms_ofs == p_other.uniforms_ofs && material_slot == p_other.material_slot && alpha_bits == p_other.alpha_bits &&
-					record_layout == p_other.record_layout && level == p_other.level && surf == p_other.surf;
+					record_layout == p_other.record_layout && level == p_other.level;
 		}
 		static uint32_t hash(const CageEntryKey &p_key) {
 			uint32_t h = hash_murmur3_one_64(uint64_t(p_key.cage));
@@ -2262,7 +2264,6 @@ private:
 			h = hash_murmur3_one_32(p_key.material_slot, h);
 			h = hash_murmur3_one_32(p_key.alpha_bits, h);
 			h = hash_murmur3_one_32(p_key.level, h);
-			h = hash_murmur3_one_64(uint64_t(p_key.surf), h);
 			return hash_fmix32(hash_murmur3_one_32(p_key.record_layout, h));
 		}
 	};
@@ -3123,6 +3124,7 @@ public:
 	};
 	// The level copy p_drawn_instance of p_surf traces at this view; p_world_box bounds it at rest, for the view test.
 	CageLevelPick pick_cage_level(const void *p_surf, const RTCageSurface &p_cage, uint32_t p_drawn_instance, const AABB &p_world_box);
+	uint32_t _cage_record_source(uint64_t p_mm_address);
 	uint32_t add_cage_job(const void *p_surf, const RTCageSurface &p_cage, const CageCapture &p_capture, uint32_t p_drawn_instance, const Transform3D &p_capture_to_world, const CageLevelPick &p_pick, uint32_t p_entry_base,
 			uint8_t p_mask, uint32_t p_sbt_offset, uint32_t p_flags, uint32_t p_mm_record, uint64_t p_mm_address = 0);
 	bool has_cage_gpu_records() const { return cage_gpu_records; }
