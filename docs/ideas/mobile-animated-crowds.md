@@ -51,7 +51,7 @@ x 2 clips x 3 rows = 48 fetches with frame and clip blending, repeated in every 
 per bone per instance in a transform provider pass and skins from the result. We take Unreal's split:
 
 1. **Provider pass (compute, once per frame):** per bone of every instance, read the instance's clip, rate, offset and
-   blend, sample the two nearest baked frames of each clip, blend, multiply by the placement, write the bone's record.
+   blend, sample each clip on a curve through its four nearest baked frames, blend, multiply by the placement, write the bone's record.
 2. **Skinning:** the records are this fork's MultiMesh instance bones (`bones_per_instance`, docs/ideas/
    multimesh-instance-bones.md): the Forward+ and Mobile vertex shaders already skin from them (the `particle_trails`
    variant, 4 weights), every pass, every LOD. Per-record culling, LOD bands and range fades on Mobile
@@ -62,7 +62,7 @@ So the only new GPU code is the provider pass; everything downstream is shared a
 
 ## Design
 
-- `BakedBoneAnimation` (resource): `bake(mesh_instance, player, clips, fps = 30)` seeks the `AnimationPlayer` to every
+- `BakedBoneAnimation` (resource): `bake(mesh_instance, player, clips, fps = 60)` seeks the `AnimationPlayer` to every
   frame and stores the skin matrix of every skin bind in the mesh's space (mesh instance^-1 x skeleton x bone global
   pose x bind pose, the matrix Godot's skinning applies), so a live skeleton and the baked frame match exactly. Looping
   clips take round(length x fps) frames over [0, length) and wrap; held clips one more. Float32, three rows per bone
@@ -107,6 +107,30 @@ So the only new GPU code is the provider pass; everything downstream is shared a
   skipped for instance bones: its cluster spheres and backface cones are the rest pose's.
 - Ping-pong clips are baked forward then backward and wrap like any loop. The bake uses no blend times, method calls or
   audio of the player, and leaves it as it found it.
+
+## Between baked frames (23 Dec)
+
+Blending two baked bone matrices in a straight line cuts the corner of every arc between them. From inside the crowd that
+missed the bench's 40 dB bar at 30 frames a second (36.59 dB on Compatibility). No published rate or error for baked
+crowds turned up: the 2025 paper on [GPU crowd animation](https://arxiv.org/html/2505.06703v1) gives neither, nor did a search on
+Unreal's AnimBank. The usual curve for sampled animation is
+[Catmull-Rom](https://nfrechette.github.io/2016/12/10/anim_compression_curve_fitting), a cubic through four samples.
+
+Skinned vertex error against the same clip baked 16 times finer, looping off, scaled to a 1.75 m model (Khronos sample
+models Fox, CesiumMan, BrainStem), rms / 99th percentile in mm:
+
+| clip | 30 fps linear | 30 fps curve | 60 fps linear | 60 fps curve |
+|---|---|---|---|---|
+| Fox walk | 2.66 / 12.19 | 1.97 / 8.54 | 0.97 / 4.83 | 0.71 / 3.23 |
+| Fox run | 1.79 / 7.45 | 1.30 / 5.18 | 0.76 / 3.53 | 0.55 / 2.44 |
+| Fox survey | 0.09 / 0.31 | 0.06 / 0.21 | 0.03 / 0.09 | 0.02 / 0.08 |
+| CesiumMan | 0.56 / 2.41 | 0.38 / 1.56 | 0.20 / 0.89 | 0.16 / 0.69 |
+| BrainStem | 6.73 / 25.26 | 3.29 / 12.84 | 2.08 / 8.31 | 1.29 / 4.94 |
+
+The worst vertex improves in each of these too, so overshoot on abrupt keys is not a problem. Neither half is enough alone:
+the curve at 30 still misses the bar in some close-ups (35.25 dB), so the default rate is now 60 as well. That is 48 bytes
+per bone and frame: 173 KB for each second of a 60-bone clip. The curve reads four frames a bone instead of two; its cost
+is within the noise of the runs below. The bake boxes the curve's midpoints into its bounds.
 
 ## Compatibility (23 Dec)
 
@@ -166,33 +190,30 @@ ones by LOD and `_upload_crowds()` streams the list:
 - The last frame's bones texture holds the last placement too, so motion vectors need no second instance buffer.
   Not run: this renderer's motion vector variant doesn't compile yet (#692).
 
-Match against skeletons, llvmpipe, 640x360: 9 figures 46.36 dB (46.28 on OpenGL ES 3), 50% walk to run blend 42.90 dB,
-256 figures 40.23 dB. Tightening the shadow cull changed no pixel.
-
-Close up, the baked rate shows: from inside the crowd (`--inside`, 256 figures) a 30 fps bake scores 36.59 dB, under the
-bench's 40 dB bar, 60 fps 41.93 dB and 240 fps 48.13 dB (Mobile: 40.81 dB at 30, 45.89 dB at 60). The rest is the straight
-blend between two baked frames. Bake at 60 for crowds the camera walks through (`--fps=60`, twice the memory).
+Match against skeletons, llvmpipe, 640x360: 9 figures 52.93 dB, 50% walk to run blend 42.81 dB, 256 figures 46.51 dB,
+from inside a 256-figure crowd 41.56 and 46.51 dB (two moments). Tightening the shadow cull changed no pixel.
 
 1,024 figures, every one animating, mean of the last 15 of 30 frames, two runs (llvmpipe does the vertex work on the CPU, so
 read the times as relative):
 
 | camera | mode | frame | GPU | triangles | draw calls |
 |---|---|---|---|---|---|
-| in front | animated MultiMesh | 208-245 ms | 159-176 ms | 0.73 M | 14 |
-| in front | Skeleton3D each | 297-308 ms | 151-157 ms | 0.75 M | 2,276 |
-| in front | unanimated MultiMesh | 352-359 ms | 275-284 ms | 2.54 M | 7 |
-| in the crowd (`--inside`) | animated MultiMesh | 211-227 ms | 165-177 ms | 1.11 M | 15 |
-| in the crowd | Skeleton3D each | 248-259 ms | 157-167 ms | 1.02 M | 1,127 |
-| in the crowd | unanimated MultiMesh | 534-556 ms | 435-465 ms | 6.52-6.75 M | 8 |
+| in front | animated MultiMesh | 175-193 ms | 129-144 ms | 0.73-0.77 M | 14 |
+| in front | Skeleton3D each | 260-288 ms | 137-148 ms | 0.71-0.75 M | 2,144-2,276 |
+| in front | unanimated MultiMesh | 309-347 ms | 246-263 ms | 2.43 M | 7 |
+| in the crowd (`--inside`) | animated MultiMesh | 189-201 ms | 148-161 ms | 1.08 M | 14 |
+| in the crowd | Skeleton3D each | 228-236 ms | 137-151 ms | 1.02-1.05 M | 1,127-1,166 |
+| in the crowd | unanimated MultiMesh | 467-485 ms | 360-372 ms | 6.52-6.75 M | 8 |
 
-GPU time is on par with separate skeletons (a little above); the frame gain is the draw calls and skeleton updates.
+GPU time is on par with separate skeletons; the frame gain is the draw calls and skeleton updates.
+
 A graphics card run has still to say where that lands on real hardware. Not run in a browser yet.
 
 ## Path tracing (23 Dec)
 
 Crowds animate there: the material's `use_particle_trails` makes every surface a captured one, which reads the records
-from the GPU whatever `multimesh_merged_blas_max_triangles` says. Against path-traced skeletons (lavapipe, 640x360): 9
-figures 50.70 dB at 16 samples, 256 figures 41.86 dB at 4. A playing crowd's still equals the same clock frozen (59.49 dB).
+from the GPU whatever `multimesh_merged_blas_max_triangles` says. Against path-traced skeletons (lavapipe, 640x360, 4
+samples): 9 figures 55.60 dB, 256 figures 47.14 dB. A playing crowd's still equals the same clock frozen (59.49 dB).
 
 ## Root motion (23 Dec)
 
@@ -241,20 +262,21 @@ the scene's clips, with root motion and with an external library; a reimport giv
 
 ## Results (bench `docs/bench/crowds`, CPU Vulkan (lavapipe), 640x360, sun with 4 shadow splits)
 
-A nine-bone, 1.75 m figure with three looping clips (walk 1.0 s, run 0.64 s, idle 2.4 s): 121 baked frames, 13,068
-floats (52 KB), baked in 2-10 ms.
+A nine-bone, 1.75 m figure with three looping clips (walk 1.0 s, run 0.64 s, idle 2.4 s): 242 baked frames, 26,136
+floats (105 KB), baked in 2-10 ms.
 
 (23 Dec: the figures were wound inside out until now. The match and cost tables are retaken with the fixed mesh; the TAA
 and cull count lines below are from before, and so is the rest pose row.)
 
-Match against one `Skeleton3D` + `AnimationPlayer` per figure, clocks frozen at 0.417 s (between baked frames for two of
-the three clips), PSNR of the frame:
+Match against one `Skeleton3D` + `AnimationPlayer` per figure, clocks frozen at 0.417 s (inside the crowd: 1.0 s
+and 0.5 s), PSNR of the frame:
 
 | | Mobile | Forward+ |
 |---|---|---|
-| 9 figures | 50.27 dB | 50.00 dB |
-| 9 figures, walk blended 50% to run | 46.90 dB | 46.70 dB |
-| 256 figures | 42.50 dB | 42.35 dB |
+| 9 figures | 57.05 dB | 55.77 dB |
+| 9 figures, walk blended 50% to run | 46.85 dB | 46.82 dB |
+| 256 figures | 46.16 dB | 45.65 dB |
+| 256 figures, camera inside the crowd | 45.69, 52.60 dB | 43.64, 47.89 dB |
 | rest pose (unanimated MultiMesh) against the same reference | 30.07 dB | |
 
 - Forward+ with TAA, frozen: 53.42 dB against skeletons with TAA. While walking, TAA on vs off changes the crowd's frame
@@ -268,20 +290,20 @@ times as relative):
 
 | renderer | figures | mode | render CPU | GPU | frame | draw calls |
 |---|---|---|---|---|---|---|
-| Mobile | 256 | unanimated MultiMesh (floor) | 0.35 ms | 106 ms | 163 ms | 2 |
-| Mobile | 256 | animated MultiMesh | 0.42 ms | 123 ms | 171 ms | 2 |
-| Mobile | 256 | Skeleton3D each | 2.61 ms | 126 ms | 188 ms | 257 |
-| Mobile | 1,024 | unanimated MultiMesh (floor) | 0.41 ms | 118 ms | 170 ms | 2 |
-| Mobile | 1,024 | animated MultiMesh | 0.47 ms | 148 ms | 241 ms | 2 |
-| Mobile | 1,024 | Skeleton3D each | 8.91 ms | 223 ms | 328 ms | 1,023 |
-| Forward+ | 256 | unanimated MultiMesh (floor) | 0.60 ms | 158 ms | 210 ms | 2 |
-| Forward+ | 256 | animated MultiMesh | 0.60 ms | 167 ms | 215 ms | 2 |
-| Forward+ | 256 | Skeleton3D each | 2.62 ms | 155 ms | 207 ms | 257 |
-| Forward+ | 1,024 | unanimated MultiMesh (floor) | 0.54 ms | 163 ms | 222 ms | 2 |
-| Forward+ | 1,024 | animated MultiMesh | 0.56 ms | 173 ms | 232 ms | 2 |
-| Forward+ | 1,024 | Skeleton3D each | 8.69 ms | 265 ms | 369 ms | 1,023 |
+| Mobile | 256 | unanimated MultiMesh (floor) | 0.36 ms | 98 ms | 144 ms | 2 |
+| Mobile | 256 | animated MultiMesh | 0.39 ms | 106 ms | 155 ms | 2 |
+| Mobile | 256 | Skeleton3D each | 1.76 ms | 102 ms | 162 ms | 257 |
+| Mobile | 1,024 | unanimated MultiMesh (floor) | 0.37 ms | 116 ms | 172 ms | 2 |
+| Mobile | 1,024 | animated MultiMesh | 0.41 ms | 124 ms | 182 ms | 2 |
+| Mobile | 1,024 | Skeleton3D each | 8.46 ms | 202 ms | 291 ms | 1,023 |
+| Forward+ | 256 | unanimated MultiMesh (floor) | 0.57 ms | 147 ms | 189 ms | 2 |
+| Forward+ | 256 | animated MultiMesh | 0.58 ms | 166 ms | 208 ms | 2 |
+| Forward+ | 256 | Skeleton3D each | 2.82 ms | 151 ms | 210 ms | 257 |
+| Forward+ | 1,024 | unanimated MultiMesh (floor) | 0.58 ms | 158 ms | 220 ms | 2 |
+| Forward+ | 1,024 | animated MultiMesh | 0.63 ms | 172 ms | 239 ms | 2 |
+| Forward+ | 1,024 | Skeleton3D each | 8.40 ms | 252 ms | 340 ms | 1,023 |
 
-At 256 figures the GPU time equals the skeletons'; the crowd pulls ahead at 1,024. The render CPU column leaves out the
+At 256 figures the crowd takes a little more GPU time than the skeletons; it pulls ahead at 1,024. The render CPU column leaves out the
 skeletons' main-thread updates, the frame column holds them.
 
 Phone timing (the issue's 500-1,000 figures at 60 fps on a mid-range phone) waits for a device run.

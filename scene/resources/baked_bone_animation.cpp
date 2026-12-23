@@ -271,6 +271,24 @@ Error BakedBoneAnimation::bake(MeshInstance3D *p_mesh_instance, AnimationPlayer 
 				}
 			}
 		}
+		// Between two frames the pass follows a Catmull-Rom curve, which can swing past both: box its midpoints too.
+		for (int f = 0; f < (loop ? count : count - 1); f++) {
+			const int around[4] = { loop ? (f + count - 1) % count : MAX(f - 1, 0), f, (f + 1) % count, loop ? (f + 2) % count : MIN(f + 2, count - 1) };
+			for (int i = 0; i < binds; i++) {
+				if (!bind_used[i]) {
+					continue;
+				}
+				float mid[12] = {};
+				for (int k = 0; k < 4; k++) {
+					const int from = ((frame_count + around[k]) * binds + i) * 12;
+					for (int j = 0; j < 12; j++) {
+						mid[j] += new_frames[from + j] * (k == 1 || k == 2 ? 0.5625f : -0.0625f);
+					}
+				}
+				const Transform3D m(Basis(mid[0], mid[1], mid[2], mid[4], mid[5], mid[6], mid[8], mid[9], mid[10]), Vector3(mid[3], mid[7], mid[11]));
+				new_bounds.merge_with(m.xform(bind_box[i]));
+			}
+		}
 		new_clips.push_back(frame_count);
 		new_clips.push_back(count);
 		new_clips.push_back(step > 0.0 ? float(1.0 / step) : p_fps);
@@ -413,7 +431,7 @@ Transform3D BakedBoneAnimation::get_root_motion_delta(int p_clip, double p_from,
 
 void BakedBoneAnimation::_bind_methods() {
 #ifndef _3D_DISABLED
-	ClassDB::bind_method(D_METHOD("bake", "mesh_instance", "player", "clips", "fps"), &BakedBoneAnimation::bake, DEFVAL(30.0));
+	ClassDB::bind_method(D_METHOD("bake", "mesh_instance", "player", "clips", "fps"), &BakedBoneAnimation::bake, DEFVAL(60.0));
 #endif // _3D_DISABLED
 	ClassDB::bind_method(D_METHOD("set_bone_count", "count"), &BakedBoneAnimation::set_bone_count);
 	ClassDB::bind_method(D_METHOD("get_bone_count"), &BakedBoneAnimation::get_bone_count);

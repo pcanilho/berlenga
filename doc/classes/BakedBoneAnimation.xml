@@ -34,9 +34,9 @@
 			<param index="0" name="mesh_instance" type="MeshInstance3D" />
 			<param index="1" name="player" type="AnimationPlayer" />
 			<param index="2" name="clips" type="PackedStringArray" />
-			<param index="3" name="fps" type="float" default="30.0" />
+			<param index="3" name="fps" type="float" default="60.0" />
 			<description>
-				Bakes the named animations of [param player] as they pose the skeleton of [param mesh_instance], [param fps] frames per second. Each frame stores, per bind of the mesh's [Skin] (or per bone with no skin), the matrix Godot's skinning applies, in the mesh's own space, so a live skeleton playing the same clip at a baked frame shows the same pose. Looping clips take [code]round(length * fps)[/code] frames and wrap from the last to the first; ping-pong clips are baked forward then backward, twice as many frames; other clips take one more, ending on the clip's last pose. Also fills [member bounds], and [member root_motion] if [param player] has an [member AnimationMixer.root_motion_track] (a bone of the mesh's skeleton, or a [Node3D]). No blend times, method calls or audio of the player take part, and an inactive player is turned on for the bake; afterwards it goes back to what it was playing.
+				Bakes the named animations of [param player] as they pose the skeleton of [param mesh_instance], [param fps] frames per second. Between frames, the pose follows a Catmull-Rom curve through the four nearest ones; a rate of [code]30[/code] halves the memory and shows only close up. Each frame stores, per bind of the mesh's [Skin] (or per bone with no skin), the matrix Godot's skinning applies, in the mesh's own space, so a live skeleton playing the same clip at a baked frame shows the same pose. Looping clips take [code]round(length * fps)[/code] frames and wrap from the last to the first; ping-pong clips are baked forward then backward, twice as many frames; other clips take one more, ending on the clip's last pose. Also fills [member bounds], and [member root_motion] if [param player] has an [member AnimationMixer.root_motion_track] (a bone of the mesh's skeleton, or a [Node3D]). No blend times, method calls or audio of the player take part, and an inactive player is turned on for the bake; afterwards it goes back to what it was playing.
 			</description>
 		</method>
 		<method name="find_clip" qualifiers="const">

@@ -2244,7 +2244,7 @@ void ResourceImporterScene::get_internal_import_options(InternalImportCategory p
 			r_options->push_back(ImportOption(PropertyInfo(Variant::STRING, "crowd_animation/fallback_path", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NO_EDITOR), ""));
 			r_options->push_back(ImportOption(PropertyInfo(Variant::STRING, "crowd_animation/animation_library", PROPERTY_HINT_FILE, "*.res,*.tres,*.glb,*.gltf,*.fbx,*.blend,*.dae"), ""));
 			r_options->push_back(ImportOption(PropertyInfo(Variant::PACKED_STRING_ARRAY, "crowd_animation/animations"), PackedStringArray()));
-			r_options->push_back(ImportOption(PropertyInfo(Variant::FLOAT, "crowd_animation/fps", PROPERTY_HINT_RANGE, "1,120,1"), 30.0f));
+			r_options->push_back(ImportOption(PropertyInfo(Variant::FLOAT, "crowd_animation/fps", PROPERTY_HINT_RANGE, "1,120,1"), 60.0f));
 			r_options->push_back(ImportOption(PropertyInfo(Variant::STRING, "crowd_animation/root_motion_track"), ""));
 
 			// Decomposition

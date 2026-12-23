@@ -32,41 +32,46 @@ uniform highp int bone_count;
 uniform highp int matrices_per_row;
 uniform highp float time;
 
-void read_skin(int p_frame, int p_bone, out highp vec4 r0, out highp vec4 r1, out highp vec4 r2) {
+void add_skin(int p_frame, int p_bone, highp float p_weight, inout highp vec4 r0, inout highp vec4 r1, inout highp vec4 r2) {
 	int index = p_frame * bone_count + p_bone;
 	ivec2 texel = ivec2((index % matrices_per_row) * 3, index / matrices_per_row);
-	r0 = texelFetch(frames_texture, texel, 0);
-	r1 = texelFetch(frames_texture, texel + ivec2(1, 0), 0);
-	r2 = texelFetch(frames_texture, texel + ivec2(2, 0), 0);
+	r0 += texelFetch(frames_texture, texel, 0) * p_weight;
+	r1 += texelFetch(frames_texture, texel + ivec2(1, 0), 0) * p_weight;
+	r2 += texelFetch(frames_texture, texel + ivec2(2, 0), 0) * p_weight;
 }
 
+// A Catmull-Rom curve through the four nearest baked frames.
 void sample_clip(highp vec4 p_clip, highp float p_phase, int p_bone, out highp vec4 r0, out highp vec4 r1, out highp vec4 r2) {
 	int first = int(p_clip.x);
 	int count = max(int(p_clip.y), 1);
-	int f0;
-	int f1;
-	highp float pos;
-	if (p_clip.w > 0.0) {
-		// Looping clips are baked over [0, length): the frame after the last is the first.
-		pos = fract(p_phase) * float(count);
-		f0 = min(int(pos), count - 1);
-		f1 = (f0 + 1) % count;
-	} else {
-		pos = clamp(p_phase, 0.0, 1.0) * float(count - 1);
-		f0 = min(int(pos), count - 1);
-		f1 = min(f0 + 1, count - 1);
-	}
+	bool loops = p_clip.w > 0.0;
+	highp float pos = loops ? fract(p_phase) * float(count) : clamp(p_phase, 0.0, 1.0) * float(count - 1);
+	int f = min(int(pos), count - 1);
 	highp float w = pos - floor(pos);
-	read_skin(first + f0, p_bone, r0, r1, r2);
-	if (w > 0.0 && f1 != f0) {
-		highp vec4 b0;
-		highp vec4 b1;
-		highp vec4 b2;
-		read_skin(first + f1, p_bone, b0, b1, b2);
-		r0 = mix(r0, b0, w);
-		r1 = mix(r1, b1, w);
-		r2 = mix(r2, b2, w);
+	highp vec4 weights = 0.5 * vec4(w * (w * (2.0 - w) - 1.0), w * w * (3.0 * w - 5.0) + 2.0, w * (w * (4.0 - 3.0 * w) + 1.0), w * w * (w - 1.0));
+	ivec4 frames;
+	if (loops) {
+		// Looping clips are baked over [0, length): the frame after the last is the first.
+		frames = (ivec4(f) + ivec4(count - 1, 0, 1, 2)) % count;
+	} else {
+		// Past either end, the curve goes on straight.
+		if (f == 0) {
+			weights.yz += weights.x * vec2(2.0, -1.0);
+			weights.x = 0.0;
+		}
+		if (f + 2 >= count) {
+			weights.zy += weights.w * vec2(2.0, -1.0);
+			weights.w = 0.0;
+		}
+		frames = clamp(ivec4(f) + ivec4(-1, 0, 1, 2), ivec4(0), ivec4(count - 1));
 	}
+	r0 = vec4(0.0);
+	r1 = vec4(0.0);
+	r2 = vec4(0.0);
+	add_skin(first + frames.x, p_bone, weights.x, r0, r1, r2);
+	add_skin(first + frames.y, p_bone, weights.y, r0, r1, r2);
+	add_skin(first + frames.z, p_bone, weights.z, r0, r1, r2);
+	add_skin(first + frames.w, p_bone, weights.w, r0, r1, r2);
 }
 
 void main() {

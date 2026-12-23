@@ -44,7 +44,7 @@ protected:
 
 public:
 #ifndef _3D_DISABLED
-	Error bake(MeshInstance3D *p_mesh_instance, AnimationPlayer *p_player, const PackedStringArray &p_clips, float p_fps = 30.0);
+	Error bake(MeshInstance3D *p_mesh_instance, AnimationPlayer *p_player, const PackedStringArray &p_clips, float p_fps = 60.0);
 #endif // _3D_DISABLED
 
 	void set_bone_count(int p_count);

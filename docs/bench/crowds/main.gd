@@ -8,7 +8,7 @@ extends Node3D
 #   --mode=skeleton    one Skeleton3D, MeshInstance3D and AnimationPlayer per figure (reference)
 #   --mode=static      unanimated MultiMesh of the same figures in rest pose (cost floor)
 #   --grid=N           N x N figures (default 3)
-#   --fps=N            baked frames a second (default 30; the pass blends between them)
+#   --fps=N            baked frames a second (default 60; the pass curves between them)
 #   --time=T           freeze every clock at T seconds (match runs; default: play)
 #   --blend=W          figures blend walk to run by W on the shared phase (crowd and skeleton)
 #   --taa              TAA on (two motion-vector halves)
@@ -34,7 +34,7 @@ const SPACING := 1.4
 var mode := "crowd"
 var grid := 3
 var freeze := -1.0
-var bake_fps := 30.0
+var bake_fps := 60.0
 var blend := 0.0
 var taa := false
 var frames := 40
