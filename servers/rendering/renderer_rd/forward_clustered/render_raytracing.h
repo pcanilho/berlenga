@@ -2840,6 +2840,20 @@ private:
 	uint32_t geometry_row_count = 0;
 	LocalVector<RT_InstanceMotionData> motion_transforms; // Compact: only moving instances.
 
+	// World-space bounds of a TLAS instance's whole BLAS, for tiny_far_cull. Radius 0: not known, so it is never tiny.
+	struct RTInstanceBounds {
+		Vector3 center;
+		float radius = 0.0f;
+
+		RTInstanceBounds() {}
+		RTInstanceBounds(const AABB &p_world) :
+				center(p_world.get_center()), radius(float(p_world.size.length()) * 0.5f) {}
+		// A box in the instance's own space: tighter than its world box when the instance is turned.
+		RTInstanceBounds(const Transform3D &p_transform, const AABB &p_local) :
+				center(p_transform.xform(p_local.get_center())),
+				radius(float(p_local.size.length() * 0.5) * float(MAX(p_transform.basis.get_column(0).length(), MAX(p_transform.basis.get_column(1).length(), p_transform.basis.get_column(2).length())))) {}
+	};
+
 	struct RTInstanceArrays {
 		LocalVector<RID> blass;
 		LocalVector<Transform3D> transforms;
@@ -2847,6 +2861,7 @@ private:
 		LocalVector<uint8_t> masks;
 		LocalVector<uint32_t> sbt_offsets; // 0 = default material hit group
 		LocalVector<uint32_t> custom_indices;
+		LocalVector<RTInstanceBounds> bounds;
 
 		void clear() {
 			blass.clear();
@@ -2855,6 +2870,7 @@ private:
 			masks.clear();
 			sbt_offsets.clear();
 			custom_indices.clear();
+			bounds.clear();
 		}
 
 		// Like clear(), but also frees the allocations.
@@ -2865,6 +2881,7 @@ private:
 			masks.reset();
 			sbt_offsets.reset();
 			custom_indices.reset();
+			bounds.reset();
 		}
 
 		// Drops the entries from p_size on.
@@ -2875,6 +2892,7 @@ private:
 			masks.resize(p_size);
 			sbt_offsets.resize(p_size);
 			custom_indices.resize(p_size);
+			bounds.resize(p_size);
 		}
 
 		void push_copy(const RTInstanceArrays &p_src, uint32_t p_index, uint8_t p_mask) {
@@ -2884,6 +2902,7 @@ private:
 			masks.push_back(p_mask);
 			sbt_offsets.push_back(p_src.sbt_offsets[p_index]);
 			custom_indices.push_back(p_src.custom_indices[p_index]);
+			bounds.push_back(p_src.bounds[p_index]);
 		}
 	};
 	RTInstanceArrays tlas_instances;
