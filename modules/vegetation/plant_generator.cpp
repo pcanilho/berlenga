@@ -7795,8 +7795,9 @@ struct PlantGenerator::CardBlades {
 	}
 
 	// The card with only the rows its bend and outline need within the error: the longest span that stays within it, row
-	// after row (polygonal approximation, Imai and Iri 1988), on the two margins and the midrib at once. A span may not
-	// lose or gain more than 6% of its area, so a blade narrower than the error keeps its width.
+	// after row (polygonal approximation, Imai and Iri 1988), on the two margins and the midrib at once. A span may lose
+	// or gain its share of a tenth of the card's area, by the rows it covers, so a blade narrower than the error keeps its
+	// width, and the narrow tip of a wide leaf may go straight.
 	void draw(int p_card, float p_error, LocalVector<int> &r_out) const {
 		const Blade &blade = blades[p_card];
 		if (blade.first < 0) {
@@ -7807,12 +7808,13 @@ struct PlantGenerator::CardBlades {
 			}
 			return;
 		}
+		const float slack = 0.1f * card_area(p_card) / float(blade.rows - 1);
 		for (int from = 0; from + 1 < blade.rows;) {
 			int to = from + 1;
 			float held = span_area(blade, from, to);
 			for (int r = from + 2; r < blade.rows; r++) {
 				held += span_area(blade, r - 1, r);
-				bool fits = Math::abs(span_area(blade, from, r) - held) <= 0.06f * held;
+				bool fits = Math::abs(span_area(blade, from, r) - held) <= slack * float(r - from);
 				for (int k = from + 1; k < r && fits; k++) {
 					for (int side = 0; side < 3 && fits; side++) {
 						const Vector3 &a = vr[blade.first + from * 3 + side], &b = vr[blade.first + r * 3 + side], &p = vr[blade.first + k * 3 + side];
@@ -7838,10 +7840,10 @@ struct PlantGenerator::CardBlades {
 // The levels before every card is flat (_card_lods()): each blade keeps the rows it needs within the level's error, or is
 // flat where its own flattened triangles lie within it. The flat level waits for the worst card of the plant: a silver
 // grass drew its blades' 40 triangles each until 10 cm (90 m at 1080p), a raspberry its leaflets' 56 until 1.6 cm. No leaf
-// is dropped and no vertex added.
-void PlantGenerator::_card_row_lods(const CardBlades &p_blades, int p_indices, const LocalVector<int> &p_flat, const LocalVector<int> &p_flat_start, const LocalVector<float> &p_flat_errors, CardSurface &r_cards) {
-	// Up to the first level there is.
-	float until = 1e20f;
+// is dropped and no vertex added. Returns the last level's index count.
+int PlantGenerator::_card_row_lods(const CardBlades &p_blades, int p_indices, float p_until, const LocalVector<int> &p_flat, const LocalVector<int> &p_flat_start, const LocalVector<float> &p_flat_errors, CardSurface &r_cards) {
+	// Up to the first level there is, or is to come: the shadow mesh reads the levels as ever fewer triangles.
+	float until = p_until;
 	for (const KeyValue<Variant, Variant> &E : r_cards.lods) {
 		until = MIN(until, float(E.key));
 	}
@@ -7867,8 +7869,13 @@ void PlantGenerator::_card_row_lods(const CardBlades &p_blades, int p_indices, c
 			prev = out.size();
 		}
 	}
+	// A first level that saves next to nothing over the last of these is not worth its key.
+	if (!lods.is_empty() && r_cards.lods.has(until) && PackedInt32Array(r_cards.lods[until]).size() * 10 >= prev * 9) {
+		r_cards.lods.erase(until);
+	}
 	lods.merge(r_cards.lods);
 	r_cards.lods = lods;
+	return prev;
 }
 
 bool PlantGenerator::_card_lods(const Builder &p_builder, CardSurface &r_cards) const {
@@ -8071,7 +8078,8 @@ bool PlantGenerator::_card_lods(const Builder &p_builder, CardSurface &r_cards) 
 				area += blades.area_of(flat[k], flat[k + 1], flat[k + 2]);
 			}
 			const float whole = blades.card_area(c);
-			bent[c] = area > 1.1f * whole;
+			// One with its widest point at its foot, or bent all to one side, has no such outline and came back whole.
+			bent[c] = area > 1.1f * whole || (blades.blades[c].first >= 0 && flat_start[c + 1] - flat_start[c] > 12);
 			row_errors[c] = area >= 0.9f * whole ? flat_errors[c] : 1e20f; // A wide leaf loses more to the flat outline: only from the flat level on.
 			any = any || bent[c];
 			flat_error = bent[c] ? flat_error : MAX(flat_error, flat_errors[c]);
@@ -8161,8 +8169,9 @@ bool PlantGenerator::_card_lods(const Builder &p_builder, CardSurface &r_cards) 
 			one_error = 0.0f;
 		}
 	}
-	_card_row_lods(blades, ni, flat_cards, flat_cards_start, row_errors, r_cards);
 	const float kept_error = MAX(flat_error, one_error); // Of the cards the levels below keep.
+	const float first_drop = MAX(mean_len * 0.125f, kept_error * 2.0f); // The first of the levels below.
+	prev = MIN(prev, _card_row_lods(blades, ni, first_drop, flat_cards, flat_cards_start, row_errors, r_cards));
 	// Then levels at errors from an eighth of a card up: each keeps the (flattened) cards the shader still draws
 	// there (a half of them at an error of one card length, an eighth at four). They are not run through
 	// meshoptimizer: it collapses any blade narrower than the error, so at an error of a card length every narrow
@@ -8206,7 +8215,7 @@ bool PlantGenerator::_card_lods(const Builder &p_builder, CardSurface &r_cards) 
 		prev = n;
 		return n;
 	};
-	float e = MAX(mean_len * 0.125f, kept_error * 2.0f);
+	float e = first_drop;
 	float last_keep = 1.0f;
 	for (int level = 0; level < 10; level++, e *= 2.0f) {
 		const float keep = CLAMP(mean_len / (2.0f * e), 0.125f, 1.0f);

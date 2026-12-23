@@ -438,29 +438,28 @@ leaflet until 1.6 cm.
 
 The levels before it now keep, blade by blade, only the rows the bend and the outline need: from each row the longest span
 that stays within the level's error on both margins and the midrib (polygonal approximation, Imai and Iri 1988), as long
-as the span holds the strip's area within 6%. The area test keeps a blade that is narrower than the error at its width,
+as the leaf holds its area within a tenth (each span has its share of that, by the rows it covers). The area test keeps a blade that is narrower than the error at its width,
 the same aim as Nanite's Preserve Area. No vertices are added, and a level is kept only where it saves a quarter.
 
 The flat level had a fault of its own. Its four triangles join a leaf's widest points, and on a long blade that bends over
 those lie across the bend: a nodding sedge's leaves held 14 times their area, tufted hair-grass and silver grass 6 times,
 reed 2.5. Far grasses stood thicker than near ones. A blade whose flat outline holds over 110% of its area now keeps its
-rows there as well.
+rows there as well. So does one that has no such outline (its widest point at its foot, or bent all to one side), which
+kept every triangle.
 
 Triangles over all 405 plant surfaces, one of each, by the level's error:
 
 | | 5 mm | 2 cm | 5 cm |
 | --- | --- | --- | --- |
 | Section 9 | 514,000 | 191,000 | 90,000 |
-| Now | 454,000 | 198,000 | 94,000 |
-
-The coarser two rise a little: blades that were too wide now carry the rows that keep them thin.
+| Now | 450,000 | 173,000 | 78,000 |
 
 Six tall species, raster at 1080p, leaf pixels as a share of what every triangle draws, one distance at a time:
 
 | | 10 m | 20 m | 40 m | 70 m | 110 m |
 | --- | --- | --- | --- | --- | --- |
 | Section 9 | 1.00 | 0.99 | 1.64 | 1.71 | 2.09 |
-| Now | 0.99 | 0.99 | 1.00 | 1.05 | 0.85 |
+| Now | 0.98 | 0.96 | 0.93 | 1.03 | 0.85 |
 
 At 110 m the six plants cover 117 pixels together, so that column is rough.
 
