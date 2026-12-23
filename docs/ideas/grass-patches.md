@@ -3,12 +3,13 @@
 Setting: `rendering/pathtracing/grass_patches` (on). Continues [grass-rest-variants.md](grass-rest-variants.md).
 
 ## Problem
-A rested blade was a TLAS instance of its variant's BLAS. On the 4090 (build A22) the meadow's TLAS held 1,169,023
-instances a frame, 1,127,583 of them single blades of 354 tiles. A blade is 1 to 7 triangles, so:
+A rested blade was a TLAS instance of its variant's BLAS. On the 4090 (build A22) the meadow counted 1,169,023 instances a
+frame, 1,127,583 of them blades of 354 tiles. That counter took every blade slot, dropped blades too (it counts live ones
+now); at the grass bench's share, 44%, about half a million were traced. A blade is 1 to 7 triangles, so:
 - `mesh_lod` could not help: rested tiles never reach the level pick, and a blade has no triangles to spare.
 - Every blade costs a TLAS leaf and an instance transition, and a field's blades overlap: a ray through the sward enters
   the box of every blade it passes.
-- Each frame wrote 1.1M GPU records and rebuilt the TLAS over them (~3.8 ms), with 279 MB of TLAS, 183 MB of staging and
+- Each frame wrote a GPU record for each and rebuilt the TLAS over them (~3.8 ms), with 279 MB of TLAS, 183 MB of staging and
   92 MB of keyed records.
 
 ## What others do
@@ -44,3 +45,10 @@ instances a frame, 1,127,583 of them single blades of 354 tiles. A blade is 1 to
 - `RT_MEM_STATS=N` prints `grass_patches`, `patch_vertices_mb`, `patch_blas_mb`.
 - On and off differ in noise (the shadow roulette hashes the instance): set
   `rendering/pathtracing/shadow_transmittance_roulette=0` on both sides for stills.
+- docs/bench/persistent_mm `--scene=rest --patches=on|off` (in tools/precheck.sh): nine tiles, one walked through, one hidden and
+  shown, one moved, one mirrored, the material edited, the camera in and out again: five stills, 1 of 72,000 pixels differs
+  with every BLAS moved (`RD_BLAS_COMPACTION_MOVE_ALL=1`).
+- Grass bench (320x180, lavapipe): 351,000 traced instances to 18,400; 96 of 57,600 pixels differ, 50 brighter and 46 darker:
+  the blades' vertices are rounded in the tile's space instead of the instance's, which moves an edge under a ray now and then.
+- Memory there: BLAS +208 MB, vertices and indices +63 MB; TLAS -122 MB, staging and keyed records -88 MB, cage
+  records -30 MB.
