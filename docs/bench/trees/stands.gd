@@ -2146,15 +2146,17 @@ func _render_plot(i: int, args: Dictionary) -> void:
 				else:
 					drawn += n
 		print("far: %d plants placed, %d drawn instances, %d hull instances (%d triangles in the last), after %d frames" % [f.get_plant_count(), drawn, hulls, hull_quads, waited])
-	if OS.get_environment("NEAR_WAIT") != "":
+	if OS.get_environment("NEAR_WAIT") != "" or args.has("draws"):
 		# NEAR_WAIT=1: near meshes build on workers, a few at a time: wait until every near cell in reach has its own.
 		var nw := 0
+		get_viewport().disable_3d = args.has("draws") # Builds without drawing every step (lavapipe).
 		while nw < 6000 and (nw < 4 or f.get_near_waiting() > 0):
 			await RenderingServer.frame_post_draw
 			nw += 1
+		get_viewport().disable_3d = false
 		var near_cells := 0
 		var shoots := 0
-		for mmi in f.find_children("*_Near", "MultiMeshInstance3D", true, false):
+		for mmi in f.find_children("*_Near", "MultiMeshInstance3D", true, false) + f.find_children("PlantsNear*", "MultiMeshInstance3D", true, false):
 			near_cells += 1
 			shoots += mmi.get_child_count(true)
 		print("near: waited %d frames for near meshes, %d near cells, %d shoot draws" % [nw, near_cells, shoots])
@@ -2186,17 +2188,18 @@ func _draw_stats(f: VegetationField3D, args: Dictionary) -> void:
 	var vp := get_viewport().get_viewport_rid()
 	RenderingServer.viewport_set_measure_render_time(vp, true)
 	var cpu: Array[float] = []
+	var gpu: Array[float] = []
 	for k in (6 if OS.get_environment("VK_ICD_FILENAMES").contains("lvp") else 24):
 		await RenderingServer.frame_post_draw
 		if k >= 2:
 			cpu.append(RenderingServer.viewport_get_measured_render_time_cpu(vp))
+			gpu.append(RenderingServer.viewport_get_measured_render_time_gpu(vp))
 	cpu.sort()
+	gpu.sort()
 	var visible := RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_VISIBLE, RenderingServer.VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME)
 	var shadow := RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_SHADOW, RenderingServer.VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME)
 	var nodes := f.find_children("*", "MultiMeshInstance3D", true, false).size()
-	var prims := RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_SHADOW, RenderingServer.VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME)
-	print("STAND_PRIMS before the GPU culls: visible %d shadow %d" % [RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_VISIBLE, RenderingServer.VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME), prims])
-	print("STAND_DRAWS plants=%d multimeshes=%d draws=%d (visible %d, shadow %d) total=%d cpu_ms=%.2f" % [f.get_plant_count(), nodes, visible + shadow, visible, shadow, Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME), cpu[cpu.size() / 2]])
+	print("STAND_DRAWS plants=%d multimeshes=%d draws=%d (visible %d, shadow %d) total=%d cpu_ms=%.2f gpu_ms=%.2f" % [f.get_plant_count(), nodes, visible + shadow, visible, shadow, Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME), cpu[cpu.size() / 2], gpu[gpu.size() / 2]])
 	if int(args["draws"]) > 0:
 		_check(visible + shadow <= int(args["draws"]), "stand draws %d of at most %d" % [visible + shadow, int(args["draws"])])
 
