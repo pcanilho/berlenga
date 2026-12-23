@@ -8359,6 +8359,20 @@ void set_prime_mesh_stats(const Variant &p_value) {
 			if (sp && !sp->get_meshes().is_empty()) {
 				VegetationField3D::prime_mesh_stats(sp->get_meshes()[0]);
 			}
+			// How far each of its meshes can sway: read back once here too for those another generator grew.
+			for (int near = 0; sp && near < 2; near++) {
+				const TypedArray<Mesh> meshes = near ? sp->get_near_meshes() : sp->get_meshes();
+				for (int i = 0; i < meshes.size(); i++) {
+					const Ref<Mesh> mesh = meshes[i];
+					if (mesh.is_null() || mesh->get_surface_count() == 0 || mesh->has_meta(SNAME("plant_sway_front")) || mesh->has_meta(SNAME("impostor_of"))) {
+						continue;
+					}
+					const Ref<ShaderMaterial> mat = mesh->surface_get_material(0);
+					if (mat.is_valid()) {
+						PlantGenerator::prime_sway(mesh);
+					}
+				}
+			}
 		} break;
 		default:
 			break;
@@ -11812,6 +11826,7 @@ Ref<ArrayMesh> PlantGenerator::_assemble_with_parts() {
 		}
 		mesh->set_custom_aabb(box);
 	}
+	PlantGenerator::prime_sway(mesh, &arrays); // Its own surfaces, before the parts join them below.
 	if (leaf_si >= 0 && leaf_si < arrays.size()) {
 		Array merged;
 		merged.resize(Mesh::ARRAY_MAX);

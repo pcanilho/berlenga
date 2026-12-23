@@ -204,6 +204,7 @@ static Ref<ArrayMesh> _cut_mesh(const Ref<Mesh> &p_mesh, float p_height) {
 	if (p_mesh.is_null()) {
 		return out;
 	}
+	TypedArray<Array> cut_arrays;
 	for (int si = 0; si < p_mesh->get_surface_count(); si++) {
 		const Array a = p_mesh->surface_get_arrays(si);
 		const PackedVector3Array vin = a[Mesh::ARRAY_VERTEX];
@@ -312,7 +313,9 @@ static Ref<ArrayMesh> _cut_mesh(const Ref<Mesh> &p_mesh, float p_height) {
 		}
 		out->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arr);
 		out->surface_set_material(out->get_surface_count() - 1, p_mesh->surface_get_material(si));
+		cut_arrays.push_back(arr);
 	}
+	PlantGenerator::prime_sway(out, &cut_arrays);
 	return out;
 }
 
@@ -5753,6 +5756,9 @@ void VegetationField3D::prime_mesh_stats(const Ref<Mesh> &p_mesh, const TypedArr
 	_mesh_albedo(p_mesh, arrays);
 	_crown_base(p_mesh, arrays);
 	_foot_radius(p_mesh, 1e9f, arrays);
+	if (arrays && !p_mesh->has_meta(SNAME("plant_sway_front"))) {
+		PlantGenerator::prime_sway(p_mesh, arrays);
+	}
 }
 
 // An image's mean colour (linear) over its opaque texels (alpha at least 0.5), sampled on a 64 x 64 grid; alpha 0
