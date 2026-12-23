@@ -29,7 +29,21 @@ void store_path_timing(ivec2 pixel, uvec2 start_clock) {
 #pragma shader_stage(raygen)
 #extension GL_EXT_ray_tracing : enable
 #ifdef USE_SER
+#ifdef RT_SER_NV
+// NVIDIA's spelling of shader execution reordering (RD::SUPPORTS_RAYTRACING_INVOCATION_REORDER_NV): the same calls, the
+// path NVIDIA's own titles and samples ship on. The EXT names below map onto it, so the code reads the same either way.
+#extension GL_NV_shader_invocation_reorder : enable
+#define hitObjectEXT hitObjectNV
+#define hitObjectTraceRayEXT hitObjectTraceRayNV
+#define hitObjectExecuteShaderEXT hitObjectExecuteShaderNV
+#define hitObjectIsHitEXT hitObjectIsHitNV
+#define hitObjectGetInstanceCustomIndexEXT hitObjectGetInstanceCustomIndexNV
+#define hitObjectGetGeometryIndexEXT hitObjectGetGeometryIndexNV
+#define hitObjectGetRayTMaxEXT hitObjectGetRayTMaxNV
+#define reorderThreadEXT reorderThreadNV
+#else
 #extension GL_EXT_shader_invocation_reorder : enable
+#endif
 #endif
 #if defined(USE_RAY_QUERY_SHADOWS) && defined(RT_RAYGEN_INLINE_SHADOWS)
 #extension GL_EXT_ray_query : enable
@@ -3131,7 +3145,21 @@ void main() {
 #extension GL_ARB_gpu_shader_int64 : require
 #extension GL_EXT_nonuniform_qualifier : require
 #if defined(USE_SER) && !defined(RT_STAGE_SHADE)
+#ifdef RT_SER_NV
+// NVIDIA's spelling of shader execution reordering (RD::SUPPORTS_RAYTRACING_INVOCATION_REORDER_NV): the same calls, the
+// path NVIDIA's own titles and samples ship on. The EXT names below map onto it, so the code reads the same either way.
+#extension GL_NV_shader_invocation_reorder : enable
+#define hitObjectEXT hitObjectNV
+#define hitObjectTraceRayEXT hitObjectTraceRayNV
+#define hitObjectExecuteShaderEXT hitObjectExecuteShaderNV
+#define hitObjectIsHitEXT hitObjectIsHitNV
+#define hitObjectGetInstanceCustomIndexEXT hitObjectGetInstanceCustomIndexNV
+#define hitObjectGetGeometryIndexEXT hitObjectGetGeometryIndexNV
+#define hitObjectGetRayTMaxEXT hitObjectGetRayTMaxNV
+#define reorderThreadEXT reorderThreadNV
+#else
 #extension GL_EXT_shader_invocation_reorder : enable
+#endif
 #endif
 #ifdef RT_LSS
 #extension GL_NV_linear_swept_spheres : require
