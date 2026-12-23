@@ -1265,6 +1265,9 @@ public:
 		// shaderStorageImageWriteWithoutFormat, Metal read-write texture tier 2): shaders written for desktop GPUs, such as
 		// PhysX Flow's, need it on phones.
 		SUPPORTS_STORAGE_IMAGE_WITHOUT_FORMAT,
+		// 16-bit floats and ints in shaders that need them. SUPPORTS_HALF_FLOAT is the same, except on a driver that
+		// miscompiles the scene's half-precision variants (Mesa lavapipe), where it is off and this is on.
+		SUPPORTS_SHADER_16_BIT_TYPES,
 	};
 
 	enum SubgroupOperations {

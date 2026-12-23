@@ -82,6 +82,9 @@ private:
 	// budget: Flow's own default of 4096 is ~1.9 GB per flow.
 	int max_blocks = 1024;
 	bool max_blocks_warned = false;
+	// PHONE SIZES (docs/ideas/physx-mobile.md): the project's limits on every grid, lower on phones by default:
+	// physics/physx_3d/flow/max_blocks_limit and max_steps_per_second (0: none).
+	int _get_block_budget() const;
 	// IDLE RELEASE: Flow sizes its block pool to max_blocks when the grid is made (some 0.37 MB a block), so a grid
 	// with nothing in it held its whole budget. Idle for idle_release seconds, the grid is destroyed; it is made
 	// again by the first emitter. A grid is first made by its first emitter too.

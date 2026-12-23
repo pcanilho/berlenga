@@ -121,6 +121,11 @@ void PhysXFlow3D::_post(const Callable &p_call) {
 	RenderingServer::get_singleton()->call_on_render_thread(p_call);
 }
 
+int PhysXFlow3D::_get_block_budget() const {
+	const int limit = GLOBAL_GET_CACHED(int, "physics/physx_3d/flow/max_blocks_limit");
+	return limit > 0 ? MIN(max_blocks, limit) : max_blocks;
+}
+
 void PhysXFlow3D::_rt_create(int p_max_blocks) {
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	FlowBackend::Grid *g = FlowBackend::grid_create_rd(rd, (uint32_t)p_max_blocks);
@@ -160,7 +165,7 @@ void PhysXFlow3D::_rt_step() {
 		return;
 	}
 	const uint32_t active = FlowBackend::grid_active_blocks(grid);
-	const bool full = active >= (uint32_t)max_blocks;
+	const bool full = active >= (uint32_t)_get_block_budget();
 	const double step_ms = (OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
 	float lo[3], hi[3];
 	const bool has_blocks = active > 0 && FlowBackend::grid_block_bounds(grid, lo, hi);
@@ -234,7 +239,7 @@ void PhysXFlow3D::_start() {
 		update_configuration_warnings();
 		return;
 	}
-	_post(callable_mp(this, &PhysXFlow3D::_rt_create).bind(max_blocks));
+	_post(callable_mp(this, &PhysXFlow3D::_rt_create).bind(_get_block_budget()));
 	// Wait for it (one stall when a grid starts): everything below -- and the
 	// render effect -- wants the grid there.
 	RenderingServer::get_singleton()->sync();
@@ -1478,6 +1483,11 @@ void PhysXFlow3D::_step(double p_delta) {
 	if (unseen && unseen_time < unseen_interval) {
 		return;
 	}
+	// A STEP RATE: the frames between two steps draw the gas of the last one. A new emitter steps at once.
+	const int step_rate = GLOBAL_GET_CACHED(int, "physics/physx_3d/flow/max_steps_per_second");
+	if (step_rate > 0 && emitters.size() == unseen_emitters && unseen_time < 1.0 / step_rate - 1e-3) {
+		return;
+	}
 	p_delta = unseen_time;
 	unseen_time = 0.0;
 	unseen_emitters = emitters.size();
@@ -1546,6 +1556,9 @@ void PhysXFlow3D::_step(double p_delta) {
 	settings.smoke_threshold = allocation_smoke;
 	settings.auto_cell_size = auto_cell_size;
 	settings.max_step = unseen ? MAX(max_step, unseen_interval) : max_step;
+	if (step_rate > 0) {
+		settings.max_step = MAX(settings.max_step, 2.0f / step_rate); // one step, though the frames don't divide its interval
+	}
 	{
 		const WorldWeather *wm = WorldContracts::weather();
 		washout_rate = (rain_washout && wm != nullptr && wm->has_provider()) ? wm->washout_at(draw_center, smoke_buoyancy < 0.0f) : 0.0f;
@@ -1566,6 +1579,7 @@ void PhysXFlow3D::_step(double p_delta) {
 	settings.combustion = combustion;
 	// A full field each time; often enough for queries, and it stalls
 	// RenderingDevice's staging memory when done every step on large gas.
+	settings.export_fields = want_readback;
 	settings.readback = want_readback && (step_count++ % READBACK_INTERVAL) == 0;
 	_fill_render_settings(settings);
 	// The project's gravity sets which way is "up" for hot gas.
@@ -1608,7 +1622,7 @@ void PhysXFlow3D::_step(double p_delta) {
 			MutexLock lock(step_mutex);
 			gas = gas_bounds;
 		}
-		WARN_PRINT(vformat("PhysXFlow3D %s: the gas has used all %d max_blocks and %s; raise max_blocks (more GPU memory) or make the effect smaller. Emitters: %s; spread over %s m; %d downwind corridors; gas %s m.", get_path(), max_blocks, auto_cell_size ? "its cells are growing coarser to fit (auto_cell_size)" : "is being cut off", names.is_empty() ? String("none") : names, String(emitter_bounds.size), corridor_clusters, gas.has_volume() ? String(gas.size) : String("unknown")));
+		WARN_PRINT(vformat("PhysXFlow3D %s: the gas has used all %d blocks it may have and %s; raise max_blocks or physics/physx_3d/flow/max_blocks_limit (more GPU memory) or make the effect smaller. Emitters: %s; spread over %s m; %d downwind corridors; gas %s m.", get_path(), _get_block_budget(), auto_cell_size ? "its cells are growing coarser to fit (auto_cell_size)" : "is being cut off", names.is_empty() ? String("none") : names, String(emitter_bounds.size), corridor_clusters, gas.has_volume() ? String(gas.size) : String("unknown")));
 	}
 	if (get_world_3d().is_valid() && attached_world.is_valid()) {
 		PhysXFlowRenderEffect::install(get_world_3d().ptr(), get_viewport() ? get_viewport()->get_camera_3d() : nullptr);
@@ -1771,15 +1785,17 @@ Dictionary PhysXFlow3D::get_stats() const {
 	int buffers = 0;
 	int textures = 0;
 	uint64_t bytes = 0;
+	uint64_t traffic = 0;
 	uint64_t frame = 0;
 	uint64_t completed = 0;
-	if (FlowBackend::grid_rd_stats(grid, pipelines, failures, passes, buffers, textures, bytes, frame, completed)) {
+	if (FlowBackend::grid_rd_stats(grid, pipelines, failures, passes, buffers, textures, bytes, traffic, frame, completed)) {
 		d["pipelines"] = pipelines;
 		d["pipeline_failures"] = failures;
 		d["passes"] = passes;
 		d["buffers"] = buffers;
 		d["textures"] = textures;
 		d["gpu_bytes"] = bytes;
+		d["traffic_bytes"] = traffic;
 		d["frame"] = frame;
 		d["frame_completed"] = completed;
 		d["active_blocks"] = FlowBackend::grid_active_blocks(grid);
