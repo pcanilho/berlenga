@@ -227,6 +227,12 @@
 		<member name="parts_thinning" type="float" setter="set_parts_thinning" getter="get_parts_thinning" default="1.0">
 			The share of each part multimesh's instances kept per level of detail, for a multimesh of this mesh. See [method RenderingServer.mesh_set_parts_thinning].
 		</member>
+		<member name="ray_cards" type="Mesh" setter="set_ray_cards" getter="get_ray_cards">
+			A stand-in the path tracer traces in place of all of this mesh's [member parts] for an instance of a [MultiMesh] of this mesh nearer than its [member ray_planes] are taken but far enough for [member ray_cards_error], such as crossed alpha-scissor cards over the leaves (Forward+). Raster never draws it. See [method RenderingServer.mesh_set_parts_ray_cards] and [method PlantGenerator.add_ray_cards].
+		</member>
+		<member name="ray_cards_error" type="float" setter="set_ray_cards_error" getter="get_ray_cards_error" default="0.0">
+			How far, in this mesh's units, [member ray_cards] stray from the parts they stand in for, tested as [member ray_planes_error] is.
+		</member>
 		<member name="ray_planes" type="Mesh" setter="set_ray_planes" getter="get_ray_planes">
 			A stand-in the path tracer traces in place of all of this mesh's [member parts] for an instance of a [MultiMesh] of this mesh that is far enough, such as three crossed alpha-scissor planes of a tree's crown (Forward+). Raster never draws it. Only used while [member ray_planes_error] is above zero. See [method RenderingServer.mesh_set_parts_ray_planes].
 		</member>

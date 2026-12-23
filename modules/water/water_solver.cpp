@@ -1697,7 +1697,7 @@ void WaterSolverGPU::rt_render_caustics(Ref<WaterSolverGPU> p_self, Vector3 p_su
 	rd->draw_list_draw(draw_list, true, 2);
 	rd->draw_list_end();
 	if (!local) {
-		rd->capture_timestamp(">Water caustics end");
+		rd->capture_timestamp("< Water caustics");
 	}
 }
 

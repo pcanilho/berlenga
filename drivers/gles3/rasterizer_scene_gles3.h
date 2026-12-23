@@ -120,6 +120,7 @@ struct RenderDataGLES3 {
 	float z_far = 0.0;
 
 	const PagedArray<RenderGeometryInstance *> *instances = nullptr;
+	const LocalVector<Plane> *caster_planes = nullptr; // A directional shadow pass: RenderShadowData::caster_planes.
 	const PagedArray<RID> *lights = nullptr;
 	const PagedArray<RID> *reflection_probes = nullptr;
 	RID environment;
@@ -288,6 +289,8 @@ private:
 		uint32_t surface_index = 0;
 		uint32_t lod_index = 0;
 		uint32_t index_count = 0;
+		uint32_t crowd_band_first = 0; // In crowd.bands: an animated MultiMesh's draws of this list.
+		uint32_t crowd_band_count = 0;
 		int32_t light_pass_index = -1;
 		bool finished_base_pass = false;
 
@@ -739,13 +742,38 @@ private:
 
 	RenderList render_list[RENDER_LIST_MAX];
 
+	// Animated MultiMeshes (docs/ideas/mobile-animated-crowds.md): the visible instances of the list being drawn, grouped
+	// by LOD. OpenGL ES 3.0 can't cull on the GPU, so _fill_render_list() does it here and streams the result.
+	struct CrowdBand {
+		uint32_t lod = 0;
+		uint32_t index_count = 0;
+		uint32_t first = 0; // In visible.
+		uint32_t count = 0;
+	};
+	struct CrowdInstance {
+		uint32_t index = 0;
+		uint32_t color_custom[4] = {}; // Half floats.
+	};
+	struct {
+		LocalVector<CrowdBand> bands;
+		LocalVector<CrowdInstance> visible;
+		LocalVector<uint32_t> in_view; // Scratch.
+		LocalVector<uint32_t> in_view_lod;
+		LocalVector<float> in_view_distance;
+		GLuint buffer = 0;
+	} crowd;
+
+	void _cull_crowd(const GeometryInstanceGLES3 *p_inst, const RenderDataGLES3 *p_render_data, const LocalVector<Plane> &p_planes);
+	uint32_t _add_crowd_bands(GeometryInstanceSurface *p_surf, const RenderDataGLES3 *p_render_data);
+	void _upload_crowds();
+
 	void _update_scene_ubo(GLuint &p_ubo_buffer, GLuint p_index, uint32_t p_size, const void *p_source_data, String p_name = "");
 
 	void _setup_lights(const RenderDataGLES3 *p_render_data, bool p_using_shadows, uint32_t &r_directional_light_count, uint32_t &r_omni_light_count, uint32_t &r_spot_light_count, uint32_t &r_area_light_count, uint32_t &r_directional_shadow_count);
 	void _setup_environment(const RenderDataGLES3 *p_render_data, bool p_no_fog, const Size2i &p_screen_size, bool p_flip_y, const Color &p_default_bg_color, bool p_pancake_shadows, float p_shadow_bias = 0.0);
 	void _fill_render_list(RenderListType p_render_list, const RenderDataGLES3 *p_render_data, PassMode p_pass_mode, bool p_append = false);
 	void _render_shadows(const RenderDataGLES3 *p_render_data, const Size2i &p_viewport_size = Size2i(1, 1));
-	void _render_shadow_pass(RID p_light, RID p_shadow_atlas, int p_pass, const PagedArray<RenderGeometryInstance *> &p_instances, float p_lod_distance_multiplier = 0, float p_screen_mesh_lod_threshold = 0.0, RenderingServerTypes::RenderInfo *p_render_info = nullptr, const Size2i &p_viewport_size = Size2i(1, 1), const Transform3D &p_main_cam_transform = Transform3D());
+	void _render_shadow_pass(RID p_light, RID p_shadow_atlas, int p_pass, const PagedArray<RenderGeometryInstance *> &p_instances, float p_lod_distance_multiplier = 0, float p_screen_mesh_lod_threshold = 0.0, RenderingServerTypes::RenderInfo *p_render_info = nullptr, const Size2i &p_viewport_size = Size2i(1, 1), const Transform3D &p_main_cam_transform = Transform3D(), const LocalVector<Plane> *p_caster_planes = nullptr);
 	void _render_post_processing(const RenderDataGLES3 *p_render_data);
 
 	template <PassMode p_pass_mode>

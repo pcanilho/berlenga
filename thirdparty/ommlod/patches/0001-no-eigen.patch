@@ -1,0 +1,91 @@
+--- a/b/src/ommlod_omm.cpp	2026-12-20 21:36:00.851726653 +0000
++++ b/src/ommlod_omm.cpp	2026-12-20 21:36:00.877104075 +0000
+@@ -61,8 +61,6 @@
+ #include "ommlod_internal.h"
+ #include "ommlod_math.h"
+ 
+-#include <Eigen/Dense>
+-#include <Eigen/Eigenvalues>
+ 
+ #include <algorithm>
+ #include <cassert>
+@@ -383,20 +381,67 @@
+   return cov;
+ }
+ 
++// Berlenga: cyclic Jacobi rotations on the symmetric 3x3 covariance instead of Eigen's SelfAdjointEigenSolver (its
++// only use here), so the library needs no Eigen. Same contract: eigenvalues descending, eigenvectors as columns.
+ void eigenDecompose(const Mat3& covariance, Mat3& eigenvectors, Vec3& eigenvalues)
+ {
+-  Eigen::Matrix3f eigenCov;
+-  eigenCov << covariance.col[0].x, covariance.col[0].y, covariance.col[0].z, covariance.col[1].x, covariance.col[1].y,
+-      covariance.col[1].z, covariance.col[2].x, covariance.col[2].y, covariance.col[2].z;
+-
+-  Eigen::SelfAdjointEigenSolver<Eigen::Matrix3f> solver(eigenCov);
+-  Eigen::Vector3f                                eigenVals = solver.eigenvalues();
+-  Eigen::Matrix3f                                eigenVecs = solver.eigenvectors();
+-
+-  eigenvalues         = {eigenVals[2], eigenVals[1], eigenVals[0]};
+-  eigenvectors.col[0] = {eigenVecs(0, 2), eigenVecs(1, 2), eigenVecs(2, 2)};
+-  eigenvectors.col[1] = {eigenVecs(0, 1), eigenVecs(1, 1), eigenVecs(2, 1)};
+-  eigenvectors.col[2] = {eigenVecs(0, 0), eigenVecs(1, 0), eigenVecs(2, 0)};
++  double a[3][3];
++  double v[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
++  const Vec3 c[3] = {covariance.col[0], covariance.col[1], covariance.col[2]};
++  for(int j = 0; j < 3; j++)
++  {
++    a[0][j] = c[j].x;
++    a[1][j] = c[j].y;
++    a[2][j] = c[j].z;
++  }
++  for(int sweep = 0; sweep < 32; sweep++)
++  {
++    const double off = a[0][1] * a[0][1] + a[0][2] * a[0][2] + a[1][2] * a[1][2];
++    const double diag = a[0][0] * a[0][0] + a[1][1] * a[1][1] + a[2][2] * a[2][2];
++    if(off <= 1e-24 * (diag + 1e-300))
++      break;
++    for(int p = 0; p < 2; p++)
++    {
++      for(int q = p + 1; q < 3; q++)
++      {
++        if(a[p][q] == 0.0)
++          continue;
++        const double theta = (a[q][q] - a[p][p]) / (2.0 * a[p][q]);
++        const double t     = (theta >= 0.0 ? 1.0 : -1.0) / (std::fabs(theta) + std::sqrt(theta * theta + 1.0));
++        const double cs    = 1.0 / std::sqrt(t * t + 1.0);
++        const double sn    = t * cs;
++        for(int k = 0; k < 3; k++)
++        {
++          const double akp = a[k][p];
++          const double akq = a[k][q];
++          a[k][p]          = cs * akp - sn * akq;
++          a[k][q]          = sn * akp + cs * akq;
++        }
++        for(int k = 0; k < 3; k++)
++        {
++          const double apk = a[p][k];
++          const double aqk = a[q][k];
++          a[p][k]          = cs * apk - sn * aqk;
++          a[q][k]          = sn * apk + cs * aqk;
++        }
++        for(int k = 0; k < 3; k++)
++        {
++          const double vkp = v[k][p];
++          const double vkq = v[k][q];
++          v[k][p]          = cs * vkp - sn * vkq;
++          v[k][q]          = sn * vkp + cs * vkq;
++        }
++      }
++    }
++  }
++  int order[3] = {0, 1, 2};
++  std::sort(order, order + 3, [&](int l, int r) { return a[l][l] > a[r][r]; });
++  eigenvalues = {float(a[order[0]][order[0]]), float(a[order[1]][order[1]]), float(a[order[2]][order[2]])};
++  for(int i = 0; i < 3; i++)
++  {
++    const int k         = order[i];
++    eigenvectors.col[i] = {float(v[0][k]), float(v[1][k]), float(v[2][k])};
++  }
+ }
+ 
+ Mat3 orthonormalize(const Mat3& m)

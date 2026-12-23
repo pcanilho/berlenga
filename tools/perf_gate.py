@@ -22,6 +22,10 @@ frame instead of against each other: the after still fails only when it is furth
 before still is. It fails when the whole-frame or worst-tile PSNR against the reference drops by more than
 --ref-tol dB, or any single tile drops by more than three times that (a local loss the worst tile would not show).
 --min-psnr is not applied in this mode.
+
+Both runs must have drawn at the size their scale asks for (render_sizes()): a driver profile that forces a DLSS mode
+makes a 0.75 raster run draw at 0.333, three to five times fewer pixels, with nothing else in the timings to show it.
+A run that drew at another size fails, whatever its times. Run with BERLENGA_RENDER_SIZE_LOG=1 so the log says the size.
 """
 
 import argparse
@@ -38,6 +42,87 @@ TIMING_PREFIXES = ("REALTIME ", "GRASS_REALTIME ", "RESULT ")
 BENCH_LINE = re.compile(r"^([A-Z][A-Z0-9_]*_BENCH) ")
 
 
+SIZE_LINE = re.compile(r"RENDER_SIZE drawn=(\d+)x(\d+) asked=(\d+)x(\d+) out=(\d+)x(\d+)")
+SNAP_LINE = re.compile(r"no mode takes a (\d+)x(\d+) render for a (\d+)x(\d+) output, rendering at (\d+)x(\d+)")
+DEPTH_LINE = re.compile(r"\b(\d+)x(\d+) x\d+ mips \d+\s+format \d+\s+RenderBuffer render_buffers/depth\s*$")
+TIMED_LINE = re.compile(r"\b(?:GRASS_)?REALTIME frames=\d+ scale=([0-9.]+) out=(\d+)x(\d+)")
+SHOT_LINE = re.compile(r"\b(?:GRASS|LANDSCAPE)_SHOT \d+ of \d+")
+PATH_TRACED = re.compile(r"PT_PIPELINE (?:built|rebuilt)|Path tracing: pipeline variant")
+
+
+def read_lines(path):
+    """A log's lines whatever wrote it: Windows PowerShell's redirections write UTF-16, everything else UTF-8."""
+    with open(path, "rb") as f:
+        data = f.read()
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        text = data.decode("utf-16", "replace")
+    elif data[:4096].count(b"\0") > len(data[:4096]) // 4:
+        text = data.decode("utf-16-le", "replace")
+    else:
+        text = data.decode("utf-8-sig", "replace")
+    return text.replace("\0", "").splitlines()
+
+
+def render_sizes(lines):
+    """For each timed line (REALTIME / GRASS_REALTIME) of a log: (asked, drawn or None, output, where the size was read).
+
+    The size drawn is the last one the log gave before the timed line, in the same shot, for a view of the output's
+    shape (the terrain's page bakes and probes are views too): a RENDER_SIZE line (BERLENGA_RENDER_SIZE_LOG=1),
+    the depth buffer in a memory report (RD_MEMORY_REPORT), or the DLSS line that says no mode takes the size asked for.
+    That DLSS line proves nothing for a path traced run: it comes from the raster frames drawn while the pipelines
+    compile, and Ray Reconstruction then takes the size asked for without a line."""
+    out, seen, said = [], [], []  # seen: this shot's (drawn, source); said: RENDER_SIZE lines, true until the next one
+    traced = any(PATH_TRACED.search(line) for line in lines)
+    for line in lines:
+        m = SIZE_LINE.search(line)
+        if m:
+            said.append(((int(m.group(1)), int(m.group(2))), (int(m.group(5)), int(m.group(6)))))
+            continue
+        if SHOT_LINE.search(line):
+            seen = []
+            continue
+        m = SNAP_LINE.search(line)
+        if m:
+            if not traced:
+                seen.append(((int(m.group(5)), int(m.group(6))), "DLSS line"))
+            continue
+        m = DEPTH_LINE.search(line)
+        if m:
+            seen.append(((int(m.group(1)), int(m.group(2))), "memory report"))
+            continue
+        m = TIMED_LINE.search(line)
+        if m:
+            size = (int(m.group(2)), int(m.group(3)))
+            asked = tuple(math.ceil(v * float(m.group(1)) - 1e-6) for v in size)
+            drawn, source = None, ""
+            for d, o in said:
+                if o == size:
+                    drawn, source = d, "RENDER_SIZE"
+            if drawn is None:
+                for d, s in seen:
+                    if abs(d[0] * size[1] - d[1] * size[0]) <= 0.02 * d[0] * size[1]:
+                        drawn, source = d, s
+            out.append((asked, drawn, size, source))
+    return out
+
+
+def size_report(lines):
+    """(one line of text, True if a timed line was drawn at another size than asked for)."""
+    sizes = render_sizes(lines)
+    if not sizes:
+        return "drawn size: no timed line in the log", False
+    text, bad = [], False
+    for asked, drawn, size, source in dict.fromkeys(sizes):
+        if drawn is None:
+            text.append("%dx%d asked for, size drawn NOT IN THE LOG" % asked)
+            continue
+        # The bench prints its scale with two decimals (0.333 reads 0.33): a hundredth of the output is no difference.
+        wrong = any(abs(d - a) > max(2, s // 100) for d, a, s in zip(drawn, asked, size))
+        bad = bad or wrong
+        text.append("drawn at %dx%d for %dx%d%s (%s)" % (drawn + size + (", ASKED %dx%d" % asked if wrong else "", source)))
+    return "; ".join(text), bad
+
+
 def parse(path, keep_last=0):
     """Per-pass medians over the settled profile blocks (see settled_blocks), the GPU total's median over the same
     blocks, the timing lines, and how many blocks were used."""
@@ -45,34 +130,33 @@ def parse(path, keep_last=0):
     timings = {}
     rt_at = None  # (block count when the realtime line printed, frames, mean_ms)
     current = None
-    with open(path, encoding="utf-8", errors="replace") as f:
-        for line in f:
-            line = LOG_TAG.sub("", line.rstrip("\r\n"))  # "[landscape] REALTIME ..." reads as "REALTIME ..."
-            m = PROFILE_HEAD.match(line)
+    for line in read_lines(path):
+        line = LOG_TAG.sub("", line.rstrip("\r\n"))  # "[landscape] REALTIME ..." reads as "REALTIME ..."
+        m = PROFILE_HEAD.match(line)
+        if m:
+            current = {}
+            blocks.append((float(m.group(1)), current))
+            continue
+        if current is not None:
+            m = PROFILE_LINE.match(line)
             if m:
-                current = {}
-                blocks.append((float(m.group(1)), current))
+                current[m.group(1).strip()] = current.get(m.group(1).strip(), 0.0) + float(m.group(2))
                 continue
-            if current is not None:
-                m = PROFILE_LINE.match(line)
-                if m:
-                    current[m.group(1).strip()] = current.get(m.group(1).strip(), 0.0) + float(m.group(2))
-                    continue
-                current = None
-            m = BENCH_LINE.match(line)
-            if m:
-                # Bench summary lines (OMM_BENCH, DICE_BENCH, CLUSTER_LOD_BENCH ...): means over the measured frames.
-                for k, v in KV.findall(line):
-                    if k.endswith("_ms"):
-                        timings[m.group(1) + "." + k] = float(v)
-            for p in TIMING_PREFIXES:
-                if line.startswith(p):
-                    kv = dict(KV.findall(line))
-                    for k, v in kv.items():
-                        if k.endswith("_ms") or k.endswith("_median") or k.endswith("_p95"):
-                            timings[p.strip() + "." + k] = float(v)
-                    if "frames" in kv and "mean_ms" in kv and rt_at is None:
-                        rt_at = (len(blocks), float(kv["frames"]), float(kv["mean_ms"]))
+            current = None
+        m = BENCH_LINE.match(line)
+        if m:
+            # Bench summary lines (OMM_BENCH, DICE_BENCH, CLUSTER_LOD_BENCH ...): means over the measured frames.
+            for k, v in KV.findall(line):
+                if k.endswith("_ms"):
+                    timings[m.group(1) + "." + k] = float(v)
+        for p in TIMING_PREFIXES:
+            if line.startswith(p):
+                kv = dict(KV.findall(line))
+                for k, v in kv.items():
+                    if k.endswith("_ms") or k.endswith("_median") or k.endswith("_p95"):
+                        timings[p.strip() + "." + k] = float(v)
+                if "frames" in kv and "mean_ms" in kv and rt_at is None:
+                    rt_at = (len(blocks), float(kv["frames"]), float(kv["mean_ms"]))
     used = settled_blocks(blocks, rt_at)
     if keep_last:
         used = used[-keep_last:]
@@ -192,6 +276,14 @@ def main():
         tb, pb, rb, nb = parse(a.before, n)
         ta, pa, ra, na = parse(a.after, n)
     failed = []
+    for side, path in (("before", a.before), ("after", a.after)):
+        text, bad = size_report(read_lines(path))
+        print("%s: %s" % (side, text))
+        if bad:
+            failed.append("%s run drew at another size than asked for" % side)
+    if not nb and not rb or not na and not ra:
+        print("PERF_GATE FAIL: could not parse %s: no profile blocks and no timing line" % (a.before if not nb and not rb else a.after))
+        return 2
     # Under 3 settled one-second profile blocks a side, the blocks are too few to judge; a bench summary line (its mean
     # over every measured frame) is the measurement then, and the profile rows are printed for information.
     profile_info = min(nb, na) < 3 and any(k.endswith("_BENCH.gpu_ms") or k.startswith("RESULT.") for k in set(rb) & set(ra))

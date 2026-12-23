@@ -990,7 +990,11 @@ void SceneShaderRaytracing::_load_hit_group_entries() {
 		return;
 	}
 	Ref<FileAccess> f = FileAccess::open(path, FileAccess::READ);
-	if (f.is_null() || f->get_pascal_string() != "berlenga-rt-hit-group-entries 1") {
+	// The code is the shader compiler's output against this build's includes: another build's (a shared user
+	// folder, as on the PC's test worktrees) can call what this build doesn't have. A12 22 Dec: 11 bark and leaf hit
+	// groups recorded by an older tree failed to compile on every variant ("RT_TEXTURE_DEBUG: no matching overloaded
+	// function"), so each frame took ~9 s. Records are kept per engine build.
+	if (f.is_null() || f->get_pascal_string() != "berlenga-rt-hit-group-entries 2" || f->get_pascal_string() != String(GODOT_VERSION_HASH)) {
 		return;
 	}
 	const Variant v = f->get_var();
@@ -1050,7 +1054,8 @@ void SceneShaderRaytracing::_save_hit_group_entries() {
 	if (f.is_null()) {
 		return;
 	}
-	f->store_pascal_string("berlenga-rt-hit-group-entries 1");
+	f->store_pascal_string("berlenga-rt-hit-group-entries 2");
+	f->store_pascal_string(String(GODOT_VERSION_HASH));
 	f->store_var(entries);
 	f.unref();
 	Ref<DirAccess> da = DirAccess::create_for_path(path);
@@ -1278,6 +1283,9 @@ bool SceneShaderRaytracing::_preprocess_shader(RID p_material, bool p_is_procedu
 	// A medium behind the surface: traced from both sides.
 	bool uses_ior = false;
 	actions.usage_flag_pointers["IOR"] = &uses_ior;
+	// vertex() raises the surface: tessellated displacement dices it.
+	bool uses_displacement = false;
+	actions.usage_flag_pointers["DISPLACEMENT"] = &uses_displacement;
 	actions.function_renames["fwidth"] = "rt_fwidth";
 	actions.function_renames["fwidthCoarse"] = "rt_fwidth";
 	actions.function_renames["fwidthFine"] = "rt_fwidth";
@@ -1315,6 +1323,7 @@ bool SceneShaderRaytracing::_preprocess_shader(RID p_material, bool p_is_procedu
 	r_entry.casts_transmitted_shadow = !p_is_procedural && (uses_transmission || uses_backlight);
 	r_entry.bounds_medium = !p_is_procedural && uses_transmission && uses_ior;
 	r_entry.may_refract = uses_transmission && uses_ior;
+	r_entry.displaces = !p_is_procedural && uses_displacement;
 	r_entry.needs_full_any_hit = detected_alpha || blend_modei != RendererRD::MaterialStorage::ShaderData::BLEND_MODE_MIX || r_entry.casts_transmitted_shadow;
 	r_entry.uses_scene_depth = uses_scene_depth;
 	r_entry.uses_instance_custom = uses_instance_custom;
@@ -1326,8 +1335,8 @@ bool SceneShaderRaytracing::_preprocess_shader(RID p_material, bool p_is_procedu
 		r_entry.intersection_code = gen_code.code.has("intersection") ? gen_code.code["intersection"] : String();
 		r_entry.intersection_globals = gen_code.stage_globals[ShaderCompiler::STAGE_INTERSECTION];
 	}
-	// Render modes the raygen's custom path tests with #ifdef; the rest are raster-only.
-	static const char *rt_render_mode_defines[] = { "#define HAIR_CARDS", "#define HAIR_STRANDS", "#define SSS_MODE_SKIN" };
+	// Render modes and usages the raygen's custom path tests with #ifdef; the rest are raster-only.
+	static const char *rt_render_mode_defines[] = { "#define HAIR_CARDS", "#define HAIR_STRANDS", "#define SSS_MODE_SKIN", "#define PAGE_FEEDBACK_USED" };
 	for (const String &define : gen_code.defines) {
 		for (const char *rt_define : rt_render_mode_defines) {
 			if (define.strip_edges() == rt_define) {
@@ -1383,6 +1392,13 @@ bool SceneShaderRaytracing::is_hg_ready_in_bundle(uint32_t p_slot_index, uint32_
 		return false;
 	}
 	return b.live_ready_mask[p_slot_index];
+}
+
+void SceneShaderRaytracing::get_ready_hit_groups(uint32_t p_rt_flags, LocalVector<uint8_t> &r_ready) const {
+	r_ready.resize(MAX(hit_group_slots.size(), 1u));
+	for (uint32_t i = 0; i < r_ready.size(); i++) {
+		r_ready[i] = is_hg_ready_in_bundle(i, p_rt_flags);
+	}
 }
 
 bool SceneShaderRaytracing::is_compiling() {
@@ -2209,6 +2225,11 @@ bool SceneShaderRaytracing::_prepare_variant_sources(uint32_t p_rt_flags, Varian
 	static const bool shadow_resolve_at_end = bool(GLOBAL_GET("rendering/pathtracing/shadow_resolve_at_end"));
 	if (shadow_resolve_at_end) {
 		inject_define(sources, "#define RT_SHADOW_RESOLVE_LATE\n");
+	}
+	// rendering/pathtracing/sky_ray_at_end: with the shadow rays at the end of the hit, the sky's visibility ray as well.
+	static const bool sky_ray_at_end = bool(GLOBAL_GET("rendering/pathtracing/sky_ray_at_end"));
+	if (sky_ray_at_end) {
+		inject_define(sources, "#define RT_SKY_RESOLVE_LATE\n");
 	}
 	// rendering/pathtracing/shadow_call_compact: the shadow callable's data without the inverse transform (112 B).
 	static const bool shadow_call_compact = bool(GLOBAL_GET("rendering/pathtracing/shadow_call_compact"));
@@ -3390,13 +3411,24 @@ void SceneShaderRaytracing::_finalize_pipeline_build(PipelineBuildTask *p_task) 
 	uint32_t failed = 0;
 	for (uint32_t i = 1; i < n; i++) {
 		ready += p_task->new_ready_mask[i] ? 1 : 0;
-		failed += (p_task->slots[i].needs_compile && !p_task->new_ready_mask[i]) ? 1 : 0;
+		const bool slot_failed = p_task->slots[i].needs_compile && !p_task->new_ready_mask[i];
+		failed += slot_failed ? 1 : 0;
+		// A recorded hit group whose code no longer compiles is dropped, not retried by every variant: its material
+		// takes a fresh slot when it registers (register_custom_shader: a held slot that isn't Ready isn't reused).
+		if (slot_failed && i < hit_group_slots.size() && hit_group_slots[i].preloaded && hit_group_slots[i].reserved && !p_task->abort_requested.is_set()) {
+			hit_group_slots[i].state = HGState::Failed;
+			hit_group_slots[i].preloaded = false;
+			slot_order_dirty = true;
+		}
 	}
 	// Where the time went: waiting for the lane, the hit groups' SPIR-V and shader objects, then the driver (the
 	// hit group libraries not built yet, the raygen/miss library, the link).
 	_pt_pipeline_log("rebuilt", p_task->rt_flags, vformat("%.1f ms groups %d compiled %d queued %.1f ms shaders %.1f ms pipeline %.1f ms", seconds * 1000.0, ready, p_task->compiled_count, p_task->worker_start_usec > p_task->start_usec ? (p_task->worker_start_usec - p_task->start_usec) / 1000.0 : 0.0, p_task->shaders_end_usec > p_task->worker_start_usec ? (p_task->shaders_end_usec - p_task->worker_start_usec) / 1000.0 : 0.0, p_task->pipeline_end_usec > p_task->shaders_end_usec ? (p_task->pipeline_end_usec - p_task->shaders_end_usec) / 1000.0 : 0.0));
 	const String line = vformat("Path tracing: pipeline variant 0x%x rebuilt with %d material hit groups (%d compiled, %d failed) in %.1f s.", p_task->rt_flags, ready, p_task->compiled_count, failed, seconds);
-	if (seconds >= 2.0) {
+	if (failed > 0) {
+		// Always said: a hit group that doesn't compile is a bug (tools/precheck.sh fails any launch that prints it).
+		WARN_PRINT(line + " The failed sources are dumped to the temp folder (rt_shader_hg*.glsl, .err.txt).");
+	} else if (seconds >= 2.0) {
 		print_line(line);
 	} else {
 		print_verbose(line);
@@ -3702,6 +3734,8 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		actions.renames["POINT_SIZE"] = "rt_point_size";
 		actions.renames["RT_REST_VARIANT"] = "rt_rest_variant"; // raytracing_custom_globals_inc.glsl
 		actions.renames["RT_REST_TRANSFORM"] = "rt_rest_transform";
+		actions.renames["DISPLACEMENT"] = "rt_displacement";
+		actions.renames["DISPLACEMENT_SPACING"] = "0.0"; // Hits re-run vertex() for varyings only; the capture displaced the point.
 		actions.renames["INSTANCE_ID"] = "rt_instance_id";
 		actions.renames["VERTEX_ID"] = "rt_vertex_id";
 
@@ -3752,7 +3786,8 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		actions.renames["BAKE_OUTPUT1"] = "bake_output_unused";
 		actions.renames["BAKE_OUTPUT2"] = "bake_output_unused";
 		actions.renames["BAKE_OUTPUT3"] = "bake_output_unused";
-		actions.renames["PAGE_FEEDBACK"] = "page_feedback_unused";
+		actions.renames["BAKE_OUTPUT4"] = "bake_output_unused.x";
+		actions.renames["PAGE_FEEDBACK"] = "page_feedback";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "false";
 		actions.renames["IN_ANY_HIT"] = "rt_in_any_hit"; // raytracing_custom_globals_inc.glsl
 		// Every path tracer sample is already a random estimate averaged by the sample count and the denoiser, so a
@@ -3890,6 +3925,7 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		actions.usage_defines["IRRADIANCE"] = "#define CUSTOM_IRRADIANCE_USED\n";
 
 		actions.usage_defines["MODEL_MATRIX"] = "#define MODEL_MATRIX_USED\n";
+		actions.usage_defines["PAGE_FEEDBACK"] = "#define PAGE_FEEDBACK_USED\n"; // Virtual textures: the camera's hits ask for pages.
 
 		actions.render_mode_defines["skip_vertex_transform"] = "#define SKIP_TRANSFORM_USED\n";
 		actions.render_mode_defines["world_vertex_coords"] = "#define VERTEX_WORLD_COORDS_USED\n";
