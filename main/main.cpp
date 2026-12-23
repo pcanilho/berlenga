@@ -54,6 +54,7 @@
 #include "core/object/script_language.h"
 #include "core/os/frame_cpu_stats.h"
 #include "core/os/os.h"
+#include "core/os/server_sync_stats.h"
 #include "core/os/process_id.h"
 #include "core/os/slow_call_trace.h"
 #include "core/os/time.h"
@@ -5298,6 +5299,9 @@ bool Main::iteration() {
 	if (unlikely(other_begin != 0)) {
 		FrameCpuStats::add(FrameCpuStats::MAIN_OTHER, OS::get_singleton()->get_ticks_usec() - other_begin);
 		FrameCpuStats::end_frame();
+	}
+	if (unlikely(ServerSyncStats::enabled())) {
+		ServerSyncStats::end_frame();
 	}
 
 	frames++;

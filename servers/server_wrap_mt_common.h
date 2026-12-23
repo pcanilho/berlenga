@@ -34,10 +34,16 @@
 
 #ifdef DEBUG_ENABLED
 #include "core/config/engine.h" // IWYU pragma: keep. Used in macro.
+#include "core/os/server_sync_stats.h" // IWYU pragma: keep. Used in macro.
 
 #define MAIN_THREAD_SYNC_CHECK \
-	if (unlikely(Thread::is_main_thread() && Engine::get_singleton()->notify_frame_server_synced())) { \
-		MAIN_THREAD_SYNC_WARN \
+	if (Thread::is_main_thread()) { \
+		if (unlikely(ServerSyncStats::enabled())) { \
+			ServerSyncStats::note(__FUNCTION__); \
+		} \
+		if (unlikely(Engine::get_singleton()->notify_frame_server_synced())) { \
+			MAIN_THREAD_SYNC_WARN \
+		} \
 	}
 #else
 #define MAIN_THREAD_SYNC_CHECK

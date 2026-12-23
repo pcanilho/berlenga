@@ -31,8 +31,11 @@
 #                       Mobile still that is mostly black or far from the Forward+ one (tools/mobile_smoke_compare.py);
 #                       then docs/bench/displaced_lod: surfaces a material raises keep every triangle under the cluster
 #                       LOD and the raster pages; then docs/bench/dice: a displaced MultiMesh diced from coarse copies
-#                       matches dense ones; then docs/bench/material_switches on the three renderers: every StandardMaterial3D switch
-#                       flipped, failing on any shader error
+#                       matches dense ones, and far relief is neither drawn nor diced (tools/dice_fade_gate.py); then
+#                       docs/bench/leaf_cover: the depth prepass and the colour passes cover the same leaves; then
+#                       docs/bench/material_switches on the three renderers: every StandardMaterial3D switch flipped,
+#                       failing on any shader error; then docs/bench/grass headless with --render-thread separate:
+#                       tools/server_sync_check.py fails when a settled frame waits for the rendering server
 #   memory   (~12 min)  one lavapipe launch of docs/bench/grass path traced (wind, 160x90, 120 frames) with
 #                       RD_MEMORY_REPORT; tools/vram_gate.py fails when any memory category grows in 3 samples in a row
 #                       (a cache with no bound) and warns on the per-category meadow budget (docs/ideas/vram-budget.md).
@@ -503,6 +506,21 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	fi
 fi
 
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/leaf_cover/project.godot ]; then
+	echo "== smoke: leaves drawn alike by the depth prepass and the colour passes (lavapipe)"
+	bench_snapshot docs/bench/leaf_cover
+	launch_watched 1200 600 "$OUT/smoke_leaf_cover.log" 'SCRIPT ERROR|SHADER ERROR|Program crashed|Segmentation fault|Aborted' "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/leaf_cover \
+		--rendering-driver vulkan --fixed-fps 30 --resolution 320x320
+	rc=$?
+	bench_restore docs/bench/leaf_cover
+	grep '^leaf_cover' "$OUT/smoke_leaf_cover.log"
+	if [ $rc -ne 0 ] || ! grep -q '^LEAF_COVER done PASS' "$OUT/smoke_leaf_cover.log"; then
+		result FAIL "smoke leaf cover (rc=$rc; see $OUT/smoke_leaf_cover.log)"
+	else
+		result PASS "smoke leaf cover (no sky through needles and leaflets, near and far)"
+	fi
+fi
+
 if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/dice/project.godot ]; then
 	echo "== smoke: diced copies of a displaced MultiMesh against dense ones (lavapipe)"
 	# 144 copies, past the count the GPU cull takes: 23 Dec, the cull's list was read by record and most copies vanished.
@@ -517,6 +535,29 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 		result PASS "smoke diced copies (coarse copies diced match dense ones)"
 	else
 		result FAIL "smoke diced copies (rc=$d_rc; see $OUT/smoke_dice_*.log, $OUT/dice_*_mm.png)"
+	fi
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/dice/project.godot ]; then
+	echo "== smoke: displacement fade, raster and path traced (lavapipe)"
+	# Dicing ground whose relief spans under a pixel cost the valley frame time for nothing seen (23 Dec).
+	bench_snapshot docs/bench/dice
+	f_fail=""
+	for d in raster pt; do
+		log="$OUT/smoke_dice_fade_$d.log"
+		launch_watched 900 300 "$log" 'SCRIPT ERROR|SHADER ERROR|Program crashed|Segmentation fault|Aborted' "" env VK_ICD_FILENAMES=$ICD BERLENGA_DICE_RATE_STATS=1 xvfb-run -a "$GODOT" --path docs/bench/dice \
+			--rendering-driver vulkan --audio-driver Dummy --fixed-fps 30 --resolution 640x360 -- --coarse --row=30 --bound --height=0.1 --eye=1.7 --fade-check --frames=40 $([ $d = pt ] && echo --pt) --out="$OUT/dice_fade_$d.png"
+		rc=$?
+		# Path traced stills carry noise: on against off is judged by on against on again there.
+		if [ $rc -ne 0 ] || ! python3 tools/dice_fade_gate.py "$OUT/dice_fade_$d" "$log" $([ $d = pt ] && echo --noisy); then
+			f_fail="$f_fail $d(rc=$rc)"
+		fi
+	done
+	bench_restore docs/bench/dice
+	if [ -n "$f_fail" ]; then
+		result FAIL "smoke displacement fade$f_fail (see $OUT/smoke_dice_fade_*.log, $OUT/dice_fade_*.png)"
+	else
+		result PASS "smoke displacement fade (far relief is not diced, near relief unchanged)"
 	fi
 fi
 
@@ -542,6 +583,24 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 		result FAIL "smoke material switches:$s_fail (see $OUT/smoke_switches_*.log)"
 	else
 		result PASS "smoke material switches ($(grep -o 'switches=[0-9]*' "$OUT/smoke_switches_forward_plus.log") on 3 renderers)"
+	fi
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -f docs/bench/grass/project.godot ]; then
+	echo "== smoke: no settled frame of the meadow reads back from a rendering server on its own thread (headless)"
+	# 23 Dec: 320 material_get_param() calls a frame made --render-thread separate 13 times slower than the default model.
+	bench_snapshot docs/bench/grass
+	# The scene runs until it is stopped: the time limit is its normal end.
+	launch_watched 180 170 "$OUT/smoke_server_sync.log" "$FATAL_RE" "" env BERLENGA_SERVER_SYNC_STATS=60 "$GODOT" --headless --render-thread separate --path docs/bench/grass \
+		-- --bamboo-shot --weather --wind=7,0 --day=200 --cell-table --sky-vis --realtime=0.75 --raster
+	rc=$?
+	bench_restore docs/bench/grass
+	verdict=$(python3 tools/server_sync_check.py "$OUT/smoke_server_sync.log"); src=$?
+	echo "$verdict"
+	if [ $src -eq 0 ] && { [ $rc -eq 0 ] || [ $rc -eq 124 ]; }; then
+		result PASS "smoke server read-backs"
+	else
+		result FAIL "smoke server read-backs (rc=$rc; see $OUT/smoke_server_sync.log)"
 	fi
 fi
 

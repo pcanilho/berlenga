@@ -64,6 +64,8 @@ public:
 		uint64_t blas_address = 0;
 		uint64_t cluster_frame = UINT64_MAX; // Frame its records were last written for flush_clusters().
 		Transform3D transform; // Mesh to world, as captured this frame.
+		float fade_distance = 0.0f; // _dice_fade_distance() this frame.
+		float bound = 0.0f; // _dice_bound() this frame.
 		uint64_t last_frame = 0;
 		uint64_t dice_frame = UINT64_MAX; // Frame it was last diced (dispatch_dicing()).
 		bool stats_requested = false; // The pending read-back holds its need.
@@ -75,6 +77,9 @@ public:
 	float dice_view_px = 0.0f; // _dice_pixels_per_unit of the view whose captures are prepared.
 	bool dice_view_orthogonal = false;
 	Vector3 dice_view_camera;
+	float dice_view_off_view[5] = {}; // get_view_off_view().
+	float dice_fade_start = 0.0f; // displacement_fade_start_pixels and _end_pixels, read by set_view().
+	float dice_fade_end = 0.0f;
 	// Records of the merged MultiMesh surface p_surf to dice on their own this view, nearest need first.
 	void _dice_select_records(const void *p_surf, const RTInstanceSource &p_source, const Transform3D &p_node, LocalVector<uint32_t> &r_records) const;
 	struct DiceShader {
@@ -112,7 +117,7 @@ public:
 	uint64_t dice_stats_needed = UINT64_MAX; // Total the last read-back held; UINT64_MAX until one comes back.
 	float dice_stats_scale = 1.0f; // dice_rate_scale of the frame that read-back counted.
 	float dice_request_scale = 1.0f; // dice_rate_scale of the frame whose needs the pending read-back holds.
-	bool dice_rate_log = false; // BERLENGA_DICE_RATE_STATS: one line per rate change.
+	bool dice_rate_log = false; // BERLENGA_DICE_RATE_STATS: one line per rate change and per read-back of the needs.
 	void _dice_update_rate();
 	static void _on_dice_stats_read(const PackedByteArray &p_data);
 	uint32_t dice_table_vertex_base = 0;
@@ -149,6 +154,9 @@ public:
 	// The dice mesh surface p_surf's capture draws this frame, made or resized as needed; null when it isn't diced.
 	void *_dice_prepare(const void *p_surf, const Transform3D &p_transform, uint32_t p_record = UINT32_MAX);
 	float _dice_edge_pixels(const AABB &p_world_box, uint32_t p_triangles) const;
+	float _dice_view_distance(const AABB &p_world_box) const;
+	float _dice_fade_distance(const void *p_surf, const Basis &p_basis) const;
+	float _dice_bound(const void *p_surf, const Basis &p_basis) const;
 	// Frees the jobs of surfaces not diced for a while. Called for every view, whether or not it dices.
 	void _dice_prune();
 	static float _dice_pixels_per_unit(const RenderDataRD *p_render_data, bool &r_orthogonal);
@@ -172,6 +180,16 @@ public:
 	// Metres between dice points for the view of the last set_view(): per metre of distance (false), or flat for an
 	// orthogonal view (true).
 	bool get_view_spacing(float &r_spacing) const;
+	// The view's displacement fade as displacement_fade() reads it (scene_data_inc.glsl): scale and bias on the relief's
+	// height in pixels, then the metres a pixel spans, per metre of distance and flat. Scale 0: no fade.
+	void get_view_fade(float r_fade[4]) const;
+	// The dicing outside that view as dice_off_view() reads it (scene_data_inc.glsl): the tangents between the view axis
+	// and its left, top, right and bottom sides, then displacement_off_view_scale (0 in an orthogonal view: none).
+	void get_view_off_view(float r_off_view[5]) const;
+	// What an undiced capture of p_surf depends on through the fade: 0 while the whole box keeps its relief (or the
+	// material bounds none), 1 once it has none, else the camera's cell, fine enough that a capture kept across it is
+	// off by a quarter of a pixel at most.
+	uint64_t get_fade_stamp(const void *p_surf, const Basis &p_basis, const AABB &p_world_box) const;
 	void set_view(const RenderDataRD *p_render_data);
 	bool is_available() {
 		_dice_initialize();
