@@ -2064,19 +2064,6 @@
    "topic": "Ground"
   },
   {
-   "name": "Ground relief from scans",
-   "settings": [
-    "TerrainMaterial3D.relief_displacement",
-    "TerrainMaterialLayer.displacement",
-    "displacement_midlevel"
-   ],
-   "note": "",
-   "what": "the ground layers' scans displace the ground by each scan's own relief, in Forward+ and path traced.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
-  },
-  {
    "name": "Far sun shadows",
    "settings": [
     "TerrainMaterial3D.far_shadow_start",

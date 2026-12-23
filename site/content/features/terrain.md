@@ -176,7 +176,6 @@ Prints, ruts, mud, frozen ground and sand: [Prints, mud and sand]({{< relref "gr
 - **Ground page cache** (`rendering/terrain/virtual_texture/enabled`): the ground material is baked into pages around the camera once and read back each frame, on Forward+ and Mobile, with the bake's pipelines compiled ahead so the first bake never holds up a frame.
 
 - **Ground pages by view** (`rendering/terrain/virtual_texture/feedback`): on Forward+ and path traced, the ground seen each frame names the pages it reads, and those pages load first.
-- **Ground relief from scans** (`TerrainMaterial3D.relief_displacement`, off by default; `TerrainMaterialLayer.displacement`, `displacement_midlevel`): the ground layers' scans displace the ground by each scan's own relief, in Forward+ and path traced.
 
 - **Far sun shadows** (`TerrainMaterial3D.far_shadow_start`, `TerrainGenerator3D.sun_shadow_window`): past the shadow maps' reach, ridges cast the low sun's shadow across distant terrain in raster, kept sharp in a window round the camera on large worlds.
 
