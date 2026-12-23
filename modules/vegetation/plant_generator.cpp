@@ -8286,11 +8286,11 @@ struct MakeSetJob {
 // a later launch loads the same meshes, textures and species instead of growing them again. A set is stored as a
 // binary resource file (the engine's own .res: shared sub-resources once, images and mesh arrays as raw bytes), its
 // bytes kept by the cache, compressed. Bump the stage name when what a set holds changes shape without a rebuild.
-const char *SET_STAGE = "plant_sets_v37"; // v37: part shaders read ASSEMBLY_PART_MATRIX, copies of a plant sway and flutter out of step; v36: part shaders read ASSEMBLY_PART_MATRIX; v24: leaf card levels carry the distance their cards are shrunk away by; v23: impostors with coverage-weighted colour mips and a hashed cut; v22: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v21 on its own branch); v20: six evergreens to measured crowns (trees.md 8o); v19: tree crowns by measured light and outline (trees.md 8n; v18 on main); v18: bamboo twig parts read their owner record's instance state (v17 on main); v17: plant levels keep their cover (width-keeping stems, forest-followups-dx12-hpg-mlas.md proposal 1); v16: ray cards between the shoots and the planes (mega-geometry-forest.md step 5d); v15: ray planes two-sided with the crown's own shade, crown tone from shader defaults (v13 on that branch); v14: tree rigs carry RIG_ATTACH (branches ride their parent's bend as far as the fork); v13 taken by a branch; v12: rigged trees carry tree_bone_reach (TreeWind3D motion bounds); v11: bamboo twigs as instanced parts by default; v10: part MultiMeshes keep rt_merged (MultiMesh.rt_merged); v9: tree far meshes as instanced shoots, thinned with distance; v8: part shaders read ASSEMBLY_MATRIX (mesh parts under MultiMesh records); v7: tree far meshes carry the shoots' part materials (trees.md 9j); v6: tree shaders keyed for sharing, TreeGenerator stands (v5: mesh stats metadata; v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
+const char *SET_STAGE = "plant_sets_v38"; // v38: the trample map is read only near a press; v37: part shaders read ASSEMBLY_PART_MATRIX, copies of a plant sway and flutter out of step; v36: part shaders read ASSEMBLY_PART_MATRIX; v24: leaf card levels carry the distance their cards are shrunk away by; v23: impostors with coverage-weighted colour mips and a hashed cut; v22: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v21 on its own branch); v20: six evergreens to measured crowns (trees.md 8o); v19: tree crowns by measured light and outline (trees.md 8n; v18 on main); v18: bamboo twig parts read their owner record's instance state (v17 on main); v17: plant levels keep their cover (width-keeping stems, forest-followups-dx12-hpg-mlas.md proposal 1); v16: ray cards between the shoots and the planes (mega-geometry-forest.md step 5d); v15: ray planes two-sided with the crown's own shade, crown tone from shader defaults (v13 on that branch); v14: tree rigs carry RIG_ATTACH (branches ride their parent's bend as far as the fork); v13 taken by a branch; v12: rigged trees carry tree_bone_reach (TreeWind3D motion bounds); v11: bamboo twigs as instanced parts by default; v10: part MultiMeshes keep rt_merged (MultiMesh.rt_merged); v9: tree far meshes as instanced shoots, thinned with distance; v8: part shaders read ASSEMBLY_MATRIX (mesh parts under MultiMesh records); v7: tree far meshes carry the shoots' part materials (trees.md 9j); v6: tree shaders keyed for sharing, TreeGenerator stands (v5: mesh stats metadata; v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
 // One generator's variants (generate_variants called on its own, as scenes and benches build their species), keyed by
 // the generator's stored properties and the count (docs/ideas/scene-cache.md). Not inside a set job: the set is the
 // piece there.
-const char *VARIANTS_STAGE = "plant_variants_v34"; // v34: as sets v37; v33: part shaders read ASSEMBLY_PART_MATRIX; v21: leaf card levels carry the distance their cards are shrunk away by; v20: impostors with coverage-weighted colour mips and a hashed cut; v19: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v18 on its own branch); v17: six evergreens to measured crowns (trees.md 8o); v16: tree crowns by measured light and outline (trees.md 8n; v15 on main); v15: bamboo twig parts read their owner record's instance state (v14 on main); v14: plant levels keep their cover; v13: ray cards; v12: ray planes two-sided with the crown's own shade (v10 on that branch); v11: tree rigs carry RIG_ATTACH; v10 taken by a branch; v9: rigged trees carry tree_bone_reach; v8: bamboo twigs as instanced parts by default; v7: part MultiMeshes keep rt_merged; v6: tree far meshes as instanced shoots; v5: part shaders read ASSEMBLY_MATRIX; v4: mesh stats metadata (v3: stored tree sources; v2: shadow texel levels).
+const char *VARIANTS_STAGE = "plant_variants_v35"; // v35: as sets v38; v34: as sets v37; v33: part shaders read ASSEMBLY_PART_MATRIX; v21: leaf card levels carry the distance their cards are shrunk away by; v20: impostors with coverage-weighted colour mips and a hashed cut; v19: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v18 on its own branch); v17: six evergreens to measured crowns (trees.md 8o); v16: tree crowns by measured light and outline (trees.md 8n; v15 on main); v15: bamboo twig parts read their owner record's instance state (v14 on main); v14: plant levels keep their cover; v13: ray cards; v12: ray planes two-sided with the crown's own shade (v10 on that branch); v11: tree rigs carry RIG_ATTACH; v10 taken by a branch; v9: rigged trees carry tree_bone_reach; v8: bamboo twigs as instanced parts by default; v7: part MultiMeshes keep rt_merged; v6: tree far meshes as instanced shoots; v5: part shaders read ASSEMBLY_MATRIX; v4: mesh stats metadata (v3: stored tree sources; v2: shadow texel levels).
 thread_local bool in_set_job = false;
 BinaryMutex set_save_mutex; // The saver names shared sub-resources (the plant shaders) as it writes: one at a time.
 
@@ -8721,6 +8721,7 @@ Ref<Shader> PlantGenerator::_plant_shader(bool p_textured, bool p_silk, bool p_p
 	code += R"(
 global uniform sampler2D grass_trample_map;
 global uniform vec4 grass_trample_rect;
+global uniform vec4 grass_trample_live; // Outside it every read of the map is zero (size 0: everywhere).
 
 uniform vec3 base_color : source_color = vec3(1.0);
 uniform vec3 backlight_color : source_color = vec3(0.0);
@@ -8872,6 +8873,10 @@ float silk_cover(vec2 p, float kind, float dew, float fp) {
 #endif
 
 
+bool plant_press_near(vec2 p) {
+	return all(greaterThan(p, grass_trample_live.xy)) && all(lessThan(p, grass_trample_live.xy + grass_trample_live.zw));
+}
+
 vec3 rotate_about(vec3 v, vec3 axis, float a) {
 	return v * cos(a) + cross(axis, v) * sin(a) + axis * dot(axis, v) * (1.0 - cos(a));
 }
@@ -8979,12 +8984,10 @@ vec3 plant_pose(vec3 v, inout vec3 n, float time, bool st, vec4 s0, vec4 s1, vec
 		}
 	}
 	float w = rigid_sway ? rigid_weight : clamp(uv2.x, 0.0, 1.0);
-	mat3 to_local = inverse(mat3(model));
-	vec3 rest_world = (model * vec4(v, 1.0)).xyz;
 	// Ruts, digs and puddles (mud round 6): a light print lays the plant down, a rut or standing water takes it.
 	vec3 go = st ? s1.xyz : grass_ground_opened(root.xz);
 	if (w > 0.0) {
-		vec3 wind = st ? s0.xyz : to_local * plant_wind(root, max(height, 0.05));
+		vec3 wind = st ? s0.xyz : inverse(mat3(model)) * plant_wind(root, max(height, 0.05));
 		vec2 wl = wind.xz;
 		float ws = length(wl);
 		vec2 off = ws > 1e-4 ? wl / ws * min(plant_lean(ws), 1.1) : vec2(0.0);
@@ -9006,32 +9009,38 @@ vec3 plant_pose(vec3 v, inout vec3 n, float time, bool st, vec4 s0, vec4 s1, vec
 		}
 		float press = 0.0;
 		vec2 push = vec2(0.0);
-		if (grass_trample_rect.z > 0.0) {
-			vec2 pw = (model * vec4(pivot, 1.0)).xz;
-			vec2 ub = (pw - grass_trample_rect.xy) / grass_trample_rect.zw;
-			vec2 uv = (rest_world.xz - grass_trample_rect.xy) / grass_trample_rect.zw;
-			vec2 tb = textureLod(grass_trample_map, ub, 0.0).rg * float(all(greaterThan(ub, vec2(0.0))) && all(lessThan(ub, vec2(1.0))));
-			vec2 tv = textureLod(grass_trample_map, uv, 0.0).rg * float(all(greaterThan(uv, vec2(0.0))) && all(lessThan(uv, vec2(1.0))));
-			press = smoothstep(0.0, 1.0, min(max(length(tb), length(tv)), 1.0));
-			vec2 b = tb * 2.0 + tv;
-			if (press > 1e-3 && length(b) > 1e-4) {
-				push = normalize((to_local * vec3(b.x, 0.0, b.y)).xz) * 1.2 / max(sqrt(stiffness), 0.3);
-			}
-		}
-		if (go.x > press) {
-			// Pressed into the ground: laid over its own way, as a wheel or boot leaves a plant.
-			float ga = plant_rnd * 6.2831853;
-			press = go.x;
-			push = normalize((to_local * vec3(cos(ga), 0.0, sin(ga))).xz) * 1.2 / max(sqrt(stiffness), 0.3);
-		}
-		// Snow (docs/ideas/world-links.md): a settled pack's weight bows the plant down and out, each part
-		// over its own side, till it lies under the snow; it rises again as the pack melts.
+		vec2 pw = (model * vec4(pivot, 1.0)).xz;
+		vec2 rest_xz = (model * vec4(v, 1.0)).xz;
+		// The trample map only where it holds any press near this part or its base: elsewhere every read of it is zero.
+		// Most plants have nothing pressing them, and skip all of this.
+		bool trampled = grass_trample_live.z > 0.0 && (plant_press_near(pw) || plant_press_near(rest_xz));
 		float snow_p = st ? s1.w : snow_press(snow_pack_at(root), stiffness);
-		if (snow_p > press) {
+		if (trampled || go.x > 0.0 || snow_p > 0.0) {
+			mat3 to_local = inverse(mat3(model));
+			if (trampled) {
+				vec2 ub = (pw - grass_trample_rect.xy) / grass_trample_rect.zw;
+				vec2 uv = (rest_xz - grass_trample_rect.xy) / grass_trample_rect.zw;
+				vec2 tb = textureLod(grass_trample_map, ub, 0.0).rg * float(all(greaterThan(ub, vec2(0.0))) && all(lessThan(ub, vec2(1.0))));
+				vec2 tv = textureLod(grass_trample_map, uv, 0.0).rg * float(all(greaterThan(uv, vec2(0.0))) && all(lessThan(uv, vec2(1.0))));
+				press = smoothstep(0.0, 1.0, min(max(length(tb), length(tv)), 1.0));
+				vec2 b = tb * 2.0 + tv;
+				if (press > 1e-3 && length(b) > 1e-4) {
+					push = normalize((to_local * vec3(b.x, 0.0, b.y)).xz) * 1.2 / max(sqrt(stiffness), 0.3);
+				}
+			}
 			float ga = plant_rnd * 6.2831853;
-			vec2 own = normalize((to_local * vec3(cos(ga), 0.0, sin(ga))).xz);
-			press = snow_p;
-			push = (hl > 1e-4 ? hd : own) * 1.2 / max(sqrt(stiffness), 0.3);
+			if (go.x > press) {
+				// Pressed into the ground: laid over its own way, as a wheel or boot leaves a plant.
+				press = go.x;
+				push = normalize((to_local * vec3(cos(ga), 0.0, sin(ga))).xz) * 1.2 / max(sqrt(stiffness), 0.3);
+			}
+			// Snow (docs/ideas/world-links.md): a settled pack's weight bows the plant down and out, each part
+			// over its own side, till it lies under the snow; it rises again as the pack melts.
+			if (snow_p > press) {
+				vec2 own = normalize((to_local * vec3(cos(ga), 0.0, sin(ga))).xz);
+				press = snow_p;
+				push = (hl > 1e-4 ? hd : own) * 1.2 / max(sqrt(stiffness), 0.3);
+			}
 		}
 		// Sway: on top of the mean lean, each organ rocks as a damped oscillator at its own measured natural frequency
 		// (sway_hz, sway_damping: see PlantGenerator::_sway_of()), driven by the turbulence (plant_sway_amp()), as two
@@ -9039,8 +9048,7 @@ vec3 plant_pose(vec3 v, inout vec3 n, float time, bool st, vec4 s0, vec4 s1, vec
 		// as much as along it (Moore and Maguire 2004).
 		if (ws > 1e-4) {
 			vec2 wd = wl / ws;
-			vec2 org = (model * vec4(pivot, 1.0)).xz;
-			float ph = fract(sin(dot(org, vec2(12.9898, 78.233))) * 43758.5453) * 6.2831853;
+			float ph = fract(sin(dot(pw, vec2(12.9898, 78.233))) * 43758.5453) * 6.2831853;
 			float f0 = sway_hz;
 			float zeta = sway_damping;
 			float t = time * 6.2831853 * f0;
@@ -9094,7 +9102,9 @@ vec3 plant_pose(vec3 v, inout vec3 n, float time, bool st, vec4 s0, vec4 s1, vec
 	}
 	// Torn out where the soil opened (a dither by the plant, so a rut's edge thins), and standing on the dented ground.
 	v *= 1.0 - step(plant_rnd, 0.97 * go.y + 0.02) * step(1e-3, go.y);
-	v -= to_local * vec3(0.0, go.z, 0.0);
+	if (go.z != 0.0) {
+		v -= inverse(mat3(model)) * vec3(0.0, go.z, 0.0);
+	}
 	return v;
 }
 
