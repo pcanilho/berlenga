@@ -1,21 +1,30 @@
 #!/usr/bin/env bash
 # This file is part of Berlenga. Licensed under the Mozilla Public License 2.0 (see COPYRIGHT.txt).
 #
-# Runs docs/bench/mobile_smoke as an Android app, on a phone or on an emulator, and brings its stills, its report
-# (times, draws, triangles, memory) and its log back. Nothing in it belongs to one CI system.
+# Runs a scene of docs/bench (SCENE, mobile_smoke by default) as an Android app, on a phone or on an emulator, or in the
+# iPhone simulator, and brings its stills, its report (times, draws, triangles, memory) and its log back. Nothing in it
+# belongs to one CI system.
 #
 #   tools/phone_test.sh export APK [scene arguments...]   the app, from an editor and an Android template
 #   tools/phone_test.sh emulator [gpu mode]               makes and boots an emulator (needs /dev/kvm)
 #   tools/phone_test.sh run APK OUT [seconds]             installs, runs and reads back from the one attached device
 #   tools/phone_test.sh compare OUT SHOT...               the stills against this machine's, at the device's size
+#   tools/phone_test.sh export-ios DIR [scene arguments...]   an Xcode project (IOS_TEMPLATE: ios.zip)
+#   tools/phone_test.sh run-ios DIR OUT [seconds]         builds it and runs it in the iPhone simulator, on a Mac
 #
 # Environment: GODOT (the editor), ANDROID_TEMPLATE (android_debug.apk), ANDROID_HOME (platform-tools,
 # build-tools; emulator and IMAGE for "emulator"), JAVA_HOME.
+# A scene ends with "MOBILE_SMOKE done" or "PHONE_SCENE <name> PASS" (or FAIL or UNSUPPORTED, and why), saves user://<name>_<shot>.png and
+# user://<name>_report.json, and prints no errors.
+# No --verbose: it makes the engine name its Vulkan objects, and the Android 16 emulator's driver crashes on that
+# (github.com/google/gfxstream/issues/199).
 # An emulator proves that the app starts, draws and fits in memory. Its times mean nothing.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-app=dev.berlenga.mobilesmoke
+scene=${SCENE:-mobile_smoke}
+app=dev.berlenga.phonetest
+end="MOBILE_SMOKE done|PHONE_SCENE $scene (PASS|FAIL|UNSUPPORTED)"
 image=${IMAGE:-system-images;android-36;google_apis;x86_64}
 adb=${ANDROID_HOME:-}/platform-tools/adb
 
@@ -24,23 +33,106 @@ die() {
 	exit 1
 }
 
-do_export() {
-	local apk=$1 work
-	shift
-	apk=$(realpath -m "$apk")
-	mkdir -p "$(dirname "$apk")"
+full_path() {
+	python3 -c 'import os, sys; print(os.path.abspath(sys.argv[1]))' "$1"
+}
+
+# do_project PLATFORM TEMPLATE FILE: exports the scene with GODOT, log in FILE.log.
+do_project() {
+	local platform=$1 template file work
+	template=$(full_path "$2")
+	file=$3
+	shift 3
+	mkdir -p "$(dirname "$file")"
 	work=$(mktemp -d)
-	cp -r "$root/docs/bench/mobile_smoke/." "$work"
-	printf '\ntextures/vram_compression/import_etc2_astc=true\n' >> "$work/project.godot"
-	printf 'custom_template/debug="%s"\ncommand_line/extra_args="--verbose --fixed-fps 30 -- %s"\n' \
-		"$(realpath "$ANDROID_TEMPLATE")" "$*" >> "$work/export_presets.cfg"
-	"$GODOT" --headless --path "$work" --export-debug Android "$apk" > "$apk.log" 2>&1 || true
+	cp -r "$root/docs/bench/$scene/." "$work"
+	cp "$root/misc/dist/phone_test/export_presets.cfg" "$work"
+	cp "$root/main/app_icon.png" "$work/icon.png"
+	python3 - "$work" "$platform" "$template" "$*" <<-'EOF'
+		import sys
+		work, platform, template, arguments = sys.argv[1:]
+		project = open(work + "/project.godot").read()
+		project = project.replace("[application]\n", '[application]\n\nconfig/icon="res://icon.png"', 1)
+		open(work + "/project.godot", "w").write(project + "\ntextures/vram_compression/import_etc2_astc=true\n")
+		options = {
+		    "Android": '\n[preset.0.options]\n\ncustom_template/debug="%s"\ncommand_line/extra_args="--fixed-fps 30 -- %s"\n' % (template, arguments),
+		    "iOS": '\n[preset.1.options]\n\ncustom_template/debug="%s"\n' % template,
+		}[platform]
+		header, options = options.strip("\n").split("\n\n", 1)
+		presets = open(work + "/export_presets.cfg").read()
+		open(work + "/export_presets.cfg", "w").write(presets.replace(header + "\n", header + "\n\n" + options, 1))
+	EOF
+	"$GODOT" --headless --path "$work" --export-debug "$platform" "$file" > "$file.log" 2>&1 || true
 	rm -rf "$work"
+}
+
+do_export() {
+	local apk
+	apk=$(full_path "$1")
+	shift
+	do_project Android "$ANDROID_TEMPLATE" "$apk" "$@"
 	[ -s "$apk" ] || {
 		tail -40 "$apk.log" >&2
 		die "no app was exported"
 	}
-	echo "exported $apk ($(stat -c %s "$apk") bytes)"
+	echo "exported $apk ($(wc -c < "$apk") bytes)"
+}
+
+# The Xcode project, its scene arguments in Info.plist.
+do_export_ios() {
+	local dir
+	dir=$(full_path "$1")
+	shift
+	do_project iOS "$IOS_TEMPLATE" "$dir/smoke.ipa"
+	[ -d "$dir/smoke.xcodeproj" ] || {
+		tail -40 "$dir/smoke.ipa.log" >&2
+		die "no Xcode project was exported"
+	}
+	python3 - "$dir/smoke/smoke-Info.plist" "$@" <<-'EOF'
+		import plistlib, sys
+		path = sys.argv[1]
+		info = plistlib.load(open(path, "rb"))
+		info["godot_cmdline"] = ["--fixed-fps", "30", "--"] + sys.argv[2:]
+		plistlib.dump(info, open(path, "wb"))
+	EOF
+	echo "exported $dir/smoke.xcodeproj"
+}
+
+# Builds the project, runs it in a new simulator and reads it back (needs a Mac with Xcode).
+do_run_ios() {
+	local dir=$1 out=$2 limit=${3:-900} phone data pid memory
+	mkdir -p "$out"
+	xcodebuild -project "$dir/smoke.xcodeproj" -scheme smoke -configuration Debug -sdk iphonesimulator \
+		-destination "generic/platform=iOS Simulator" -derivedDataPath "$dir/build" ARCHS="$(uname -m)" \
+		CODE_SIGNING_ALLOWED=NO > "$out/xcodebuild.log" 2>&1 || {
+		grep -E "error:|Undefined|ld:" "$out/xcodebuild.log" | head -20 >&2
+		die "Xcode did not build the app"
+	}
+	phone=$(xcrun simctl create phone_test "${IOS_DEVICE:-iPhone 16}")
+	xcrun simctl boot "$phone"
+	xcrun simctl bootstatus "$phone" > "$out/boot.log"
+	xcrun simctl install "$phone" "$dir/build/Build/Products/Debug-iphonesimulator/smoke.app"
+	xcrun simctl launch --console-pty "$phone" $app > "$out/log.txt" 2>&1 &
+	pid=$!
+	SECONDS=0
+	while [ $SECONDS -lt "$limit" ] && kill -0 $pid 2> /dev/null; do
+		sleep 5
+		memory=$(ps -axo rss=,comm= | awk '/smoke.app\/smoke/{print $1; exit}')
+		[ -z "$memory" ] || echo "$memory" >> "$out/memory.txt"
+	done
+	xcrun simctl io "$phone" screenshot "$out/screen.png" > /dev/null 2>&1 || true
+	kill $pid 2> /dev/null || true
+	data=$(xcrun simctl get_app_container "$phone" $app data)
+	cp "$data"/Documents/"$scene"_* "$out/" 2> /dev/null || true
+	xcrun simctl delete "$phone" 2> /dev/null || true
+	grep -E "MOBILE_SMOKE|PHONE_SCENE|ERROR|Metal|Vulkan" "$out/log.txt" | cut -c1-300 | head -60 || true
+	[ ! -f "$out/memory.txt" ] || echo "most memory: $(sort -n "$out/memory.txt" | tail -1) KB"
+	grep -qE "$end" "$out/log.txt" || die "the app did not finish: stopped, or over $limit s"
+	! grep -q "PHONE_SCENE $scene FAIL" "$out/log.txt" || die "the scene failed"
+	if grep -qE "^(SHADER |SCRIPT |USER )?ERROR" "$out/log.txt"; then
+		die "errors in the log"
+	fi
+	echo "finished in $SECONDS s"
 }
 
 do_emulator() {
@@ -81,7 +173,7 @@ do_run() {
 	SECONDS=0
 	while [ $SECONDS -lt "$limit" ]; do
 		sleep 5
-		grep -q "MOBILE_SMOKE done" "$out/log.txt" && break
+		grep -qE "$end" "$out/log.txt" && break
 		pid=$("$adb" shell pidof $app | tr -d '\r' || true)
 		if [ -n "$pid" ]; then
 			misses=0
@@ -94,12 +186,13 @@ do_run() {
 	sleep 2
 	"$adb" exec-out screencap -p > "$out/screen.png" || true
 	kill $logger 2> /dev/null || true
-	for f in $("$adb" shell run-as $app ls files 2> /dev/null | tr -d '\r' | grep '^mobile_smoke_'); do
+	for f in $("$adb" shell run-as $app ls files 2> /dev/null | tr -d '\r' | grep "^${scene}_"); do
 		"$adb" exec-out run-as $app cat "files/$f" > "$out/$f"
 	done
-	grep -E "MOBILE_SMOKE|SHADER ERROR|USER ERROR| E godot" "$out/log.txt" | cut -c1-300 | head -60 || true
+	grep -E "MOBILE_SMOKE|PHONE_SCENE|SHADER ERROR|USER ERROR| E godot" "$out/log.txt" | cut -c1-300 | head -60 || true
 	[ -f "$out/memory.txt" ] && echo "most memory: $(grep -oE '[0-9]+' "$out/memory.txt" | sort -n | tail -1) KB"
-	grep -q "MOBILE_SMOKE done" "$out/log.txt" || die "the app did not finish: stopped, or over $limit s"
+	grep -qE "$end" "$out/log.txt" || die "the app did not finish: stopped, or over $limit s"
+	! grep -q "PHONE_SCENE $scene FAIL" "$out/log.txt" || die "the scene failed"
 	if grep -qE "SHADER ERROR| E godot *\([ 0-9]+\): (USER )?ERROR" "$out/log.txt"; then
 		die "errors in the log"
 	fi
@@ -109,10 +202,10 @@ do_run() {
 do_compare() {
 	local out=$1 size
 	shift
-	size=$(python3 -c 'import json, sys; r = json.load(open(sys.argv[1])); print("%dx%d" % (r["width"], r["height"]))' "$out/mobile_smoke_report.json")
-	"$GODOT" --path "$root/docs/bench/mobile_smoke" --rendering-driver vulkan --rendering-method mobile --resolution "$size" \
+	size=$(python3 -c 'import json, sys; r = json.load(open(sys.argv[1])); print("%dx%d" % (r["width"], r["height"]))' "$out/${scene}_report.json")
+	"$GODOT" --path "$root/docs/bench/$scene" --rendering-driver vulkan --rendering-method mobile --resolution "$size" \
 		--fixed-fps 30 -- "--shots=$(IFS=,; echo "$*")" --measure "--out=$(realpath "$out")/desktop" > "$out/desktop.log" 2>&1
-	python3 "$root/tools/mobile_smoke_compare.py" "$out/mobile_smoke" "$out/desktop" "$@" --min-psnr "${MIN_PSNR:-26}"
+	python3 "$root/tools/mobile_smoke_compare.py" "$out/$scene" "$out/desktop" "$@" --min-psnr "${MIN_PSNR:-26}"
 }
 
 [ $# -ge 1 ] || die "export, emulator, run or compare (see the head of this file)"
@@ -120,5 +213,7 @@ command=$1
 shift
 case $command in
 	export | emulator | run | compare) "do_$command" "$@" ;;
+	export-ios) do_export_ios "$@" ;;
+	run-ios) do_run_ios "$@" ;;
 	*) die "unknown command $command" ;;
 esac
