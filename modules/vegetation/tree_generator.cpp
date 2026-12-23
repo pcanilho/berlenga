@@ -4048,7 +4048,21 @@ void TreeGenerator::_fit_trunk_allometry() {
 		n.radius = MAX(tip, MAX(c * Math::pow(moment(i), 1.0f / 3.0f), cone));
 	}
 	nodes[0].radius = MAX(tip, c * Math::pow(moment(0), 1.0f / 3.0f));
-	// Limbs: each lateral off the stem no thicker than 0.85 of the stem it leaves, its whole subtree scaled with it.
+	// Limbs: each lateral off the stem no thicker than 0.85 of the stem it leaves, its whole subtree scaled with it. A spruce's
+	// whorl branches are measured: Fagerberg et al. 2023 (For. Ecol. Manage. 544: 121206, Table 5; 493 Norway spruce branches),
+	// diameter at the stem 6.318 + 3.782 L + 0.04638 D (mm; L the horizontal length in m, D the bole at 1.3 m in mm, 72 to 515
+	// measured). Fir and hemlock, of the same habit, take the spruce's row: none of their own is published open. The pipe model
+	// alone made them a third thicker, and four times as stiff.
+	const bool whorled = preset == PRESET_NORWAY_SPRUCE || preset == PRESET_SILVER_FIR || preset == PRESET_HEMLOCK;
+	const float bole_mm = CLAMP(2000.0f * r_at, 72.0f, 515.0f);
+	auto branch_cap = [&](int p_i) -> float {
+		float len = 0.0f;
+		for (int q = p_i; q >= 0 && !nodes[q].removed; q = nodes[q].main) {
+			const Vector3 e = nodes[q].end() - nodes[p_i].start;
+			len = MAX(len, Vector2(e.x, e.z).length());
+		}
+		return 0.0005f * (6.318f + 3.782f * len + 0.04638f * bole_mm);
+	};
 	LocalVector<float> k;
 	k.resize(count);
 	for (int i = 0; i < count; i++) {
@@ -4063,6 +4077,9 @@ void TreeGenerator::_fit_trunk_allometry() {
 		if (n.order != 0 && pa >= 0) {
 			if (nodes[pa].order == 0 && was[i] > 0.0f) {
 				k[i] = MIN(1.0f, 0.85f * nodes[pa].radius / was[i]);
+				if (whorled) {
+					k[i] = MIN(k[i], branch_cap(i) / was[i]);
+				}
 			} else {
 				k[i] = k[pa];
 			}
@@ -18181,6 +18198,10 @@ PackedFloat32Array TreeGenerator::_collider_data() const {
 // each until MAX_BONES. Every node takes the bone of its axis, or of the nearest boned axis below.
 static constexpr float MIN_BONE_RADIUS = 0.02f; // m
 static constexpr float WOOD_MODULUS = 8.5e9f; // Pa, green wood (Wood Handbook, FPL 2010).
+// Pa, living branches: a third of the stem's. Cannell and Morgan 1987 (Tree Physiol. 3: 355) bent live sections of Sitka
+// spruce, lodgepole pine, larch and silver birch: branches 0.7 to 4.6 GPa, the middle taken. Gurau et al. 2008: Scots pine
+// branch wood 3.32 against 11.71 GPa in the stem.
+static constexpr float BRANCH_MODULUS = 2.65e9f;
 static constexpr float WOOD_DENSITY = 900.0f; // kg/m3, green.
 static constexpr float LEAF_MASS = 0.2f; // kg per m2 of broad leaf, fresh.
 static constexpr float SHOOT_MASS = 0.5f; // kg per m2 of conifer shoot silhouette.
@@ -18292,6 +18313,8 @@ void TreeGenerator::_build_rig() {
 					b.dir = nd.dir;
 				}
 				b.length = MAX(seg, 0.05f);
+				b.stem = stem;
+				b.axis = i;
 				// Bending is set by the wood near the loaded base: radius a third of the way up.
 				int mid = i;
 				along(i, seg * (j + 0.33f), mid);
@@ -18308,7 +18331,7 @@ void TreeGenerator::_build_rig() {
 						if (sm >= s0 && sm < s1 + 1e-4f) {
 							const float rel = (total - sm) / MAX(total - s0, 1e-3f);
 							const float rq = MAX(nodes[q].radius, params[PARAM_TIP_RADIUS]);
-							const double ei = double(WOOD_MODULUS) * Math::PI * double(rq) * rq * rq * rq * 0.25;
+							const double ei = double(_stem_wood(b) || nodes[q].order == 0 ? WOOD_MODULUS : BRANCH_MODULUS) * Math::PI * double(rq) * rq * rq * rq * 0.25;
 							b.compliance += double(nodes[q].length) * rel * rel / ei;
 						}
 					}
@@ -18317,9 +18340,7 @@ void TreeGenerator::_build_rig() {
 				// ash and birch): 3.9 +- 1.3% leafless, 8.6 +- 2.2% in full leaf, the leaves adding 4.7%. Limbs keep
 				// 15%: no measured value for a limb mode in leaf (trees.md 8i).
 				b.zeta = stem ? 0.039f + 0.047f * stem_leaves : 0.15f;
-				b.stem = stem;
 				b.group = first;
-				b.axis = i;
 				b.segment = j;
 				rig.push_back(b);
 			}
@@ -18382,6 +18403,12 @@ void TreeGenerator::_skin_stem(Builder &r_b, const Vector4i &p_part, int p_axis,
 	}
 }
 
+// Whether a bone bends as stem wood or as a branch's. A steep shoot forked under breast height (1.3 m) is a stem of its own, as
+// forest inventories count it: a hazel's or a coppice stool's poles.
+bool TreeGenerator::_stem_wood(const RigBone &p_bone) const {
+	return p_bone.stem || (p_bone.axis >= 0 && p_bone.dir.y > 0.7f && nodes[p_bone.axis].start.y - nodes[0].start.y < 1.3f);
+}
+
 PackedFloat32Array TreeGenerator::_rig_data() const {
 	PackedFloat32Array d;
 	d.resize(rig.size() * RIG_STRIDE);
@@ -18401,7 +18428,7 @@ PackedFloat32Array TreeGenerator::_rig_data() const {
 		// Bending stiffness of a segment as a joint at its base: one over its integrated compliance
 		// (_build_rig), or 2 E I / L where that is missing.
 		const float r = rb.radius;
-		const float ei = WOOD_MODULUS * float(Math::PI) * r * r * r * r * 0.25f;
+		const float ei = (_stem_wood(rb) ? WOOD_MODULUS : BRANCH_MODULUS) * float(Math::PI) * r * r * r * r * 0.25f;
 		o[RIG_STIFFNESS] = b == 0 ? 0.0f : (rb.compliance > 0.0 ? float(1.0 / rb.compliance) : 2.0f * ei / MAX(rb.length, 0.05f));
 		const double j = rb.m2 - 2.0 * double(rb.pivot.dot(rb.m1)) + double(rb.pivot.length_squared()) * rb.m0;
 		o[RIG_INERTIA] = float(MAX(j, 1e-6));
@@ -24041,7 +24068,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 				}
 				const Vector3 mid = nodes[q].start + nodes[q].dir * (nodes[q].length * 0.5f);
 				const float rq = MAX(nodes[q].radius, params[PARAM_TIP_RADIUS]);
-				const double ei = double(WOOD_MODULUS) * Math::PI * double(rq) * rq * rq * rq * 0.25;
+				const double ei = double(_stem_wood(rb) || nodes[q].order == 0 ? WOOD_MODULUS : BRANCH_MODULUS) * Math::PI * double(rq) * rq * rq * rq * 0.25;
 				comp += double(nodes[q].length) * moment(q, mid, rb.dir) / ei;
 				rb.bend_profile.push_back(Vector2(axis_offset[q] + nodes[q].length - s0, float(comp)));
 			}
@@ -27820,7 +27847,7 @@ Ref<ArrayMesh> TreeGenerator::_crown_hull(const Ref<ArrayMesh> &p_mesh, const Fo
 	}
 	const float pad = 0.25f; // A shoot's leaves or needles past its axis.
 	const float cell = MAX(MAX(box.size.y, MAX(box.size.x, box.size.z)) / 5.0f, 0.8f);
-	const Vector3i dim(MAX(1, int(Math::ceil(box.size.x / cell))), MAX(1, int(Math::ceil(box.size.y / cell))), MAX(1, int(Math::ceil(box.size.z / cell))));
+	const Vector3i dim(MAX(1, int(Math::ceil(box.size.x / cell))), MAX(1, int(Math::ceil(box.size.y / cell))) + 1, MAX(1, int(Math::ceil(box.size.z / cell))));
 	struct Lobe {
 		Vector3 sum;
 		Vector3 sq;
@@ -27835,7 +27862,9 @@ Ref<ArrayMesh> TreeGenerator::_crown_hull(const Ref<ArrayMesh> &p_mesh, const Fo
 		}
 		for (const Vector3 &p : { n.start, (n.start + n.end()) * 0.5f, n.end() }) {
 			const Vector3 g = (p - box.position) / cell;
-			const int x = CLAMP(int(g.x), 0, dim.x - 1), y = CLAMP(int(g.y), 0, dim.y - 1), z = CLAMP(int(g.z), 0, dim.z - 1);
+			const int x = CLAMP(int(g.x), 0, dim.x - 1), z = CLAMP(int(g.z), 0, dim.z - 1);
+			// Every other column half a cell up, as bricks are laid: on one grid the lobes stood in rows with clear sky between.
+			const int y = CLAMP(int(g.y + 0.5f * float((x + z) & 1)), 0, dim.y - 1);
 			Lobe &l = grid[(z * dim.y + y) * dim.x + x];
 			l.sum += p;
 			l.sq += p * p;
@@ -27988,6 +28017,28 @@ Ref<ArrayMesh> TreeGenerator::_crown_hull(const Ref<ArrayMesh> &p_mesh, const Fo
 	}
 	static const int ICO_F[20][3] = { { 0, 11, 5 }, { 0, 5, 1 }, { 0, 1, 7 }, { 0, 7, 10 }, { 0, 10, 11 }, { 1, 5, 9 }, { 5, 11, 4 }, { 11, 10, 2 }, { 10, 7, 6 }, { 7, 1, 8 },
 		{ 3, 9, 4 }, { 3, 4, 2 }, { 3, 2, 6 }, { 3, 6, 8 }, { 3, 8, 9 }, { 4, 9, 5 }, { 2, 4, 11 }, { 6, 2, 10 }, { 8, 6, 7 }, { 9, 8, 1 } };
+	// What a crown shows: the lit faces of its leaves, the light through the others (half of them turn their far side; none of
+	// it through wood), and the shoots between them, by their mean projected areas (a leaf half its one-sided area, a round
+	// shoot a quarter of its surface: Cauchy).
+	Color seen = leaf;
+	if (leaf_area > 0.0f) {
+		Color through(0.55f, 0.85f, 0.35f); // Linear, over the albedo, as the leaf material's BACKLIGHT.
+		LeafOptics optics;
+		if (params[PARAM_NEEDLES] > 0.5f) {
+			through = (leaf_color * 0.6f).srgb_to_linear();
+		} else if (measured_leaf_optics(preset, optics)) {
+			through = optics.through;
+		}
+		double wood = 0.0;
+		for (const Node &n : nodes) {
+			if (!n.removed && n.start.y >= box.position.y) {
+				wood += 0.5 * Math::PI * n.radius * n.start.distance_to(n.end());
+			}
+		}
+		const float bare = float(wood / (wood + 0.5 * leaf_area));
+		const Color bark_lin = bark_color.srgb_to_linear();
+		seen = Color(leaf.r * (1.0f + 0.5f * through.r), leaf.g * (1.0f + 0.5f * through.g), leaf.b * (1.0f + 0.5f * through.b)).lerp(bark_lin, bare);
+	}
 	float covered = 0.0f, discs = 0.0f;
 	int lobes = 0;
 	for (uint32_t gi = 0; gi < grid.size(); gi++) {
@@ -28009,26 +28060,26 @@ Ref<ArrayMesh> TreeGenerator::_crown_hull(const Ref<ArrayMesh> &p_mesh, const Fo
 		const float k = Math::pow(MAX(hide, 0.05f), 0.35f);
 		const Vector3 r = spread * k;
 		const float h = (c.y - box.position.y) / MAX(box.size.y, 1e-3f);
-		// The leaves inside a lobe shade each other: their mean light under Beer's law, (1 - e^(-kL)) / kL with
-		// k = 0.5 (Monsi and Saeki 1953), is hide / -ln(1 - hide); a solid lobe lit as one surface drew the dense
-		// broadleaf crowns as bright yellow blobs (stand plot, 20 Nov).
-		const float self = hide > 1e-3f ? hide / -Math::log(MAX(1.0f - hide, 1e-3f)) : 1.0f;
-		// Low in the crown and deep inside it less sky reaches; leaf clusters lit and shaded at random.
+		// The leaves inside a lobe shade each other: a leaf under L of leaf area gets e^(-kL) of the light (Beer's law, k = 0.5,
+		// Monsi and Saeki 1953) and is seen through as much, so the light on the leaves seen is the mean of e^(-kL) weighted by
+		// itself, (1 + e^(-kL)) / 2. The plain mean over every leaf, seen or not, drew the dense pines half as bright as they are.
+		const float self = 1.0f - 0.5f * hide;
+		// Low in the crown and deep inside it less sky reaches, against full light at the top; leaf clusters lit and shaded
+		// at random.
 		const float inner = 1.0f - CLAMP(Vector2(c.x, c.z).distance_to(Vector2(box.get_center().x, box.get_center().z)) / MAX(0.5f * MAX(box.size.x, box.size.z), 0.5f), 0.0f, 1.0f);
 		const float patch = 0.85f + 0.3f * float(hash_murmur3_one_32(gi, uint32_t(seed) * 2654435761u + 0x68756c6cu) & 0xffff) / 65535.0f;
-		const float shade = Math::lerp(0.66f, 0.8f, h) * Math::lerp(1.0f, 0.85f, inner) * patch * self;
-		const Color col(leaf.r * shade, leaf.g * shade, leaf.b * shade);
+		const float shade = Math::lerp(0.83f, 1.0f, h) * Math::lerp(1.0f, 0.85f, inner) * patch * self;
+		const Color col(seen.r * shade, seen.g * shade, seen.b * shade);
 		const int v0 = verts.size();
 		const float spin = float(hash_murmur3_one_32(gi, uint32_t(seed) + 0x7370696eu) & 0xffff) / 65535.0f * float(Math::TAU);
 		const Basis rot(Vector3(0, 1, 0), spin);
 		for (int q = 0; q < 12; q++) {
 			const Vector3 d = rot.xform(ico[q]);
 			verts.push_back(c + Vector3(d.x * r.x, d.y * r.y, d.z * r.z));
-			// Leaves face every way, so a crown's sunlit side is far less bright than a solid's: normals bent halfway
-			// to the sky (the lobes kept round, their sun contrast that of foliage; the hard yellow tops of
-			// true normals, stand plot 20 Nov).
-			const Vector3 out = Vector3(d.x / MAX(r.x, 1e-3f), d.y / MAX(r.y, 1e-3f), d.z / MAX(r.z, 1e-3f)).normalized();
-			norms.push_back((out + Vector3(0, 0.8f, 0)).normalized());
+			// The lobe's own normals: leaves facing every way scatter light over the angle from the sun just as a matt
+			// sphere does, (sin b - b cos b) (Ross 1981's scattering for a uniform leaf angle distribution). Bent
+			// halfway to the sky (20 Nov) they left far crowns two to four times too bright against the sun.
+			norms.push_back(Vector3(d.x / MAX(r.x, 1e-3f), d.y / MAX(r.y, 1e-3f), d.z / MAX(r.z, 1e-3f)).normalized());
 			cols.push_back(col);
 		}
 		const bool drawn = lobes == 0 || lobe_keep >= 0.999f || float(hash_murmur3_one_32(uint32_t(lobes), 0x6c6f6265u) & 0xffffu) / 65535.0f < lobe_keep;
@@ -28066,6 +28117,10 @@ Ref<ArrayMesh> TreeGenerator::_crown_hull(const Ref<ArrayMesh> &p_mesh, const Fo
 				break;
 			}
 		}
+	}
+	if (top.y < box.position.y + 0.25f * box.size.y) {
+		// The bole forks under the crown (a stone pine): the stem goes on to where the crown sits.
+		top = Vector3(box.get_center().x, box.position.y + 0.25f * box.size.y, box.get_center().z);
 	}
 	const int s0 = verts.size();
 	Color bark = bark_color.srgb_to_linear() * 0.55f; // In the crown's shade; at 0.8 the bare stems read pale.
