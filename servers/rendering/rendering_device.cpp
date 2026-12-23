@@ -11674,6 +11674,16 @@ uint64_t RenderingDevice::get_device_allocs_by_object_type(uint32_t type) const 
 	return context->get_device_allocs_by_object_type(type);
 }
 
+// For work of many small objects: one timestamp for all of it, where one each would make every object wait for the one
+// before it, and the profile show that wait.
+void RenderingDevice::capture_shared_timestamp(const String &p_name) {
+	ERR_RENDER_THREAD_GUARD();
+	const uint32_t count = frames[frame].timestamp_count;
+	if (count == 0 || frames[frame].timestamp_names[count - 1] != p_name) {
+		capture_timestamp(p_name);
+	}
+}
+
 uint32_t RenderingDevice::get_captured_timestamps_count() const {
 	ERR_RENDER_THREAD_GUARD_V(0);
 	return frames[timestamp_results_frame].timestamp_result_count;
