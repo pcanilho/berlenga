@@ -39,6 +39,7 @@
 #include "scene/resources/material.h"
 #include "scene/resources/mesh.h"
 #include "scene/resources/texture_rd.h"
+#include "servers/display/display_server.h"
 #include "servers/physics_3d/physics_server_3d.h"
 
 #include "modules/modules_enabled.gen.h" // For weather.
@@ -1356,6 +1357,11 @@ void PhysXHair3D::_build() {
 		return;
 	}
 	const bool editor = Engine::get_singleton()->is_editor_hint();
+	if (!editor && DisplayServer::get_singleton()->get_name() == "headless") {
+		// A server or a test run draws nothing, so there are no strands to simulate for it.
+		print_verbose("PhysXHair3D: headless, the hair is left out.");
+		return;
+	}
 
 	render_instance = memnew(MeshInstance3D);
 	add_child(render_instance, false, INTERNAL_MODE_BACK);
@@ -1599,7 +1605,8 @@ void PhysXHair3D::_build() {
 		solver = nullptr;
 		render_instance->queue_free();
 		render_instance = nullptr;
-		ERR_FAIL_MSG("PhysXHair3D: no RenderingDevice, the hair can't be simulated.");
+		WARN_PRINT_ONCE("PhysXHair3D: no RenderingDevice, the hair can't be simulated or drawn.");
+		return;
 	}
 	solver->build(rest, strands, _follow_data(pts, counts, groom_strands), slot_points, render_points);
 	cloth_cache = ClothCache(); // the new solver is given the cloth on its first step
