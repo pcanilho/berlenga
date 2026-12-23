@@ -630,7 +630,7 @@ void HairStrandSolverGPU::rt_step(Ref<HairStrandSolverGPU> p_self, PackedByteArr
 	rd->buffer_update(buf_params, 0, PARAMS_BYTES, params.ptr());
 
 	if (!local) {
-		RENDER_TIMESTAMP("Hair solve");
+		RENDER_TIMESTAMP_SHARED("Cloth and hair solve");
 	}
 	PassConstants pc = { MODE_STEP, 0.0f, 0.0f, 0 };
 	RD::ComputeListID cl = rd->compute_list_begin();
@@ -729,8 +729,6 @@ void HairStrandSolverGPU::rt_step(Ref<HairStrandSolverGPU> p_self, PackedByteArr
 	if (local) {
 		rd->submit();
 		rd->sync();
-	} else {
-		RENDER_TIMESTAMP("< Hair solve");
 	}
 }
 

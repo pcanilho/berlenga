@@ -174,8 +174,20 @@ public:
 			RSG::utilities->capture_timestamp(m_text); \
 	}
 
+// One timestamp for consecutive calls with the same name: many small, independent objects (garments, hair), whose passes
+// the render graph runs side by side. With a timestamp each, timing them made them run one after the other. No "<" end
+// marker, which would part them again: the next pass's timestamp ends it.
+#define RENDER_TIMESTAMP_SHARED(m_text) \
+	{ \
+		if (unlikely(FrameCpuStats::enabled())) \
+			FrameCpuStats::pass(m_text); \
+		if (RSG::utilities->capturing_timestamps) \
+			RSG::utilities->capture_shared_timestamp(m_text); \
+	}
+
 	virtual void capture_timestamps_begin() = 0;
 	virtual void capture_timestamp(const String &p_name) = 0;
+	virtual void capture_shared_timestamp(const String &p_name) { capture_timestamp(p_name); }
 	virtual uint32_t get_captured_timestamps_count() const = 0;
 	virtual uint64_t get_captured_timestamps_frame() const = 0;
 	virtual uint64_t get_captured_timestamp_gpu_time(uint32_t p_index) const = 0;

@@ -306,7 +306,7 @@ void SkinnedClothSolverGPU::rt_step(Ref<SkinnedClothSolverGPU> p_self, PackedFlo
 	rd->buffer_update(buf_params, 0, PARAMS_BYTES, params);
 
 	if (!local) {
-		RENDER_TIMESTAMP("Cloth solve");
+		RENDER_TIMESTAMP_SHARED("Cloth and hair solve");
 	}
 	PassConstants pc = { MODE_SKIN, 0, 0, 0.0f };
 	RD::ComputeListID cl = rd->compute_list_begin();
@@ -352,8 +352,6 @@ void SkinnedClothSolverGPU::rt_step(Ref<SkinnedClothSolverGPU> p_self, PackedFlo
 	if (local) {
 		rd->submit();
 		rd->sync();
-	} else {
-		RENDER_TIMESTAMP("< Cloth solve");
 	}
 }
 

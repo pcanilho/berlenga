@@ -204,6 +204,14 @@ DLSS/NGX, the swapchain); a whole-card reading such as nvidia-smi adds other pro
 grouped by name with their compactable and compacted counts. Why: the 4090 meadow path traced at 21.9-23.3 GB on
 the card while the engine's own counters summed to 14.1 GB (8 Dec), and nothing said where the other 8-9 GB were.
 
+## Many small objects under one timestamp
+
+A timestamp waits for every earlier command, so one per garment or groom (23 Dec 2026) ran them one after the other and
+the profile showed the waits. Counted with RD_GRAPH_STATS=1 on lavapipe, barrier levels a frame: 6 garments 161 without
+the profile and 988 with it, 6 grooms 74 and 472. `RENDER_TIMESTAMP_SHARED` keeps consecutive work of one kind under one
+timestamp: 203 and 117, within one level of a single object's. "Cloth solve" and "Hair solve" times of profiles before
+it are too high in scenes with several people, and so is the frame's total.
+
 ## Async-aware GPU profiling (RD_PROFILE_ASYNC)
 
 Per-pass profiling (`--gpu-profile`) used to serialize every async group: a timestamp waits for every earlier
