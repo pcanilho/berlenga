@@ -6,7 +6,8 @@ extends Node3D
 #                   edited in place at the end.
 #                   cages: the only copies are tet-caged (a grove behind the camera, its shadows in view), so the slots
 #                   hold cage jobs alone; another plant's cage lands later. Then path tracing pauses for longer than an untraced
-#                   cage is kept, and goes on.
+#                   cage is kept, and goes on. Last, the first plant loses its cage and a third one's
+#                   lands, while the second keeps its slots.
 #                   parts: tiles of plants drawn as parts under MultiMesh records (ArrayMesh.parts), with levels of detail
 #                   and far planes, half of them swaying. The camera goes from far to near and back, a leaf material is
 #                   edited: four stills side by side.
@@ -28,12 +29,17 @@ const PARTS_NEAR := 4.0
 const PARTS_SHOTS := [20, 36, 52, 64]
 const CAGES_PAUSE := 40 # Frame path tracing stops at in the cages scene, once both plants hold slots.
 const CAGES_RESUME := 180 # Past the 120 frames a cage outlives its last trace.
+const CAGES_EDIT := 190 # The first plant's mesh takes a blend shape, so it has no cage any more: the other's moves up in the shared tables.
+const CAGES_NEXT := 200 # A third plant's cage lands where the second's stood.
+const CAGES_STILL := 220
 
 var scene := "mixed"
 var out := ""
 var compare := ""
 var mats: Array[Material] = []
 var last: Node3D # The MultiMesh that is hidden and shown again.
+var grove_mesh := ArrayMesh.new() # The first plant of the cages scene.
+var grove_arrays: Array
 var camera := Camera3D.new()
 var world := WorldEnvironment.new()
 var tiles := 6
@@ -174,20 +180,22 @@ void fragment() { ALBEDO = col; }"""
 	var list: Array[Transform3D] = []
 	for i in 60:
 		list.push_back(Transform3D(Basis(Vector3.UP, rng.randf() * TAU), Vector3(rng.randf_range(-4, 4), 1.0, rng.randf_range(5.5, 8))))
-	_add(column, list, mat)
+	grove_arrays = column.get_mesh_arrays()
+	grove_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, grove_arrays)
+	_add(grove_mesh, list, mat)
 
 
-# Another plant, whose cage lands while the first one's copies hold their slots.
-func _add_late_grove() -> void:
+# Another plant, whose cage lands while the first one's copies hold their slots (past the 1 m rest distance, or it takes none).
+func _add_late_grove(p_height: float) -> void:
 	var post := CylinderMesh.new()
 	post.top_radius = 0.12
 	post.bottom_radius = 0.05
-	post.height = 1.6
+	post.height = p_height
 	post.rings = 48
 	post.radial_segments = 24
 	var list: Array[Transform3D] = []
 	for i in 24:
-		list.push_back(Transform3D(Basis(Vector3.UP, i * 0.7), Vector3((i % 8 - 3.5) * 1.1, 0.8, 4.8 + (i / 8) * 0.9)))
+		list.push_back(Transform3D(Basis(Vector3.UP, i * 0.7), Vector3((i % 8 - 3.5) * 1.1, p_height * 0.5, 5.6 + (i / 8) * 0.9)))
 	_add(post, list, mats[0])
 
 
@@ -292,9 +300,19 @@ func _process(_delta: float) -> void:
 		return
 	n += 1
 	if scene == "cages" and n == 25:
-		_add_late_grove()
+		_add_late_grove(1.6)
 	if scene == "cages" and (n == CAGES_PAUSE or n == CAGES_RESUME):
 		world.environment.pathtracing_enabled = n == CAGES_RESUME
+	if scene == "cages" and n == CAGES_EDIT:
+		grove_mesh.clear_surfaces()
+		grove_mesh.add_blend_shape("unused")
+		var shape := []
+		shape.resize(Mesh.ARRAY_MAX)
+		for k in [Mesh.ARRAY_VERTEX, Mesh.ARRAY_NORMAL, Mesh.ARRAY_TANGENT]:
+			shape[k] = grove_arrays[k]
+		grove_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, grove_arrays, [shape])
+	if scene == "cages" and n == CAGES_NEXT:
+		_add_late_grove(0.9)
 	if scene == "mixed":
 		if n == 25:
 			for m in mats:
@@ -330,7 +348,7 @@ func _process(_delta: float) -> void:
 			elif shots.size() == 3:
 				camera.position.z = PARTS_NEAR
 				mats[0].set_shader_parameter("col", EDITED)
-	if n == (CAGES_RESUME + 25 if scene == "cages" else 65):
+	if n == (CAGES_STILL if scene == "cages" else 65):
 		await RenderingServer.frame_post_draw
 		var image := get_viewport().get_texture().get_image()
 		image.convert(Image.FORMAT_RGB8)
