@@ -100,6 +100,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	uses_sss = false;
 	uses_transmittance = false;
 	uses_time = false;
+	uses_previous_vertex = false;
 	writes_modelview_or_projection = false;
 	uses_world_coordinates = false;
 	uses_particle_trails = false;
@@ -200,6 +201,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	actions.usage_flag_pointers["DISCARD"] = &uses_discard;
 	actions.usage_flag_pointers["SCENE_DEPTH"] = &uses_scene_depth;
 	actions.usage_flag_pointers["TIME"] = &uses_time;
+	actions.usage_flag_pointers["PREVIOUS_VERTEX"] = &uses_previous_vertex;
 	actions.usage_flag_pointers["DEPTH"] = &writes_depth;
 	actions.usage_flag_pointers["ROUGHNESS"] = &uses_roughness;
 	actions.usage_flag_pointers["NORMAL"] = &uses_normal;
@@ -2075,7 +2077,7 @@ void SceneShaderForwardClustered::set_default_specialization(const ShaderSpecial
 	default_specialization = p_specialization;
 
 	// Loading threads add shaders meanwhile. Cleared outside the lock, as clearing waits for pipeline compiles that take
-	// it; the shaders here are only freed on this thread.
+	// it; shaders are freed on this thread, but for one whose code changes its type.
 	LocalVector<ShaderData *> shaders;
 	{
 		MutexLock lock(singleton_mutex);
