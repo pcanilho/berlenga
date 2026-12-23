@@ -10,6 +10,11 @@ is time, so no picture check or validation layer finds it.
 
 Judged: fragment modules of the scene shaders (names below) with a colour output that write storage and do not write
 depth. Exit 1 lists the ones without the EarlyFragmentTests execution mode.
+
+One kind has to be late and passes, counted apart: a shader that discards while its draw writes depth or stencil
+(index.tsv's third column: depth_draw_always, as refraction and transmission set, or stencil_write). Early tests would
+write the depth of the pixels it discards. Discarding alone is no excuse: the ground discards (camera cutout) and its
+colour pass writes no depth, the prepass did.
 """
 
 import os
@@ -23,17 +28,19 @@ OP_DECORATE = 71
 ATOMIC_WRITES = {228, 229, 230, *range(232, 243), 6035, 5614, 5615}  # AtomicStore .. AtomicXor, float add, min, max
 POINTER_OPS = {65, 66, 67, 70, 83}  # access chains and copies: the base pointer is operand 3
 MODE_EARLY, MODE_DEPTH_REPLACING = 9, 12
+DISCARDS = {252, 4416, 5380}  # Kill, TerminateInvocation, DemoteToHelperInvocation
 FRAGMENT = 4
 STORAGE_BUFFER, OUTPUT, PHYSICAL = 12, 3, 5349
 
 
 def read_module(path):
-    """(early, writes depth, colour outputs, storage writes) of a fragment module, None for other stages."""
+    """(early, writes depth, colour outputs, storage writes, discards) of a fragment module, None for other stages."""
     data = open(path, "rb").read()
     words = struct.unpack("<%dI" % (len(data) // 4), data)
     fragment = early = depth = False
     storage, outputs, located, images = set(), set(), set(), 0
     writes = 0
+    discards = False
     i = 5
     while i < len(words):
         count, op = words[i] >> 16, words[i] & 0xFFFF
@@ -62,17 +69,19 @@ def read_module(path):
             writes += pointer in storage
         elif op == OP_IMAGE_WRITE:
             images += 1
+        elif op in DISCARDS:
+            discards = True
         i += count
     if not fragment:
         return None
-    return early, depth, len(outputs & located), writes + images
+    return early, depth, len(outputs & located), writes + images, discards
 
 
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     folder = sys.argv[1]
-    judged = 0
+    judged = needed = 0
     late = []
     for line in open(os.path.join(folder, "index.tsv"), encoding="utf-8", errors="replace"):
         cells = line.rstrip("\n").split("\t")
@@ -83,15 +92,22 @@ def main():
         module = read_module(path)
         if module is None:
             continue
-        early, depth, colours, writes = module
+        early, depth, colours, writes, discards = module
         if not colours or not writes or depth:
             continue
         judged += 1
-        if not early:
+        if early:
+            continue
+        if discards and len(cells) > 2 and set(cells[2].split()) & {"depth_draw_always", "stencil_write"}:
+            needed += 1
+        else:
             late.append(line.strip()[:200])
     for line in late[:12]:
         print("EARLY_DEPTH late:", line)
-    print("EARLY_DEPTH_GATE: %s, %d pixel shaders write storage, %d of them depth tested late" % ("FAIL" if late else "PASS", judged, len(late)))
+    print(
+        "EARLY_DEPTH_GATE: %s, %d pixel shaders write storage, %d of them depth tested late without need, %d late because they discard and write depth or stencil"
+        % ("FAIL" if late else "PASS", judged, len(late), needed)
+    )
     sys.exit(1 if late else 0)
 
 
