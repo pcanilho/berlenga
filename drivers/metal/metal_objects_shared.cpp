@@ -40,10 +40,63 @@
 
 #pragma mark - Timestamps
 
-MDTimestampPool::MDTimestampPool(MTL::Device *p_device, uint32_t p_query_count) :
-		device(p_device) {
-	queries.resize(p_query_count);
+void MDTimestampLog::begin(MDTimestampPool *p_pool) {
+	pool = p_pool;
+	sampling = p_pool != nullptr;
+	pass_count = 0;
+	blocks.clear();
+	block_buffer = nullptr;
+	queries.clear();
+}
 
+MTL::CounterSampleBuffer *MDTimestampLog::add_pass(NS::UInteger &r_first) {
+	const uint32_t pass = pass_count++;
+	if (!sampling) {
+		return nullptr;
+	}
+	const uint32_t place = pass % MDTimestampPool::PASSES_PER_BLOCK;
+	if (place == 0) {
+		uint32_t block = MDTimestampPool::NOT_SAMPLED;
+		block_buffer = pool->_take_block(block);
+		blocks.push_back(block);
+	}
+	if (block_buffer) {
+		r_first = ((blocks[blocks.size() - 1] % MDTimestampPool::BLOCKS_PER_BUFFER) * MDTimestampPool::PASSES_PER_BLOCK + place) * MDTimestampPool::SAMPLES_PER_PASS;
+	}
+	return block_buffer;
+}
+
+void MDTimestampLog::write(MDTimestampPool *p_pool, uint32_t p_index) {
+	pool = p_pool;
+	queries.push_back({ p_index, pass_count });
+}
+
+void MDTimestampLog::commit(MTL::CommandBuffer *p_command_buffer, uint32_t p_segment) {
+	if (!pool) {
+		return;
+	}
+	if (pool->segment != p_segment) {
+		pool->_start(p_segment, false); // Nothing was sampled ahead of the first timestamp.
+	}
+	const uint32_t first = pool->passes.size();
+	pool->passes.resize(first + pass_count);
+	for (uint32_t i = 0; i < pass_count; i++) {
+		const uint32_t block = sampling ? blocks[i / MDTimestampPool::PASSES_PER_BLOCK] : MDTimestampPool::NOT_SAMPLED;
+		pool->passes[first + i] = block == MDTimestampPool::NOT_SAMPLED ? block : block * MDTimestampPool::PASSES_PER_BLOCK + i % MDTimestampPool::PASSES_PER_BLOCK;
+	}
+	for (const Query &query : queries) {
+		MDTimestampPool::Query committed;
+		committed.index = query.index;
+		committed.passes_before = first + query.passes_before;
+		committed.last = query.passes_before == pass_count;
+		committed.command_buffer = NS::RetainPtr(p_command_buffer);
+		pool->queries.push_back(committed);
+	}
+	begin(nullptr);
+}
+
+MDTimestampPool::MDTimestampPool(MTL::Device *p_device) :
+		device(p_device) {
 	if (!device->supportsCounterSampling(MTL::CounterSamplingPointAtStageBoundary)) {
 		return;
 	}
@@ -60,15 +113,11 @@ MDTimestampPool::MDTimestampPool(MTL::Device *p_device, uint32_t p_query_count) 
 	}
 }
 
-MTL::CounterSampleBuffer *MDTimestampPool::add_pass(NS::UInteger &r_first) {
-	const uint32_t buffer = pass_count / PASSES_PER_BUFFER;
-	r_first = (pass_count % PASSES_PER_BUFFER) * SAMPLES_PER_PASS;
-	if (!counter_set) {
-		pass_count++;
-		return nullptr;
-	}
-	if (buffer >= MAX_BUFFERS) {
-		return nullptr; // Its time shows with the last pass that has samples.
+MTL::CounterSampleBuffer *MDTimestampPool::_take_block(uint32_t &r_block) {
+	MutexLock lock(block_mutex);
+	const uint32_t buffer = block_count / BLOCKS_PER_BUFFER;
+	if (buffer_failed || buffer >= MAX_BUFFERS) {
+		return nullptr; // Past the most, a pass's time shows with the last one that has samples.
 	}
 	if (buffer == buffers.size()) {
 		NS::SharedPtr<MTL::CounterSampleBufferDescriptor> desc = NS::TransferPtr(MTL::CounterSampleBufferDescriptor::alloc()->init());
@@ -78,27 +127,28 @@ MTL::CounterSampleBuffer *MDTimestampPool::add_pass(NS::UInteger &r_first) {
 		NS::Error *error = nullptr;
 		NS::SharedPtr<MTL::CounterSampleBuffer> sample_buffer = NS::TransferPtr(device->newCounterSampleBuffer(desc.get(), &error));
 		if (!sample_buffer) {
-			WARN_PRINT_ONCE(vformat("Metal: no buffer for GPU timestamps (%s).", error ? String(error->localizedDescription()->utf8String()) : String("unknown error")));
+			WARN_PRINT(vformat("Metal: no buffer for GPU timestamps (%s), so they show the time of the whole frame.", error ? String(error->localizedDescription()->utf8String()) : String("unknown error")));
+			buffer_failed = true;
 			return nullptr;
 		}
 		buffers.push_back(sample_buffer);
 	}
-	pass_count++;
+	r_block = block_count++;
 	return buffers[buffer].get();
 }
 
-void MDTimestampPool::write(uint32_t p_index, MTL::CommandBuffer *p_command_buffer) {
-	ERR_FAIL_UNSIGNED_INDEX(p_index, queries.size());
-	queries[p_index].passes_before = pass_count;
-	queries[p_index].command_buffer = NS::RetainPtr(p_command_buffer);
+void MDTimestampPool::_start(uint32_t p_segment, bool p_sampled) {
+	segment = p_segment;
+	frame_sampled = p_sampled;
+	passes.clear();
+	queries.clear();
+	block_count = 0;
 }
 
-void MDTimestampPool::reset() {
-	pass_count = 0;
-	for (Query &query : queries) {
-		query.passes_before = 0;
-		query.command_buffer.reset();
-	}
+bool MDTimestampPool::reset(uint32_t p_segment) {
+	_start(p_segment, results_read && counter_set && !buffer_failed);
+	results_read = false;
+	return frame_sampled;
 }
 
 void MDTimestampPool::_calibrate() {
@@ -117,54 +167,54 @@ void MDTimestampPool::_calibrate() {
 }
 
 void MDTimestampPool::_get_command_buffer_times(uint32_t p_count, uint64_t *r_nanoseconds) const {
-	for (uint32_t i = 0; i < p_count; i++) {
-		const Query &query = queries[i];
-		if (query.command_buffer) {
-			const CFTimeInterval seconds = query.passes_before == 0 ? query.command_buffer->GPUStartTime() : query.command_buffer->GPUEndTime();
-			r_nanoseconds[i] = uint64_t(seconds * 1e9);
+	uint64_t latest = 0;
+	for (const Query &query : queries) {
+		const CFTimeInterval seconds = query.last ? query.command_buffer->GPUEndTime() : query.command_buffer->GPUStartTime();
+		latest = MAX(latest, uint64_t(seconds * 1e9));
+		if (query.index < p_count) {
+			r_nanoseconds[query.index] = latest;
 		}
 	}
 }
 
 void MDTimestampPool::get_results(uint32_t p_count, uint64_t *r_nanoseconds) {
+	results_read = true;
 	bzero(r_nanoseconds, p_count * sizeof(uint64_t));
-	p_count = MIN(p_count, queries.size());
-	if (!counter_set) {
+	if (!frame_sampled || buffer_failed) {
 		_get_command_buffer_times(p_count, r_nanoseconds);
-		return;
-	}
-	if (pass_count == 0) {
 		return;
 	}
 	_calibrate();
 
 	// For each pass, the time by which it and all before it had ended.
 	LocalVector<uint64_t> ended;
-	ended.resize(pass_count);
+	ended.resize(passes.size());
 	uint64_t first_start = 0;
 	uint64_t end = 0;
 	{
 		NS::SharedPtr<NS::AutoreleasePool> autorelease = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
-		// A stage that didn't run leaves its samples as they were.
-		const auto is_sampled = [&](uint64_t p_ticks) { return p_ticks > last_end && p_ticks != uint64_t(MTL::CounterErrorValue); };
-		for (uint32_t pass = 0; pass < pass_count;) {
-			const uint32_t passes = MIN(pass_count - pass, PASSES_PER_BUFFER);
-			NS::Data *data = buffers[pass / PASSES_PER_BUFFER]->resolveCounterRange(NS::Range::Make(0, passes * SAMPLES_PER_PASS));
-			const bool resolved = data && data->length() >= passes * SAMPLES_PER_PASS * sizeof(MTL::CounterResultTimestamp);
-			const MTL::CounterResultTimestamp *samples = resolved ? static_cast<const MTL::CounterResultTimestamp *>(data->bytes()) : nullptr;
-			for (uint32_t i = 0; i < passes; i++, pass++) {
-				for (uint32_t j = 0; samples && j < SAMPLES_PER_PASS; j++) {
-					const uint64_t ticks = samples[i * SAMPLES_PER_PASS + j].timestamp;
-					if (!is_sampled(ticks)) {
-						continue;
-					}
-					if (first_start == 0) {
-						first_start = ticks;
-					}
-					end = MAX(end, ticks);
+		LocalVector<const MTL::CounterResultTimestamp *> samples;
+		const uint32_t used_buffers = Math::division_round_up(block_count, BLOCKS_PER_BUFFER);
+		for (uint32_t i = 0; i < used_buffers; i++) {
+			const NS::UInteger sample_count = MIN(block_count - i * BLOCKS_PER_BUFFER, BLOCKS_PER_BUFFER) * PASSES_PER_BLOCK * SAMPLES_PER_PASS;
+			NS::Data *data = buffers[i]->resolveCounterRange(NS::Range::Make(0, sample_count));
+			const bool resolved = data && data->length() >= sample_count * sizeof(MTL::CounterResultTimestamp);
+			samples.push_back(resolved ? static_cast<const MTL::CounterResultTimestamp *>(data->bytes()) : nullptr);
+		}
+		for (uint32_t i = 0; i < passes.size(); i++) {
+			const MTL::CounterResultTimestamp *buffer_samples = passes[i] == NOT_SAMPLED ? nullptr : samples[passes[i] / PASSES_PER_BUFFER];
+			for (uint32_t j = 0; buffer_samples && j < SAMPLES_PER_PASS; j++) {
+				const uint64_t ticks = buffer_samples[(passes[i] % PASSES_PER_BUFFER) * SAMPLES_PER_PASS + j].timestamp;
+				// A stage that didn't run leaves its samples as they were.
+				if (ticks <= last_end || ticks == uint64_t(MTL::CounterErrorValue)) {
+					continue;
 				}
-				ended[pass] = end;
+				if (first_start == 0) {
+					first_start = ticks;
+				}
+				end = MAX(end, ticks);
 			}
+			ended[i] = end;
 		}
 	}
 	if (first_start == 0) {
@@ -172,13 +222,11 @@ void MDTimestampPool::get_results(uint32_t p_count, uint64_t *r_nanoseconds) {
 	}
 	last_end = end;
 
-	for (uint32_t i = 0; i < p_count; i++) {
-		const Query &query = queries[i];
-		if (!query.command_buffer) {
-			continue;
+	for (const Query &query : queries) {
+		if (query.index < p_count) {
+			const uint64_t ticks = query.passes_before == 0 ? first_start : MAX(ended[query.passes_before - 1], first_start);
+			r_nanoseconds[query.index] = cpu_base + int64_t(double(int64_t(ticks - gpu_base)) * nanoseconds_per_tick);
 		}
-		const uint64_t ticks = query.passes_before == 0 ? first_start : MAX(ended[query.passes_before - 1], first_start);
-		r_nanoseconds[i] = cpu_base + int64_t(double(int64_t(ticks - gpu_base)) * nanoseconds_per_tick);
 	}
 }
 

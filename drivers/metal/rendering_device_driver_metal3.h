@@ -59,6 +59,11 @@ class API_AVAILABLE(macos(11.0), ios(14.0), tvos(14.0)) RenderingDeviceDriverMet
 				event(p_event) {}
 	};
 
+	struct CommandPool {
+		MTL::CommandQueue *queue = nullptr;
+		bool transfer = false;
+	};
+
 	Vector<MDCommandBuffer *> command_buffers;
 
 	Error _create_device() override;

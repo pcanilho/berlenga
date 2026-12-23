@@ -59,8 +59,8 @@
 
 using namespace MTL3;
 
-MDCommandBuffer::MDCommandBuffer(MTL::CommandQueue *p_queue, ::RenderingDeviceDriverMetal *p_device_driver) :
-		_scratch(p_queue->device()), queue(p_queue) {
+MDCommandBuffer::MDCommandBuffer(MTL::CommandQueue *p_queue, bool p_transfer, ::RenderingDeviceDriverMetal *p_device_driver) :
+		_scratch(p_queue->device()), queue(p_queue), transfer(p_transfer) {
 	device_driver = p_device_driver;
 	type = MDCommandBufferStateType::None;
 	use_barriers = device_driver->use_barriers;
@@ -88,7 +88,7 @@ void MDCommandBuffer::end_label() {
 void MDCommandBuffer::begin() {
 	DEV_ASSERT(commandBuffer.get() == nullptr && !state_begin);
 	state_begin = true;
-	timestamp_pool = nullptr;
+	timestamps.begin(transfer ? nullptr : device_driver->get_active_timestamp_pool());
 	bzero(pending_after_stages, sizeof(pending_after_stages));
 	bzero(pending_before_queue_stages, sizeof(pending_before_queue_stages));
 	binding_cache.clear();
@@ -123,6 +123,7 @@ void MDCommandBuffer::commit() {
 			_frame_state.rs->commit();
 		}
 	}
+	timestamps.commit(commandBuffer.get(), device_driver->frames_drawn());
 	commandBuffer->commit();
 	commandBuffer.reset();
 	state_begin = false;
@@ -139,16 +140,21 @@ MTL::CommandBuffer *MDCommandBuffer::command_buffer() {
 	return commandBuffer.get();
 }
 
+void MDCommandBuffer::begin_timestamps(MDTimestampPool *p_pool) {
+	end();
+	timestamps.begin(p_pool);
+}
+
 void MDCommandBuffer::write_timestamp(MDTimestampPool *p_pool, uint32_t p_index) {
 	// Compute and blit encoders stay open for the next command, which belongs after the timestamp.
 	end();
-	timestamp_pool = p_pool;
-	p_pool->write(p_index, command_buffer());
+	command_buffer(); // Even one without passes is committed.
+	timestamps.write(p_pool, p_index);
 }
 
 MTL::RenderCommandEncoder *MDCommandBuffer::_make_render_encoder(MTL::RenderPassDescriptor *p_desc) {
 	NS::UInteger first = 0;
-	if (MTL::CounterSampleBuffer *samples = timestamp_pool ? timestamp_pool->add_pass(first) : nullptr) {
+	if (MTL::CounterSampleBuffer *samples = timestamps.add_pass(first)) {
 		MTL::RenderPassSampleBufferAttachmentDescriptor *attachment = p_desc->sampleBufferAttachments()->object(0);
 		attachment->setSampleBuffer(samples);
 		attachment->setStartOfVertexSampleIndex(first);
@@ -161,7 +167,7 @@ MTL::RenderCommandEncoder *MDCommandBuffer::_make_render_encoder(MTL::RenderPass
 
 MTL::ComputeCommandEncoder *MDCommandBuffer::_make_compute_encoder() {
 	NS::UInteger first = 0;
-	MTL::CounterSampleBuffer *samples = timestamp_pool ? timestamp_pool->add_pass(first) : nullptr;
+	MTL::CounterSampleBuffer *samples = timestamps.add_pass(first);
 	if (!samples) {
 		return command_buffer()->computeCommandEncoder(MTL::DispatchTypeConcurrent);
 	}
@@ -176,7 +182,7 @@ MTL::ComputeCommandEncoder *MDCommandBuffer::_make_compute_encoder() {
 
 MTL::BlitCommandEncoder *MDCommandBuffer::_make_blit_encoder() {
 	NS::UInteger first = 0;
-	MTL::CounterSampleBuffer *samples = timestamp_pool ? timestamp_pool->add_pass(first) : nullptr;
+	MTL::CounterSampleBuffer *samples = timestamps.add_pass(first);
 	if (!samples) {
 		return command_buffer()->blitCommandEncoder();
 	}
