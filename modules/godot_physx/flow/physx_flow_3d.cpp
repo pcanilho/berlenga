@@ -31,7 +31,6 @@
 #include "physx_flow_3d.h"
 
 #include "flow_backend.h"
-#include "modules/world/world_contracts.h"
 #include "physx_flow_emitter_3d.h"
 #include "physx_flow_render_effect.h"
 
@@ -62,6 +61,9 @@
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_default.h"
+#include "servers/rendering/rendering_server_globals.h"
+
+#include "modules/world/world_contracts.h"
 
 #ifdef MODULE_GROUND_ENABLED
 #include "modules/ground/ground_height_query.h"
@@ -151,7 +153,10 @@ void PhysXFlow3D::_rt_step() {
 		steps->queue.remove_at(0);
 	}
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
-	if (!FlowBackend::grid_step(grid, st.time, st.delta, st.settings, st.emitters.ptr(), (int)st.emitters.size())) {
+	RENDER_TIMESTAMP("Gas simulation");
+	const bool stepped = FlowBackend::grid_step(grid, st.time, st.delta, st.settings, st.emitters.ptr(), (int)st.emitters.size());
+	RENDER_TIMESTAMP("< Gas simulation");
+	if (!stepped) {
 		return;
 	}
 	const uint32_t active = FlowBackend::grid_active_blocks(grid);
@@ -161,6 +166,7 @@ void PhysXFlow3D::_rt_step() {
 	const bool has_blocks = active > 0 && FlowBackend::grid_block_bounds(grid, lo, hi);
 	MutexLock lock(step_mutex);
 	stat_step_ms = step_ms;
+	stat_steps++;
 	stat_active_blocks = active;
 	block_bounds = has_blocks ? AABB(Vector3(lo[0], lo[1], lo[2]), Vector3(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2])) : AABB();
 	blocks_full = blocks_full || full;
@@ -343,6 +349,7 @@ bool PhysXFlow3D::prepare_traced() {
 		return false;
 	}
 	traced_this_frame = true;
+	seen_frame.set(Engine::get_singleton()->get_frames_drawn()); // any ray may meet it: never unseen
 	RTSparseVolume v;
 	v.density = RID::from_uint64(source.density_rid);
 	v.table = RID::from_uint64(source.table_rid);
@@ -407,6 +414,59 @@ void PhysXFlow3D::_fill_scatter_ambient(FlowScatterRD::Params &r_params, const R
 	r_params.sky_inverse = scene->environment_get_sky_orientation(p_environment).inverse();
 }
 
+// Whether the gas can change this view's picture: its blocks' box, grown by what may move before the next step, swept
+// along the sun's rays (its shadow) and, where it glows, grown by its light's reach, against the view's sides.
+// True whenever in doubt.
+bool PhysXFlow3D::_in_view(const Projection &p_inv_view_projection) {
+	if (unseen_interval <= 0.0f) {
+		return true;
+	}
+	AABB box;
+	{
+		MutexLock lock(step_mutex);
+		box = block_bounds;
+	}
+	if (!box.has_volume()) {
+		return true; // no bounds yet
+	}
+	constexpr real_t MOVE_MARGIN = 4.0; // m: gas at 40 m/s over a tenth of a second
+	constexpr real_t GLOW_REACH = 30.0; // m
+	constexpr real_t SHADOW_REACH = 500.0; // m
+	Vector3 to_light;
+	bool sun = false;
+	bool glows = false;
+	{
+		MutexLock lock(scatter_mutex);
+		sun = cast_shadows && shadow_light.is_valid() && shadow_light_casts;
+		to_light = shadow_to_light;
+		glows = surface_glow && (traced_emission > 0.0f || !scatter_lights.is_empty()); // its own light, or lamps through it
+	}
+	box = box.grow(MOVE_MARGIN + (glows ? GLOW_REACH : 0.0));
+	const Projection view_projection = p_inv_view_projection.inverse();
+	// Outside one plane with all its corners (the shadow's too): not in view.
+	int outside[5] = {};
+	int count = 0;
+	for (int k = 0; k < (sun ? 2 : 1); k++) {
+		const Vector3 sweep = k == 1 ? -to_light * SHADOW_REACH : Vector3();
+		for (int i = 0; i < 8; i++) {
+			const Vector3 c = box.get_endpoint(i) + sweep;
+			const Vector4 h = view_projection.xform(Vector4(c.x, c.y, c.z, 1.0));
+			outside[0] += h.x < -h.w ? 1 : 0;
+			outside[1] += h.x > h.w ? 1 : 0;
+			outside[2] += h.y < -h.w ? 1 : 0;
+			outside[3] += h.y > h.w ? 1 : 0;
+			outside[4] += h.w <= 0.0 ? 1 : 0; // behind the camera
+			count++;
+		}
+	}
+	for (int i = 0; i < 5; i++) {
+		if (outside[i] == count) {
+			return false;
+		}
+	}
+	return true;
+}
+
 void PhysXFlow3D::render_rd(PhysXFlowRenderEffect *p_effect, RenderingDevice *p_rd, const float p_view[16], const float p_projection[16], const Size2i &p_size, const RID &p_depth, const RID &p_color, const Projection &p_inv_view_projection, const Vector3 &p_camera, const PagedArray<RID> *p_lights, const RID &p_shadow_atlas, const RID &p_environment, uint32_t p_directional_count, const Transform3D &p_world_to_view, bool p_first_view, bool p_last_view) {
 	if (grid == nullptr || p_rd != rd) {
 		return;
@@ -422,6 +482,10 @@ void PhysXFlow3D::render_rd(PhysXFlowRenderEffect *p_effect, RenderingDevice *p_
 	if (idle.is_set()) {
 		return; // no gas to draw
 	}
+	if (p_first_view && p_last_view && !_in_view(p_inv_view_projection)) {
+		return; // neither the gas nor its shadow or glow reaches this view
+	}
+	seen_frame.set(Engine::get_singleton()->get_frames_drawn());
 	LocalVector<FlowScatterRD::Light> lights;
 	if (light_scattering) {
 		MutexLock lock(scatter_mutex);
@@ -1407,6 +1471,16 @@ void PhysXFlow3D::_step(double p_delta) {
 		idle_time = 0.0;
 	}
 	draw_center = emitters.is_empty() ? get_global_position() : emitter_bounds.get_center();
+	const bool want_readback = cpu_readback || _velocity_wanted();
+	// Unseen: no view was reached by the gas for two frames, nothing reads it back, and no emitter came or went.
+	unseen = unseen_interval > 0.0f && !want_readback && !Engine::get_singleton()->is_editor_hint() && emitters.size() == unseen_emitters && seen_frame.get() + 2 < (uint64_t)Engine::get_singleton()->get_frames_drawn();
+	unseen_time += p_delta;
+	if (unseen && unseen_time < unseen_interval) {
+		return;
+	}
+	p_delta = unseen_time;
+	unseen_time = 0.0;
+	unseen_emitters = emitters.size();
 	{
 		// Heat shimmer only where an emitter brings heat (or fuel to burn): dust and mist skip the pass.
 		bool hot = false;
@@ -1471,6 +1545,7 @@ void PhysXFlow3D::_step(double p_delta) {
 	settings.smoke_fade = smoke_fade;
 	settings.smoke_threshold = allocation_smoke;
 	settings.auto_cell_size = auto_cell_size;
+	settings.max_step = unseen ? MAX(max_step, unseen_interval) : max_step;
 	{
 		const WorldWeather *wm = WorldContracts::weather();
 		washout_rate = (rain_washout && wm != nullptr && wm->has_provider()) ? wm->washout_at(draw_center, smoke_buoyancy < 0.0f) : 0.0f;
@@ -1491,7 +1566,6 @@ void PhysXFlow3D::_step(double p_delta) {
 	settings.combustion = combustion;
 	// A full field each time; often enough for queries, and it stalls
 	// RenderingDevice's staging memory when done every step on large gas.
-	const bool want_readback = cpu_readback || _velocity_wanted();
 	settings.readback = want_readback && (step_count++ % READBACK_INTERVAL) == 0;
 	_fill_render_settings(settings);
 	// The project's gravity sets which way is "up" for hot gas.
@@ -1711,6 +1785,8 @@ Dictionary PhysXFlow3D::get_stats() const {
 		d["active_blocks"] = FlowBackend::grid_active_blocks(grid);
 	}
 	d["idle"] = idle.is_set();
+	d["unseen"] = unseen;
+	d["steps"] = stat_steps;
 	d["corridors"] = corridor_clusters;
 	return d;
 }
@@ -2059,6 +2135,10 @@ void PhysXFlow3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_scattering_receive_shadows"), &PhysXFlow3D::get_scattering_receive_shadows);
 	ClassDB::bind_method(D_METHOD("set_scattering_shadow_reach", "reach"), &PhysXFlow3D::set_scattering_shadow_reach);
 	ClassDB::bind_method(D_METHOD("get_scattering_shadow_reach"), &PhysXFlow3D::get_scattering_shadow_reach);
+	ClassDB::bind_method(D_METHOD("set_max_step", "seconds"), &PhysXFlow3D::set_max_step);
+	ClassDB::bind_method(D_METHOD("get_max_step"), &PhysXFlow3D::get_max_step);
+	ClassDB::bind_method(D_METHOD("set_unseen_interval", "seconds"), &PhysXFlow3D::set_unseen_interval);
+	ClassDB::bind_method(D_METHOD("get_unseen_interval"), &PhysXFlow3D::get_unseen_interval);
 	ClassDB::bind_method(D_METHOD("set_idle_release", "seconds"), &PhysXFlow3D::set_idle_release);
 	ClassDB::bind_method(D_METHOD("get_idle_release"), &PhysXFlow3D::get_idle_release);
 	ClassDB::bind_method(D_METHOD("set_max_blocks", "blocks"), &PhysXFlow3D::set_max_blocks);
@@ -2080,6 +2160,8 @@ void PhysXFlow3D::_bind_methods() {
 	ADD_GROUP("Simulation", "");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cell_size", PROPERTY_HINT_RANGE, "0.005,1,0.001,or_greater,suffix:m"), "set_cell_size", "get_cell_size");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "max_blocks", PROPERTY_HINT_RANGE, "64,16384,1,or_greater"), "set_max_blocks", "get_max_blocks");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "max_step", PROPERTY_HINT_RANGE, "0.0166667,0.1,0.0001,suffix:s"), "set_max_step", "get_max_step");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "unseen_interval", PROPERTY_HINT_RANGE, "0,0.5,0.01,suffix:s"), "set_unseen_interval", "get_unseen_interval");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "idle_release", PROPERTY_HINT_RANGE, "0,120,0.1,or_greater,suffix:s"), "set_idle_release", "get_idle_release");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "buoyancy", PROPERTY_HINT_RANGE, "-10,10,0.01"), "set_buoyancy", "get_buoyancy");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "smoke_buoyancy", PROPERTY_HINT_RANGE, "-20,20,0.01,or_less,or_greater"), "set_smoke_buoyancy", "get_smoke_buoyancy");

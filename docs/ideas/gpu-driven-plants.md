@@ -429,6 +429,10 @@ thirdparty/meshoptimizer/clusterlod.h at the same commit as meshoptimizer.
   at the default threshold, drawing 4.3k of the 247k clusters the full mesh draws; spheres 31.0 vs 25.7 dB. At
   threshold 0 the hierarchy is bit-identical to the full mesh. Path tracing keeps the full mesh (Mega Geometry
   builds its own cluster BLASes; sharing this hierarchy with them is the next joint step).
+- A mesh's parts (`mesh_set_parts()`: a tree's leaf shoots) never use the hierarchy, beside a single instance as under a
+  MultiMesh's records. Its error holds per copy, so a shoot a few pixels wide may lose all its area inside the bound, and
+  a tree of thousands of them goes bare (a lone spruce at 300 m kept 0% of its needle pixels, 99% with the parts' own
+  levels, which are made to keep area).
 - Both cluster builds (hierarchy and per-level sets) run on a WorkerThreadPool task from mesh_add_surface; the
   renderer attaches finished ones once per frame (MeshStorage::process_cluster_builds()), the surface drawing whole
   until then. A vertex region update drops the surface's clusters (moved vertices would leave their bounds behind).
