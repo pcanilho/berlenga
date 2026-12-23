@@ -823,14 +823,18 @@ void RenderRaytracing::initialize(RenderForwardClustered *p_owner) {
 		}
 	}
 
-	// The frame's points on the emissive surfaces (docs/ideas/emissive-light-pool.md).
-	if (SceneShaderRaytracing::emissive_pool_enabled()) {
+	// The emissive surfaces' triangles and the frame's points on them (docs/ideas/emissive-light-pool.md).
+	{
 		Vector<String> pool_modes;
-		pool_modes.push_back("\n" + RTClusters::shader_defines());
+		pool_modes.push_back("\n#define MODE_WEIGH\n" + RTClusters::shader_defines());
+		pool_modes.push_back("\n#define MODE_SUM\n" + RTClusters::shader_defines());
+		pool_modes.push_back("\n#define MODE_DRAW\n" + RTClusters::shader_defines());
 		emissive_pool_shader.shader.initialize(pool_modes);
 		emissive_pool_shader.version = emissive_pool_shader.shader.version_create();
-		emissive_pool_shader.version_shader = emissive_pool_shader.shader.version_get_shader(emissive_pool_shader.version, 0);
-		emissive_pool_shader.pipeline = RD::get_singleton()->compute_pipeline_create(emissive_pool_shader.version_shader);
+		for (int i = 0; i < EMISSIVE_POOL_MODES; i++) {
+			emissive_pool_shader.version_shader[i] = emissive_pool_shader.shader.version_get_shader(emissive_pool_shader.version, i);
+			emissive_pool_shader.pipeline[i] = RD::get_singleton()->compute_pipeline_create(emissive_pool_shader.version_shader[i]);
+		}
 	}
 
 	// The screen sky after the trace (docs/ideas/pt-sky-after-trace.md).
@@ -6024,11 +6028,12 @@ void RenderRaytracing::_update_sky_importance(RTViewportState *p_state, RID p_ra
 	rd->free_rid(uniform_set);
 }
 
-// Draws the frame's points on the emissive surfaces into the end of the light grid buffer (emissive_pool.glsl). After the
+// Sums the emissive surfaces' triangles by the light they send and draws the frame's points on them, into the end of the
+// light grid buffer (emissive_pool.glsl). After the
 // geometry, material and light grid buffers are written and the vertex captures are done: it reads the triangles as they
 // are traced. The trace's own use of the light grid buffer makes it wait for this pass.
 void RenderRaytracing::_update_emissive_pool(RTViewportState *p_state) {
-	if (!p_state->emissive_pool_wanted || !bindless_block || !bindless_block->is_initialized()) {
+	if (p_state->emissive_bins == 0 || !bindless_block || !bindless_block->is_initialized()) {
 		return;
 	}
 	RenderingDevice *rd = RD::get_singleton();
@@ -6037,7 +6042,7 @@ void RenderRaytracing::_update_emissive_pool(RTViewportState *p_state) {
 		if (kept) {
 			rd->free_rid(emissive_pool_shader.bindless_set);
 		}
-		emissive_pool_shader.bindless_set = bindless_block->create_uniform_set(emissive_pool_shader.version_shader, 1);
+		emissive_pool_shader.bindless_set = bindless_block->create_uniform_set(emissive_pool_shader.version_shader[EMISSIVE_POOL_DRAW], 1);
 		emissive_pool_shader.bindless_version = bindless_block->get_version();
 	}
 	ERR_FAIL_COND_MSG(!emissive_pool_shader.bindless_set.is_valid(), "Couldn't bind the emissive surfaces' textures.");
@@ -6051,20 +6056,34 @@ void RenderRaytracing::_update_emissive_pool(RTViewportState *p_state) {
 	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_SAMPLER, 3, material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST, RSE::CANVAS_ITEM_TEXTURE_REPEAT_ENABLED)));
 	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_SAMPLER, 4, material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR_WITH_MIPMAPS, RSE::CANVAS_ITEM_TEXTURE_REPEAT_ENABLED)));
 	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_SAMPLER, 5, material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC, RSE::CANVAS_ITEM_TEXTURE_REPEAT_ENABLED)));
-	const RID uniform_set = rd->uniform_set_create(uniforms, emissive_pool_shader.version_shader, 0, /*p_linear_pool=*/true);
+	const RID uniform_set = rd->uniform_set_create(uniforms, emissive_pool_shader.version_shader[EMISSIVE_POOL_DRAW], 0, /*p_linear_pool=*/true);
 	ERR_FAIL_COND_MSG(!uniform_set.is_valid(), "Couldn't bind the emissive light pool.");
-	const struct {
+	struct {
 		float origin[4];
 		uint32_t frame;
-		uint32_t pad[3];
-	} push = { { float(p_state->rt_origin.x), float(p_state->rt_origin.y), float(p_state->rt_origin.z), 0.0f }, uint32_t(p_state->frame_counter), {} };
+		uint32_t level;
+		uint32_t pad[2];
+	} push = { { float(p_state->rt_origin.x), float(p_state->rt_origin.y), float(p_state->rt_origin.z), 0.0f }, uint32_t(p_state->frame_counter), 0, {} };
 	RENDER_TIMESTAMP("PT Emissive Pool");
 	RD::ComputeListID list = rd->compute_list_begin();
-	rd->compute_list_bind_compute_pipeline(list, emissive_pool_shader.pipeline);
-	rd->compute_list_bind_uniform_set(list, uniform_set, 0);
-	rd->compute_list_bind_uniform_set(list, emissive_pool_shader.bindless_set, 1);
-	rd->compute_list_set_push_constant(list, &push, sizeof(push));
-	rd->compute_list_dispatch(list, RT_EMISSIVE_POOL_RECORDS / RT_EMISSIVE_POOL_GROUP, 1, 1);
+	const auto dispatch = [&](EmissivePoolMode p_mode, uint32_t p_level, uint32_t p_groups) {
+		push.level = p_level;
+		rd->compute_list_bind_compute_pipeline(list, emissive_pool_shader.pipeline[p_mode]);
+		rd->compute_list_bind_uniform_set(list, uniform_set, 0);
+		rd->compute_list_bind_uniform_set(list, emissive_pool_shader.bindless_set, 1);
+		rd->compute_list_set_push_constant(list, &push, sizeof(push));
+		rd->compute_list_dispatch(list, p_groups, 1, 1);
+	};
+	const uint32_t groups = Math::division_round_up(p_state->emissive_bins, uint32_t(RT_EMISSIVE_GROUP));
+	dispatch(EMISSIVE_POOL_WEIGH, 0, groups);
+	rd->compute_list_add_barrier(list);
+	dispatch(EMISSIVE_POOL_SUM, 1, Math::division_round_up(groups, uint32_t(RT_EMISSIVE_GROUP)));
+	rd->compute_list_add_barrier(list);
+	dispatch(EMISSIVE_POOL_SUM, 2, 1);
+	if (p_state->emissive_pool_wanted) {
+		rd->compute_list_add_barrier(list);
+		dispatch(EMISSIVE_POOL_DRAW, 0, RT_EMISSIVE_POOL_RECORDS / RT_EMISSIVE_POOL_GROUP);
+	}
 	rd->compute_list_end();
 	rd->free_rid(uniform_set);
 }
@@ -14791,6 +14810,7 @@ void RTTlasBuilder::_push_tlas_entry(const RT_GeometryData &p_geometry, const RT
 			e.world_box = e.transform.xform(box);
 			e.radiance = radiance;
 			e.geometry_idx = rt.geometry_data.size() - 1;
+			e.triangles = p_geometry.primitive_count;
 			// The sides bounce rays can hit: they cull back faces unless the instance disables culling.
 			const bool two_sided = !rt.tlas_instances.flags.is_empty() && (rt.tlas_instances.flags[rt.tlas_instances.flags.size() - 1] & RD::ACCELERATION_STRUCTURE_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT) != 0;
 			e.facing = two_sided ? 1u : ((p_facing_flags & RT_GEOM_FLAG_SIDE_CHECK) != 0 ? 2u : 0u);
@@ -15570,6 +15590,7 @@ void RenderRaytracing::build_decal_volumes(RTViewportState *p_state, const Rende
 //   [0..2] cells along x, y, z (0: no grid), [3] the global count G,
 //   [4..6] the grid's origin, [7] 1 / cell size (floats' bits), [8] the far count F,
 //   [9] the emissive section's start (append_emissive_lights; 0: none), [10] its pool of points' (0: none),
+//   [11] the uints of all of it, with what the GPU fills in (0: this array's),
 //   [H, H + G) the global lights' indices (H = RT_LIGHT_GRID_HEADER),
 //   [H + G, H + G + F) the far lights' indices,
 //   [H + G + F, + cells + 1) each cell's start in this array, then its end,
@@ -15739,30 +15760,36 @@ void RenderRaytracing::build_light_grid(const RT_LightData *p_lights, uint32_t p
 	}
 }
 
-// Emissive surfaces as lights: the opaque StandardMaterial3D surfaces that emit, picked by
-// their estimated power at the camera, then a triangle uniformly and a point on it uniformly
+// Emissive surfaces as lights: the opaque StandardMaterial3D surfaces that emit. Every triangle of theirs is a light,
+// picked by its estimated power at the camera (as RTXDI and RTXPT list them), then a point on it uniformly
 // (raytracing_lights_inc.glsl, lights_emissive_sample). Weighed by multiple importance sampling
 // against bounce rays that hit them. Appended to the light grid array; its header [9] holds
 // the section's start E (0: none). Layout, in uints, from E:
-//   [0] entry count N, [1] geometry map size G, [2] the sum of the entries' scores (float), [3] 0,
+//   [0] entry count N, [1] geometry map size G, [2] the triangles' whole weight (float, written by emissive_pool.glsl),
+//   [3] triangles a bin (log2), [4] the bins of all entries, [5] the start of their sums, [6..8] the camera in the
+//   trace's space (floats), [9..11] 0,
 //   then N entries of RT_EMISSIVE_ENTRY_UINTS: [0..11] object-to-world (3x4 rows, floats),
-//   [12] geometry index, [13] facing (RTEmissiveCandidate::facing), [14] the CDF up to and with this entry, [15] its probability,
-//   then G uints: per geometry index, its entry + 1 (0: not sampled as a light).
+//   [12] geometry index, [13] facing (RTEmissiveCandidate::facing), [14] its first bin, [15] its radiance (float),
+//   then G uints: per geometry index, its entry + 1 (0: not sampled as a light),
+//   then, on the GPU, three levels of sums in groups of RT_EMISSIVE_GROUP: the bins, their groups, the groups of those.
 void RenderRaytracing::append_emissive_lights(const Vector3 &p_camera, const Vector3 &p_origin, LocalVector<uint32_t> &r_grid) const {
 	if (r_grid.size() < RT_LIGHT_GRID_HEADER) {
 		return;
 	}
 	r_grid[9] = 0;
 	r_grid[10] = 0;
+	r_grid[11] = 0;
 	// Off: no emissive section, so the shaders take the old path (emission found by bounce rays only).
 	if (emissive_candidates.is_empty() || !GLOBAL_GET_CACHED(bool, "rendering/pathtracing/emissive_lights")) {
 		return;
 	}
 	const bool pool = SceneShaderRaytracing::emissive_pool_enabled();
-	if (pool && !emissive_pool_shader.pipeline.is_valid()) {
-		return; // The hit shaders can only draw from the pool.
+	for (const RID &pipeline : emissive_pool_shader.pipeline) {
+		if (!pipeline.is_valid()) {
+			return; // Nothing would sum the triangles.
+		}
 	}
-	// Score: radiance times area over the squared distance (no nearer than the surface's size).
+	// Which surfaces to keep: radiance times area over the squared distance (no nearer than the surface's size).
 	struct Scored {
 		float score;
 		uint32_t candidate;
@@ -15771,6 +15798,9 @@ void RenderRaytracing::append_emissive_lights(const Vector3 &p_camera, const Vec
 	scored.reserve(emissive_candidates.size());
 	for (uint32_t i = 0; i < emissive_candidates.size(); i++) {
 		const RTEmissiveCandidate &c = emissive_candidates[i];
+		if (c.triangles == 0 || c.triangles > RT_EMISSIVE_TRIANGLES_MAX) {
+			continue;
+		}
 		const Vector3 s = c.world_box.size;
 		const float area = MAX(s.x * s.y + s.y * s.z + s.z * s.x, 1e-6f); // half the box's surface
 		const Vector3 nearest = p_camera.clamp(c.world_box.position, c.world_box.position + s);
@@ -15786,31 +15816,54 @@ void RenderRaytracing::append_emissive_lights(const Vector3 &p_camera, const Vec
 	struct ScoreGreater {
 		_FORCE_INLINE_ bool operator()(const Scored &a, const Scored &b) const { return a.score > b.score; }
 	};
-	if (scored.size() > RT_EMISSIVE_MAX) {
-		scored.sort_custom<ScoreGreater>();
-		scored.resize(RT_EMISSIVE_MAX);
-	}
-	float total = 0.0f;
+	uint32_t triangles = 0;
 	for (const Scored &e : scored) {
-		total += e.score;
+		triangles = MIN(triangles + emissive_candidates[e.candidate].triangles, uint32_t(RT_EMISSIVE_TRIANGLES_MAX) + 1);
+	}
+	if (scored.size() > RT_EMISSIVE_MAX || triangles > RT_EMISSIVE_TRIANGLES_MAX) {
+		scored.sort_custom<ScoreGreater>();
+		triangles = 0;
+		uint32_t kept = 0;
+		for (const Scored &e : scored) {
+			const uint32_t count = emissive_candidates[e.candidate].triangles;
+			if (kept < RT_EMISSIVE_MAX && triangles + count <= RT_EMISSIVE_TRIANGLES_MAX) {
+				triangles += count;
+				scored[kept++] = e;
+			}
+		}
+		scored.resize(kept);
+	}
+	uint32_t shift = 0;
+	uint32_t bins = triangles;
+	while (bins > RT_EMISSIVE_BINS_MAX) {
+		shift++;
+		bins = 0;
+		for (const Scored &e : scored) {
+			bins += Math::division_round_up(emissive_candidates[e.candidate].triangles, 1u << shift);
+		}
 	}
 	const uint32_t n = scored.size();
 	const uint32_t g = geometry_row_count;
 	const uint32_t start = r_grid.size();
 	r_grid.resize(start + RT_EMISSIVE_HEADER + n * RT_EMISSIVE_ENTRY_UINTS + g);
 	r_grid[9] = start;
-	if (pool) {
-		r_grid[10] = r_grid.size(); // The pool of points on them follows the array (_update_emissive_pool()).
-	}
+	const uint32_t groups = Math::division_round_up(bins, uint32_t(RT_EMISSIVE_GROUP));
+	const uint32_t end = r_grid.size() + (groups + Math::division_round_up(groups, uint32_t(RT_EMISSIVE_GROUP)) + 1) * RT_EMISSIVE_GROUP;
+	r_grid[10] = pool ? end : 0;
+	r_grid[11] = pool ? end + uint32_t(RT_EMISSIVE_POOL_RECORDS) * uint32_t(RT_EMISSIVE_POOL_UINTS) : end;
+	const Vector3 camera = p_camera - p_origin;
+	const float header[RT_EMISSIVE_HEADER] = { 0, 0, 0, 0, 0, 0, float(camera.x), float(camera.y), float(camera.z), 0, 0, 0 };
+	memcpy(&r_grid[start], header, sizeof(header));
 	r_grid[start + 0] = n;
 	r_grid[start + 1] = g;
-	memcpy(&r_grid[start + 2], &total, sizeof(float));
-	r_grid[start + 3] = 0;
+	r_grid[start + 3] = shift;
+	r_grid[start + 4] = bins;
+	r_grid[start + 5] = r_grid.size();
 	const uint32_t map = start + RT_EMISSIVE_HEADER + n * RT_EMISSIVE_ENTRY_UINTS;
 	for (uint32_t i = 0; i < g; i++) {
 		r_grid[map + i] = 0;
 	}
-	float cdf = 0.0f;
+	uint32_t first_bin = 0;
 	for (uint32_t k = 0; k < n; k++) {
 		const RTEmissiveCandidate &c = emissive_candidates[scored[k].candidate];
 		uint32_t *e = &r_grid[start + RT_EMISSIVE_HEADER + k * RT_EMISSIVE_ENTRY_UINTS];
@@ -15823,13 +15876,12 @@ void RenderRaytracing::append_emissive_lights(const Vector3 &p_camera, const Vec
 			f[r * 4 + 2] = b.rows[r].z;
 			f[r * 4 + 3] = o[r];
 		}
-		const float p = scored[k].score / total;
-		cdf = (k + 1 == n) ? 1.0f : cdf + p;
-		f[14] = cdf;
-		f[15] = p;
+		f[15] = c.radiance;
 		memcpy(e, f, sizeof(f));
 		e[12] = c.geometry_idx;
 		e[13] = c.facing;
+		e[14] = first_bin;
+		first_bin += Math::division_round_up(c.triangles, 1u << shift);
 		if (c.geometry_idx < g) {
 			r_grid[map + c.geometry_idx] = k + 1;
 		}
@@ -16921,10 +16973,11 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 			RD::get_singleton()->buffer_update(p_state->light_buffer, 0, needed * sizeof(RT_LightData), rt_light_data);
 
 			const LocalVector<uint32_t> &rt_light_grid = rt_light_grid_scratch;
-			// The pool of points on the emissive surfaces follows the data (_update_emissive_pool() fills it).
-			const bool pool = rt_light_grid.size() > 10 && rt_light_grid[10] != 0;
-			p_state->emissive_pool_wanted = pool;
-			const uint32_t grid_needed = rt_light_grid.size() + (pool ? uint32_t(RT_EMISSIVE_POOL_RECORDS) * uint32_t(RT_EMISSIVE_POOL_UINTS) : 0u);
+			// The emissive triangles' sums and the pool of points on them follow the data (_update_emissive_pool() fills them).
+			const bool emissive = rt_light_grid.size() >= RT_LIGHT_GRID_HEADER && rt_light_grid[9] != 0;
+			p_state->emissive_bins = emissive ? rt_light_grid[rt_light_grid[9] + 4] : 0;
+			p_state->emissive_pool_wanted = emissive && rt_light_grid[10] != 0;
+			const uint32_t grid_needed = emissive ? rt_light_grid[11] : rt_light_grid.size();
 			if (!p_state->light_grid_buffer.is_valid() || p_state->light_grid_buffer_capacity < grid_needed) {
 				if (p_state->light_grid_buffer.is_valid()) {
 					RD::get_singleton()->free_rid(p_state->light_grid_buffer);

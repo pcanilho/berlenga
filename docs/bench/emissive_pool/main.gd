@@ -6,6 +6,8 @@ extends Node3D
 #     --pool=0|1    writes the setting to override.cfg and quits: it is read at start-up
 #     --spp=N       samples a pixel (32)
 #     --frames=N    frames averaged (16)
+#     --joined      only one mesh glows: strips along the street and their finely divided end caps
+#     --dense       with --joined: caps of 28,800 triangles
 #     --cache       leaves the radiance cache on (off: every bounce is traced, the mean is exact)
 #     --out=FILE    the average, FILE.exr and FILE.png
 #     --ref=FILE    compares it with this .exr: mean light of each of 8x4 blocks, and the noise of a single frame
@@ -104,6 +106,32 @@ func _street() -> void:
 	_add(ball, Vector3(0.4, 0.5, -3.2), Vector3.ZERO, grey)
 
 
+# A carriage's light strips joined into one mesh: 12 long strips of 2 triangles, and on each end a small cap of 200.
+func _joined() -> void:
+	var grey := StandardMaterial3D.new()
+	grey.albedo_color = Color(0.5, 0.48, 0.45)
+	_add(_box(Vector3(4, 0.2, 40)), Vector3(0, -0.1, -14), Vector3.ZERO, grey)
+	_add(_box(Vector3(0.2, 3, 40)), Vector3(-2, 1.5, -14), Vector3.ZERO, grey)
+	_add(_box(Vector3(0.2, 3, 40)), Vector3(2, 1.5, -14), Vector3.ZERO, grey)
+	_add(_box(Vector3(4, 0.2, 40)), Vector3(0, 3.1, -14), Vector3.ZERO, grey)
+	var ball := SphereMesh.new()
+	_add(ball, Vector3(0.4, 0.5, -1.0), Vector3.ZERO, grey)
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for i in 12:
+		var at := Vector3(-0.8 if i % 2 == 0 else 0.8, 2.95, -(i / 2) * 5.0)
+		var strip := PlaneMesh.new()
+		strip.size = Vector2(0.15, 4.0)
+		st.append_from(strip, 0, Transform3D(Basis(Vector3.RIGHT, PI), at))
+		var cap := PlaneMesh.new()
+		cap.size = Vector2(0.02, 0.02)
+		cap.subdivide_width = 119 if args.has("dense") else 9 # dense: 691,000 triangles, more than one a bin
+		cap.subdivide_depth = cap.subdivide_width
+		for end: float in [-2.05, 2.05]:
+			st.append_from(cap, 0, Transform3D(Basis(Vector3.RIGHT, PI), at + Vector3(0, 0, end)))
+	_add(st.commit(), Vector3.ZERO, Vector3.ZERO, _glow(Color(1.0, 0.95, 0.85), 4.0))
+
+
 func _run() -> void:
 	var env := Environment.new()
 	env.background_mode = Environment.BG_COLOR
@@ -115,7 +143,10 @@ func _run() -> void:
 	var we := WorldEnvironment.new()
 	we.environment = env
 	add_child(we)
-	_street()
+	if args.has("joined"):
+		_joined()
+	else:
+		_street()
 	var cam := Camera3D.new()
 	add_child(cam)
 	cam.look_at_from_position(Vector3(0.5, 2.2, 3.5), Vector3(0, 1.8, -8))

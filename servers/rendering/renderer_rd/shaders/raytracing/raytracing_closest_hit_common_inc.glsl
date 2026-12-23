@@ -1197,13 +1197,13 @@ float rt_mis_power(float p_this, float p_other) {
 	return (a + b) > 0.0 ? a / (a + b) : 1.0;
 }
 
-// One next event estimation sample of the emissive surfaces at a shaded point: an entry by
-// its probability, a triangle uniformly, a point on it uniformly, weighed against the bounce
+// One next event estimation sample of the emissive surfaces at a shaded point: a triangle by the
+// light it sends, a point on it uniformly, weighed against the bounce
 // ray by multiple importance sampling (power heuristic). Returns the contribution, shadowed.
 vec3 lights_emissive_sample(vec3 p_origin, vec3 N, vec3 V, MaterialProperties material, uint p_shadow_mask, inout uint rng_state) {
 	uint b = rt_light_grid[9];
 	uint n = b == 0u ? 0u : rt_light_grid[b];
-	if (n == 0u) {
+	if (n == 0u || !(rt_emissive_total() > 0.0)) {
 		return vec3(0.0);
 	}
 #ifdef RT_EMISSIVE_POOL
@@ -1232,36 +1232,19 @@ vec3 lights_emissive_sample(vec3 p_origin, vec3 N, vec3 V, MaterialProperties ma
 	}
 	vec3 Le = vec3(color & 1023u, (color >> 10u) & 1023u, (color >> 20u) & 1023u) * (uintBitsToFloat(rt_light_grid[r + 5u]) / 1023.0) * scene_data_block.data.emissive_exposure_normalization;
 #else
-	// The entry: binary search of the CDF.
-	float u = rand(rng_state);
-	uint lo = 0u;
-	uint hi = n - 1u;
-	while (lo < hi) {
-		uint mid = (lo + hi) >> 1u;
-		if (u < uintBitsToFloat(rt_light_grid[rt_emissive_entry_base(mid) + 14u])) {
-			hi = mid;
-		} else {
-			lo = mid + 1u;
-		}
-	}
-	uint entry = lo;
-	uint base = rt_emissive_entry_base(entry);
-	uint geometry_idx = rt_light_grid[base + 12u];
-	GeometryData geom = geometries[geometry_idx];
-	uint triangles = geom.primitive_count;
-	if (triangles == 0u) {
+	RTEmissivePick pick;
+	if (!rt_emissive_pick(rand(rng_state), pick)) {
 		return vec3(0.0);
 	}
-	uint prim = rt_emissive_level_triangle(geom, min(uint(rand(rng_state) * float(triangles)), triangles - 1u));
-	// A level built from streamed pages: the triangle's corners and attributes come from its page.
-	rt_resolve_streamed(geom, prim);
-	vec3 p0, p1, p2;
-	uint i0, i1, i2;
-	rt_emissive_triangle(base, geom, prim, p0, p1, p2, i0, i1, i2);
+	uint base = pick.base;
+	GeometryData geom = pick.geom;
+	uint i0 = pick.i0;
+	uint i1 = pick.i1;
+	uint i2 = pick.i2;
 	vec2 r = rand2(rng_state);
 	float sr = sqrt(r.x);
 	vec3 bary = vec3(1.0 - sr, sr * (1.0 - r.y), sr * r.y);
-	vec3 p_light = p0 * bary.x + p1 * bary.y + p2 * bary.z;
+	vec3 p_light = pick.p0 * bary.x + pick.p1 * bary.y + pick.p2 * bary.z;
 	vec3 to_light = p_light - p_origin;
 	float dist = length(to_light);
 	if (!(dist > 1e-4)) {
@@ -1271,9 +1254,8 @@ vec3 lights_emissive_sample(vec3 p_origin, vec3 N, vec3 V, MaterialProperties ma
 	if (dot(N, L) <= 0.0 && !godotShadesBackfacingLight(material)) {
 		return vec3(0.0);
 	}
-	vec3 c = cross(p1 - p0, p2 - p0);
 	// The surface's normal there, as a hit would shade it (mat3(gl_ObjectToWorldEXT), columns normalized).
-	vec3 n_light = normalize(c);
+	vec3 n_light = pick.normal;
 	if (geom.normal_byte_offset != OFFSET_NONE) {
 		vec3 n_obj = fetch_tbn(geom, i0, i1, i2, bary).normal;
 		vec3 n_world = vec3(
@@ -1289,13 +1271,13 @@ vec3 lights_emissive_sample(vec3 p_origin, vec3 N, vec3 V, MaterialProperties ma
 	if (!rt_emissive_faces(rt_light_grid[base + 13u], n_light, L)) {
 		return vec3(0.0);
 	}
-	float pdf_l = rt_emissive_pdf(entry, triangles, p0, p1, p2, p_origin, p_light);
+	float pdf_l = rt_emissive_solid_angle_pdf(pick.pdf_area, pick.normal, to_light);
 	if (!(pdf_l > 0.0) || isinf(pdf_l)) {
 		return vec3(0.0);
 	}
 
 	// The emitted radiance at the point, as a bounce ray hitting it would read it.
-	MaterialData mat = rt_entry_material(geometry_idx);
+	MaterialData mat = rt_entry_material(pick.geometry_idx);
 	vec2 uv = fetch_uv(geom, i0, i1, i2, bary);
 	vec2 uv2 = vec2(0.0);
 	if ((mat.flags & RT_MAT_FLAG_EMISSION_UV2) != 0u) {
@@ -1406,12 +1388,11 @@ float rt_emissive_hit_weight(uint p_geometry_idx, uint p_prim, vec3 p_from, vec3
 		return 1.0;
 	}
 	GeometryData geom = geometries[p_geometry_idx];
-	uint triangles = max(geom.primitive_count, 1u);
 	rt_resolve_streamed(geom, p_prim);
 	vec3 p0, p1, p2;
 	uint i0, i1, i2;
 	rt_emissive_triangle(rt_emissive_entry_base(e - 1u), geom, p_prim, p0, p1, p2, i0, i1, i2);
-	float pdf_l = rt_emissive_pdf(e - 1u, triangles, p0, p1, p2, p_from, p_hit);
+	float pdf_l = rt_emissive_pdf(e - 1u, p0, p1, p2, p_from, p_hit);
 	return rt_mis_power(p_bsdf_pdf, pdf_l);
 }
 
