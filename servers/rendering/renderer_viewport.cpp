@@ -1966,6 +1966,7 @@ void RendererViewport::viewport_set_measure_render_time(RID p_viewport, bool p_e
 	ERR_FAIL_NULL(viewport);
 
 	viewport->measure_render_time = p_enable;
+	RSG::utilities->viewport_measured = RSG::utilities->viewport_measured || p_enable;
 }
 
 float RendererViewport::viewport_get_measured_render_time_cpu(RID p_viewport) const {
