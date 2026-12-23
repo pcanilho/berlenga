@@ -374,6 +374,12 @@ void vertex_shader(in vec3 vertex,
 			pcolor += transforms.data[boffset + 3] * weight_attrib.w;
 #endif
 		}
+		// Four of a vertex's weights: less than 1 in all on a mesh that has eight.
+		float weight_total = max(matrix[3].w, 1e-6);
+		matrix /= weight_total;
+#ifdef COLOR_USED
+		pcolor /= weight_total;
+#endif
 
 		instance_custom = transforms.data[offset + 4];
 

@@ -8,6 +8,7 @@ extends Node3D
 #   --mode=skeleton    one Skeleton3D, MeshInstance3D and AnimationPlayer per figure (reference)
 #   --mode=static      unanimated MultiMesh of the same figures in rest pose (cost floor)
 #   --grid=N           N x N figures (default 3)
+#   --fps=N            baked frames a second (default 30; the pass blends between them)
 #   --time=T           freeze every clock at T seconds (match runs; default: play)
 #   --blend=W          figures blend walk to run by W on the shared phase (crowd and skeleton)
 #   --taa              TAA on (two motion-vector halves)
@@ -17,6 +18,8 @@ extends Node3D
 #   --out=path.png     save the last frame
 #   --check-ref=path   PSNR of the last frame against a still: CROWD_MATCH psnr=... PASS/FAIL (40 dB)
 #   --lod-bias=B       mesh LOD bias on the figures (LOD runs)
+#   --pt=SPP           path traced at SPP samples a pixel (Forward+)
+#   --inside           the camera stands in the middle of the crowd, most of it out of view (per-figure culling)
 # Prints CROWD_COST with the mean render CPU and GPU time, the main thread's process time (AnimationPlayer and skeleton
 # updates), the bench script's time and the draw calls, over the last half of the frames.
 
@@ -31,6 +34,7 @@ const SPACING := 1.4
 var mode := "crowd"
 var grid := 3
 var freeze := -1.0
+var bake_fps := 30.0
 var blend := 0.0
 var taa := false
 var frames := 40
@@ -44,6 +48,7 @@ var cpu_ms := 0.0
 var gpu_ms := 0.0
 var script_ms := 0.0
 var draws := 0.0
+var tris := 0.0 # As drawn, camera and shadows; the GPU cull of Forward+ and Mobile is not in it.
 var process_ms := 0.0
 var samples := 0
 var mm: MultiMesh
@@ -51,11 +56,14 @@ var players: Array[AnimationPlayer] = []
 var player_clip: Array[int] = []
 var player_offset: Array[float] = []
 var library: AnimationLibrary
+var pt := 0
+var inside := false
 
 func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--mode="): mode = a.substr(7)
 		elif a.begins_with("--grid="): grid = int(a.substr(7))
+		elif a.begins_with("--fps="): bake_fps = float(a.substr(6))
 		elif a.begins_with("--time="): freeze = float(a.substr(7))
 		elif a.begins_with("--blend="): blend = float(a.substr(8))
 		elif a == "--taa": taa = true
@@ -64,6 +72,8 @@ func _ready() -> void:
 		elif a.begins_with("--check-ref="): check_ref = a.substr(12)
 		elif a.begins_with("--lod-bias="): lod_bias = float(a.substr(11))
 		elif a.begins_with("--detail="): detail = maxi(1, int(a.substr(9)))
+		elif a.begins_with("--pt="): pt = int(a.substr(5))
+		elif a == "--inside": inside = true
 		elif a.begins_with("--scale="): node_scale = float(a.substr(8))
 	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
 	get_viewport().use_taa = taa
@@ -73,6 +83,9 @@ func _ready() -> void:
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = Color(0.45, 0.5, 0.6)
 	env.tonemap_mode = Environment.TONE_MAPPER_AGX
+	if pt > 0:
+		env.pathtracing_enabled = true
+		env.pathtracing_samples_per_pixel = pt
 	var we := WorldEnvironment.new()
 	we.environment = env
 	add_child(we)
@@ -100,6 +113,9 @@ func _ready() -> void:
 	var mat := StandardMaterial3D.new()
 	mat.albedo_color = Color(0.75, 0.55, 0.4)
 	mat.roughness = 0.6
+	if inside:
+		cam.position = Vector3(0.6, 1.7, -depth * 0.5)
+		cam.rotation_degrees = Vector3(-4, 25, 0)
 	if mode == "skeleton":
 		mesh.surface_set_material(0, mat)
 		for i in grid * grid:
@@ -216,7 +232,7 @@ func _box(st: SurfaceTool, bone: int, c: Vector3, h: Vector3, blend_bone: int) -
 						p[u_axis] = -1.0 + 2.0 * float(iu + d.x) / nu
 						p[v_axis] = -1.0 + 2.0 * float(iv + d.y) / nv
 						q.append(c + p * h)
-					var order := [0, 1, 2, 0, 2, 3] if sgn > 0.0 else [0, 2, 1, 0, 3, 2]
+					var order := [0, 1, 2, 0, 2, 3] if sgn < 0.0 else [0, 2, 1, 0, 3, 2] # Clockwise from outside.
 					for k in order:
 						var v: Vector3 = q[k]
 						var w := 1.0
@@ -291,7 +307,7 @@ func _bake(mesh: Mesh) -> BakedBoneAnimation:
 	add_child(rig)
 	var baked := BakedBoneAnimation.new()
 	var t0 := Time.get_ticks_usec()
-	var err := baked.bake(rig.get_node("Skeleton3D/Mesh"), rig.get_node("AnimationPlayer"), PackedStringArray(CLIPS), 30.0)
+	var err := baked.bake(rig.get_node("Skeleton3D/Mesh"), rig.get_node("AnimationPlayer"), PackedStringArray(CLIPS), bake_fps)
 	print("CROWD_BAKE err=%d bones=%d frames=%d clips=%d floats=%d ms=%.1f bounds=%s" % [err, baked.bone_count, baked.get_frame_count(), baked.get_clip_count(), baked.frames.size(), (Time.get_ticks_usec() - t0) / 1000.0, baked.bounds])
 	rig.queue_free()
 	return baked
@@ -347,12 +363,14 @@ func _process(delta: float) -> void:
 		gpu_ms += RenderingServer.viewport_get_measured_render_time_gpu(vp)
 		process_ms += Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0
 		draws += RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_VISIBLE, RenderingServer.VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME)
+		for pass_type in [RenderingServer.VIEWPORT_RENDER_INFO_TYPE_VISIBLE, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_SHADOW]:
+			tris += RenderingServer.viewport_get_render_info(vp, pass_type, RenderingServer.VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME)
 		samples += 1
 	if n < frames:
 		return
 	set_process(false)
 	if samples > 0:
-		print("CROWD_COST mode=%s figures=%d cpu_ms=%.3f gpu_ms=%.3f process_ms=%.3f script_ms=%.3f draws=%.0f" % [mode, grid * grid, cpu_ms / samples, gpu_ms / samples, process_ms / samples, script_ms / samples, draws / samples])
+		print("CROWD_COST mode=%s figures=%d cpu_ms=%.3f gpu_ms=%.3f process_ms=%.3f script_ms=%.3f draws=%.0f tris=%.0f" % [mode, grid * grid, cpu_ms / samples, gpu_ms / samples, process_ms / samples, script_ms / samples, draws / samples, tris / samples])
 	if mm:
 		print("CROWD_TIME animation_time=%.4f clip_time0=%.4f" % [mm.animation_time, mm.get_animated_instance_clip_time(0)])
 	elif not players.is_empty() and blend <= 0.0:

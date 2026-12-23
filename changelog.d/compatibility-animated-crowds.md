@@ -1,6 +1,6 @@
 ### Added
 
-- Animated crowds (`BakedBoneAnimation`, `MultiMesh.baked_animation`) on the Compatibility renderer: a transform feedback pass poses every instance's bones and the vertex shader skins from them (#660).
+- Animated crowds (`BakedBoneAnimation`, `MultiMesh.baked_animation`) on the Compatibility renderer: a transform feedback pass poses every instance's bones and the vertex shader skins from them; each figure is culled and gets its LOD on its own (#660).
 
 ### Fixed
 

@@ -211,7 +211,7 @@ class ResourceImporterScene : public ResourceImporter {
 
 	static constexpr const char *CROWD_ANIMATION_META = "_crowd_animation";
 	static void _take_crowd_animations(Node *p_node, LocalVector<Pair<ObjectID, Dictionary>> &r_bakes);
-	static Error _save_crowd_animation(Node *p_scene, MeshInstance3D *p_mesh_instance, const Dictionary &p_settings);
+	static Error _save_crowd_animation(const String &p_source_file, Node *p_scene, MeshInstance3D *p_mesh_instance, const Dictionary &p_settings);
 	static Error _check_resource_save_paths(ResourceUID::ID p_source_id, const String &p_hash_suffix, const Dictionary &p_data);
 	Array _get_skinned_pose_transforms(ImporterMeshInstance3D *p_src_mesh_node);
 	void _replace_owner(Node *p_node, Node *p_scene, Node *p_new_owner);

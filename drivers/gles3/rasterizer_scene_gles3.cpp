@@ -1279,6 +1279,102 @@ uint32_t RasterizerSceneGLES3::_indices_to_primitives(RSE::PrimitiveType p_primi
 	static const uint32_t subtractor[RSE::PRIMITIVE_MAX] = { 0, 0, 1, 0, 2 };
 	return (p_indices - subtractor[p_primitive]) / divisor[p_primitive];
 }
+
+// The instances of an animated MultiMesh whose box touches the view, each with its distance for LOD.
+void RasterizerSceneGLES3::_cull_crowd(const GeometryInstanceGLES3 *p_inst, const RenderDataGLES3 *p_render_data, const LocalVector<Plane> &p_planes) {
+	const GLES3::MultiMesh::BakedAnimation *animation = GLES3::MeshStorage::get_singleton()->multimesh_get_animation(p_inst->data->base);
+	crowd.in_view.clear();
+	crowd.in_view_distance.clear();
+	const uint32_t count = MIN(uint32_t(MAX(p_inst->instance_count, 0)), animation->instance_aabbs.size());
+	const Vector3 eye = p_render_data->main_cam_transform.origin;
+	for (uint32_t i = 0; i < count; i++) {
+		if (animation->instance_scales[i] <= 0.0f) {
+			continue; // Handed over to a live skeleton.
+		}
+		const AABB box = p_inst->transform.xform(animation->instance_aabbs[i]);
+		const Vector3 half = box.size * 0.5;
+		const Vector3 center = box.position + half;
+		bool visible = true;
+		for (const Plane &plane : p_planes) {
+			if (plane.distance_to(center) > plane.normal.abs().dot(half)) {
+				visible = false;
+				break;
+			}
+		}
+		if (visible) {
+			crowd.in_view.push_back(i);
+			crowd.in_view_distance.push_back(p_render_data->cam_orthogonal ? 1.0f : float(((eye - center).abs() - half).max(Vector3()).length()));
+		}
+	}
+}
+
+// Groups them by the LOD each gets on this surface. Returns the primitives drawn.
+uint32_t RasterizerSceneGLES3::_add_crowd_bands(GeometryInstanceSurface *p_surf, const RenderDataGLES3 *p_render_data) {
+	const GLES3::MeshStorage *mesh_storage = GLES3::MeshStorage::get_singleton();
+	const GeometryInstanceGLES3 *inst = p_surf->owner;
+	const GLES3::MultiMesh::BakedAnimation *animation = mesh_storage->multimesh_get_animation(inst->data->base);
+	p_surf->crowd_band_first = crowd.bands.size();
+	p_surf->crowd_band_count = 0;
+	const uint32_t count = crowd.in_view.size();
+	if (count == 0) {
+		return 0;
+	}
+
+	constexpr uint32_t MAX_LODS = 32;
+	CrowdBand bands[MAX_LODS];
+	const bool use_lod = p_render_data->screen_mesh_lod_threshold > 0.0 && mesh_storage->mesh_surface_has_lod(p_surf->surface);
+	crowd.in_view_lod.resize(count);
+	for (uint32_t i = 0; i < count; i++) {
+		uint32_t lod = 0;
+		uint32_t indices = 0;
+		if (use_lod) {
+			const float scale = inst->lod_model_scale * inst->lod_bias * animation->instance_scales[crowd.in_view[i]];
+			lod = MIN(mesh_storage->mesh_surface_get_lod(p_surf->surface, scale, crowd.in_view_distance[i] * p_render_data->lod_distance_multiplier, p_render_data->screen_mesh_lod_threshold, indices), MAX_LODS - 1);
+		} else {
+			indices = mesh_storage->mesh_surface_get_vertices_drawn_count(p_surf->surface);
+		}
+		crowd.in_view_lod[i] = lod;
+		bands[lod].index_count = indices;
+		bands[lod].count++;
+	}
+
+	uint32_t first = crowd.visible.size();
+	uint32_t next[MAX_LODS] = {};
+	uint32_t primitives = 0;
+	for (uint32_t lod = 0; lod < MAX_LODS; lod++) {
+		CrowdBand &band = bands[lod];
+		if (band.count == 0) {
+			continue;
+		}
+		band.lod = lod;
+		band.first = first;
+		next[lod] = first;
+		first += band.count;
+		primitives += _indices_to_primitives(p_surf->primitive, band.index_count) * band.count;
+		crowd.bands.push_back(band);
+		p_surf->crowd_band_count++;
+	}
+	crowd.visible.resize(first);
+	for (uint32_t i = 0; i < count; i++) {
+		CrowdInstance &visible = crowd.visible[next[crowd.in_view_lod[i]]++];
+		visible.index = crowd.in_view[i];
+		memcpy(visible.color_custom, animation->instance_colors.ptr() + visible.index * 4, sizeof(visible.color_custom));
+	}
+	return primitives;
+}
+
+void RasterizerSceneGLES3::_upload_crowds() {
+	if (crowd.visible.is_empty()) {
+		return;
+	}
+	if (crowd.buffer == 0) {
+		glGenBuffers(1, &crowd.buffer);
+	}
+	glBindBuffer(GL_ARRAY_BUFFER, crowd.buffer);
+	glBufferData(GL_ARRAY_BUFFER, crowd.visible.size() * sizeof(CrowdInstance), crowd.visible.ptr(), GL_STREAM_DRAW); // Orphans the last list's.
+	glBindBuffer(GL_ARRAY_BUFFER, 0);
+}
+
 void RasterizerSceneGLES3::_fill_render_list(RenderListType p_render_list, const RenderDataGLES3 *p_render_data, PassMode p_pass_mode, bool p_append) {
 	GLES3::MeshStorage *mesh_storage = GLES3::MeshStorage::get_singleton();
 	GLES3::LightStorage *light_storage = GLES3::LightStorage::get_singleton();
@@ -1306,6 +1402,21 @@ void RasterizerSceneGLES3::_fill_render_list(RenderListType p_render_list, const
 		rl->clear();
 		if (p_render_list == RENDER_LIST_OPAQUE) {
 			render_list[RENDER_LIST_ALPHA].clear(); //opaque fills alpha too
+		}
+		crowd.bands.clear();
+		crowd.visible.clear();
+	}
+
+	// What an animated MultiMesh's instances are culled against. A material pass draws in UV space: all of them.
+	LocalVector<Plane> crowd_planes;
+	if (p_render_data->caster_planes != nullptr && !p_render_data->caster_planes->is_empty()) {
+		crowd_planes = *p_render_data->caster_planes;
+	} else if (p_pass_mode != PASS_MODE_MATERIAL) {
+		const Vector<Plane> planes = p_render_data->cam_projection.get_projection_planes(p_render_data->cam_transform);
+		for (int i = 0; i < planes.size(); i++) {
+			if (p_pass_mode != PASS_MODE_SHADOW || i != Projection::PLANE_NEAR) { // What stands between a light and its near plane still casts.
+				crowd_planes.push_back(planes[i]);
+			}
 		}
 	}
 
@@ -1430,6 +1541,10 @@ void RasterizerSceneGLES3::_fill_render_list(RenderListType p_render_list, const
 		inst->flags_cache = flags;
 
 		GeometryInstanceSurface *surf = inst->surface_caches;
+		const bool is_crowd = inst->instance_count > 0 && inst->data->base_type == RSE::INSTANCE_MULTIMESH && mesh_storage->multimesh_is_animated(inst->data->base);
+		if (is_crowd) {
+			_cull_crowd(inst, p_render_data, crowd_planes);
+		}
 
 		float lod_distance = 0.0;
 
@@ -1447,13 +1562,28 @@ void RasterizerSceneGLES3::_fill_render_list(RenderListType p_render_list, const
 		while (surf) {
 			// LOD
 
-			if (p_render_data->screen_mesh_lod_threshold > 0.0 && mesh_storage->mesh_surface_has_lod(surf->surface)) {
+			if (is_crowd) {
+				surf->lod_index = 0; // Per band.
+				const uint32_t primitives = _add_crowd_bands(surf, p_render_data);
+				if (p_render_data->render_info) {
+					if (p_render_list == RENDER_LIST_OPAQUE) { //opaque
+						p_render_data->render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_VISIBLE][RSE::VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME] += primitives;
+					} else if (p_render_list == RENDER_LIST_SECONDARY) { //shadow
+						p_render_data->render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_SHADOW][RSE::VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME] += primitives;
+					}
+				}
+				if (surf->crowd_band_count == 0) {
+					surf = surf->next;
+					continue; // Nobody in view.
+				}
+			} else if (p_render_data->screen_mesh_lod_threshold > 0.0 && mesh_storage->mesh_surface_has_lod(surf->surface)) {
 				uint32_t indices = 0;
 				surf->lod_index = mesh_storage->mesh_surface_get_lod(surf->surface, inst->lod_model_scale * inst->lod_bias, lod_distance * p_render_data->lod_distance_multiplier, p_render_data->screen_mesh_lod_threshold, indices);
 				surf->index_count = indices;
 
 				if (p_render_data->render_info) {
 					indices = _indices_to_primitives(surf->primitive, indices);
+					indices *= inst->instance_count > 0 ? inst->instance_count : 1;
 					if (p_render_list == RENDER_LIST_OPAQUE) { //opaque
 						p_render_data->render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_VISIBLE][RSE::VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME] += indices;
 					} else if (p_render_list == RENDER_LIST_SECONDARY) { //shadow
@@ -1524,6 +1654,7 @@ void RasterizerSceneGLES3::_fill_render_list(RenderListType p_render_list, const
 			surf = surf->next;
 		}
 	}
+	_upload_crowds();
 }
 
 void RasterizerSceneGLES3::_update_scene_ubo(GLuint &p_ubo_buffer, GLuint p_index, uint32_t p_size, const void *p_source_data, String p_name) {
@@ -2185,7 +2316,7 @@ void RasterizerSceneGLES3::_render_shadows(const RenderDataGLES3 *p_render_data,
 		}
 		// Render directional shadows.
 		for (uint32_t i = 0; i < directional_shadows.size(); i++) {
-			_render_shadow_pass(p_render_data->render_shadows[directional_shadows[i]].light, p_render_data->shadow_atlas, p_render_data->render_shadows[directional_shadows[i]].pass, p_render_data->render_shadows[directional_shadows[i]].instances, lod_distance_multiplier, p_render_data->screen_mesh_lod_threshold, p_render_data->render_info, p_viewport_size, p_render_data->cam_transform);
+			_render_shadow_pass(p_render_data->render_shadows[directional_shadows[i]].light, p_render_data->shadow_atlas, p_render_data->render_shadows[directional_shadows[i]].pass, p_render_data->render_shadows[directional_shadows[i]].instances, lod_distance_multiplier, p_render_data->screen_mesh_lod_threshold, p_render_data->render_info, p_viewport_size, p_render_data->cam_transform, &p_render_data->render_shadows[directional_shadows[i]].caster_planes);
 		}
 		// Render positional shadows (Spotlight, Arealight, and Omnilight with dual-paraboloid).
 		for (uint32_t i = 0; i < shadows.size(); i++) {
@@ -2194,7 +2325,7 @@ void RasterizerSceneGLES3::_render_shadows(const RenderDataGLES3 *p_render_data,
 	}
 }
 
-void RasterizerSceneGLES3::_render_shadow_pass(RID p_light, RID p_shadow_atlas, int p_pass, const PagedArray<RenderGeometryInstance *> &p_instances, float p_lod_distance_multiplier, float p_screen_mesh_lod_threshold, RenderingServerTypes::RenderInfo *p_render_info, const Size2i &p_viewport_size, const Transform3D &p_main_cam_transform) {
+void RasterizerSceneGLES3::_render_shadow_pass(RID p_light, RID p_shadow_atlas, int p_pass, const PagedArray<RenderGeometryInstance *> &p_instances, float p_lod_distance_multiplier, float p_screen_mesh_lod_threshold, RenderingServerTypes::RenderInfo *p_render_info, const Size2i &p_viewport_size, const Transform3D &p_main_cam_transform, const LocalVector<Plane> *p_caster_planes) {
 	GLES3::LightStorage *light_storage = GLES3::LightStorage::get_singleton();
 
 	ERR_FAIL_COND(!light_storage->owns_light_instance(p_light));
@@ -2333,6 +2464,7 @@ void RasterizerSceneGLES3::_render_shadow_pass(RID p_light, RID p_shadow_atlas, 
 	render_data.z_near = 0.0;
 	render_data.lod_distance_multiplier = p_lod_distance_multiplier;
 	render_data.main_cam_transform = p_main_cam_transform;
+	render_data.caster_planes = p_caster_planes;
 
 	render_data.instances = &p_instances;
 	render_data.render_info = p_render_info;
@@ -3501,10 +3633,12 @@ void RasterizerSceneGLES3::_render_list_template(RenderListParameters *p_params,
 				if (!mesh_storage->multimesh_get_instance_bones(inst->data->base, instance_bones_texture, prev_instance_bones_texture, instance_bone_count)) {
 					break; // Not written yet.
 				}
-				if (reinterpret_cast<const GLES3::Mesh::Surface *>(mesh_surface)->format & RSE::ARRAY_FORMAT_BONES) {
-					vertex_input_mask |= RSE::ARRAY_FORMAT_BONES | RSE::ARRAY_FORMAT_WEIGHTS;
-				} else {
-					instance_bone_count = 0; // Not skinned.
+				if (!(reinterpret_cast<const GLES3::Mesh::Surface *>(mesh_surface)->format & RSE::ARRAY_FORMAT_BONES)) {
+					break; // Not skinned: nothing places it, as in the other renderers.
+				}
+				vertex_input_mask |= RSE::ARRAY_FORMAT_BONES | RSE::ARRAY_FORMAT_WEIGHTS;
+				if (mesh_storage->multimesh_get_animation(inst->data->base)->speed != 0.0f) {
+					should_request_redraw = true; // In low processor mode, as a shader that uses TIME.
 				}
 			}
 
@@ -3973,7 +4107,38 @@ void RasterizerSceneGLES3::_render_list_template(RenderListParameters *p_params,
 				}
 			}
 
-			if (inst->instance_count > 0) {
+			if (instance_bone_count > 0) {
+				// An animated MultiMesh: its visible instances (_cull_crowd()), a draw per LOD.
+				glEnableVertexAttribArray(12);
+				glVertexAttribDivisor(12, 1);
+				glEnableVertexAttribArray(15);
+				glVertexAttribDivisor(15, 1);
+				for (uint32_t b = 0; b < surf->crowd_band_count; b++) {
+					const CrowdBand &band = crowd.bands[surf->crowd_band_first + b];
+					// OpenGL ES 3.0 has no base instance: the attributes start at the band's first.
+					const size_t first = size_t(band.first) * sizeof(CrowdInstance);
+					glBindBuffer(GL_ARRAY_BUFFER, crowd.buffer);
+					glVertexAttribIPointer(12, 1, GL_UNSIGNED_INT, sizeof(CrowdInstance), CAST_INT_TO_UCHAR_PTR(first));
+					glVertexAttribIPointer(15, 4, GL_UNSIGNED_INT, sizeof(CrowdInstance), CAST_INT_TO_UCHAR_PTR(first + sizeof(uint32_t)));
+					if (use_wireframe) {
+						glDrawElementsInstanced(GL_LINES, count, GL_UNSIGNED_INT, nullptr, band.count);
+					} else if (use_index_buffer) {
+						const GLuint band_index_array = mesh_storage->mesh_surface_get_index_buffer(mesh_surface, band.lod);
+						if (prev_index_array_gl != band_index_array) {
+							glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, band_index_array);
+							prev_index_array_gl = band_index_array;
+						}
+						glDrawElementsInstanced(primitive_gl, band.index_count, mesh_storage->mesh_surface_get_index_type(mesh_surface), nullptr, band.count);
+					} else {
+						glDrawArraysInstanced(primitive_gl, 0, count, band.count);
+					}
+					if constexpr (p_pass_mode != PASS_MODE_DEPTH && p_pass_mode != PASS_MODE_MOTION_VECTORS) {
+						if (b > 0 && p_render_data->render_info) {
+							p_render_data->render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_VISIBLE][RSE::VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME]++;
+						}
+					}
+				}
+			} else if (inst->instance_count > 0) {
 				// Using MultiMesh or Particles.
 				// Bind instance buffers.
 
@@ -4806,6 +4971,10 @@ RasterizerSceneGLES3::~RasterizerSceneGLES3() {
 	}
 	if (ltc.lut2_texture.is_valid()) {
 		RS::get_singleton()->free_rid(ltc.lut2_texture);
+	}
+
+	if (crowd.buffer != 0) {
+		glDeleteBuffers(1, &crowd.buffer);
 	}
 
 	GLES3::Utilities::get_singleton()->buffer_free_data(scene_state.directional_light_buffer);

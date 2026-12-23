@@ -5,3 +5,6 @@
 ### Fixed
 
 - `BakedBoneAnimation.bake()` follows clips that move the skeleton's node, and works outside the scene tree.
+- Animated crowds: a bake with one bone no longer draws every figure in the same place on Forward+ and Mobile, and meshes with eight bone weights keep their shape.
+- Animated crowds keep playing in low processor mode.
+- `BakedBoneAnimation.bake()`: a clip without a track for a bone no longer takes that bone from the clip before it.

@@ -495,6 +495,12 @@ void MultiMesh::apply_root_motion(double p_from, double p_to) {
 	}
 }
 
+void MultiMesh::_validate_property(PropertyInfo &p_property) const {
+	if (p_property.name == "buffer" && baked_animation.is_valid()) {
+		p_property.usage &= ~PROPERTY_USAGE_STORAGE; // The animation pass writes the records: animated_instances_buffer is what counts.
+	}
+}
+
 void MultiMesh::set_animated_instances_buffer(const PackedFloat32Array &p_buffer) {
 	ERR_FAIL_COND_MSG(p_buffer.size() % 24 != 0, "Animated instances hold 24 floats each.");
 	animated_instances = p_buffer;

@@ -11,13 +11,15 @@ mode_default =
 
 // Baked bone animation for MultiMesh crowds on Compatibility (docs/ideas/mobile-animated-crowds.md): one point per bone
 // of every animated instance, captured with transform feedback. The same sampling as renderer_rd's
-// multimesh_animation.glsl, but it writes the bone's skin matrix alone: the scene shader reads it from a texture and
-// places it with the instance's own transform.
+// multimesh_animation.glsl, with two clips carried by the instance instead of a clip table.
 
 // Per instance.
-layout(location = 0) in highp vec4 clip_a; // First frame, frame count, seconds, loops (> 0) or holds its last frame (0).
-layout(location = 1) in highp vec4 clip_b; // The clip it blends to.
-layout(location = 2) in highp vec4 playback; // Blend weight, rate, offset (seconds).
+layout(location = 0) in highp vec4 place_0; // Rows of the placement.
+layout(location = 1) in highp vec4 place_1;
+layout(location = 2) in highp vec4 place_2;
+layout(location = 3) in highp vec4 clip_a; // First frame, frame count, seconds, loops (> 0) or holds its last frame (0).
+layout(location = 4) in highp vec4 clip_b; // The clip it blends to.
+layout(location = 5) in highp vec4 playback; // Blend weight, rate, offset (seconds).
 
 /* clang-format on */
 out highp vec4 out_row_0; //tfb:
@@ -84,9 +86,10 @@ void main() {
 		s1 = mix(s1, t1, playback.x);
 		s2 = mix(s2, t2, playback.x);
 	}
-	out_row_0 = s0;
-	out_row_1 = s1;
-	out_row_2 = s2;
+	// Placement * skin.
+	out_row_0 = place_0.x * s0 + place_0.y * s1 + place_0.z * s2 + vec4(0.0, 0.0, 0.0, place_0.w);
+	out_row_1 = place_1.x * s0 + place_1.y * s1 + place_1.z * s2 + vec4(0.0, 0.0, 0.0, place_1.w);
+	out_row_2 = place_2.x * s0 + place_2.y * s1 + place_2.z * s2 + vec4(0.0, 0.0, 0.0, place_2.w);
 }
 
 /* clang-format off */

@@ -173,6 +173,39 @@ Error BakedBoneAnimation::bake(MeshInstance3D *p_mesh_instance, AnimationPlayer 
 	for (const String &clip_name : p_clips) {
 		ERR_FAIL_COND_V_MSG(!p_player->has_animation(clip_name), ERR_INVALID_PARAMETER, vformat("The AnimationPlayer has no animation \"%s\".", clip_name));
 	}
+	// The scene's pose, which every clip starts from: one that has no track for a bone leaves it there, and must not find
+	// it where the clip before left it.
+	struct BonePose {
+		Vector3 position;
+		Quaternion rotation;
+		Vector3 scale;
+	};
+	LocalVector<BonePose> bone_poses;
+	for (int i = 0; i < skeleton->get_bone_count(); i++) {
+		bone_poses.push_back({ skeleton->get_bone_pose_position(i), skeleton->get_bone_pose_rotation(i), skeleton->get_bone_pose_scale(i) });
+	}
+	AHashMap<Node3D *, Transform3D> node_poses;
+	if (Node *player_root = p_player->get_node_or_null(p_player->get_root_node())) {
+		for (const String &clip_name : p_clips) {
+			Ref<Animation> anim = p_player->get_animation(clip_name);
+			for (int t = 0; t < anim->get_track_count(); t++) {
+				Node3D *node = Object::cast_to<Node3D>(player_root->get_node_or_null(NodePath(anim->track_get_path(t).get_names(), anim->track_get_path(t).is_absolute())));
+				if (node) {
+					node_poses.insert(node, node->get_transform());
+				}
+			}
+		}
+	}
+	const auto restore_pose = [&]() {
+		for (int i = 0; i < (int)bone_poses.size(); i++) {
+			skeleton->set_bone_pose_position(i, bone_poses[i].position);
+			skeleton->set_bone_pose_rotation(i, bone_poses[i].rotation);
+			skeleton->set_bone_pose_scale(i, bone_poses[i].scale);
+		}
+		for (const KeyValue<Node3D *, Transform3D> &E : node_poses) {
+			E.key->set_transform(E.value);
+		}
+	};
 	// An inactive player ignores seeks: it runs for the bake, then goes back to what it was doing.
 	const bool was_active = p_player->is_active();
 	const bool was_playing = p_player->is_playing();
@@ -199,16 +232,16 @@ Error BakedBoneAnimation::bake(MeshInstance3D *p_mesh_instance, AnimationPlayer 
 		const double step = length > 0.0 ? length / spans : 0.0;
 		// No blend from the clip before: seeks advance no time, so a blend would stay in every frame.
 		p_player->stop();
+		restore_pose();
 		p_player->play(clip_name, 0.0);
 		const int root_position_track = root_node ? anim->find_track(root_path, Animation::TYPE_POSITION_3D) : -1;
 		const int root_rotation_track = root_node ? anim->find_track(root_path, Animation::TYPE_ROTATION_3D) : -1;
 		// With root motion, one step more: the end of the clip, which a looping clip's frames leave out.
 		for (int f = 0; f < count + (root_node ? 1 : 0); f++) {
 			const double time = step * (pingpong && f > spans ? spans * 2 - f : MIN(f, spans));
-			if (f < count) {
-				p_player->seek(time, true, true); // Poses only: no method calls or audio.
-				skeleton->force_update_all_bone_transforms();
-			}
+			// Poses only: no method calls or audio. A looping clip seeked to its very end would wrap to its start.
+			p_player->seek(f == count && loop && !pingpong ? length * (1.0 - 1e-6) : time, true, true);
+			skeleton->force_update_all_bone_transforms();
 			if (root_node) {
 				_append_root_frame(new_root_motion, anim, root_position_track, root_rotation_track, time, p_mesh_instance, root_node, root_bone);
 			}
@@ -246,6 +279,7 @@ Error BakedBoneAnimation::bake(MeshInstance3D *p_mesh_instance, AnimationPlayer 
 		frame_count += count;
 	}
 	p_player->stop();
+	restore_pose();
 	if (was_playing) {
 		p_player->play(previous, 0.0, previous_speed);
 		p_player->seek(previous_position, true, true);

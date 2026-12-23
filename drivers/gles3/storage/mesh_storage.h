@@ -222,8 +222,9 @@ struct MultiMesh {
 	RendererMeshStorage::MultiMeshInterpolator interpolator;
 
 	// Baked bone animation (docs/ideas/mobile-animated-crowds.md): draws its own instances, one per animated instance,
-	// skinned from the bones texture. The MultiMesh's own records (instances x bones) only take the feedback pass's
-	// output on its way to that texture.
+	// skinned and placed from the bones texture. The scene renderer culls them and picks their LOD one by one, from what
+	// is kept here on the CPU. The MultiMesh's own records (instances x bones) only take the feedback pass's output on
+	// its way to that texture.
 	struct BakedAnimation {
 		int bone_count = 0;
 		Vector<float> clips; // 4 floats each: first frame, frame count, frames per second, loop.
@@ -232,14 +233,16 @@ struct MultiMesh {
 
 		Vector<float> instances; // As set: a new bake places its clips in them again.
 		uint32_t instance_count = 0;
-		// Placement (12 floats), color and custom data as half floats (4), both clips (8), playback (4).
-		GLuint instance_buffer[2] = { 0, 0 }; // The second only with motion vectors.
-		uint32_t instance_buffer_count[2] = { 0, 0 };
-		int instance_current = 0;
-		uint64_t instances_change = 0;
+		GLuint instance_buffer = 0; // Of the feedback pass: placement (12 floats), both clips (8), playback (4).
+		uint32_t instance_buffer_count = 0;
+		// Per instance, for the draw's list of visible ones.
+		LocalVector<AABB> instance_aabbs; // Every baked pose, in the MultiMesh's space.
+		LocalVector<float> instance_scales; // The placement's largest; 0 draws nothing.
+		LocalVector<uint32_t> instance_colors; // Color and custom data as half floats, 4 each.
+		AABB aabb;
 
 		GLuint vertex_array = 0; // Of the feedback pass.
-		GLuint bones_texture[2] = { 0, 0 }; // As instance_buffer.
+		GLuint bones_texture[2] = { 0, 0 }; // The second only with motion vectors: the last frame's.
 		uint32_t bones_capacity[2] = { 0, 0 }; // Texture rows.
 		int bones_current = 0;
 		uint64_t bones_change = 0; // Frame of the last write; 0: none to keep.
@@ -250,7 +253,7 @@ struct MultiMesh {
 		bool started = false; // The clock moves from the first frame drawn.
 		bool written = false;
 	};
-	static constexpr uint32_t ANIMATED_INSTANCE_STRIDE = 28; // Floats.
+	static constexpr uint32_t ANIMATED_INSTANCE_STRIDE = 24; // Floats.
 	static constexpr uint32_t BONES_PER_TEXTURE_ROW = 682; // Three texels each, in the 2048 every device has.
 	BakedAnimation *animation = nullptr;
 
@@ -633,6 +636,12 @@ public:
 		return multimesh && multimesh->animation;
 	}
 
+	// Null for a MultiMesh without one.
+	_FORCE_INLINE_ const MultiMesh::BakedAnimation *multimesh_get_animation(RID p_multimesh) const {
+		MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+		return multimesh ? multimesh->animation : nullptr;
+	}
+
 	// The bones textures the scene shader skins from; false while there is nothing to draw.
 	bool multimesh_get_instance_bones(RID p_multimesh, GLuint &r_texture, GLuint &r_prev_texture, int &r_bone_count) const;
 
@@ -672,32 +681,23 @@ public:
 	_FORCE_INLINE_ GLuint multimesh_get_gl_buffer(RID p_multimesh) const {
 		MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 		ERR_FAIL_NULL_V(multimesh, 0);
-		if (multimesh->animation) {
-			return multimesh->animation->instance_buffer[multimesh->animation->instance_current];
-		}
 		return multimesh->buffer[multimesh->current_buffer];
 	}
 
 	_FORCE_INLINE_ GLuint multimesh_get_prev_gl_buffer(RID p_multimesh) const {
 		MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
-		if (multimesh->animation) {
-			// The buffer before this frame's change, while it holds the same instances.
-			const MultiMesh::BakedAnimation *a = multimesh->animation;
-			const int prev = a->instance_current ^ 1;
-			return a->instance_buffer[prev] != 0 && a->instance_buffer_count[prev] == a->instance_count ? a->instance_buffer[prev] : a->instance_buffer[a->instance_current];
-		}
 		return multimesh->buffer[multimesh->prev_buffer];
 	}
 
 	_FORCE_INLINE_ uint64_t multimesh_get_last_change(RID p_multimesh) const {
 		MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
-		return multimesh->animation ? multimesh->animation->instances_change : multimesh->last_change;
+		return multimesh->last_change;
 	}
 
 	_FORCE_INLINE_ uint32_t multimesh_get_stride(RID p_multimesh) const {
 		MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 		ERR_FAIL_NULL_V(multimesh, 0);
-		return multimesh->animation ? MultiMesh::ANIMATED_INSTANCE_STRIDE : multimesh->stride_cache;
+		return multimesh->stride_cache;
 	}
 
 	_FORCE_INLINE_ uint32_t multimesh_get_color_offset(RID p_multimesh) const {

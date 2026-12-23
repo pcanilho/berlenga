@@ -177,6 +177,43 @@ TEST_CASE("[SceneTree][BakedBoneAnimation] Root motion adds up over steps, loops
 	CHECK(is_close(baked->get_root_motion_delta(1, 0.3, 2.3), Transform3D())); // A ping-pong cycle ends where it began.
 }
 
+TEST_CASE("[SceneTree][BakedBoneAnimation] A clip keeps nothing of the one before") {
+	Rig rig;
+	// Imported clips have no track for a bone that stays at rest: here the leg, which "walk" swings.
+	Ref<Animation> still = Rig::make_clip(Animation::LOOP_LINEAR, 1.0, 0.0f, 0.0f);
+	still->remove_track(2);
+	rig.player->get_animation_library("")->add_animation("still", still);
+	const Transform3D leg = rig.skeleton->get_bone_pose(1);
+	rig.clips = { "still" };
+	Ref<BakedBoneAnimation> alone = rig.bake(false);
+	rig.clips = { "stop", "still" };
+	Ref<BakedBoneAnimation> after = rig.bake(false);
+	const int first = after->get_clips()[4];
+	for (int f = 0; f < alone->get_frame_count(); f++) {
+		CHECK(is_close(skin_matrix(alone, f, 1), skin_matrix(after, first + f, 1)));
+	}
+	CHECK(is_close(rig.skeleton->get_bone_pose(1), leg)); // Left as it was found.
+}
+
+TEST_CASE("[SceneTree][BakedBoneAnimation] Root motion under a moving parent") {
+	Rig rig;
+	// The clip moves the skeleton's node too, which carries the root bone.
+	Ref<Animation> walk = rig.player->get_animation("walk");
+	const int node = walk->add_track(Animation::TYPE_POSITION_3D);
+	walk->track_set_path(node, NodePath("Skeleton3D"));
+	const int turn = walk->add_track(Animation::TYPE_ROTATION_3D);
+	walk->track_set_path(turn, NodePath("Skeleton3D"));
+	for (int k = 0; k <= 1; k++) {
+		walk->position_track_insert_key(node, k, Vector3(1 + k, 0, 2));
+		walk->rotation_track_insert_key(turn, k, Quaternion(Vector3(0, 1, 0), 0.7f + k));
+	}
+	rig.clips = { "walk" };
+	Ref<BakedBoneAnimation> looping = rig.bake(true);
+	walk->set_loop_mode(Animation::LOOP_NONE); // Its last frame is the clip's end, posed there.
+	Ref<BakedBoneAnimation> held = rig.bake(true);
+	CHECK(is_close(looping->get_root_motion_delta(0, 0.0, 1.0), held->get_root_motion_delta(0, 0.0, 1.0)));
+}
+
 TEST_CASE("[SceneTree][MultiMesh] Root motion of animated instances") {
 	Rig rig;
 	Ref<BakedBoneAnimation> baked = rig.bake(true);

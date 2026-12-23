@@ -38,6 +38,7 @@
 #include "core/object/script_language.h"
 #include "editor/editor_interface.h"
 #include "editor/editor_node.h"
+#include "editor/file_system/editor_file_system.h"
 #include "editor/import/3d/scene_import_settings.h"
 #include "editor/settings/editor_settings.h"
 #include "scene/3d/importer_mesh_instance_3d.h"
@@ -1600,6 +1601,10 @@ Node *ResourceImporterScene::_post_fix_node(Node *p_node, Node *p_root, HashMap<
 		}
 	}
 
+	if (Object::cast_to<ImporterMeshInstance3D>(p_node) && bool(node_settings.get("crowd_animation/bake", false))) {
+		p_node->set_meta(CROWD_ANIMATION_META, node_settings); // Baked once the scene is complete and saved.
+	}
+
 	if (Object::cast_to<ImporterMeshInstance3D>(p_node)) {
 		ImporterMeshInstance3D *mi = Object::cast_to<ImporterMeshInstance3D>(p_node);
 
@@ -1859,10 +1864,6 @@ Node *ResourceImporterScene::_post_fix_node(Node *p_node, Node *p_root, HashMap<
 
 	if (Object::cast_to<ImporterMeshInstance3D>(p_node)) {
 		ImporterMeshInstance3D *mi = Object::cast_to<ImporterMeshInstance3D>(p_node);
-
-		if (bool(node_settings.get("crowd_animation/bake", false))) {
-			mi->set_meta(CROWD_ANIMATION_META, node_settings); // Baked once the scene is complete and saved.
-		}
 
 		if (node_settings.has("mesh_instance/layers")) {
 			mi->set_layer_mask(node_settings["mesh_instance/layers"]);
@@ -2241,7 +2242,7 @@ void ResourceImporterScene::get_internal_import_options(InternalImportCategory p
 			r_options->push_back(ImportOption(PropertyInfo(Variant::BOOL, "crowd_animation/bake", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_DEFAULT | PROPERTY_USAGE_UPDATE_ALL_IF_MODIFIED), false));
 			r_options->push_back(ImportOption(PropertyInfo(Variant::STRING, "crowd_animation/save_path", PROPERTY_HINT_SAVE_FILE, "*.res,*.tres"), ""));
 			r_options->push_back(ImportOption(PropertyInfo(Variant::STRING, "crowd_animation/fallback_path", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NO_EDITOR), ""));
-			r_options->push_back(ImportOption(PropertyInfo(Variant::OBJECT, "crowd_animation/animation_library", PROPERTY_HINT_RESOURCE_TYPE, AnimationLibrary::get_class_static()), Variant()));
+			r_options->push_back(ImportOption(PropertyInfo(Variant::STRING, "crowd_animation/animation_library", PROPERTY_HINT_FILE, "*.res,*.tres,*.glb,*.gltf,*.fbx,*.blend,*.dae"), ""));
 			r_options->push_back(ImportOption(PropertyInfo(Variant::PACKED_STRING_ARRAY, "crowd_animation/animations"), PackedStringArray()));
 			r_options->push_back(ImportOption(PropertyInfo(Variant::FLOAT, "crowd_animation/fps", PROPERTY_HINT_RANGE, "1,120,1"), 30.0f));
 			r_options->push_back(ImportOption(PropertyInfo(Variant::STRING, "crowd_animation/root_motion_track"), ""));
@@ -3177,13 +3178,23 @@ void ResourceImporterScene::_take_crowd_animations(Node *p_node, LocalVector<Pai
 
 // Bakes the animations of a skinned mesh for MultiMesh crowds (BakedBoneAnimation) into a file of its own. Poses the
 // scene, so it runs after the scene is saved.
-Error ResourceImporterScene::_save_crowd_animation(Node *p_scene, MeshInstance3D *p_mesh_instance, const Dictionary &p_settings) {
+Error ResourceImporterScene::_save_crowd_animation(const String &p_source_file, Node *p_scene, MeshInstance3D *p_mesh_instance, const Dictionary &p_settings) {
 	const String save_path = p_settings["crowd_animation/save_path"];
 	const String res_path = ResourceUID::ensure_path(save_path);
 	ERR_FAIL_COND_V_MSG(!res_path.is_resource_file(), ERR_FILE_BAD_PATH, vformat("The crowd animation of \"%s\" needs a save path (*.res or *.tres).", p_mesh_instance->get_name()));
 
 	AnimationPlayer *player = nullptr;
-	Ref<AnimationLibrary> library = p_settings["crowd_animation/animation_library"];
+	// A path, not a resource: in a project not imported yet, the library's own file may come after this one.
+	Ref<AnimationLibrary> library;
+	const String library_path = ResourceUID::ensure_path(p_settings["crowd_animation/animation_library"]);
+	if (!library_path.is_empty()) {
+		ERR_FAIL_COND_V_MSG(library_path == p_source_file, ERR_CYCLIC_LINK, vformat("The crowd animation of \"%s\" takes its library from its own file: leave the library empty.", p_mesh_instance->get_name()));
+		if (FileAccess::exists(library_path + ".import") && !FileAccess::exists(ResourceFormatImporter::get_singleton()->get_internal_resource_path(library_path))) {
+			EditorFileSystem::get_singleton()->reimport_append(library_path, HashMap<StringName, Variant>(), String(), Variant());
+		}
+		library = ResourceLoader::load(library_path, "AnimationLibrary", ResourceFormatLoader::CACHE_MODE_IGNORE);
+		ERR_FAIL_COND_V_MSG(library.is_null(), ERR_FILE_CANT_OPEN, vformat("The crowd animation of \"%s\" can't load the animation library \"%s\" (a 3D file must be imported as one).", p_mesh_instance->get_name(), library_path));
+	}
 	if (library.is_valid()) {
 		player = memnew(AnimationPlayer);
 		p_scene->add_child(player);
@@ -3222,6 +3233,7 @@ Error ResourceImporterScene::_save_crowd_animation(Node *p_scene, MeshInstance3D
 	ERR_FAIL_COND_V_MSG(err != OK, err, vformat("Saving the crowd animation to \"%s\" failed.", res_path));
 	if (save_path.begins_with("uid://")) {
 		ResourceSaver::set_uid(res_path, ResourceUID::get_singleton()->text_to_id(save_path));
+		EditorFileSystem::get_singleton()->update_file(res_path); // It noted the file with the id it was first saved with.
 	}
 	return OK;
 }
@@ -3554,7 +3566,7 @@ Error ResourceImporterScene::import(ResourceUID::ID p_source_id, const String &p
 		EditorInterface::get_singleton()->make_scene_preview(p_source_file, scene, 1024);
 		for (const Pair<ObjectID, Dictionary> &E : crowd_animations) {
 			MeshInstance3D *mesh_instance = ObjectDB::get_instance<MeshInstance3D>(E.first); // An import script may have removed it.
-			if (mesh_instance && _save_crowd_animation(scene, mesh_instance, E.second) != OK) {
+			if (mesh_instance && _save_crowd_animation(p_source_file, scene, mesh_instance, E.second) != OK) {
 				EditorNode::add_io_error(vformat(TTR("Couldn't bake the crowd animation of \"%s\" (see the output for why)."), mesh_instance->get_name()));
 			}
 		}

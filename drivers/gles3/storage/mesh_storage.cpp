@@ -2329,7 +2329,8 @@ void MeshStorage::_update_dirty_multimesh(MultiMesh *p_multimesh, bool p_uses_mo
 
 		if (p_multimesh->aabb_dirty && p_multimesh->mesh.is_valid()) {
 			p_multimesh->aabb_dirty = false;
-			if (p_multimesh->custom_aabb == AABB()) {
+			// An animated MultiMesh's records hold no placements: _update_animated_multimeshes() keeps its bounds.
+			if (p_multimesh->custom_aabb == AABB() && p_multimesh->animation == nullptr) {
 				_multimesh_re_create_aabb(p_multimesh, data, visible_instances);
 				p_multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
 			}
@@ -2338,7 +2339,7 @@ void MeshStorage::_update_dirty_multimesh(MultiMesh *p_multimesh, bool p_uses_mo
 }
 
 // Baked bone animation (docs/ideas/mobile-animated-crowds.md). OpenGL ES 3.0 has no compute or storage buffers: a
-// transform feedback pass writes the skin matrix of every bone of every instance (as Skeleton3D and particles are
+// transform feedback pass writes the placed skin matrix of every bone of every instance (as Skeleton3D and particles are
 // processed here), which a buffer to texture copy hands to the scene's vertex shader. Both stay on the GPU.
 
 void MeshStorage::_multimesh_free_animation(MultiMesh *multimesh) {
@@ -2349,10 +2350,10 @@ void MeshStorage::_multimesh_free_animation(MultiMesh *multimesh) {
 	if (a->frames_texture != 0) {
 		GLES3::Utilities::get_singleton()->texture_free_data(a->frames_texture);
 	}
+	if (a->instance_buffer != 0) {
+		GLES3::Utilities::get_singleton()->buffer_free_data(a->instance_buffer);
+	}
 	for (int i = 0; i < 2; i++) {
-		if (a->instance_buffer[i] != 0) {
-			GLES3::Utilities::get_singleton()->buffer_free_data(a->instance_buffer[i]);
-		}
 		if (a->bones_texture[i] != 0) {
 			GLES3::Utilities::get_singleton()->texture_free_data(a->bones_texture[i]);
 		}
@@ -2386,6 +2387,14 @@ void MeshStorage::multimesh_set_baked_animation(RID p_multimesh, int p_bone_coun
 	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 	ERR_FAIL_NULL(multimesh);
 	if (p_bone_count <= 0 || p_frames.is_empty() || p_clips.is_empty()) {
+		if (multimesh->animation != nullptr && multimesh->buffer[0] != 0) {
+			// The records hold the feedback pass's matrices, not instances: empty until they are set again.
+			Vector<float> empty;
+			empty.resize_initialized(multimesh->instances * multimesh->stride_cache);
+			glBindBuffer(GL_ARRAY_BUFFER, multimesh->buffer[0]);
+			glBufferSubData(GL_ARRAY_BUFFER, 0, empty.size() * sizeof(float), empty.ptr());
+			glBindBuffer(GL_ARRAY_BUFFER, 0);
+		}
 		_multimesh_free_animation(multimesh);
 		animated_multimeshes.erase(p_multimesh);
 		multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MULTIMESH);
@@ -2441,7 +2450,10 @@ void MeshStorage::multimesh_set_animated_instances(RID p_multimesh, const Vector
 
 	LocalVector<float> data;
 	data.resize(count * MultiMesh::ANIMATED_INSTANCE_STRIDE);
-	AABB aabb;
+	a->instance_aabbs.resize(count);
+	a->instance_scales.resize(count);
+	a->instance_colors.resize(count * 4);
+	a->aabb = AABB();
 	for (uint32_t i = 0; i < count; i++) {
 		const float *r = p_instances.ptr() + i * 24;
 		float *w = data.ptr() + i * MultiMesh::ANIMATED_INSTANCE_STRIDE;
@@ -2450,7 +2462,7 @@ void MeshStorage::multimesh_set_animated_instances(RID p_multimesh, const Vector
 		for (int j = 0; j < 8; j++) {
 			halves[j] = Math::make_half_float(r[12 + j]);
 		}
-		memcpy(w + 12, halves, sizeof(halves));
+		memcpy(a->instance_colors.ptr() + i * 4, halves, sizeof(halves));
 
 		// The pass has no clip table to look in: each instance carries both its clips.
 		const uint32_t packed_clips = uint32_t(MAX(r[20], 0.0f));
@@ -2458,16 +2470,16 @@ void MeshStorage::multimesh_set_animated_instances(RID p_multimesh, const Vector
 		const int clip_b = MIN(int(packed_clips >> 12), clip_count - 1);
 		for (int j = 0; j < 2; j++) {
 			const float *c = a->clips.ptr() + (j == 0 ? clip_a : clip_b) * 4;
-			float *cw = w + 16 + j * 4;
+			float *cw = w + 12 + j * 4;
 			cw[0] = c[0];
 			cw[1] = c[1];
 			cw[2] = MAX((c[3] > 0.5f ? c[1] : MAX(c[1] - 1.0f, 1.0f)) / c[2], 1e-6f); // Seconds.
 			cw[3] = c[3] > 0.5f ? 1.0f : 0.0f;
 		}
-		w[24] = clip_a != clip_b ? CLAMP(r[21], 0.0f, 1.0f) : 0.0f;
-		w[25] = r[22];
-		w[26] = r[23];
-		w[27] = 0.0f;
+		w[20] = clip_a != clip_b ? CLAMP(r[21], 0.0f, 1.0f) : 0.0f;
+		w[21] = r[22];
+		w[22] = r[23];
+		w[23] = 0.0f;
 
 		// Culling bounds: every instance's placement of every baked pose.
 		Transform3D t;
@@ -2476,37 +2488,32 @@ void MeshStorage::multimesh_set_animated_instances(RID p_multimesh, const Vector
 		t.basis.rows[2] = Vector3(r[8], r[9], r[10]);
 		t.origin = Vector3(r[3], r[7], r[11]);
 		const AABB box = t.xform(a->bounds);
+		a->instance_aabbs[i] = box;
+		a->instance_scales[i] = Math::sqrt(MAX(MAX(t.basis.get_column(0).length_squared(), t.basis.get_column(1).length_squared()), t.basis.get_column(2).length_squared()));
 		if (i == 0) {
-			aabb = box;
+			a->aabb = box;
 		} else {
-			aabb.merge_with(box);
+			a->aabb.merge_with(box);
 		}
 	}
 
-	const uint64_t frame = RSG::rasterizer->get_frame_number();
-	const bool uses_motion_vectors = RSG::viewport->get_num_viewports_with_motion_vectors() > 0;
-	if (uses_motion_vectors && a->instances_change != frame && a->instance_buffer[a->instance_current] != 0) {
-		a->instance_current ^= 1; // The other buffer keeps the last frame's placements.
-	}
-	const int current = a->instance_current;
 	if (count > 0) {
 		const uint32_t size = data.size() * sizeof(float);
-		if (a->instance_buffer[current] != 0 && a->instance_buffer_count[current] != count) {
-			GLES3::Utilities::get_singleton()->buffer_free_data(a->instance_buffer[current]);
-			a->instance_buffer[current] = 0;
+		if (a->instance_buffer != 0 && a->instance_buffer_count != count) {
+			GLES3::Utilities::get_singleton()->buffer_free_data(a->instance_buffer);
+			a->instance_buffer = 0;
 		}
-		if (a->instance_buffer[current] == 0) {
-			glGenBuffers(1, &a->instance_buffer[current]);
-			glBindBuffer(GL_ARRAY_BUFFER, a->instance_buffer[current]);
-			GLES3::Utilities::get_singleton()->buffer_allocate_data(GL_ARRAY_BUFFER, a->instance_buffer[current], size, data.ptr(), GL_DYNAMIC_DRAW, "MultiMesh animated instances");
+		if (a->instance_buffer == 0) {
+			glGenBuffers(1, &a->instance_buffer);
+			glBindBuffer(GL_ARRAY_BUFFER, a->instance_buffer);
+			GLES3::Utilities::get_singleton()->buffer_allocate_data(GL_ARRAY_BUFFER, a->instance_buffer, size, data.ptr(), GL_DYNAMIC_DRAW, "MultiMesh animated instances");
 		} else {
-			glBindBuffer(GL_ARRAY_BUFFER, a->instance_buffer[current]);
+			glBindBuffer(GL_ARRAY_BUFFER, a->instance_buffer);
 			glBufferData(GL_ARRAY_BUFFER, size, data.ptr(), GL_DYNAMIC_DRAW); // Orphans the one a frame in flight reads.
 		}
 		glBindBuffer(GL_ARRAY_BUFFER, 0);
-		a->instance_buffer_count[current] = count;
+		a->instance_buffer_count = count;
 	}
-	a->instances_change = frame;
 	a->written = false;
 	if (a->instance_count != count) {
 		a->instance_count = count;
@@ -2514,7 +2521,7 @@ void MeshStorage::multimesh_set_animated_instances(RID p_multimesh, const Vector
 		multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MULTIMESH_VISIBLE_INSTANCES);
 	}
 	if (multimesh->custom_aabb == AABB()) {
-		multimesh->aabb = aabb;
+		multimesh->aabb = a->aabb;
 		multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
 	}
 }
@@ -2575,6 +2582,10 @@ void MeshStorage::_update_animated_multimeshes() {
 			continue;
 		}
 		MultiMesh::BakedAnimation *a = multimesh->animation;
+		if (multimesh->custom_aabb == AABB() && multimesh->aabb != a->aabb) {
+			multimesh->aabb = a->aabb; // Allocated again, or its custom box taken off, after the instances were set.
+			multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
+		}
 		if (a->started && a->speed != 0.0f) {
 			a->time += delta * double(a->speed);
 			a->written = false;
@@ -2608,10 +2619,10 @@ void MeshStorage::_update_animated_multimeshes() {
 			glGenVertexArrays(1, &a->vertex_array);
 		}
 		glBindVertexArray(a->vertex_array);
-		glBindBuffer(GL_ARRAY_BUFFER, a->instance_buffer[a->instance_current]);
-		for (int i = 0; i < 3; i++) {
+		glBindBuffer(GL_ARRAY_BUFFER, a->instance_buffer);
+		for (int i = 0; i < 6; i++) {
 			glEnableVertexAttribArray(i);
-			glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, MultiMesh::ANIMATED_INSTANCE_STRIDE * sizeof(float), CAST_INT_TO_UCHAR_PTR((16 + i * 4) * sizeof(float)));
+			glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, MultiMesh::ANIMATED_INSTANCE_STRIDE * sizeof(float), CAST_INT_TO_UCHAR_PTR(i * 4 * sizeof(float)));
 			glVertexAttribDivisor(i, 1);
 		}
 		glBindBuffer(GL_ARRAY_BUFFER, 0);
