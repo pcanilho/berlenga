@@ -34,10 +34,10 @@
 #include "core/os/thread.h"
 #include "core/templates/command_queue_mt.h"
 #include "core/templates/hash_map.h"
+#include "servers/rendering/material_param_mirror.h"
 #include "servers/rendering/renderer_canvas_cull.h"
 #include "servers/rendering/renderer_compositor.h"
 #include "servers/rendering/renderer_viewport.h"
-#include "servers/rendering/material_param_mirror.h"
 #include "servers/rendering/rendering_method.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_enums.h"
@@ -399,7 +399,7 @@ public:
 			material_param_mirror.set(p_material, p_param, p_value);
 		}
 		if (ASYNC_COND_PUSH) {
-			command_queue.push(RSG::material_storage, &RendererMaterialStorage::material_set_param, p_material, p_param, p_value);
+			command_queue.push_lazy(RSG::material_storage, &RendererMaterialStorage::material_set_param, p_material, p_param, p_value);
 		} else {
 			command_queue.flush_if_pending();
 			RSG::material_storage->material_set_param(p_material, p_param, p_value);
@@ -521,10 +521,10 @@ public:
 	FUNC1RC(int, multimesh_get_instance_count, RID)
 
 	FUNC2(multimesh_set_mesh, RID, RID)
-	FUNC3(multimesh_instance_set_transform, RID, int, const Transform3D &)
+	FUNC3_LAZY(multimesh_instance_set_transform, RID, int, const Transform3D &)
 	FUNC3(multimesh_instance_set_transform_2d, RID, int, const Transform2D &)
-	FUNC3(multimesh_instance_set_color, RID, int, const Color &)
-	FUNC3(multimesh_instance_set_custom_data, RID, int, const Color &)
+	FUNC3_LAZY(multimesh_instance_set_color, RID, int, const Color &)
+	FUNC3_LAZY(multimesh_instance_set_custom_data, RID, int, const Color &)
 
 	FUNC2(multimesh_set_custom_aabb, RID, const AABB &)
 	FUNC1RC(AABB, multimesh_get_custom_aabb, RID)
@@ -574,7 +574,7 @@ public:
 	FUNCRIDSPLIT(skeleton)
 	FUNC3(skeleton_allocate_data, RID, int, bool)
 	FUNC1RC(int, skeleton_get_bone_count, RID)
-	FUNC3(skeleton_bone_set_transform, RID, int, const Transform3D &)
+	FUNC3_LAZY(skeleton_bone_set_transform, RID, int, const Transform3D &)
 	FUNC2RC(Transform3D, skeleton_bone_get_transform, RID, int)
 	FUNC3(skeleton_bone_set_transform_2d, RID, int, const Transform2D &)
 	FUNC2RC(Transform2D, skeleton_bone_get_transform_2d, RID, int)
@@ -593,7 +593,7 @@ public:
 	FUNCRIDSPLIT(area_light)
 
 	FUNC2(light_set_color, RID, const Color &)
-	FUNC3(light_set_param, RID, RSE::LightParam, float)
+	FUNC3_LAZY(light_set_param, RID, RSE::LightParam, float)
 	FUNC2(light_set_shadow, RID, bool)
 	FUNC2(light_set_projector, RID, RID)
 	FUNC2(light_set_negative, RID, bool)
@@ -1071,11 +1071,11 @@ public:
 	FUNC2(instance_set_scenario, RID, RID)
 	FUNC2(instance_set_layer_mask, RID, uint32_t)
 	FUNC3(instance_set_pivot_data, RID, float, bool)
-	FUNC2(instance_set_transform, RID, const Transform3D &)
+	FUNC2_LAZY(instance_set_transform, RID, const Transform3D &)
 	FUNC2(instance_attach_object_instance_id, RID, ObjectID)
 	FUNC3(instance_set_blend_shape_weight, RID, int, float)
 	FUNC3(instance_set_surface_override_material, RID, int, RID)
-	FUNC2(instance_set_visible, RID, bool)
+	FUNC2_LAZY(instance_set_visible, RID, bool)
 
 	FUNC1(instance_teleport, RID)
 
