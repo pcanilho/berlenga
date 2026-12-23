@@ -90,6 +90,28 @@ off; the cost and the image change can only be measured on the 4090.
 3. **One ray for sun and sky at bounce 1** (RE Engine's merged ray): `bounce_light_selection` does this past bounce 1
    and gained nothing on A9; retry at bounce 1 only if the split shows the sky's ray still dear after this lever.
 
+## The camera segment (23 Dec): measure its parts before building
+
+The camera segment is 17.5 (Form B) to 19.6 ms (Form A) of the meadow's 42 ms trace. That is not the cost of the camera
+ray: the pass also shades the first surface and traces its sun and sky rays, exactly the rays this note is about.
+
+**Known.** On 9 Dec the whole first hit cost 11.1 ms (bounce0). Starting the camera ray at a raster depth cost 5.0 ms and
+saved nothing, so empty traversal is not the cost (engine-frame-budgets.md, item 1). A raster first hit was sized at about
+1 ms at best then. If the first hit really grew from 11 to 17-20 ms, why is not known; the two are different passes.
+
+**What others do.** Indiana Jones starts from the G-buffer (`PrimaryHitDescFromGbuffer`), as does RE Engine (GDC 2026), with
+2 or 3 shadow rays at the first bounce. Capcom found reordering not worth it yet. NVIDIA's Indiana Jones post gives
+reordering 4.07 -> 3.08 ms, but its first segment is already a bounce, so it says nothing about reordering camera hits.
+No source found gives a cost for reordering camera rays in foliage.
+- https://docswell.com/s/CAPCOM_RandD/5DM2NL-gdc2026-implementing-real-time-path-tracing-in-re-engine
+- https://developer.nvidia.com/blog/path-tracing-optimization-in-indiana-jones-shader-execution-reordering-and-live-state-reductions/
+
+**Candidates**, each decided by one shot of pc-jobs/next-batch-camera-split.md:
+1. No reorder on camera hits only, if ser_off is no slower on the camera pass. A small switch.
+2. Two-state sky ray at the first hit: already PR 674.
+3. Fewer or cheaper sun rays at the first hit, if sun_off shows the sun ray dominates.
+4. Raster first-hit material (Form B of item 1), only if none of the above explains the time. Large, and changes the look.
+
 ## The megakernel's pt_state (448 MiB against a 0.2 GB budget)
 
 A12 PW_pool, RD memory list at the end of the run (pt_state 584.3 MB = the path queue's 136.6 MB + 447.7):
@@ -119,3 +141,36 @@ Proposed fix:
    saves up to about 200 MB and brings pt_state under 0.2 GB with the radiance cache and material pool unchanged.
 3. Before building step 2, count the rows by path on the next meadow run (which loop pushed them), so the saving is
    measured rather than assumed.
+
+### Built (22 Dec, one PR, all three)
+
+- **Rest records are geometry.** "RT grass rest records" now count as rt_geometry (`RenderingDevice` prefix list).
+- **Written straight into their tiles.** The rest record pass wrote into the shared capture arena, then a copy moved
+  each tile's records into its own buffer. The pass now writes into the tile's `next_records` buffer (the capture
+  request's `output`), so the arena no longer has to hold every tile's records for a frame, and a tile that has not
+  been recorded for `RT_REST_TILE_KEEP_FRAMES` frees its spare buffer (half of each tile's double buffer sat idle).
+  Same bytes in the same buffers as before.
+- **Shared cage rows.** A row census (`BERLENGA_TLAS_CPU_STATS`, new `RT_TLAS_ROWS` lines) on the lavapipe grass bench
+  found the per-copy rows were not the CPU MultiMesh loop (every copy there took the GPU record path) but tet cage
+  entries: 187,563 of 190,057 rows were `RT_GEOM_FLAG_CAGE_RECORD` rows, one full set of every cage tet per grass
+  MultiMesh tile, identical but for the tile's record address (17,885 distinct rows). The shared entries are now keyed
+  by the cage and every word the copy gives the row (material, layers, facing, record layout), not by the tile, and
+  hold no record address: each cage job names its tile's record buffer (`CageJob::mm_source`), the cage pass writes
+  it beside the record in the cage record table, and `raytracing_custom_fragment_inc.glsl` reads it from there
+  (`rt_cage_records.w`). Lavapipe grass: 190,057 rows to 21,846. The record table grows by 4 bytes per cage record.
+- **What it saves** (lavapipe grass, frame 120, cages at full detail, image byte-identical):
+
+  | MB | Before | After | |
+  |---|---|---|---|
+  | RT Geometry Buffer | 25.5 | 3.4 | shared cage rows |
+  | RT cage record table | 5.2 | 10.4 | the source slot per record |
+  | RT grass rest records | 51.2 | 51.2 | moved from pt_state to rt_geometry; no tile was idle |
+  | RT vertex capture arena | 86.6 | 86.6 | other captures set its size here |
+  | pt_state | 151.4 | 77.6 | 51.2 of the 73.8 is the move, 22.1 the rows |
+  | rt_geometry | 661.2 | 717.6 | the move and the table |
+
+  So the real saving there is about 17 MB; the rest is accounting. Writing into the tiles directly saved nothing in
+  this scene. On the meadow the move alone would take rt_geometry from 938 to about 1084 MB, past its 1 GB bar, unless
+  the arena shrinks there: not shown yet.
+- The meadow check is `pc-jobs/next-batch-meadow-memory.md`: rt_geometry against its 1 GB bar on the 4090, and the
+  meadow's own row census.
