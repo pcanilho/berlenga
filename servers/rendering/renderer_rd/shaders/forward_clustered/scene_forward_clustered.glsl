@@ -2483,7 +2483,9 @@ void fragment_shader(in SceneData scene_data) {
 					// Screen-space sun shadows (the 1x1 white stand-in when off). They are the depth pre-pass's surface's: in the
 					// transparent pass (opaque_prepass_threshold above 0) only what the pre-pass drew takes them, or a
 					// snowflake or a pane would stand in the shadow of whatever is behind it.
-#if (defined(USE_OPAQUE_PREPASS) || defined(ALPHA_ANTIALIASING_EDGE_USED)) && defined(OPAQUE_PREPASS_THRESHOLD_USED)
+#if defined(DEPTH_DRAW_NEVER_USED) || defined(DEPTH_TEST_DISABLED_USED)
+					bool in_prepass = scene_data.opaque_prepass_threshold <= 0.0;
+#elif (defined(USE_OPAQUE_PREPASS) || defined(ALPHA_ANTIALIASING_EDGE_USED)) && defined(OPAQUE_PREPASS_THRESHOLD_USED)
 					bool in_prepass = scene_data.opaque_prepass_threshold <= 0.0 || alpha >= opaque_prepass_threshold_out;
 #elif defined(USE_OPAQUE_PREPASS) || defined(ALPHA_ANTIALIASING_EDGE_USED)
 					bool in_prepass = alpha >= scene_data.opaque_prepass_threshold;

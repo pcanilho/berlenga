@@ -15,6 +15,8 @@
 #   haze      WeatherMap3D's rain and air haze over dark walls 25 m to 1.6 km away (--streaks draws the rain too). Where
 #             the renderer draws no volumetric fog it also checks that the environment's fog holds the whole extinction
 #   clear     see-through cards in the sun, before the sky and the ground
+#   lightning WeatherLightning3D: a ground flash over posts at the frame of its first stroke, --strike=M metres away
+#             (default 120: an omni light; past 400 a directional one), with --night
 #   sky       WeatherSkyMaterial: broken clouds, their shadows on the ground, haze
 # godot --path docs/bench/mobile_parity --rendering-driver vulkan --rendering-method mobile --fixed-fps 30 -- [options]
 #   --subject=NAME   one of the above (default hair)
@@ -30,6 +32,7 @@ var _cam: Camera3D
 var _world_env: Environment
 var _sun: DirectionalLight3D
 var _weather_map: Node3D
+var _lightning: Node3D
 var _failed := false
 
 
@@ -105,6 +108,9 @@ func _ready() -> void:
 		"clear":
 			cam.look_at_from_position(Vector3(0, 1.2, 5.0), Vector3(0, 1.3, 0))
 			_clear()
+		"lightning":
+			cam.look_at_from_position(Vector3(0, 2.0, 12), Vector3(0, 6, -20))
+			_lightning_strike()
 		"sky":
 			_sky()
 		"hair":
@@ -554,6 +560,20 @@ func _haze() -> void:
 	add_child(rain)
 
 
+func _lightning_strike() -> void:
+	_cam.far = 4000.0
+	_ground(200.0, 40, func(_x: float, _z: float) -> float: return 0.0, _earth())
+	for i in 9:
+		var post := BoxMesh.new()
+		post.size = Vector3(0.6, 3.0 + (i % 3), 0.6)
+		_mesh(post, _earth(), Vector3(i * 2.5 - 10.0, 0.5 * post.size.y, -4.0 - 5.0 * (i % 2)))
+	_weather(0.9, 0.0)
+	_lightning = WeatherLightning3D.new()
+	_lightning.enabled = false # only the flash asked for
+	_lightning.thunder_enabled = false
+	add_child(_lightning)
+
+
 func _sky() -> void:
 	var plane := PlaneMesh.new()
 	plane.size = Vector2(20000, 20000)
@@ -582,6 +602,13 @@ func _process(_delta: float) -> void:
 		print("HLOD ", _hlod.get_stats())
 	if _frame < int(_arg("frames", "20")):
 		return
+	if _lightning:
+		if _lightning.get_strike_count() == 0:
+			_lightning.strike(Vector3(20, 0, -float(_arg("strike", "120"))))
+			return
+		if _lightning.get_flash_brightness() < 0.05:
+			return
+		print("LIGHTNING brightness %.3f" % _lightning.get_flash_brightness())
 	set_process(false)
 	if _arg("subject", "hair") == "haze":
 		_check_haze()

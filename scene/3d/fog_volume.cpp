@@ -35,6 +35,7 @@
 #include "core/os/os.h"
 #include "scene/main/viewport.h"
 #include "scene/resources/environment.h"
+#include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_server.h"
 
 ///////////////////////////
@@ -134,7 +135,16 @@ AABB FogVolume::get_aabb() const {
 
 bool FogVolume::is_drawn_by_renderer() {
 	const String method = OS::get_singleton()->get_current_rendering_method();
-	return method == "forward_plus" || (method == "mobile" && bool(GLOBAL_GET("rendering/environment/volumetric_fog/mobile/enabled")));
+	if (method != "mobile") {
+		return method == "forward_plus";
+	}
+	if (!bool(GLOBAL_GET("rendering/environment/volumetric_fog/mobile/enabled"))) {
+		return false;
+	}
+	// As the Mobile renderer decides at startup (RenderForwardMobile).
+	RenderingDevice *rd = RenderingDevice::get_singleton();
+	static const bool storage = !rd || rd->texture_is_format_supported_for_usage(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT);
+	return storage;
 }
 
 PackedStringArray FogVolume::get_configuration_warnings() const {
