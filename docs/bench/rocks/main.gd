@@ -4206,7 +4206,7 @@ func _prim_report(rocks: Node) -> void:
 		var d := Vector3.ZERO.max(ab.position - cp).max(cp - ab.end).length()
 		var tris := 0
 		var lods := ""
-		var scale: float = mi.global_transform.basis.get_scale().abs().x * mi.lod_bias
+		var scale: float = mi.global_transform.basis.get_scale().abs().x * mi.lod_bias * mi.lod_record_scale
 		for si in mm.mesh.get_surface_count():
 			var key := str(mm.mesh.get_rid()) + ":" + str(si)
 			if not lod_cache.has(key):

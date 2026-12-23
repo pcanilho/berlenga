@@ -88,7 +88,9 @@ void PlantGenerator::_build_fireweed() {
 	for (int i = 0; i < stems; i++) {
 		const float r = 0.16f * Math::sqrt(_rand(0.0f, 1.0f));
 		const float a = _rand(0.0f, Math::TAU);
-		Transform3D base = burn_base(_rand(0.0f, Math::TAU), _rand(1.45f, 1.56f), Vector3(Math::cos(a) * r, 0.0f, Math::sin(a) * r));
+		const float draw_1 = _rand(1.45f, 1.56f);
+		const float draw_2 = _rand(0.0f, Math::TAU);
+		Transform3D base = burn_base(draw_2, draw_1, Vector3(Math::cos(a) * r, 0.0f, Math::sin(a) * r));
 		const float len = (young ? _rand(0.15f, 0.4f) : _rand(0.7f, 1.4f)) * vigour;
 		const float bend = _rand(-0.12f, 0.12f);
 		const int segs = 12;
@@ -249,7 +251,9 @@ void PlantGenerator::_build_fire_moss() {
 		const float len = ceratodon ? _rand(0.012f, 0.03f) : _rand(0.02f, 0.05f);
 		const float bend = ceratodon ? _rand(0.0f, 0.2f) : _rand(0.2f, 0.7f); // Funaria's seta curves and twists.
 		const int from = builders[SURFACE_STEM].colors.size();
-		const Transform3D top = _add_stem(burn_base(_rand(0.0f, Math::TAU), _rand(1.25f, 1.55f), at), len, 0.00028f, 0.0002f, bend, 4, 0.2f);
+		const float draw_1 = _rand(1.25f, 1.55f);
+		const float draw_2 = _rand(0.0f, Math::TAU);
+		const Transform3D top = _add_stem(burn_base(draw_2, draw_1, at), len, 0.00028f, 0.0002f, bend, 4, 0.2f);
 		const float k = _rand(0.8f, 1.15f);
 		_tint_since(SURFACE_STEM, from, ceratodon ? Color(0.75f * k, 0.35f * k, 0.55f * k) : Color(k, k, k));
 		const Color capsule = (ceratodon ? Color(0.75f, 0.45f, 0.6f) : Color(1, 1, 1)).lerp(Color(1.4f, 1.9f, 0.9f), 1.0f - ripe) * _rand(0.85f, 1.1f);
@@ -257,7 +261,9 @@ void PlantGenerator::_build_fire_moss() {
 			_add_head(SURFACE_PETAL, top, 0.0007f, 0.0028f, capsule, 2, 6);
 		} else {
 			// Nodding: the capsule hangs from the bent tip, asymmetric (a curved pear).
-			const Vector3 down = (top.basis.get_column(2) * 0.3f + Vector3(_rand(-0.3f, 0.3f), -1.0f, _rand(-0.3f, 0.3f))).normalized();
+			const float draw_3 = _rand(-0.3f, 0.3f);
+			const float draw_4 = _rand(-0.3f, 0.3f);
+			const Vector3 down = (top.basis.get_column(2) * 0.3f + Vector3(draw_4, -1.0f, draw_3)).normalized();
 			_add_head(SURFACE_PETAL, Transform3D(burn_frame(down, top.basis.get_column(2)), top.origin), 0.0012f, 0.0035f, capsule, 3, 7);
 		}
 	}
@@ -279,7 +285,9 @@ void PlantGenerator::_build_charred_stems() {
 	for (int i = 0; i < stems; i++) {
 		const bool down = _rand(0.0f, 1.0f) < fallen;
 		const float az = _rand(0.0f, Math::TAU);
-		const Vector3 at(_rand(-0.06f, 0.06f), 0.0f, _rand(-0.06f, 0.06f));
+		const float draw_1 = _rand(-0.06f, 0.06f);
+		const float draw_2 = _rand(-0.06f, 0.06f);
+		const Vector3 at(draw_2, 0.0f, draw_1);
 		// Heather's stems lean out from the burnt crown and kink at each old branching (three pieces, each turned);
 		// fallen ones lie at a low angle.
 		Transform3D piece = burn_base(az, down ? _rand(0.05f, 0.3f) : _rand(0.75f, 1.3f), at);
@@ -321,7 +329,10 @@ void PlantGenerator::_build_charred_stems() {
 	if (ash > 0.0f) {
 		for (const Transform3D &t : tips) {
 			if (_rand(0.0f, 1.0f) < 0.7f * ash) {
-				_add_head(SURFACE_CENTRE, t, _rand(0.002f, 0.0035f), _rand(0.003f, 0.006f), Color(1, 1, 1) * _rand(0.8f, 1.05f), 2, 5);
+				const float draw_3 = _rand(0.8f, 1.05f);
+				const float draw_4 = _rand(0.003f, 0.006f);
+				const float draw_5 = _rand(0.002f, 0.0035f);
+				_add_head(SURFACE_CENTRE, t, draw_5, draw_4, Color(1, 1, 1) * draw_3, 2, 5);
 			}
 		}
 	}
@@ -335,7 +346,11 @@ void PlantGenerator::_build_charred_stems() {
 		sc.segments = 1;
 		const int shoots = int(_rand(4.0f, 12.0f) * sprout);
 		for (int i = 0; i < shoots; i++) {
-			const Transform3D base = burn_base(_rand(0.0f, Math::TAU), _rand(0.9f, 1.4f), Vector3(_rand(-0.05f, 0.05f), 0.0f, _rand(-0.05f, 0.05f)));
+			const float draw_6 = _rand(-0.05f, 0.05f);
+			const float draw_7 = _rand(-0.05f, 0.05f);
+			const float draw_8 = _rand(0.9f, 1.4f);
+			const float draw_9 = _rand(0.0f, Math::TAU);
+			const Transform3D base = burn_base(draw_9, draw_8, Vector3(draw_7, 0.0f, draw_6));
 			const float len = _rand(0.02f, 0.05f) + 0.04f * MIN(age, 3.0f);
 			const LocalVector<Transform3D> fr = _stem_frames(base, len, 0.2f, 3);
 			const int from = builders[SURFACE_STEM].colors.size();
@@ -374,7 +389,10 @@ void PlantGenerator::_build_burnt_tussock() {
 		const float elev = Math::lerp(1.45f, 0.9f, r / crown_r) + _rand(-0.15f, 0.15f);
 		const int from = builders[SURFACE_STEM].colors.size();
 		const float rad = _rand(0.0012f, 0.0022f);
-		stub_tops.push_back(_add_stem(burn_base(a + _rand(-0.4f, 0.4f), elev, Vector3(Math::cos(a) * r, 0.0f, Math::sin(a) * r)), _rand(0.02f, 0.06f), rad, rad * 0.8f, _rand(0.0f, 0.3f), 2, 0.0f));
+		const float draw_1 = _rand(0.0f, 0.3f);
+		const float draw_2 = _rand(0.02f, 0.06f);
+		const float draw_3 = _rand(-0.4f, 0.4f);
+		stub_tops.push_back(_add_stem(burn_base(a + draw_3, elev, Vector3(Math::cos(a) * r, 0.0f, Math::sin(a) * r)), draw_2, rad, rad * 0.8f, draw_1, 2, 0.0f));
 		_tint_since(SURFACE_STEM, from, Color(1, 1, 1) * _rand(0.7f, 1.4f));
 	}
 	// Ash on the fresh stubble's burnt ends.

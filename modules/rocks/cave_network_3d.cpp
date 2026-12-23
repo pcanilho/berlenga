@@ -164,7 +164,9 @@ bool CaveNetwork3D::_grow(Cave &r_cave, uint32_t p_seed) const {
 	};
 	LocalVector<Sink> sinks;
 	for (int i = 0; i < 120; i++) {
-		const Vector3 c = E + f * (30.0 + (L - 30.0) * rng.randf()) + sd * ((rng.randf() - 0.5f) * L);
+		const float draw_1 = rng.randf();
+		const float draw_2 = rng.randf();
+		const Vector3 c = E + f * (30.0 + (L - 30.0) * draw_2) + sd * ((draw_1 - 0.5f) * L);
 		const real_t hc = H(c.x, c.z);
 		if (hc < E.y + 15.0) {
 			continue;
@@ -211,14 +213,19 @@ bool CaveNetwork3D::_grow(Cave &r_cave, uint32_t p_seed) const {
 			const Vector3 c = E + f * u + sd * v;
 			const real_t top = MIN(yhi, H(c.x, c.z));
 			for (real_t y = ylo; y <= top; y += s) {
-				const Vector3 p = c + f * (jit() * s) + sd * (jit() * s) + Vector3(0, y + jit() * s, 0);
+				const real_t draw_3 = jit();
+				const real_t draw_4 = jit();
+				const real_t draw_5 = jit();
+				const Vector3 p = c + f * (draw_5 * s) + sd * (draw_4 * s) + Vector3(0, y + draw_3 * s, 0);
 				if (in_rock(p)) {
 					g.p.push_back(p);
 				}
 			}
 			// The horizons and the water table through this column: a point on each, anywhere in the column (on a
 			// horizon bed_q is a whole number of spacings).
-			const Vector3 q = Vector3(c.x, E.y, c.z) + f * (jit() * s) + sd * (jit() * s);
+			const real_t draw_6 = jit();
+			const real_t draw_7 = jit();
+			const Vector3 q = Vector3(c.x, E.y, c.z) + f * (draw_7 * s) + sd * (draw_6 * s);
 			const real_t off = bed_q(q);
 			for (real_t level = Math::floor((ylo - E.y) / bedding_spacing) * bedding_spacing; level <= yhi - E.y; level += bedding_spacing) {
 				const Vector3 p(q.x, E.y + level - off, q.z);
@@ -481,7 +488,9 @@ bool CaveNetwork3D::_grow(Cave &r_cave, uint32_t p_seed) const {
 		c.center = g.p[kv.key];
 		const real_t room = H(c.center.x, c.center.z) - cover_at(c.center) - c.center.y;
 		const real_t rx = 4.0 + 8.0 * rng.randf();
-		c.radii = Vector3(rx, CLAMP(rx * (0.35 + 0.25 * rng.randf()), real_t(2.0), MAX(room, real_t(2.0))), rx * (0.6 + 0.4 * rng.randf()));
+		const float draw_8 = rng.randf();
+		const float draw_9 = rng.randf();
+		c.radii = Vector3(rx, CLAMP(rx * (0.35 + 0.25 * draw_9), real_t(2.0), MAX(room, real_t(2.0))), rx * (0.6 + 0.4 * draw_8));
 		c.yaw = rng.randf() * Math::TAU;
 		r_cave.chambers.push_back(c);
 	}
@@ -653,7 +662,10 @@ void CaveNetwork3D::_scatter_blocks(Cave &r_cave, uint32_t p_seed) const {
 	RandomPCG rng(p_seed * 2654435761u + 41u);
 	auto add = [&](const Vector3 &p_at, const Vector3 &p_half, real_t p_round) {
 		Basis b = Basis(Vector3(0, 1, 0), rng.randf() * Math::TAU);
-		b = Basis(Vector3(rng.randf() - 0.5, 0, rng.randf() - 0.5).normalized(), (rng.randf() - 0.5) * 0.7) * b;
+		const float draw_1 = rng.randf();
+		const float draw_2 = rng.randf();
+		const float draw_3 = rng.randf();
+		b = Basis(Vector3(draw_3 - 0.5, 0, draw_2 - 0.5).normalized(), (draw_1 - 0.5) * 0.7) * b;
 		Block bk;
 		bk.xform = Transform3D(b.scaled_local(p_half), p_at);
 		bk.inv = bk.xform.affine_inverse();
@@ -667,7 +679,9 @@ void CaveNetwork3D::_scatter_blocks(Cave &r_cave, uint32_t p_seed) const {
 			const real_t a = rng.randf() * Math::TAU, rr = Math::sqrt(rng.randf()) * 0.7;
 			const Vector3 at = ch.center + Basis(Vector3(0, 1, 0), ch.yaw).xform(Vector3(Math::cos(a) * ch.radii.x * rr, 0, Math::sin(a) * ch.radii.z * rr));
 			const real_t sz = 0.4 + 1.3 * Math::pow(double(rng.randf()), 1.8);
-			add(Vector3(at.x, floor_y + sz * 0.15, at.z), Vector3(sz, sz * (0.4 + 0.3 * rng.randf()), sz * (0.6 + 0.4 * rng.randf())), 0.12 + 0.18 * sz);
+			const float draw_4 = rng.randf();
+			const float draw_5 = rng.randf();
+			add(Vector3(at.x, floor_y + sz * 0.15, at.z), Vector3(sz, sz * (0.4 + 0.3 * draw_5), sz * (0.6 + 0.4 * draw_4)), 0.12 + 0.18 * sz);
 		}
 	}
 	if (r_cave.sea) {
@@ -681,7 +695,10 @@ void CaveNetwork3D::_scatter_blocks(Cave &r_cave, uint32_t p_seed) const {
 				const Vector3 t = (sg.b - sg.a).normalized(), side = t.cross(Vector3(0, 1, 0)).normalized();
 				const real_t floor_y = m.y - 1.25 * sg.ra;
 				const real_t sz = 0.25 + 0.7 * Math::pow(double(rng.randf()), 1.5);
-				add(Vector3(m.x, floor_y + sz * 0.3, m.z) + side * ((rng.randf() - 0.5) * sg.ra), Vector3(sz, sz * (0.6 + 0.3 * rng.randf()), sz * (0.7 + 0.3 * rng.randf())), sz * 0.45);
+				const float draw_6 = rng.randf();
+				const float draw_7 = rng.randf();
+				const float draw_8 = rng.randf();
+				add(Vector3(m.x, floor_y + sz * 0.3, m.z) + side * ((draw_8 - 0.5) * sg.ra), Vector3(sz, sz * (0.6 + 0.3 * draw_7), sz * (0.7 + 0.3 * draw_6)), sz * 0.45);
 			}
 		}
 	}
@@ -4263,7 +4280,9 @@ void CaveNetwork3D::_scatter_clasts(const LocalVector<Vector3> &p_pts, const Loc
 			placed[key(c.x, c.z)].push_back(Vector3(c.x, c.z, rad));
 			Basis bs = Basis(Vector3(0, 1, 0), rng.randf() * Math::TAU);
 			// Imbrication: the upstream end tucked down, leaning on the stone above.
-			bs = Basis(side, -Math::deg_to_rad(8.0 + 14.0 * rng.randf()) * (rng.randf() < 0.75 ? 1.0 : -0.4)) * bs;
+			const float draw_1 = rng.randf();
+			const float draw_2 = rng.randf();
+			bs = Basis(side, -Math::deg_to_rad(8.0 + 14.0 * draw_1) * (draw_2 < 0.75 ? 1.0 : -0.4)) * bs;
 			// Allogenic stones one in eight.
 			const int shape = rng.randf() < 0.125 ? kCobbles + int(rng.rand() % uint32_t(kAllo)) : int(rng.rand() % uint32_t(kCobbles));
 			// Washed clean: no soil contact band (its ground height well below), a thin biofilm only.
@@ -4288,7 +4307,9 @@ void CaveNetwork3D::_scatter_clasts(const LocalVector<Vector3> &p_pts, const Loc
 				}
 				const int count = int(rng.rand() % 3u);
 				for (int q = 0; q < count; q++) {
-					const real_t size = 0.03 + 0.11 * rng.randf() * rng.randf();
+					const float draw_3 = rng.randf();
+					const float draw_4 = rng.randf();
+					const real_t size = 0.03 + 0.11 * draw_3 * draw_4;
 					const real_t sc = 0.5 * size;
 					const real_t uu = uw - 0.02 - (0.05 + 0.3 * rng.randf()) * (0.5 + size * 4.0);
 					const Vector3 c = c0 + side * (real_t(sd) * uu) + down * (rng.randf() - 0.5) * 0.3;
@@ -4302,9 +4323,14 @@ void CaveNetwork3D::_scatter_clasts(const LocalVector<Vector3> &p_pts, const Loc
 					placed[key(c.x, c.z)].push_back(Vector3(c.x, c.z, 1.2 * sc));
 					// Fallen any way up, tilted by the bank and by landing on each other.
 					Basis bs = Basis(Vector3(0, 1, 0), rng.randf() * Math::TAU);
-					bs = Basis(Vector3(rng.randf() - 0.5, 0, rng.randf() - 0.5).normalized(), Math::deg_to_rad(10.0 + 25.0 * rng.randf())) * bs;
+					const float draw_5 = rng.randf();
+					const float draw_6 = rng.randf();
+					const float draw_7 = rng.randf();
+					bs = Basis(Vector3(draw_7 - 0.5, 0, draw_6 - 0.5).normalized(), Math::deg_to_rad(10.0 + 25.0 * draw_5)) * bs;
 					// Not fresh white chips: silt from the floods coats them and banks round their feet (contact band).
-					put(kCobbles + kAllo + int(rng.rand() % uint32_t(kChips)), Vector3(c.x, fy, c.z), bs, sc, 0.35 + 0.2 * rng.randf(), fy, fy < c0.y + 0.02 ? 0.6 : 0.3);
+					const float draw_8 = rng.randf();
+					const uint32_t draw_9 = rng.rand();
+					put(kCobbles + kAllo + int(draw_9 % uint32_t(kChips)), Vector3(c.x, fy, c.z), bs, sc, 0.35 + 0.2 * draw_8, fy, fy < c0.y + 0.02 ? 0.6 : 0.3);
 				}
 			}
 		}

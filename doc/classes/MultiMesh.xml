@@ -17,6 +17,14 @@
 		<link title="Animating thousands of fish with MultiMeshInstance">$DOCS_URL/tutorials/performance/vertex_animation/animating_thousands_of_fish.html</link>
 	</tutorials>
 	<methods>
+		<method name="apply_root_motion">
+			<return type="void" />
+			<param index="0" name="from" type="float" />
+			<param index="1" name="to" type="float" />
+			<description>
+				Moves every animated instance by [method get_animated_instance_root_motion] between two values of [member animation_time]. Call it once a frame with the time of the call before and the current one.
+			</description>
+		</method>
 		<method name="get_aabb" qualifiers="const">
 			<return type="AABB" />
 			<description>
@@ -41,6 +49,15 @@
 			<return type="int" />
 			<description>
 				Returns the number of animated instances (see [method set_animated_instance_count]).
+			</description>
+		</method>
+		<method name="get_animated_instance_root_motion" qualifiers="const">
+			<return type="Transform3D" />
+			<param index="0" name="instance" type="int" />
+			<param index="1" name="from" type="float" />
+			<param index="2" name="to" type="float" />
+			<description>
+				Returns how the root motion of an animated instance's clips moves it while [member animation_time] goes from [param from] to [param to], relative to where it is at [param from]. Uses the instance's rate, offset and blend, so its feet stay where the pose puts them. The new placement is [code]get_animated_instance_transform(instance) * motion[/code]; a game can check it against its own movement first. See [method BakedBoneAnimation.get_root_motion_delta].
 			</description>
 		</method>
 		<method name="get_animated_instance_transform" qualifiers="const">
@@ -196,7 +213,7 @@
 			The animated instances' clock, in seconds. It advances by each drawn frame's time step times [member animation_speed]; set it to jump or to drive the crowd from a game clock.
 		</member>
 		<member name="baked_animation" type="BakedBoneAnimation" setter="set_baked_animation" getter="get_baked_animation">
-			Clips the animated instances play (see [method set_animated_instance_count]). The [member mesh] must be the baked mesh (or one of its LODs, which share the skin) and its material must use [member BaseMaterial3D.use_particle_trails] (or [code]render_mode particle_trails[/code]), the instance-bone skinning shared with [member bones_per_instance]. Works with the Forward+ and Mobile renderers, which cull, pick LODs and fade per instance as for any MultiMesh with instance bones.
+			Clips the animated instances play (see [method set_animated_instance_count]). The [member mesh] must be the baked mesh (or one of its LODs, which share the skin) and its material must use [member BaseMaterial3D.use_particle_trails] (or [code]render_mode particle_trails[/code]), the instance-bone skinning shared with [member bones_per_instance]. The Forward+ and Mobile renderers cull, pick LODs and fade per instance as for any MultiMesh with instance bones. The Compatibility renderer draws all instances at one LOD, as any MultiMesh: split a large crowd into several by area.
 		</member>
 		<member name="bones_per_instance" type="int" setter="set_bones_per_instance" getter="get_bones_per_instance" default="1">
 			Number of consecutive transforms that make up one instance. With a value [code]K[/code] above [code]1[/code], every [code]K[/code] consecutive records are the bones of one instance, so [member instance_count] counts records ([code]K[/code] times the number of instances). The mesh must carry [constant Mesh.ARRAY_BONES] and [constant Mesh.ARRAY_WEIGHTS], each bone record is the instance placement multiplied by the bone pose and the inverse bind pose, and the material must enable [member BaseMaterial3D.use_particle_trails] (or the [code]particle_trails[/code] render mode in a shader). Requires [constant TRANSFORM_3D] with [member use_colors] and [member use_custom_data]. Used for wind and touch bending of many plants without one [Skeleton3D] each. Supported by the Forward+ and Mobile renderers and the path tracer, not by Compatibility.

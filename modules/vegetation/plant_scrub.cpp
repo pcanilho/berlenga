@@ -73,7 +73,9 @@ void PlantGenerator::_scrub_mound(float p_r, float p_h, int p_stems, float p_ste
 		const float reach = 1.0f / Math::sqrt(ce * ce + se * se);
 		// The twigs stand out past the stem's tip by about their length, so the stem stops short.
 		const float len = MAX(reach - p_twig_len * 0.6f, reach * 0.4f) * _rand(0.8f, 1.0f);
-		const Transform3D base(sc_frame(sc_dir(az, el), Vector3(0, 1, 0)), Vector3(_rand(-0.015f, 0.015f), 0.0f, _rand(-0.015f, 0.015f)));
+		const float draw_1 = _rand(-0.015f, 0.015f);
+		const float draw_2 = _rand(-0.015f, 0.015f);
+		const Transform3D base(sc_frame(sc_dir(az, el), Vector3(0, 1, 0)), Vector3(draw_2, 0.0f, draw_1));
 		// Low stems arch up at the end, upright ones bow a little out.
 		const LocalVector<Transform3D> fr = _stem_frames(base, len, el < 0.6f ? _rand(0.05f, 0.25f) : _rand(-0.2f, 0.05f), 5);
 		_add_stem_along(fr, p_stem_r, p_stem_r * 0.35f, 0.0f);
@@ -154,7 +156,9 @@ void PlantGenerator::_build_rosemary() {
 		}
 	};
 	const float h = _rand(0.4f, 0.75f);
-	_scrub_mound(h * _rand(0.6f, 0.8f), h, int(_rand(18.0f, 24.0f)), 0.0045f, 0.065f, 0.02f, 0.45f, shoot);
+	const float draw_1 = _rand(18.0f, 24.0f);
+	const float draw_2 = _rand(0.6f, 0.8f);
+	_scrub_mound(h * draw_2, h, int(draw_1), 0.0045f, 0.065f, 0.02f, 0.45f, shoot);
 	plant_height = MAX(plant_height, 0.3f);
 }
 
@@ -240,11 +244,15 @@ void PlantGenerator::_build_french_lavender() {
 		// The bare flower stalk rising clear of the leaves, then the spike.
 		const Transform3D end = p_fr[p_fr.size() - 1];
 		const Vector3 d = (end.basis.get_column(2) * 0.4f + Vector3(0, 1, 0)).normalized();
-		const Transform3D tip = _add_stem(Transform3D(sc_frame(d, Vector3(0, 1, 0)), end.origin), _rand(0.03f, 0.06f), 0.0011f, 0.0009f, _rand(-0.1f, 0.1f), 3, 0.7f);
+		const float draw_1 = _rand(-0.1f, 0.1f);
+		const float draw_2 = _rand(0.03f, 0.06f);
+		const Transform3D tip = _add_stem(Transform3D(sc_frame(d, Vector3(0, 1, 0)), end.origin), draw_2, 0.0011f, 0.0009f, draw_1, 3, 0.7f);
 		spike(Transform3D(sc_frame(tip.basis.get_column(2), Vector3(0, 1, 0)), tip.origin), bloom, progress, dead);
 	};
 	const float h = _rand(0.2f, 0.32f);
-	_scrub_mound(h * _rand(0.9f, 1.2f), h, int(_rand(18.0f, 24.0f)), 0.0035f, 0.06f, 0.017f, 0.2f, shoot);
+	const float draw_3 = _rand(18.0f, 24.0f);
+	const float draw_4 = _rand(0.9f, 1.2f);
+	_scrub_mound(h * draw_4, h, int(draw_3), 0.0035f, 0.06f, 0.017f, 0.2f, shoot);
 	plant_height = MAX(plant_height, 0.2f);
 }
 
@@ -321,7 +329,9 @@ void PlantGenerator::_build_thyme() {
 	};
 	// A low, tight cushion: about as wide as it is tall, twice at most, the shoots short and packed.
 	const float h = _rand(0.06f, 0.11f);
-	_scrub_mound(h * _rand(1.1f, 1.5f), h, int(_rand(26.0f, 34.0f)), 0.0018f, 0.02f, 0.0065f, 0.35f, shoot);
+	const float draw_1 = _rand(26.0f, 34.0f);
+	const float draw_2 = _rand(1.1f, 1.5f);
+	_scrub_mound(h * draw_2, h, int(draw_1), 0.0018f, 0.02f, 0.0065f, 0.35f, shoot);
 	plant_height = MAX(plant_height, 0.05f);
 }
 
@@ -420,7 +430,9 @@ void PlantGenerator::_build_sage_rockrose() {
 		}
 	};
 	const float h = _rand(0.28f, 0.42f);
-	_scrub_mound(h * _rand(1.0f, 1.3f), h, int(_rand(17.0f, 22.0f)), 0.0045f, 0.075f, 0.02f, 0.4f, shoot);
+	const float draw_1 = _rand(17.0f, 22.0f);
+	const float draw_2 = _rand(1.0f, 1.3f);
+	_scrub_mound(h * draw_2, h, int(draw_1), 0.0045f, 0.075f, 0.02f, 0.4f, shoot);
 	plant_height = MAX(plant_height, 0.15f);
 }
 

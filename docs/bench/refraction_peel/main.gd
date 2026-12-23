@@ -4,6 +4,11 @@ extends Node3D
 # screen (smoke-like blended quads). Times frames and shoots a still for byte comparison between builds.
 #
 #   godot --path docs/bench/refraction_peel --rendering-driver vulkan -- [options]
+#     --hidden=N   large water surfaces under the floor, all hidden (0): they must cost next to nothing and change no pixel
+#     --clip       the water cuts itself out per pixel, as the sea does at river mouths
+#     --rock       a block standing in the pool, so refracted lookups cross what covers the water
+#     --msaa       4x MSAA
+#     --scale=S    3D resolution scale (1)
 #     --quads=N    blended quads that do not read the screen (3000)
 #     --frames=N   frames timed (60), after --settle=N (30)
 #     --out=FILE   still (refraction_peel.png)
@@ -25,8 +30,27 @@ func _ready() -> void:
 const WATER := """shader_type spatial;
 render_mode blend_mix, cull_back;
 uniform sampler2D screen : hint_screen_texture, filter_linear_mipmap;
+uniform sampler2D clip : filter_nearest;
 uniform vec3 tint = vec3(0.2, 0.45, 0.5);
+#ifdef CLIP
+varying vec2 at;
+void vertex() {
+	at = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xz;
+}
+#endif
 void fragment() {
+#ifdef CLIP
+	// As the sea where rivers own the water (PhysXWaterSurface3D, water_clip_weight()): capsules decide a discard, so
+	// the depth-only passes run this too.
+	for (int i = 0; i < 32; i++) {
+		vec2 a = textureLod(clip, vec2((float(i) + 0.5) / 32.0, 0.25), 0.0).xy * 60.0 + 100.0;
+		vec2 b = textureLod(clip, vec2((float(i) + 0.5) / 32.0, 0.75), 0.0).xy * 60.0 + 100.0;
+		vec2 d = at - (a + (b - a) * clamp(dot(at - a, b - a) / max(dot(b - a, b - a), 1e-6), 0.0, 1.0));
+		if (dot(d, d) < 1.0) {
+			discard;
+		}
+	}
+#endif
 	vec2 w = vec2(sin(UV.y * 40.0), cos(UV.x * 35.0)) * 0.012;
 	vec3 behind = textureLod(screen, SCREEN_UV + w, 1.0).rgb;
 	ALBEDO = vec3(0.0);
@@ -41,6 +65,11 @@ func _run() -> void:
 	var quads := int(args.get("quads", "3000"))
 	var frames := int(args.get("frames", "60"))
 	var settle := int(args.get("settle", "30"))
+
+	if args.has("msaa"):
+		get_viewport().msaa_3d = Viewport.MSAA_4X
+	get_viewport().scaling_3d_scale = float(args.get("scale", "1"))
+	var hidden := int(args.get("hidden", "0"))
 
 	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-45, 35, 0)
@@ -72,7 +101,7 @@ func _run() -> void:
 
 	# The pool, and a stream in front of it: two screen-reading layers.
 	var water := Shader.new()
-	water.code = WATER
+	water.code = WATER.replace("render_mode", "#define CLIP\nrender_mode") if args.has("clip") else WATER
 	for spec in [[Vector3(0, 0.3, -2), Vector2(16, 8)], [Vector3(0, 1.6, 3), Vector2(3, 6)]]:
 		var m := ShaderMaterial.new()
 		m.shader = water
@@ -85,6 +114,28 @@ func _run() -> void:
 		if spec[1].x < 4.0:
 			w.rotation_degrees = Vector3(55, 0, 0)
 		add_child(w)
+
+	# Water the floor hides, as a sea below a valley.
+	for i in hidden:
+		var hm := ShaderMaterial.new()
+		hm.render_priority = i # drawn furthest first, as sorted surfaces of a landscape
+		hm.shader = water
+		var hp := PlaneMesh.new()
+		hp.size = Vector2(36, 36)
+		hp.subdivide_width = 63
+		hp.subdivide_depth = 63
+		var h := MeshInstance3D.new()
+		h.mesh = hp
+		h.material_override = hm
+		h.position = Vector3(0, -0.3 - 0.05 * (hidden - i), 0)
+		add_child(h)
+	if args.has("rock"):
+		var rock := MeshInstance3D.new()
+		rock.mesh = BoxMesh.new()
+		rock.scale = Vector3(1.2, 1.6, 0.8)
+		rock.position = Vector3(3.0, 0.6, -0.5)
+		rock.material_override = floor_mat
+		add_child(rock)
 
 	# Blended quads that do not read the screen.
 	var smoke := StandardMaterial3D.new()
@@ -122,7 +173,7 @@ func _run() -> void:
 	var t := Time.get_ticks_usec()
 	for i in frames:
 		await RenderingServer.frame_post_draw
-	_log("quads=%d mean frame %.2f ms over %d" % [quads, (Time.get_ticks_usec() - t) / 1000.0 / frames, frames])
+	_log("quads=%d hidden=%d mean frame %.2f ms over %d" % [quads, hidden, (Time.get_ticks_usec() - t) / 1000.0 / frames, frames])
 	var out: String = args.get("out", "refraction_peel.png")
 	get_viewport().get_texture().get_image().save_png(out)
 	_log("saved %s" % out)

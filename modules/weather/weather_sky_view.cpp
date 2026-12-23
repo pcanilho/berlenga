@@ -123,6 +123,7 @@ void WeatherMap3D::_update_sky_view_table() {
 		shader->set_code(String(SKY_VIEW_HEAD) + String(WeatherClouds::GLSL) + String(WeatherAtmosphere::GLSL) + String(SKY_VIEW_BODY));
 		sky_view_material.instantiate();
 		sky_view_material->set_shader(shader);
+		_sky_param_names(sky_view_material, { "sv_" }, sky_view_params);
 		SubViewport *vp = memnew(SubViewport);
 		vp->set_name("SkyViewTable");
 		vp->set_size(Size2i(w, h));
@@ -138,18 +139,8 @@ void WeatherMap3D::_update_sky_view_table() {
 	}
 	sky_view_viewport->set_update_mode(SubViewport::UPDATE_ALWAYS);
 	// The sky's uniforms as they stand this frame (the shafts and the voxels copy them the same way).
-	List<PropertyInfo> params;
-	sky_view_material->get_shader()->get_shader_uniform_list(&params);
 	const RID own = sky_view_material->get_rid();
-	for (const PropertyInfo &pi : params) {
-		if (pi.name.begins_with("sv_")) {
-			continue;
-		}
-		const Variant v = rs->material_get_param(sky_rid, pi.name);
-		if (v.get_type() != Variant::NIL) {
-			rs->material_set_param(own, pi.name, v);
-		}
-	}
+	_copy_sky_params(sky_rid, own, sky_view_params);
 	const Vector3 e0 = rs->material_get_param(sky_rid, "atmo_sun_irradiance");
 	const Vector3 e1 = rs->material_get_param(sky_rid, "atmo_moon_irradiance");
 	const Vector3 l0 = Vector3(rs->material_get_param(sky_rid, "atmo_sun_direction")).normalized();
