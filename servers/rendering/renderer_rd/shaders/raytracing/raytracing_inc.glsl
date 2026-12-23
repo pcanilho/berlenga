@@ -223,6 +223,7 @@ vec2 rt_lss_barycentrics(float p_u) {
 #define RT_MATERIAL_FEATURE_SER_TERMINATION_HINT 1024u // rendering/pathtracing/ser_termination_hint
 #define RT_MATERIAL_FEATURE_SPECULAR_FILTERING 2048u // rendering/pathtracing/specular_filtering: footprint NDF filtering (shade_and_bounce())
 #define RT_MATERIAL_FEATURE_SKY_VISIBILITY_2STATE 4096u // rendering/pathtracing/opacity_micromap_2state_sky_visibility (RT_SKY_VISIBILITY_RAY_FLAGS)
+#define RT_MATERIAL_FEATURE_CHEAP_CAMERA_HITS 8192u // rendering/pathtracing/cheap_camera_hits
 
 // RT_PARAM_VIS_MODE values. Must match Environment::PathtracingDebugMode.
 #define RT_VIS_TRANSPARENCY_LAYERS 23
@@ -373,6 +374,11 @@ const float CUTOUT_REPORTED = 1.0e6;
 const float CUTOUT_REPORT_SCALE = 1099511627776.0; // 2^40
 // Surfaces a camera ray passes in the cut before it goes on from the cut's end, through everything short of it.
 const uint CUTOUT_MAX_LAYERS = 32u;
+
+// The camera segment's payload hit_t from a cheap hit that needs the whole shader (RT_CHEAP_HIT_GROUP): -(FULL_HIT_SCALE
+// * t), exact as the scale is a power of two, and below -FULL_HIT_ASKED, which no cut-out answer reaches (2^40 * t).
+const float FULL_HIT_ASKED = 1.8446744073709552e19; // 2^64
+const float FULL_HIT_SCALE = 1.2089258196146292e24; // 2^80
 // Set by path_pack_peel(), cleared by path_pack(): oct_next_dir holds the peel ray's SCENE_DEPTH, not a direction.
 const uint PEEL_SCENE_DEPTH_FLAG = (1u << 7);
 const uint PEEL_RAY_FLAG = (1u << 28);
@@ -628,15 +634,26 @@ layout(constant_id = 1) const bool RT_BOUNCE_HIT_GROUP = false;
 const bool RT_BOUNCE_HIT_GROUP = false;
 #endif
 
+// Cheap hit groups (rendering/pathtracing/cheap_camera_hits): a material that reads RAY_CHEAP_HIT is built once more with
+// this constant true. The camera segment traces with those first (RT_SBT_RAY_TYPE_CHEAP); a hit the cheap build cannot
+// shade (NEEDS_FULL_HIT) answers so in hit_t and is traced again with the material's own hit group. Only the camera
+// segment's loop in the raygen asks for them, since only it takes that answer.
+#ifdef RT_STAGE_CLOSEST_HIT
+layout(constant_id = 2) const bool RT_CHEAP_HIT_GROUP = false;
+#else
+const bool RT_CHEAP_HIT_GROUP = false;
+#endif
+
 // RAY_* shader built-ins. Shadow rays start from zeroed bounce state, so every query but RAY_IS_SHADOW excludes them.
 // Peel rays report the segment they peel: transparent layers seen by the camera are primary.
 bool rt_ray_is_primary(uint packed) {
 	return !RT_BOUNCE_HIT_GROUP && !is_shadow_ray(packed) && get_total_bounces(packed) == 0u;
 }
 
-// The hit SBT holds two records a hit group slot (SceneShaderRaytracing::RT_SBT_RAY_TYPES): traceRayEXT's
+// The hit SBT holds three records a hit group slot (SceneShaderRaytracing::RT_SBT_RAY_TYPES): traceRayEXT's
 // sbtRecordOffset, with stride 0. Rays that are not primary take the bounce hit groups when the setting is on.
 #define RT_SBT_RAY_TYPE_BOUNCE 1u
+#define RT_SBT_RAY_TYPE_CHEAP 2u // the camera segment's first try; the camera's own hit group where a material has no cheap one
 #define rt_sbt_ray_type(m_packed) ((rt_material_feature(RT_MATERIAL_FEATURE_BOUNCE_HIT_GROUPS) && !rt_ray_is_primary(m_packed)) ? RT_SBT_RAY_TYPE_BOUNCE : 0u)
 bool rt_ray_is_diffuse(uint packed) {
 	return (packed & LAST_BOUNCE_DIFFUSE_FLAG) != 0u;

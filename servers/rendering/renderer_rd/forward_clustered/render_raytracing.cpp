@@ -1054,6 +1054,9 @@ void RenderRaytracing::_free_viewport_state_internal(RTViewportState *p_state) {
 	if (p_state->path_wf_args_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(p_state->path_wf_args_buffer);
 	}
+	if (p_state->cheap_refused_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(p_state->cheap_refused_buffer);
+	}
 	if (p_state->coverage_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(p_state->coverage_buffer);
 	}
@@ -16270,7 +16273,8 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/bounce_light_selection") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_BOUNCE_LIGHT_SELECTION : 0u) |
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/ser_termination_hint") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_SER_TERMINATION_HINT : 0u) |
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/specular_filtering") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_SPECULAR_FILTERING : 0u) |
-				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/opacity_micromap_2state_sky_visibility") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_SKY_VISIBILITY_2STATE : 0u));
+				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/opacity_micromap_2state_sky_visibility") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_SKY_VISIBILITY_2STATE : 0u) |
+				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/cheap_camera_hits") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_CHEAP_CAMERA_HITS : 0u));
 		// Light reuse (ReSTIR DI, raytracing_lights_inc.glsl): two frames of per-pixel reservoirs,
 		// the slot written turning every frame, and a table renumbering last frame's lights.
 		if (light_reuse) {
@@ -17133,6 +17137,23 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		u.binding = 63;
 		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
 		u.append_id(page_feedback ? page_feedback->get_uniform_rid() : RendererRD::MeshStorage::get_singleton()->get_default_rd_storage_buffer());
+		uniforms.push_back(u);
+	}
+
+	// Binding 64: per 8 x 8 cell, whether the cheap hit group could not shade it (raytracing_common_inc.glsl); kept from
+	// frame to frame.
+	{
+		if (!p_state->cheap_refused_buffer.is_valid()) {
+			Vector<uint8_t> zeros;
+			zeros.resize(480 * 270 * sizeof(uint32_t));
+			zeros.fill(0);
+			p_state->cheap_refused_buffer = RD::get_singleton()->storage_buffer_create(zeros.size(), zeros);
+			RD::get_singleton()->set_resource_name(p_state->cheap_refused_buffer, "RT Cheap Hits Refused");
+		}
+		RD::Uniform u;
+		u.binding = 64;
+		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		u.append_id(p_state->cheap_refused_buffer);
 		uniforms.push_back(u);
 	}
 

@@ -971,6 +971,7 @@ void fragment_shader(in SceneData scene_data) {
 	vec4 bake_output3 = vec4(0.0);
 	float bake_output4 = 0.0; // to the fifth attachment (R32F), where depth goes outside the bake pass
 	uvec2 page_feedback = uvec2(0u); // PAGE_FEEDBACK: a page this pixel wants (0 none)
+	bool needs_full_hit_unused; // NEEDS_FULL_HIT: path tracing only.
 	float transmission = 0.0; // Written by TRANSMISSION; path tracing only.
 	float ior = 0.0; // Written by IOR; path tracing only.
 	vec3 absorption = vec3(0.0); // Written by ABSORPTION; path tracing only.

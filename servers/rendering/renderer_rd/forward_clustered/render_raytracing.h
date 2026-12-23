@@ -1716,6 +1716,8 @@ struct RTViewportState {
 	// this frame's set-0 uniforms (its kernels' sets are made from them), and whether simulated gas is in this frame.
 	uint32_t path_wf_capacity = 0;
 	RID path_wf_args_buffer;
+	// Binding 64 (rendering/pathtracing/cheap_camera_hits): where camera hits needed the whole shader (rt_cheap_refused).
+	RID cheap_refused_buffer;
 	Vector<RD::Uniform> scene_uniforms;
 	bool volume_active = false;
 	// The buffer also holds ORCA's per-frame map after the cells (RenderRaytracing::orca_wanted()).

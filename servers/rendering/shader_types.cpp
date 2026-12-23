@@ -64,6 +64,7 @@ void ShaderTypes::add_raster_ray_renames(HashMap<StringName, String> &r_renames)
 	r_renames["RAY_DIFFUSE_BOUNCES"] = "0";
 	r_renames["RAY_FOOTPRINT"] = "0.0";
 	r_renames["RAY_PATH_FOOTPRINT"] = "0.0";
+	r_renames["RAY_CHEAP_HIT"] = "false";
 }
 
 ShaderTypes *ShaderTypes::singleton = nullptr;
@@ -347,6 +348,11 @@ ShaderTypes::ShaderTypes() {
 	// diffuse bounce to the segment's length (a path's area spread, Muller et al. 2021). Detail finer than this
 	// averages out in the light the path carries back, so a material may draw its mean there. 0 in raster.
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["RAY_PATH_FOOTPRINT"] = constt(ShaderLanguage::TYPE_FLOAT);
+	// True in a second build of the shader that the path tracer's camera hits run first (rendering/pathtracing/
+	// cheap_camera_hits), a compile-time constant there: leave the costly path out, and where the hit needs it write
+	// NEEDS_FULL_HIT = true. That hit is then shaded again, by the whole shader. Always false in raster.
+	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["RAY_CHEAP_HIT"] = constt(ShaderLanguage::TYPE_BOOL);
+	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["NEEDS_FULL_HIT"] = ShaderLanguage::TYPE_BOOL;
 
 	shader_modes[RSE::SHADER_SPATIAL].functions["light"].built_ins["MODEL_MATRIX"] = constt(ShaderLanguage::TYPE_MAT4);
 	shader_modes[RSE::SHADER_SPATIAL].functions["light"].built_ins["VIEW_MATRIX"] = constt(ShaderLanguage::TYPE_MAT4);

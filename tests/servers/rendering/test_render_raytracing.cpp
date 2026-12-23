@@ -655,8 +655,10 @@ TEST_CASE("[SceneTree][RenderRaytracing] RAY_* built-ins are read-only fragment 
 						"	}\n}\n";
 	ShaderLanguage language;
 	CHECK(language.compile(read, info) == OK);
+	CHECK(language.compile("shader_type spatial;\nvoid fragment() { if (RAY_CHEAP_HIT) { NEEDS_FULL_HIT = true; } }\n", info) == OK);
 
 	ERR_PRINT_OFF;
+	CHECK(language.compile("shader_type spatial;\nvoid fragment() { RAY_CHEAP_HIT = true; }\n", info) != OK);
 	CHECK(language.compile("shader_type spatial;\nvoid fragment() { RAY_IS_PRIMARY = false; }\n", info) != OK);
 	CHECK(language.compile("shader_type spatial;\nvoid vertex() { bool p = RAY_IS_PRIMARY; }\n", info) != OK);
 	ERR_PRINT_ON;

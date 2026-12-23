@@ -916,6 +916,7 @@ void main() {
 #define SHADER_IN_DEPTH_ONLY_PASS false
 #endif
 uvec2 page_feedback_unused; // PAGE_FEEDBACK: Forward+ only
+bool needs_full_hit_unused; // NEEDS_FULL_HIT: path tracing only
 
 #ifdef USE_MULTIVIEW
 #define OUTPUT_IS_MULTIVIEW true
