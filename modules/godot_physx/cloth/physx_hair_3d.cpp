@@ -17,6 +17,7 @@
 /**************************************************************************/
 
 #include "physx_hair_3d.h"
+
 #include "physx_skinned_cloth_3d.h"
 
 #include "core/config/engine.h"
@@ -43,6 +44,7 @@
 #include "scene/resources/texture_rd.h"
 #include "servers/display/display_server.h"
 #include "servers/physics_3d/physics_server_3d.h"
+#include "servers/rendering/rendering_server.h"
 
 #include "modules/modules_enabled.gen.h" // For weather.
 #include "modules/world/world_contracts.h"
@@ -1288,7 +1290,85 @@ void PhysXHair3D::_queue_build() {
 	}
 }
 
+// Follows the skeleton that p_mesh is skinned to.
+void PhysXHair3D::_watch_pose(int p_which, const NodePath &p_mesh) {
+	PoseCapture &c = pose_captures[p_which];
+	MeshInstance3D *mi = p_mesh.is_empty() || !is_inside_tree() ? nullptr : Object::cast_to<MeshInstance3D>(get_node_or_null(p_mesh));
+	const Ref<Skin> skin = mi ? mi->get_skin() : Ref<Skin>();
+	Skeleton3D *skeleton = skin.is_valid() ? Object::cast_to<Skeleton3D>(mi->get_node_or_null(mi->get_skeleton_path())) : nullptr;
+	const ObjectID mi_id = skeleton ? mi->get_instance_id() : ObjectID();
+	const ObjectID id = skeleton ? skeleton->get_instance_id() : ObjectID();
+	if (c.mesh_instance == mi_id && c.skeleton == id && c.skin == skin) {
+		return;
+	}
+	_unwatch_pose(p_which);
+	if (skeleton) {
+		c.mesh_instance = mi_id;
+		c.skeleton = id;
+		c.skin = skin;
+		skeleton->connect(SceneStringName(skeleton_updated), callable_mp(this, &PhysXHair3D::_capture_pose).bind(p_which));
+	}
+}
+
+void PhysXHair3D::_unwatch_pose(int p_which) {
+	PoseCapture &c = pose_captures[p_which];
+	Skeleton3D *skeleton = ObjectDB::get_instance<Skeleton3D>(c.skeleton);
+	if (skeleton) {
+		skeleton->disconnect(SceneStringName(skeleton_updated), callable_mp(this, &PhysXHair3D::_capture_pose).bind(p_which));
+	}
+	c = PoseCapture();
+}
+
+// Called while the skeleton sends skeleton_updated.
+void PhysXHair3D::_capture_pose(int p_which) {
+	PoseCapture &c = pose_captures[p_which];
+	const Skeleton3D *skeleton = ObjectDB::get_instance<Skeleton3D>(c.skeleton);
+	if (skeleton == nullptr || c.skin.is_null()) {
+		return;
+	}
+	c.live = false; // read the bones, not the last capture
+	_skin_transforms(p_which, skeleton, c.bones);
+	c.live = true;
+}
+
+// A skin's bones, as it was last drawn; until its skeleton has updated once, as the skeleton's pose reads now.
+void PhysXHair3D::_skin_transforms(int p_which, const Skeleton3D *p_skeleton, LocalVector<Transform3D> &r_bones) const {
+	const PoseCapture &c = pose_captures[p_which];
+	if (c.live) {
+		r_bones = c.bones;
+		return;
+	}
+	const int count = c.skin.is_valid() ? c.skin->get_bind_count() : 0;
+	r_bones.resize(count);
+	for (int i = 0; i < count; i++) {
+		int bone = c.skin->get_bind_bone(i);
+		if (bone < 0) {
+			bone = p_skeleton->find_bone(c.skin->get_bind_name(i));
+		}
+		r_bones[i] = bone < 0 ? Transform3D() : p_skeleton->get_bone_global_pose(bone) * c.skin->get_bind_pose(i);
+	}
+}
+
+void PhysXHair3D::_queue_step(bool p_last) {
+	if (!p_last) {
+		callable_mp(this, &PhysXHair3D::_queue_step).call_deferred(true);
+		return;
+	}
+	step_pending = false;
+	const double delta = pending_delta;
+	pending_delta = 0.0;
+	if (built && solver != nullptr && is_inside_tree() && (simulating || first_step)) {
+		first_step = false;
+		_step(delta);
+	}
+}
+
 void PhysXHair3D::_clear() {
+	for (int i = 0; i < POSED_MAX; i++) {
+		_unwatch_pose(i);
+	}
+	pending_delta = 0.0;
+	first_step = false;
 	if (shadow_instance) {
 		shadow_instance->queue_free();
 		shadow_instance = nullptr;
@@ -1654,7 +1734,7 @@ void PhysXHair3D::_build() {
 	_build_snow(bounds.grow(longest + 0.05f), pts, counts, slot_points, drawn_points);
 	_make_material();
 	built = true;
-	_step(0.0);
+	first_step = true;
 }
 
 // The scalp as a sphere through the strands' roots (an algebraic least-squares fit: |p|^2 = 2 c.p + k,
@@ -2177,6 +2257,9 @@ void PhysXHair3D::_step(double p_delta) {
 	}
 	_sync_shadow_copy();
 	solver->step(xform, p_delta, substeps, s);
+	if (render_instance) {
+		RenderingServer::get_singleton()->instance_geometry_set_rt_travel(render_instance->get_instance(), solver->get_travel());
+	}
 }
 
 // The smallest render mesh with p_slots slots. A larger one at once, a smaller one only with a fifth to
@@ -2412,8 +2495,16 @@ void PhysXHair3D::_notification(int p_what) {
 			if (built) {
 				_update_wetness(Engine::get_singleton()->is_editor_hint() ? 0.0 : get_process_delta_time());
 			}
-			if (built && solver != nullptr && simulating) {
-				_step(get_process_delta_time());
+			if (built && solver != nullptr && (simulating || first_step)) {
+				pending_delta += simulating ? get_process_delta_time() : 0.0;
+				_watch_pose(POSED_BODY, collision_body);
+				_watch_pose(POSED_BINDING, binding_mesh);
+				if (!step_pending) {
+					// The skeletons are posed from the queue this goes to, some of them after it. So the step queues
+					// itself once more from there, behind them all, and meets the poses drawn this frame.
+					step_pending = true;
+					callable_mp(this, &PhysXHair3D::_queue_step).call_deferred(false);
+				}
 			}
 		} break;
 		case NOTIFICATION_EXIT_TREE: {
@@ -2842,14 +2933,7 @@ void PhysXHair3D::_body_triangles(PackedVector3Array &r_tris) {
 	if (skeleton != nullptr && skin.is_valid() && c.per_vertex > 0) {
 		const Transform3D sk = skeleton->get_global_transform();
 		LocalVector<Transform3D> bind;
-		bind.resize(skin->get_bind_count());
-		for (int j = 0; j < skin->get_bind_count(); j++) {
-			int bone = skin->get_bind_bone(j);
-			if (bone < 0) {
-				bone = skeleton->find_bone(skin->get_bind_name(j));
-			}
-			bind[j] = bone < 0 ? sk : sk * skeleton->get_bone_global_pose(bone) * skin->get_bind_pose(j);
-		}
+		_skin_transforms(POSED_BODY, skeleton, bind);
 		const int per = c.per_vertex;
 		for (int i = 0; i < vc; i++) {
 			Vector3 p;
@@ -2862,7 +2946,7 @@ void PhysXHair3D::_body_triangles(PackedVector3Array &r_tris) {
 					wsum += w;
 				}
 			}
-			out[i] = wsum > 0.0f ? p / wsum : sk.xform(c.verts[i]);
+			out[i] = sk.xform(wsum > 0.0f ? p / wsum : c.verts[i]);
 		}
 	} else {
 		const Transform3D x = mi->get_global_transform();
@@ -3114,14 +3198,7 @@ void PhysXHair3D::_binding_positions(PackedVector3Array &r_world) {
 	if (skeleton != nullptr && skin.is_valid() && c.per_vertex > 0) {
 		const Transform3D sk = skeleton->get_global_transform();
 		LocalVector<Transform3D> bind;
-		bind.resize(skin->get_bind_count());
-		for (int j = 0; j < skin->get_bind_count(); j++) {
-			int bone = skin->get_bind_bone(j);
-			if (bone < 0) {
-				bone = skeleton->find_bone(skin->get_bind_name(j));
-			}
-			bind[j] = bone < 0 ? sk : sk * skeleton->get_bone_global_pose(bone) * skin->get_bind_pose(j);
-		}
+		_skin_transforms(POSED_BINDING, skeleton, bind);
 		const int per = c.per_vertex;
 		for (int i = 0; i < n; i++) {
 			Vector3 p;
@@ -3134,7 +3211,7 @@ void PhysXHair3D::_binding_positions(PackedVector3Array &r_world) {
 					wsum += w;
 				}
 			}
-			out[i] = wsum > 0.0f ? p / wsum : sk.xform(out[i]);
+			out[i] = sk.xform(wsum > 0.0f ? p / wsum : out[i]);
 		}
 	} else {
 		const Transform3D x = mi->get_global_transform();

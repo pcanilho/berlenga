@@ -22,6 +22,7 @@
 #include "hair_strands.glsl.gen.h"
 #include "solver_pass_batch.h"
 
+#include "core/io/marshalls.h"
 #include "core/math/math_funcs.h"
 #include "core/object/callable_mp.h"
 #include "core/os/mutex.h"
@@ -38,6 +39,9 @@ namespace {
 constexpr int PARAMS_BYTES = 7 * 16 + 4 * 64 + HairStrandSolverGPU::MAX_SPHERES * 16 + (8 + HairStrandSolverGPU::DOM_SLOTS * 4) * 16 + 16 + 64 + 16;
 constexpr int SDF_PARAMS = (7 * 16 + 4 * 64 + HairStrandSolverGPU::MAX_SPHERES * 16) / 4; // float index
 constexpr uint32_t GROUP = 64; // local_size_x
+constexpr int MOVED_BUCKETS = 48; // hair_strands.glsl
+constexpr uint64_t ANCHOR_REACH_UM = 1000; // points anchor anew past 1 mm: less can be a tremble around one pose
+constexpr int ANCHOR_WAIT_STEPS = 16; // for the read-back of new anchors; it may never come (its passes dropped with a freed cloth)
 constexpr int SORT_BLOCK = 1024; // strands a thread group sorts in shared memory (hair_strands.glsl)
 
 uint32_t groups_for(int p_count) {
@@ -187,7 +191,7 @@ void HairStrandSolverGPU::rt_free_buffers() {
 		rd->free_rid(uniform_set);
 	}
 	uniform_set = RID();
-	RID *rids[] = { &buf_params, &buf_rest, &buf_strands, &buf_pos, &buf_prev, &buf_follow, &buf_order, &tex_out, &tex_out_prev, &buf_last, &buf_dom_depth, &buf_dom_accum, &tex_dom, &buf_tris, &buf_sdf, &buf_vol, &buf_vol_rest, &buf_render_points, &buf_coll_cells, &buf_coll_delta, &buf_point_strand, &buf_ranked, &tex_cloth_dummy, &buf_cloth_tris, &buf_bind_slots, &buf_bind_bary, &buf_bind_rest, &buf_bind_pose };
+	RID *rids[] = { &buf_params, &buf_rest, &buf_strands, &buf_pos, &buf_prev, &buf_follow, &buf_order, &tex_out, &tex_out_prev, &buf_last, &buf_dom_depth, &buf_dom_accum, &tex_dom, &buf_tris, &buf_sdf, &buf_vol, &buf_vol_rest, &buf_render_points, &buf_coll_cells, &buf_coll_delta, &buf_point_strand, &buf_ranked, &buf_moved, &tex_cloth_dummy, &buf_cloth_tris, &buf_bind_slots, &buf_bind_bary, &buf_bind_rest, &buf_bind_pose };
 	history = false;
 	tex_cloth = RID();
 	cloth_tri_count = 0;
@@ -327,6 +331,9 @@ void HairStrandSolverGPU::rt_build(Ref<HairStrandSolverGPU> p_self, PackedFloat3
 			}
 		}
 		buf_ranked = storage_from(rd, (const uint8_t *)ranked.ptr(), ranked.size() * 4);
+		buf_moved = storage_from(rd, nullptr, MOVED_BUCKETS * 4 + (point_count / MAX(point_count / 65536, 1) + 1) * 16);
+		anchor_wanted = true;
+		anchor_wait = 0;
 		active_last = strand_count;
 		slots_live = strand_count;
 		cards_only_last = false;
@@ -570,6 +577,13 @@ void HairStrandSolverGPU::rt_make_uniform_set() {
 		uniforms.push_back(u);
 	}
 	{
+		RD::Uniform u;
+		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		u.binding = 28;
+		u.append_id(buf_moved);
+		uniforms.push_back(u);
+	}
+	{
 		const RID bind[4] = { buf_bind_slots, buf_bind_bary, buf_bind_rest, buf_bind_pose };
 		for (int i = 0; i < 4; i++) {
 			RD::Uniform u;
@@ -643,6 +657,36 @@ void HairStrandSolverGPU::rt_hold(Ref<HairStrandSolverGPU> p_self) {
 	if (local) {
 		rd->submit();
 		rd->sync();
+	}
+}
+
+void HairStrandSolverGPU::rt_on_moved(const Vector<uint8_t> &p_data, bool p_anchored, Ref<HairStrandSolverGPU> p_self) {
+	if (p_data.size() < MOVED_BUCKETS * 4) {
+		return;
+	}
+	const uint8_t *r = p_data.ptr();
+	uint64_t total = 0;
+	for (int i = 0; i < MOVED_BUCKETS; i++) {
+		total += decode_uint32(r + i * 4);
+	}
+	// All but one point in 50: a few stray strands that tremble at rest say nothing about the hair.
+	uint64_t beyond = 0;
+	int bucket = MOVED_BUCKETS - 1;
+	while (bucket > 0) {
+		beyond += decode_uint32(r + bucket * 4);
+		if (beyond * 50 > total) {
+			break;
+		}
+		bucket--;
+	}
+	const uint64_t moved = bucket > 0 ? (uint64_t)Math::pow(2.0, 0.5 * (bucket + 1)) : 0;
+	travel_um.set(anchored_um + moved);
+	if (p_anchored) {
+		// This step's points are the new anchors: later distances add to this one.
+		anchored_um += moved;
+		anchor_wait = 0;
+	} else if (moved > ANCHOR_REACH_UM && anchor_wait == 0) {
+		anchor_wanted = true;
 	}
 }
 
@@ -733,13 +777,16 @@ void HairStrandSolverGPU::rt_step(Ref<HairStrandSolverGPU> p_self, PackedByteArr
 		needs_reset = false;
 		history = false; // teleported: no motion this frame
 	}
-	if (fl[VOL_PARAMS + 7] > 0.5f) {
-		const uint32_t cleared = run(0, MODE_VOL_CLEAR, 1.0f, 1.0f, vol_cells * vol_cells * vol_cells * 4);
-		moved = run(MAX(moved, cleared), MODE_VOL_SPLAT, 1.0f, 1.0f, guide_count, 0, card_count);
-	}
 	const int substeps = MAX(p_substeps, 1);
+	uint32_t grid_read = 0; // the stage that may write the volume grid the last step read
 	for (int s = 0; s < substeps; s++) {
+		if (fl[VOL_PARAMS + 7] > 0.5f) {
+			// Anew each substep: a pressure read from older positions pushes strands past where it should stop.
+			const uint32_t cleared = run(grid_read, MODE_VOL_CLEAR, 1.0f, 1.0f, vol_cells * vol_cells * vol_cells * 4);
+			moved = run(MAX(moved, cleared), MODE_VOL_SPLAT, 1.0f, 1.0f, guide_count, 0, card_count);
+		}
 		moved = run(moved, MODE_STEP, (float)(s + 1) / (float)substeps, (float)s / (float)substeps, guide_count, 0, card_count);
+		grid_read = moved;
 	}
 	if (fl[COLL_PARAMS] > 0.0f && coll_buckets > 0) {
 		// Strand-strand collision between the guides, once a frame, before the followers take
@@ -794,6 +841,9 @@ void HairStrandSolverGPU::rt_step(Ref<HairStrandSolverGPU> p_self, PackedByteArr
 		map = run(map, MODE_DOM_ACCUM, 1.0f, 1.0f, drawn, m);
 		run(MAX(map, opaque), MODE_DOM_RESOLVE, 1.0f, 1.0f, dom_cells, m);
 	}
+	const bool anchor = anchor_wanted;
+	anchor_wanted = false;
+	anchor_wait = anchor ? ANCHOR_WAIT_STEPS : MAX(anchor_wait - 1, 0);
 	if (slot_points > 0) {
 		// Draw order, far to near: bitonic sort of the strands by depth.
 		const int sorted = drawn;
@@ -830,15 +880,21 @@ void HairStrandSolverGPU::rt_step(Ref<HairStrandSolverGPU> p_self, PackedByteArr
 		const int slots = cards_only ? card_count : MAX(active, slots_live);
 		pc.active_now = sorted;
 		pc.mode = MODE_OUTPUT;
-		pc.pad1 = history ? 1 : 0;
+		pc.pad1 = (history ? 1 : 0) | (anchor ? 2 : 0);
 		pc.count = slots;
 		chain.add_at(pc, groups_for(slots * slot_points), order);
 		slots_live = cards_only ? MAX(slots_live, card_count) : active;
 	} else {
-		run(moved, MODE_OUTPUT, 1.0f, 1.0f, point_count, history ? 1 : 0);
+		run(moved, MODE_OUTPUT, 1.0f, 1.0f, point_count, (history ? 1 : 0) | (anchor ? 2 : 0));
 	}
 	active_last = active;
 	history = true;
+	rd->buffer_clear(buf_moved, 0, MOVED_BUCKETS * 4);
+	if (!local) {
+		chain.read_buffer = buf_moved;
+		chain.read_size = MOVED_BUCKETS * 4;
+		chain.on_read = callable_mp(this, &HairStrandSolverGPU::rt_on_moved).bind(anchor, p_self);
+	}
 	SolverPassBatch::add(rd, local, this, SolverPassBatch::KIND_HAIR, std::move(chain));
 }
 
@@ -1175,6 +1231,32 @@ void HairStrandSolver::step(const Transform3D &p_xform, double p_delta, int p_su
 	} else {
 		bind_last.clear();
 	}
+	// How far the bound roots are from where they were anchored: known now, the strands' own only when read back.
+	if (!has_last) {
+		root_travel += 1.0; // put in place anew
+		root_anchors.clear();
+	}
+	root_moved = 0.0;
+	if (!bind_pose.is_empty()) {
+		const bool anchored = root_anchors.size() == bind_slots;
+		root_anchors.resize(bind_slots);
+		Vector3 *anchors = root_anchors.ptrw();
+		for (int i = 0; i < bind_slots; i++) {
+			const Vector3 now = p_settings.output_xform.xform(p_settings.bind_positions[i]);
+			if (anchored) {
+				root_moved = MAX(root_moved, double(anchors[i].distance_to(now)));
+			} else {
+				anchors[i] = now;
+			}
+		}
+		if (root_moved * 1e6 > ANCHOR_REACH_UM) {
+			for (int i = 0; i < bind_slots; i++) {
+				anchors[i] = p_settings.output_xform.xform(p_settings.bind_positions[i]);
+			}
+			root_travel += root_moved;
+			root_moved = 0.0;
+		}
+	}
 	last_xform = p_xform;
 	last_center = center;
 	has_last = true;
@@ -1276,6 +1358,10 @@ void HairStrandSolver::hold() {
 		return;
 	}
 	_dispatch(callable_mp(gpu.ptr(), &HairStrandSolverGPU::rt_hold).bind(gpu));
+}
+
+double HairStrandSolver::get_travel() const {
+	return gpu.is_valid() ? root_travel + root_moved + double(gpu->travel_um.get()) * 1e-6 : -1.0;
 }
 
 int HairStrandSolver::get_texture_width() const {
