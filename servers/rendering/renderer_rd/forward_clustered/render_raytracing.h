@@ -849,7 +849,7 @@ enum {
 	RT_GEOM_FLAG_ASSEMBLY = 16384u, // 4096 = REST_VARIANT (PR 536), 8192 = streamed hierarchy (geometry streaming).
 	// A dice mesh (RTDisplacementDicer): prev_vertex_buffer_address holds each triangle's base triangle (uint32), not
 	// previous positions, which its points do not have.
-	RT_GEOM_FLAG_DICED = 32768u,
+	RT_GEOM_FLAG_DICED = 65536u, // 32768 = REST_PATCH (grass patches, on its branch).
 };
 
 // Must match the hit shaders' read of an RT_GEOM_FLAG_ASSEMBLY entry (raytracing_hit_inc.glsl, assembly_records()).
