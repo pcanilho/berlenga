@@ -446,6 +446,9 @@ public:
 				RSG::mesh_storage->mesh_add_surface(mesh, p_surfaces[i]);
 			}
 			RSG::scene->mesh_generate_pipelines(mesh, using_server_thread);
+			if (!using_server_thread) {
+				command_queue.push(RSG::mesh_storage, &RendererMeshStorage::mesh_start_builds, mesh);
+			}
 		} else {
 			command_queue.push(RSG::mesh_storage, &RendererMeshStorage::mesh_initialize, mesh);
 			command_queue.push(RSG::mesh_storage, &RendererMeshStorage::mesh_set_blend_shape_count, mesh, p_blend_shape_count);

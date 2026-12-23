@@ -2606,7 +2606,7 @@ void MaterialStorage::shader_embedded_set_unlock() {
 
 void MaterialStorage::_material_rt_invalidate(Material *p_material) {
 	p_material->rt_invalidation_counter++;
-	material_rt_version++;
+	material_rt_version.increment();
 }
 
 void MaterialStorage::_material_set_rt_state_bits(Material *p_material, int64_t p_bits) {
