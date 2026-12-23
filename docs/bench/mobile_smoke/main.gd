@@ -125,7 +125,8 @@ func _ready() -> void:
 		mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
 		add_child(mmi)
 
-	_add_mist()
+	if "mist" in _shots: # Compatibility has no fog volumes and says so with an error.
+		_add_mist()
 	_add_glass()
 	_next_shot()
 
@@ -169,7 +170,8 @@ func _next_shot() -> void:
 	ProjectSettings.set_setting("rendering/lights_and_shadows/mobile/cached_shadows", s != "far")
 	_omni.visible = s != "far"
 	_spot.visible = s != "far"
-	_mist.visible = s == "mist"
+	if _mist:
+		_mist.visible = s == "mist"
 	_glass.visible = s == "glass"
 	_env.ssao_enabled = s in ["ssao", "glass"]
 	_env.sdfgi_enabled = s == "sdfgi"
