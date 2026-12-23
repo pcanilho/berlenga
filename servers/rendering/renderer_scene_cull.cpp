@@ -6835,6 +6835,10 @@ void RendererSceneCull::_update_moved_instances(uint32_t p_chunk, void *) const 
 		if (!geom || !geom->geometry_instance || geom->lightmap_captures.size() || !instance->lightmap_sh.is_empty()) {
 			continue;
 		}
+		// A pose or records written this frame tell the instance only after the updates: its own box is read again.
+		if (!instance->aabb.has_surface() || instance->skeleton.is_valid() || !instance->part_instances.is_empty() || (instance->base_type == RSE::INSTANCE_MULTIMESH && RSG::mesh_storage->multimesh_is_aabb_dirty(instance->base))) {
+			continue;
+		}
 		const bool indexed = instance->scenario && instance->visible && instance->transform.basis.determinant() != 0;
 		if (indexed && !instance->indexer_id.is_valid()) {
 			continue;
