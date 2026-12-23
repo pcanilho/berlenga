@@ -2577,8 +2577,7 @@ void PlantGenerator::_build_ox_eye_daisy() {
 		const float draw_3 = rng.randf();
 		const float draw_4 = _rand(4.0f, 7.99f);
 		const float draw_5 = _rand(0.35f, 0.7f);
-		const LocalVector<Transform3D> draw_6 = _tall_herb_stem(base, draw_5, 0.0022f, int(draw_4), false, stem_leaf, draw_3 < 0.2f ? 2 : 1, 0.1f);
-		const LocalVector<Transform3D> tips = draw_6;
+		const LocalVector<Transform3D> tips = _tall_herb_stem(base, draw_5, 0.0022f, int(draw_4), false, stem_leaf, draw_3 < 0.2f ? 2 : 1, 0.1f);
 		for (const Transform3D &tip : tips) {
 			// The head faces up and a little out, to the light.
 			const Transform3D top(organ_frame(flower_facing(tip, _rand(0.8f, 1.6f)), Vector3(0, 1, 0)), tip.origin);
@@ -2643,8 +2642,7 @@ void PlantGenerator::_build_meadow_cranesbill() {
 		const float draw_3 = _rand(3.0f, 6.99f);
 		const float draw_4 = _rand(2.0f, 3.99f);
 		const float draw_5 = _rand(0.3f, 0.62f);
-		const LocalVector<Transform3D> draw_6 = _tall_herb_stem(base, draw_5, 0.0024f, int(draw_4), true, stem_leaf, int(draw_3), 0.07f);
-		const LocalVector<Transform3D> tips = draw_6;
+		const LocalVector<Transform3D> tips = _tall_herb_stem(base, draw_5, 0.0024f, int(draw_4), true, stem_leaf, int(draw_3), 0.07f);
 		for (const Transform3D &tip : tips) {
 			// Each stalk ends in a pair.
 			for (int f = 0; f < 2; f++) {
@@ -2718,8 +2716,7 @@ void PlantGenerator::_build_red_campion() {
 		const float draw_3 = _rand(3.0f, 6.99f);
 		const float draw_4 = _rand(3.0f, 4.99f);
 		const float draw_5 = _rand(0.3f, 0.65f);
-		const LocalVector<Transform3D> draw_6 = _tall_herb_stem(base, draw_5, 0.0022f, int(draw_4), true, stem_leaf, int(draw_3), 0.05f);
-		const LocalVector<Transform3D> tips = draw_6;
+		const LocalVector<Transform3D> tips = _tall_herb_stem(base, draw_5, 0.0022f, int(draw_4), true, stem_leaf, int(draw_3), 0.05f);
 		for (const Transform3D &tip : tips) {
 			const bool fruit = bloom == BLOOM_SEED || rng.randf() < 0.2f;
 			const Transform3D up(organ_frame(flower_facing(tip, _rand(0.4f, 1.0f)), Vector3(0, 1, 0)), tip.origin);
