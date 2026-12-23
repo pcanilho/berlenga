@@ -1039,19 +1039,20 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 						? light->param[RSE::LIGHT_PARAM_SHADOW_OPACITY]
 						: 0.0;
 
-				float angular_diameter = light->param[RSE::LIGHT_PARAM_SIZE];
-				if (angular_diameter > 0.0) {
+				float sun_radius = light->param[RSE::LIGHT_PARAM_SIZE];
+				if (sun_radius > 0.0) {
 					// I know tan(0) is 0, but let's not risk it with numerical precision.
 					// technically this will keep expanding until reaching the sun, but all we care
 					// is expand until we reach the radius of the near plane (there can't be more occluders than that)
-					angular_diameter = Math::tan(Math::deg_to_rad(angular_diameter));
+					// The size is the disc's angular diameter: a blocker's shadow widens by the radius to either side.
+					sun_radius = Math::tan(Math::deg_to_rad(sun_radius * 0.5f));
 					if (light->has_shadow_in(RSE::SHADOW_RENDERER_RASTERIZER) && light->param[RSE::LIGHT_PARAM_SHADOW_BLUR] > 0.0) {
 						// Only enable PCSS-like soft shadows if blurring is enabled.
 						// Otherwise, performance would decrease with no visual difference.
 						r_directional_light_soft_shadows = true;
 					}
 				} else {
-					angular_diameter = 0.0;
+					sun_radius = 0.0;
 				}
 
 				light_data.bake_mode = light->bake_mode;
@@ -1133,9 +1134,9 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 					RSE::LightDirectionalShadowMode smode = light->directional_shadow_mode;
 
 					light_data.soft_shadow_scale = light->param[RSE::LIGHT_PARAM_SHADOW_BLUR];
-					light_data.softshadow_angle = angular_diameter;
+					light_data.softshadow_angle = sun_radius;
 
-					if (angular_diameter <= 0.0) {
+					if (sun_radius <= 0.0) {
 						light_data.soft_shadow_scale *= RendererSceneRenderRD::get_singleton()->directional_shadow_quality_radius_get(); // Only use quality radius for PCF
 					}
 
@@ -1162,7 +1163,7 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 						light_data.shadow_normal_bias[j] = light->param[RSE::LIGHT_PARAM_SHADOW_NORMAL_BIAS] * light_instance->shadow_transform[j].shadow_texel_size;
 						light_data.shadow_transmittance_bias[j] = light->param[RSE::LIGHT_PARAM_TRANSMITTANCE_BIAS] / 100.0 * bias_scale;
 						light_data.shadow_z_range[j] = light_instance->shadow_transform[j].farplane;
-						light_data.shadow_range_begin[j] = light_instance->shadow_transform[j].range_begin;
+						light_data.shadow_soft_reach[j] = light_instance->shadow_transform[j].bias_scale; // The window's depth, without a cached one's slack.
 						RendererRD::MaterialStorage::store_camera(shadow_mtx, light_data.shadow_matrices[j]);
 
 						Vector2 uv_scale = light_instance->shadow_transform[j].uv_scale;
