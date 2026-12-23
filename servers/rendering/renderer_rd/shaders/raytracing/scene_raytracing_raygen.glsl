@@ -2891,7 +2891,7 @@ void main() {
 				} else {
 					layers = geometries[exit_geometry].layers;
 					if ((geometries[exit_geometry].flags & FLAG_SELF_SHADOWING) != 0u) {
-						shadow_mask = 0xFFu;
+						shadow_mask = ~rt_tiny_bit() & 0xFFu;
 					}
 					exit_t = max(exit_t, distance(hit_pos, exit_pos));
 				}

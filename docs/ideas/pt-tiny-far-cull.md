@@ -1,9 +1,21 @@
 # Tiny far instance cull for shadow and bounce rays
 
-Status: off by default (`rendering/pathtracing/tiny_far_cull`). A path traced grass field to the horizon came out about
-twice as bright with it on, as if the grass lost its shadows (23 Dec, under test), so the gain below may include missing
-shadows. 4090, 2560x1440 at 0.75: valley PT GPU time
-80.0 ms against 89.5-90.4 off (five off shots); meadow PT 44.5 / 44.7 ms against 44.3-44.9, no difference.
+Status: on by default since 23 Dec (`rendering/pathtracing/tiny_far_cull`). 4090, 2560x1440 at 0.75: valley PT GPU time
+80.0 ms against 89.5-90.4 off (five off shots); meadow PT 44.5 / 44.7 ms against 44.3-44.9, no difference. Those runs measured the wrong size for some entries (next
+section), so that gain doesn't count. Counted on the 4090 with
+the fix (23 Dec): the valley moves 1 of about 3,400 entries to the lane and the meadow 0 of 30,023, so neither gains or loses; the open world
+bench moves 9,259 of 11,761. It pays only where many small objects stand far away as entries of their own.
+
+## Fixed 23 Dec: merged copies counted as one copy
+
+The size came from the row's `aabb_*`, which is the vertex decode range: right for one compressed mesh, but a merged
+MultiMesh kept one copy's box at the node's origin, a mesh that isn't compressed a 1 m box, and a mesh of several
+surfaces its first surface's. A field or a tree's merged leaves with its origin far away went to the camera-only lane
+whole and threw no shadow, near blades too (grass bench, view to the horizon: the ground came out twice as bright).
+Every TLAS entry now carries the bounds of its whole BLAS (`RTInstanceBounds`), and one without bounds is never tiny.
+`offscreen_record_cull` and `mesh_lod_per_record` read the mesh's own box for the same reason.
+Checked on lavapipe: that grass view has the same brightness on and off in every band (nearest rows 23.4 against 23.6; 44.5 before the
+fix), and the open world bench moves 9,259 of 11,761 entries to the lane with 79 of 129,600 pixels more than 2/255 apart (58 dB).
 
 ## Why
 
@@ -31,7 +43,7 @@ No 2025-2026 talk found that proposes a different rule; all shipped engines use 
 
 ## Design
 
-- Projected size test per TLAS entry from its BLAS AABB: radius * stretch < tan * distance, with
+- Projected size test per TLAS entry from its whole BLAS's bounds: radius * stretch < tan * distance, with
   tan = pixels * tan(fovy / 2) / target height (so the threshold is in render pixels) and
   stretch = max over shadowing directional lights of 1 / max(sun height, 0.1), so a low sun's
   long shadow keeps a small caster.

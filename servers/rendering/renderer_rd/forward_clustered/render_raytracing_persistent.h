@@ -114,6 +114,7 @@ struct RTPersistentInstances {
 	// TLAS instances and geometry rows: [0, *_end) persistent ranges, then this frame's per-frame entries.
 	LocalVector<RD::AccelerationStructureInstance> tlas;
 	LocalVector<uint32_t> tlas_owner; // rt_index of each persistent entry.
+	LocalVector<RenderRaytracing::RTInstanceBounds> tlas_bounds; // Of each persistent entry.
 	uint32_t tlas_end = 0;
 	LocalVector<RD::AccelerationStructureInstance> transparent;
 	LocalVector<uint32_t> transparent_owner;
@@ -784,6 +785,7 @@ struct RTPersistentInstances {
 		}
 		tlas.clear();
 		tlas_owner.clear();
+		tlas_bounds.clear();
 		transparent.clear();
 		transparent_owner.clear();
 		rows.clear();

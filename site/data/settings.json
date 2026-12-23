@@ -577,7 +577,7 @@
   {
    "name": "rendering/pathtracing/tiny_far_cull",
    "type": "bool",
-   "default": "false",
+   "default": "true",
    "about": "If `true`, opaque instances that look smaller than `rendering/pathtracing/tiny_far_cull_pixels` from the camera leave the path tracer's shadow and bounce rays, as film renderers and Unreal's ray tracing culling angle do with sub-pixel detail."
   },
   {
