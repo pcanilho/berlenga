@@ -105,7 +105,7 @@ layout(push_constant, std430) uniform Pass {
 	int mode;
 	float frac; // substep fraction, for blending the head's transform
 	float frac_prev; // the previous substep's
-	int pad1; // MODE_SORT_KEYS: cards only, how many (0: every strand); MODE_SORT_STEP: the bitonic block size k (frac holds the longest stride, frac_prev how many); MODE_SORT_BLOCK: the merge finished in the block (0: sort each block); MODE_SDF_JUMP: the step; MODE_OUTPUT: 1 with history
+	int pad1; // MODE_SORT_KEYS: cards only, how many (0: every strand); MODE_SORT_STEP: the bitonic block size k (frac holds the longest stride, frac_prev how many); MODE_SORT_BLOCK: the merge finished in the block (0: sort each block); MODE_SDF_JUMP: the step; MODE_OUTPUT: 1 with history, + 2 to anchor the points here (count_moved)
 	int count; // how many of ranked[] (or of its guide points, or of order[]) this pass works on
 	int active_now; // the strands drawn this frame, the first of ranked[]
 	int active_last; // and last frame: a strand past them has no history
@@ -222,6 +222,26 @@ layout(set = 0, binding = 26, std430) restrict readonly buffer BindPose {
 layout(set = 0, binding = 27, std430) restrict readonly buffer Ranked {
 	int ranked[];
 };
+
+// How far the drawn points are from where they were anchored, in the render copy's space, for the path tracer
+// (RenderingServer::instance_geometry_set_rt_travel()): counts, bucket b from 2^(b/2) micrometres. Read back each frame.
+#define MOVED_BUCKETS 48
+layout(set = 0, binding = 28, std430) restrict buffer Moved {
+	uint moved[MOVED_BUCKETS];
+	vec4 anchors[]; // of a sample of about 65,000 points
+};
+
+void count_moved(int p_point, vec3 p_now) {
+	int stride = max(counts.y / 65536, 1);
+	if (p_point % stride == 0) {
+		int a = p_point / stride;
+		float um = max(distance(anchors[a].xyz, p_now) * 1e6, 1.0);
+		atomicAdd(moved[clamp(int(2.0 * log2(um)), 0, MOVED_BUCKETS - 1)], 1u);
+		if ((pass.pad1 & 2) != 0) {
+			anchors[a] = vec4(p_now, 1.0);
+		}
+	}
+}
 
 vec3 to_world(mat4 m, vec3 p) {
 	return (m * vec4(p, 1.0)).xyz;
@@ -1016,14 +1036,15 @@ void main() {
 	}
 	if (pass.mode == MODE_OUTPUT) {
 		int w = max(counts.z, 1);
-		// pass.pad1: 1 when last[] holds last frame's positions (0 after a build or reset: no motion).
-		bool history = pass.pad1 == 1;
+		// pass.pad1: 1 when last[] holds last frame's positions (0 after a build or reset: no motion); + 2: anchor.
+		bool history = (pass.pad1 & 1) != 0;
 		if (slot_points <= 0) {
 			if (id >= counts.y) {
 				return;
 			}
 			vec3 o = to_world(world_to_out, pos[id].xyz);
 			vec3 before = history ? last[id].xyz : o;
+			count_moved(id, o);
 			last[id] = vec4(o, 1.0);
 			imageStore(out_image, ivec2(id % w, id / w), vec4(o, 1.0));
 			imageStore(prev_image, ivec2(id % w, id / w), vec4(before, 1.0));
@@ -1065,6 +1086,7 @@ void main() {
 			// One texel per real point (padding past the end only repeats the last one), so each
 			// point's history is read and replaced by a single thread.
 			before = history && ranked[counts.x + strand] < pass.active_last ? last[sp].xyz : o;
+			count_moved(sp, o);
 			last[sp] = vec4(o, 1.0);
 		}
 		imageStore(out_image, ivec2(id % w, id / w), vec4(o, along));

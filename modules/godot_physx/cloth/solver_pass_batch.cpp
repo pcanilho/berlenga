@@ -93,6 +93,11 @@ void run_chains(RenderingDevice *p_rd, const SolverPassBatch::Chain *const *p_ch
 		p_rd->compute_list_add_barrier(cl);
 	}
 	p_rd->compute_list_end();
+	for (uint32_t i = 0; i < p_count; i++) {
+		if (p_chains[i]->read_buffer.is_valid()) {
+			p_rd->buffer_get_data_async(p_chains[i]->read_buffer, p_chains[i]->on_read, 0, p_chains[i]->read_size);
+		}
+	}
 }
 
 void before_draw() {
