@@ -217,7 +217,7 @@ if [ $QUICK = 0 ]; then
 				ls "$dump"/*.spv 2>/dev/null | xargs -P "$(nproc)" -I{} sh -c '"$0" --target-env vulkan1.1spv1.4 "$1" >/dev/null 2>"$1.val" || echo "$1"' "$SPIRV_VAL" {} > "$dump/val_failed.txt"
 				bad=$(wc -l < "$dump/val_failed.txt")
 				if [ "$bad" -eq 0 ]; then result PASS "spirv-val $name ($n modules)"; else
-					while read -r f; do echo "spirv-val: $(grep -m1 "$(basename "$f")" "$dump/index.tsv" | cut -f2)"; head -3 "$f.val"; done < "$dump/val_failed.txt" | head -40
+					python3 tools/precheck_spirv_summary.py "$dump"
 					result FAIL "spirv-val $name ($bad of $n modules invalid)"
 				fi
 			fi
