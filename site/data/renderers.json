@@ -222,6 +222,7 @@
 "vegetation#gpu-placed-instances": "YYYN",
 "vegetation#instance-bones": "YYYN",
 "trees#tree-generator": "YYYY",
+"trees#measured-crowns": "????",
 "trees#stand-and-open-forms": "YYYY",
 "trees#conifer-crowns": "YYYY",
 "trees#scanned-bark": "YYYY",
@@ -526,7 +527,7 @@
 "characters#gaze": "YYYY",
 "characters#foot-placement": "YYYY",
 "characters#resting-off-screen": "YYYY",
-"characters#animated-crowds": "?YYN",
+"characters#animated-crowds": "YYYN",
 "characters#spring-followers": "YYYY"
 },
 "rows": [
@@ -4217,7 +4218,7 @@
 "title": "Characters",
 "name": "Animated crowds",
 "id": "animated-crowds",
-"r": "?YYN"
+"r": "YYYN"
 },
 {
 "page": "characters",
