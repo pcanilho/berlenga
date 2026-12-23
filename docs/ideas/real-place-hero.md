@@ -98,7 +98,11 @@ and spruce, fir and beech forest.
   newest open table found with stems by species per region): spruce 21.7, fir 17.6, pine 2.7, larch 0.3 million;
   beech 31.1 (plus other broadleaves 6.0), maple 5.6, ash 4.0, oak 3.3 million. Broadleaves within 25 m of the
   water are the lakeside softwood and alder-ash species (Delarze et al. 2015), in equal shares.
-- Form: trees in a mapped stand grow the stand-grown form, the rest open-grown.
+- Form: a tree in a mapped stand grows whichever form, stand-grown or open-grown, is nearer its surveyed crown in width
+  for its height; the rest are open-grown. The lidar finds the trees that reach the top of the canopy (about 100 to 125
+  a hectare here), and those have the wide crowns. On the shore square kilometre (east 2512, north 1166) stand-grown
+  forms for all of them cover 22% of the canopy the lidar measured, open-grown ones 58%, and the surveyed crowns
+  themselves 76%. The smaller trees under and between them stay out.
 - Not used, by licence: the 2026 national species-share map (Zenodo, CC BY-NC) and the EnviDat 10 m dominant-species
   map (CC BY-SA).
 

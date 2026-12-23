@@ -498,6 +498,8 @@ def main():
     cand = np.argwhere((sm > 2.0) & (sm == ndi.maximum_filter(sm, size=5)))
     for (iy, ix) in cand:
         h = float(chm[iy, ix])
+        if h < 2.0:
+            continue  # smoothed canopy over a gap: no tree top here
         r = max(1, int((3.09632 + 0.00895 * h * h) * 0.5 / SP))
         y0, y1, x0, x1 = max(0, iy - r), min(H, iy + r + 1), max(0, ix - r), min(W, ix + r + 1)
         yy_, xx_ = np.ogrid[y0 - iy:y1 - iy, x0 - ix:x1 - ix]

@@ -216,25 +216,24 @@ const PRESETS := {
 }
 
 func _trees(trees: Array, area: Rect2, ground: Landscape3D, tree_range: float, tile: float) -> VegetationField3D:
-	# One field species per (preset, form): trees in a mapped stand grow the stand-grown form, the rest open-grown.
+	# One field species per (preset, form).
 	var keys := []
+	var tree_keys := PackedStringArray()
 	for t in trees:
 		var key := _tree_key(t)
+		tree_keys.append(key)
 		if key != "" and not keys.has(key):
 			keys.append(key)
 	var species := []
-	for k in keys.size():
-		var parts: PackedStringArray = String(keys[k]).split("|")
-		var g := TreeGenerator.new()
-		g.seed = 7 + k
-		g.set_preset(PRESETS[parts[0]])
-		var sp: PlantSpecies = g.make_species(parts[1] == "stand", int(kv.get("variants", "3")))
+	for key in keys:
+		var sp: PlantSpecies = _grown_form(key)
 		if tree_range > 0.0:
 			sp.visibility_range = tree_range
 		species.append(sp)
 	var survey := PlantSurvey.new()
-	for t in trees:
-		var k := keys.find(_tree_key(t))
+	for i in trees.size():
+		var t: Dictionary = trees[i]
+		var k := keys.find(tree_keys[i])
 		if k < 0:
 			continue
 		var xz := to_xz(float(t["x"]), float(t["y"]))
@@ -346,12 +345,41 @@ func _grass() -> void:
 		g.canopy_field = g.get_path_to(field)
 		g.data_map = g.get_path_to(maps[field])
 
+# A tree in a mapped stand grows whichever form is nearer its surveyed crown in width for its height, the rest
+# open-grown. The lidar finds the trees that reach the top of the canopy, and those have the wide crowns: drawn as
+# stand-grown poles they would leave most of the surveyed canopy bare.
 func _tree_key(t: Dictionary) -> String:
 	var sn := String(t.get("species", "lime"))
 	if sn == "" or not PRESETS.has(sn):
 		return ""
-	var stand: bool = bool(t.get("stand", false)) and kv.get("forms", "") != "open"
-	return sn + ("|stand" if stand else "|open")
+	var form := "open"
+	if bool(t.get("stand", false)) and kv.get("forms", "") != "open":
+		var split := sqrt(_form_width(sn + "|open") * _form_width(sn + "|stand"))
+		if 2.0 * float(t["crown"]) < split * float(t["height"]):
+			form = "stand"
+	return sn + "|" + form
+
+var grown := {}  # "preset|form" to its PlantSpecies
+var form_widths := {}  # and to its mean crown width over height
+
+func _grown_form(key: String) -> PlantSpecies:
+	if not grown.has(key):
+		var parts := key.split("|")
+		var g := TreeGenerator.new()
+		g.seed = 7 + PRESETS.keys().find(parts[0]) * 2 + int(parts[1] == "stand")
+		g.set_preset(PRESETS[parts[0]])
+		grown[key] = g.make_species(parts[1] == "stand", int(kv.get("variants", "3")))
+	return grown[key]
+
+func _form_width(key: String) -> float:
+	if not form_widths.has(key):
+		var sum := 0.0
+		var meshes: Array = _grown_form(key).meshes
+		for m in meshes:
+			var a: AABB = m.get_aabb()
+			sum += (a.size.x + a.size.z) * 0.5 / a.end.y
+		form_widths[key] = sum / meshes.size()
+	return form_widths[key]
 
 func _test() -> void:
 	for f in 4:

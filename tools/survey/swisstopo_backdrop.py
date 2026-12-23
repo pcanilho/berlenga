@@ -74,6 +74,7 @@ def crowns(chm, n):
     # The pad's tops too, away from its rim: a crown at the tile's edge ends where its neighbour's begins.
     cand = cand[((cand >= PAD // 2) & (cand < 3 * PAD // 2 + n)).all(axis=1)]
     h = chm[cand[:, 0], cand[:, 1]]
+    cand, h = cand[h >= 2.0], h[h >= 2.0]  # smoothed canopy over a gap holds no tree top
     rad = np.maximum(1, ((3.09632 + 0.00895 * h * h) * 0.5 / si.SP).astype(int))
     rad = np.minimum(rad, PAD // 2 - 1)
     keep = np.zeros(len(cand), bool)
