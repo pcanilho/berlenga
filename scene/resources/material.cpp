@@ -7073,10 +7073,13 @@ float ground_deform_water_mud(vec3 p_world) {
 	}
 	return 400.0 * max(-ground_deform_sample(p_world.xz).a, 0.0);
 }
-// The four texels round p_uv of a map's red and green channels, in textureGather order. The Compatibility renderer
-// (GLSL ES 3.0) has no textureGather: it fetches the same four texels, clamped at the map's edge. Elsewhere the macro
-// keeps textureGather inline, so no texture goes through a function argument.
-#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+)";
+	// The four texels round a point of a map's red and green channels, in textureGather order. The Compatibility renderer
+	// (GLSL ES 3.0) has no textureGather: it fetches the same four texels, clamped at the map's edge. Chosen here and not
+	// with a shader #if, because BaseMaterial3D hands its code to the server without the shader preprocessor.
+	const bool has_texture_gather = !RenderingServer::get_singleton()->is_low_end();
+	if (!has_texture_gather) {
+		code += R"(
 void ground_gather_rg(sampler2D p_map, vec2 p_uv, out vec4 r_r, out vec4 r_g) {
 	ivec2 size = textureSize(p_map, 0);
 	ivec2 t0 = ivec2(floor(p_uv * vec2(size) - 0.5));
@@ -7089,10 +7092,9 @@ void ground_gather_rg(sampler2D p_map, vec2 p_uv, out vec4 r_r, out vec4 r_g) {
 	r_r = vec4(x.r, y.r, z.r, w.r);
 	r_g = vec4(x.g, y.g, z.g, w.g);
 }
-#define GROUND_GATHER_RG(m, uv, r, g) ground_gather_rg(m, uv, r, g)
-#else
-#define GROUND_GATHER_RG(m, uv, r, g) r = textureGather(m, uv, 0); g = textureGather(m, uv, 1)
-#endif
+)";
+	}
+	code += R"(
 // Standing water's depth between texels. The water's level (bed plus depth) is what varies smoothly, so the depth
 // is taken as the level less the bed, interpolated, with dry texels given their wet neighbours' mean level (a
 // level-set extension, as heightfield water renderers do at the wet/dry front): the waterline then runs across the
@@ -7120,18 +7122,22 @@ float ground_deform_water(vec3 p_world) {
 	}
 	vec2 f = fract(uv * vec2(textureSize(ground_deform_map, 0)) - 0.5);
 	vec4 gr, gg;
-	GROUND_GATHER_RG(ground_deform_map, uv, gr, gg);
+	GROUND_GATHER_MAP
 	float w = ground_water_between(gr, gg, f);
 	float nw = ground_deform_near_weight(p_world.xz);
 	if (nw > 0.0) {
 		vec2 nuv = (p_world.xz - ground_deform_near_rect.xy) / ground_deform_near_rect.z;
 		vec2 nf = fract(nuv * vec2(textureSize(ground_deform_near_map, 0)) - 0.5);
-		GROUND_GATHER_RG(ground_deform_near_map, nuv, gr, gg);
+		GROUND_GATHER_NEAR
 		w = mix(w, ground_water_between(gr, gg, nf), nw);
 	}
 	return w;
 }
 )";
+	const char *gather = has_texture_gather ? "$r = textureGather($m, $uv, 0); $g = textureGather($m, $uv, 1);" : "ground_gather_rg($m, $uv, $r, $g);";
+	const String gather_rg = String(gather).replace("$r", "gr").replace("$g", "gg");
+	code = code.replace("GROUND_GATHER_MAP", gather_rg.replace("$m", "ground_deform_map").replace("$uv", "uv"));
+	code = code.replace("GROUND_GATHER_NEAR", gather_rg.replace("$m", "ground_deform_near_map").replace("$uv", "nuv"));
 	return code;
 }
 
