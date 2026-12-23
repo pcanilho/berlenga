@@ -4367,11 +4367,16 @@ func _checks() -> void:
 
 # Streaming: tiles placed on workers around a moving centre come out exactly as populate() placed
 # them (shade bushes under the trees' crowns, so each tile's halo matters), and go past the radius.
+# Tiles and maps come from low-priority tasks, which wait for the shaders compiling at start: 900 frames can pass in
+# seconds, so it gives up only after 60 s as well.
 func _stream_wait(f: VegetationField3D) -> int:
-	for i in 900:
+	var start := Time.get_ticks_msec()
+	var i := 0
+	while i < 900 or Time.get_ticks_msec() - start < 60000:
 		await get_tree().process_frame
 		if f.is_stream_idle():
 			return i
+		i += 1
 	return -1
 
 func _streamed_set(full: PackedVector3Array, centre: Vector2, radius: float, ts: float) -> Dictionary:
