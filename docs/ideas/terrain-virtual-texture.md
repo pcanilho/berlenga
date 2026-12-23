@@ -629,8 +629,12 @@ the pages leaving the view at every readback:
 | 1% | 15.4 | 2.9 | 99.7%, 99.4% |
 | 3% | 16.0 | 5.3 | 99.5%, 97.7% |
 
-So the rule holds where the asks are far more than the places, without a larger pool: 900 places hold what 99.8% of the
-pixels read, the rest take the blend. How many pages a view from standing height asks for is not measured yet.
+Standing on the valley floor (path traced, 1.7 m over the ground, still) is the same case: 1,554 pages asked for, 352 of
+them serving 99% of 16,400 asking cells, 960 bakes in 60 frames, which is the whole budget, 13 to 15 ms a frame. With that
+spread: 15.0 bakes a frame by rank, 0.04 paying, 99.8 and 99.9% of the pixels held; 0.8, 2.9 and 5.2 a frame at the three
+turning rates above. The slope beside it baked 8 to 11 a frame.
+
+So 900 places hold what 99.8% of the pixels read and the pool need not grow; the rest take the blend.
 
 ### Cheaper terrain hits for path-traced bounces (8 Dec)
 
