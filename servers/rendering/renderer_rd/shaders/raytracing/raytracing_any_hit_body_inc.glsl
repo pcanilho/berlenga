@@ -32,6 +32,16 @@
 	if (!transparent && !alpha_scissor && !transmissive_shadow) {
 		return; // Ordinary opaque shadow candidate: accept immediately.
 	}
+#ifdef RT_REST_VARIANTS
+	// Everything above is the material's, the same for a grass patch; from here on the blade's own hit.
+	rt_rest_patch_resolve();
+#ifdef RT_LSS
+#ifdef RT_STAGE_ANY_HIT
+	rt_hit_primitive = rt_rest_patch_hit ? gl_PrimitiveID : rt_hit_primitive;
+#endif
+#endif
+	geometry_idx = RT_HIT_GEOMETRY_IDX;
+#endif
 	GeometryData geom = geometries[geometry_idx];
 	rt_resolve_streamed(geom, uint(RT_HIT_PRIMITIVE_ID));
 	MaterialData mat = rt_entry_material(geometry_idx);
