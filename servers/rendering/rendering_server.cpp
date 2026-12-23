@@ -2395,6 +2395,7 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("mesh_set_cluster_lod", "mesh", "enable"), &RenderingServer::mesh_set_cluster_lod);
 	ClassDB::bind_method(D_METHOD("mesh_set_cluster_foliage", "mesh", "enable"), &RenderingServer::mesh_set_cluster_foliage);
 	ClassDB::bind_method(D_METHOD("mesh_set_cluster_foliage_cards", "mesh", "reach", "min_rank"), &RenderingServer::mesh_set_cluster_foliage_cards);
+	ClassDB::bind_method(D_METHOD("mesh_surface_set_lod_drop_distances", "mesh", "surface", "levels"), &RenderingServer::mesh_surface_set_lod_drop_distances);
 	ClassDB::bind_method(D_METHOD("mesh_get_custom_aabb", "mesh"), &RenderingServer::mesh_get_custom_aabb);
 	ClassDB::bind_method(D_METHOD("mesh_surface_remove", "mesh", "surface"), &RenderingServer::mesh_surface_remove);
 	ClassDB::bind_method(D_METHOD("mesh_clear", "mesh"), &RenderingServer::mesh_clear);
@@ -4108,6 +4109,7 @@ void RenderingServer::init() {
 	// Visibility-range fades of opaque surfaces drawn dithered in the opaque passes (Forward+), not blended.
 	GLOBAL_DEF("rendering/visibility_range/dithered_fade", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/mesh_lod/lod_change/quality_scale", PROPERTY_HINT_RANGE, "0,16,0.01,or_greater"), 1.0);
+	GLOBAL_DEF("rendering/mesh_lod/lod_change/shader_dropped_triangles", true);
 	GLOBAL_DEF("rendering/pathtracing/persistent_instances", true);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/opacity_micromap_scale", PROPERTY_HINT_RANGE, "0.25,64,0.01"), 2.0);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/opacity_micromap_max_level", PROPERTY_HINT_RANGE, "1,12,1"), 10);

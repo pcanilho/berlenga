@@ -2937,6 +2937,15 @@
 				Sets a mesh's surface's material.
 			</description>
 		</method>
+		<method name="mesh_surface_set_lod_drop_distances">
+			<return type="void" />
+			<param index="0" name="mesh" type="RID" />
+			<param index="1" name="surface" type="int" />
+			<param index="2" name="levels" type="PackedVector3Array" />
+			<description>
+				Declares, for LOD levels of a mesh surface, the distance from which the surface's shader has already shrunk every triangle the level leaves out to nothing. Forward+ then draws the level from that distance on, even where its error is still over [member ProjectSettings.rendering/mesh_lod/lod_change/threshold_pixels]. In each element, [code]x[/code] is the level's error as given when the surface was made, [code]y[/code] the distance from the main camera to the instance's bounding box in meters, for an instance of scale 1, and [code]z[/code] the error of the triangles the level keeps, which is still held under the threshold. Levels not listed, or with a distance of [code]0[/code], are chosen by their error alone. With a [MultiMesh] of scaled instances, give the largest scale to [method instance_geometry_set_lod_record_scale]. See also [member ProjectSettings.rendering/mesh_lod/lod_change/shader_dropped_triangles].
+			</description>
+		</method>
 		<method name="mesh_surface_update_attribute_region">
 			<return type="void" />
 			<param index="0" name="mesh" type="RID" />

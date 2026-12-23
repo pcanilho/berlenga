@@ -4071,10 +4071,25 @@ AABB VegetationField3D::_rest_aabb(const Ref<Mesh> &p_mesh) {
 
 void VegetationField3D::_declare_vertex_bound(const Ref<Mesh> &p_mesh) {
 	Ref<ArrayMesh> am = p_mesh;
-	if (am.is_null() || am->get_custom_aabb() != AABB() || am->get_surface_count() == 0) {
+	if (am.is_null() || am->get_surface_count() == 0) {
 		return;
 	}
 	static Mutex mutex;
+	static HashSet<ObjectID> told;
+	bool first = false;
+	{
+		MutexLock lock(mutex);
+		first = !told.has(am->get_instance_id());
+		if (first) {
+			told.insert(am->get_instance_id());
+		}
+	}
+	if (first) {
+		PlantGenerator::set_card_lod_distances(am); // A mesh from the world cache: its leaf levels' distances, parts too.
+	}
+	if (am->get_custom_aabb() != AABB()) {
+		return;
+	}
 	static HashSet<ObjectID> declared;
 	{
 		MutexLock lock(mutex);

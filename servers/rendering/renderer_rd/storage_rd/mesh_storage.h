@@ -209,6 +209,10 @@ private:
 
 			struct LOD {
 				float edge_length = 0.0;
+				// From this distance the mesh's shader has shrunk to nothing every triangle this level drops, and
+				// what is left lies within drop_error of the full mesh (mesh_surface_set_lod_drop_distances()). 0: none.
+				float drop_distance = 0.0;
+				float drop_error = 0.0;
 				uint32_t index_count = 0;
 				RID index_buffer;
 				uint32_t index_buffer_size = 0;
@@ -711,6 +715,7 @@ public:
 	static void group_rt_bone_parts(const uint8_t *p_skin, uint32_t p_skin_stride, bool p_eight_weights, const uint8_t *p_indices, uint32_t p_index_count, bool p_index_16, Vector<uint8_t> &r_indices, LocalVector<Vector3i> &r_parts);
 	virtual void mesh_set_cluster_foliage(RID p_mesh, bool p_enable) override;
 	virtual void mesh_set_cluster_foliage_cards(RID p_mesh, float p_reach, float p_min_rank) override;
+	virtual void mesh_surface_set_lod_drop_distances(RID p_mesh, int p_surface, const Vector<Vector3> &p_levels) override;
 	virtual PackedStringArray mesh_bake_geometry_pages(RID p_mesh, const String &p_dir) override;
 
 	virtual AABB mesh_get_aabb(RID p_mesh, RID p_skeleton = RID()) override;
@@ -932,6 +937,24 @@ public:
 		}
 		return s->lods[p_lod - 1].edge_length;
 	}
+	// Where a level starts, in mesh_surface_get_lod()'s units (distance times the LOD multiplier): where its error falls
+	// under the threshold, or earlier, where the shader draws none of the triangles it drops
+	// (mesh_surface_set_lod_drop_distances()). That is a true distance, so a level that p_floor (a shadow view's texel
+	// floor) would reach on its own keeps to its error. p_drop_scale: the instance's scale without the LOD bias's
+	// coarsening, 0 to use the error only.
+	_FORCE_INLINE_ float mesh_surface_get_lod_start(void *p_surface, uint32_t p_lod, float p_model_scale, float p_mesh_lod_threshold, float p_drop_scale, float p_distance_multiplier, float p_floor) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		if (p_lod == 0 || p_lod > s->lod_count) {
+			return 0.0f;
+		}
+		const Mesh::Surface::LOD &lod = s->lods[p_lod - 1];
+		const float start = Math::abs(lod.edge_length) * p_model_scale / p_mesh_lod_threshold;
+		if (lod.drop_distance <= 0.0f || p_drop_scale <= 0.0f) {
+			return start;
+		}
+		const float drop = MAX(lod.drop_distance * p_drop_scale * p_distance_multiplier, lod.drop_error * p_model_scale / p_mesh_lod_threshold);
+		return drop > p_floor ? MIN(start, drop) : start;
+	}
 	// How many of the surface's levels are shadow-only (negative edge lengths; finer than every camera level, so the
 	// first in the list): LOD l is then the (l - that)th camera level past the full mesh, or full detail for shadows.
 	_FORCE_INLINE_ uint32_t mesh_surface_get_shadow_only_lod_count(void *p_surface) const {
@@ -1097,7 +1120,7 @@ public:
 
 	// A level with a negative edge length is shadow-only (RenderingServer::mesh_create_surface_data_from_arrays()):
 	// shadow passes (p_shadow) take it at its absolute error, every other pass skips it.
-	_FORCE_INLINE_ uint32_t mesh_surface_get_lod(void *p_surface, float p_model_scale, float p_distance_threshold, float p_mesh_lod_threshold, uint32_t &r_index_count, bool p_shadow = false) const {
+	_FORCE_INLINE_ uint32_t mesh_surface_get_lod(void *p_surface, float p_model_scale, float p_distance_threshold, float p_mesh_lod_threshold, uint32_t &r_index_count, bool p_shadow = false, float p_drop_scale = 0.0f, float p_distance_multiplier = 1.0f, float p_floor = 0.0f) const {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
 
 		int32_t current_lod = -1;
@@ -1107,7 +1130,7 @@ public:
 				continue;
 			}
 			float screen_size = Math::abs(s->lods[i].edge_length) * p_model_scale / p_distance_threshold;
-			if (screen_size > p_mesh_lod_threshold) {
+			if (screen_size > p_mesh_lod_threshold && (p_drop_scale <= 0.0f || s->lods[i].drop_distance <= 0.0f || p_distance_threshold < mesh_surface_get_lod_start(p_surface, i + 1, p_model_scale, p_mesh_lod_threshold, p_drop_scale, p_distance_multiplier, p_floor))) {
 				break;
 			}
 			current_lod = i;

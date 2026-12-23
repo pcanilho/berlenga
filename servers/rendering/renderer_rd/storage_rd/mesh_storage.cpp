@@ -2478,6 +2478,25 @@ void MeshStorage::mesh_set_cluster_foliage(RID p_mesh, bool p_enable) {
 	}
 }
 
+void MeshStorage::mesh_surface_set_lod_drop_distances(RID p_mesh, int p_surface, const Vector<Vector3> &p_levels) {
+	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	ERR_FAIL_NULL(mesh);
+	ERR_FAIL_UNSIGNED_INDEX((uint32_t)p_surface, mesh->surface_count);
+	Mesh::Surface *s = mesh->surfaces[p_surface];
+	for (uint32_t i = 0; i < s->lod_count; i++) {
+		Mesh::Surface::LOD &lod = s->lods[i];
+		lod.drop_distance = 0.0f;
+		lod.drop_error = 0.0f;
+		for (const Vector3 &level : p_levels) {
+			if (lod.edge_length > 0.0f && Math::abs(float(level.x) - lod.edge_length) <= lod.edge_length * 1e-5f) {
+				lod.drop_distance = MAX(float(level.y), 0.0f);
+				lod.drop_error = MAX(float(level.z), 0.0f);
+				break;
+			}
+		}
+	}
+}
+
 void MeshStorage::mesh_set_cluster_foliage_cards(RID p_mesh, float p_reach, float p_min_rank) {
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL(mesh);
