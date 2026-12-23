@@ -99,7 +99,8 @@ layout(set = 0, binding = 2, std140) uniform SkySceneData {
 	vec4 far_panorama_band; // its lowest and highest elevation (radians), height and width (texels)
 
 	vec2 hidden_mask_scale; // the screen's size over the hidden mask's block
-	vec2 pad_hidden_mask;
+	uint reprojection_block_height;
+	float pad_hidden_mask;
 }
 sky_scene_data;
 

@@ -13,10 +13,12 @@
 // infinity, so the direction is enough, unless a layer is set: then the point on it, drifted and seen from
 // last frame's camera.
 // Pixels last frame did not see take the new samples, upsampled.
+// rendering/environment/sky/alternate_frames: the pass draws two pixels of each 8x8 block, four rows apart, every second frame, a
+// regular grid of 8x4 blocks. The frames between only move the history along.
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
-layout(set = 0, binding = 0) uniform sampler2D new_samples; // ceil(size / 4), the pass's output
+layout(set = 0, binding = 0) uniform sampler2D new_samples; // ceil(size / block), the pass's output
 layout(set = 0, binding = 1) uniform sampler2D history; // last frame's resolve
 layout(set = 0, binding = 2, rgba16f) uniform restrict writeonly image2D dest;
 
@@ -24,7 +26,8 @@ layout(set = 0, binding = 2, rgba16f) uniform restrict writeonly image2D dest;
 layout(set = 0, binding = 3, std140) uniform Layer {
 	vec4 offset; // xyz: the camera's move less the layer's drift since last frame, in this frame's view space (m); w: on
 	vec4 up; // xyz: the world's up in this frame's view space; w: the layer's height over the camera (m)
-	vec4 misc; // x: the farthest distance taken (m), y: the block (4 or 8), z: some of the pass may not be drawn (16x16 settled, hidden blocks: alpha -1), w: depths on
+	vec4 misc; // x: the farthest distance taken (m), y: the block's width (4 or 8), z: some of the pass may not be drawn (16x16 settled, hidden blocks: alpha -1), w: depths on
+	vec4 grid; // x: the block's height, half its width where the pass draws two frames' pixels at once
 }
 layer;
 
@@ -40,7 +43,7 @@ layout(push_constant, std430) uniform Params {
 	vec4 prev_projection;
 	ivec2 size;
 	ivec2 offset; // the pixel of each block drawn this frame
-	ivec2 low_size;
+	ivec2 low_size; // 0: the pass drew nothing this frame
 	uint history_valid;
 	uint drawn; // samples this frame's pixel has had since the history was reset, this one included
 	float history_scale; // this frame's pre-exposure over the history's
@@ -90,8 +93,9 @@ bool prev_screen(vec3 p_view, float p_d, out vec2 r_uv) {
 	return all(greaterThanEqual(r_uv, vec2(0.0))) && all(lessThanEqual(r_uv, vec2(1.0)));
 }
 
-// Last frame's colour for this pixel, if last frame saw it; and its distance, carried with it.
-bool reproject(ivec2 px, out vec4 r_color, out float r_depth) {
+// Last frame's colour for this pixel, if last frame saw it; its distance, carried with it; and where it lay.
+bool reproject(ivec2 px, out vec4 r_color, out float r_depth, out vec2 prev_uv) {
+	prev_uv = vec2(0.0);
 	r_color = vec4(0.0);
 	r_depth = 0.0;
 	if (params.history_valid == 0u) {
@@ -111,7 +115,6 @@ bool reproject(ivec2 px, out vec4 r_color, out float r_depth) {
 			d = min(layer.up.w / h, layer.misc.x);
 		}
 	}
-	vec2 prev_uv;
 	bool on = prev_screen(view, d, prev_uv);
 	if (layer.misc.w > 0.5 && on) {
 		// The pixel's own distance, read from last frame's depths where its direction landed, then once more where that
@@ -135,6 +138,9 @@ bool reproject(ivec2 px, out vec4 r_color, out float r_depth) {
 	}
 	if (layer.misc.w > 0.5) {
 		r_depth = texelFetch(depth_history, clamp(ivec2(prev_uv * vec2(params.size)), ivec2(0), params.size - 1), 0).r;
+		if (r_depth < 0.0) {
+			return false; // a stand-in for sky the frame before had just revealed (main())
+		}
 	}
 	r_color = sample_history(prev_uv);
 	r_color.rgb *= params.history_scale; // alpha is the sky shader's coverage (opacity), not light
@@ -151,15 +157,18 @@ bool reproject(ivec2 px, out vec4 r_color, out float r_depth) {
 // changed, every 4 pixels, and wherever a single sample's noise pulled it in, the converged history was cut
 // along that 4-pixel grid: cloud edges came out stair-stepped and plate edges as short vertical streaks.
 vec4 clamp_history(ivec2 px, vec4 p_prev) {
-	vec2 g = (vec2(px) - vec2(params.offset)) / layer.misc.y;
+	vec2 g = (vec2(px) - vec2(params.offset)) / vec2(layer.misc.y, layer.grid.x);
 	ivec2 c0 = ivec2(floor(g));
 	vec2 f = g - vec2(c0);
 	// The 4x4 drawn pixels round the four (the drawn pixels themselves, not bilinear taps, which would
-	// dilute a lone bright sample).
-	vec4 s[16];
-	for (int y = 0; y < 4; y++) {
+	// dilute a lone bright sample). Where the rows are half as far apart, 5 of them make a box as tall as 3 do otherwise:
+	// a smaller one would pull more of the converged history toward single noisy samples.
+	int reach = layer.grid.x < layer.misc.y ? 2 : 1;
+	int rows = 2 * reach + 2;
+	vec4 s[24];
+	for (int y = 0; y < rows; y++) {
 		for (int x = 0; x < 4; x++) {
-			s[y * 4 + x] = texelFetch(new_samples, clamp(c0 + ivec2(x - 1, y - 1), ivec2(0), params.low_size - 1), 0);
+			s[y * 4 + x] = texelFetch(new_samples, clamp(c0 + ivec2(x - 1, y - reach), ivec2(0), params.low_size - 1), 0);
 		}
 	}
 	bool settled = layer.misc.z > 0.5;
@@ -168,10 +177,10 @@ vec4 clamp_history(ivec2 px, vec4 p_prev) {
 		// lose all its detail, so a settled pixel keeps its history (its drift followed by the layer) and only where
 		// the neighbourhood was drawn in full (a revealed region) is it bounded.
 		int n = 0;
-		for (int i = 0; i < 16; i++) {
+		for (int i = 0; i < rows * 4; i++) {
 			n += s[i].a < -0.5 ? 0 : 1;
 		}
-		if (n < 16) {
+		if (n < rows * 4) {
 			return p_prev;
 		}
 	}
@@ -181,7 +190,7 @@ vec4 clamp_history(ivec2 px, vec4 p_prev) {
 		for (int cx = 0; cx < 2; cx++) {
 			vec4 l = vec4(1e20);
 			vec4 h = vec4(-1e20);
-			for (int y = 0; y < 3; y++) {
+			for (int y = 0; y < rows - 1; y++) {
 				for (int x = 0; x < 3; x++) {
 					vec4 v = s[(cy + y) * 4 + cx + x];
 					l = min(l, v);
@@ -218,13 +227,26 @@ void main() {
 		imageStore(dest, px, sample_history((vec2(px) + 0.5) / vec2(params.size) + params.jitter_uv));
 		return;
 	}
-	int block = int(layer.misc.y + 0.5);
+	ivec2 block = ivec2(vec2(layer.misc.y, layer.grid.x) + 0.5);
 	ivec2 q = px / block;
 	ivec2 o = px % block;
 	vec4 prev;
 	float prev_depth;
-	bool seen = reproject(px, prev, prev_depth);
+	vec2 prev_uv;
+	bool seen = reproject(px, prev, prev_depth, prev_uv);
 	bool depths = layer.misc.w > 0.5;
+	if (params.low_size.x == 0) {
+		// No samples this frame (alternate_frames, which always keeps distances). The few pixels a slow turn reveals show the
+		// history's edge for this one frame, marked by a negative distance so that the next frame's samples replace them.
+		if (!seen) {
+			prev = textureLod(history, prev_uv, 0.0);
+			prev.rgb *= params.history_scale;
+			prev_depth = -1.0;
+		}
+		imageStore(dest, px, prev);
+		imageStore(depth_dest, px, vec4(prev_depth));
+		return;
+	}
 	if (seen) {
 		prev = clamp_history(px, prev);
 	}
@@ -258,12 +280,12 @@ void main() {
 	}
 	if (depths) {
 		// Not seen: the nearest drawn pixel's distance.
-		vec2 g = (vec2(px) - vec2(params.offset)) / layer.misc.y;
+		vec2 g = (vec2(px) - vec2(params.offset)) / vec2(block);
 		imageStore(depth_dest, px, vec4(texelFetch(new_depth, clamp(ivec2(round(g)), ivec2(0), params.low_size - 1), 0).r));
 	}
 
 	// Not seen last frame: this frame's samples, bilinear between the blocks' drawn pixels.
-	vec2 low_uv = ((vec2(px) - vec2(params.offset)) / layer.misc.y + 0.5) / vec2(params.low_size);
+	vec2 low_uv = ((vec2(px) - vec2(params.offset)) / vec2(block) + 0.5) / vec2(params.low_size);
 	bool gaps = false;
 	if (settled) {
 		ivec2 c = ivec2(floor(low_uv * vec2(params.low_size) - 0.5));

@@ -2906,7 +2906,7 @@ void sky() {
 			// quarter of the derivative. Read at four pixels' footprint, the noise lost its detail (smooth, cotton-ball
 			// clouds) and edges were the pass's blocks.
 			dir_dx /= float(REPROJECTION_BLOCK);
-			dir_dy /= float(REPROJECTION_BLOCK);
+			dir_dy /= float(REPROJECTION_BLOCK_HEIGHT);
 			// Each revisit's ray lands somewhere else inside the pixel (an R2 sequence; Roberts 2018), so the resolve's
 			// running mean is the pixel's coverage: an antialiased edge, where a ray through the pixel's centre every
 			// time drew a cloud's hard edge (lenses, turrets) as a staircase.
@@ -3032,7 +3032,7 @@ void sky() {
 		if (!AT_CUBEMAP_PASS && !AT_PANORAMA_PASS) {
 			// As the scattering sky's branch: a screen pixel is a quarter of the pass's derivative; rays spread in it.
 			dir_dx /= float(REPROJECTION_BLOCK);
-			dir_dy /= float(REPROJECTION_BLOCK);
+			dir_dy /= float(REPROJECTION_BLOCK_HEIGHT);
 			float k = float((REPROJECTION_FRAME / REPROJECTION_PERIOD) & 1023u);
 			vec2 sub = fract(vec2(0.5) + k * vec2(0.7548777, 0.5698403)) - 0.5;
 			rd = normalize(EYEDIR + sub.x * dir_dx + sub.y * dir_dy);

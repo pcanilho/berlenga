@@ -245,7 +245,8 @@ public:
 			float far_panorama_origin[4]; // 16 - 448: where the far panorama the passes read was drawn from; w 1 if there is one
 			float far_panorama_band[4]; // 16 - 464: its lowest and highest elevation (radians), height and width (texels)
 			float hidden_mask_scale[2]; // 8 - 472: the screen's size over the hidden mask's block
-			float pad_hidden_mask[2]; // 8 - 480
+			uint32_t reprojection_block_height; // 4 - 476: as reprojection_block, between the pass's rows (alternate_frames: half)
+			float pad_hidden_mask; // 4 - 480
 		};
 
 		UBO ubo;
@@ -358,6 +359,7 @@ public:
 		uint32_t frame = 0;
 		uint32_t since_reset = 0; // frames drawn since the history was last invalid
 		int block = 4; // rendering/environment/sky/reprojection_block's
+		uint32_t last_frame_number = 0; // the last frame it was resolved in (alternate_frames)
 		Vector3 prev_origin; // last frame's camera position (world), for the layer's parallax
 		Vector3 prev_drift; // the layer's drift at last frame
 		float prev_luminance = 1.0f; // last frame's luminance multiplier (the pre-exposure the history holds)
@@ -477,6 +479,7 @@ public:
 		Size2i octmap_quarter_size;
 		Size2i octmap_half_size;
 		int octmap_slice = 0;
+		uint32_t octmap_last_frame = 0; // the last frame a band could be drawn in (alternate_frames)
 		bool octmap_half_filled = false;
 		bool octmap_half_storage = false; // Made for the compute variant's band (storage) rather than as a draw target.
 		float octmap_full_multiplier = 0.0f; // the luminance x brightness multiplier at the last whole redraw
@@ -529,6 +532,7 @@ public:
 	int _reprojection_mode() const;
 	static constexpr int HIDDEN_MASK_BLOCK = 8; // sky_hidden_mask.glsl's BLOCK, screen pixels
 	bool _skip_hidden_enabled() const;
+	bool _alternate_frames_enabled() const;
 	void _draw_quarter_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky *p_sky, SkyShaderData *p_shader_data, SkyMaterialData *p_material, double p_time, const Projection &p_projection, const Basis &p_orientation, float p_luminance_multiplier, float p_brightness_multiplier, SkyResMode p_mode, bool p_keep_hidden);
 	void _reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky *p_sky, SkyShaderData *p_shader_data, SkyMaterialData *p_material, double p_time, const Projection &p_projection, const Basis &p_orientation, float p_luminance_multiplier, float p_brightness_multiplier, SkyResMode p_mode);
 
