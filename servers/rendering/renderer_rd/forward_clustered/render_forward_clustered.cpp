@@ -3692,6 +3692,7 @@ void RenderForwardClustered::_software_raster_run(const RenderDataRD *p_render_d
 		RID *pipeline = sw.emit_pipelines.getptr(fb_format);
 		if (!pipeline) {
 			RD::PipelineRasterizationState raster_state;
+			raster_state.full_rate_shading = true; // Berlenga: adaptive VRS. One visibility id per pixel.
 			raster_state.cull_mode = RD::POLYGON_CULL_DISABLED;
 			RD::PipelineDepthStencilState depth_state;
 			depth_state.enable_depth_test = true;
@@ -6545,6 +6546,16 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 	if (current_cluster_builder) {
 		base_specialization.cluster_has_area_light = current_cluster_builder->get_cluster_count_by_type(ClusterBuilderRD::ELEMENT_TYPE_AREA_LIGHT) != 0;
+	}
+
+	if (vrs && depth_pre_pass && !is_reflection_probe && rb->get_msaa_3d() == RSE::VIEWPORT_MSAA_DISABLED && rb->get_view_count() == 1 && rb->get_vrs_mode() == RSE::VIEWPORT_VRS_ADAPTIVE) {
+		// Berlenga: adaptive VRS, last frame's analysis reprojected with this frame's prepass depth and the camera
+		// motion (Yang et al. 2019, section 4; the motion vector debug view's reprojection), before the colour pass.
+		Projection correction;
+		correction.set_depth_correction(true, true, false);
+		const RenderSceneDataRD *sd = p_render_data->scene_data;
+		Projection reprojection = (correction * sd->prev_cam_projection) * sd->prev_cam_transform.affine_inverse() * sd->cam_transform * (correction * sd->cam_projection).inverse();
+		vrs->adaptive_rate(rb, rb->get_depth_texture(), reprojection);
 	}
 
 	// The motion pass's MultiMeshes against the prepass's depth (docs/ideas/gpu-driven-plants.md, step 2b). Always
