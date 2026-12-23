@@ -103,6 +103,7 @@ public:
 	virtual void mesh_set_cluster_lod(RID p_mesh, bool p_enable) {} // GPU-driven cluster LOD hierarchy (Forward+ only).
 	virtual void mesh_set_cluster_foliage(RID p_mesh, bool p_enable) {} // Foliage hierarchy for geometry pages (Forward+ only).
 	virtual void mesh_set_cluster_foliage_cards(RID p_mesh, float p_reach, float p_min_rank) {} // Its leaf cards (Forward+ only).
+	virtual void mesh_surface_set_lod_drop_distances(RID p_mesh, int p_surface, const Vector<Vector3> &p_levels) {} // What its shader stops drawing by distance (Forward+ only).
 	// Where an exported game finds the page files its export packed (GeometryPagesExportPlugin); the editor writes there.
 	static constexpr const char *GEOMETRY_PAGES_SHIPPED_DIR = "res://.godot/geometry_pages";
 	// Writes the geometry page files the mesh's streamed surfaces would use into p_dir (built now where missing) and
@@ -117,6 +118,10 @@ public:
 	virtual void mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level) {}
 	// The MultiMesh of its parts' far planes and their error (RenderingServer.mesh_set_parts_ray_planes); RID() for none.
 	virtual void mesh_set_parts_ray_planes(RID p_mesh, RID p_planes, float p_error) {}
+	// The same for its parts' cards, the level before the planes (RenderingServer.mesh_set_parts_ray_cards).
+	virtual void mesh_set_parts_ray_cards(RID p_mesh, RID p_cards, float p_error) {}
+	// The path tracer may trace its skinned surfaces as rigid bone parts (RenderingServer.mesh_set_rt_bone_parts).
+	virtual void mesh_set_rt_bone_parts(RID p_mesh, bool p_enable) {}
 
 	virtual void mesh_set_path(RID p_mesh, const String &p_path) = 0;
 	virtual String mesh_get_path(RID p_mesh) const = 0;
@@ -211,6 +216,10 @@ public:
 	virtual void multimesh_set_rt_merged(RID p_multimesh, bool p_merged);
 	virtual bool multimesh_is_rt_merged(RID p_multimesh) const;
 	virtual void multimesh_set_rt_offscreen_cull(RID p_multimesh, float p_min_degrees);
+	// The widest a joint of its plants opens traced as rigid bone parts (RenderingServer.multimesh_set_rt_bone_part_error).
+	virtual void multimesh_set_rt_bone_part_error(RID p_multimesh, float p_metres) {}
+	// Its plants' bone merge levels for the path tracer's bone parts (RenderingServer.multimesh_set_rt_bone_merges).
+	virtual void multimesh_set_rt_bone_merges(RID p_multimesh, const PackedInt32Array &p_representatives, const PackedFloat32Array &p_errors) {}
 	virtual float multimesh_get_rt_offscreen_cull(RID p_multimesh) const;
 	virtual Vector<float> multimesh_get_buffer(RID p_multimesh) const;
 

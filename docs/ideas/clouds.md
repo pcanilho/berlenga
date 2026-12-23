@@ -2330,12 +2330,12 @@ band:
 
 | | pixels off | worst band | at the far clouds' edges |
 |---|---|---|---|
-| `cloud_steps_grazing_max` 3 (default) | 0.07% | 57.1 dB | the reference |
+| `cloud_steps_grazing_max` 3 (default until 23 Dec) | 0.07% | 57.1 dB | the reference |
 | 2 | 0.34% | 50.8 dB | clean |
 | 1.5 | 1.22% | 47.3 dB | stippled: rejected |
 | 3 with `far_panorama` | | 49.4 dB | clean |
 
-So 2 is the lowest cap to time. The panorama with the camera flying sideways at 60 m/s (--fly=60,0,0, 640x360, 240 frames):
+So 2 is the default since 23 Dec; the 4090 still has to time it. The panorama with the camera flying sideways at 60 m/s (--fly=60,0,0, 640x360, 240 frames):
 47.8 dB against the march, worst 60-row band 41.6 dB, the clouds in place; one far edge a little rougher at 7 times
 enlargement. Its speed is what is left to measure.
 

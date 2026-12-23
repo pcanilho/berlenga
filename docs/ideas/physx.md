@@ -370,6 +370,21 @@ refraction (the solid-thickness model, a sphere of transmission_thickness)
 bends the ray up onto the wall above the waterline; a synthetic stream over
 a pool shows the pool through the stream end to end.
 
+Round 3 (23 Dec 2026): hidden water. On a 4090 the valley's raster frame spent 3.9 ms on the peel passes and 0.44 ms
+on the whole transparent pass, with one thin river in view. The colour passes test against the scene's depth, so they
+cost no more than the transparent pass does. That leaves the two depth-only passes (by elimination, the parts were not
+timed apart then): they started from a cleared depth,
+so every sea, lake and river behind the terrain ran its shader (the sea's cut-out reads up to 64 texels a pixel before
+its discard), furthest first. Both now start from the opaque depth and hidden water fails the depth test. A texel holds
+a peeled surface only where it is nearer than the opaque depth. This also fixes a fault: water hidden under the ground
+counted as the second layer, so visible water above it refracted its own image. The step's parts are timed apart in the
+GPU profile; `BERLENGA_PEEL_HIDDEN=1` draws the hidden water again, for timing only. Bench `docs/bench/refraction_peel
+-- --hidden=6 --clip --rock` (cloud, lavapipe, 640x360): front depth 87 to 10 ms, second depth 87 to 8 ms, frame 308 to
+156 ms; the visible water now matches the same scene without the hidden surfaces. 4090 numbers pending.
+Other engines: Unreal's Single Layer Water and HDRP's water refract one layer only (Unity's HDRP 17.4 manual: water does
+not render correctly behind another refractive object), so neither has this pass to compare. No newer source on
+two-layer water in a shipped game was found.
+
 ### MPM fluid: spray, foam and bubbles
 
 Technique: Ihmsen, Akinci, Akinci and Teschner 2012, "Unified spray, foam

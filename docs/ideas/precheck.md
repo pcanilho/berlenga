@@ -45,7 +45,9 @@ more (mesh shading, other ray tracing stages, other feature variants), and Windo
    C++ and GLSL; a flag in the sample mode bits hit stages are specialized without, `RT_HIT_STAGE_FLAGS_MASK`, or hit stage
    code reading them), `check_gpu_records.py` (hit group offsets built without `RT_SBT_RAY_TYPES`; C++ structs whose
    `static_assert` size differs from the GLSL struct's std430 size), `check_rt_stage_builtins.py` (hit-only built-ins reachable from callables and the raygen's inline
-   shadows), `check_msvc_builtins.py` (GCC/Clang-only `__builtin_` outside a GCC/Clang guard).
+   shadows), `check_msvc_builtins.py` (GCC/Clang-only `__builtin_` outside a GCC/Clang guard),
+   `check_rng_order.py` (two random draws in one call's arguments or one operator's operands: C++ leaves their order to
+   the compiler, so the same seed grew other plants on GCC and Clang; draw into locals first).
 2. **clang syntax** on the C++ changed since the base, in single precision and with `-DREAL_T_IS_DOUBLE`
    (`precheck_clang.py`, flags from `compile_commands.json`).
 3. **Every shader variant** (`BERLENGA_SHADER_CHECK=N`, engine side in `ShaderRD::check_all_variants()`): after N

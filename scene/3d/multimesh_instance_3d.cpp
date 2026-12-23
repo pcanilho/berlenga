@@ -32,6 +32,7 @@
 
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "servers/rendering/rendering_server.h"
 
 #ifndef NAVIGATION_3D_DISABLED
 #include "scene/resources/3d/navigation_mesh_source_geometry_data_3d.h"
@@ -57,13 +58,22 @@ void MultiMeshInstance3D::_physics_interpolated_changed() {
 void MultiMeshInstance3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_multimesh", "multimesh"), &MultiMeshInstance3D::set_multimesh);
 	ClassDB::bind_method(D_METHOD("get_multimesh"), &MultiMeshInstance3D::get_multimesh);
+	ClassDB::bind_method(D_METHOD("set_lod_record_scale", "scale"), &MultiMeshInstance3D::set_lod_record_scale);
+	ClassDB::bind_method(D_METHOD("get_lod_record_scale"), &MultiMeshInstance3D::get_lod_record_scale);
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "multimesh", PROPERTY_HINT_RESOURCE_TYPE, MultiMesh::get_class_static()), "set_multimesh", "get_multimesh");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lod_record_scale", PROPERTY_HINT_RANGE, "0.001,128,0.001,or_greater"), "set_lod_record_scale", "get_lod_record_scale");
 }
 
 void MultiMeshInstance3D::_notification(int p_what) {
 	if (p_what == NOTIFICATION_ENTER_TREE) {
 		_refresh_interpolated();
 	}
+}
+
+void MultiMeshInstance3D::set_lod_record_scale(float p_scale) {
+	ERR_FAIL_COND(p_scale <= 0.0f);
+	lod_record_scale = p_scale;
+	RS::get_singleton()->instance_geometry_set_lod_record_scale(get_instance(), p_scale);
 }
 
 void MultiMeshInstance3D::set_multimesh(const Ref<MultiMesh> &p_multimesh) {

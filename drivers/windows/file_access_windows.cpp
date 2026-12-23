@@ -249,8 +249,22 @@ void FileAccessWindows::_close() {
 	}
 
 	_invalidate_read_cache();
-	fclose(f);
+	// A write that failed (a full disk) shows on the stream, or only when the last buffer goes out here.
+	const bool write_failed = flags != READ && (ferror(f) != 0 || fflush(f) != 0);
+	const bool close_failed = fclose(f) != 0;
 	f = nullptr;
+
+	if (!save_path.is_empty() && (write_failed || close_failed)) {
+		// The file under save_path stays as it was, never replaced by a part of the new one.
+		last_error = ERR_FILE_CANT_WRITE;
+		const String target = save_path;
+		save_path = "";
+		DeleteFileW((LPCWSTR)(path.utf16().get_data()));
+		if (close_fail_notify) {
+			close_fail_notify(target);
+		}
+		ERR_FAIL_MSG(vformat("Could not write all of '%s' (is the disk full?). The file was left as it was.", target));
+	}
 
 	if (!save_path.is_empty()) {
 		// This workaround of trying multiple times is added to deal with paranoid Windows
@@ -548,7 +562,9 @@ Error FileAccessWindows::resize(int64_t p_length) {
 void FileAccessWindows::flush() {
 	ERR_FAIL_NULL(f);
 
-	fflush(f);
+	if (fflush(f) != 0) {
+		last_error = ERR_FILE_CANT_WRITE;
+	}
 	if (prev_op == WRITE) {
 		prev_op = 0;
 	}

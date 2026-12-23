@@ -48,4 +48,5 @@ func _ready() -> void:
 func _build(p_material: StandardMaterial3D, p_name: String) -> void:
 	print("switch ", p_name)
 	_materials.append(p_material)
+	p_material.get_rid() # A material makes its shader when its RID is first asked for; most here are never drawn.
 	await get_tree().process_frame

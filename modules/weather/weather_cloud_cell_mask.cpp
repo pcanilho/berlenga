@@ -132,6 +132,31 @@ void WeatherMap3D::_free_cloud_cell_table() {
 	}
 }
 
+void WeatherMap3D::_sky_param_names(const Ref<ShaderMaterial> &p_material, std::initializer_list<const char *> p_own, LocalVector<StringName> &r_names) {
+	List<PropertyInfo> params;
+	p_material->get_shader()->get_shader_uniform_list(&params);
+	r_names.clear();
+	for (const PropertyInfo &pi : params) {
+		bool own = false;
+		for (const char *prefix : p_own) {
+			own = own || pi.name.begins_with(prefix);
+		}
+		if (!own) {
+			r_names.push_back(StringName(pi.name));
+		}
+	}
+}
+
+void WeatherMap3D::_copy_sky_params(RID p_sky, RID p_to, const LocalVector<StringName> &p_names) {
+	RenderingServer *rs = RS::get_singleton();
+	for (const StringName &name : p_names) {
+		const Variant v = rs->material_get_param(p_sky, name);
+		if (v.get_type() != Variant::NIL) {
+			rs->material_set_param(p_to, name, v);
+		}
+	}
+}
+
 // Called by _update_cloud_cell_mask() with the window it baked.
 void WeatherMap3D::_update_cloud_cell_table(const Vector2 &p_corner, int p_cells) {
 	if (!cloud_cell_table) {
@@ -162,22 +187,11 @@ void WeatherMap3D::_update_cloud_cell_table(const Vector2 &p_corner, int p_cells
 		vp->add_child(rect);
 		add_child(vp, false, INTERNAL_MODE_BACK);
 		cell_table_viewport = vp;
-		List<PropertyInfo> params;
-		shader->get_shader_uniform_list(&params);
-		for (const PropertyInfo &pi : params) {
-			if (!pi.name.begins_with("ct_") && !pi.name.begins_with("cloud_cell_table") && !pi.name.begins_with("cloud_cell_mask")) {
-				cell_table_params.push_back(StringName(pi.name));
-			}
-		}
+		_sky_param_names(cell_table_material, { "ct_", "cloud_cell_table", "cloud_cell_mask" }, cell_table_params);
 	}
 	// The sky's cloud uniforms as they stand this frame: the cells, the cover and the storms read them.
 	const RID own = cell_table_material->get_rid();
-	for (const StringName &name : cell_table_params) {
-		const Variant v = rs->material_get_param(sky_rid, name);
-		if (v.get_type() != Variant::NIL) {
-			rs->material_set_param(own, name, v);
-		}
-	}
+	_copy_sky_params(sky_rid, own, cell_table_params);
 	const float evolve = rs->material_get_param(sky_rid, "cloud_evolve");
 	rs->material_set_param(own, "ct_corner", p_corner);
 	rs->material_set_param(sky_rid, "cloud_cell_table", cell_table_viewport->get_texture()->get_rid());

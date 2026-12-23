@@ -1096,9 +1096,15 @@ LocalVector<float> MPMFluidSolver::_seed_block(int &r_count) const {
 				if (settings.granular) {
 					p.x += (float((yi + zi) & 1) - 0.5f) * spacing * 0.5f;
 					p.z += (float(yi & 1) - 0.5f) * spacing * 0.5f;
-					p += Vector3(Math::randf() - 0.5f, Math::randf() - 0.5f, Math::randf() - 0.5f) * spacing;
+					const float draw_1 = Math::randf();
+					const float draw_2 = Math::randf();
+					const float draw_3 = Math::randf();
+					p += Vector3(draw_3 - 0.5f, draw_2 - 0.5f, draw_1 - 0.5f) * spacing;
 				} else {
-					p += Vector3(Math::randf(), Math::randf(), Math::randf()) * spacing * 0.3f;
+					const float draw_4 = Math::randf();
+					const float draw_5 = Math::randf();
+					const float draw_6 = Math::randf();
+					p += Vector3(draw_6, draw_5, draw_4) * spacing * 0.3f;
 				}
 				float *o = &data[idx * FLOATS_PER_PARTICLE];
 				o[0] = p.x;

@@ -76,6 +76,16 @@ public:
 	// SHADOW_TEXEL (docs/ideas/grass-shadow-lod.md): the world size of one texel of the directional cascade this shadow
 	// pass draws (2 / (projection x scale * drawn width)); 0 outside directional shadow passes.
 	float shadow_texel = 0.0;
+	// DISPLACEMENT_SPACING on raster dice draws: the dice rate's metres per metre of distance from the main camera
+	// (orthogonal views: dice_spacing, flat); 0 when nothing is diced (RenderForwardClusteredPT::_prepare_raster_dicing).
+	float dice_spacing_per_metre = 0.0;
+	float dice_spacing = 0.0;
+	// Displacement fade (scene_data_inc.glsl, displacement_fade()): scale, bias, metres a pixel spans per metre of
+	// distance and flat (orthogonal views).
+	float dice_fade[4] = {};
+	// The dicing outside the view (scene_data_inc.glsl, dice_off_view()): the tangents to its left, top, right and
+	// bottom sides, then how much coarser it gets at most.
+	float dice_off_view[5] = {};
 	// The Mobile renderer's froxel fog (docs/ideas/mobile-volumetric-fog.md): the scene shader's lookup into the fog
 	// volume. Forward+ keeps these in its own implementation data and leaves them 0.
 	float volumetric_fog_inv_length = 0.0;
@@ -249,6 +259,12 @@ private:
 		float buffer_uv_scale[2]; // dynamic resolution: render size / internal size (scene_data_inc.glsl)
 		float ssao_light_affect; // Mobile SSAO (above); 0 in Forward+.
 		float ssao_ao_affect;
+		float dice_spacing_per_metre; // DISPLACEMENT_SPACING on raster dice draws (see dice_spacing_per_metre above)
+		float dice_spacing;
+		float dice_fade[4];
+		float dice_off_view_scale;
+		float dice_pad;
+		float dice_view_sides[4];
 	};
 
 	struct UBODATA {

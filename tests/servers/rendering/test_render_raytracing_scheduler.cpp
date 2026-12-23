@@ -671,6 +671,39 @@ TEST_CASE("[RTDynamicScheduler] CPU estimator ranks by apparent size") {
 	CHECK(estimator.should_hold(near_item) == false);
 }
 
+TEST_CASE("[RenderRaytracing][Scheduler] A trace cost measured before a scene swap or a camera cut is stale") {
+	RTTraceContent last;
+	RTTraceContent now;
+	now.valid = true;
+	now.primitives = 6000000;
+	now.instances = 4000;
+	CHECK_MESSAGE(rt_trace_content_changed(last, now), "A view's first trace has no cost yet.");
+	last = now;
+	CHECK_FALSE(rt_trace_content_changed(last, now));
+
+	now.primitives = 6900000;
+	now.instances = 3500;
+	now.camera.origin = Vector3(1, 0, 1);
+	now.camera.basis = Basis(Vector3(0, 1, 0), Math::deg_to_rad(20.0));
+	CHECK_FALSE_MESSAGE(rt_trace_content_changed(last, now), "A moving view of a streaming scene keeps its cost.");
+
+	now = last;
+	now.primitives = 8000000;
+	CHECK(rt_trace_content_changed(last, now));
+	now = last;
+	now.primitives = 3000000;
+	CHECK_MESSAGE(rt_trace_content_changed(last, now), "A smaller scene can cost more a sample.");
+	now = last;
+	now.instances = 2000;
+	CHECK(rt_trace_content_changed(last, now));
+	now = last;
+	now.camera.origin = Vector3(0, 20, 0);
+	CHECK(rt_trace_content_changed(last, now));
+	now = last;
+	now.camera.basis = Basis(Vector3(0, 1, 0), Math::deg_to_rad(90.0));
+	CHECK(rt_trace_content_changed(last, now));
+}
+
 } // namespace TestRenderRaytracingScheduler
 
 #endif // RD_ENABLED
