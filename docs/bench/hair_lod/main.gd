@@ -21,7 +21,7 @@ extends Node3D
 #                      one that turns away: no frame may differ from the reference more than the settled ones do, and
 #                      the turn may not change a count. --out saves PREFIX_cut_<frame>.png
 #   --rules            checks what else sets the count, on the last --lod: a second viewport closer by, a stretched 2D
-#                      size, hair behind the camera, and simulating switched off. PASS or FAIL for each
+#                      size, hair behind the camera, and simulating switched off. PASS or FAIL for each. With --pt too
 #   --heads=N          N heads in each picture (default 1), to see them change count one after the other
 #   --strands=N        strands of the grown groom (default 60000)
 # Prints HAIR_LOD px, variant, strands drawn, dB against the reference, and the mean colour of both.
@@ -284,9 +284,12 @@ func _rules() -> void:
 	var cam := cams[-1]
 	_zoom(96)
 	var near: int = await _count()
+	var start := _shots()
+	var full := _db(start[0], start[-1]) # path traced both are full here: two such pictures differ by the noise
 	_zoom(24)
 	var far: int = await _count()
-	_check(far < near and near < hair.groom.get_strand_count(), "%d strands at 24 pixels, %d at 96" % [far, near])
+	# The path tracer's few steps may have it full at 96 pixels already.
+	_check(far < near and (near < hair.groom.get_strand_count() or args.has("pt")), "%d strands at 24 pixels, %d at 96" % [far, near])
 
 	var second := SubViewport.new()
 	second.world_3d = view.find_world_3d()
@@ -329,8 +332,11 @@ func _rules() -> void:
 	var im := _shots()
 	await _frames(5)
 	var later := _shots()
-	_check(_mse(im[-1], later[-1]) == 0.0, "held hair stays still")
-	_check(_db(im[0], im[-1]) > 40.0, "%.1f dB from the hair that always had every strand" % _db(im[0], im[-1]))
+	var noise := _db(im[0], later[0])
+	var still := _db(im[-1], later[-1])
+	_check(still >= noise - 0.5, "held hair stays still (%.1f dB between two frames, the reference %.1f)" % [still, noise])
+	var least := full - 1.0 if args.has("pt") and near == hair.groom.get_strand_count() else 40.0
+	_check(_db(im[0], im[-1]) > least, "%.1f dB from the hair that always had every strand, at least %.1f" % [_db(im[0], im[-1]), least])
 	for h in hairs:
 		h.simulating = true
 	var again: int = await _count()
