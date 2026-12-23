@@ -10468,7 +10468,9 @@ bool RenderingDeviceDriverVulkan::_ser_prefer_nv(bool p_ext_available) {
 bool RenderingDeviceDriverVulkan::has_feature(Features p_feature) {
 	switch (p_feature) {
 		case SUPPORTS_HALF_FLOAT:
-			return !lavapipe_fp16_miscompile && shader_capabilities.shader_float16_is_supported && physical_device_features.shaderInt16 && storage_buffer_capabilities.storage_buffer_16_bit_access_is_supported;
+			return !lavapipe_fp16_miscompile && has_feature(SUPPORTS_SHADER_16_BIT_TYPES);
+		case SUPPORTS_SHADER_16_BIT_TYPES:
+			return shader_capabilities.shader_float16_is_supported && physical_device_features.shaderInt16 && storage_buffer_capabilities.storage_buffer_16_bit_access_is_supported;
 		case SUPPORTS_FRAGMENT_SHADER_WITH_ONLY_SIDE_EFFECTS:
 			return true;
 		case SUPPORTS_BUFFER_DEVICE_ADDRESS:

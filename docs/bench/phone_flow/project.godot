@@ -1,9 +1,9 @@
-; Phone scene: physx (docs/ideas/physx-mobile.md).
+; Phone scene: flow (docs/ideas/physx-mobile.md).
 config_version=5
 
 [application]
 
-config/name="phone_physx"
+config/name="phone_flow"
 run/main_scene="res://main.tscn"
 
 [display]
