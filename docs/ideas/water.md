@@ -2604,6 +2604,36 @@ shipped game on it was found.
   same test runs there, against the traced depth (bench `--pt`). So it does for what the camera is under water in. Until
   the first draw the map holds even light.
 
+**Water at rest while no view sees it (23 Dec 2026).** On a 4090 the raster valley (1920x1080) spent 1.4 ms a frame on
+waves, foam and wet sand of a sea and lakes that its view hardly shows. What newer engines do:
+- Crest 5 (release notes 5.4 to 5.10, 2024 to 2026) drops all its passes when no water chunk is visible, and the wave
+  generation dispatches of culled water with them.
+- Unreal culls its water mesh by occlusion queries (`r.Water.WaterMesh.OcclusionCulling`), whose answers come frames
+  late, so tiles can pop in. Assassin's Creed Shadows' render graph (REAC 2025) skips passes whose producer says they
+  have nothing to make. No newer shipped game with published water timings was found.
+
+Here (`physics/physx_3d/water/rest_when_unseen`, on, Forward+ with per-frame stepping):
+- A surface rests once no view has seen it for 30 frames, nobody outside has read it for 60 (`sample_height()` and its
+  kind, the water contracts: a floating body keeps its water awake), and what stirred it has faded: three time constants
+  of the ripples' damping after the last body or splash, one second after a new level, bed, grid or spectrum. Breaking
+  lips, crest sheets and impact spray near the camera are placed from the heights read back, so they keep it awake too.
+- At rest it takes one full step in eight, without the ripples, which stand still. Foam, wet sand and the
+  readbacks then cover the eight frames' time. In the other seven only the clock moves.
+- The waves are a function of the clock alone. `VisibleDraws` takes them as indirect dispatches: if a pixel of the
+  view being drawn sees into the water's box, the transforms run in that frame, before the caustics map and
+  the surface that read them. So the first frame back shows the waves it would have shown.
+- A box that was seen is reported back some frames later, only to wake the water. Probes and stereo views count
+  all water in view as seen. A traced view (path tracing, or a raster view with ray-traced effects) counts all of the
+  world's water as seen, since its rays leave the view, and gets the waves before its acceleration structure is built.
+- `is_resting()` and `get_awake_reason()` say what a surface does.
+- Checked on lavapipe (`docs/bench/water_visible -- --hidden=130`, against `--awake`): with foam off the first frame past
+  the wall is the same bit for bit, plain, in a storm with three cascades, under water, with 4x MSAA and when path
+  tracing starts in that frame; with foam 1.2% of the pixels differ. A floating box behind the wall moves the same.
+  The swash of a beach at rest (`swash.gd`, 10 s) keeps its film within 1%, its reach within 1% and its wetness within 4%.
+  4090 times pending.
+- Known limits: in the first frame back foam and wet sand can be seven frames old, and so can the water's own
+  shadow map, which is drawn before the test.
+
 ## Live water on terrain (15 Nov, FluidNinja parity step 3, research)
 
 Paulo's ask: water that flows, fills and floods over the ground as FluidNinja LIVE 2 and Fluid Flux

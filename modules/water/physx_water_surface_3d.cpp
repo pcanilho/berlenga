@@ -3229,6 +3229,8 @@ void PhysXWaterSurface3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_ripple_rest_threshold", "threshold"), &PhysXWaterSurface3D::set_ripple_rest_threshold);
 	ClassDB::bind_method(D_METHOD("get_ripple_rest_threshold"), &PhysXWaterSurface3D::get_ripple_rest_threshold);
 	ClassDB::bind_method(D_METHOD("is_ripple_resting"), &PhysXWaterSurface3D::is_ripple_resting);
+	ClassDB::bind_method(D_METHOD("is_resting"), &PhysXWaterSurface3D::is_resting);
+	ClassDB::bind_method(D_METHOD("get_awake_reason"), &PhysXWaterSurface3D::get_awake_reason);
 	BIND_ENUM_CONSTANT(STEP_MODE_PER_TICK);
 	BIND_ENUM_CONSTANT(STEP_MODE_PER_FRAME);
 
@@ -3364,6 +3366,7 @@ void PhysXWaterSurface3D::set_step_mode(StepMode p_mode) {
 	if (step_mode == STEP_MODE_PER_TICK && solver.has_queued_ticks()) {
 		_frame_update(); // the ticks recorded so far still run
 	}
+	awake_reason = "off"; // _frame_update() decides from here on
 }
 
 void PhysXWaterSurface3D::set_ripple_rest_threshold(float p_threshold) {
@@ -5617,7 +5620,7 @@ void PhysXWaterSurface3D::_update_crest_sheets(float p_dt) {
 		// Only while its root is on a crest: where the crest has run on or dropped from under the lip, the sheet
 		// is gone within a few frames (never a fan hanging in the air with nothing beneath it).
 		const Vector3 lip = sh.root + wind3 * (0.35f * wind_speed * MIN(sh.age, sh.feed));
-		const float lip_y = sample_height(lip);
+		const float lip_y = _own_height(lip);
 		if (Math::is_finite(lip_y) && (sh.root.y - lip_y > 0.35f || lip_y - sh.root.y > 0.6f)) {
 			sh.life = MIN(sh.life, sh.age + 0.12f);
 		}
@@ -5677,7 +5680,7 @@ void PhysXWaterSurface3D::_update_crest_sheets(float p_dt) {
 			CrestSheet sh;
 			sh.root = p + Vector3(0.0f, origin.y, 0.0f);
 			// On the rendered surface (every cascade, not only the one the fold test reads).
-			const float sy = sample_height(sh.root);
+			const float sy = _own_height(sh.root);
 			if (!Math::is_finite(sy) || sy < origin.y + 0.3f) {
 				continue; // a fold below the mean sea is no crest the wind can tear
 			}
@@ -5950,12 +5953,12 @@ void PhysXWaterSurface3D::_update_impact_spray() {
 			continue;
 		}
 		const Vector3 at(s.xz.x, level, s.xz.y);
-		const float surface = sample_height(at);
+		const float surface = _own_height(at);
 		if (!Math::is_finite(surface)) {
 			continue;
 		}
 		const float eta = surface - level;
-		const float rise = sample_vertical_speed(at);
+		const float rise = _own_vertical_speed(at);
 		// A crest arriving: the water up by a good part of the crest height and still rising.
 		const float arrival = Math::smoothstep(0.15f, 0.6f, eta / (0.5f * hs)) * Math::smoothstep(0.0f, 0.4f, rise);
 		if (arrival <= 0.0f) {
@@ -6583,6 +6586,7 @@ void PhysXWaterSurface3D::set_wall_friction(float p_friction) {
 }
 
 Ref<Texture2D> PhysXWaterSurface3D::get_live_flow_texture() const {
+	flow_texture_shared = true; // others read it now, so the flow runs whether or not the water shows
 	if (!live_flow || !solver.has_base_flux() || live_flow_texture.is_null() || !live_flow_texture->get_texture_rd_rid().is_valid()) {
 		return Ref<Texture2D>();
 	}
@@ -7601,6 +7605,13 @@ Vector2 PhysXWaterSurface3D::_ocean_flow_sample2(const float *p_a, const float *
 }
 
 Vector3 PhysXWaterSurface3D::sample_flow(Vector3 p_world_pos) const {
+	if (live_flow) {
+		read_outside.set();
+	}
+	return _own_flow(p_world_pos);
+}
+
+Vector3 PhysXWaterSurface3D::_own_flow(const Vector3 &p_world_pos) const {
 	if (!is_wet(p_world_pos)) {
 		return Vector3();
 	}
@@ -8430,7 +8441,7 @@ void PhysXWaterSurface3D::_update_underwater() {
 	}
 	_set_underwater_shown(true);
 
-	float h = sample_height(cp);
+	float h = _own_height(cp);
 	if (!Math::is_finite(h)) {
 		h = level;
 	}
@@ -8711,9 +8722,9 @@ void PhysXWaterSurface3D::_notification(int p_what) {
 			if (!Engine::get_singleton()->is_editor_hint()) {
 				body_contacts.update(
 						get_tree(), get_physics_process_delta_time(),
-						[this](const Vector3 &p) { return sample_height(p); },
-						[this](const Vector3 &p) { return live_flow ? sample_flow(p) : Vector3(); },
-						[this](const Vector3 &p) { return sample_vertical_speed(p); },
+						[this](const Vector3 &p) { return _own_height(p); },
+						[this](const Vector3 &p) { return live_flow ? _own_flow(p) : Vector3(); },
+						[this](const Vector3 &p) { return _own_vertical_speed(p); },
 						[this](int o, const Vector3 &p, float r, float s) { submit_sphere(o, p, r, s); },
 						[this](int o) { clear_sphere(o); },
 						[this](const Vector3 &p, float r, float s) { submit_impulse(p, r, s); },
@@ -9454,14 +9465,94 @@ void PhysXWaterSurface3D::_frame_update() {
 		}
 		return; // no physics tick since the last frame: nothing moved
 	}
-	solver.flush_ticks();
-	for (WaveCascade *c : extra_cascades) {
-		c->solver.flush_ticks();
+	const Ref<World3D> world = is_inside_tree() ? get_world_3d() : Ref<World3D>();
+	const RID scenario = world.is_valid() ? world->get_scenario() : RID();
+	const AABB box = scenario.is_valid() && solver.can_rest() && GLOBAL_GET_CACHED(bool, "physics/physx_3d/water/rest_when_unseen") ? _seen_box() : AABB();
+	const bool was_resting = awake_reason == nullptr;
+	awake_reason = box.has_volume() ? _why_awake() : "off";
+	auto each_solver = [&](auto &&p_do) {
+		p_do(solver);
+		for (WaveCascade *c : extra_cascades) {
+			p_do(c->solver);
+		}
+		if (detail_cascade != nullptr) {
+			p_do(detail_cascade->solver);
+		}
+	};
+	if (awake_reason == nullptr) {
+		const bool refresh = ++rest_frame >= WaterSolver::REST_REFRESH_STEPS;
+		each_solver([&](WaterSolver &r_solver) { r_solver.flush_rest(refresh, scenario, box); });
+		if (!refresh) {
+			_render_caustics(); // asked for with the waves, for the same views
+			return;
+		}
+		rest_frame = 0;
+	} else {
+		// Several bodies of water that fall asleep together still take their full steps in different frames.
+		rest_frame = int(uint64_t(get_instance_id()) % WaterSolver::REST_REFRESH_STEPS);
+		each_solver([&](WaterSolver &r_solver) { r_solver.flush_ticks(); });
 	}
-	if (detail_cascade != nullptr) {
-		detail_cascade->solver.flush_ticks();
-	}
+	each_solver([&](WaterSolver &r_solver) {
+		if (&r_solver == &solver) {
+			r_solver.watch(scenario, box); // this one tells for all of them
+		} else if (was_resting) {
+			r_solver.watch(scenario, AABB()); // what it asked for is done
+		}
+	});
 	_after_step();
+}
+
+// What keeps the water from resting, or null.
+const char *PhysXWaterSurface3D::_why_awake() {
+	const double delta = get_process_delta_time();
+	unseen_frames = solver.take_seen() ? 0 : MIN(unseen_frames + 1, REST_UNSEEN_FRAMES);
+	if (read_outside.is_set()) {
+		read_outside.clear();
+		unread_frames = 0;
+	} else {
+		unread_frames = MIN(unread_frames + 1, REST_UNREAD_FRAMES);
+	}
+	rest_hold = MAX(rest_hold - float(delta), 0.0f);
+	if (solver.take_changed()) {
+		rest_hold = MAX(rest_hold, 1.0f); // a new level or bed reaches the ripple grid
+	}
+	if (solver.take_stirred()) {
+		// The live velocities fade by exp(-damping t) (water_ripple.glsl): until 95% of what a body stirred is gone.
+		rest_hold = MAX(rest_hold, CLAMP(3.0f / MAX(solver.get_damping(), 0.01f), 1.0f, 60.0f));
+	}
+	if (!textures_bound || features_settling > 0) {
+		return "starting";
+	}
+	if (caustics_texture_shared || flow_texture_shared) {
+		return "textures shared";
+	}
+	if (unseen_frames < REST_UNSEEN_FRAMES) {
+		return "seen";
+	}
+	if (unread_frames < REST_UNREAD_FRAMES) {
+		return "read";
+	}
+	if (rest_hold > 0.0f) {
+		return "stirred";
+	}
+	// Drawn or thrown from the heights read back, near the camera: they need this frame's.
+	if (breaker_stat_points > 0 || !sheets.is_empty() || (impact_spray_node != nullptr && impact_spray_node->is_emitting())) {
+		return "breaking";
+	}
+	return nullptr;
+}
+
+// Where a view has to see into to need the waves: the drawn surface as culled, and the water under it, for a camera
+// down there and for the light on the bed.
+AABB PhysXWaterSurface3D::_seen_box() const {
+	if (mesh_instance == nullptr) {
+		return AABB();
+	}
+	AABB box = mesh_instance->get_global_transform().xform(mesh_instance->get_custom_aabb());
+	const float under = caustics_enabled ? 8.0f * caustics_reference_depth : depth;
+	box.position.y -= under;
+	box.size.y += under;
+	return caustics_enabled ? box.merge(_caustics_seen_box()) : box;
 }
 
 // Where a view has to see into for the caustics map to show in it: over the water the map covers, down to where the
@@ -9804,6 +9895,11 @@ float PhysXWaterSurface3D::_ocean_height_at(bool p_previous, float p_x, float p_
 }
 
 float PhysXWaterSurface3D::sample_vertical_speed(Vector3 p_world_pos) const {
+	read_outside.set();
+	return _own_vertical_speed(p_world_pos);
+}
+
+float PhysXWaterSurface3D::_own_vertical_speed(const Vector3 &p_world_pos) const {
 	if (!is_wet(p_world_pos)) {
 		return 0.0f;
 	}
@@ -9864,6 +9960,7 @@ float PhysXWaterSurface3D::_sample_height_excluding_wake_bind(Vector3 p_world_po
 }
 
 float PhysXWaterSurface3D::sample_height_excluding_wake(Vector3 p_world_pos, ObjectID p_wake) const {
+	read_outside.set();
 	return _sample_height_at(p_world_pos, p_wake, _origin_y());
 }
 

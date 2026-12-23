@@ -222,6 +222,11 @@ public:
 
 	int ocean_log2n = 0;
 	double ocean_time_accum = 0.0;
+	// Rest (WaterSolver::flush_rest): the time and steps since the last full step, still owed to the foam and swash.
+	double owed_delta = 0.0;
+	int owed_steps = 0;
+	bool waves_requested = false; // a VisibleDraws request stands under &waves_requested
+	SafeFlag seen; // a view saw the box of the last rt_rest / rt_watch
 	bool a_is_current = true;
 
 	// CPU readback caches -- see rt_read_height()/rt_on_*_height(). Guarded
@@ -286,6 +291,14 @@ public:
 	// p_rest: skip the ripple layer (solve, blit, readback) -- it's flat and nothing disturbs it (see ripple_quiet).
 	// p_serial / p_disturbed: this call's number, and whether any of its ticks had a body or an impulse.
 	void rt_step(Ref<WaterSolverGPU> p_self, PackedFloat64Array p_deltas, float p_depth, float p_damping, float p_gravity, float p_water_level, float p_ripple_amplitude, PackedFloat32Array p_spheres, PackedInt32Array p_sphere_counts, PackedFloat32Array p_impulses, PackedInt32Array p_impulse_counts, bool p_rest, int64_t p_serial, bool p_disturbed, float p_rest_threshold);
+	// A step of water nobody has seen lately: only the clock moves. The waves are a function of the time alone, so
+	// they wait for a view that sees p_box (RendererRD::VisibleDraws) and are then worked out in that same frame,
+	// before what reads them is drawn; the foam and the swash take the time in the next rt_step.
+	void rt_rest(Ref<WaterSolverGPU> p_self, double p_delta, float p_depth, RID p_scenario, AABB p_box);
+	// After a full step: only be told when a view sees p_box (an empty box: no longer).
+	void rt_watch(Ref<WaterSolverGPU> p_self, RID p_scenario, AABB p_box);
+	void rt_seen() { seen.set(); }
+	void rt_waves_indirect(RID p_args, uint32_t p_grid_offset, uint32_t p_lines_offset);
 	// Light-space caustic map render -- a real RD draw pass (see this class's
 	// own field comments for why not a SubViewport). p_sun_direction need not
 	// be normalized (normalized on upload); p_light_right/p_light_up are the
@@ -363,6 +376,12 @@ private:
 	float _init_k_max = 0.0f;
 
 	void _rt_store_velocity_cache(const uint8_t *p_state, int p_bytes);
+
+	void _rt_upload_ocean_time(float p_depth);
+	// The ocean at the uploaded time, into its textures; with p_args, dispatched from there (at p_grid_offset the
+	// groups over the grid, at p_lines_offset the ones over its lines).
+	void _rt_waves(RID p_args = RID(), uint32_t p_grid_offset = 0, uint32_t p_lines_offset = 0);
+	void _rt_drop_request();
 
 	void _rt_free_buffers();
 	void _rt_build_buffers();
@@ -471,7 +490,10 @@ public:
 	// The seabed was measured again: new per-cell depths for the same grid, no rebuild.
 	void update_seabed(const PackedFloat32Array &p_cell_depth);
 	// The mean surface's world Y moved (a tide): the next steps rest on it, no rebuild.
-	void set_water_level(float p_level) { settings.water_level = p_level; }
+	void set_water_level(float p_level) {
+		changed = changed || settings.water_level != p_level;
+		settings.water_level = p_level;
+	}
 	// The baked current the local water carries (WaterSolverGPU::rt_set_base_flux); empty = still water. Survives a
 	// configure() of the same grid size. While a current runs the ripple layer never rests.
 	void set_base_flux(const PackedFloat32Array &p_flux, float p_wall_friction);
@@ -501,6 +523,29 @@ public:
 	// WaterSolverGPU::rt_step) -- the expensive passes once per frame instead of once per tick.
 	void queue_tick(double p_delta);
 	void flush_ticks();
+	// Rest: this frame's ticks for water that no view has seen lately and nothing has stirred (PhysXWaterSurface3D
+	// decides). Most frames only move the clock (rt_rest); every REST_REFRESH_STEPS-th is a full step but for the
+	// ripples, which stand still. A view that does see p_seen_box gets the waves of the frame it draws.
+	void flush_rest(bool p_refresh, RID p_scenario, const AABB &p_seen_box);
+	// After flush_ticks(), to be told in take_seen() (an empty box: stop).
+	void watch(RID p_scenario, const AABB &p_seen_box);
+	bool take_seen();
+	// Whether a view can ask for the waves while it draws (Forward+ on the shared device).
+	bool can_rest() const;
+	// True once after a tick held a body or an impulse, or the current changed: ripples that have to run.
+	bool take_stirred() {
+		const bool was = stirred;
+		stirred = false;
+		return was;
+	}
+	// True once after the water itself changed (its level, bed, grid or spectrum).
+	bool take_changed() {
+		const bool was = changed;
+		changed = false;
+		return was;
+	}
+	float get_damping() const { return settings.damping; }
+	static constexpr int REST_REFRESH_STEPS = 8; // as the swash readback: foam and wet sand change over seconds
 	bool has_queued_ticks() const { return !queued_deltas.is_empty(); }
 	// True once after a caustics render waited for a drawn frame; clears it.
 	bool take_caustics_deferred() {
@@ -691,6 +736,9 @@ private:
 	PackedFloat32Array queued_impulses;
 	PackedInt32Array queued_impulse_counts;
 	bool queued_disturbed = false;
+	bool stirred = false;
+	bool changed = true;
+	void _flush(bool p_rest);
 	int64_t step_serial = 0;
 	float rest_threshold = 0.0f;
 	bool ripple_resting = false;

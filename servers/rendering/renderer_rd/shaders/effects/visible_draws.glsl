@@ -6,7 +6,7 @@
 
 // RendererRD::VisibleDraws: which of a few world boxes does a pixel of this view see into, in front of the opaque
 // scene? MODE_TEST marks them, one segment per pixel centre (where a surface in the box would be shaded); MODE_ARGS
-// then writes each box's indirect draw arguments: its draw when it is seen and not yet drawn since its last request.
+// then writes each box's indirect arguments: its work when it is seen and not yet done since its last request, else none.
 
 #ifdef MODE_TEST
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
@@ -17,9 +17,9 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 struct Slot {
 	uint visible;
 	uint drawn_serial;
-	uint clear_args[4]; // vertices, instances, first vertex, first instance
-	uint draw_args[5]; // indices, instances, first index, vertex offset, first instance
-	uint pad[5];
+	uint seen_serial; // the last request a view saw the box of
+	uint args[9]; // of two indirect calls: four, then five
+	uint pad[4];
 };
 
 layout(set = 0, binding = 0, std430) restrict buffer Slots {
@@ -32,10 +32,8 @@ struct Item {
 	uint slot;
 	vec3 box_max;
 	uint serial;
-	uint index_count;
-	uint instance_count;
-	uint pad0;
-	uint pad1;
+	uint args[9];
+	uint pad[3];
 };
 
 layout(set = 0, binding = 1, std430) restrict readonly buffer Items {
@@ -103,11 +101,15 @@ void main() {
 	bool seen = slots.data[item.slot].visible != 0 || (params.flags & FLAG_ASSUME_VISIBLE) != 0;
 	bool draw = seen && slots.data[item.slot].drawn_serial != item.serial;
 	slots.data[item.slot].visible = 0;
+	if (seen) {
+		slots.data[item.slot].seen_serial = item.serial;
+	}
 	if (draw) {
 		slots.data[item.slot].drawn_serial = item.serial;
 	}
-	slots.data[item.slot].clear_args = uint[](3, draw ? 1 : 0, 0, 0);
-	slots.data[item.slot].draw_args = uint[](item.index_count, draw ? item.instance_count : 0, 0, 0, 0);
+	for (uint a = 0; a < 9; a++) {
+		slots.data[item.slot].args[a] = draw ? item.args[a] : 0;
+	}
 }
 
 #endif

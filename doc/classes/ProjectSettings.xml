@@ -2913,6 +2913,9 @@
 		<member name="physics/physx_3d/water/multigrid_flow" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the water flow bakes (sea and lake currents, rivers round rocks) solve with multigrid-preconditioned conjugate gradients. If [code]false[/code], they use the older SOR sweeps. The same flow either way.
 		</member>
+		<member name="physics/physx_3d/water/rest_when_unseen" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], a [PhysXWaterSurface3D] that no view sees, nothing outside reads (a floating body, [method PhysXWaterSurface3D.sample_height]) and nothing has stirred lately takes one full step in eight. A view that does see it gets the waves of the frame it draws. Forward+ only, with [constant PhysXWaterSurface3D.STEP_MODE_PER_FRAME]. If [code]false[/code], the water steps every frame. Takes effect on the next frame.
+		</member>
 		<member name="physics/physx_3d/water/shader_feature_variants" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], a [PhysXWaterSurface3D]'s shader compiles in only the features that node uses, which makes a lighter compile with the same picture. If [code]false[/code], every node compiles every feature.
 		</member>

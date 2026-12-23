@@ -3161,6 +3161,12 @@ void main() {
 #ifndef SCREEN_TEXTURE_USED
 		discard;
 #else
+#ifdef MODE_RENDER_DEPTH
+		// These passes' depth buffers start empty: what the opaque scene hides goes before the material runs.
+		if (FS_FRAG_COORD.z <= scene_depth_fetch()) {
+			discard;
+		}
+#endif
 		if (bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_PEEL_BEHIND)) {
 			float front = texelFetch(sampler2D(peel_depth, SAMPLER_NEAREST_CLAMP), ivec2(FS_FRAG_COORD.xy), 0).r;
 			if (FS_FRAG_COORD.z >= front * (1.0 - 1.0e-3)) {

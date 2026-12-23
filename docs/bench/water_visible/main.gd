@@ -7,11 +7,19 @@ extends Node3D
 #     --off        no caustics: the still must differ, or the test shows nothing
 #     --msaa       4x MSAA
 #     --pt[=N]     path traced with N transparency layers (0: the transparent pass runs after the trace)
+#     --pt-late    with --pt: raster behind the wall, so the water rests, and the trace starts with the jump past it
 #     --under      the camera goes under the water, with the caustics' shafts on (underwater_caustic_shafts)
 #     --scale=S    3D resolution scale (1)
 #     --hidden=N   frames behind the wall (20)
 #     --shown=N    frames past it before the still (1)
 #     --out=FILE   still (water_visible.png); FILE.hidden.png is the last frame behind the wall
+#     --awake      physics/physx_3d/water/rest_when_unseen off: the water steps every frame. Give both runs --hidden=120
+#                  (or 121 .. 127, the frames since the last full step), so the other one rests behind the wall
+#     --cascades=N wave cascades (1); --storm: 15 m/s of wind over 30 km, with whitecaps
+#     --no-foam    no whitecaps or shore foam: the one part that is up to seven frames old in the first frame back, so
+#                  without it that frame is the same bit for bit
+#     --float      a buoyant box in the pool while the camera is behind the wall: prints its height every tenth frame,
+#                  and what keeps the water awake
 # With RD_PIPELINE_STATS=1 "Water caustics" must count no vertices behind the wall.
 
 var args := {}
@@ -45,6 +53,22 @@ func _box(size: Vector3, at: Vector3, checker: bool) -> void:
 	add_child(m)
 
 
+func _floating_box(water: Node3D) -> Node3D:
+	var body := RigidBody3D.new()
+	body.position = Vector3(0, 0.3, 0)
+	var shape := CollisionShape3D.new()
+	shape.shape = BoxShape3D.new()
+	body.add_child(shape)
+	var floats := PhysXBuoyancy3D.new()
+	floats.volume_mode = 1 # Shapes
+	floats.mass_from_densities = true
+	floats.default_density = 500.0
+	body.add_child(floats)
+	add_child(body)
+	floats.water_surface_path = floats.get_path_to(water)
+	return body
+
+
 func _shoot(path: String) -> void:
 	await RenderingServer.frame_post_draw
 	get_viewport().get_texture().get_image().save_png(path)
@@ -55,6 +79,7 @@ func _run() -> void:
 	if args.has("msaa"):
 		get_viewport().msaa_3d = Viewport.MSAA_4X
 	get_viewport().scaling_3d_scale = float(args.get("scale", "1"))
+	ProjectSettings.set_setting("physics/physx_3d/water/rest_when_unseen", not args.has("awake"))
 	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-60, 30, 0)
 	add_child(sun)
@@ -66,7 +91,7 @@ func _run() -> void:
 	we.environment.ambient_light_color = Color(0.5, 0.6, 0.7)
 	if args.has("pt"):
 		ProjectSettings.set_setting("rendering/pathtracing/max_transparency_layers", int(args["pt"]))
-		we.environment.pathtracing_enabled = true
+		we.environment.pathtracing_enabled = not args.has("pt-late")
 		we.environment.pathtracing_samples_per_pixel = 4
 	add_child(we)
 	_box(Vector3(400, 1, 400), Vector3(0, -2.5, 0), true) # the pool's floor and the ground round it
@@ -75,20 +100,33 @@ func _run() -> void:
 	water.domain_size = Vector2(16, 16)
 	water.depth = 2.0
 	water.caustics_enabled = not args.has("off")
+	water.wave_cascades = int(args.get("cascades", "1"))
+	water.foam_enabled = not args.has("no-foam")
+	if args.has("storm"):
+		water.wind_speed = 15.0
+		water.fetch = 30000.0
 	water.underwater_caustic_shafts = args.has("under")
 	add_child(water)
 	var cam := Camera3D.new()
 	add_child(cam)
 	cam.look_at_from_position(Vector3(0, 2, 110), Vector3(0, 2, 0))
 	cam.make_current()
+	var probe: Node3D = null
+	if args.has("float"):
+		probe = _floating_box(water)
 
 	var out: String = args.get("out", "water_visible.png")
 	for i in int(args.get("hidden", "20")):
 		await get_tree().process_frame
 		if args.has("always"):
 			water.get_caustics_texture()
+		if probe != null and i % 10 == 0:
+			print("[water_visible] frame %d box at %.5f, awake: '%s'" % [i, probe.position.y, water.get_awake_reason()])
+	print("[water_visible] behind the wall: ", "resting" if water.is_resting() else "awake (%s)" % water.get_awake_reason())
 	await _shoot(out + ".hidden.png")
 	print("[water_visible] past the wall")
+	if args.has("pt-late"):
+		we.environment.pathtracing_enabled = true
 	if args.has("under"):
 		cam.look_at_from_position(Vector3(0, -1.2, 6), Vector3(0, -0.6, 0))
 	else:

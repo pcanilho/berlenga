@@ -1236,9 +1236,9 @@ void RenderForwardClustered::_render_list_with_draw_list(RenderListParameters *p
 // liquids, Imai et al., "Real-Time Screen-Space Liquid Rendering with Complex Refractions", CAVW 27, 2016). The
 // transparent pass refracts one screen copy holding opaque geometry only, so a stream of water in front of a pool
 // showed what lies under the pool, and a glass behind another vanished. Before it:
-// 1. the screen-reading transparent surfaces (Transmission, refraction) draw depth-only: their front depth. Both
-//    depth-only passes start from the opaque depth, so water behind the terrain fails the depth test before its shader
-//    runs; a texel holds a surface only where it is nearer than the opaque depth (peel_visible(), same shader);
+// 1. the screen-reading transparent surfaces (Transmission, refraction) draw depth-only: their front depth. Water behind
+//    the terrain is discarded before its material runs, by the opaque depth's copy; a texel holds a surface only where it
+//    is nearer than the opaque depth (peel_visible(), same shader);
 // 2. they draw again in colour into the scene, first the front layer (fragments at that depth), then the second
 //    layer over it (fragments behind it), refracting the opaque copy as usual;
 // 2b. they draw depth-only again with the same test, keeping the second layer's depth;
@@ -1252,13 +1252,14 @@ void RenderForwardClustered::_render_list_with_draw_list(RenderListParameters *p
 static constexpr RD::DataFormat PEEL_DEPTH_FORMAT = RD::DATA_FORMAT_D32_SFLOAT;
 
 void RenderForwardClustered::_render_peel_depth(RenderListParameters *p_params, RID p_framebuffer, RID p_opaque_depth, const Size2i &p_size, const Rect2i &p_region) {
-	// BERLENGA_PEEL_HIDDEN=1 also draws what the opaque scene hides, to time the difference in one build.
-	static const bool draw_hidden = OS::get_singleton()->get_environment("BERLENGA_PEEL_HIDDEN").to_int() != 0;
+	// BERLENGA_PEEL_COPY=1 starts from the opaque depth, copied by a full screen draw, to time the difference in one
+	// build: that copy took most of a pass that draws a few hundred pixels of water.
+	static const bool copy_opaque = OS::get_singleton()->get_environment("BERLENGA_PEEL_COPY").to_int() != 0;
 	RD *rd = RD::get_singleton();
 	const RD::FramebufferFormatID fb_format = rd->framebuffer_get_format(p_framebuffer);
 	p_params->framebuffer_format = fb_format;
 	RD::DrawListID draw_list = rd->draw_list_begin(p_framebuffer, RD::DRAW_CLEAR_ALL, Vector<Color>(), 0.0f, 0u, p_region);
-	if (!draw_hidden) {
+	if (copy_opaque) {
 		// The copy maps the whole texture onto the viewport: the whole target, scissored to the rendered part.
 		if (p_region != Rect2i()) {
 			rd->draw_list_set_viewport(draw_list, Rect2(Point2(), p_size));
@@ -6942,7 +6943,6 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		const bool depth_resolved = !use_msaa || scene_state.used_depth_texture || scene_state.used_normal_texture || using_separate_specular || ce_needs_normal_roughness || ce_pre_transparent_resolved_depth;
 		_process_visible_draws(p_render_data, depth_resolved && !is_reflection_probe && rb_data.is_valid(), p_render_data->render_region);
 	}
-
 
 	{
 		if (using_separate_specular) {

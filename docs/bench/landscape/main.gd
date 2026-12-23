@@ -11700,6 +11700,16 @@ func _time_realtime() -> void:
 	_log("REALTIME frames=%d scale=%.2f out=%dx%d fg=%s raster=%s mean_ms=%.2f median_ms=%.2f p95_ms=%.2f dynamic_updated=%d dynamic_held=%d budget_limited=%d" % [ms.size(), vp.scaling_3d_scale, size.x, size.y, args.has("fg"), args.has("raster"), mean, sorted[sorted.size() / 2], sorted[mini(sorted.size() - 1, int(sorted.size() * 0.95))],
 			vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_UPDATED), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_HELD), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_BUDGET_LIMITED)])
 	_log(_frame_gen_report(args.has("fg"), mean, fg_start))
+	_water_rest_report()
+
+
+# Which water rests in this view (physics/physx_3d/water/rest_when_unseen), and what keeps the rest awake.
+func _water_rest_report() -> void:
+	var said := PackedStringArray()
+	for w in water_nodes:
+		if is_instance_valid(w) and w.has_method("get_awake_reason"):
+			said.append("%s: %s" % [w.name, "resting" if w.is_resting() else "awake, " + w.get_awake_reason()])
+	_log("WATER_REST " + "; ".join(said))
 
 
 # --mat-sweep: the frame's GPU time with each set of ground material properties in turn (shader feature costs).
