@@ -3,11 +3,12 @@
 # Prints the VT pages baked over 120 frames with nothing changing and over the 120 after the edit (--edit-off=150 puts
 # the crater off the view's own pages: only the pages over it rebake).
 # xvfb-run -a godot --path docs/bench/landscape_edits --rendering-driver vulkan --script view.gd -- --out=DIR
-#     [--raster | --both] [--snow=MM] [--spp=4] [--radius=5] [--plain] [--uplift=0.3] [--up=2.5 --back=3] [--lset=prop:value,...] [--mset=prop:value,...] [--edit-off=DX] [--scans=DIR] [--sea=y] [--only-after] [--vt-frames=300] [--exposure=1] [--grass] [--scale=0.75] [--mirror] [--sun=X:Y:Z] [--time=20] [--sun-turn=6 --sun-step=0.2] [--move=8] [--leave]
+#     [--raster | --both] [--snow=MM] [--rime=MM] [--salt=0..1] [--spp=4] [--radius=5] [--plain] [--uplift=0.3] [--up=2.5 --back=3] [--lset=prop:value,...] [--mset=prop:value,...] [--edit-off=DX] [--scans=DIR] [--sea=y] [--only-after] [--vt-frames=300] [--exposure=1] [--grass] [--scale=0.75] [--mirror] [--sun=X:Y:Z] [--time=20] [--sun-turn=6 --sun-step=0.2] [--move=8] [--leave]
 # (size: the engine's --resolution 960x540 before --script)
 extends SceneTree
 
 var args := {}
+var stand_ins: Array[ImageTexture] = [] # --rime, --salt
 var land: Landscape3D
 var raster := false
 var grasses: Array[GrassField3D] = []
@@ -170,6 +171,26 @@ func _initialize() -> void:
 		snow.height_source = snow.get_path_to(land)
 		await process_frame
 		snow.add_snow(float(args["snow"]), 100.0, false)
+	# --rime=MM and --salt=0..1: stand-ins for WeatherMap3D's rime (left of the centre, grown toward the centre and the
+	# camera) and sea salt (right of it), each easing in from 1 to 4 m out, so one still holds both, their edges and bare ground.
+	if args.has("rime") or args.has("salt"):
+		var side := 64.0
+		var rime_map := Image.create(256, 256, false, Image.FORMAT_RGBAF)
+		var salt_map := Image.create(256, 256, false, Image.FORMAT_RGBAF)
+		var into := Vector2(1.0, 1.0).normalized() * float(args.get("rime", "0"))
+		for px in 256:
+			var off := (px + 0.5) / 256.0 * side - side * 0.5
+			var r_mm := into * smoothstep(-1.0, -4.0, off)
+			rime_map.fill_rect(Rect2i(px, 0, 1, 256), Color(0.0, 0.0, r_mm.x, r_mm.y))
+			salt_map.fill_rect(Rect2i(px, 0, 1, 256), Color(0.0, float(args.get("salt", "0")) * smoothstep(1.0, 4.0, off), 0.0, 1.0))
+		var dry := Image.create(4, 4, false, Image.FORMAT_RGBAF)
+		var over := Vector4(at.x - side * 0.5, at.z - side * 0.5, side, side)
+		stand_ins = [ImageTexture.create_from_image(rime_map), ImageTexture.create_from_image(salt_map), ImageTexture.create_from_image(dry)]
+		RenderingServer.global_shader_parameter_set("weather_frost_map", stand_ins[0].get_rid())
+		RenderingServer.global_shader_parameter_set("weather_spray_map", stand_ins[1].get_rid())
+		RenderingServer.global_shader_parameter_set("weather_state_map", stand_ins[2].get_rid())
+		RenderingServer.global_shader_parameter_set("weather_map_rect", over)
+		RenderingServer.global_shader_parameter_set("weather_spray_rect", over)
 	# --mirror: a mirror before the camera, showing the ground behind it (the path tracer's page requests).
 	if args.has("mirror"):
 		var glass := MeshInstance3D.new()
