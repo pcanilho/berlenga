@@ -280,7 +280,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	# Everything around the cluster builds runs without VK_NV_cluster_acceleration_structure: page requests, GPU-written
 	# CLAS records, level pool, persistent slots (docs/ideas/geometry-streaming-pool.md "Dry run"). The pixel error is
 	# scaled down so 160x90 picks the levels a full-size view would. The pictures prove nothing: cluster-traced rocks are missing.
-	BAD='SCRIPT ERROR|Program crashed|Segmentation fault|Aborted|Validation Error|RD lifetime:|read_quantized_positions'
+	BAD='SCRIPT ERROR|Program crashed|Segmentation fault|Aborted|Validation Error|RD lifetime:|read_quantized_positions|Acceleration structure build failed'
 	for run in "still|0|--still --frames=400 --fly=300" "sway|16|--frames=130"; do
 		pool=${run#*|}; pool=${pool%%|*}
 		d="$OUT/cluster_dry_${run%%|*}"
@@ -298,6 +298,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 			streaming/quantized_positions=true
 			streaming/geometry_pool_mb=$pool
 			streaming/level_blas_pool_mb=1
+			streaming/release_mesh_buffers=true
 			streaming/geometry_page_cache=""
 		CFG
 		launch_watched 900 300 "$OUT/smoke_cluster_dry_${run%%|*}.log" "$BAD" "" env VK_ICD_FILENAMES=$ICD BERLENGA_CLUSTER_DRY_RUN=1 BERLENGA_PAGE_CLAS_RECORDS_VERIFY=1 \
