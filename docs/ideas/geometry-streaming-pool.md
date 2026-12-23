@@ -246,7 +246,8 @@ buffers are freed, so devices without mesh shading keep the resident buffers (ge
 ### Step 4 as built (15 Dec)
 
 Branch `claude/project-thread-qajf2f`, stacked on the cluster BLAS PR (544). Setting `rendering/streaming/raster_pages`
-(off, read every frame) and `rendering/streaming/raster_pixel_error` (1.0).
+(off, read every frame) and `rendering/streaming/raster_pixel_error` (0.25 since 23 Dec, 1.0 before: see "Displaced
+surfaces").
 
 - **Traversal** `geometry_page_traversal.glsl`, host `storage_rd/geometry_page_raster.*`. One job per (view,
   streamed instance), one thread per hierarchy row, the same resident cut as `rt_cluster_cut.h` (so raster and path
@@ -596,3 +597,23 @@ What it found:
   Cloud: every variant compiles and passes spirv-val; a draw needs the 4090 (`--xr=1` on the gate scene through the
   Native mobile interface). Seen on the way: the fork's XR path logs uniform-set/texture-type errors on lavapipe
   with streaming OFF too (not this branch), so the 4090 line waits on that being fixed.
+
+## Displaced surfaces and the error budget (23 Dec)
+
+Two faults seen on lavapipe in the rocks scene with raster pages on, both general:
+
+- A surface whose material writes `VERTEX` is simplified by errors measured on its rest shape. That holds for sway and
+  small offsets, not for a surface the shader makes: a flat grid raised to a heightfield (ground prints, snow), a water
+  grid, a cloth read from a texture. There every group's error is 0, so the coarsest cut draws. The resident raster
+  cluster LOD (on by default) and the path tracer's cluster LOD of captured surfaces had it too. Unreal's
+  landscape builds its Nanite mesh from the heightfield itself, not a flat grid raised in the material (Epic, "Bringing
+  Nanite to Fortnite Battle Royale in Chapter 4"), as Landscape3D does here. Rule (`MeshStorage::mesh_surface_cluster_lod_holds()`): under such a material the
+  hierarchy stands in only if the mesh brings LODs of its own (also made on the rest shape), if its owner called
+  `RenderingServer.mesh_set_cluster_lod(mesh, true)` (Landscape3D, TreeWind3D's pieces) or if it is a foliage hierarchy.
+  Otherwise the raster draws the hierarchy's leaves, still culled by cluster, the pages leave it to its buffers, and the
+  path tracer traces the whole captured copy.
+- The pages allowed 1 px of error where the resident cluster LOD allows 0.25 (`cluster_lod_threshold_scale` x the mesh LOD
+  threshold), and ignored `lod_bias`. Same default now, and the bias divides it.
+
+`docs/bench/displaced_lod` (Precheck "smoke displaced LOD") holds both: grids raised by the material and grids with a high
+LOD bias differ from the whole draw by 0 px, by clusters and from pages. Before: 13,839 and 6,380 of 28,800.

@@ -44,6 +44,7 @@ Kilometres of world with tens of thousands of objects: streamed, drawn coarser w
 - **Persistent instances** (`rendering/pathtracing/persistent_instances`): unchanged objects cost no per-frame work.
 - **Off-screen culling** (`rendering/pathtracing/cull_max_distance`, `cull_min_size`): small or distant unseen objects leave the trace.
 - **Opacity micromaps** (`rendering/pathtracing/opacity_micromaps`): cut-out foliage traced without any-hit shaders, at full detail and at cached cluster LOD levels.
+- **Two-state micromaps for sky rays** (`rendering/pathtracing/opacity_micromap_2state_sky_visibility`, off by default): sky visibility rays skip the alpha test at leaf edges, so they see the same leaves as bounce rays.
 - **Mesh LOD in the path tracer** (`rendering/pathtracing/mesh_lod`).
 - **Far planes for placed trees** (`rendering/pathtracing/mesh_lod`): trees placed one by one trace three crossed micromap planes once their detail and their sway in the wind are under a few pixels; `HLOD3D` and `WorldPartition3D` give placed plants their sway bound from the weather.
 - **Compacted ray tracing structures** (`rendering/rendering_device/acceleration_structure/compaction`): static structures shrink in video memory.

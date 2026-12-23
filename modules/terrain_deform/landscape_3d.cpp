@@ -926,6 +926,7 @@ void Landscape3D::_apply_target() {
 			_build_tile_surface(job);
 			MeshEntry entry;
 			entry.mesh = RS::get_singleton()->mesh_create();
+			RS::get_singleton()->mesh_set_cluster_lod(entry.mesh, true); // As _add_mesh_entry().
 			RS::get_singleton()->mesh_add_surface(entry.mesh, job.surface);
 			entry.triangles = job.triangles;
 			meshes.insert(key, entry);
@@ -2474,9 +2475,12 @@ bool Landscape3D::_breakline_height(real_t p_fx, real_t p_fz, real_t &r_h) const
 void Landscape3D::_add_mesh_entry(MeshEntry &r_entry, MeshJob &r_job) {
 	RS *rs = RS::get_singleton();
 	r_entry.mesh = rs->mesh_create();
+	// The heights are in the mesh: its material only eases the relief in and out, so the cluster LOD's errors hold.
+	rs->mesh_set_cluster_lod(r_entry.mesh, true);
 	rs->mesh_add_surface(r_entry.mesh, r_job.surface);
 	if (!r_job.walls.is_empty()) {
 		r_entry.wall = rs->mesh_create();
+		rs->mesh_set_cluster_lod(r_entry.wall, true);
 		for (uint32_t i = 0; i < r_job.walls.size(); i++) {
 			rs->mesh_add_surface(r_entry.wall, r_job.walls[i]);
 			rs->mesh_surface_set_material(r_entry.wall, int(i), r_job.wall_materials[i]);
