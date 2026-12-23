@@ -53,6 +53,7 @@
 #include "servers/rendering/renderer_rd/shaders/raytracing/raytracing_rr_guide_flatten.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/raytracing_sky_composite.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/rest_records_compact.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/raytracing/emissive_pool.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/sky_importance.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/swept_spheres.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/tet_cage_transforms.glsl.gen.h"
@@ -700,8 +701,18 @@ enum {
 	// Emissive surfaces sampled as lights (appended to the light grid buffer, header [9]): at
 	// most this many per frame, the strongest at the camera; the rest are found by bounce rays only.
 	RT_EMISSIVE_MAX = 1024,
-	RT_EMISSIVE_HEADER = 4,
+	RT_EMISSIVE_HEADER = 12,
+	// Their triangles, picked by the light they send: at most this many, in at most this many bins of consecutive ones,
+	// summed in groups (emissive_pool.glsl).
+	RT_EMISSIVE_TRIANGLES_MAX = 1 << 21,
+	RT_EMISSIVE_BINS_MAX = 1 << 18,
+	RT_EMISSIVE_GROUP = 256,
 	RT_EMISSIVE_ENTRY_UINTS = 16,
+	// The points on them drawn each frame before the trace (emissive_pool.glsl; raytracing_emissive_inc.glsl), at the end of
+	// the light grid buffer, header [10].
+	RT_EMISSIVE_POOL_RECORDS = 65536,
+	RT_EMISSIVE_POOL_UINTS = 8,
+	RT_EMISSIVE_POOL_GROUP = 64,
 };
 
 constexpr uint32_t RT_OFFSET_NONE = 0xFFFFFFFFu;
@@ -1747,6 +1758,9 @@ struct RTViewportState {
 	// The sky's importance map (binding 55; rendering/pathtracing/sky_light_sampling), rebuilt each traced frame.
 	RID sky_importance_buffer;
 	uint32_t light_grid_buffer_capacity = 0; // uints.
+	// The frame's bins of emissive triangles (0: none) and whether points are drawn on them (_update_emissive_pool()).
+	uint32_t emissive_bins = 0;
+	bool emissive_pool_wanted = false;
 	RID volume_params_buffer; // RTVolumeParams (raytracing_volume_inc.glsl), binding 49.
 	RID params_buffer;
 	RID scene_uniform_set;
@@ -2539,6 +2553,23 @@ private:
 		RID pipeline[2];
 	} sky_importance_shader;
 	void _update_sky_importance(RTViewportState *p_state, RID p_radiance_texture, float p_border_size, bool p_array);
+	// The emissive surfaces' triangles summed by the light they send, and the frame's pool of points on them
+	// (rendering/pathtracing/emissive_light_pool): emissive_pool.glsl.
+	enum EmissivePoolMode {
+		EMISSIVE_POOL_WEIGH,
+		EMISSIVE_POOL_SUM,
+		EMISSIVE_POOL_DRAW,
+		EMISSIVE_POOL_MODES,
+	};
+	struct EmissivePoolShader {
+		EmissivePoolShaderRD shader;
+		RID version;
+		RID version_shader[EMISSIVE_POOL_MODES];
+		RID pipeline[EMISSIVE_POOL_MODES];
+		RID bindless_set;
+		uint64_t bindless_version = UINT64_MAX;
+	} emissive_pool_shader;
+	void _update_emissive_pool(RTViewportState *p_state);
 	static void _rt_ir_pairing_tables(uint32_t *r_dst);
 	void _free_cage_buffers();
 	uint64_t cage_version = 0; // Changes whenever a cage lands or goes, or cages are switched: instances trace anew.
@@ -2849,6 +2880,7 @@ private:
 		AABB world_box;
 		float radiance = 0.0f; // luminance estimate of the emitted radiance
 		uint32_t geometry_idx = 0;
+		uint32_t triangles = 0;
 		uint32_t facing = 0; // bit 0: emits from both sides (cull disabled), bit 1: from the back (cull front)
 	};
 	LocalVector<RTEmissiveCandidate> emissive_candidates;
