@@ -19293,6 +19293,160 @@ static const TreeLod TREE_SHADOW_LODS[] = {
 	{ 0.012f, 1.0f, 0.0f },
 	{ 0.025f, 1.0f, 0.0015f },
 };
+// A shrub's near mesh: the same two errors for its wood as levels of its own ladder, between its first (5.4 mm) and the
+// 5 cm one. Its first level sheds the relief and the thinnest twigs but keeps every ring and side (a mature camellia: 259
+// thousand triangles, 219 thousand at 5.4 mm, 15 thousand at 5 cm), and the two nearest sun cascades (texels 1.5 and
+// 3 cm) drew that whole. No wood is dropped past the first level's twigs.
+static const TreeLod SHRUB_WOOD_LODS[] = {
+	{ 0.012f, 1.0f, 0.0015f },
+	{ 0.025f, 1.0f, 0.0015f },
+};
+
+// The leaves of a far mesh's shoot for the sun's shadow maps (docs/ideas/far-plant-shadow-levels.md): each leaf keeps
+// its place, axis and area and loses only its fold, first as its flat outline (a lens of 8 triangles as 4), then as a
+// diamond of the outline's area (2). A leaf is one or two shadow texels across there, so what reaches the filtered map
+// is where it is and how much it covers (Cook, Halstead, Planck and Ryu, Stochastic Simplification of Aggregate Detail,
+// SIGGRAPH 2007, but with no leaf dropped: dropping them moved the dappled pattern, tree-shadow-levels.md). A scanned
+// card (4 triangles, its outline cut by the scan's alpha) becomes its flat rectangle in both. Other blades stay whole.
+void TreeGenerator::_leaf_shadow_levels(Builder &r_leaves, PackedInt32Array &r_outline, PackedInt32Array &r_diamond) {
+	const auto tri = [](PackedInt32Array &r_idx, int p_a, int p_b, int p_c, bool p_flip) {
+		r_idx.push_back(p_a);
+		r_idx.push_back(p_flip ? p_c : p_b);
+		r_idx.push_back(p_flip ? p_b : p_c);
+	};
+	for (const Vector4i &part : r_leaves.parts) {
+		const int32_t *idx = r_leaves.indices.ptr() + part.x;
+		const int v = part.z;
+		if (part.y == 24 && part.w == 8 && idx[0] == v) {
+			// _add_blade()'s lens in three steps: the base, two rows (midrib, the side margin, the other), the tip.
+			const bool flip = idx[1] != v + 1; // Wound the other way by the caller.
+			tri(r_outline, v, v + 3, v + 2, flip);
+			tri(r_outline, v + 3, v + 6, v + 5, flip);
+			tri(r_outline, v + 3, v + 5, v + 2, flip);
+			tri(r_outline, v + 6, v + 7, v + 5, flip);
+			float area = 0.0f;
+			for (int k = r_outline.size() - 12; k < r_outline.size(); k += 3) {
+				const Vector3 &a = r_leaves.verts[r_outline[k]];
+				area += 0.5f * (r_leaves.verts[r_outline[k + 1]] - a).cross(r_leaves.verts[r_outline[k + 2]] - a).length();
+			}
+			const Vector3 base = r_leaves.verts[v], tip = r_leaves.verts[v + 7];
+			const Vector3 one = (r_leaves.verts[v + 2] + r_leaves.verts[v + 5]) * 0.5f, other = (r_leaves.verts[v + 3] + r_leaves.verts[v + 6]) * 0.5f;
+			const float length = base.distance_to(tip);
+			const float across = one.distance_to(other);
+			if (length < 1e-6f || across < 1e-6f) {
+				continue; // No area: nothing to draw.
+			}
+			const Vector3 middle = (one + other) * 0.5f;
+			const Vector3 reach = (one - other) * (area / (length * across));
+			const int first = r_leaves.verts.size();
+			for (int e = 0; e < 2; e++) {
+				const int from = v + 2 + e, to = v + 5 + e;
+				r_leaves.verts.push_back(e == 0 ? middle + reach : middle - reach);
+				r_leaves.normals.push_back((r_leaves.normals[from] + r_leaves.normals[to]).normalized());
+				r_leaves.uvs.push_back((r_leaves.uvs[from] + r_leaves.uvs[to]) * 0.5f);
+				r_leaves.colors.push_back(r_leaves.colors[from]);
+				if (r_leaves.use_tangents && r_leaves.tangents.size() >= first * 4) {
+					for (int k = 0; k < 4; k++) {
+						r_leaves.tangents.push_back(r_leaves.tangents[from * 4 + k]);
+					}
+				}
+			}
+			tri(r_diamond, v, first + 1, v + 7, flip);
+			tri(r_diamond, v, v + 7, first, flip);
+		} else if (part.y == 12 && part.w == 6 && idx[0] == v) {
+			// A flat card: two rows of three.
+			const bool flip = idx[1] != v + 3;
+			for (PackedInt32Array *out : { &r_outline, &r_diamond }) {
+				tri(*out, v, v + 3, v + 2, flip);
+				tri(*out, v + 2, v + 3, v + 5, flip);
+			}
+		} else {
+			for (int k = 0; k < part.y; k++) {
+				r_outline.push_back(idx[k]);
+				r_diamond.push_back(idx[k]);
+			}
+		}
+	}
+}
+
+// The small slender pieces of the crown parts (buds: 28 triangles for 6 mm) as shadow-only levels: where a piece is no
+// longer than the level's error, two crossed diamonds through its own vertices, from end to end and across its widest
+// places. A convex body's mean projected area is a quarter of its surface (Cauchy) and a flat face's half its area, so
+// a piece whose diamonds cover less than four fifths of that (a ball) stays whole.
+void TreeGenerator::_piece_shadow_levels(const Builder &p_parts, Dictionary &r_lods) {
+	const int32_t *idx = p_parts.indices.ptr();
+	const Vector3 *verts = p_parts.verts.ptr();
+	const int count = p_parts.indices.size();
+	int last = count;
+	for (const TreeLod &level : TREE_SHADOW_LODS) {
+		PackedInt32Array out;
+		int from = 0;
+		while (from < count) {
+			// Each piece is grown whole: a triangle whose vertices all come after the piece's starts the next one.
+			int to = from, v0 = idx[from], v1 = v0;
+			float surface = 0.0f;
+			for (; to + 2 < count; to += 3) {
+				const int lo = MIN(idx[to], MIN(idx[to + 1], idx[to + 2]));
+				if (to > from && lo > v1) {
+					break;
+				}
+				v0 = MIN(v0, lo);
+				v1 = MAX(v1, MAX(idx[to], MAX(idx[to + 1], idx[to + 2])));
+				surface += 0.5f * float((verts[idx[to + 1]] - verts[idx[to]]).cross(verts[idx[to + 2]] - verts[idx[to]]).length());
+			}
+			to = MAX(to, from + 3);
+			bool drawn = false;
+			if (to - from > 12) {
+				// Its ends: the vertex farthest from the first, and the one farthest from that.
+				const auto farthest = [&](const Vector3 &p_at) {
+					int best = v0;
+					for (int v = v0; v <= v1; v++) {
+						if (verts[v].distance_squared_to(p_at) > verts[best].distance_squared_to(p_at)) {
+							best = v;
+						}
+					}
+					return best;
+				};
+				const int a = farthest(verts[v0]), b = farthest(verts[a]);
+				const Vector3 axis = verts[b] - verts[a];
+				const float length = axis.length();
+				if (length > 1e-6f && length <= level.error) {
+					const Vector3 dir = axis / length;
+					const Vector3 side = (Math::abs(dir.y) < 0.9f ? Vector3(0, 1, 0) : Vector3(1, 0, 0)).cross(dir).normalized();
+					const Vector3 ways[2] = { side, dir.cross(side) };
+					int across[4] = { a, a, a, a };
+					float area = 0.0f;
+					for (int k = 0; k < 2; k++) {
+						for (int v = v0; v <= v1; v++) {
+							across[k * 2] = ways[k].dot(verts[v]) > ways[k].dot(verts[across[k * 2]]) ? v : across[k * 2];
+							across[k * 2 + 1] = ways[k].dot(verts[v]) < ways[k].dot(verts[across[k * 2 + 1]]) ? v : across[k * 2 + 1];
+						}
+						for (int e = 0; e < 2; e++) {
+							area += 0.5f * float(axis.cross(verts[across[k * 2 + e]] - verts[a]).length());
+						}
+					}
+					if (0.5f * area >= 0.8f * 0.25f * surface) {
+						for (int k = 0; k < 2; k++) {
+							const int quad[6] = { a, across[k * 2], b, a, b, across[k * 2 + 1] };
+							for (int q : quad) {
+								out.push_back(q);
+							}
+						}
+						drawn = true;
+					}
+				}
+			}
+			for (int k = from; k < to && !drawn; k++) {
+				out.push_back(idx[k]);
+			}
+			from = to;
+		}
+		if (out.size() < last * 9 / 10) {
+			r_lods[-level.error] = out;
+			last = out.size();
+		}
+	}
+}
 
 Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 	struct SpiralGuard {
@@ -23418,6 +23572,8 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			p.mesh->surface_set_name(0, "leaves");
 			p.mesh->surface_set_material(0, shoot_material);
 			const float proto_r = float(p.r / p.count);
+			Array twig_shadow;
+			Dictionary twig_shadow_lods;
 			// A far mesh leaves out the twigs under its twig floor (FAR_TWIG_RADIUS, the bark below).
 			if (twig_parts && !(far_shoots && proto_r < (light_far_meshes ? TREE_LODS[0].min_radius : FAR_TWIG_RADIUS))) {
 				const float tr = proto_r;
@@ -23477,6 +23633,53 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 				p.mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, ta, TypedArray<Array>(), tlods, 0);
 				p.mesh->surface_set_name(1, "bark");
 				p.mesh->surface_set_material(1, twig_material);
+				if (far_shoots || !skip_lods) {
+					// Its shadow levels: the bend in its middle left out where the level's error covers it.
+					// (One its camera drops before a shadow level's error, a shrub's thinnest, stays dropped.)
+					const bool gone = !far_shoots && !tlods.is_empty() && float(tlods.keys()[0]) < TREE_SHADOW_LODS[1].error;
+					for (const TreeLod &level : TREE_SHADOW_LODS) {
+						if (gone) {
+							break;
+						}
+						PackedInt32Array axis;
+						if (!_tube_axis_shadow_level(tb.verts, tb.indices, part, level.error, axis)) {
+							axis = tb.indices;
+						}
+						tlods[-level.error] = axis;
+					}
+					twig_shadow = ta;
+					twig_shadow_lods = tlods;
+				}
+			}
+			if (far_shoots || !skip_lods) {
+				// Shadow passes draw a mesh of their own (Mesh.shadow_mesh): the leaves flat, then as diamonds, at every level the
+				// far mesh thins at, the camera's and the path tracer's leaves as they are. A near mesh's keep the leaves its
+				// own first levels drop, and take those levels again where they are the lighter.
+				Builder sb = pb;
+				sb.verts = proto_verts;
+				PackedInt32Array outline, diamond;
+				_leaf_shadow_levels(sb, outline, diamond);
+				Dictionary leaf_lods;
+				leaf_lods[-TREE_SHADOW_LODS[0].error] = outline;
+				leaf_lods[-TREE_SHADOW_LODS[1].error] = diamond;
+				for (const TreeLod &level : tree_lods(false)) {
+					const PackedInt32Array own = far_shoots ? PackedInt32Array() : PackedInt32Array(kept.get(level.error, PackedInt32Array()));
+					leaf_lods[level.error] = !own.is_empty() && own.size() < diamond.size() ? own : diamond;
+				}
+				arrays[Mesh::ARRAY_VERTEX] = sb.verts;
+				arrays[Mesh::ARRAY_NORMAL] = sb.normals;
+				arrays[Mesh::ARRAY_TEX_UV] = sb.uvs;
+				arrays[Mesh::ARRAY_COLOR] = sb.colors;
+				if (sb.use_tangents && sb.tangents.size() == sb.verts.size() * 4) {
+					arrays[Mesh::ARRAY_TANGENT] = sb.tangents;
+				}
+				Ref<ArrayMesh> shadow;
+				shadow.instantiate();
+				shadow->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), leaf_lods, 0);
+				if (!twig_shadow.is_empty()) {
+					shadow->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, twig_shadow, TypedArray<Array>(), twig_shadow_lods, 0);
+				}
+				p.mesh->set_shadow_mesh(shadow);
 			}
 		}
 		leaf_twins = saved_twins;
@@ -24238,6 +24441,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 							}
 						} else {
 							lods[TREE_LODS[0].error] = keep;
+							_piece_shadow_levels(b, lods);
 						}
 					}
 				} else if (s == 5 || s == 7) {
@@ -24842,25 +25046,37 @@ Dictionary TreeGenerator::_bark_lods(const Builder &p_bark) const {
 	Dictionary lods;
 	const int s_full_count = p_bark.indices.size();
 	LocalVector<float> positions;
-	// Trees only: shrubs already start at 5.4 mm, and a far mesh starts at its first thinned level.
+	// Trees' and every far mesh's (a far mesh's leaves start at their first thinned level, but its wood does not: full rings
+	// and sides until 5 cm, in every sun cascade finer than that). A shrub's near mesh takes them as its own levels.
 	LocalVector<TreeLod> levels;
-	const bool shadow_levels = !is_shrub(preset) && !far_leaves;
+	const bool near_shrub = is_shrub(preset) && !far_leaves;
+	const bool shadow_levels = !near_shrub;
+	// The twigs a far mesh leaves out of its full wood (_build_mesh()) are left out of its shadow levels too.
+	const float shadow_floor = far_leaves && far_lod1 && !skip_lods ? (light_far_meshes ? TREE_LODS[0].min_radius : FAR_TWIG_RADIUS) : 0.0f;
 	if (shadow_levels) {
 		for (const TreeLod &level : TREE_SHADOW_LODS) {
 			levels.push_back(level);
 		}
 	}
 	const int shadow_count = levels.size();
-	for (const TreeLod &level : tree_lods(is_shrub(preset) && !far_leaves, preset == PRESET_GORSE)) {
+	const uint32_t wood_at = levels.size() + 1;
+	for (const TreeLod &level : tree_lods(near_shrub, preset == PRESET_GORSE)) {
 		levels.push_back(level);
+	}
+	if (near_shrub) {
+		levels.insert(wood_at, SHRUB_WOOD_LODS[0]);
+		levels.insert(wood_at + 1, SHRUB_WOOD_LODS[1]);
 	}
 	float last_shadow_error = 0.0f;
 	for (uint32_t li = 0; li < levels.size(); li++) {
 		const TreeLod &level = levels[li];
 		const bool shadow_only = int(li) < shadow_count;
+		const bool shrub_wood = near_shrub && (li == wood_at || li == wood_at + 1);
+		const bool fine = shadow_only || shrub_wood; // Simplified within a quarter of its error, thin shoots along their axis.
+		const float min_radius = shadow_only ? MAX(level.min_radius, shadow_floor) : level.min_radius;
 		PackedInt32Array idx;
 		for (uint32_t i = 0; i < p_bark.parts.size(); i++) {
-			if (p_bark.part_size[i] < level.min_radius || (p_bark.part_role[i] == Builder::ROLE_RELIEF)) {
+			if (p_bark.part_size[i] < min_radius || (p_bark.part_role[i] == Builder::ROLE_RELIEF)) {
 				continue;
 			}
 			const Vector4i &pt = p_bark.parts[i];
@@ -24871,7 +25087,7 @@ Dictionary TreeGenerator::_bark_lods(const Builder &p_bark) const {
 		if (idx.is_empty()) {
 			break;
 		}
-		if (SurfaceTool::simplify_func && (level.error >= 0.05f || shadow_only)) {
+		if (SurfaceTool::simplify_func && (level.error >= 0.05f || fine)) {
 			// The kept wood simplified within the level's error (meshoptimizer, as Godot's scene importer builds its
 			// LODs; Kapoulkine, meshoptimizer, after Garland and Heckbert 1997): dropping the thin wood alone left every
 			// kept limb at full rings and sides, and a stand beech drew 110 thousand bark triangles at 400 m, 51
@@ -24890,19 +25106,19 @@ Dictionary TreeGenerator::_bark_lods(const Builder &p_bark) const {
 			PackedInt32Array simplified;
 			LocalVector<unsigned int> out;
 			for (uint32_t i = 0; i < p_bark.parts.size(); i++) {
-				if (p_bark.part_size[i] < level.min_radius || (p_bark.part_role[i] == Builder::ROLE_RELIEF)) {
+				if (p_bark.part_size[i] < min_radius || (p_bark.part_role[i] == Builder::ROLE_RELIEF)) {
 					continue;
 				}
 				const Vector4i &pt = p_bark.parts[i];
 				// A shadow level's wood also shades itself: its surface may move only a quarter of the level's error from the
 				// drawn bark. At the full error the trunks' self-shadow moved (stand bench inside view, 25.61 -> 25.57 dB
 				// against a 16384 px shadow map; at a quarter 25.61, the same as without the levels).
-				const float err = MIN(shadow_only ? 0.25f * level.error : level.error, 0.5f * p_bark.part_size[i]);
+				const float err = MIN(fine ? 0.25f * level.error : level.error, 0.5f * p_bark.part_size[i]);
 				// Thin shoots (under a centimetre of radius): their rings along the axis within the level's whole error
 				// (_tube_axis_shadow_level()). A twig is thinner than the cascade's texel, so its shadow is a line that may
 				// move by the error; the quarter above is for wood that shades itself (beech stand, 15 Dec: 62.73 M ->
 				// 61.57 M shadow triangles, 25.617 -> 25.615 dB against the ground truth).
-				if (shadow_only && p_bark.part_size[i] < 0.01f) {
+				if (fine && p_bark.part_size[i] < 0.01f) {
 					const bool hit = _tube_axis_shadow_level(p_bark.verts, p_bark.indices, pt, level.error, simplified);
 					if (hit) {
 						continue;

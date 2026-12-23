@@ -339,6 +339,8 @@ public:
 		bool receiver_masked = false;
 		float receiver_near = 0.0;
 		float receiver_far = 0.0;
+		float receiver_move = 0.0; // How far the camera may move while the cascade is kept (0: drawn every frame).
+		float receiver_grow = 0.0; // What the camera may move until a cascade kept for the next frame is drawn again.
 		float soft_expand = 0.0;
 		// A directional cascade: what an instance was culled against (outward normals). A renderer that culls inside an
 		// instance on the CPU (Compatibility's animated MultiMeshes) uses the same.

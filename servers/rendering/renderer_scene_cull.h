@@ -851,6 +851,8 @@ public:
 			Vector2 uv_scale;
 			uint64_t frame = 0;
 			Vector3 camera;
+			Basis camera_basis;
+			Projection camera_projection;
 			Vector3 direction;
 		} kept_cascades[4];
 		// A cascade kept in two parts (near_cascades_cached, far_cascades_cached; docs/ideas/shadow-caching.md): its
@@ -1245,6 +1247,10 @@ public:
 	RendererSceneRender::RenderShadowData render_shadow_data[MAX_UPDATE_SHADOWS];
 	// How long a caster stays among a shadow's moving casters after it last changed.
 	static constexpr uint64_t SHADOW_MOVING_FRAMES = 90;
+	// How far (metres) and how much (radians, one degree) the camera may move and turn between the frame a cascade culled
+	// to its receivers is drawn for and the next, for which it is kept (far_cascades_every_other_frame).
+	static constexpr real_t KEPT_CASCADE_MOVE = 0.25;
+	static constexpr real_t KEPT_CASCADE_TURN = 0.0174533;
 	// How long after entering a scenario an instance's updates are its placing, not moves.
 	static constexpr uint64_t SHADOW_PLACED_FRAMES = 10;
 	// Lamps nearer than this redraw their movers' shadow every frame; further, every 2nd to 4th.
@@ -1441,12 +1447,14 @@ public:
 				real_t receiver_near = 0.0;
 				real_t receiver_far = 0.0;
 				real_t soft_expand = 0.0;
+				real_t receiver_grow = 0.0;
+				real_t receiver_move = 0.0;
 
 			} cascades[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES]; //max 4 cascades
 			uint32_t cascade_count;
-			// The cascades culled and drawn this frame: those past it keep last frame's (the
-			// far cascades on every other frame, `far_cascades_every_other_frame`).
-			uint32_t drawn_cascade_count;
+			// The cascades culled and drawn this frame, a bit each: the others keep last frame's (the far cascades take
+			// turns, `far_cascades_every_other_frame`).
+			uint32_t drawn_cascades;
 
 		} shadows[RendererSceneRender::MAX_DIRECTIONAL_LIGHTS];
 
