@@ -1518,8 +1518,7 @@ protected:
 		// A shadow layer drawn for a cache (lod_distance_multiplier 0, PR 443's whole, rect and band layer draws): what
 		// it draws must not depend on the camera, or pages drawn at different times disagree and never update.
 		bool view_camera_free = false;
-		bool view_ranges = true; // the records' visibility ranges, from view_eye
-		Vector3 shadow_record_eye; // view_eye in a directional light's kept shadow layers
+		Vector3 shadow_record_eye; // view_eye in kept shadow layers
 		bool lamp_moving_casters = false; // the shadow view being filled is drawn every frame, not kept (_mm_cull_set_view())
 		Vector3 view_origin; // the view's own position (the light's, in a shadow)
 		bool cluster_supported = false;
