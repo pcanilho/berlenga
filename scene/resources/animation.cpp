@@ -2414,7 +2414,32 @@ int Animation::_find(const LocalVector<K> &p_keys, double p_time, bool p_backwar
 
 	const K *keys = &p_keys[0];
 
-	while (low <= high) {
+	// Baked and imported tracks have evenly spaced keys: look first where an even track would hold this time, and search
+	// only when it isn't there. The search reads a key or two from memory for each halving, for every bone every frame.
+	bool found = false;
+	if (len > 2 && p_time > (double)keys[0].time && p_time < (double)keys[len - 1].time) {
+		const double first = keys[0].time;
+		const int guess = CLAMP(int((p_time - first) / ((double)keys[len - 1].time - first) * (len - 1)), 0, len - 2);
+		// Rounding can put a time next to a key one interval off.
+		for (int i = MAX(guess - 1, 0); i <= MIN(guess + 1, len - 2); i++) {
+			if (p_time < (double)keys[i].time || p_time > (double)keys[i + 1].time) {
+				continue;
+			}
+			const bool on_this = Math::is_equal_approx(p_time, (double)keys[i].time);
+			const bool on_next = Math::is_equal_approx(p_time, (double)keys[i + 1].time);
+			if (!on_this && !on_next) {
+				middle = i; // Between these two, where the search would end as well.
+				found = true;
+			} else if (on_this && !on_next && (i == 0 || !Math::is_equal_approx(p_time, (double)keys[i - 1].time))) {
+				return i;
+			} else if (on_next && !on_this && (i + 2 == len || !Math::is_equal_approx(p_time, (double)keys[i + 2].time))) {
+				return i + 1;
+			}
+			break; // On several keys at once: which one is the search's to say.
+		}
+	}
+
+	while (!found && low <= high) {
 		middle = (low + high) / 2;
 
 		if (Math::is_equal_approx(p_time, (double)keys[middle].time)) { //match
