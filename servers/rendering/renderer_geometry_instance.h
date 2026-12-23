@@ -47,6 +47,7 @@ public:
 	virtual void set_skeleton(RID p_skeleton) = 0;
 	virtual void set_material_override(RID p_override) = 0;
 	virtual void set_material_overlay(RID p_overlay) = 0;
+	virtual void set_color_material(RID p_material) = 0;
 	virtual void set_surface_materials(const Vector<RID> &p_materials) = 0;
 	virtual void set_mesh_instance(RID p_mesh_instance) = 0;
 	virtual void set_transform(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) = 0;
@@ -166,6 +167,7 @@ public:
 		Vector<RID> surface_materials;
 		RID material_override;
 		RID material_overlay;
+		RID color_material; // the camera's opaque colour pass only (Forward+)
 		AABB aabb;
 
 		bool use_baked_light = false;
@@ -181,6 +183,7 @@ public:
 	virtual void set_skeleton(RID p_skeleton) override;
 	virtual void set_material_override(RID p_override) override;
 	virtual void set_material_overlay(RID p_overlay) override;
+	virtual void set_color_material(RID p_material) override;
 	virtual void set_surface_materials(const Vector<RID> &p_materials) override;
 	virtual void set_mesh_instance(RID p_mesh_instance) override;
 	virtual void set_transform(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) override;

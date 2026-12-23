@@ -77,8 +77,17 @@ private:
 		uint8_t hi[4][STEEP_CELLS * STEEP_CELLS] = {};
 	};
 
+	// Which of the ground's two shaders a chunk, tile or batch is drawn with (_update_page_shader).
+	struct PageShade {
+		bool on = false; // the page shader, without the blend per pixel
+		uint64_t blend_until = 0; // some pixel needed the blend: the full shader until this frame
+		uint64_t seen = 0; // the last report on its ground
+		uint64_t since = 0; // reports have come without a long gap since
+	};
+
 	struct Chunk {
 		RID instance;
+		PageShade shade;
 		float min_h = 0.0f;
 		float max_h = 0.0f;
 		SteepCells steep;
@@ -149,6 +158,7 @@ private:
 	};
 	struct TileDraw {
 		RID instance;
+		PageShade shade;
 		uint64_t mesh_key = UINT64_MAX;
 		int mask = 0;
 		LocalVector<uint8_t> masks; // a batch's pieces' masks
@@ -252,6 +262,8 @@ private:
 	void _vt_material_changed();
 	static Landscape3D *vt_owner;
 	void _update_virtual_texture(Camera3D *p_camera);
+	void _update_page_shader();
+	int page_shader_draws = 0; // chunks, tiles and batches drawn with the page shader (get_stats)
 	void _clear_virtual_texture();
 	bool cast_shadows = true;
 	// The ground as an occluder for the camera pass's occlusion culling (docs/ideas/far-ring-occlusion-streaming.md,

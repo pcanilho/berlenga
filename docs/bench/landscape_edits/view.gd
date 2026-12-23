@@ -3,7 +3,7 @@
 # Prints the VT pages baked over 120 frames with nothing changing and over the 120 after the edit (--edit-off=150 puts
 # the crater off the view's own pages: only the pages over it rebake).
 # xvfb-run -a godot --path docs/bench/landscape_edits --rendering-driver vulkan --script view.gd -- --out=DIR
-#     [--raster | --both] [--snow=MM] [--spp=4] [--radius=5] [--plain] [--uplift=0.3] [--up=2.5 --back=3] [--lset=prop:value,...] [--mset=prop:value,...] [--edit-off=DX] [--scans=DIR] [--sea=y] [--only-after] [--vt-frames=300] [--exposure=1] [--grass] [--scale=0.75] [--mirror] [--sun=X:Y:Z] [--time=20] [--sun-turn=6 --sun-step=0.2]
+#     [--raster | --both] [--snow=MM] [--spp=4] [--radius=5] [--plain] [--uplift=0.3] [--up=2.5 --back=3] [--lset=prop:value,...] [--mset=prop:value,...] [--edit-off=DX] [--scans=DIR] [--sea=y] [--only-after] [--vt-frames=300] [--exposure=1] [--grass] [--scale=0.75] [--mirror] [--sun=X:Y:Z] [--time=20] [--sun-turn=6 --sun-step=0.2] [--move=8]
 # (size: the engine's --resolution 960x540 before --script)
 extends SceneTree
 
@@ -243,11 +243,23 @@ func _initialize() -> void:
 				ms.append(RenderingServer.viewport_get_measured_render_time_gpu(vp))
 		ms.sort()
 		print("GPU_TIME median=%.2f min=%.2f ms over %d frames" % [ms[ms.size() / 2], ms[0], ms.size()])
+	# --move=M: the camera goes forward M metres over 40 frames, a still every 4th (pages missing on the way, tiles changing
+	# shader), with the draws on the page shader at each.
+	if args.has("move"):
+		var draws := PackedInt32Array()
+		for i in 40:
+			cam.global_position -= cam.global_basis.z * float(args["move"]) / 40.0
+			land.update_lods_from_camera()
+			await RenderingServer.frame_post_draw
+			draws.append(land.get_stats()["page_shader_draws"])
+			if i % 4 == 3:
+				get_root().get_texture().get_image().save_png("%s/move_%02d_%s.png" % [out, i, tag])
+		print("MOVE page shader draws per frame: ", draws)
 	if args.has("both"):
 		raster = false
 		env.pathtracing_enabled = true
 		await _settle("path traced")
 		get_root().get_texture().get_image().save_png("%s/crater_after_pt.png" % out)
 	var st := land.get_stats()
-	print("edit: %.2f ms, %d chunks, %d meshes built since; crater floor %.2f m down" % [st["last_edit_msec"], st["last_edit_chunks"], int(st["mesh_builds"]) - builds0, -land.get_edit_offset(ep)])
+	print("edit: %.2f ms, %d chunks, %d meshes built since; crater floor %.2f m down; page shader on %d of %d draws" % [st["last_edit_msec"], st["last_edit_chunks"], int(st["mesh_builds"]) - builds0, -land.get_edit_offset(ep), st["page_shader_draws"], st["instances"]])
 	quit(0)
