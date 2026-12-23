@@ -671,6 +671,32 @@ Moving camera: the main thread rebuilds a block (32 m) or a parent (128 m) Multi
 The grass bench's walking camera (`--far-grass --dolly`) prints `VEG_DOLLY stream_ms blocks_ms block_nodes` per frame
 (`VegetationField3D.get_stream_frame_stats()`) for an on/off comparison, average and worst frames.
 
+### Step 5m: few but heavy records get a cull job too (23 Dec)
+
+Heavy meshes and near/far swap species stay in 4 m cells (step 5k), so a bamboo grove's culms are MultiMeshes of a few
+records each: tens of thousands of triangles a culm, hundreds of thousands with its instanced twigs. Under 64 records
+they got no job, so every culm of a cell in view was drawn, at the level of detail of the cell's nearest point, with no
+frustum, occlusion or per-record LOD test. The 64 counted records and ignored what a record weighs.
+
+Engines with GPU scenes test every instance: Capcom's RE Engine culls each instance against the frustum and a depth
+pyramid in two phases before its clusters, with no minimum count (REAC 2025), as do Unreal's and Unity's (step 5k).
+Here a job costs the same whatever it draws, so a MultiMesh now gets one with 64 records, or when its draw holds at
+least `rendering/gpu_driven/multimesh_culling_min_triangles` (4096) triangles: index count at its LOD x records x part
+records. Its visibility range still fades it whole (`_mm_cull_record_ranges()` and `_visibility_record_slack()` keep 64),
+so the near/far swap frame does not change. Per-record LOD does change: a record takes the level a lone instance would.
+
+Lavapipe, grass bamboo shot (960x540, raster, wind 7 m/s, with PR 686), camera view, one launch, setting off then on
+(`BERLENGA_MM_CULL_STATS=1`, which now counts part records and prints `MM_UNCUT_VIEW`: what draws without a job):
+
+| Camera MultiMesh triangles | Off | On |
+| --- | --- | --- |
+| Without a job (draws) | 41.9 M (7,232) | 3.0 M (4,328) |
+| Kept by jobs | 2.2 M | 25.8 M |
+
+35% fewer in all. The depth prepass took 38 to 41 s either way, so lavapipe shows no gain in time; the 4090 on/off
+decides. A 100-culm grove of 4-culm cells, still: 0.47% of pixels differ by more than 8 levels off to on; against the
+same culms as lone mesh instances, 0.83% differ with it off and 0.36% with it on.
+
 ### Step 5l: no cut-outs in the colour pass after the prepass (built, 8 Dec)
 
 UE 5.8 turns on "masked materials only in the early Z pass" by default. Our opaque colour pass already tests depth
