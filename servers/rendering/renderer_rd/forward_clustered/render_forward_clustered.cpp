@@ -1266,6 +1266,10 @@ void RenderForwardClustered::_render_list_with_draw_list(RenderListParameters *p
 // 32 bit float, as the opaque depth it starts from: both are compared exactly.
 static constexpr RD::DataFormat PEEL_DEPTH_FORMAT = RD::DATA_FORMAT_D32_SFLOAT;
 
+// The depth pre-pass's own alpha threshold, given to the transparent colour passes (0 in the opaque one): their surfaces
+// read what belongs to the pre-pass's surface (the screen-space sun shadows) only where the pre-pass drew them.
+static constexpr float TRANSPARENT_PREPASS_THRESHOLD = 0.99f;
+
 void RenderForwardClustered::_render_peel_depth(RenderListParameters *p_params, RID p_framebuffer, RID p_opaque_depth, const Size2i &p_size, const Rect2i &p_region) {
 	// BERLENGA_PEEL_HIDDEN=1 also draws what the opaque scene hides, to time the difference in one build.
 	static const bool draw_hidden = OS::get_singleton()->get_environment("BERLENGA_PEEL_HIDDEN").to_int() != 0;
@@ -1336,7 +1340,9 @@ void RenderForwardClustered::_render_refraction_second_layer(const RenderDataRD 
 	for (uint32_t layer : layer_flags) {
 		RENDER_TIMESTAMP(layer == RenderSceneDataRD::PEEL_BEHIND ? "Render Refraction Second Layer" : "Refraction Front Layer");
 		p_render_data->scene_data->peel_flags = layer;
+		p_render_data->scene_data->opaque_prepass_threshold = TRANSPARENT_PREPASS_THRESHOLD;
 		ubo_index = _setup_environment(p_render_data, p_no_fog, p_screen_size, p_screen_size, p_default_bg_color, false, false, false, p_frag_coord_scale);
+		p_render_data->scene_data->opaque_prepass_threshold = 0.0f;
 		peel_depth_bound = peel;
 		pass_set = _setup_render_pass_uniform_set(RENDER_LIST_ALPHA, p_render_data, p_radiance_texture, p_samplers, ubo_index, true);
 		peel_depth_bound = RID();
@@ -1353,6 +1359,13 @@ void RenderForwardClustered::_render_refraction_second_layer(const RenderDataRD 
 		p_rb->create_texture(RB_SCOPE_FORWARD_CLUSTERED, peel_second_name, PEEL_DEPTH_FORMAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, RD::TEXTURE_SAMPLES_1, size);
 	}
 	const RID peel_second = p_rb->get_texture(RB_SCOPE_FORWARD_CLUSTERED, peel_second_name);
+	// Its own buffer: a depth pass discards below the threshold the colour passes carry (TRANSPARENT_PREPASS_THRESHOLD).
+	p_render_data->scene_data->peel_flags = RenderSceneDataRD::PEEL_BEHIND;
+	ubo_index = _setup_environment(p_render_data, p_no_fog, p_screen_size, p_screen_size, p_default_bg_color, false, false, false, p_frag_coord_scale);
+	peel_depth_bound = peel;
+	pass_set = _setup_render_pass_uniform_set(RENDER_LIST_ALPHA, p_render_data, p_radiance_texture, p_samplers, ubo_index, true);
+	peel_depth_bound = RID();
+	p_render_data->scene_data->peel_flags = 0;
 	peel_front_pass = true;
 	{
 		RenderListParameters params(alpha.elements.ptr(), alpha.element_info.ptr(), alpha.elements.size(), p_reverse_cull, PASS_MODE_DEPTH, 0, true, p_render_data->directional_light_soft_shadows, pass_set, false, Vector2(), lod_multiplier, lod_threshold, 1, 0, p_base_specialization);
@@ -7120,9 +7133,11 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 	RD::get_singleton()->draw_command_begin_label("Render 3D Transparent Pass");
 
+	p_render_data->scene_data->opaque_prepass_threshold = TRANSPARENT_PREPASS_THRESHOLD;
 	p_render_data->scene_data->peel_flags = peel_screen_bound.is_valid() ? RenderSceneDataRD::PEEL_ACTIVE : 0;
 	uint32_t transparent_pass_uniform_buffer_index = _setup_environment(p_render_data, is_reflection_probe, screen_size, screen_size, p_default_bg_color, false, false, false, frag_coord_scale);
 	p_render_data->scene_data->peel_flags = 0;
+	p_render_data->scene_data->opaque_prepass_threshold = 0.0f;
 
 	rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_ALPHA, p_render_data, radiance_texture, samplers, transparent_pass_uniform_buffer_index, true);
 	peel_depth_bound = RID();
