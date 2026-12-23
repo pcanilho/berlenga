@@ -1290,7 +1290,9 @@ void BarkDetail3D::_place(Trunk &r_trunk, const Dictionary &p_trunk, const Profi
 				const int hc = MAX(0, int(0.5f * ext.x / cell_w(li)));
 				const int hr = MAX(0, int(0.5f * ext.y / pr.step));
 				if (claim(li, ac, hr, hc)) {
-					emit(li + rng.randf(), th_of(float(ac)), pr.rad[at(li, ac)], size, size, (rng.randf() - 0.5f) * 0.3f, shape, pr.col[at(li, ac)]);
+					const float draw_1 = rng.randf();
+					const float draw_2 = rng.randf();
+					emit(li + draw_2, th_of(float(ac)), pr.rad[at(li, ac)], size, size, (draw_1 - 0.5f) * 0.3f, shape, pr.col[at(li, ac)]);
 				}
 			}
 		}

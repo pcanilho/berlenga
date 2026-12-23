@@ -1486,7 +1486,9 @@ void PhysXFireSpread3D::_update_whirls(float p_delta, const Vector3 &p_wind, con
 		Whirl &w = whirls[k];
 		w.age += p_delta;
 		// Drifts downwind at about a third of the wind, wandering.
-		w.pos += ((w.lee ? w.drift : p_wind * 0.3f) + Vector3(_whirl_rand() - 0.5f, 0.0f, _whirl_rand() - 0.5f) * 0.6f) * p_delta;
+		const float draw_1 = _whirl_rand();
+		const float draw_2 = _whirl_rand();
+		w.pos += ((w.lee ? w.drift : p_wind * 0.3f) + Vector3(draw_2 - 0.5f, 0.0f, draw_1 - 0.5f) * 0.6f) * p_delta;
 		int x, z;
 		const bool inside = _world_cell(w.pos, x, z);
 		if (inside) {

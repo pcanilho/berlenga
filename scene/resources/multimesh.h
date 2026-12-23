@@ -74,6 +74,7 @@ private:
 
 protected:
 	static void _bind_methods();
+	void _validate_property(PropertyInfo &p_property) const;
 
 #ifndef DISABLE_DEPRECATED
 	// Kept for compatibility from 3.x to 4.0.
@@ -148,6 +149,8 @@ public:
 	void set_animated_instance_custom_data(int p_instance, const Color &p_custom_data);
 	float get_animated_instance_clip_time(int p_instance) const;
 	int get_animated_instance_clip(int p_instance) const;
+	Transform3D get_animated_instance_root_motion(int p_instance, double p_from, double p_to) const;
+	void apply_root_motion(double p_from, double p_to);
 	void set_animated_instances_buffer(const PackedFloat32Array &p_buffer);
 	PackedFloat32Array get_animated_instances_buffer() const { return animated_instances; }
 	void set_animation_time(double p_time);

@@ -5754,7 +5754,9 @@ void TerrainGenerator3D::_carve_oases() {
 			for (int k = 0; k < n; k++) {
 				const real_t ang = a0 + Math::TAU * (k + 0.5 * (rnd() - 0.5) * 1.6) / n;
 				const real_t inner = k < deep ? 0.05 + 0.1 * rnd() : 0.35 + 0.4 * rnd();
-				o.runnels.push_back(Vector4(Math::fposmod(ang, real_t(Math::TAU)), inner, 0.5 + 0.9 * rnd(), 0.1 + 0.15 * rnd()));
+				const real_t draw_1 = rnd();
+				const real_t draw_2 = rnd();
+				o.runnels.push_back(Vector4(Math::fposmod(ang, real_t(Math::TAU)), inner, 0.5 + 0.9 * draw_2, 0.1 + 0.15 * draw_1));
 			}
 		}
 		// How far the rim's slope runs before it meets the dunes round it.

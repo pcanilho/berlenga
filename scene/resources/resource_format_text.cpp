@@ -2151,8 +2151,9 @@ Error ResourceFormatSaverTextInstance::save(const String &p_path, const Ref<Reso
 		}
 	}
 
-	if (f->get_error() != OK && f->get_error() != ERR_FILE_EOF) {
-		return ERR_CANT_CREATE;
+	const Error write_err = f->finish_write();
+	if (write_err != OK) {
+		return write_err;
 	}
 
 	return OK;

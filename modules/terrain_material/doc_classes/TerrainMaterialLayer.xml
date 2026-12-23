@@ -32,6 +32,12 @@
 		<member name="detail_only" type="bool" setter="set_detail_only" getter="is_detail_only" default="true">
 			If [code]true[/code], [member albedo_texture] and [member roughness_texture] are divided by their own means, so they add detail only: the layer keeps the average colour of [member color] and the average [member roughness]. Use it with scanned textures, whose colours and roughness follow no common scale, so every scan matches the palette. If [code]false[/code], the textures are used as they are, multiplied by [member color] and [member roughness].
 		</member>
+		<member name="displacement" type="float" setter="set_displacement" getter="get_displacement" default="0.0">
+			Metres of relief the [member height_texture] spans over its range: the scan author's own displacement scale (Poly Haven's reference materials: offset = (height - [member displacement_midlevel]) x scale). [TerrainMaterial3D] displaces the ground by it on tessellated draws (see [member TerrainMaterial3D.relief_displacement]). [method TerrainMaterial3D.load_scan_set] reads it from a scan's [code]displacement[/code] key. 0 adds no relief.
+		</member>
+		<member name="displacement_midlevel" type="float" setter="set_displacement_midlevel" getter="get_displacement_midlevel" default="0.5">
+			The [member height_texture] value at the undisplaced surface (read from a scan's [code]midlevel[/code] key).
+		</member>
 		<member name="height_texture" type="Texture2D" setter="set_height_texture" getter="get_height_texture">
 			Height texture (red channel) used for height blending: where two layers meet, the higher one wins, so stones poke through sand instead of fading into it.
 		</member>

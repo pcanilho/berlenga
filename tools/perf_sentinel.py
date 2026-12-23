@@ -17,7 +17,9 @@ medians). A pass fails when it is slower by more than --tol-pct percent AND --to
 defaults: these are separate launches, days apart); the GPU total and the timing line's median fail past --total-pct.
 Geometry counts (GRASS_SHADOW_PRIMS visible/shadow/draws) more than --count-pct over the baseline fail too.
 A pass that is new (absent from the baseline) and above --tol-ms is reported as NEW, and fails: a new pass is a cost
-someone must have meant. Exit 1 on any failure, 2 when a sentinel log or its baseline is missing, 0 otherwise.
+someone must have meant. Exit 1 on any failure, 2 when a sentinel log or its baseline is missing or could not be parsed, 0 otherwise.
+Each sentinel's drawn size is printed; a run (or baseline) that drew at another size than its scale asks for is VOID and
+fails without a comparison (perf_gate.render_sizes(); 7 to 22 Dec a forced DLSS mode made every raster run draw at a third).
 
 Budgets: DIR/budgets.json, {"meadow_raster": {"Render Depth Pre-Pass": 12.0, "GRASS_SHADOW_PRIMS.visible": 8e6}, ...},
 holds ceilings per sentinel: ms for a pass, "GPU total" or a timing key (GRASS_REALTIME.median_ms), or a count the bench
@@ -51,10 +53,9 @@ def find(run_dir, name):
 
 
 def build_of(path):
-    with open(path, encoding="utf-8", errors="replace") as f:
-        for line in f:
-            if "custom_build." in line:
-                return line.split("custom_build.", 1)[1].split()[0]
+    for line in perf_gate.read_lines(path):
+        if "custom_build." in line:
+            return line.split("custom_build.", 1)[1].split()[0]
     return "?"
 
 
@@ -66,12 +67,11 @@ COUNT_LINE = re.compile(r"^(?:\[[a-z0-9_]+\] )?(GRASS_SHADOW_PRIMS|LANDSCAPE_PRI
 def counts(path):
     """The last value of each count key in the log (the measured frame's)."""
     out = {}
-    with open(path, encoding="utf-8", errors="replace") as f:
-        for line in f:
-            m = COUNT_LINE.match(line.rstrip("\r\n"))
-            if m:
-                for k, v in perf_gate.KV.findall(m.group(2)):
-                    out[m.group(1) + "." + k] = float(v)
+    for line in perf_gate.read_lines(path):
+        m = COUNT_LINE.match(line)
+        if m:
+            for k, v in perf_gate.KV.findall(m.group(2)):
+                out[m.group(1) + "." + k] = float(v)
     return out
 
 
@@ -151,7 +151,9 @@ def main():
         os.makedirs(a.baselines, exist_ok=True)
         for n in names:
             cur = find(a.run_dir, n)
-            if cur:
+            if cur and (perf_gate.size_report(perf_gate.read_lines(cur))[1] or not perf_gate.parse(cur)[3]):
+                print("SENTINEL %s: NOT accepted, it drew at another size than asked for or could not be parsed" % n)
+            elif cur:
                 shutil.copyfile(cur, os.path.join(a.baselines, n + ".log"))
                 print("SENTINEL accepted %s (build %s)" % (n, build_of(cur)))
             else:
@@ -163,6 +165,16 @@ def main():
     budgets = json.load(open(bpath, encoding="utf-8")) if os.path.exists(bpath) else {}
     for n in names:
         cur = find(a.run_dir, n)
+        if cur:
+            text, bad = perf_gate.size_report(perf_gate.read_lines(cur))
+            print("SENTINEL %s: %s" % (n, text))
+            blocks = perf_gate.parse(cur)[3]
+            if bad:
+                fails.append("%s VOID: drew at another size than asked for" % n)
+                continue
+            if not blocks:
+                missing.append(n + " (could not parse: no settled GPU PROFILE blocks in %s)" % cur)
+                continue
         if cur and n in budgets:
             lines, f = check_budget(n, cur, budgets[n])
             print("\n".join(lines))
@@ -171,6 +183,9 @@ def main():
         if not cur or not os.path.exists(base):
             missing.append(n if cur else n + " (no run log)")
             print("SENTINEL %s: MISSING %s" % (n, "baseline" if cur else "run log"))
+            continue
+        if perf_gate.size_report(perf_gate.read_lines(base))[1] or not perf_gate.parse(base)[3]:
+            missing.append(n + " (baseline drew at another size, or could not be parsed: accept a new one)")
             continue
         lines, f = check_one(n, base, cur, a)
         print("\n".join(lines))
