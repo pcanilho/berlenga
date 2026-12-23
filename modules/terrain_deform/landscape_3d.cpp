@@ -6307,7 +6307,11 @@ void Landscape3D::_update_virtual_texture(Camera3D *p_camera) {
 	virtual_texture->set_side_pages(side_pages);
 	virtual_texture->set_paused(!bool(ps->get_setting_with_override("rendering/terrain/virtual_texture/reads")));
 	virtual_texture->set_feedback(bool(ps->get_setting_with_override("rendering/terrain/virtual_texture/feedback")));
-	virtual_texture->set_ledge_shadow(bool(material->get("cliff_self_shadow")));
+	// A path traced view traces the ledges' shadows and reads no horizon: a moving sun then bakes no page again.
+	const Ref<World3D> w3d = p_camera->get_world_3d();
+	const Ref<Environment> env = p_camera->get_environment().is_valid() ? p_camera->get_environment() : (w3d.is_valid() ? (w3d->get_environment().is_valid() ? w3d->get_environment() : w3d->get_fallback_environment()) : Ref<Environment>());
+	const bool path_traced = p_camera->get_viewport()->is_using_pathtracing() && env.is_valid() && env->is_pathtracing_enabled();
+	virtual_texture->set_ledge_shadow(!path_traced && bool(material->get("cliff_self_shadow")));
 	virtual_texture->set_relief(bool(material->get("relief_displacement")) && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/tessellated_displacement"));
 	// Without side pages a page from above stretches down a cliff: faces past 50 degrees keep the blend per pixel.
 	const float max_slope = float(ps->get_setting_with_override("rendering/terrain/virtual_texture/max_slope"));
@@ -6376,7 +6380,7 @@ void Landscape3D::_update_virtual_texture(Camera3D *p_camera) {
 	const Viewport *vp = p_camera->get_viewport();
 	const real_t out_h = vp->get_visible_rect().size.y * vp->get_stretch_transform().get_scale().y;
 	virtual_texture->update(get_world_3d()->get_scenario(), material->get_rid(), world, p_camera->get_global_transform(), pr, out_h, vp->get_scaling_3d_scale());
-	_update_page_shader();
+	_update_page_shader(path_traced);
 }
 
 // Ground whose pages serve every pixel is drawn with a shader that has no blend per pixel (TerrainMaterial3D::
@@ -6386,12 +6390,12 @@ void Landscape3D::_update_virtual_texture(Camera3D *p_camera) {
 // first that does; until then such a pixel reads a coarser page. Ground out of view has no reports and goes back to the
 // full shader. Only the colour pass changes (instance_geometry_set_color_material): the pages bake, the shadows and the
 // path tracer draw with the ground's own material.
-void Landscape3D::_update_page_shader() {
+void Landscape3D::_update_page_shader(bool p_path_traced) {
 	static constexpr uint64_t SETTLE = 16; // frames of reports before a switch
 	static constexpr uint64_t HOLD_MISS = 16; // a page not held: baked within a few frames
 	static constexpr uint64_t HOLD_BLEND = 120; // small spots are not sampled each frame (one pixel in 64)
 	static constexpr uint64_t UNSEEN = 60;
-	const bool allowed = virtual_texture.is_valid() && virtual_texture->is_ready() && virtual_texture->is_ledge_shadow_ready() && virtual_texture->is_feedback() && GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/page_shader") && GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/reads");
+	const bool allowed = !p_path_traced && virtual_texture.is_valid() && virtual_texture->is_ready() && virtual_texture->is_ledge_shadow_ready() && virtual_texture->is_feedback() && GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/page_shader") && GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/reads");
 	auto report = [&](PageShade &r_s, int p_need) {
 		if (frame - r_s.seen > UNSEEN || r_s.seen == 0) {
 			r_s.since = frame;

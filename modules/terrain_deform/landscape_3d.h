@@ -262,7 +262,7 @@ private:
 	void _vt_material_changed();
 	static Landscape3D *vt_owner;
 	void _update_virtual_texture(Camera3D *p_camera);
-	void _update_page_shader();
+	void _update_page_shader(bool p_path_traced);
 	int page_shader_draws = 0; // chunks, tiles and batches drawn with the page shader (get_stats)
 	void _clear_virtual_texture();
 	bool cast_shadows = true;

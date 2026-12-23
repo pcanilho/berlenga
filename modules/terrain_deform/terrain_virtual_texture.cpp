@@ -358,7 +358,7 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 		feedback_keys.clear();
 		if (published_ready) {
 			published_ready = false;
-			RS::get_singleton()->call_on_render_thread(callable_mp(this, &TerrainVirtualTexture::_render_frame).bind(PackedInt32Array(), PackedFloat64Array(), PackedByteArray(), 0, PackedFloat32Array(), PackedFloat32Array(), p_scenario, p_material, atlas_pages, false, published_params2));
+			RS::get_singleton()->call_on_render_thread(callable_mp(gpu.ptr(), &TerrainVirtualTextureGPU::frame).bind(gpu, PackedInt32Array(), PackedFloat64Array(), PackedByteArray(), 0, PackedFloat32Array(), PackedFloat32Array(), p_scenario, p_material, Vector3i(atlas_pages, levels, compress), false, published_params2));
 		}
 		return;
 	}
@@ -593,7 +593,7 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 								}
 							}
 							// A camera behind the slab's inner plane sees none of the faces that look this side's way.
-							const Vector3 nrm = _side_normal(sd_i);
+							const Vector3 nrm = TerrainVirtualTextureGPU::side_normal(sd_i);
 							if (nrm.dot(cam - (box.position + box.size * (Vector3(1, 1, 1) - nrm) * 0.5)) < 0.0) {
 								continue;
 							}
@@ -696,7 +696,7 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 		bake_ready_material = p_material;
 		bake_ready = false;
 	}
-	if (rd_created && !bake_ready) {
+	if (gpu->is_created() && !bake_ready) {
 		bake_ready = RS::get_singleton()->scenario_bake_material_is_ready(p_scenario, p_material, p_world);
 		if (bake_ready) {
 			const String msg = vformat("[TerrainVT] bake pipelines ready after %d frames", int(frame - bake_wait_from));
@@ -706,13 +706,13 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 				print_verbose(msg);
 			}
 		}
-	} else if (!rd_created) {
+	} else if (!gpu->is_created()) {
 		bake_wait_from = frame;
 	}
 	// The first pages wait the few frames until the sun is known and with the shader, not baked twice.
 	const bool sun_wait = ledge_shadow && resident.is_empty() && (frame < sun_start + 4 || !sun_marked);
-	const int budget = !(rd_created && bake_ready) || sun_wait ? 0 : ready ? bake_budget
-															   : MAX(bake_budget, int(missing.size()));
+	const int budget = !(gpu->is_created() && bake_ready) || sun_wait ? 0 : ready ? bake_budget
+																				  : MAX(bake_budget, int(missing.size()));
 	int baked = 0;
 	bool full = false; // no slot for a missing page: none for any worth less either (the list is by worth)
 	for (uint32_t i = 0; i < missing.size() && baked < budget; i++) {
@@ -867,7 +867,7 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 	// The side pages' hash table (open addressing, SIDE_PROBES linear probes; the shader probes the same). A page
 	// that finds no entry within them is not found: its pixels keep the blend per pixel.
 	PackedFloat32Array side_hash;
-	if (side_dirty || !rd_created) {
+	if (side_dirty || !gpu->is_created()) {
 		side_dirty = false;
 		side_hash.resize(SIDE_HASH * SIDE_HASH * 4);
 		float *h = side_hash.ptrw();
@@ -899,24 +899,26 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 		}
 	}
 
-	// z: the footprint's scale (_render_frame divides it into level 0's texel; the global's z says compressed).
+	// z: the footprint's scale (TerrainVirtualTextureGPU::frame divides it into level 0's texel; the global's z says compressed).
 	// w: 1 side pages, + 2 the shader writes page feedback.
 	const Vector4 params2(anisotropy, max_slope_cos, footprint_scale, (side_pages ? 1.0 : 0.0) + (feedback && PageFeedbackRD::get_singleton() ? 2.0 : 0.0));
-	if (!bakes.is_empty() || dirty_mask || !level_data.is_empty() || !side_hash.is_empty() || !rd_created || params2 != published_params2 || ready != published_ready) {
+	if (!bakes.is_empty() || dirty_mask || !level_data.is_empty() || !side_hash.is_empty() || !gpu->is_created() || params2 != published_params2 || ready != published_ready) {
 		published_params2 = params2;
 		published_ready = ready;
-		RS::get_singleton()->call_on_render_thread(callable_mp(this, &TerrainVirtualTexture::_render_frame).bind(bakes, rects, indirection, dirty_mask, level_data, side_hash, p_scenario, p_material, atlas_pages, ready, params2));
+		RS::get_singleton()->call_on_render_thread(callable_mp(gpu.ptr(), &TerrainVirtualTextureGPU::frame).bind(gpu, bakes, rects, indirection, dirty_mask, level_data, side_hash, p_scenario, p_material, Vector3i(atlas_pages, levels, compress), ready, params2));
 	}
 }
 
-void TerrainVirtualTexture::_render_frame(const PackedInt32Array &p_bakes, const PackedFloat64Array &p_bake_rects, const PackedByteArray &p_indirection, int p_dirty_levels, const PackedFloat32Array &p_levels, const PackedFloat32Array &p_side_hash, RID p_scenario, RID p_material, int p_atlas_pages, bool p_ready, const Vector4 &p_params2) {
+void TerrainVirtualTextureGPU::frame(Ref<TerrainVirtualTextureGPU> p_self, const PackedInt32Array &p_bakes, const PackedFloat64Array &p_bake_rects, const PackedByteArray &p_indirection, int p_dirty_levels, const PackedFloat32Array &p_levels, const PackedFloat32Array &p_side_hash, RID p_scenario, RID p_material, const Vector3i &p_layout, bool p_ready, const Vector4 &p_params2) {
 	RenderingDevice *rd = RenderingDevice::get_singleton();
 	RenderingServer *rs = RenderingServer::get_singleton();
 	if (!rd) {
 		return; // update() schedules nothing without one; a frame queued as the device went away
 	}
-	const int atlas_px = p_atlas_pages * SLOT;
-	if (!rd_created) {
+	const int pages_a_side = p_layout.x;
+	const int levels = p_layout.y;
+	const int atlas_px = pages_a_side * SLOT;
+	if (!created.is_set()) {
 		RD::TextureFormat tf;
 		tf.texture_type = RD::TEXTURE_TYPE_2D;
 		tf.format = RD::DATA_FORMAT_R8G8B8A8_UNORM;
@@ -941,7 +943,7 @@ void TerrainVirtualTexture::_render_frame(const PackedInt32Array &p_bakes, const
 		ERR_FAIL_COND_MSG(!ds_ok, "Terrain virtual texture: the second mip's shader failed.");
 		// The atlases: compressed (BC3 albedo and roughness, BC5 pairs; Far Cry 4 and Call of Duty compress their
 		// pages on the GPU as they bake them), or the bake's four RGBA8 layers as they are. Two mips each.
-		rd_compressed = compress && rd->texture_is_format_supported_for_usage(RD::DATA_FORMAT_BC5_UNORM_BLOCK, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT) && rd->texture_is_format_supported_for_usage(RD::DATA_FORMAT_BC3_UNORM_BLOCK, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT) && _bc_init(rd);
+		rd_compressed = p_layout.z != 0 && rd->texture_is_format_supported_for_usage(RD::DATA_FORMAT_BC5_UNORM_BLOCK, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT) && rd->texture_is_format_supported_for_usage(RD::DATA_FORMAT_BC3_UNORM_BLOCK, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT) && _bc_init(rd);
 		tf.width = atlas_px;
 		tf.height = atlas_px;
 		tf.mipmaps = 2;
@@ -998,7 +1000,7 @@ void TerrainVirtualTexture::_render_frame(const PackedInt32Array &p_bakes, const
 		rd->texture_clear(rd_side_hash, Color(0, 0, 0, -1), 0, 1, 0, 1);
 		tex_side_hash = rs->texture_rd_create(rd_side_hash);
 		rs->global_shader_parameter_set("terrain_vt_side_hash", tex_side_hash);
-		rd_created = true;
+		created.set();
 	}
 
 	// Each page: the material's bake pass into the scratch target, then into its slot. From above, an orthographic
@@ -1026,7 +1028,7 @@ void TerrainVirtualTexture::_render_frame(const PackedInt32Array &p_bakes, const
 			proj.set_orthogonal(-half, half, -half, half, 0.5, box.size.y + 2.0);
 		} else {
 			// Back along the side's normal, up +Y, right = up x back. Its v runs up +Y, u along right.
-			const Vector3 back = _side_normal(side);
+			const Vector3 back = side_normal(side);
 			const Vector3 right = Vector3(0, 1, 0).cross(back);
 			cam.basis = Basis(right, Vector3(0, 1, 0), back);
 			const real_t size = box.size.y;
@@ -1046,7 +1048,7 @@ void TerrainVirtualTexture::_render_frame(const PackedInt32Array &p_bakes, const
 			dumped++;
 		}
 		// The second mip: SLOT is a multiple of 8, so the slot's half sits at the half origin, on whole BC blocks.
-		const Vector3 to((slot % p_atlas_pages) * SLOT, (slot / p_atlas_pages) * SLOT, 0);
+		const Vector3 to((slot % pages_a_side) * SLOT, (slot / pages_a_side) * SLOT, 0);
 		if (rd_compressed) {
 			_bc_page(rd, to); // the second mip's box average inside
 		} else {
@@ -1085,7 +1087,7 @@ void TerrainVirtualTexture::_render_frame(const PackedInt32Array &p_bakes, const
 
 // What each compressed atlas holds, from the bake's layers (0: sqrt albedo, roughness; 1: normal x, z, porosity,
 // baked; 2: rock, scree, sand, bare; 3: gully, till, depth, ledge horizon): atlas 0 is BC3 of layer 0, the others BC5 of two channels.
-static const int BC_TABLE[TerrainVirtualTexture::ATLASES][3] = {
+static const int BC_TABLE[TerrainVirtualTextureGPU::ATLASES][3] = {
 	{ 0, 0, 3 }, // BC3: colour (BC1) of layer 0, alpha (BC4) its channel 3
 	{ 1, 0, 1 }, // BC5: layer, first channel, second channel
 	{ 1, 2, 3 },
@@ -1093,10 +1095,10 @@ static const int BC_TABLE[TerrainVirtualTexture::ATLASES][3] = {
 	{ 2, 2, 3 },
 	{ 3, 0, 1 },
 	{ 3, 2, 3 }, // a side page's depth in its slab, and the spare channel
-	{ TerrainVirtualTexture::RELIEF_LAYER, 0, -1 }, // BC4: the relief alone (its block copied as is, no stitch)
+	{ TerrainVirtualTextureGPU::RELIEF_LAYER, 0, -1 }, // BC4: the relief alone (its block copied as is, no stitch)
 };
 
-bool TerrainVirtualTexture::_bc_init(RenderingDevice *p_rd) {
+bool TerrainVirtualTextureGPU::_bc_init(RenderingDevice *p_rd) {
 	const char *sources[3] = { bc1_shader_glsl, bc4_shader_glsl, alpha_stitch_shader_glsl };
 	const char *versions[3] = { "standard", "unsigned", "" };
 	for (int i = 0; i < 3; i++) {
@@ -1194,7 +1196,7 @@ bool TerrainVirtualTexture::_bc_init(RenderingDevice *p_rd) {
 	return true;
 }
 
-void TerrainVirtualTexture::_bc_page(RenderingDevice *p_rd, const Vector3 &p_to) {
+void TerrainVirtualTextureGPU::_bc_page(RenderingDevice *p_rd, const Vector3 &p_to) {
 	struct Push {
 		uint32_t value;
 		uint32_t padding[3];
@@ -1260,7 +1262,7 @@ void TerrainVirtualTexture::_bc_page(RenderingDevice *p_rd, const Vector3 &p_to)
 	}
 }
 
-void TerrainVirtualTexture::_bc_free(RenderingDevice *p_rd) {
+void TerrainVirtualTextureGPU::_bc_free(RenderingDevice *p_rd) {
 	// Uniform sets go with the resources they bind.
 	for (int m = 0; m < 2; m++) {
 		for (int a = 0; a < ATLASES; a++) {
@@ -1342,7 +1344,7 @@ void main() {
 }
 )";
 
-bool TerrainVirtualTexture::_downsample_init(RenderingDevice *p_rd) {
+bool TerrainVirtualTextureGPU::_downsample_init(RenderingDevice *p_rd) {
 	Ref<RDShaderFile> file;
 	file.instantiate();
 	if (file->parse_versions_from_text(downsample_shader_glsl) != OK) {
@@ -1398,7 +1400,7 @@ bool TerrainVirtualTexture::_downsample_init(RenderingDevice *p_rd) {
 	return true;
 }
 
-void TerrainVirtualTexture::_relief_pack(RenderingDevice *p_rd, int64_t p_list) {
+void TerrainVirtualTextureGPU::_relief_pack(RenderingDevice *p_rd, int64_t p_list) {
 	p_rd->compute_list_bind_compute_pipeline(p_list, pk_pipeline);
 	p_rd->compute_list_bind_uniform_set(p_list, pk_set, 0);
 	const int g = (SLOT + 7) / 8;
@@ -1406,7 +1408,7 @@ void TerrainVirtualTexture::_relief_pack(RenderingDevice *p_rd, int64_t p_list) 
 	p_rd->compute_list_add_barrier(p_list);
 }
 
-void TerrainVirtualTexture::_downsample_free(RenderingDevice *p_rd) {
+void TerrainVirtualTextureGPU::_downsample_free(RenderingDevice *p_rd) {
 	if (pk_shader.is_valid()) {
 		p_rd->free_rid(pk_shader); // its pipeline and set with it
 	}
@@ -1463,10 +1465,15 @@ void TerrainVirtualTexture::invalidate_all() {
 	}
 }
 
-void TerrainVirtualTexture::_sun_read(RID p_scenario) {
+void TerrainVirtualTextureGPU::sun_read(Ref<TerrainVirtualTextureGPU> p_self, RID p_scenario) {
 	const Vector3 s = RSG::scene->scenario_get_sun_direction(p_scenario);
 	MutexLock lock(sun_mutex);
 	sun_seen = s;
+}
+
+Vector3 TerrainVirtualTextureGPU::get_sun() {
+	MutexLock lock(sun_mutex);
+	return sun_seen;
 }
 
 // The sun the pages' ledge horizons are baked for (terrain_vt_sun): once it has turned half a degree the pages with steep
@@ -1475,9 +1482,8 @@ void TerrainVirtualTexture::_sun_read(RID p_scenario) {
 void TerrainVirtualTexture::_sun_update(RID p_scenario) {
 	Vector3 s;
 	if (ledge_shadow) {
-		RS::get_singleton()->call_on_render_thread(callable_mp(this, &TerrainVirtualTexture::_sun_read).bind(p_scenario));
-		MutexLock lock(sun_mutex);
-		s = sun_seen;
+		RS::get_singleton()->call_on_render_thread(callable_mp(gpu.ptr(), &TerrainVirtualTextureGPU::sun_read).bind(gpu, p_scenario));
+		s = gpu->get_sun();
 	}
 	if (s.is_zero_approx()) {
 		sun_baked = Vector3();
@@ -1525,10 +1531,10 @@ void TerrainVirtualTexture::_sun_update(RID p_scenario) {
 	}
 }
 
-void TerrainVirtualTexture::_render_free() {
+void TerrainVirtualTextureGPU::release(Ref<TerrainVirtualTextureGPU> p_self) {
 	RenderingDevice *rd = RenderingDevice::get_singleton();
 	RenderingServer *rs = RenderingServer::get_singleton();
-	if (!rd_created || !rd || !rs) {
+	if (!created.is_set() || !rd || !rs) {
 		return;
 	}
 	rs->global_shader_parameter_set("terrain_vt_params", Vector4());
@@ -1574,7 +1580,7 @@ void TerrainVirtualTexture::_render_free() {
 	rd->free_rid(rd_levels);
 	tex_indirection = tex_levels = RID();
 	rd_fb = rd_scratch_depth = rd_depth = rd_indirection = rd_levels = RID();
-	rd_created = false;
+	created.clear();
 }
 
 void TerrainVirtualTexture::clear() {
@@ -1593,7 +1599,7 @@ void TerrainVirtualTexture::clear() {
 	sun_start = frame;
 	stale_wanted = 0;
 	if (RenderingServer::get_singleton()) {
-		RenderingServer::get_singleton()->call_on_render_thread(callable_mp(this, &TerrainVirtualTexture::_render_free));
+		RenderingServer::get_singleton()->call_on_render_thread(callable_mp(gpu.ptr(), &TerrainVirtualTextureGPU::release).bind(gpu));
 	}
 }
 
@@ -1613,6 +1619,8 @@ void TerrainVirtualTexture::_bind_methods() {
 }
 
 TerrainVirtualTexture::~TerrainVirtualTexture() {
-	// The render thread still holds a call bound to this object only while a frame is queued; free in place.
-	_render_free();
+	if (RenderingServer::get_singleton()) {
+		// After what is queued, on the render thread, which holds the last reference then.
+		RenderingServer::get_singleton()->call_on_render_thread(callable_mp(gpu.ptr(), &TerrainVirtualTextureGPU::release).bind(gpu));
+	}
 }
