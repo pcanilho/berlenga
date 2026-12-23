@@ -726,7 +726,7 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	probe="$OUT/.class_probe.gd"
 	printf 'extends SceneTree\nfunc _init():\n\tprint("HAS_PHYSX ", ClassDB.class_exists("PhysXRiver3D"))\n\tquit()\n' >"$probe"
 	HAS_PHYSX=$(timeout 120 "$GODOT" --headless --script "$probe" 2>/dev/null | grep -m1 '^HAS_PHYSX' | cut -d' ' -f2)
-	run_suite() { # name tag project needs_renderer [SceneTree test script, instead of the main scene's --test]
+	run_suite() { # name tag project needs_renderer [SceneTree test script, instead of the main scene's --test] [another argument beside --test]
 		local name=$1 tag=$2 proj=$3 gpu=$4 script=${5:-} rc log="$OUT/test_$1.log"
 		[ -f "$proj/project.godot" ] || { result SKIP "tests $name (no $proj on this tree)"; return; }
 		if [ "$gpu" = 1 ] && [ -z "${ICD:-}" ]; then result SKIP "tests $name (no lavapipe)"; return; fi
@@ -741,7 +741,7 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 		elif [ -n "$script" ]; then
 			run_watched 1800 "$log" "$GODOT" --headless --path "$proj" --script "$script"
 		else
-			run_watched 1800 "$log" "$GODOT" --headless --path "$proj" -- --test
+			run_watched 1800 "$log" "$GODOT" --headless --path "$proj" -- --test ${6:+"$6"}
 		fi
 		rc=$?
 		bench_restore "$proj"
@@ -770,6 +770,8 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	run_suite landscape_edits EDITS docs/bench/landscape_edits 0 edits_test.gd
 	run_suite landscape_follow FOLLOW docs/bench/landscape_edits 0 follow_test.gd
 	run_suite hlod HLOD docs/bench/hlod 0 test.gd
+	# Trees a storm broke grew whole again past the wind's range (23 Dec).
+	run_suite storm STORM docs/bench/trees 0 "" --storm
 fi
 
 # GPU lifetime (14 Dec): RenderingDevice prints "RD lifetime:" when a resource is queued for disposal on a frame after
