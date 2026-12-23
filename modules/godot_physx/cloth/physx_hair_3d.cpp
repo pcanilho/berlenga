@@ -49,6 +49,8 @@
 #include "modules/modules_enabled.gen.h" // For weather.
 #include "modules/world/world_contracts.h"
 
+#include <atomic>
+
 namespace {
 
 // Drawn from PhysXHair3D's simulated points, which the solver writes to hair_positions sorted far to
@@ -1303,6 +1305,7 @@ void PhysXHair3D::_clear() {
 	}
 	strand_meshes.clear();
 	strand_mesh_level = 0;
+	strand_mesh_picked = false;
 	if (render_instance) {
 		render_instance->queue_free();
 		render_instance = nullptr;
@@ -1595,6 +1598,7 @@ void PhysXHair3D::_build() {
 			((uint64_t)Mesh::ARRAY_CUSTOM_RGBA_FLOAT << Mesh::ARRAY_FORMAT_CUSTOM1_SHIFT);
 	strand_meshes.clear();
 	strand_mesh_level = 0;
+	strand_mesh_picked = false;
 	const int slots_min = LOD_STRANDS_MIN + strand_count - groom_strands;
 	for (int slots = strand_count; slots == strand_count || slots >= slots_min; slots /= 4) {
 		const int vertex_count = slots * drawn_points * 4;
@@ -2027,15 +2031,12 @@ void PhysXHair3D::_step(double p_delta) {
 	// strands' slots, so those keep every strand.
 	// The path tracer takes as many as the render mesh that holds them has slots for: a change of
 	// mesh makes a new acceleration structure, so its count changes a few times over the whole range.
-	// Off for now: when several heads change mesh at once, the ones whose structure waits for the build
-	// budget would be traced as groomed, not as posed. BERLENGA_PT_HAIR_LOD=1 turns it on, for testing.
-	static const bool lod_path_traced = OS::get_singleton()->get_environment("BERLENGA_PT_HAIR_LOD") == "1";
 	const bool own_shader = copy_material.is_valid() && (render_material.is_null() || render_material->get_shader().is_null());
 	const int groom_total = card_first > 0 ? card_first : strand_total;
 	int drawn = groom_total;
 	int cells = HairStrandSolverGPU::DOM_CELLS;
 	float strand_scale = 1.0f;
-	if (lod_enabled && lod_strands_per_pixel > 0.0f && (!path_traced || lod_path_traced) && camera && render_instance && snow_look <= 0.0f && own_shader && groom_total > 0) {
+	if (lod_enabled && lod_strands_per_pixel > 0.0f && camera && render_instance && snow_look <= 0.0f && own_shader && groom_total > 0) {
 		const Transform3D to_world = render_instance->get_global_transform();
 		const float hair_px = _screen_size(camera) * MAX(get_viewport()->get_visible_rect().size.y, 1.0f); // its sphere's diameter
 		const float diameter = MAX(to_world.xform(hair_bounds).size.length(), 1e-6f);
@@ -2046,7 +2047,7 @@ void PhysXHair3D::_step(double p_delta) {
 		const int cards = strand_total - groom_total;
 		drawn = path_traced ? keep : MIN(keep, MAX((int)Math::ceil(s.lod_keep * groom_total), least));
 		// Raster with ray traced GI traces the same meshes, so there it keeps the full one, its spare slots empty.
-		_pick_strand_mesh(!path_traced && GLOBAL_GET_CACHED(bool, "rendering/raytraced_gi/enabled") ? strand_total : cards + drawn);
+		_pick_strand_mesh(!path_traced && GLOBAL_GET_CACHED(bool, "rendering/raytraced_gi/enabled") ? strand_total : cards + drawn, path_traced);
 		if (path_traced && !strand_meshes.is_empty()) {
 			drawn = strand_meshes[strand_mesh_level].slots - cards;
 		}
@@ -2185,8 +2186,11 @@ void PhysXHair3D::_step(double p_delta) {
 }
 
 // The smallest render mesh with p_slots slots. A larger one at once, a smaller one only with a fifth to
-// spare, so hair at the edge of two doesn't change back and forth.
-void PhysXHair3D::_pick_strand_mesh(int p_slots) {
+// spare, so hair at the edge of two doesn't change back and forth. p_in_turn: path traced, where the new
+// mesh's acceleration structure is built in the same frame, outside the build budgets, so one hair in the
+// scene changes a frame and the others keep the mesh they have (and its strands) until their turn. The
+// first mesh waits for nobody: its structure is new at any size, and smallest at the right one.
+void PhysXHair3D::_pick_strand_mesh(int p_slots, bool p_in_turn) {
 	uint32_t level = 0;
 	while (level + 1 < strand_meshes.size()) {
 		const float room = level + 1 > strand_mesh_level ? 0.8f : 1.0f;
@@ -2195,8 +2199,18 @@ void PhysXHair3D::_pick_strand_mesh(int p_slots) {
 		}
 		level++;
 	}
+	const bool first = !strand_mesh_picked;
+	strand_mesh_picked = true;
 	if (level == strand_mesh_level || strand_meshes.is_empty()) {
 		return;
+	}
+	if (p_in_turn && !first) {
+		static std::atomic<uint64_t> turn = UINT64_MAX; // the last frame a hair changed in
+		const uint64_t frame = Engine::get_singleton()->get_process_frames();
+		uint64_t last = turn.load();
+		if (last == frame || !turn.compare_exchange_strong(last, frame)) {
+			return;
+		}
 	}
 	strand_mesh_level = level;
 	render_instance->set_mesh(strand_meshes[level].mesh);

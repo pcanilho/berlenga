@@ -9733,6 +9733,7 @@ Error RenderRaytracing::build_acceleration_structures(RTViewportState *p_state, 
 	// Async compute: the builds run on the compute queue beside the work _render_scene() records between the full
 	// barriers around them (sky setup, lights, clusters), which by the phase contract touches nothing they use.
 	// NVIDIA pairs acceleration structure builds with graphics-pipe work for overlap.
+	RENDER_TIMESTAMP("RT Acceleration Structures");
 	const Error err = RD::get_singleton()->acceleration_structure_build_batch(p_dirty_blas_list, p_dirty_blas_update_list, tlas_builds, true);
 	if (persistent) {
 		persistent->changed_tlas.clear();

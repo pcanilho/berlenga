@@ -68,7 +68,8 @@ class PhysXHair3D : public Node3D {
 	};
 	LocalVector<StrandMesh> strand_meshes;
 	uint32_t strand_mesh_level = 0;
-	void _pick_strand_mesh(int p_slots);
+	bool strand_mesh_picked = false;
+	void _pick_strand_mesh(int p_slots, bool p_in_turn = false);
 	int deep_shadow_cells = HairStrandSolverGPU::DOM_CELLS; // the deep opacity maps' cells a side
 	int strand_total = 0; // the solver's strands
 	float strand_mean_length = 0.0f; // m
