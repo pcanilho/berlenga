@@ -4587,6 +4587,15 @@ void RenderRaytracing::_collect_rest_records(const RenderDataRD *p_render_data, 
 			_free_rid_if_valid(tile.next_records);
 			rest_tiles.erase(key);
 		}
+		// A tile at rest keeps one buffer: the spare its last record pass swapped out goes once no pass has used it for
+		// as long as an unlisted tile is kept (frames that traced it are long done), and the next pass makes it anew.
+		for (KeyValue<const void *, RestTile> &E : rest_tiles) {
+			RestTile &tile = E.value;
+			if (tile.next_records.is_valid() && !tile.counting && frame - tile.recorded_frame > RT_REST_TILE_KEEP_FRAMES) {
+				_free_rid_if_valid(tile.next_records);
+				tile.next_capacity = 0;
+			}
+		}
 	}
 	if (rest_view.distance <= 0.0f || !p_render_data->rt_rest_variant_sets) {
 		return;
@@ -4662,27 +4671,37 @@ void RenderRaytracing::_collect_rest_records(const RenderDataRD *p_render_data, 
 		}
 	}
 	candidates.sort();
+	RD *rd = RD::get_singleton();
 	uint64_t points = 0;
 	for (const Candidate &c : candidates) {
-		const uint64_t bytes = uint64_t(c.layout.instance_count) * 64u;
-		if ((points > 0 && points + c.layout.instance_count > RT_REST_RECORD_COPIES_PER_FRAME) || r_arena_size + bytes > UINT32_MAX) {
+		if (points > 0 && points + c.layout.instance_count > RT_REST_RECORD_COPIES_PER_FRAME) {
 			break;
 		}
 		points += c.layout.instance_count; // One point a copy: its vertex 0.
+		// The pass writes its records straight into the tile's next records (the records the tile traces stay as they
+		// are until the live count is back), so they take no arena space and need no copy.
+		RestTile &tile = rest_tiles[c.surf];
+		if (c.layout.instance_count > tile.next_capacity || !tile.next_records.is_valid()) {
+			_free_rid_if_valid(tile.next_records);
+			tile.next_capacity = c.layout.instance_count;
+			// 64 bytes a copy, then the live list (rest_records_compact.glsl), 4 bytes a copy.
+			tile.next_records = rd->storage_buffer_create(uint64_t(tile.next_capacity) * 68u, {}, 0, RD::BUFFER_CREATION_AS_STORAGE_BIT | RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
+			rd->set_resource_name(tile.next_records, "RT grass rest records");
+		}
 		RTCaptureRequest request;
 		request.surf = c.surf;
 		request.layout = c.layout;
 		request.layout.has_normal = false;
 		request.layout.has_tangent = false;
 		request.layout.has_rest = false;
-		request.arena_offset = uint32_t(r_arena_size);
+		request.arena_offset = 0;
 		request.rest_records = true;
-		RTVertexCapture::DrawParams params = RTVertexCapture::make_draw_params(request.layout, request.arena_offset, c.transform, camera, Vector3());
+		request.output = tile.next_records;
+		RTVertexCapture::DrawParams params = RTVertexCapture::make_draw_params(request.layout, 0, c.transform, camera, Vector3());
 		params.flags = RTVertexCapture::DRAW_FLAG_IN_REST | RTVertexCapture::DRAW_FLAG_RECORDS;
 		RestRecordCopy copy;
 		copy.surf = c.surf;
 		copy.request = r_requests.size();
-		copy.arena_offset = request.arena_offset;
 		copy.copies = c.layout.instance_count;
 		copy.set = c.set;
 		copy.variant_count = c.variant_count;
@@ -4690,11 +4709,11 @@ void RenderRaytracing::_collect_rest_records(const RenderDataRD *p_render_data, 
 		rest_record_copies.push_back(copy);
 		r_requests.push_back(request);
 		capture_params.push_back(params);
-		r_arena_size += bytes;
 	}
 }
 
-// Moves this frame's recorded rest records from the capture arena into their tiles' buffers, which then trace.
+// Hands this frame's recorded rest records (written into their tiles' next records) to the live list compaction; the
+// tiles trace them once their live counts are back.
 void RenderRaytracing::copy_rest_records(const LocalVector<RTCaptureRequest> &p_requests) {
 	RD *rd = RD::get_singleton();
 	RestLivePending pending;
@@ -4703,16 +4722,9 @@ void RenderRaytracing::copy_rest_records(const LocalVector<RTCaptureRequest> &p_
 			continue;
 		}
 		RestTile *tile = rest_tiles.getptr(copy.surf);
-		if (!tile) {
+		if (!tile || !tile->next_records.is_valid() || copy.copies > tile->next_capacity) {
 			continue;
 		}
-		if (copy.copies > tile->next_capacity || !tile->next_records.is_valid()) {
-			_free_rid_if_valid(tile->next_records);
-			tile->next_capacity = copy.copies;
-			tile->next_records = rd->storage_buffer_create(uint64_t(tile->next_capacity) * 68u, {}, 0, RD::BUFFER_CREATION_AS_STORAGE_BIT | RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
-			rd->set_resource_name(tile->next_records, "RT grass rest records");
-		}
-		rd->buffer_copy(capture_arena, tile->next_records, copy.arena_offset, 0, uint64_t(copy.copies) * 64u);
 		tile->next_copies = copy.copies;
 		tile->set = copy.set;
 		tile->variant_count = copy.variant_count;
@@ -4909,7 +4921,7 @@ void RenderRaytracing::_collect_cage_captures(const RenderDataRD *p_render_data,
 }
 
 uint32_t RenderRaytracing::add_cage_job(const void *p_surf, const RTCageSurface &p_cage, const CageCapture &p_capture, uint32_t p_drawn_instance, const Transform3D &p_capture_to_world, uint32_t p_entry_base,
-		uint8_t p_mask, uint32_t p_sbt_offset, uint32_t p_flags, uint32_t p_mm_record) {
+		uint8_t p_mask, uint32_t p_sbt_offset, uint32_t p_flags, uint32_t p_mm_record, uint64_t p_mm_address) {
 	// The copy's level (docs/ideas/cage-lod.md): forced, or the one its read-back errors picked (L0 until they come).
 	uint32_t level = 0;
 	const uint64_t key = hash_murmur3_one_64(uint64_t(p_surf), p_drawn_instance);
@@ -4950,6 +4962,17 @@ uint32_t RenderRaytracing::add_cage_job(const void *p_surf, const RTCageSurface 
 	job.mask_word = words[12] & 0xFF000000u;
 	job.sbt_flags_word = words[13];
 	job.mm_record = p_mm_record;
+	// Entries shared across MultiMeshes hold no record address: the copy's comes from its MultiMesh's source slot.
+	job.mm_source = 0;
+	if (p_mm_address != 0) {
+		if (const uint32_t *slot = cage_record_source_slots.getptr(p_mm_address)) {
+			job.mm_source = *slot;
+		} else {
+			job.mm_source = cage_record_sources.size();
+			cage_record_source_slots.insert(p_mm_address, job.mm_source);
+			cage_record_sources.push_back(p_mm_address);
+		}
+	}
 	cage_jobs.push_back(job);
 	cage_job_keys.push_back(key);
 	cage_record_count += count;
@@ -5139,6 +5162,7 @@ void RenderRaytracing::_update_sky_importance(RTViewportState *p_state, RID p_ra
 bool RenderRaytracing::_write_cage_transforms(RTViewportState *p_state) {
 	p_state->cage_record_first = 0;
 	p_state->cage_record_table_address = 0;
+	p_state->cage_record_sources_word = 0;
 	p_state->rest_tile_table_address = 0;
 	// The block also holds the GPU-written records of instanced MultiMesh copies (_write_mm_records).
 	const bool cages_ready = cage_gpu_records && capture_arena.is_valid() && cage_tet_buffer.is_valid() && cage_rest_buffer.is_valid() && cage_blas_buffer.is_valid() && cage_level_buffer.is_valid() && cage_interp_buffer.is_valid();
@@ -5152,15 +5176,23 @@ bool RenderRaytracing::_write_cage_transforms(RTViewportState *p_state) {
 		return !lost;
 	}
 	RD *rd = RD::get_singleton();
-	if (cage_record_count > cage_records_capacity) {
+	if (cage_record_count > cage_records_capacity || cage_record_sources.size() > cage_record_sources_capacity) {
 		_free_rid_if_valid(cage_records_buffer);
 		_free_rid_if_valid(cage_record_table_buffer);
-		cage_records_capacity = cage_record_count + cage_record_count / 2;
+		if (cage_record_count > cage_records_capacity) {
+			cage_records_capacity = cage_record_count + cage_record_count / 2;
+		}
+		cage_record_sources_capacity = MAX(cage_record_sources_capacity, cage_record_sources.size() + cage_record_sources.size() / 2 + 16);
 		cage_records_buffer = rd->storage_buffer_create(uint64_t(cage_records_capacity) * 64);
 		rd->set_resource_name(cage_records_buffer, "RT cage records");
-		cage_record_table_buffer = rd->storage_buffer_create(uint64_t(cage_records_capacity) * 4, {}, 0, RD::BUFFER_CREATION_AS_STORAGE_BIT | RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
+		// Per record its MultiMesh record, then per record its MultiMesh source slot, then the sources' addresses.
+		cage_record_table_buffer = rd->storage_buffer_create(uint64_t(cage_records_capacity) * 8 + uint64_t(cage_record_sources_capacity) * 8, {}, 0,
+				RD::BUFFER_CREATION_AS_STORAGE_BIT | RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
 		rd->set_resource_name(cage_record_table_buffer, "RT cage record table");
 		cage_record_table_address = rd->buffer_get_device_address(cage_record_table_buffer);
+	}
+	if (!cage_record_sources.is_empty()) {
+		rd->buffer_update(cage_record_table_buffer, uint64_t(cage_records_capacity) * 8, cage_record_sources.size() * 8, cage_record_sources.ptr());
 	}
 	// Their entries are per-frame rows, which follow the persistent ones.
 	const uint32_t row_offset = p_state->persistent && p_state->persistent->active ? p_state->persistent->rows_end : 0;
@@ -5203,7 +5235,10 @@ bool RenderRaytracing::_write_cage_transforms(RTViewportState *p_state) {
 		float lod_tolerance;
 		float camera[3];
 		uint32_t row_offset;
-	} push = { jobs, float(RT_CAGE_GROWTH), cage_lod_mode, cage_lod_tolerance, { float(cage_lod_camera.x), float(cage_lod_camera.y), float(cage_lod_camera.z) }, row_offset };
+		uint32_t sources_word; // Where the per-record sources start in the record table.
+		uint32_t pad[3];
+	} push = { jobs, float(RT_CAGE_GROWTH), cage_lod_mode, cage_lod_tolerance, { float(cage_lod_camera.x), float(cage_lod_camera.y), float(cage_lod_camera.z) }, row_offset,
+		cage_records_capacity, { 0, 0, 0 } };
 	const uint32_t groups_x = MIN(jobs, 65535u);
 	RD::ComputeListID list = rd->compute_list_begin();
 	rd->compute_list_bind_compute_pipeline(list, cage_shader.pipeline);
@@ -5224,6 +5259,7 @@ bool RenderRaytracing::_write_cage_transforms(RTViewportState *p_state) {
 	cage_jobs.clear();
 	cage_job_keys.clear();
 	p_state->cage_record_table_address = cage_record_table_address;
+	p_state->cage_record_sources_word = cage_record_sources.is_empty() ? 0 : cage_records_capacity;
 	return true;
 }
 
@@ -10675,7 +10711,10 @@ RTDeformedGeometrySource RTTlasBuilder::_deformed_source(const Instance &p_inst,
 	if (captured && rt.omm_enabled && source.lod == 0 && !source.swept_spheres) {
 		source.omm = rt._omm_built(surf, p_surface.surface_counter, rt.touch_material(p_surface.material_slot), p_surface.material_flags, _instance_alpha(p_inst));
 	}
-	if (captured && cluster_lod_view.threshold > 0.0f) {
+	// The hierarchy's errors are the rest shape's, so where the shader makes the shape the copy traces every triangle
+	// (as the raster views draw it: mesh_surface_cluster_lod_holds()).
+	const bool lod_holds = !(surf->shader && surf->shader->uses_vertex) || mesh_storage->mesh_surface_cluster_lod_holds(surf->surface);
+	if (captured && lod_holds && cluster_lod_view.threshold > 0.0f) {
 		// Its micromap over the hierarchy's triangles, once the surface has a hierarchy and a LOD 0 micromap would be
 		// baked for it (the same material rules).
 		if (rt.omm_enabled && !source.swept_spheres && mesh_storage->mesh_surface_has_cluster_dag(surf->surface) && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/cluster_lod")) {
@@ -11127,6 +11166,27 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 		const uint32_t prim_count = _rt_indices_to_primitives(p_pending.mm_surf->primitive, vertices);
 		_record_stats(mark, pushed, cage ? prim_count * pushed : uint32_t(MIN(record_prims, uint64_t(UINT32_MAX))), prim_count);
 	}
+	// BERLENGA_TLAS_CPU_STATS: why these copies were written here, one row each, rather than by the GPU record pass
+	// (RT_TLAS_ROWS cpu_copies_by_reason).
+	{
+		uint32_t reason = 0;
+		if (resting) {
+			reason = 1;
+		} else if (cage) {
+			reason = 2;
+		} else if (p_pending.bake.billboard_index != UINT32_MAX) {
+			reason = 3;
+		} else if (p_pending.transparent) {
+			reason = 4;
+		} else if (p_pending.transform_moved || source.prev_offset != source.current_offset) {
+			reason = 5;
+		} else if (_rt_entry_emits(p_pending.mat_data, p_pending.material_flags)) {
+			reason = 6;
+		} else if (!rt.has_mm_gpu_records() || !source.gpu_buffer.is_valid() || source.stride < 12) {
+			reason = 7;
+		}
+		rt.cpu_copy_rows[reason] += pushed;
+	}
 	return true;
 }
 
@@ -11411,10 +11471,22 @@ void RTTlasBuilder::_push_cage_instances(const RenderRaytracing::RTCageSurface &
 		const RTTriangleFacing facing = rt_triangle_facing(p_key.cull_mode, p_raster_mirror, mirrored, preserve_front_facing);
 		const uint32_t geometry_flags = facing.geometry_flags | _self_shadowing_flag(p_key.tlas_mask);
 		const bool shared = p_instance_data != nullptr && p_motion_index < 0;
+		// Entries shared across MultiMeshes (every grass tile of one plant) hold no record address; each copy's record
+		// buffer comes from its job's source slot (raytracing_custom_fragment_inc.glsl).
+		const bool shared_records = shared && p_instance_data->address != 0;
 		uint32_t entry_base = rt.geometry_data.size();
 		bool push_entries = true;
 		if (shared) {
-			const RenderRaytracing::CageEntryKey key = { p_surf, mirrored };
+			RenderRaytracing::CageEntryKey key;
+			key.cage = &p_cage;
+			key.mat_data = p_mat_data;
+			key.geometry_flags = geometry_flags | (mirrored ? 0x80000000u : 0u);
+			key.material_flags = p_material_flags;
+			key.layers = p_layers;
+			key.uniforms_ofs = p_uniforms_ofs;
+			key.material_slot = p_material_slot;
+			memcpy(&key.alpha_bits, &p_instance_alpha, sizeof(uint32_t));
+			key.record_layout = shared_records ? p_instance_data->layout : 0u;
 			if (const uint32_t *base = rt.cage_shared_entries.getptr(key)) {
 				entry_base = *base;
 				push_entries = false;
@@ -11434,8 +11506,8 @@ void RTTlasBuilder::_push_cage_instances(const RenderRaytracing::RTCageSurface &
 					sources.instance_data = p_instance_data->source;
 				}
 				RT_GeometryData geom = p_cage.tet_geometry[t];
-				if (shared && p_instance_data->address != 0) {
-					geom.instance_data_address = p_instance_data->address;
+				if (shared_records) {
+					geom.instance_data_address = 0;
 					geom.instance_data_layout = p_instance_data->layout;
 					geom.flags |= RT_GEOM_FLAG_CAGE_RECORD;
 				} else if (p_instance_data_address != 0) {
@@ -11445,7 +11517,8 @@ void RTTlasBuilder::_push_cage_instances(const RenderRaytracing::RTCageSurface &
 				_push_tlas_entry(geom, sources, geometry_flags, p_mat_data, p_material_flags, p_layers, p_uniforms_ofs, p_instance_alpha, p_motion_index, p_material_slot);
 			}
 		}
-		rt.add_cage_job(p_surf, p_cage, *capture, p_drawn_instance, p_capture_to_world, entry_base, p_key.tlas_mask, p_key.sbt_offset, _rt_tlas_flags(p_key, facing), shared ? p_drawn_instance : 0);
+		rt.add_cage_job(p_surf, p_cage, *capture, p_drawn_instance, p_capture_to_world, entry_base, p_key.tlas_mask, p_key.sbt_offset, _rt_tlas_flags(p_key, facing), shared ? p_drawn_instance : 0,
+				shared_records ? p_instance_data->address : 0);
 		return;
 	}
 
@@ -11832,6 +11905,8 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 	cage_job_keys.clear();
 	cage_record_count = 0;
 	cage_shared_entries.clear();
+	cage_record_sources.clear();
+	cage_record_source_slots.clear();
 	mm_record_jobs.clear();
 	mm_record_job_buffers.clear();
 	rest_variant_geometry.clear();
@@ -11907,6 +11982,51 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 			const auto ms = [&](int i) { return double(sums[i]) / 1000.0 / n; };
 			print_line(vformat("RT_TLAS_CPU frames=%d total_ms=%.3f cages_ms=%.3f gather_ms=%.3f multimesh_ms=%.3f finish_ms=%.3f as_build_ms=%.3f finalize_ms=%.3f instances=%d per_frame_instances=%d slot_kept=%d slot_written=%d frame_rows=%d",
 					frames, ms(0) + ms(1) + ms(2) + ms(3) + ms(4) + ms(5), ms(0), ms(1), ms(2), ms(3), ms(4), ms(5), int(instances_sum / frames), int(frame_sum / frames), int(kept_sum / frames), int(written_sum / frames), int(rows_sum / frames)));
+			// What the geometry rows hold this frame (docs/ideas/pt-light-ray-cost.md, "The megakernel's pt_state"): rows
+			// with a MultiMesh record address, and how many rows would stay if rows differing only in that address and
+			// its record layout were one (the room a shared row per surface leaves).
+			{
+				const RT_GeometryData *persistent_rows = p ? p->rows.ptr() : nullptr;
+				const uint32_t persistent_count = p ? p->rows_end : 0;
+				HashSet<uint64_t> distinct;
+				HashMap<uint32_t, uint32_t> record_kinds; // Rows with a record address by geometry flags (bit 31: merged copies).
+				uint64_t with_records = 0;
+				const auto visit = [&](const RT_GeometryData &p_row) {
+					RT_GeometryData row = p_row;
+					if (row.instance_data_address != 0) {
+						with_records++;
+						const uint32_t kind = (row.flags & ~uint32_t(RT_GEOM_FLAG_FACING_INVERTED | RT_GEOM_FLAG_SIDE_CHECK | RT_GEOM_FLAG_SELF_SHADOWING)) | (row.instance_data_primitive_divisor != 0 ? 0x80000000u : 0u);
+						uint32_t *count = record_kinds.getptr(kind);
+						if (count) {
+							(*count)++;
+						} else {
+							record_kinds.insert(kind, 1);
+						}
+					}
+					row.instance_data_address = 0;
+					row.instance_data_layout = 0;
+					distinct.insert(uint64_t(hash_murmur3_buffer(&row, sizeof(row))) << 32 | hash_murmur3_buffer(&row, sizeof(row), 0x9e3779b9u));
+				};
+				for (uint32_t r = 0; r < persistent_count; r++) {
+					visit(persistent_rows[r]);
+				}
+				for (const RT_GeometryData &row : geometry_data) {
+					visit(row);
+				}
+				const double n_frames = MAX(frames, 1);
+				print_line(vformat("RT_TLAS_ROWS persistent=%d frame=%d with_records=%d distinct_without_records=%d row_bytes=%d cpu_copies_by_reason other=%d resting=%d cage=%d billboard=%d transparent=%d moving=%d emissive=%d no_gpu_pass=%d",
+						persistent_count, geometry_data.size(), with_records, distinct.size(), int(sizeof(RT_GeometryData)),
+						int(cpu_copy_rows[0] / n_frames), int(cpu_copy_rows[1] / n_frames), int(cpu_copy_rows[2] / n_frames), int(cpu_copy_rows[3] / n_frames),
+						int(cpu_copy_rows[4] / n_frames), int(cpu_copy_rows[5] / n_frames), int(cpu_copy_rows[6] / n_frames), int(cpu_copy_rows[7] / n_frames)));
+				for (uint64_t &c : cpu_copy_rows) {
+					c = 0;
+				}
+				String kinds;
+				for (const KeyValue<uint32_t, uint32_t> &kv : record_kinds) {
+					kinds += vformat(" 0x%x=%d", kv.key, kv.value);
+				}
+				print_line("RT_TLAS_ROWS record_rows_by_flags" + kinds);
+			}
 			for (int i = 0; i < 6; i++) {
 				sums[i] = 0;
 			}
@@ -12804,7 +12924,7 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 			float prev_vp_unjittered[16];
 			float curr_vp_unjittered[16];
 			float rt_origin[4]; // The anchor trace positions are relative to (xyz).
-			uint32_t rt_cage_records[4]; // The cage record table's address (low, high words), the cage block's first record.
+			uint32_t rt_cage_records[4]; // The cage record table's address (low, high words), the cage block's first record, where its per-record sources start (words, 0 without).
 			uint32_t rt_rest_tiles[4]; // The rest tile table's address (low, high words).
 		} rt_ubo = {};
 		rt_ubo.rt_rest_tiles[0] = uint32_t(p_state->rest_tile_table_address);
@@ -12812,6 +12932,7 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		rt_ubo.rt_cage_records[0] = uint32_t(p_state->cage_record_table_address);
 		rt_ubo.rt_cage_records[1] = uint32_t(p_state->cage_record_table_address >> 32);
 		rt_ubo.rt_cage_records[2] = p_state->cage_record_first;
+		rt_ubo.rt_cage_records[3] = p_state->cage_record_sources_word;
 		rt_ubo.rt_origin[0] = (float)p_state->rt_origin.x;
 		rt_ubo.rt_origin[1] = (float)p_state->rt_origin.y;
 		rt_ubo.rt_origin[2] = (float)p_state->rt_origin.z;
@@ -12947,7 +13068,8 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/bounce_hit_groups") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_BOUNCE_HIT_GROUPS : 0u) |
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/bounce_light_selection") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_BOUNCE_LIGHT_SELECTION : 0u) |
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/ser_termination_hint") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_SER_TERMINATION_HINT : 0u) |
-				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/specular_filtering") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_SPECULAR_FILTERING : 0u));
+				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/specular_filtering") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_SPECULAR_FILTERING : 0u) |
+				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/opacity_micromap_2state_sky_visibility") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_SKY_VISIBILITY_2STATE : 0u));
 		// Light reuse (ReSTIR DI, raytracing_lights_inc.glsl): two frames of per-pixel reservoirs,
 		// the slot written turning every frame, and a table renumbering last frame's lights.
 		if (light_reuse) {

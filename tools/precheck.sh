@@ -28,7 +28,8 @@
 #                       Forward+ and Compatibility (sky, sun/omni/spot shadows, decal, MultiMesh ranges, a PREV_TIME
 #                       shader, fog, MSAA, SSAO, SDFGI), failing on any shader, uniform or render graph error, and on a
 #                       Mobile still that is mostly black or far from the Forward+ one (tools/mobile_smoke_compare.py);
-#                       then docs/bench/material_switches on the three renderers: every StandardMaterial3D switch
+#                       then docs/bench/displaced_lod: surfaces a material raises keep every triangle under the cluster
+#                       LOD and the raster pages; then docs/bench/material_switches on the three renderers: every StandardMaterial3D switch
 #                       flipped, failing on any shader error
 #   memory   (~12 min)  one lavapipe launch of docs/bench/grass path traced (wind, 160x90, 120 frames) with
 #                       RD_MEMORY_REPORT; tools/vram_gate.py fails when any memory category grows in 3 samples in a row
@@ -418,6 +419,23 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	fi
 fi
 
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/displaced_lod/project.godot ]; then
+	echo "== smoke: displaced surfaces under the cluster LOD and the raster pages (lavapipe)"
+	# The project settings turn mesh stages on for the CPU device. GALLIVM_PERF=nopt: whole draws and cluster draws then
+	# rasterize alike to the bit.
+	bench_snapshot docs/bench/displaced_lod
+	launch_watched 600 300 "$OUT/smoke_displaced_lod.log" 'SCRIPT ERROR|SHADER ERROR|Program crashed|Segmentation fault|Aborted' "" env VK_ICD_FILENAMES=$ICD GALLIVM_PERF=nopt xvfb-run -a "$GODOT" --path docs/bench/displaced_lod \
+		--rendering-driver vulkan --fixed-fps 30 --resolution 640x180
+	rc=$?
+	bench_restore docs/bench/displaced_lod
+	if [ $rc -ne 0 ] || ! grep -q '^DISPLACED_LOD done PASS' "$OUT/smoke_displaced_lod.log"; then
+		grep '^displaced_lod' "$OUT/smoke_displaced_lod.log"
+		result FAIL "smoke displaced LOD (rc=$rc; see $OUT/smoke_displaced_lod.log)"
+	else
+		result PASS "smoke displaced LOD (raised surfaces whole, by clusters and from pages)"
+	fi
+fi
+
 if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/material_switches/project.godot ]; then
 	echo "== smoke: every StandardMaterial3D switch on Forward+, Mobile and Compatibility (lavapipe)"
 	BAD_S='SCRIPT ERROR|SHADER ERROR|Shader compilation failed|Error compiling|failed to compile|Program crashed|Segmentation fault|Aborted|ERROR: .*(pipeline|shader|uniform)'
@@ -528,6 +546,12 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 			result PASS "tests $name ($(grep -cE 'PASS' "$log") checks passed)"
 		fi
 	}
+	# A shared texture published by several systems a frame once rebuilt every plant material each frame (22 Dec):
+	# steady frames must rebuild none.
+	BERLENGA_FRAME_CPU_STATS=20 run_suite material_updates MATERIALS docs/bench/material_updates 1
+	if [ -f "$OUT/test_material_updates.log" ]; then
+		if gate=$(python3 tools/material_updates_gate.py "$OUT/test_material_updates.log"); then result PASS "$gate"; else result FAIL "$gate"; fi
+	fi
 	run_suite vegetation VEG docs/bench/vegetation 1
 	run_suite grass GRASS docs/bench/grass 0
 	run_suite landscape_edits EDITS docs/bench/landscape_edits 0 edits_test.gd

@@ -76,7 +76,18 @@
 
 // Same as above, but prepended with Godot's name and a cosmetic "v" for "version".
 // Example: "Godot v3.1.4.stable.official.mono.double"
+// A Berlenga release (built from a version tag, which defines BERLENGA_VERSION) goes by its own version.
+// Example: "Berlenga v1.2.3 (Godot 4.8.dev)"
+#ifdef BERLENGA_VERSION
+#ifdef REAL_T_IS_DOUBLE
+#define BERLENGA_VERSION_FULL BERLENGA_VERSION " double (Godot " GODOT_VERSION_NUMBER "." GODOT_VERSION_STATUS ")"
+#else
+#define BERLENGA_VERSION_FULL BERLENGA_VERSION " (Godot " GODOT_VERSION_NUMBER "." GODOT_VERSION_STATUS ")"
+#endif
+#define GODOT_VERSION_FULL_NAME GODOT_VERSION_NAME " v" BERLENGA_VERSION_FULL
+#else
 #define GODOT_VERSION_FULL_NAME GODOT_VERSION_NAME " v" GODOT_VERSION_FULL_BUILD
+#endif
 
 // Git commit hash, generated at build time in `core/version_hash.gen.cpp`.
 extern const char *const GODOT_VERSION_HASH;
