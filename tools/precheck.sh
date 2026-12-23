@@ -440,14 +440,16 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	# the first frame; and an edited material never reached a kept slot. Each scene's still must match slots off exactly.
 	# 23 Dec (4090): kept GPU record jobs lost their BLAS addresses when compaction moved a BLAS, with an error a job.
 	# Lavapipe moves none by itself (no BLAS gets smaller): RD_BLAS_COMPACTION_MOVE_ALL forces it. Any error fails.
-	# A launch each, both scenes at once.
+	# 23 Dec: mesh parts under MultiMesh records keep slots (parts), and a mesh edited in place (mixed) or a cage that lands
+	# (cages) writes only its own slots again.
+	# A launch each, the scenes at once.
 	BAD_PMM="^ERROR:|SCRIPT ERROR|SHADER ERROR|RT_PERSISTENT_MISMATCH|$FATAL_RE"
 	bench_snapshot docs/bench/persistent_mm
 	timeout 600 xvfb-run -a "$GODOT" --headless --path docs/bench/persistent_mm --import > "$OUT/smoke_persistent_import.log" 2>&1
 	p_fail=""
 	for slots in off on; do
 		pids=""
-		for scene in mixed cages; do
+		for scene in mixed cages parts; do
 			compare=""; [ $slots = on ] && compare="--compare=$OUT/smoke_persistent_${scene}_off.png"
 			timeout 900 env VK_ICD_FILENAMES=$ICD RD_BLAS_COMPACTION_MOVE_ALL=1 xvfb-run -a "$GODOT" --path docs/bench/persistent_mm --audio-driver Dummy --rendering-driver vulkan --fixed-fps 30 --resolution 160x90 -- \
 				--scene=$scene --slots=$slots --out="$OUT/smoke_persistent_${scene}_$slots.png" $compare > "$OUT/smoke_persistent_${scene}_$slots.log" 2>&1 &
@@ -456,7 +458,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 		wait $pids
 	done
 	bench_restore docs/bench/persistent_mm
-	for scene in mixed cages; do
+	for scene in mixed cages parts; do
 		grep -hE "$BAD_PMM" "$OUT/smoke_persistent_${scene}_off.log" "$OUT/smoke_persistent_${scene}_on.log" | sort | uniq -c | sort -rn | head -4 | grep . && p_fail="$p_fail $scene:errors"
 		line=$(grep -E '^PERSISTENT_MM .*differing_pixels=' "$OUT/smoke_persistent_${scene}_on.log")
 		echo "${line:-$scene: no comparison}"
@@ -465,7 +467,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	if [ -n "$p_fail" ]; then
 		result FAIL "smoke persistent MultiMesh slots:$p_fail (see $OUT/smoke_persistent_*.log)"
 	else
-		result PASS "smoke persistent MultiMesh slots (merged, expanded, captured and tet-caged copies, moved BLASes: slots on = off, 0 px, no errors)"
+		result PASS "smoke persistent MultiMesh slots (merged, expanded, captured and tet-caged copies, mesh parts, moved BLASes: slots on = off, 0 px, no errors)"
 	fi
 fi
 

@@ -792,6 +792,8 @@ public:
 	uint32_t get_hit_group_slot_count() const { return hit_group_slots.size(); }
 
 	bool is_hg_ready_in_bundle(uint32_t p_slot_index, uint32_t p_rt_flags) const;
+	// The hit groups ready in the variant's pipeline (is_hg_ready_in_bundle() of each), slot 0 included.
+	void get_ready_hit_groups(uint32_t p_rt_flags, LocalVector<uint8_t> &r_ready) const;
 	uint32_t get_ready_version() const { return ready_version; }
 	// A variant a traced view needs is building (RENDERING_NOT_READY_RT_SHADER_COMPILATION).
 	bool is_compiling();

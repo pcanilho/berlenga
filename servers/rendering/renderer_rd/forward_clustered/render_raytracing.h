@@ -1127,6 +1127,10 @@ struct RTRecordSplit {
 	// Scratch while the budget is worked out: each record's squared distance, and whether it rests whatever the budget.
 	LocalVector<float> distance_squared;
 	LocalVector<uint8_t> rests_anyway;
+	// Per record, 1 when only its primary-hit coverage rests it, and whether one of those is within the budget's distance:
+	// its owner's rows are counted each frame then, so that it wakes once it shows again (coverage_register()).
+	LocalVector<uint8_t> rests_hidden;
+	bool needs_coverage = false;
 };
 
 // Vertex capture held by a cache entry; later viewports of `frame` reuse it instead of recapturing.
@@ -2070,6 +2074,13 @@ private:
 	HashMap<uint64_t, RecordSplit> record_splits; // By owner MultiMesh RID id.
 	uint32_t record_splits_frame = UINT32_MAX;
 	RecordSplit *_record_split_of(const void *p_inst, const RTLodView &p_lod);
+	// Whether a rested mesh part under MultiMesh records keeps its persistent slot: every surface of it would be traced from
+	// its rest mesh again, no owner record of it captured, none waiting on its coverage to wake.
+	bool slot_parts_hold(const void *p_inst) const;
+	// Whether what the instance's own mesh gives a slot's entries still stands: no surface of it changed since
+	// p_mesh_version, and no cage or micromap of it landed or went since p_change (mesh_changes).
+	bool slot_mesh_holds(const void *p_inst, uint32_t p_mesh_version, uint64_t p_change) const;
+	bool _owner_rests_by_motion(const void *p_inst, const RTLodView &p_lod) const;
 
 public:
 	// Coverage feedback (NVIDIA's forest demo, forest_3/forest_6: docs/ideas/mega-geometry-forest.md item 8): each
@@ -2133,6 +2144,7 @@ private:
 		uint32_t table_first = 0; // First tet in the shared tet table (cage_tet_buffer).
 		uint32_t rid_version = 0;
 		uint32_t surface_counter = 0;
+		uint64_t serial = 0; // Of the build it holds, unique: rows kept from an earlier one never match (CageEntryKey).
 		uint32_t last_used_frame = 0;
 		uint64_t piece_triangles = 0;
 		// Levels (docs/ideas/cage-lod.md): L0, coarser grids, then the rigid level (one tet: a BLAS over all of L0's
@@ -2240,6 +2252,7 @@ private:
 	// one block kept between frames (RTPersistentInstances::RowBlock).
 	struct CageEntryKey {
 		const void *cage = nullptr;
+		uint64_t cage_serial = 0; // Another cage may be built at the address, or another build land in it.
 		const void *mat_data = nullptr;
 		uint32_t geometry_flags = 0; // Facing and self-shadowing.
 		uint32_t material_flags = 0;
@@ -2250,12 +2263,13 @@ private:
 		uint32_t record_layout = 0;
 		uint32_t level = 0;
 		bool operator==(const CageEntryKey &p_other) const {
-			return cage == p_other.cage && mat_data == p_other.mat_data && geometry_flags == p_other.geometry_flags && material_flags == p_other.material_flags &&
+			return cage == p_other.cage && cage_serial == p_other.cage_serial && mat_data == p_other.mat_data && geometry_flags == p_other.geometry_flags && material_flags == p_other.material_flags &&
 					layers == p_other.layers && uniforms_ofs == p_other.uniforms_ofs && material_slot == p_other.material_slot && alpha_bits == p_other.alpha_bits &&
 					record_layout == p_other.record_layout && level == p_other.level;
 		}
 		static uint32_t hash(const CageEntryKey &p_key) {
 			uint32_t h = hash_murmur3_one_64(uint64_t(p_key.cage));
+			h = hash_murmur3_one_64(p_key.cage_serial, h);
 			h = hash_murmur3_one_64(uint64_t(p_key.mat_data), h);
 			h = hash_murmur3_one_32(p_key.geometry_flags, h);
 			h = hash_murmur3_one_32(p_key.material_flags, h);
@@ -2705,6 +2719,12 @@ private:
 	uint64_t omm_processed_frame = UINT64_MAX;
 	// Changes when a micromap lands or goes, so persistent slots are written again with or without it.
 	uint64_t omm_version = 0;
+	// The mesh whose cage or micromap last landed or went, by RID id, and when (mesh_change): only the slots tracing it
+	// are written again (slot_mesh_holds()). mesh_change_epoch: every slot, for a change of all of them at once.
+	HashMap<uint64_t, uint64_t> mesh_changes;
+	uint64_t mesh_change = 0;
+	uint64_t mesh_change_epoch = 0;
+	void _note_mesh_change(uint64_t p_mesh_id);
 	bool dag_level_pending = false; // Set by process_surface_dag_level() while the level asked for is not built yet.
 	uint64_t omm_budget_bytes = 0; // rendering/pathtracing/opacity_micromap_budget_mb; 0 = none.
 	uint64_t omm_live_bytes = 0; // Micromaps built and not yet released.

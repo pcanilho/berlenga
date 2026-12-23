@@ -2658,8 +2658,13 @@ void MeshStorage::mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level) {
 void MeshStorage::mesh_set_parts_ray_planes(RID p_mesh, RID p_planes, float p_error) {
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL(mesh);
+	const float error = p_planes.is_valid() ? MAX(p_error, 0.0f) : 0.0f;
+	if (mesh->ray_planes == p_planes && mesh->ray_planes_error == error) {
+		return;
+	}
 	mesh->ray_planes = p_planes;
-	mesh->ray_planes_error = p_planes.is_valid() ? MAX(p_error, 0.0f) : 0.0f;
+	mesh->ray_planes_error = error;
+	mesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MULTIMESH_DATA); // Path tracing picks parts by these.
 }
 
 RID MeshStorage::mesh_get_parts_ray_planes(RID p_mesh, float &r_error) const {
@@ -2671,8 +2676,13 @@ RID MeshStorage::mesh_get_parts_ray_planes(RID p_mesh, float &r_error) const {
 void MeshStorage::mesh_set_parts_ray_cards(RID p_mesh, RID p_cards, float p_error) {
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL(mesh);
+	const float error = p_cards.is_valid() ? MAX(p_error, 0.0f) : 0.0f;
+	if (mesh->ray_cards == p_cards && mesh->ray_cards_error == error) {
+		return;
+	}
 	mesh->ray_cards = p_cards;
-	mesh->ray_cards_error = p_cards.is_valid() ? MAX(p_error, 0.0f) : 0.0f;
+	mesh->ray_cards_error = error;
+	mesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MULTIMESH_DATA); // Path tracing picks parts by these.
 }
 
 RID MeshStorage::mesh_get_parts_ray_cards(RID p_mesh, float &r_error) const {
