@@ -323,7 +323,11 @@ void TerrainVirtualTexture::_feedback_take(int p_base) {
 		// the share.
 		if (cells > 0) {
 			for (KeyValue<uint64_t, FeedbackEntry> &kv : feedback_keys) {
-				kv.value.hits *= 0.75f;
+				// A readback samples one pixel in 64, so a page a few of them see counts anything from none to a handful.
+				// Averaged over some ten readbacks the counts hold still; over four, about three pages a readback traded
+				// places in a full pool, a bake each, with the camera still. Not seen for five: out of view, its place is
+				// free for what came in.
+				kv.value.hits *= frame - kv.value.seen > 10 ? 0.5f : 0.9f;
 			}
 		}
 		for (const KeyValue<uint64_t, int> &kv : hits) {
