@@ -38,6 +38,7 @@
 #include "core/os/frame_cpu_stats.h"
 #include "core/os/os.h"
 #include "servers/rendering/rendering_light_culler.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_default.h"
 
@@ -5444,6 +5445,8 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 
 		// Directional Shadows
 
+		uint32_t shadow_views = 0;
+		uint32_t shadow_views_masked = 0;
 		for (uint32_t i = 0; i < cull.shadow_count; i++) {
 			InstanceLightData *light = cull.shadows[i].light_data;
 			bool cached_drawn = false;
@@ -5458,6 +5461,8 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 				rsd.light = cull.shadows[i].light_instance;
 				rsd.pass = j;
 				rsd.receiver_masked = c.gpu_masked || c.moving_masked;
+				shadow_views++;
+				shadow_views_masked += rsd.receiver_masked || c.masked;
 				rsd.receiver_near = c.receiver_near;
 				rsd.receiver_far = c.receiver_far;
 				rsd.soft_expand = c.soft_expand;
@@ -5482,6 +5487,10 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 			if (cached_drawn && light) {
 				light->static_shadow_dirty = false;
 			}
+		}
+		if (p_reflection_probe.is_null()) {
+			perf_feature_set(PERF_SHADOW_VIEWS, shadow_views);
+			perf_feature_set(PERF_SHADOW_VIEWS_MASKED, shadow_views_masked);
 		}
 
 		// Positional Shadows, by importance (docs/ideas/engine-gaps-from-game.md, E): as Unreal's per-light shadow

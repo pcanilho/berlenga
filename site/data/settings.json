@@ -699,6 +699,12 @@
    "about": "The band of the sky's radiance map drawn each frame when the map is time-sliced (on the async compute queue) runs beside the path tracer's trace instead of before it: the trace never reads it, only the map's composition at the end of a cycle does."
   },
   {
+   "name": "rendering/pathtracing/sky_ray_at_end",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true` and `rendering/pathtracing/shadow_resolve_at_end` is on, the ray that checks whether a point sees the sky (see `rendering/pathtracing/sky_light_sampling`) is traced at the very end of the closest hit shader with the lights' shadow rays, not in the middle of the shading."
+  },
+  {
    "name": "rendering/pathtracing/subsurface_scattering",
    "type": "bool",
    "default": "true",
@@ -851,10 +857,28 @@
    "about": "Pixels each edge segment spans when the path tracer dices a displacing surface (see `rendering/pathtracing/tessellated_displacement`): an edge is split into its length on screen, at its nearer end's distance, over this rate, at most 11 segments a triangle."
   },
   {
+   "name": "rendering/pathtracing/displacement_fade_end_pixels",
+   "type": "float",
+   "default": "1.0",
+   "about": "The height on screen, in pixels, at which a tessellated surface's relief has faded out and it is no longer diced (see `rendering/pathtracing/displacement_fade_start_pixels`)."
+  },
+  {
+   "name": "rendering/pathtracing/displacement_fade_start_pixels",
+   "type": "float",
+   "default": "4.0",
+   "about": "A shader that writes `DISPLACEMENT` can declare the most it displaces by, in the mesh's units, with `uniform float displacement_max`."
+  },
+  {
    "name": "rendering/pathtracing/displacement_multimesh_copies",
    "type": "int",
    "default": "64",
    "about": "The copies of a displacing MultiMesh surface the path tracer dices in a view (see `rendering/pathtracing/tessellated_displacement`): those whose triangles span the most pixels, once their edges would span more than `rendering/pathtracing/displacement_dice_rate`."
+  },
+  {
+   "name": "rendering/pathtracing/displacement_off_view_scale",
+   "type": "float",
+   "default": "5.0",
+   "about": "How many times coarser than `rendering/pathtracing/displacement_dice_rate` a tessellated surface is split well outside the camera's view, where only its shadows and reflections show; it eases from the full rate over about 20 degrees past the view's sides."
   },
   {
    "name": "rendering/pathtracing/displacement_triangle_budget",
