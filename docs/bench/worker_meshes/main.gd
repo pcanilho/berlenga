@@ -2,13 +2,22 @@ extends Node3D
 # Meshes, then materials and shaders, made and freed on 32 worker threads at once, as plant sets do when they load from
 # the world cache, while the renderer runs. The lists they share (cluster and meshlet builds, a shader's materials, the
 # material updates, the renderer's shaders) were once written from those threads without a lock, which damaged the heap.
-# The two kinds run apart: work on the one keeps the threads from meeting on the other's lists.
-#   godot --path docs/bench/worker_meshes -- --test [--rounds=N] [--only=meshes|materials]
+# The two kinds run apart: work on the one keeps the threads from meeting on the other's lists. Last, every other kind of
+# resource the server makes, each on its own and then all mixed: the renderer walks some of them every frame, and once
+# met them half made.
+#   godot --path docs/bench/worker_meshes -- --test [--rounds=N] [--only=meshes|materials|kinds]
 
 const MESHES := 1500
 const SURFACES := 4
 const MATERIALS := 400
 
+const KINDS := ["scenario", "viewport", "camera", "canvas", "canvas_item", "canvas_light", "canvas_light_occluder",
+		"canvas_occluder_polygon", "canvas_texture", "environment", "camera_attributes", "compositor", "compositor_effect",
+		"sky", "directional_light", "omni_light", "spot_light", "area_light", "reflection_probe", "decal", "voxel_gi",
+		"lightmap", "particles", "particles_collision", "fog_volume", "visibility_notifier", "occluder", "skeleton",
+		"multimesh", "instance", "mesh", "shader", "material"]
+
+var kinds: Array = [] # The create calls of this round.
 var source: ArrayMesh
 var surfaces: Array # Its stored form, as a resource file holds it.
 var material: ShaderMaterial
@@ -45,7 +54,7 @@ func _ready() -> void:
 	add_child(shown)
 
 	var ok := true
-	if only != "materials":
+	if only in ["", "meshes"]:
 		for r in mesh_rounds:
 			await _round(_make_mesh, MESHES)
 			ok = ok and made.size() == MESHES and made[r % MESHES].get_surface_count() == SURFACES
@@ -54,13 +63,22 @@ func _ready() -> void:
 			made.resize(20)
 			await _frames()
 		print("%s: %d rounds of %d meshes made on worker threads" % ["PASS" if ok else "FAIL", mesh_rounds, MESHES])
-	if only != "meshes":
+	if only in ["", "materials"]:
 		for r in material_rounds:
 			shader = _new_shader(r + 1) # First asked for by the workers.
 			await _round(_make_materials, MATERIALS)
 			ok = ok and made.size() == MATERIALS
 			await _frames()
 		print("%s: %d rounds of %d materials made and freed on worker threads" % ["PASS" if ok else "FAIL", material_rounds, MATERIALS * 41])
+	if only in ["", "kinds"]:
+		for r in KINDS.size() + 20:
+			kinds = KINDS if r >= KINDS.size() else [KINDS[r]]
+			for i in 4:
+				var group := WorkerThreadPool.add_group_task(_make_kind, 600, -1, true)
+				while not WorkerThreadPool.is_group_task_completed(group):
+					await get_tree().process_frame
+				WorkerThreadPool.wait_for_group_task_completion(group)
+		print("PASS: %d kinds of resources made and freed on worker threads" % KINDS.size())
 	print("WORKERMESH_RESULT %s" % ("PASS" if ok else "FAIL"))
 	get_tree().quit(0 if ok else 1)
 
@@ -105,6 +123,12 @@ func _make_materials(i: int) -> void:
 	standard.vertex_color_use_as_albedo = i & 4
 	standard.get_rid()
 	_keep(standard)
+
+
+func _make_kind(i: int) -> void:
+	var rid: RID = RenderingServer.call(kinds[i % kinds.size()] + "_create")
+	OS.delay_usec(100) # Some frames start in between.
+	RenderingServer.free_rid(rid)
 
 
 func _keep(p_what: Resource) -> void:
