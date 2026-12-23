@@ -17,14 +17,20 @@ extends Node3D
 #                      change from frame to frame of each variant, whose peaks would be a pop. --out saves
 #                      PREFIX_change_<frame>.png where a strand count changed: the frame before above, that one below
 #   --back             back to full detail after half a second at the smallest size: must match the variant that never left it
+#   --cut[=N]          a camera cut from the first --px to the last and back, N frames (default 8) after each: no frame may
+#                      differ from the reference more than the settled ones do. --out saves PREFIX_cut_<frame>.png
+#   --heads=N          N heads in each picture (default 1), to see them change count one after the other
+#   --strands=N        strands of the grown groom (default 60000)
 # Prints HAIR_LOD px, variant, strands drawn, dB against the reference, and the mean colour of both.
 var args := {}
 var views: Array[SubViewport] = []
 var cams: Array[Camera3D] = []
-var hairs: Array[PhysXHair3D] = []
+var hairs: Array[PhysXHair3D] = [] # the first head of each variant
+var heads: Array[Array] = [] # and all of them
 var lods := PackedFloat32Array()
 var centre := Vector3()
 var diag := 1.0
+const DIRECTION := Vector3(0.5, 0.45, 0.8) # from the hair to the camera
 const FOV := 2.0 # a long lens, as a game seen from high above
 
 
@@ -43,7 +49,7 @@ func _ready() -> void:
 		var head := SphereMesh.new()
 		head.radius = 0.1
 		head.height = 0.22
-		g.grow_on_mesh(head, 0, 60000, 0.12, 16, null, Vector3(0, 0.11, -0.03), 0.8, 0.8, 0.01, 9.0, 0.02, 11)
+		g.grow_on_mesh(head, 0, int(args.get("strands", "60000")), 0.12, 16, null, Vector3(0, 0.11, -0.03), 0.8, 0.8, 0.01, 9.0, 0.02, 11)
 	var box := AABB(g.points[0], Vector3())
 	for p in g.points:
 		box = box.expand(p)
@@ -76,6 +82,27 @@ func _world(g: HairGroom, box: AABB, lod: float, n: int) -> void:
 	sun.rotation_degrees = Vector3(-35, -40, 0)
 	sun.shadow_enabled = true
 	v.add_child(sun)
+	var all: Array = []
+	var n_heads := maxi(int(args.get("heads", "1")), 1)
+	var side := int(ceil(sqrt(n_heads)))
+	var facing := Basis.looking_at(-DIRECTION.normalized())
+	for k in n_heads:
+		var at := Node3D.new()
+		at.position = facing * Vector3(k % side - 0.5 * (side - 1), k / side - 0.5 * (side - 1), 0) * diag
+		v.add_child(at)
+		all.append(_head(at, g, box, lod))
+	heads.append(all)
+	var c := Camera3D.new()
+	c.far = 2000.0
+	c.fov = FOV
+	v.add_child(c)
+	c.look_at_from_position(centre + DIRECTION.normalized(), centre)
+	views.append(v)
+	cams.append(c)
+	hairs.append(all[0])
+
+
+func _head(at: Node3D, g: HairGroom, box: AABB, lod: float) -> PhysXHair3D:
 	# The head under it, a little inside the roots.
 	var m := MeshInstance3D.new()
 	var s := SphereMesh.new()
@@ -87,7 +114,7 @@ func _world(g: HairGroom, box: AABB, lod: float, n: int) -> void:
 	var skin := StandardMaterial3D.new()
 	skin.albedo_color = Color(0.8, 0.6, 0.5)
 	m.material_override = skin
-	v.add_child(m)
+	at.add_child(m)
 	var h := PhysXHair3D.new()
 	h.groom = g
 	var w: PackedFloat64Array = args.get("width", "0.00008,0.00002").split_floats(",")
@@ -100,15 +127,8 @@ func _world(g: HairGroom, box: AABB, lod: float, n: int) -> void:
 	h.lod_strands_per_pixel = maxf(lod, 0.0)
 	h.wind = Vector3(4.0, 0.3, 1.0)
 	h.collision_spheres = PackedVector4Array([Vector4(centre.x, centre.y, centre.z, 0.4 * minf(box.size.x, box.size.z))])
-	v.add_child(h)
-	var c := Camera3D.new()
-	c.far = 2000.0
-	c.fov = FOV
-	v.add_child(c)
-	c.look_at_from_position(centre + Vector3(0.5, 0.45, 0.8).normalized(), centre)
-	views.append(v)
-	cams.append(c)
-	hairs.append(h)
+	at.add_child(h)
+	return h
 
 
 func _zoom(px: float) -> void:
@@ -188,6 +208,24 @@ func _run() -> void:
 					sheet.blit_rect(now[i], Rect2i(0, 0, n, n), Vector2i(n * i, n))
 				sheet.save_png("%s_change_%d.png" % [args["out"], f])
 			last = now
+	elif args.has("cut"):
+		var after := int(args["cut"]) if args["cut"] != "" else 8
+		await _frames(after - 1)
+		for leg in 3:
+			_zoom(sizes[sizes.size() - 1] if leg == 1 else sizes[0])
+			for f in 1 if leg == 0 else after:
+				await _frames(1)
+				var im := _shots()
+				var line := "HAIR_CUT %s %d" % [["before", "closer", "away"][leg], f]
+				for i in views.size():
+					line += " | %s: %s strands, %.1f dB" % [lods[i], heads[i].map(func(h): return h.get_drawn_strand_count()), _db(im[0], im[i])]
+				print(line)
+				if args.has("out"):
+					var n := im[0].get_width()
+					var sheet := Image.create(n * im.size(), n, false, Image.FORMAT_RGB8)
+					for i in im.size():
+						sheet.blit_rect(im[i], Rect2i(0, 0, n, n), Vector2i(n * i, 0))
+					sheet.save_png("%s_cut_%02d.png" % [args["out"], maxi(leg - 1, 0) * after + f + mini(leg, 1)])
 	elif args.has("back"):
 		_zoom(sizes[0])
 		await _frames(15)
