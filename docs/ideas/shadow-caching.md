@@ -289,18 +289,23 @@ What the newest sources do about non-cacheable casters:
   must not join a one-sided copy; it did before, and the shadow flickered: bench kinds quad,double, 32 dB): a shadow map keeps the nearest depth in any order, and the layer
   kept the same mesh from joining across faces. The sun gains too: 36.3 -> 12.6 draws a frame in the shadow_cache bench
   (cached, sun turning 0.05 deg a frame, 150 frames), pictures byte-identical.
-- Drawn as before, per face but inside the same pass: MultiMeshes, particles, assembly parts, diced surfaces and
-  meshes whose clusters are culled on the GPU (one cull per face is what keeps their triangles down). Streamed pages
-  keep their own pass per face. Dual paraboloid omnis are not merged.
+- Meshes drawn by their clusters join too. Every copy keeps its own cull job (its transform, its face's planes and its
+  detail), so the triangles drawn are the same. The jobs of a joined draw follow each other and write into one command
+  range with one count: one cull dispatch over copies x clusters, one fill, one indirect draw. A command's first
+  instance is its copy's place in the draw, which leads to its record. This is Nanite's multi-view culling (Karis, SIGGRAPH
+  2021: all shadow views in one chain of dispatches) with our draw per mesh and material instead of one for all.
+- Drawn as before, per face but inside the same pass: MultiMeshes, particles, assembly parts and diced surfaces.
+  Streamed pages keep their own pass per face. Dual paraboloid omnis are not merged.
 - Counters: `BERLENGA_FRAME_CPU_STATS` prints FRAME_CPU_SHADOWS, with the time of listing, sorting, instance data,
   uniform sets and recording, and the passes, elements and draws.
 
-| Same scene, both ways in one launch, cloud, draws not sent to the driver | One pass per face | One pass |
-|---|---|---|
-| Passes a frame | 45 | 9 |
-| Draws a frame | 6,970 | 2,960 |
-| List, sort, instance data, sets, record (ms) | 8.8 | 6.0 |
+| Same scene, cloud, draws not sent to the driver | One pass per face | One pass | Clusters joined too |
+|---|---|---|---|
+| Passes a frame | 45 | 9 | 9 |
+| Draws a frame | 6,970 | 2,960 | 2,430 |
+| List, sort, instance data, sets, record (ms) | 8.8 | 6.0 | 5.0 |
 
+- The first two columns share a launch; the third is a later one of the same scene.
 - The driver's own work per draw is not in that table, so the saving on a real GPU should be larger. Not timed there yet: watch
   the GPU time of the shadow passes too, since the lists no longer go front to back.
 - Memory: the cubes' shared texture grows to what a frame needs, 64 MB at most, and does not shrink.

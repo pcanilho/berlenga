@@ -1551,7 +1551,7 @@ protected:
 			uint32_t flags; // 1: backface cones, 2: against the depth pyramid
 			uint32_t band; // the instance job's LOD band it reads
 			uint32_t counters; // uints into cluster_count_buffer: per cluster, the records it survived in
-			uint32_t cluster_list; // into the list buffer: per cluster, record_count entries (MultiMesh only)
+			uint32_t cluster_list; // into the list buffer: per cluster, record_count entries (MultiMesh only); flag 64: the mesh's place in its draw
 			float lod_threshold; // cluster LOD (step 5c): 0 draws the original geometry only
 			float lod_floor;
 			float lod_eye[4]; // xyz: the main camera, w: the LOD distance multiplier
@@ -1561,6 +1561,7 @@ protected:
 			// Flag 16: its small clusters go to the software rasterizer (docs/ideas/software-raster.md), sized by these.
 			float sw_pixel_scale; // pixels a world unit covers at view depth 1
 			float sw_max_edge; // rendering/gpu_driven/software_raster_max_edge_px
+			// Flag 64: a lone mesh of a joined draw, whose jobs follow each other and share count_slot and command_offset.
 			float lod_light[4]; // MultiMeshCullJobRD::lod_light
 		};
 		static_assert(sizeof(ClusterJob) == 256);
@@ -1570,6 +1571,7 @@ protected:
 		LocalVector<RID> cluster_job_multimesh; // null for a lone mesh
 		LocalVector<RID> cluster_job_table;
 		LocalVector<RID> cluster_job_index_array;
+		LocalVector<uint32_t> cluster_job_group; // jobs of the joined draw it starts (1: its own alone), 0: a later one of a joined draw
 		uint32_t cluster_commands_used = 0; // uints
 		uint32_t cluster_counts_used = 0; // uints after the count slots
 		uint32_t cluster_jobs_dispatched = 0;
@@ -1676,7 +1678,8 @@ protected:
 	uint32_t _mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_job, uint32_t &r_band_skip, bool p_paged = false);
 	bool _mm_clusters_allowed(const GeometryInstanceSurfaceDataCache *p_surface) const;
 	// Step 5: the element's cluster job (1 + index, 0: none), for a mesh with clusters drawn at full detail.
-	bool _mm_cluster_candidate(const GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index) const;
+	bool _mm_cluster_job(const GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_instance_job, MultiMeshCull::ClusterJob &r_job) const;
+	uint32_t _mm_cluster_join(const GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, const MultiMeshCull::ClusterJob *const *p_jobs, uint32_t p_count, uint32_t p_stat_view);
 	uint32_t _mm_cluster_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t p_instance_job, uint32_t p_bands, uint32_t p_band_skip, uint32_t &r_cluster_bands);
 	void _mm_cluster_dispatch(RD::ComputeListID p_list, uint32_t p_from, bool p_occlusion, RID p_occlusion_set, uint32_t p_run);
 	static float _lod_drop_scale(const GeometryInstanceForwardClustered *p_instance);

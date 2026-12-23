@@ -1153,7 +1153,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 						index_array_rd = mm_cull.cluster_job_index_array[k];
 						RD::get_singleton()->draw_list_bind_index_array(draw_list, index_array_rd);
 						prev_index_array_rd = index_array_rd;
-						RD::get_singleton()->draw_list_draw_indexed_indirect_count(draw_list, mm_cull.cluster_command_buffer, cj.command_offset * sizeof(uint32_t), cj.count_slot * sizeof(uint32_t), cj.cluster_count, 5 * sizeof(uint32_t), mm_cull.cluster_count_buffer);
+						RD::get_singleton()->draw_list_draw_indexed_indirect_count(draw_list, mm_cull.cluster_command_buffer, cj.command_offset * sizeof(uint32_t), cj.count_slot * sizeof(uint32_t), cj.cluster_count * mm_cull.cluster_job_group[k], 5 * sizeof(uint32_t), mm_cull.cluster_count_buffer);
 						continue;
 					}
 					if (b > 0 || element_info.cluster_bands > 0) {
@@ -4182,7 +4182,7 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 		for (uint32_t i = 0; i < c.cluster_jobs_dispatched; i++) {
 			const MultiMeshCull::ClusterJob &cj = c.cluster_jobs[i];
 			possible += uint64_t(cj.record_count) * cj.cluster_count;
-			draws += u[cj.count_slot];
+			draws += c.cluster_job_group[i] != 0 ? u[cj.count_slot] : 0;
 			for (uint32_t k = 0; k < cj.cluster_count; k++) {
 				kept += u[cj.counters + k];
 			}
@@ -4194,7 +4194,7 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 		for (uint32_t i = 0; i < c.cluster_jobs_dispatched && i < c.stat_cluster_view.size(); i++) {
 			const MultiMeshCull::ClusterJob &cj = c.cluster_jobs[i];
 			uint64_t tris = 0;
-			for (uint32_t d = 0; d < u[cj.count_slot] && d < cj.cluster_count; d++) {
+			for (uint32_t d = 0; d < u[cj.count_slot] && d < cj.cluster_count * c.cluster_job_group[i]; d++) { // A joined draw's at its first job's view.
 				const uint32_t at = cj.command_offset + d * 5;
 				tris += uint64_t(cmd[at] / 3) * cmd[at + 1];
 			}
@@ -4230,6 +4230,7 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 	c.cluster_job_multimesh.clear();
 	c.cluster_job_table.clear();
 	c.cluster_job_index_array.clear();
+	c.cluster_job_group.clear();
 	c.cluster_commands_used = 0;
 	c.cluster_counts_used = 0;
 	c.cluster_jobs_dispatched = 0;
@@ -5052,70 +5053,52 @@ bool RenderForwardClustered::_mm_clusters_allowed(const GeometryInstanceSurfaceD
 	return nearest_only && (!mm_cull.list_blended || p_surface->in_opaque_list);
 }
 
-// Whether a lone mesh may draw by its clusters in the shadow view set (_mm_cluster_element() may still find no room).
-bool RenderForwardClustered::_mm_cluster_candidate(const GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index) const {
-	if (!mm_cull.view_valid || !mm_cull.cluster_supported || !GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_culling")) {
+// What every cluster job of a surface in the view set holds: the node, the view, the margin and the flags. False: it
+// draws whole. Its place in the buffers is still to be given (_mm_cluster_element(), _mm_cluster_join()).
+bool RenderForwardClustered::_mm_cluster_job(const GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_instance_job, MultiMeshCull::ClusterJob &r_job) const {
+	const MultiMeshCull &c = mm_cull;
+	if (!c.view_valid || !c.cluster_supported || !GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_culling")) {
 		return false;
 	}
-	if (p_surface->owner->mesh_instance.is_valid() || (p_surface->surface_shadow != p_surface->surface && (p_surface->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_SHARED_SHADOW_MATERIAL))) {
-		return false; // As there: its clusters index vertices these passes don't draw.
-	}
-	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
-	RID index_array;
-	RID table;
-	return mesh_storage->mesh_surface_has_cluster_dag(p_surface->surface) || mesh_storage->mesh_surface_get_clusters(p_surface->surface, p_lod_index, index_array, table) > 0;
-}
-
-// Step 5 (docs/ideas/gpu-driven-plants.md): a mesh with clusters (MeshStorage::_mesh_build_clusters()) drawn at full
-// detail is drawn by the clusters that survive the view (frustum, backface cone, depth pyramid), each record x cluster
-// tested in compute and drawn by an indexed indirect draw whose count the GPU writes (Haar and Aaltonen 2015, the
-// cluster pass; Wihlidal 2016). A MultiMesh's records come from its instance job's band 0 list.
-uint32_t RenderForwardClustered::_mm_cluster_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t p_instance_job, uint32_t p_bands, uint32_t p_band_skip, uint32_t &r_cluster_bands) {
-	MultiMeshCull &c = mm_cull;
-	r_cluster_bands = 0;
-	if (!c.view_valid || !c.cluster_supported || !GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_culling")) {
-		return 0;
-	}
 	if (!_mm_clusters_allowed(p_surface)) {
-		return 0;
+		return false;
 	}
 	GeometryInstanceForwardClustered *inst = p_surface->owner;
 	if (inst->mesh_instance.is_valid() || (inst->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) || (p_surface->shader && p_surface->shader->uses_point_size)) {
-		return 0;
+		return false;
 	}
 	const bool multimesh = inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH;
 	if (multimesh && p_instance_job == 0xFFFFFFFF) {
-		return 0;
+		return false;
 	}
 	if (p_surface->owner->assembly & ASSEMBLY_PART_COUNT_MASK) {
-		return 0; // A mesh part under the records draws by its records x part records (_mm_cull_element()).
+		return false; // A mesh part under the records draws by its records x part records (_mm_cull_element()).
 	}
 	if ((p_surface->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) && inst->trail_steps > 1) {
-		return 0; // Instance bones skin the vertices past their clusters' rest bounds and cones: the records draw whole.
+		return false; // Instance bones skin the vertices past their clusters' rest bounds and cones: the records draw whole.
 	}
 	if (multimesh && c.jobs[p_instance_job].views != 0) {
-		return 0; // A multi-view job's lists interleave its views: its records draw whole (single-pass cascades).
+		return false; // A multi-view job's lists interleave its views: its records draw whole (single-pass cascades).
 	}
 	// Shadow passes, and the camera's depth prepass where the material has no vertex() of its own, draw the mesh's
 	// shadow mesh (surface_shadow: a Godot import's merged, position-only copy) with its own vertex buffer. The clusters
 	// index the full mesh's vertices, so they only hold for those passes when both meshes share their vertices.
 	if ((c.view_shadow || c.view_recull) && p_surface->surface_shadow != p_surface->surface && (p_surface->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_SHARED_SHADOW_MATERIAL)) {
-		return 0;
+		return false;
 	}
 	// Shadow-only levels (main's plants: leaves and stems merged to the shadow texel) have their own vertices too.
 	if (c.view_shadow && p_surface->surface_shadow_only && p_surface->surface_shadow_only != p_surface->surface) {
-		return 0;
+		return false;
 	}
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	const bool dag = mesh_storage->mesh_surface_has_cluster_dag(p_surface->surface);
 	if (dag && !GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_lod")) {
-		return 0; // Drawn by its discrete LODs, whole.
+		return false; // Drawn by its discrete LODs, whole.
 	}
-	const uint32_t record_count = multimesh ? c.jobs[p_instance_job].count : 1;
-	const uint32_t bands = dag ? 1 : (multimesh ? p_bands : 1); // The hierarchy covers every LOD in one job.
 
 	// What every band's job shares: the node, the view, the margin and the flags.
-	MultiMeshCull::ClusterJob job = {};
+	MultiMeshCull::ClusterJob &job = r_job;
+	job = {};
 	RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->transform, job.node);
 	for (uint32_t i = 0; i < c.view_plane_count; i++) {
 		job.planes[i][0] = c.view_planes[i].normal.x;
@@ -5145,7 +5128,7 @@ uint32_t RenderForwardClustered::_mm_cluster_element(GeometryInstanceSurfaceData
 	// while they still showed.
 	job.displacement = MAX(0.0f, _mesh_declared_reach(moved_mesh));
 	job.instance_job = multimesh ? p_instance_job : 0xFFFFFFFF;
-	job.record_count = record_count;
+	job.record_count = multimesh ? c.jobs[p_instance_job].count : 1;
 	// A bias over 1 asks for finer detail; 0 draws the original triangles, where the shader makes the shape.
 	job.lod_threshold = !moves || mesh_storage->mesh_surface_cluster_lod_holds(p_surface->surface) ? c.view_dag_threshold / MAX(inst->lod_bias, 1e-4f) : 0.0f;
 	job.lod_floor = c.view_dag_floor;
@@ -5161,6 +5144,25 @@ uint32_t RenderForwardClustered::_mm_cluster_element(GeometryInstanceSurfaceData
 	// materials; the job then also checks each record's transform (unmirrored, near uniform scale).
 	const bool back = p_surface->shader && p_surface->shader->cull_mode == RSE::CULL_MODE_BACK;
 	job.flags = (!moves && back && !c.view_shadow && !inst->mirror ? 1 : 0) | (c.view_occlusion ? 2 : 0) | (c.view_recull && !c.view_occlusion ? 4 : 0);
+	return true;
+}
+
+// Step 5 (docs/ideas/gpu-driven-plants.md): a mesh with clusters (MeshStorage::_mesh_build_clusters()) drawn at full
+// detail is drawn by the clusters that survive the view (frustum, backface cone, depth pyramid), each record x cluster
+// tested in compute and drawn by an indexed indirect draw whose count the GPU writes (Haar and Aaltonen 2015, the
+// cluster pass; Wihlidal 2016). A MultiMesh's records come from its instance job's band 0 list.
+uint32_t RenderForwardClustered::_mm_cluster_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t p_instance_job, uint32_t p_bands, uint32_t p_band_skip, uint32_t &r_cluster_bands) {
+	MultiMeshCull &c = mm_cull;
+	r_cluster_bands = 0;
+	MultiMeshCull::ClusterJob job;
+	if (!_mm_cluster_job(p_surface, p_instance_job, job)) {
+		return 0;
+	}
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	GeometryInstanceForwardClustered *inst = p_surface->owner;
+	const bool multimesh = job.instance_job != 0xFFFFFFFF;
+	const uint32_t record_count = job.record_count;
+	const uint32_t bands = multimesh && !mesh_storage->mesh_surface_has_cluster_dag(p_surface->surface) ? p_bands : 1; // The hierarchy covers every LOD in one job.
 
 	// One job per band from the first, while the band's LOD has clusters (coarser LODs fall under the size first).
 	const uint32_t first_job = c.cluster_jobs.size();
@@ -5217,12 +5219,60 @@ uint32_t RenderForwardClustered::_mm_cluster_element(GeometryInstanceSurfaceData
 		c.cluster_job_multimesh.push_back(multimesh ? inst->data->base : RID());
 		c.cluster_job_table.push_back(table);
 		c.cluster_job_index_array.push_back(index_array);
+		c.cluster_job_group.push_back(1);
 		r_cluster_bands++;
 	}
 	if (r_cluster_bands == 0) {
 		return 0;
 	}
 	c.occlusion_pending = c.occlusion_pending || c.view_occlusion;
+	return first_job + 1;
+}
+
+// Single-pass lamps (docs/ideas/shadow-caching.md): p_count copies of one mesh, each in its own view, culled by one
+// dispatch over copies x clusters into one indirect draw, as Nanite culls an instance for all its shadow views at once
+// (Karis 2021). Copy i's draws carry i as their first instance, by which the vertex stage finds its record. Returns 1 +
+// the first job, 0 when the buffers have no room this frame (drawn whole).
+uint32_t RenderForwardClustered::_mm_cluster_join(const GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, const MultiMeshCull::ClusterJob *const *p_jobs, uint32_t p_count, uint32_t p_stat_view) {
+	MultiMeshCull &c = mm_cull;
+	RID index_array;
+	RID table;
+	const uint32_t cluster_count = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_clusters(p_surface->surface, p_lod_index, index_array, table);
+	if (cluster_count == 0) {
+		return 0;
+	}
+	const uint32_t first_job = c.cluster_jobs.size();
+	const uint64_t counts = uint64_t(cluster_count) * p_count;
+	const uint64_t command_uints = counts * 5;
+	c.cluster_job_needed = uint32_t(MIN(MAX(uint64_t(c.cluster_job_needed), uint64_t(first_job) + c.cluster_job_spill + p_count), uint64_t(UINT32_MAX)));
+	c.cluster_command_needed = uint32_t(MIN(MAX(uint64_t(c.cluster_command_needed), c.cluster_commands_used + c.cluster_command_spill + command_uints), uint64_t(UINT32_MAX)));
+	c.cluster_count_needed = uint32_t(MIN(MAX(uint64_t(c.cluster_count_needed), c.cluster_counts_used + c.cluster_count_spill + counts), uint64_t(UINT32_MAX)));
+	if (first_job + p_count > c.cluster_job_capacity || c.cluster_commands_used + command_uints > c.cluster_command_capacity || c.cluster_counts_used + counts > c.cluster_count_capacity) {
+		c.cluster_count_spill += counts;
+		c.cluster_job_spill += p_count;
+		c.cluster_command_spill += command_uints;
+		return 0; // Grown for the next frame.
+	}
+	for (uint32_t i = 0; i < p_count; i++) {
+		MultiMeshCull::ClusterJob job = *p_jobs[i];
+		job.flags |= 64;
+		job.cluster_count = cluster_count;
+		job.count_slot = first_job;
+		job.command_offset = c.cluster_commands_used;
+		job.counters = c.cluster_job_capacity + c.cluster_counts_used + i * cluster_count;
+		job.cluster_list = i;
+		job.drawn_bits = 0xFFFFFFFF;
+		c.cluster_jobs.push_back(job);
+		c.cluster_job_multimesh.push_back(RID());
+		c.cluster_job_table.push_back(table);
+		c.cluster_job_index_array.push_back(index_array);
+		c.cluster_job_group.push_back(i == 0 ? p_count : 0);
+		if (_mm_cull_stats_enabled() && !c.stat_views.is_empty()) {
+			c.stat_cluster_view.push_back(p_stat_view * 2);
+		}
+	}
+	c.cluster_commands_used += uint32_t(command_uints);
+	c.cluster_counts_used += uint32_t(counts);
 	return first_job + 1;
 }
 
@@ -5484,7 +5534,8 @@ void RenderForwardClustered::_mm_cluster_dispatch(RD::ComputeListID p_list, uint
 	bool bound = false;
 	for (uint32_t i = p_from; i < c.cluster_jobs.size(); i++) {
 		const MultiMeshCull::ClusterJob &cj = c.cluster_jobs[i];
-		if (!wanted(cj.flags)) {
+		const uint32_t group = c.cluster_job_group[i];
+		if (group == 0 || !wanted(cj.flags)) { // 0: in the dispatch of its group's first.
 			continue;
 		}
 		RID set1 = c.dummy_set;
@@ -5503,9 +5554,9 @@ void RenderForwardClustered::_mm_cluster_dispatch(RD::ComputeListID p_list, uint
 		RD::Uniform u(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, c.cluster_job_table[i]);
 		rd->compute_list_bind_uniform_set(p_list, set1, 1);
 		rd->compute_list_bind_uniform_set(p_list, UniformSetCacheRD::get_singleton()->get_cache(shader, 3, u), 3);
-		uint32_t push[8] = { i, 0, p_run, 0, 0, 0, 0, 0 };
+		uint32_t push[8] = { i, group, p_run, 0, 0, 0, group > 1 ? cj.cluster_count : 0, 0 };
 		rd->compute_list_set_push_constant(p_list, push, sizeof(push));
-		rd->compute_list_dispatch_threads(p_list, cj.record_count * cj.cluster_count, 1, 1);
+		rd->compute_list_dispatch_threads(p_list, group * cj.record_count * cj.cluster_count, 1, 1);
 	}
 	if (!bound) {
 		return;
@@ -5516,14 +5567,15 @@ void RenderForwardClustered::_mm_cluster_dispatch(RD::ComputeListID p_list, uint
 	rd->compute_list_bind_uniform_set(p_list, c.frame_set, 0);
 	for (uint32_t i = p_from; i < c.cluster_jobs.size(); i++) {
 		const MultiMeshCull::ClusterJob &cj = c.cluster_jobs[i];
-		if (!wanted(cj.flags)) {
+		const uint32_t group = c.cluster_job_group[i];
+		if (group == 0 || !wanted(cj.flags)) { // 0: in the dispatch of its group's first.
 			continue;
 		}
 		RD::Uniform u(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, c.cluster_job_table[i]);
 		rd->compute_list_bind_uniform_set(p_list, UniformSetCacheRD::get_singleton()->get_cache(fill_shader, 3, u), 3);
-		uint32_t push[8] = { i, 0, 0, 0, 0, 0, 0, 0 };
+		uint32_t push[8] = { i, group, 0, 0, 0, 0, group > 1 ? cj.cluster_count : 0, 0 };
 		rd->compute_list_set_push_constant(p_list, push, sizeof(push));
-		rd->compute_list_dispatch_threads(p_list, cj.cluster_count, 1, 1);
+		rd->compute_list_dispatch_threads(p_list, group * cj.cluster_count, 1, 1);
 	}
 }
 
@@ -8423,14 +8475,16 @@ void RenderForwardClustered::_render_shadow_append_lamps(const ShadowViewPending
 	memset(data.ptr(), 0, SHADOW_VIEWS_HEADER);
 	float *rects = reinterpret_cast<float *>(data.ptr() + SHADOW_VIEWS_RECTS);
 
+	constexpr uint64_t CLUSTERED = UINT64_MAX;
 	// A plain surface in one face. Equal keys draw alike (as _fill_instance_data() joins neighbours), whatever the face.
 	struct LampElement {
 		uint64_t key2;
 		uint64_t key1;
-		uint64_t skin; // A mesh of its own (skinned, blended): only its own copies join.
+		uint64_t skin; // A mesh of its own (skinned, blended): only its own copies join. CLUSTERED: drawn by its clusters.
 		uint64_t material; // The key may hold another material's id (a colour material's).
 		GeometryInstanceSurfaceDataCache *surface;
 		uint32_t record;
+		uint32_t cluster_job; // Of cluster_templates, for a clustered one.
 		bool mirror;
 		_FORCE_INLINE_ bool operator<(const LampElement &p_other) const {
 			if (key2 != p_other.key2) {
@@ -8456,11 +8510,14 @@ void RenderForwardClustered::_render_shadow_append_lamps(const ShadowViewPending
 	thread_local LocalVector<GeometryInstanceSurfaceDataCache *> objects; // Whose data the pass writes, in order.
 	thread_local LocalVector<uint32_t> object_flags; // Theirs, in the face they were first listed for.
 	thread_local LocalVector<uint32_t> records; // Per element: its object's data, and its face in the top 8 bits.
+	thread_local LocalVector<MultiMeshCull::ClusterJob> cluster_templates; // Of the elements drawn by their clusters, without a place yet.
+	thread_local LocalVector<const MultiMeshCull::ClusterJob *> cluster_group;
 	thread_local LocalVector<uint32_t> own_pages; // Faces with surfaces drawn from streamed pages, in passes of their own.
 	plain.clear();
 	objects.clear();
 	object_flags.clear();
 	records.clear();
+	cluster_templates.clear();
 	own_pages.clear();
 	const uint64_t stamp = ++shadow_object_stamp;
 
@@ -8513,8 +8570,8 @@ void RenderForwardClustered::_render_shadow_append_lamps(const ShadowViewPending
 		if (page_raster) {
 			_pages_set_view(view.projection, view.transform, float(view.rect.size.y), MAX(view.projection.get_z_near(), 0.001f), scene_data.main_cam_transform.origin);
 		}
-		// The plain ones join the merged list. The others (MultiMeshes and their cull jobs, meshes drawn by their clusters,
-		// diced surfaces) hold data of this face alone, and stay in the render list.
+		// The plain ones join the merged list. The others (MultiMeshes and their cull jobs, assembly parts, diced surfaces)
+		// hold data of this face alone, and stay in the render list.
 		uint32_t view_to = view_from;
 		bool has_pages = false;
 		for (uint32_t i = view_from; i < rl.elements.size(); i++) {
@@ -8524,7 +8581,7 @@ void RenderForwardClustered::_render_shadow_append_lamps(const ShadowViewPending
 				has_pages = true;
 				continue;
 			}
-			if ((inst->base_flags & (INSTANCE_DATA_FLAG_MULTIMESH | INSTANCE_DATA_FLAG_PARTICLES)) || (inst->assembly & ASSEMBLY_PART_COUNT_MASK) || inst->instance_count != 1 || surface->is_raster_diced() || surface->has_raster_dice_copies() || _mm_cluster_candidate(surface, surface->sort.lod_index)) {
+			if ((inst->base_flags & (INSTANCE_DATA_FLAG_MULTIMESH | INSTANCE_DATA_FLAG_PARTICLES)) || (inst->assembly & ASSEMBLY_PART_COUNT_MASK) || inst->instance_count != 1 || surface->is_raster_diced() || surface->has_raster_dice_copies()) {
 				rl.elements[view_to++] = surface;
 				continue;
 			}
@@ -8535,7 +8592,24 @@ void RenderForwardClustered::_render_shadow_append_lamps(const ShadowViewPending
 				object_flags.push_back(inst->flags_cache);
 				mesh_storage->mesh_surface_use_buffers(surface->surface);
 			}
-			plain.push_back({ surface->sort.sort_key2, surface->sort.sort_key1, inst->mesh_instance.get_id(), uint64_t(uintptr_t(surface->material)), surface, (v << 24) | surface->shadow_object, inst->mirror });
+			// A mesh with clusters is culled by them in each face; its copies in other faces still share its draw.
+			uint64_t skin = inst->mesh_instance.get_id();
+			uint64_t key1 = surface->sort.sort_key1;
+			const uint32_t cluster_job = cluster_templates.size();
+			RID index_array;
+			RID table;
+			if (inst->mesh_instance.is_null() && mesh_storage->mesh_surface_get_clusters(surface->surface, surface->sort.lod_index, index_array, table) > 0) {
+				cluster_templates.resize(cluster_job + 1);
+				if (_mm_cluster_job(surface, 0xFFFFFFFF, cluster_templates[cluster_job])) {
+					skin = CLUSTERED;
+					if (mesh_storage->mesh_surface_has_cluster_dag(surface->surface)) {
+						key1 &= ~uint64_t(0xFF); // sort.lod_index: the hierarchy picks its detail per view and cluster.
+					}
+				} else {
+					cluster_templates.resize(cluster_job);
+				}
+			}
+			plain.push_back({ surface->sort.sort_key2, key1, skin, uint64_t(uintptr_t(surface->material)), surface, (v << 24) | surface->shadow_object, cluster_job, inst->mirror });
 		}
 		rl.elements.resize(view_to);
 		if (page_raster) {
@@ -8593,6 +8667,33 @@ void RenderForwardClustered::_render_shadow_append_lamps(const ShadowViewPending
 			records[records_from + i] = element.record + plain_from;
 		}
 		draws++;
+		// Joined copies drawn by their clusters: one cull and one indirect draw for all of them, as many as a dispatch holds.
+		for (uint32_t i = 0; i < plain.size() && !cluster_templates.is_empty();) {
+			const uint32_t joined = rl.element_info[plain_from + i].repeat;
+			if (plain[i].skin != CLUSTERED) {
+				i += joined;
+				continue;
+			}
+			GeometryInstanceSurfaceDataCache *surface = plain[i].surface;
+			const uint32_t lod_index = rl.element_info[plain_from + i].lod_index;
+			RID index_array;
+			RID table;
+			const uint32_t clusters = MAX(1u, mesh_storage->mesh_surface_get_clusters(surface->surface, lod_index, index_array, table));
+			const uint32_t count = MIN(joined, MAX(1u, (1u << 22) / clusters));
+			cluster_group.clear();
+			for (uint32_t j = i; j < i + count; j++) {
+				cluster_group.push_back(&cluster_templates[plain[j].cluster_job]);
+			}
+			const uint32_t cluster_job = _mm_cluster_join(surface, lod_index, cluster_group.ptr(), count, mm_cull.stat_views.is_empty() ? 0 : mm_cull.stat_views.size() - p_count + (plain[i].record >> 24));
+			for (uint32_t j = i; j < i + count; j++) {
+				RenderElementInfo &element_info = rl.element_info[plain_from + j];
+				element_info.repeat = i + count - j;
+				element_info.cluster_job = cluster_job;
+				element_info.cluster_bands = cluster_job != 0 ? 1 : 0;
+			}
+			draws += count < joined ? 1 : 0;
+			i += count;
+		}
 	}
 	if (info) {
 		info[RSE::VIEWPORT_RENDER_INFO_OBJECTS_IN_FRAME] += plain.size();
