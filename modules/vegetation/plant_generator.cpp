@@ -7942,11 +7942,11 @@ struct MakeSetJob {
 // a later launch loads the same meshes, textures and species instead of growing them again. A set is stored as a
 // binary resource file (the engine's own .res: shared sub-resources once, images and mesh arrays as raw bytes), its
 // bytes kept by the cache, compressed. Bump the stage name when what a set holds changes shape without a rebuild.
-const char *SET_STAGE = "plant_sets_v17"; // v17: plant levels keep their cover (width-keeping stems, forest-followups-dx12-hpg-mlas.md proposal 1); v16: ray cards between the shoots and the planes (mega-geometry-forest.md step 5d); v15: ray planes two-sided with the crown's own shade, crown tone from shader defaults (v13 on that branch); v14: tree rigs carry RIG_ATTACH (branches ride their parent's bend as far as the fork); v13 taken by a branch; v12: rigged trees carry tree_bone_reach (TreeWind3D motion bounds); v11: bamboo twigs as instanced parts by default; v10: part MultiMeshes keep rt_merged (MultiMesh.rt_merged); v9: tree far meshes as instanced shoots, thinned with distance; v8: part shaders read ASSEMBLY_MATRIX (mesh parts under MultiMesh records); v7: tree far meshes carry the shoots' part materials (trees.md 9j); v6: tree shaders keyed for sharing, TreeGenerator stands (v5: mesh stats metadata; v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
+const char *SET_STAGE = "plant_sets_v18"; // v18: bamboo twig parts read their owner record's instance state; v17: plant levels keep their cover (width-keeping stems, forest-followups-dx12-hpg-mlas.md proposal 1); v16: ray cards between the shoots and the planes (mega-geometry-forest.md step 5d); v15: ray planes two-sided with the crown's own shade, crown tone from shader defaults (v13 on that branch); v14: tree rigs carry RIG_ATTACH (branches ride their parent's bend as far as the fork); v13 taken by a branch; v12: rigged trees carry tree_bone_reach (TreeWind3D motion bounds); v11: bamboo twigs as instanced parts by default; v10: part MultiMeshes keep rt_merged (MultiMesh.rt_merged); v9: tree far meshes as instanced shoots, thinned with distance; v8: part shaders read ASSEMBLY_MATRIX (mesh parts under MultiMesh records); v7: tree far meshes carry the shoots' part materials (trees.md 9j); v6: tree shaders keyed for sharing, TreeGenerator stands (v5: mesh stats metadata; v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
 // One generator's variants (generate_variants called on its own, as scenes and benches build their species), keyed by
 // the generator's stored properties and the count (docs/ideas/scene-cache.md). Not inside a set job: the set is the
 // piece there.
-const char *VARIANTS_STAGE = "plant_variants_v14"; // v14: plant levels keep their cover; v13: ray cards; v12: ray planes two-sided with the crown's own shade (v10 on that branch); v11: tree rigs carry RIG_ATTACH; v10 taken by a branch; v9: rigged trees carry tree_bone_reach; v8: bamboo twigs as instanced parts by default; v7: part MultiMeshes keep rt_merged; v6: tree far meshes as instanced shoots; v5: part shaders read ASSEMBLY_MATRIX; v4: mesh stats metadata (v3: stored tree sources; v2: shadow texel levels).
+const char *VARIANTS_STAGE = "plant_variants_v15"; // v15: bamboo twig parts read their owner record's instance state; v14: plant levels keep their cover; v13: ray cards; v12: ray planes two-sided with the crown's own shade (v10 on that branch); v11: tree rigs carry RIG_ATTACH; v10 taken by a branch; v9: rigged trees carry tree_bone_reach; v8: bamboo twigs as instanced parts by default; v7: part MultiMeshes keep rt_merged; v6: tree far meshes as instanced shoots; v5: part shaders read ASSEMBLY_MATRIX; v4: mesh stats metadata (v3: stored tree sources; v2: shadow texel levels).
 thread_local bool in_set_job = false;
 BinaryMutex set_save_mutex; // The saver names shared sub-resources (the plant shaders) as it writes: one at a time.
 
@@ -8754,10 +8754,14 @@ void vertex() {
 	mat4 part_m = inverse(PLANT_M) * MODEL_MATRIX;
 	vec4 PLANT_C = ASSEMBLY_CUSTOM;
 	vec4 PLANT_CUSTOM0 = vec4((part_m * vec4(CUSTOM0.xyz, 1.0)).xyz, CUSTOM0.w);
-	// A part's record sits at the part, not at the plant's root, so what instance_state() worked out at its
-	// MODEL_MATRIX is not the plant's: a part works its per-plant values out here.
-	bool st = false;
-	bool prev_st = false;
+	// Per-plant values (wind at the plant, ground, snow, fire): the owner's. A part under MultiMesh records reads the
+	// instance state of its owner record (INSTANCE_INDEX there is the record; set 2 holds the owner MultiMesh's states,
+	// written once per plant by the owner's own materials, which share this shader's instance_state() and uniforms).
+	// Elsewhere (a part of a lone mesh, a record no pass gathered this frame, the path tracer) it is not valid and
+	// plant_pose() works the values out per vertex. Per-plant work once per plant, not once per part vertex (as
+	// Unreal's per-instance data and Nanite Assemblies' part transforms composed before the vertex stage).
+	bool st = INSTANCE_STATE_VALID;
+	bool prev_st = INSTANCE_STATE_PREVIOUS_VALID;
 	vec3 rest_v = (part_m * vec4(VERTEX, 1.0)).xyz;
 	vec3 rest_n = normalize(mat3(part_m) * NORMAL);
 #else
@@ -8795,7 +8799,10 @@ void vertex() {
 		v_world = (PLANT_M * vec4(pose, 1.0)).xyz;
 		v_geo_n = normalize(mat3(PLANT_M) * n);
 #ifdef PLANT_PARTS
-		mat4 part_inv = inverse(part_m);
+		// The part record is a rotation times a uniform scale (its thinning's growth) and a move
+		// (PlantGenerator::_assemble_with_parts), so its inverse is the transpose over the squared scale.
+		mat3 part_rt = transpose(mat3(part_m)) / dot(part_m[0].xyz, part_m[0].xyz);
+		mat4 part_inv = mat4(vec4(part_rt[0], 0.0), vec4(part_rt[1], 0.0), vec4(part_rt[2], 0.0), vec4(-(part_rt * part_m[3].xyz), 1.0));
 		VERTEX = (part_inv * vec4(pose, 1.0)).xyz;
 		NORMAL = normalize(mat3(part_inv) * n);
 #else

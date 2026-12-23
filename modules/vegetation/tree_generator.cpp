@@ -25048,9 +25048,10 @@ vec3 plant_wind(vec3 wp, float h) {
 		// Leaf flutter (TreeGenerator::_flutter_material).
 		vec3 fw = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 		float fh = max(fw.y - tree_root.y, 1.0);
-		// The wind's speed once per tree per frame (instance_state() below), else worked out here. A shoot's record
-		// sits at the shoot, not the tree's foot, so instance_state() would sample the wind at the wrong heights.
-		float fs = (INSTANCE_STATE_VALID && shoot_parts < 0.5) ? tree_wind_speed(INSTANCE_STATE_0, fh) : length(plant_wind(fw, fh));
+		// The wind's speed once per tree per frame (instance_state() below), else worked out here. A shoot under
+		// MultiMesh records reads its owner record's state (INSTANCE_INDEX is the record there, and the draw binds the
+		// owner MultiMesh's states, sampled at the tree's foot), so shoots take it too; a lone mesh's shoots work it out.
+		float fs = INSTANCE_STATE_VALID ? tree_wind_speed(INSTANCE_STATE_0, fh) : length(plant_wind(fw, fh));
 		// Measured leaf flutter (trees.md 8i): leaves start to flutter at about 1.4 to 4 m/s (Tadrist et al. 2015, 2018)
 		// and flutter at 6 to 14 Hz, small leaves fastest (frequency scales as the inverse of the blade's length at a
 		// given wind, de Langre 2008); each leaf its own rate within about 15 per cent.
