@@ -2574,6 +2574,8 @@ void MeshStorage::mesh_set_cluster_lod(RID p_mesh, bool p_enable) {
 		const bool from_queue = queued != nullptr;
 		const RenderingServerTypes::SurfaceData data = from_queue ? queued->data : RenderingServerTypes::SurfaceData();
 		_surface_free_clusters(*s, true);
+		// The path tracer may hold levels of it, over index buffers that just went.
+		s->rt_invalidation_counter = _next_rt_invalidation_counter();
 		if (from_queue) {
 			_surface_start_cluster_build(mesh, s, p_mesh, i, data, false, true);
 		} else {
@@ -2599,6 +2601,8 @@ void MeshStorage::mesh_set_cluster_foliage(RID p_mesh, bool p_enable) {
 			memdelete(s->cluster_pages);
 			s->cluster_pages = nullptr;
 			_surface_drop_streaming(*s);
+			// The path tracer may hold levels traced from those pages.
+			s->rt_invalidation_counter = _next_rt_invalidation_counter();
 		}
 		for (ClusterBuild *build : cluster_builds) {
 			if (s->cluster_pages_build && build->id == s->cluster_pages_build) {
