@@ -133,6 +133,13 @@ colours mean other things) stay merged, which keeps their look exactly.
    | sun behind the tree | 1 | 1.60 to 1.82 | 0.65 to 0.78 | 0.18 to 0.56 |
    With the sun behind the tree the crown is nearly black either way (a tenth of the light it has with the sun in
    front); what is missing is the needles' glint at grazing angles, which four coefficients cannot hold.
+   A birch the same way (its near leaves turned the right way first, trees.md 8p), green light of the 12 suns: path traced
+   1, mesh 0.84, impostor before 0.62, now 0.96; sun behind the camera 0.90 to 0.91, 60 degrees aside 0.97 to 1.07,
+   behind the tree 0.86 to 0.98. Red over green with the sun behind the camera, 60 and 120 degrees aside: path traced
+   0.57, 0.50, 0.39, mesh 0.60, 0.53, 0.42, impostor 0.58, 0.54, 0.42 (with the shade back but a plain mean colour 0.66, 0.63, 0.55). It took three things
+   more: the crown's shade that instanced shoots carry in their records' custom data (flattening dropped it), each
+   texel's colour weighed by the light its samples get (white limbs stand in the shade of green leaves), and the colour
+   of the light let through (`back_tint`), of which the atlas holds only the amount.
    Two faults showed on the way. Needle sprays cut by an alpha hash were baked as whole cards (the bake knew only the
    alpha scissor), 14% too much cover; each overlapping card now also takes its own dither. And in `fragment()`
    `MODEL_MATRIX` is the node's, not the MultiMesh copy's, so every turned or scaled copy took its normals, its depth

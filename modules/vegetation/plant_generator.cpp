@@ -12114,6 +12114,10 @@ Ref<ArrayMesh> PlantGenerator::flatten_parts_sampled(const Ref<Mesh> &p_mesh, in
 			const Ref<ShaderMaterial> part_mat = pm->surface_get_material(si);
 			const int part_key = part_mat.is_valid() && part_mat->get_shader().is_valid() ? int(part_mat->get_shader()->get_meta(SNAME("_plant_shader_key"), -1)) : -1;
 			const bool plant = part_key == 3 || part_key == 4; // the plant shader's parts variant
+			// A tree's or shrub's shoots (TreeGenerator's leaf shader, shoot_parts): the record's custom data holds the
+			// crown's shade there (w, CUSTOM0.r on grown leaves) and the way the shoot leans its leaves' normals out (rgb).
+			const Variant shoot_v = part_mat.is_valid() ? part_mat->get_shader_parameter(SNAME("shoot_parts")) : Variant();
+			const bool shoot = !has_c0 && mm->is_using_custom_data() && shoot_v.get_type() == Variant::FLOAT && float(shoot_v) > 0.5f;
 			PackedFloat32Array c0;
 			PackedVector3Array v, n;
 			PackedVector2Array uv, uv2;
@@ -12124,9 +12128,21 @@ Ref<ArrayMesh> PlantGenerator::flatten_parts_sampled(const Ref<Mesh> &p_mesh, in
 				Transform3D t(b[0], b[1], b[2], b[4], b[5], b[6], b[8], b[9], b[10], b[3], b[7], b[11]);
 				t.basis *= grow;
 				const int first = v.size();
+				const Vector3 lean = shoot ? Vector3(b[stride - 4], b[stride - 3], b[stride - 2]) : Vector3();
 				for (int q = 0; q < pv.size(); q++) {
 					v.push_back(t.xform(pv[q]));
-					n.push_back(q < pn.size() ? t.basis.xform(pn[q]).normalized() : Vector3(0, 1, 0));
+					Vector3 local = q < pn.size() ? pn[q] : Vector3(0, 1, 0);
+					if (lean.length_squared() > 0.25f) {
+						const Vector3 out_n = lean.normalized();
+						local = local.lerp(local.dot(out_n) < 0.0f ? -out_n : out_n, 0.55f);
+					}
+					n.push_back(q < pn.size() ? t.basis.xform(local).normalized() : local);
+				}
+				for (int q = 0; shoot && q < pv.size(); q++) {
+					c0.push_back(b[stride - 1]);
+					c0.push_back(0.0f);
+					c0.push_back(0.0f);
+					c0.push_back(0.0f);
 				}
 				for (int q = 0; has_c0 && q < pv.size(); q++) {
 					const Vector3 pivot = t.xform(Vector3(pc0[q * 4], pc0[q * 4 + 1], pc0[q * 4 + 2]));
@@ -12168,10 +12184,11 @@ Ref<ArrayMesh> PlantGenerator::flatten_parts_sampled(const Ref<Mesh> &p_mesh, in
 				arr[Mesh::ARRAY_COLOR] = c;
 			}
 			arr[Mesh::ARRAY_INDEX] = ix;
-			if (has_c0) {
+			const bool out_c0 = has_c0 || shoot;
+			if (out_c0) {
 				arr[Mesh::ARRAY_CUSTOM0] = c0;
 			}
-			out->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arr, Array(), Dictionary(), has_c0 ? uint64_t(Mesh::ARRAY_CUSTOM_RGBA_FLOAT) << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT : 0);
+			out->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arr, Array(), Dictionary(), out_c0 ? uint64_t(Mesh::ARRAY_CUSTOM_RGBA_FLOAT) << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT : 0);
 			if (r_arrays) {
 				r_arrays->push_back(arr);
 			}
