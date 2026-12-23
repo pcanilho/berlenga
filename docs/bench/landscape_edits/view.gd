@@ -3,7 +3,7 @@
 # Prints the VT pages baked over 120 frames with nothing changing and over the 120 after the edit (--edit-off=150 puts
 # the crater off the view's own pages: only the pages over it rebake).
 # xvfb-run -a godot --path docs/bench/landscape_edits --rendering-driver vulkan --script view.gd -- --out=DIR
-#     [--raster | --both] [--snow=MM] [--spp=4] [--radius=5] [--plain] [--uplift=0.3] [--up=2.5 --back=3] [--lset=prop:value,...] [--mset=prop:value,...] [--edit-off=DX] [--scans=DIR] [--sea=y] [--only-after] [--vt-frames=300] [--exposure=1] [--grass] [--scale=0.75] [--mirror] [--sun=X:Y:Z] [--time=20] [--sun-turn=6 --sun-step=0.2] [--move=8] [--leave]
+#     [--raster | --both] [--snow=MM] [--spp=4] [--radius=5] [--plain] [--uplift=0.3] [--up=2.5 --back=3] [--lset=prop:value,...] [--mset=prop:value,...] [--edit-off=DX] [--scans=DIR] [--sea=y] [--only-after] [--vt-frames=300] [--exposure=1] [--grass] [--scale=0.75] [--mirror] [--sun=X:Y:Z] [--time=20] [--sun-turn=6 --sun-step=0.2] [--move=8] [--leave] [--page-shader-ab]
 # (size: the engine's --resolution 960x540 before --script)
 extends SceneTree
 
@@ -235,6 +235,20 @@ func _initialize() -> void:
 		get_root().get_texture().get_image().save_png("%s/sun_moving_%s.png" % [out, tag])
 		await _settle("sun still")
 		get_root().get_texture().get_image().save_png("%s/sun_still_%s.png" % [out, tag])
+	# --page-shader-ab: the still view's GPU time with the page shader on and off by turns, in one launch.
+	if args.has("page-shader-ab"):
+		var rid := get_root().get_viewport_rid()
+		RenderingServer.viewport_set_measure_render_time(rid, true)
+		for turn in 6:
+			ProjectSettings.set_setting("rendering/terrain/virtual_texture/page_shader", turn % 2 == 0)
+			for i in 24: # reports settle, then the timings are the new shader's
+				await RenderingServer.frame_post_draw
+			var times: Array[float] = []
+			for i in 10:
+				await RenderingServer.frame_post_draw
+				times.append(RenderingServer.viewport_get_measured_render_time_gpu(rid))
+			times.sort()
+			print("PAGE_SHADER_AB %s draws=%d median=%.1f min=%.1f ms" % ["on" if turn % 2 == 0 else "off", land.get_stats()["page_shader_draws"], times[5], times[0]])
 	# --time=N: the still view's GPU time over N frames, for A/Bs of the ground's shader (--mset).
 	if args.has("time"):
 		var vp := get_root().get_viewport_rid()

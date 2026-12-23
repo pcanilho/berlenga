@@ -509,6 +509,11 @@ test); a stencil mark for it (a stencil written after a discard gives up the ear
 Settings: `rendering/terrain/virtual_texture/page_shader` (on); `raster_pages_only_test` puts all ground in view on it, the
 most it can save. `get_stats()["page_shader_draws"]` counts the draws on it.
 
+Timed on lavapipe, on and off by turns in one launch (`landscape_edits --page-shader-ab`): 156 to 168 ms on (without its
+first turn, 193 ms), 157 to 160 ms off: no gain there. The "272 to 171 ms" in the commit that added it came from two
+launches sharing the CPU. The page shader is for the 4090's "No Instructions" stall ("The ground shader's size", below),
+which a software renderer does not have: shots 7 to 9 of the PC job decide.
+
 ### Cheaper terrain hits for path-traced bounces (8 Dec)
 
 Ask (coordinator, from the register survey docs/ideas/pt-register-survey.md on the inline-shadow branch): the
