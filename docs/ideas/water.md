@@ -2585,6 +2585,22 @@ orthographic light-space projection like a shadow map, so any receiver can look 
   a square grid.
 - Only the first ocean cascade and the ripples shape the map (longer cascades barely focus at a few metres).
 
+**Drawn only where it is seen (23 Dec 2026).** On a 4090 the maps of a sea and its lakes took 1.5 to 2.1 ms a frame in a
+valley view that shows none of that water. The principle is Unreal's virtual shadow maps': the pixels of the depth
+buffer say what has to be drawn. HDRP's manual (17.2) says nothing on skipping hidden caustics, and no newer talk or
+shipped game on it was found.
+- `RendererRD::VisibleDraws` (Forward+): after the opaque pass, a compute pass tests every pixel's segment from the near
+  plane to the opaque depth against a box round the water each map lights, and writes the map's indirect draw
+  arguments, empty when no pixel sees into the box. The test and the draw are in the frame that reads the map, so there
+  is no readback and no stale map.
+- The box is the map's grid (or the simulated square, if the water ends there) plus the sideways shift of the view and
+  the sun down to 8 reference depths, where the pattern has faded.
+- A map already drawn since the last step is not drawn again for the next view or frame.
+- `get_caustics_texture()` hands the map to others, so from then on it is drawn every step. The Mobile renderer also
+  draws it every step.
+- Bench `docs/bench/water_visible`: a pool behind a wall draws nothing, and the first frame past the wall is the same,
+  bit for bit, as with the map drawn every step (also with 4x MSAA and at scale 0.67).
+
 ## Live water on terrain (15 Nov, FluidNinja parity step 3, research)
 
 Paulo's ask: water that flows, fills and floods over the ground as FluidNinja LIVE 2 and Fluid Flux

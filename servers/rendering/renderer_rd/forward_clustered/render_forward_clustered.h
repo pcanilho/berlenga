@@ -39,6 +39,7 @@
 #include "servers/rendering/renderer_rd/effects/screen_space_shadows.h"
 #include "servers/rendering/renderer_rd/effects/ss_effects.h"
 #include "servers/rendering/renderer_rd/effects/taa.h"
+#include "servers/rendering/renderer_rd/effects/visible_draws.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing.h"
 #include "servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.h"
@@ -1123,6 +1124,7 @@ protected:
 	RendererRD::FSR2Effect *fsr2_effect = nullptr;
 	RendererRD::DLSSEffect *dlss_effect = nullptr;
 	RendererRD::SSEffects *ss_effects = nullptr;
+	RendererRD::VisibleDraws *visible_draws = nullptr;
 	// Screen-space sun shadows (Bend Studio): made on first use; the frame they were last written for this viewport.
 	RendererRD::ScreenSpaceShadows *screen_space_shadows = nullptr;
 	static bool _screen_space_shadows_enabled();

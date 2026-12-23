@@ -6929,6 +6929,15 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		}
 	}
 
+	if (visible_draws->has_requests(render_scenario)) {
+		// Textures the transparent surfaces read, drawn when this view sees them. Several views, a probe or a
+		// multisampled depth that nothing resolved: what is in the view counts as seen.
+		const bool depth_resolved = !use_msaa || scene_state.used_depth_texture || scene_state.used_normal_texture || using_separate_specular || ce_needs_normal_roughness || ce_pre_transparent_resolved_depth;
+		const bool test_depth = depth_resolved && !is_reflection_probe && rb_data.is_valid() && rb->get_view_count() == 1;
+		const RenderSceneDataRD *sd = p_render_data->scene_data;
+		visible_draws->process(render_scenario, sd->cam_transform, sd->cam_projection, sd->get_cam_projection(), test_depth ? rb->get_depth_texture() : RID(), p_render_data->render_region != Rect2i() ? p_render_data->render_region : Rect2i(Point2i(), rb->get_internal_size()));
+	}
+
 	{
 		if (using_separate_specular) {
 			// Our specular will be combined back in (and effects, subsurface scattering and/or ssr applied),
@@ -11069,6 +11078,7 @@ RenderForwardClustered::RenderForwardClustered() {
 	fsr2_effect = memnew(RendererRD::FSR2Effect);
 	dlss_effect = memnew(RendererRD::DLSSEffect);
 	ss_effects = memnew(RendererRD::SSEffects);
+	visible_draws = memnew(RendererRD::VisibleDraws);
 	motion_vectors_store = memnew(RendererRD::MotionVectorsStore);
 #ifdef METAL_MFXTEMPORAL_ENABLED
 	mfx_temporal_effect = memnew(RendererRD::MFXTemporalEffect);
@@ -11136,6 +11146,11 @@ RenderForwardClustered::~RenderForwardClustered() {
 	if (cloud_sky_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(cloud_sky_buffer);
 		cloud_sky_buffer = RID();
+	}
+
+	if (visible_draws != nullptr) {
+		memdelete(visible_draws);
+		visible_draws = nullptr;
 	}
 
 	if (ss_effects != nullptr) {
