@@ -2352,11 +2352,13 @@ private:
 		uint32_t blas[2 * MM_RECORD_LEVELS] = {}; // Per level, the BLAS address words as a record holds them.
 		float switches[MM_RECORD_LEVELS] = {};
 		float cull_tan = 0.0f;
+		uint32_t first_group = 0; // Of the pass's one dispatch; both from _write_mm_records().
+		uint32_t mm_address[2] = {}; // Device address of its MultiMesh's record buffer.
 		// Partitioned records: its partition (RD::acceleration_structure_tlas_place_gpu_records()); global by default.
 		uint32_t partition = UINT32_MAX;
-		uint32_t pad[2] = {};
+		uint32_t pad[3] = {};
 	};
-	static_assert(sizeof(MMRecordJob) == 272, "Must match Job in multimesh_tlas_records.glsl.");
+	static_assert(sizeof(MMRecordJob) == 288, "Must match Job in multimesh_tlas_records.glsl.");
 	struct MMRecordView {
 		float planes[16] = {}; // Cull band side planes, trace space: normal, distance.
 		float cull_eye[4] = {}; // Cull band camera, trace space; w: RT_CULL_BAND_MOVE.

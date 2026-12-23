@@ -9771,10 +9771,19 @@ void RenderingDevice::swap_buffers(bool p_present) {
 	}
 
 	GodotProfileZoneGroupedFirst(_profile_zone, "_end_frame");
+	if (is_main_instance) {
+		FrameCpuStats::pass("(RD graph compile and record)");
+	}
 	_end_frame();
 
 	GodotProfileZoneGrouped(_profile_zone, "_execute_frame");
+	if (is_main_instance) {
+		FrameCpuStats::pass("(RD submit and present)");
+	}
 	_execute_frame(p_present);
+	if (is_main_instance) {
+		FrameCpuStats::pass("(RD next frame: pacing wait, frees)");
+	}
 
 	// Advance to the next frame and begin recording again.
 	frame = (frame + 1) % frames.size();
@@ -9782,6 +9791,9 @@ void RenderingDevice::swap_buffers(bool p_present) {
 
 	GodotProfileZoneGrouped(_profile_zone, "_begin_frame");
 	_begin_frame(true);
+	if (is_main_instance) {
+		FrameCpuStats::pass(String());
+	}
 }
 
 void RenderingDevice::submit() {
