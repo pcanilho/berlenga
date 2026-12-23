@@ -7468,6 +7468,7 @@ void RenderForwardClustered::_render_shadow_append(RID p_framebuffer, const Page
 	scene_data.shadow_pass = true;
 	scene_data.dice_spacing_per_metre = raster_dice_spacing_per_metre;
 	scene_data.dice_spacing = raster_dice_spacing;
+	memcpy(scene_data.dice_fade, raster_dice_fade, sizeof(raster_dice_fade));
 
 	RenderDataRD render_data;
 	render_data.scene_data = &scene_data;
@@ -7674,6 +7675,7 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 			r_data.shadow_pass = true;
 			r_data.dice_spacing_per_metre = raster_dice_spacing_per_metre;
 			r_data.dice_spacing = raster_dice_spacing;
+			memcpy(r_data.dice_fade, raster_dice_fade, sizeof(raster_dice_fade));
 		};
 		RenderSceneDataRD &scene_data = scene_datas[v];
 		fill_scene_data(scene_data, view.projection);

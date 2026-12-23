@@ -18,6 +18,11 @@ struct RTCaptureDraw {
 	float dice_spacing; // Added (orthographic views).
 	uint skip_first; // Drawn records collapsed to dead_position (diced on their own), in rt_capture_record_lists.
 	uint skip_count;
+	// displacement_fade()'s scale and bias, and the metres a pixel spans: per metre of distance and flat. Scale 0: none.
+	float fade_scale;
+	float fade_bias;
+	float pixel_per_metre;
+	float pixel;
 	uint pad0;
 };
 
@@ -142,6 +147,12 @@ void rt_capture_store_block(RTCaptureDraw p_draw, uint p_idx, uint p_position_of
 float rt_capture_displacement_spacing(float p_distance) {
 	RTCaptureDraw draw = rt_capture_params.data[draw_call.instance_index];
 	return draw.dice_spacing_per_metre * p_distance + draw.dice_spacing;
+}
+
+// The share of a displacement of at most p_bound metres kept at p_distance from the camera (displacement_fade()).
+float rt_capture_displacement_fade(float p_bound, float p_distance) {
+	RTCaptureDraw draw = rt_capture_params.data[draw_call.instance_index];
+	return displacement_fade(p_bound, p_distance, vec2(draw.pixel_per_metre, draw.pixel), vec2(draw.fade_scale, draw.fade_bias));
 }
 
 // p_culled is set for instances the particle system hid with a non-finite transform. Their points collapse to

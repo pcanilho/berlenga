@@ -52,9 +52,13 @@ struct DiceParams {
 	uint32_t stats_slot;
 	uint32_t first_instance;
 	uint32_t cluster_capacity;
-	uint32_t pad;
+	float fade_distance;
+	float view_planes[16]; // Outward normals of the view's four sides, padded.
+	float off_view_scale;
+	float bound;
+	float pad[2];
 };
-static_assert(sizeof(DiceParams) == 112);
+static_assert(sizeof(DiceParams) == 192);
 
 void _dice_free_rid(RID &r_rid) {
 	if (r_rid.is_valid()) {
@@ -286,12 +290,18 @@ void *RTDisplacementDicer::_dice_prepare(const void *p_surf, const Transform3D &
 	}
 	const DiceKey dice_key{ p_surf, p_record };
 	DiceJob *existing = dice_jobs.getptr(dice_key);
+	const AABB world_box = p_transform.xform(mesh_storage->mesh_surface_get_aabb(source));
+	const float fade_distance = _dice_fade_distance(p_surf, p_transform.basis);
 	// A mesh instance is diced only while its triangles' edges span more than the dice rate at its nearest point, the
 	// rule the MultiMesh records already follow (_dice_select_records(), which chose p_record): elsewhere dicing adds no
 	// points, and the dice mesh would only copy the base (a valley's terrain chunks took 3.8 GB this way). A diced
 	// surface keeps its dice mesh down to half the rate, so one at the edge does not swap every frame.
+	// Nor is one whose relief has faded out at its nearest point (get_view_fade()).
 	if (p_record == UINT32_MAX) {
-		const float pixels = _dice_edge_pixels(p_transform.xform(mesh_storage->mesh_surface_get_aabb(source)), base);
+		if (_dice_view_distance(world_box) >= fade_distance) {
+			return nullptr;
+		}
+		const float pixels = _dice_edge_pixels(world_box, base);
 		if (!(pixels > _dice_rate() * (existing && existing->surface ? 0.5f : 1.0f))) {
 			return nullptr;
 		}
@@ -301,6 +311,8 @@ void *RTDisplacementDicer::_dice_prepare(const void *p_surf, const Transform3D &
 	if (existing && existing->surface && existing->last_frame == RSG::rasterizer->get_frame_number()) {
 		dice_capacity_current += uint64_t(existing->base_triangles) + existing->extra_vertices;
 		existing->transform = p_transform;
+		existing->fade_distance = fade_distance;
+		existing->bound = _dice_bound(p_surf, p_transform.basis);
 		return existing->surface;
 	}
 	// Capacity follows what the surface needed at the dice rate (read back a few frames late), with a quarter of
@@ -353,6 +365,8 @@ void *RTDisplacementDicer::_dice_prepare(const void *p_surf, const Transform3D &
 	job.first_instance = p_record != UINT32_MAX ? p_record : 0u;
 	job.last_frame = RSG::rasterizer->get_frame_number();
 	job.transform = p_transform;
+	job.fade_distance = fade_distance;
+	job.bound = _dice_bound(p_surf, p_transform.basis);
 	if (job.surface && job.source_surface == source && job.source_counter == counter && job.base_triangles == base && job.extra_triangles == extra_triangles) {
 		return job.surface;
 	}
@@ -530,6 +544,11 @@ void RTDisplacementDicer::dispatch_dicing(const RenderDataRD *p_render_data, con
 	bool orthogonal = false;
 	const float px = _dice_pixels_per_unit(p_render_data, orthogonal);
 	const Vector3 camera = scene_data->cam_transform.origin;
+	Vector3 side_normals[4];
+	constexpr Projection::Planes SIDES[4] = { Projection::PLANE_LEFT, Projection::PLANE_TOP, Projection::PLANE_RIGHT, Projection::PLANE_BOTTOM };
+	for (int side = 0; side < 4; side++) {
+		side_normals[side] = scene_data->cam_transform.basis.xform(scene_data->cam_projection.get_projection_plane(SIDES[side]).normal).normalized();
+	}
 
 	bool any = false;
 	for (const RTCaptureRequest &request : p_requests) {
@@ -559,6 +578,16 @@ void RTDisplacementDicer::dispatch_dicing(const RenderDataRD *p_render_data, con
 		params.stats_slot = job->stats_slot;
 		params.first_instance = job->first_instance;
 		params.cluster_capacity = job->cluster_capacity;
+		params.fade_distance = job->fade_distance;
+		// Only a material that bounds its relief: another's could stand into view from any distance off it.
+		const bool bounded = Math::is_finite(job->bound) && !orthogonal;
+		params.off_view_scale = bounded ? MAX(float(GLOBAL_GET("rendering/pathtracing/displacement_off_view_scale")), 1.0f) : 1.0f;
+		params.bound = bounded ? job->bound : 0.0f;
+		for (int side = 0; side < 4; side++) {
+			params.view_planes[side * 4 + 0] = float(side_normals[side].x);
+			params.view_planes[side * 4 + 1] = float(side_normals[side].y);
+			params.view_planes[side * 4 + 2] = float(side_normals[side].z);
+		}
 		job->dice_frame = frame;
 		rd->buffer_update(job->params, 0, sizeof(params), &params);
 		rd->buffer_clear(job->counters, 0, DICE_COUNTER_BYTES);
@@ -637,12 +666,17 @@ void RTDisplacementDicer::_on_dice_stats_read(const PackedByteArray &p_data) {
 	const uint32_t *needed = reinterpret_cast<const uint32_t *>(p_data.ptr());
 	const uint32_t slots = uint32_t(p_data.size() / sizeof(uint32_t));
 	uint64_t total = 0;
+	uint32_t surfaces = 0;
 	for (KeyValue<DiceKey, DiceJob> &kv : dice_owner->dice_jobs) {
 		if (kv.value.stats_requested && kv.value.stats_slot < slots) {
 			kv.value.stats_requested = false;
 			kv.value.needed = needed[kv.value.stats_slot];
 			total += kv.value.needed;
+			surfaces++;
 		}
+	}
+	if (dice_owner->dice_rate_log) {
+		print_line(vformat("DICE_NEEDS frame %d surfaces %d triangles %d", int64_t(RSG::rasterizer->get_frame_number()), surfaces, int64_t(total)));
 	}
 	dice_owner->dice_stats_needed = total;
 	dice_owner->dice_stats_scale = dice_owner->dice_request_scale;
@@ -697,7 +731,11 @@ void RTDisplacementDicer::_dice_select_records(const void *p_surf, const RTInsta
 		if (Math::is_zero_approx(t.basis.determinant())) {
 			continue;
 		}
-		const float pixels = _dice_edge_pixels(t.xform(aabb), triangles);
+		const AABB world_box = t.xform(aabb);
+		if (_dice_view_distance(world_box) >= _dice_fade_distance(p_surf, t.basis)) {
+			continue; // Its relief has faded out.
+		}
+		const float pixels = _dice_edge_pixels(world_box, triangles);
 		if (pixels > rate && Math::is_finite(pixels)) {
 			needs.push_back({ pixels, r });
 		}
@@ -718,9 +756,78 @@ float RTDisplacementDicer::_dice_edge_pixels(const AABB &p_world_box, uint32_t p
 	const Vector3 size = p_world_box.size;
 	const float area = 2.0f * float(size.x * size.y + size.y * size.z + size.z * size.x);
 	const float edge = Math::sqrt(4.0f * area / (Math::sqrt(3.0f) * float(p_triangles)));
+	return edge * dice_view_px / _dice_view_distance(p_world_box);
+}
+
+// Distance from the view (set_view()) to a box's nearest point; 1 in an orthogonal view, where size does not follow it.
+float RTDisplacementDicer::_dice_view_distance(const AABB &p_world_box) const {
 	const Vector3 nearest = dice_view_camera.clamp(p_world_box.position, p_world_box.position + p_world_box.size);
-	const float distance = dice_view_orthogonal ? 1.0f : MAX(float(nearest.distance_to(dice_view_camera)), 0.01f);
-	return edge * dice_view_px / distance;
+	return dice_view_orthogonal ? 1.0f : MAX(float(nearest.distance_to(dice_view_camera)), 0.01f);
+}
+
+// Distance from which a surface's relief has faded out (displacement_fade() in scene_data_inc.glsl) and dicing it adds
+// nothing: where its material's displacement_max, at the transform's largest scale, spans
+// displacement_fade_end_pixels. Infinite when the material declares no bound or the fade is off.
+float RTDisplacementDicer::_dice_fade_distance(const void *p_surf, const Basis &p_basis) const {
+	const float bound = _dice_bound(p_surf, p_basis);
+	if (!Math::is_finite(bound) || dice_fade_end <= 0.0f || dice_view_px <= 0.0f) {
+		return Math::INF;
+	}
+	const float distance = bound * dice_view_px / dice_fade_end;
+	return dice_view_orthogonal ? (distance > 1.0f ? float(Math::INF) : 0.0f) : distance;
+}
+
+// The most a surface's relief stands off it, in metres: its material's displacement_max at the transform's largest
+// scale. Infinite when the material declares none.
+float RTDisplacementDicer::_dice_bound(const void *p_surf, const Basis &p_basis) const {
+	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf =
+			static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf);
+	if (!surf->material || surf->material->displacement_max < 0.0f) {
+		return Math::INF;
+	}
+	// The most a unit normal can grow by: the largest column of a basis without shear, else at most the square root of
+	// the columns' summed squares.
+	const Vector3 x = p_basis.get_column(0), y = p_basis.get_column(1), z = p_basis.get_column(2);
+	const real_t squares[3] = { x.length_squared(), y.length_squared(), z.length_squared() };
+	const real_t sum = squares[0] + squares[1] + squares[2];
+	const bool sheared = MAX(Math::abs(x.dot(y)), MAX(Math::abs(y.dot(z)), Math::abs(z.dot(x)))) > sum * real_t(1e-4);
+	// A hair over, so rounding here never stops the dicing before the shader's fade ends.
+	const float scale = 1.001f * float(Math::sqrt(sheared ? sum : MAX(squares[0], MAX(squares[1], squares[2]))));
+	return surf->material->displacement_max * scale;
+}
+
+uint64_t RTDisplacementDicer::get_fade_stamp(const void *p_surf, const Basis &p_basis, const AABB &p_world_box) const {
+	const float end = _dice_fade_distance(p_surf, p_basis);
+	if (!Math::is_finite(end) || dice_view_orthogonal) {
+		return 0;
+	}
+	if (end <= 0.0f) {
+		return 1;
+	}
+	const float start = end * dice_fade_end / MAX(dice_fade_start, dice_fade_end + 0.01f); // Full relief up to here.
+	if (_dice_view_distance(p_world_box) >= end) {
+		return 1;
+	}
+	if (float(p_world_box.get_support(p_world_box.get_center() - dice_view_camera).distance_to(dice_view_camera)) <= start) {
+		return 0;
+	}
+	// A point's relief spans up to p = displacement_fade_start_pixels at `start`; moving the camera by d changes that by
+	// at most p d / start pixels, and the faded height by a few times as much.
+	const Vector3 cell = (dice_view_camera / real_t(MAX(start / 24.0f, 1e-3f))).floor();
+	uint32_t h = hash_murmur3_one_64(uint64_t(int64_t(cell.x)));
+	h = hash_murmur3_one_64(uint64_t(int64_t(cell.y)), h);
+	h = hash_murmur3_one_64(uint64_t(int64_t(cell.z)), h);
+	return uint64_t(hash_fmix32(h)) + 2;
+}
+
+void RTDisplacementDicer::get_view_fade(float r_fade[4]) const {
+	const float range = MAX(dice_fade_start - dice_fade_end, 0.01f);
+	const bool active = dice_fade_end > 0.0f && dice_view_px > 0.0f;
+	r_fade[0] = active ? 1.0f / range : 0.0f;
+	r_fade[1] = active ? -dice_fade_end / range : 0.0f;
+	const float pixel = active ? 1.0f / dice_view_px : 0.0f;
+	r_fade[2] = dice_view_orthogonal ? 0.0f : pixel;
+	r_fade[3] = dice_view_orthogonal ? pixel : 0.0f;
 }
 
 bool RTDisplacementDicer::get_dice_indexed_args(const void *p_surf, uint32_t p_record, RID &r_buffer, uint32_t &r_offset) const {
@@ -739,6 +846,8 @@ void RTDisplacementDicer::set_view(const RenderDataRD *p_render_data) {
 	dice_capacity_current = 0;
 	dice_view_px = _dice_pixels_per_unit(p_render_data, dice_view_orthogonal);
 	dice_view_camera = p_render_data->scene_data->cam_transform.origin;
+	dice_fade_start = GLOBAL_GET_CACHED(float, "rendering/pathtracing/displacement_fade_start_pixels");
+	dice_fade_end = GLOBAL_GET_CACHED(float, "rendering/pathtracing/displacement_fade_end_pixels");
 }
 
 bool RTDisplacementDicer::get_view_spacing(float &r_spacing) const {

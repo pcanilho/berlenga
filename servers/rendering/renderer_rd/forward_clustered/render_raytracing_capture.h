@@ -127,6 +127,9 @@ public:
 		// capture traced until then (RTCaptureState::records).
 		uint64_t records = 0;
 		uint32_t mode_version = 0; // Any change rebuilds.
+		// Set after needs_recapture() compared the rest (RenderRaytracing::_apply_capture_instance()).
+		uint64_t displacement_fade = 0; // RTDisplacementDicer::get_fade_stamp(): the relief's fade follows the camera.
+		bool diced = false; // Captured from its dice mesh.
 	};
 
 	enum Recapture : uint8_t {
@@ -255,9 +258,14 @@ public:
 		// records buffer from word skip_first.
 		uint32_t skip_first = 0;
 		uint32_t skip_count = 0;
+		// Displacement fade (RTDisplacementDicer::get_view_fade()): scale 0 without one.
+		float fade_scale = 0.0f;
+		float fade_bias = 0.0f;
+		float pixel_per_metre = 0.0f;
+		float pixel = 0.0f;
 		uint32_t pad = 0;
 	};
-	static_assert(sizeof(DrawParams) == 112, "Must match RTCaptureDraw in rt_capture_inc.glsl.");
+	static_assert(sizeof(DrawParams) == 128, "Must match RTCaptureDraw in rt_capture_inc.glsl.");
 
 	// p_arena_offset must be 4-byte aligned. p_dead_position is in capture space.
 	static DrawParams make_draw_params(const Layout &p_layout, uint32_t p_arena_offset, const Transform3D &p_local_to_world, const Transform3D &p_camera, const Vector3 &p_dead_position) {
