@@ -302,6 +302,19 @@
 		} \
 	}
 
+// See CommandQueueMT::push_lazy().
+#define FUNC2_LAZY(m_type, m_arg1, m_arg2) \
+	virtual void m_type(m_arg1 p1, m_arg2 p2) override { \
+		SERVER_CALL_TRACE(#m_type) \
+		WRITE_ACTION \
+		if (ASYNC_COND_PUSH) { \
+			command_queue.push_lazy(server_name, &ServerName::m_type, p1, p2); \
+		} else { \
+			command_queue.flush_if_pending(); \
+			server_name->m_type(p1, p2); \
+		} \
+	}
+
 #define FUNC2C(m_type, m_arg1, m_arg2) \
 	virtual void m_type(m_arg1 p1, m_arg2 p2) const override { \
 		SERVER_CALL_TRACE(#m_type) \
@@ -377,6 +390,18 @@
 		WRITE_ACTION \
 		if (ASYNC_COND_PUSH) { \
 			command_queue.push(server_name, &ServerName::m_type, p1, p2, p3); \
+		} else { \
+			command_queue.flush_if_pending(); \
+			server_name->m_type(p1, p2, p3); \
+		} \
+	}
+
+#define FUNC3_LAZY(m_type, m_arg1, m_arg2, m_arg3) \
+	virtual void m_type(m_arg1 p1, m_arg2 p2, m_arg3 p3) override { \
+		SERVER_CALL_TRACE(#m_type) \
+		WRITE_ACTION \
+		if (ASYNC_COND_PUSH) { \
+			command_queue.push_lazy(server_name, &ServerName::m_type, p1, p2, p3); \
 		} else { \
 			command_queue.flush_if_pending(); \
 			server_name->m_type(p1, p2, p3); \
