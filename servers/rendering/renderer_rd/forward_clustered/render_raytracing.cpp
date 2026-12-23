@@ -17203,7 +17203,8 @@ void RenderRaytracing::build_light_grid(const RT_LightData *p_lights, uint32_t p
 }
 
 // Emissive surfaces as lights: the opaque StandardMaterial3D surfaces that emit. Every triangle of theirs is a light,
-// picked by its estimated power at the camera (as RTXDI and RTXPT list them), then a point on it uniformly
+// as RTXDI and RTXPT list them, picked by its flux (as they do) over its squared distance from the camera (ours), then a
+// point on it uniformly
 // (raytracing_lights_inc.glsl, lights_emissive_sample). Weighed by multiple importance sampling
 // against bounce rays that hit them. Appended to the light grid array; its header [9] holds
 // the section's start E (0: none). Layout, in uints, from E:
