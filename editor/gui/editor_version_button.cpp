@@ -39,10 +39,18 @@ String _get_version_string(EditorVersionButton::VersionFormat p_format) {
 	String main;
 	switch (p_format) {
 		case EditorVersionButton::FORMAT_BASIC: {
+#ifdef BERLENGA_VERSION
+			return BERLENGA_VERSION_FULL;
+#else
 			return GODOT_VERSION_FULL_CONFIG;
+#endif
 		} break;
 		case EditorVersionButton::FORMAT_WITH_BUILD: {
+#ifdef BERLENGA_VERSION
+			main = "v" BERLENGA_VERSION_FULL;
+#else
 			main = "v" GODOT_VERSION_FULL_BUILD;
+#endif
 		} break;
 		case EditorVersionButton::FORMAT_WITH_NAME_AND_BUILD: {
 			main = GODOT_VERSION_FULL_NAME;

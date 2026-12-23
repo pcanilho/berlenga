@@ -221,8 +221,8 @@ public:
 	void clear_view() { view.valid = false; }
 	bool has_view() const { return view.valid; }
 	// A job for the mesh surface's instance in the current view: 1 + its index, 0 when it has no pages to draw by (or no
-	// room this frame).
-	uint32_t add_job(void *p_mesh_surface, const Transform3D &p_transform, const MultiMeshSource *p_multimesh = nullptr);
+	// room this frame). p_lod_bias: the instance's, dividing the error allowed.
+	uint32_t add_job(void *p_mesh_surface, const Transform3D &p_transform, float p_lod_bias, const MultiMeshSource *p_multimesh = nullptr);
 	// Whether the surface has a table the traversal can cut in this view (asks for one the first time: it is placed at
 	// the next frame's begin).
 	bool prepare_table(void *p_mesh_surface);
