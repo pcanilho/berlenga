@@ -77,7 +77,6 @@
 "terrain#ground-material-on-compatibility": "NNNY",
 "terrain#ground-page-cache": "YYYN",
 "terrain#ground-pages-by-view": "YYNN",
-"terrain#ground-relief-from-scans": "YYNN",
 "terrain#far-sun-shadows": "NYYY",
 "terrain#sky-occlusion": "NYYY",
 "terrain#rock-detail": "YYYY",
@@ -1082,13 +1081,6 @@
 "title": "Terrain",
 "name": "Ground pages by view",
 "id": "ground-pages-by-view",
-"r": "YYNN"
-},
-{
-"page": "terrain",
-"title": "Terrain",
-"name": "Ground relief from scans",
-"id": "ground-relief-from-scans",
 "r": "YYNN"
 },
 {
