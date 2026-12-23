@@ -525,7 +525,8 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	for method in forward_plus mobile gl_compatibility; do
 		driver=vulkan; [ "$method" = gl_compatibility ] && driver=opengl3
 		log="$OUT/smoke_switches_$method.log"
-		launch_watched 600 300 "$log" "$BAD_S" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/material_switches \
+		# Compatibility also compiles each material's motion vector stages, which only an XR runtime asks for (#692).
+		launch_watched 600 300 "$log" "$BAD_S" "" env VK_ICD_FILENAMES=$ICD BERLENGA_GLES3_CHECK_MOTION_VECTORS=1 xvfb-run -a "$GODOT" --path docs/bench/material_switches \
 			--rendering-driver $driver --rendering-method $method --resolution 160x90
 		rc=$?
 		hits=$(grep -E "$BAD_S" "$log" | sort | uniq -c | sort -rn | head -8)

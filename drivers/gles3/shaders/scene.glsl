@@ -1229,6 +1229,10 @@ uniform samplerCube refprobe2_texture; // texunit:-9
 
 #endif // DISABLE_REFLECTION_PROBE
 
+#endif // !RENDER_MOTION_VECTORS
+
+// Every pass compiles the material's own functions (#GLOBALS), motion vectors included though it calls none of them: so
+// the blocks and textures they can read are declared there too (issue #692).
 layout(std140) uniform GlobalShaderUniformData { //ubo:1
 	vec4 global_shader_uniforms[MAX_GLOBAL_SHADER_UNIFORMS];
 };
@@ -1314,6 +1318,7 @@ layout(std140) uniform MultiviewDataBlock { // ubo:9
 multiview_data_block;
 #endif
 
+#ifndef RENDER_MOTION_VECTORS
 uniform highp mat4 world_transform;
 uniform highp uint instance_offset;
 uniform highp uint layer_mask;
@@ -1541,6 +1546,7 @@ uniform mediump mat3 lightmap_normal_xform;
 uniform mediump vec4[9] lightmap_captures;
 #endif // USE_LIGHTMAP_CAPTURE
 #endif // !DISABLE_LIGHTMAP
+#endif // !RENDER_MOTION_VECTORS
 
 #ifdef USE_MULTIVIEW
 uniform highp sampler2DArray depth_buffer; // texunit:-7
@@ -1568,7 +1574,6 @@ float scene_depth_fetch() {
 }
 
 uniform mediump float opaque_prepass_threshold;
-#endif // !RENDER_MOTION_VECTORS
 
 #if defined(RENDER_MATERIAL)
 layout(location = 0) out vec4 albedo_output_buffer;
