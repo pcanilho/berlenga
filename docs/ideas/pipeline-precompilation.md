@@ -123,6 +123,36 @@ Later, if the PC shows a remaining wait: compile custom material hit groups when
 than when a traced frame first meets it (Unreal's PostLoad collection), and deferred host operations inside each
 library compile.
 
+## A list shipped with the project (23 Dec)
+
+A player's first launch has recorded nothing, so everything above starts with the second. On the 4090 a first walk from
+a foggy place to one without fog was 20 s of raster frames and 34 s of stand-in surfaces.
+
+Established methods:
+- **Unreal bundled PSO caches** (link above): recorded with `-logPSO` while playing, merged at cook time by *stable keys*
+  (material and shader type names, not bytecode hashes) so a list survives rebuilds, shipped, and compiled at start-up
+  behind `NumPrecompilesRemaining()`. The page says ray tracing pipelines are not supported.
+- **Unity 6 `GraphicsStateCollection`** (https://docs.unity3d.com/6000.6/Documentation/Manual/shader-pso-trace.html): traced in
+  a play session, saved in the project, warmed up at load.
+- **Microsoft Advanced Shader Delivery** (above): the recording is also what a store's compiler would need.
+
+Here, for the ray tracing pipelines:
+- `--record-pathtracing-pipelines` adds what a launch traces to `rendering/pathtracing/precompile/project_list`
+  (`res://pathtracing_pipelines.bin`): variants by feature name, materials as shader source. Those are the stable keys:
+  flag bits can move and the generated code can change, the list still reads right, and the engine that plays it makes
+  the hit groups.
+- An export ships the file.
+- At start-up each listed variant is fitted to the player's device and settings (`_fit_recorded_variant()`): ray
+  reordering, decals, reuse and so on as they are now, not as on the recording PC. The variants this machine recorded
+  itself go through the same, so a setting changed since the last launch no longer builds what nobody asks for.
+- Then the fewest that draw everything are built: `_stand_in_cost()` knows which variant draws another's frames (fog
+  compiled in, features not left out). The exact ones are built when a frame asks for them, and recorded for the next
+  launch.
+- The start-up variants are now linked with their materials right away, not once a frame traces them, and
+  `RENDERING_NOT_READY_PIPELINE_PRECOMPILE` holds until that is done.
+- A shader that no longer compiles is skipped without an error, and an unreadable file changes nothing.
+- Path tracing is set up by the first frame that traces, as before: a player on a raster preset builds nothing.
+
 ## How it is checked
 
 - Cloud: build with float and double `real_t`; the RT path on lavapipe with the settings forced on for a CPU device

@@ -743,6 +743,8 @@ public:
 		// Held slot whose hit group code came from the last launch (_load_hit_group_entries): Ready before its material
 		// registers, so the pipeline holds it from the first rebuild. Its entry has no uniform defaults until then.
 		bool preloaded = false;
+		// Held for a material of the project's pipeline list (_add_listed_materials): this scene may never use it.
+		bool listed = false;
 	};
 
 	LocalVector<HitGroupSlot> hit_group_slots;
@@ -764,6 +766,9 @@ public:
 
 		bool dirty = false;
 		bool initial_pipeline_built = false;
+		// Built at start-up (_precompile_recorded_variants(), its place there from 1; 0: not): linked with the materials
+		// known by then even if no frame has asked for it yet, unless another built variant already stands in for it.
+		uint32_t startup = 0;
 
 		// Last traced frame (bundle_tick) and time this variant was asked for. A variant nobody asks
 		// for any more (the start-up guess, a sample count or debug view changed since) is not
@@ -829,7 +834,6 @@ public:
 	// to a synchronous build when async compilation is off or the worker failed.
 	bool request_pipeline_bundle(uint32_t p_rt_flags);
 	bool is_pipeline_bundle_ready(uint32_t p_rt_flags) const;
-
 	// The variant to trace a frame that asks for p_rt_flags with: its own once that holds every material (p_own_ready: it
 	// is built), else another that draws the same picture, or as last time (p_last_flags). UINT32_MAX: none is built.
 	uint32_t find_variant_to_trace(uint32_t p_rt_flags, uint32_t p_last_flags, bool p_own_ready) const;
@@ -863,6 +867,28 @@ private:
 	void _save_hit_group_entries();
 	bool _has_filled_slots() const;
 
+	// The project's pipeline list (docs/ideas/pipeline-precompilation.md, "A list shipped with the project"): what a
+	// first launch, which has recorded nothing yet, builds at start-up. Variants by feature name and materials as shader
+	// source, so a list from another engine build still reads right. Recorded with --record-pathtracing-pipelines.
+	struct ListedMaterial {
+		String code;
+		bool procedural = false;
+	};
+	HashMap<SourceHash128, ListedMaterial, SourceHash128Hasher> listed_materials;
+	bool recording_list = false;
+	static String _pipeline_list_path();
+	void _load_pipeline_list();
+	void _save_pipeline_list();
+	void _add_listed_materials();
+	// A recorded variant as this device and these settings would ask for it, or UINT32_MAX when they never would.
+	uint32_t _fit_recorded_variant(uint32_t p_rt_flags) const;
+	// What tracing with p_flags in place of p_rt_flags costs, or UINT32_MAX when it would not draw the same picture.
+	// p_last: the variant traced last, which may go on without what has just been switched on. p_this_frame: in the scene
+	// as it is now, not in any that asks for p_rt_flags.
+	static uint32_t _stand_in_cost(uint32_t p_flags, uint32_t p_rt_flags, bool p_last, bool p_this_frame);
+	// Another variant holds every material that has arrived and draws whatever asks for p_rt_flags.
+	bool _is_covered(uint32_t p_rt_flags) const;
+
 	// Recorded variants (docs/ideas/pipeline-precompilation.md): the variants the last launches traced, most
 	// traced first, kept beside the slot order and keyed by engine build and device. At start-up the first few
 	// are built on workers before any frame asks for them, as Unreal's bundled PSO cache does for its pipelines.
@@ -871,6 +897,7 @@ private:
 		uint64_t traced_frames = 0; // This launch's count (0 for a variant only read from the file).
 	};
 	LocalVector<RecordedVariant> recorded_variants;
+	LocalVector<RecordedVariant> listed_variants; // The project's list's, with the frames they were traced for there.
 	bool recorded_variants_dirty = false;
 	static constexpr uint64_t RECORD_AFTER_TRACED_FRAMES = 8; // A variant traced only while a scene loads in stays out.
 	static constexpr uint32_t RECORDED_VARIANTS_KEPT = 8;
@@ -897,16 +924,11 @@ private:
 	void _load_scene_features();
 	void _save_scene_features();
 	void _precompile_recorded_variants();
-	LocalVector<uint32_t> pending_precompiles; // Recorded variants waiting for a compile context another one is building.
+	LocalVector<Pair<uint32_t, uint32_t>> pending_precompiles; // (Flags and place, PipelineBundle::startup.) Recorded variants waiting for a compile context another one is building.
 	static bool _precompile_allowed_on_device();
-	bool _preprocess_shader(RID p_material, bool p_is_procedural, CustomShaderEntry &r_entry);
+	bool _preprocess_shader(const String &p_code, bool p_is_procedural, CustomShaderEntry &r_entry);
 	void _strip_texture_globals(String &r_globals, const String &p_tex_name);
 	void _finalize_uniforms_with_textures(CustomShaderEntry &r_entry, const ShaderCompiler::GeneratedCode &p_gen_code, const HashMap<StringName, ShaderLanguage::ShaderNode::Uniform> &p_uniforms, bool p_strip_intersection_globals);
-
-	// What tracing with p_flags in place of p_rt_flags costs, or UINT32_MAX when it would not draw the same picture.
-	// p_last: the variant traced last, which may go on without what has just been switched on. p_this_frame: in the scene
-	// as it is now, not in any that asks for p_rt_flags.
-	static uint32_t _stand_in_cost(uint32_t p_flags, uint32_t p_rt_flags, bool p_last, bool p_this_frame);
 
 	// Bundle build / rebuild.
 	void _bundle_resize_for_slots(PipelineBundle &r_bundle);
@@ -919,6 +941,8 @@ private:
 	void _build_pipeline_worker(PipelineBuildTask *p_task);
 	static void _build_pipeline_worker_static(void *p_userdata);
 	void _finalize_pipeline_build(PipelineBuildTask *p_task);
+	void _release_build_shaders(PipelineBuildTask *p_task); // Those it made, when no bundle takes them.
+	void _drain_finished_builds();
 	void _drain_lane_inline_main_thread();
 	void _join_lane_for_shutdown();
 	PipelineBuildTask *_make_pipeline_build_task(uint32_t p_rt_flags, PipelineBundle &p_bundle);
@@ -955,6 +979,7 @@ private:
 		bool need_ctx = false; // Compile the GLSL; otherwise base_binary is given.
 		bool ctx_only = false; // Warm-up: compile the context, no pipeline.
 		bool speculative = false; // A recorded variant built before any view asked for it.
+		uint32_t startup = 0; // PipelineBundle::startup.
 		Vector<String> sources;
 		VariantCompileContext ctx;
 		Vector<uint8_t> base_binary;
@@ -970,7 +995,7 @@ private:
 	HashSet<uint32_t> failed_async_variants;
 	static void _variant_build_worker_static(void *p_userdata);
 	void _variant_build_worker(VariantBuildTask *p_task);
-	void _start_variant_task(uint32_t p_rt_flags, bool p_ctx_only, bool p_speculative = false);
+	void _start_variant_task(uint32_t p_rt_flags, bool p_ctx_only, uint32_t p_startup = 0);
 	void _poll_variant_tasks(bool p_wait);
 	static uint32_t _compile_context_key(uint32_t p_rt_flags);
 	// GLSL to SPIR-V through a disk cache in the shader cache's user dir. Locks spirv_compile_mutex on a miss.
