@@ -235,6 +235,7 @@ public:
 	static constexpr uint32_t RT_MATERIAL_FEATURE_SKY_VISIBILITY_2STATE = 4096;
 	// rendering/pathtracing/cheap_camera_hits: camera hits take the cheap hit groups first.
 	static constexpr uint32_t RT_MATERIAL_FEATURE_CHEAP_CAMERA_HITS = 8192;
+	static constexpr uint32_t RT_MATERIAL_FEATURE_SKY_RAY_BY_SHARE = 16384; // rendering/pathtracing/sky_ray_by_share.
 	// Hit SBT layout: three records a hit group slot (TLAS instances point at RT_SBT_RAY_TYPES * slot), the camera's hit
 	// group, the bounce one and the cheap one, chosen by traceRayEXT's sbtRecordOffset (stride 0). Must match raytracing_inc.glsl.
 	static constexpr uint32_t RT_SBT_RAY_TYPES = 3;
