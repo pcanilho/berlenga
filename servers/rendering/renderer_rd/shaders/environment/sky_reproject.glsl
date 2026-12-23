@@ -24,7 +24,7 @@ layout(set = 0, binding = 2, rgba16f) uniform restrict writeonly image2D dest;
 layout(set = 0, binding = 3, std140) uniform Layer {
 	vec4 offset; // xyz: the camera's move less the layer's drift since last frame, in this frame's view space (m); w: on
 	vec4 up; // xyz: the world's up in this frame's view space; w: the layer's height over the camera (m)
-	vec4 misc; // x: the farthest distance taken (m), y: the block (4 or 8), z: 16x16 settled (tiles not drawn hold alpha -1), w: depths on
+	vec4 misc; // x: the farthest distance taken (m), y: the block (4 or 8), z: some of the pass may not be drawn (16x16 settled, hidden blocks: alpha -1), w: depths on
 }
 layer;
 
@@ -164,7 +164,7 @@ vec4 clamp_history(ivec2 px, vec4 p_prev) {
 	}
 	bool settled = layer.misc.z > 0.5;
 	if (settled) {
-		// 16x16 settled: most tiles were not drawn this frame. Clamped to the one or two that were, the history would
+		// 16x16 settled, or a hidden part of the screen: most tiles were not drawn this frame. Clamped to the one or two that were, the history would
 		// lose all its detail, so a settled pixel keeps its history (its drift followed by the layer) and only where
 		// the neighbourhood was drawn in full (a revealed region) is it bounded.
 		int n = 0;
@@ -264,7 +264,14 @@ void main() {
 
 	// Not seen last frame: this frame's samples, bilinear between the blocks' drawn pixels.
 	vec2 low_uv = ((vec2(px) - vec2(params.offset)) / layer.misc.y + 0.5) / vec2(params.low_size);
+	bool gaps = false;
 	if (settled) {
+		ivec2 c = ivec2(floor(low_uv * vec2(params.low_size) - 0.5));
+		for (int i = 0; i < 4; i++) {
+			gaps = gaps || texelFetch(new_samples, clamp(c + ivec2(i & 1, i >> 1), ivec2(0), params.low_size - 1), 0).a < -0.5;
+		}
+	}
+	if (gaps) {
 		// Bilinear over the drawn tiles only (sky.glsl draws every tile last frame did not see, so the ones round a
 		// revealed pixel normally are).
 		vec2 g = low_uv * vec2(params.low_size) - 0.5;

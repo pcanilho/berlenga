@@ -2338,3 +2338,37 @@ band:
 So 2 is the default since 23 Dec; the 4090 still has to time it. The panorama with the camera flying sideways at 60 m/s (--fly=60,0,0, 640x360, 240 frames):
 47.8 dB against the march, worst 60-row band 41.6 dB, the clouds in place; one far edge a little rougher at 7 times
 enlargement. Its speed is what is left to measure.
+
+## Hidden sky: clouds behind the ground are not marched (23 Dec 2026)
+
+Valley raster on the RTX 4090 (1920x1080 to 1440p): the screen's cloud pass costs 3.1 ms, and about 3% of the picture is
+sky. The pass runs beside the opaque pass on the async compute queue, before the frame's depth is known, so it drew the
+clouds behind the mountains too.
+
+What others do: Unreal's volumetric cloud and Smolder (Mueller, SIGGRAPH Advances 2026: "we just stop the raymarch when
+we reach the pixel's depth") trace after the opaque pass and end each ray at its depth. Nubis (Schneider 2015 to 2023)
+keeps its pixels over 16 frames, as here. Waiting for the depth would cost this pass its place beside the opaque pass,
+and a pixel that is never drawn has no history to show when what hid it moves aside. Nothing newer on either was found.
+
+Built (rendering/environment/sky/skip_hidden, on; RD_SKY_SKIP_HIDDEN=0 off):
+- After the sky draw, sky_hidden_mask.glsl marks each 8 x 8 block of the screen that has sky within 32 pixels of it, and
+  carries how long the block's direction has been on screen. The path tracer hands it the mask of its after-trace sky.
+- Next frame's half resolution pass looks its pixels up there through last frame's camera, and keeps the history where no
+  sky is near and the direction has been on screen for 192 frames (all the samples a pixel's mean holds).
+- Every 21st frame draws the hidden part as well, so its history stays complete, only older. All of it in one frame:
+  the pass lasts as long as its longest ray (above, "what bounds the 4090 passes"), so a share of the hidden rays each
+  frame would cost as much as all of them. Every 5th frame while the camera turns, because each turned frame reads the
+  history between its pixels and softens it.
+- The quarter resolution pass (0.5 ms, the air) leaves out the same parts. It has no history: they keep the last full
+  frame's colour.
+
+Measured on lavapipe, on against off:
+- Sky that shows, with the ridge or board in front: 0 px differ in a compute pass with a frozen sky, at most 3 of 255 in the
+  weather sky.
+- Two thirds of the view uncovered in one frame (weather bench --sky-hidden=330, clouds drifting): 46.5 dB in the first frame,
+  47.9 dB 16 frames later. 8 x 8 against itself one revisit later is 42.3 dB.
+- The same after 400 frames of a 12 degree a second turn (async_sky bench --wall --reveal): 42.2 dB.
+- The path tracer (async_sky bench --pt --wall --reveal, a see-through pane in front of the sky): 56.3 dB with the ridge in
+  front, 46.8 dB in the frame it goes, noise included.
+- The cloud pass with the board in front: about 125 ms to 50 ms, the air pass about halved, with a third of the view
+  still sky.

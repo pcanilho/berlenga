@@ -34,6 +34,7 @@
 #include "core/templates/rid_owner.h"
 #include "servers/rendering/renderer_rd/pipeline_cache_rd.h"
 #include "servers/rendering/renderer_rd/shaders/environment/sky.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/environment/sky_hidden_mask.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/environment/sky_reproject.glsl.gen.h"
 #include "servers/rendering/renderer_rd/storage_rd/render_buffer_custom_data_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
@@ -243,6 +244,8 @@ public:
 
 			float far_panorama_origin[4]; // 16 - 448: where the far panorama the passes read was drawn from; w 1 if there is one
 			float far_panorama_band[4]; // 16 - 464: its lowest and highest elevation (radians), height and width (texels)
+			float hidden_mask_scale[2]; // 8 - 472: the screen's size over the hidden mask's block
+			float pad_hidden_mask[2]; // 8 - 480
 		};
 
 		UBO ubo;
@@ -324,6 +327,26 @@ public:
 		RID pipeline;
 	} sky_reproject;
 
+	// Which blocks of the screen show no sky (update_hidden_mask()).
+	struct SkyHiddenMask {
+		SkyHiddenMaskShaderRD shader;
+		RID version;
+		RID shader_rd;
+		RID pipeline;
+	} sky_hidden_mask;
+
+	struct HiddenMaskPushConstant {
+		float to_prev_view[12];
+		float projection[4];
+		float prev_projection[4];
+		int32_t size[2];
+		int32_t mask_size[2];
+		uint32_t spread;
+		uint32_t history_valid;
+		uint32_t pad[2];
+	};
+	static_assert(sizeof(HiddenMaskPushConstant) == 112);
+
 	// Last frame's camera and the Bayer step, per render buffers.
 	class SkyReprojectState : public RenderBufferCustomDataRD {
 		GDSOFTCLASS(SkyReprojectState, RenderBufferCustomDataRD);
@@ -339,6 +362,12 @@ public:
 		Vector3 prev_drift; // the layer's drift at last frame
 		float prev_luminance = 1.0f; // last frame's luminance multiplier (the pre-exposure the history holds)
 		bool valid = false;
+
+		// The hidden mask (update_hidden_mask()): two take turns, last frame's read while this frame's is written.
+		HiddenMaskPushConstant mask_view; // this frame's cameras, for the mask written after the opaque pass
+		uint32_t mask_index = 0; // the newest
+		uint32_t mask_frame = 0; // the frame it was written in (0: none)
+		uint32_t mask_wanted = 0; // the frame whose reprojection asked for one
 
 		RID layer_buffer; // sky_reproject.glsl's Layer block
 		virtual void configure(RenderSceneBuffersRD *p_render_buffers) override { valid = false; }
@@ -498,6 +527,9 @@ public:
 	// rendering/environment/sky/reprojection_block: 0 4x4, 1 8x8, 2 16x16 settled (4x4 where the format cannot carry
 	// the resolve's "not drawn" marker, a negative alpha).
 	int _reprojection_mode() const;
+	static constexpr int HIDDEN_MASK_BLOCK = 8; // sky_hidden_mask.glsl's BLOCK, screen pixels
+	bool _skip_hidden_enabled() const;
+	void _draw_quarter_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky *p_sky, SkyShaderData *p_shader_data, SkyMaterialData *p_material, double p_time, const Projection &p_projection, const Basis &p_orientation, float p_luminance_multiplier, float p_brightness_multiplier, SkyResMode p_mode, bool p_keep_hidden);
 	void _reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky *p_sky, SkyShaderData *p_shader_data, SkyMaterialData *p_material, double p_time, const Projection &p_projection, const Basis &p_orientation, float p_luminance_multiplier, float p_brightness_multiplier, SkyResMode p_mode);
 
 	// The far panorama: _far_panorama_setup() picks this frame's (in setup_sky, so the scene data carries its origin),
@@ -528,6 +560,10 @@ public:
 
 	void setup_sky(const RenderDataRD *p_render_data, const Size2i p_screen_size);
 	void update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_env, const Vector3 &p_global_pos, double p_time, float p_luminance_multiplier = 1.0, float p_brightness_multiplier = 1.0);
+	// rendering/environment/sky/skip_hidden: finds, once the frame's opaque depth is done, the parts of the screen with
+	// no sky near them; the next frame's reprojected half resolution pass keeps those, drawing them every 21st frame only (every 5th in a turn). p_depth's
+	// red is 0 where the sky shows. Call after the sky draw; without a call for a frame, the next one draws everything.
+	void update_hidden_mask(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_depth);
 	void update_res_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_env, double p_time, float p_luminance_multiplier = 1.0, float p_brightness_multiplier = 1.0);
 	// The async scope the lower resolution passes record in: the sky's, or the screen sky's when the path tracer draws
 	// it after its trace (pt-sky-after-trace.md). Set before update_res_buffers().
