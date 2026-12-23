@@ -19,7 +19,10 @@
 #pragma once
 
 #include "scene/resources/material.h"
+#include "core/os/rw_lock.h"
+#include "scene/resources/image_texture.h"
 #include "scene/resources/texture.h"
+#include "terrain_marking.h"
 
 #include "modules/world/world_contracts.h"
 
@@ -38,6 +41,8 @@ class TerrainMaterialLayer : public Resource {
 	float normal_strength = 1.0f;
 	float tile_size = 4.0f;
 	float porosity = 0.7f;
+	float displacement = 0.0f; // metres of relief over the height map's range
+	float displacement_midlevel = 0.5f; // the height map's value at the undisplaced surface
 	bool detail_only = true;
 	mutable Color albedo_mean;
 	mutable bool albedo_mean_valid = false;
@@ -72,6 +77,12 @@ public:
 	float get_tile_size() const { return tile_size; }
 	void set_porosity(float p_porosity);
 	float get_porosity() const { return porosity; }
+	// The scan's relief in metres over its height map's range and the map's value at the undisplaced surface: the scan
+	// author's own values (Poly Haven reference materials' Displacement node: offset = (height - midlevel) * scale).
+	void set_displacement(float p_metres);
+	float get_displacement() const { return displacement; }
+	void set_displacement_midlevel(float p_midlevel);
+	float get_displacement_midlevel() const { return displacement_midlevel; }
 };
 
 // A ground material that writes its own shader: layers chosen by the TerrainGenerator3D's geology (or by slope and
@@ -107,10 +118,70 @@ public:
 		OVERLAY_SNOW, // the snowpack's grain and crust (normal and roughness only), over the snow, not a layer
 		OVERLAY_MAX,
 	};
+	// Man-made ground the surface class map lays (docs/ideas/survey-terrain.md, item 1): full layers of the height blend,
+	// four slots named for their defaults; any TerrainMaterialLayer goes in any slot.
+	enum Surface {
+		SURFACE_ASPHALT,
+		SURFACE_PAVING,
+		SURFACE_GRAVEL,
+		SURFACE_CONCRETE,
+		SURFACE_MAX,
+	};
+	// What a class code of the surface class map is (surface_classes): none (the geology and slope rules), a natural
+	// layer, or a surface slot.
+	enum SurfaceTarget {
+		TARGET_NONE = -1,
+		TARGET_ROCK = 0,
+		TARGET_SCREE,
+		TARGET_SOIL,
+		TARGET_ALLUVIUM,
+		TARGET_SAND,
+		TARGET_ASPHALT,
+		TARGET_PAVING,
+		TARGET_GRAVEL,
+		TARGET_CONCRETE,
+		TARGET_MAX,
+	};
 
 private:
 	Ref<TerrainMaterialLayer> layers[LAYER_MAX];
 	Ref<TerrainMaterialLayer> overlays[OVERLAY_MAX];
+	Ref<TerrainMaterialLayer> surfaces[SURFACE_MAX];
+	// The surface class map (docs/ideas/survey-terrain.md, item 1; Activision's "one material per vertex" index map,
+	// Advances 2023): one class code a texel (0..255, the red channel), over surface_class_rect; surface_classes says
+	// what each code is (SurfaceTarget, -1 none). The codes are turned into targets once (class_targets, R8: target + 1),
+	// which the shader reads; the codes stay for get_surface_class_at().
+	Ref<Image> surface_class_map;
+	Rect2 surface_class_rect;
+	PackedInt32Array surface_classes;
+	Ref<Image> class_codes; // surface_class_map as R8 codes
+	Ref<Image> class_targets; // R8: target + 1 per texel (0 none)
+	Ref<ImageTexture> class_targets_texture;
+	// The ground's colour from above (aerial imagery, the dataset's colours; OMPV's colour map): sRGB, alpha how much of it
+	// applies. The blend keeps its detail, its mean becomes this colour.
+	Ref<Image> surface_tint_map;
+	Rect2 surface_tint_rect;
+	Ref<ImageTexture> surface_tint_texture;
+	Ref<Image> tint_image; // RGBA8 copy for the CPU contract
+	float surface_plant_share[SURFACE_MAX] = {}; // the share of each species' density that grows on each surface slot
+	// Drawn lines (docs/ideas/survey-terrain.md, item 4): the markings, baked over marking_rect (their bounds when it is
+	// empty) at marking_texel metres into a two-distance field, and their paints.
+	TypedArray<TerrainMarking> markings;
+	Rect2 marking_rect;
+	float marking_texel = 0.05f;
+	Rect2 marking_baked_rect;
+	Ref<Image> marking_image;
+	Ref<ImageTexture> marking_texture;
+	LocalVector<Color> marking_palette;
+	float _marking_at(const Vector2 &p_xz, Color &r_paint) const;
+	mutable RWLock class_lock; // the class and tint images, read by placement threads through the contracts
+	void _rebuild_class_targets();
+	int _used_surfaces() const;
+	void _surface_class_code(String &r_code, int p_used) const;
+	void _class_weights_at(const Vector2 &p_xz, float r_weights[TARGET_MAX], float &r_rules) const;
+	Color _tint_at(const Vector2 &p_xz) const;
+	float _get_displacement_max() const; // metres; the shader's displacement_max
+	Color _layer_mean(int p_target) const; // linear albedo, a: porosity
 	bool geology_enabled = true;
 	bool sand_granule_ripples = true; // granule ripples on the interdune lag
 	bool sand_dune_tone = true; // the sand's dune-scale colour (redder old sand, dark interdune flats, pale slip faces)
@@ -125,6 +196,9 @@ private:
 	bool grass_tint_enabled = true;
 	bool vt_driven = false; // a Landscape3D drives a virtual texture with this material (TM_VT_ANY may drop the blend)
 	bool rock_detail_enabled = true;
+	// The layers' scanned relief as real displacement on dice draws (tessellated displacement), from the virtual
+	// texture's pages.
+	bool relief_displacement = false; // Until the pages always hold the level its spacing reads.
 	float rock_detail_scale = 1.0f;
 	float scree_blocks_distance = 0.0f;
 	Ref<Texture2D> cover_near, cover_far;
@@ -192,6 +266,40 @@ public:
 	Ref<TerrainMaterialLayer> get_layer(Layer p_layer) const;
 	void set_overlay(Overlay p_overlay, const Ref<TerrainMaterialLayer> &p_value);
 	Ref<TerrainMaterialLayer> get_overlay(Overlay p_overlay) const;
+	void set_surface(Surface p_surface, const Ref<TerrainMaterialLayer> &p_value);
+	Ref<TerrainMaterialLayer> get_surface(Surface p_surface) const;
+
+	void set_surface_class_map(const Ref<Image> &p_map);
+	Ref<Image> get_surface_class_map() const { return surface_class_map; }
+	void set_surface_class_rect(const Rect2 &p_rect);
+	Rect2 get_surface_class_rect() const { return surface_class_rect; }
+	void set_surface_classes(const PackedInt32Array &p_classes);
+	PackedInt32Array get_surface_classes() const { return surface_classes; }
+	void set_surface_class(int p_code, SurfaceTarget p_target);
+	SurfaceTarget get_surface_class(int p_code) const;
+	void set_surface_tint_map(const Ref<Image> &p_map);
+	Ref<Image> get_surface_tint_map() const { return surface_tint_map; }
+	void set_surface_tint_rect(const Rect2 &p_rect);
+	Rect2 get_surface_tint_rect() const { return surface_tint_rect; }
+	void set_markings(const TypedArray<TerrainMarking> &p_markings);
+	TypedArray<TerrainMarking> get_markings() const { return markings; }
+	void set_marking_rect(const Rect2 &p_rect);
+	Rect2 get_marking_rect() const { return marking_rect; }
+	void set_marking_texel(float p_metres);
+	float get_marking_texel() const { return marking_texel; }
+	void bake_markings();
+	Ref<Image> get_marking_field() const { return marking_image; }
+	float get_marking_coverage_at(const Vector3 &p_position) const;
+	void set_surface_plant_share(Surface p_surface, float p_share);
+	float get_surface_plant_share(Surface p_surface) const;
+	bool has_surface_classes() const { return class_targets.is_valid(); }
+	// The class code at a point (its texel's; -1 outside the map or without one).
+	int get_surface_class_at(const Vector3 &p_position) const;
+	// The share of a plant density that grows at a point, by the classes there (1 off the map; natural layers 1, surfaces
+	// their plant share), weighed over the four texels as the shader weighs them.
+	float get_surface_plant_share_at(const Vector3 &p_position) const;
+	// Each target's weight at a point (TARGET_MAX floats, then the rules' share), as the shader weighs them.
+	PackedFloat32Array get_surface_weights_at(const Vector3 &p_position) const;
 	// Fills layers and overlays from a folder of scans described by its scans.cfg (one section per slot: scan, tile,
 	// maps, grey, normal); returns how many slots took a scan, and warns when the folder or its manifest is missing.
 	// p_slots: only those sections (all when empty); p_maps: which maps to load ("anrh", the manifest's when empty).
@@ -229,6 +337,8 @@ public:
 	bool is_grass_tint_enabled() const { return grass_tint_enabled; }
 	void set_rock_detail_enabled(bool p_enabled);
 	bool is_rock_detail_enabled() const { return rock_detail_enabled; }
+	void set_relief_displacement(bool p_enabled);
+	bool is_relief_displacement() const { return relief_displacement; }
 	void set_rock_detail_scale(float p_scale);
 	float get_rock_detail_scale() const { return rock_detail_scale; }
 	void set_scree_blocks_distance(float p_value);
@@ -292,6 +402,8 @@ public:
 	// WorldGround.albedo_at's ground colour (docs/ideas/world-contracts.md, Ground): the layers' mean colours weighed
 	// as the shader weighs them from the generator's geology and slope, without the texture detail; a: the porosity.
 	Color contract_ground_albedo_at(const Vector3 &p_position) const override;
+	float contract_ground_plant_share_at(const Vector3 &p_position) const override { return has_surface_classes() ? get_surface_plant_share_at(p_position) : -1.0f; }
+	int contract_ground_surface_class_at(const Vector3 &p_position) const override { return get_surface_class_at(p_position); }
 	Color get_ground_albedo_at(const Vector3 &p_position) const { return contract_ground_albedo_at(p_position); }
 
 	TerrainMaterial3D();
@@ -300,3 +412,5 @@ public:
 
 VARIANT_ENUM_CAST(TerrainMaterial3D::Layer);
 VARIANT_ENUM_CAST(TerrainMaterial3D::Overlay);
+VARIANT_ENUM_CAST(TerrainMaterial3D::Surface);
+VARIANT_ENUM_CAST(TerrainMaterial3D::SurfaceTarget);

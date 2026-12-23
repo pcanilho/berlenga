@@ -1,0 +1,210 @@
+# Stills of a crater on a Landscape3D (terrain material with its virtual texture, or --plain), before and after the
+# edit, raster or path traced: the drawn mesh (a new BLAS under the path tracer) and the VT pages follow the edit.
+# Prints the VT pages baked over 120 frames with nothing changing and over the 120 after the edit (--edit-off=150 puts
+# the crater off the view's own pages: only the pages over it rebake).
+# xvfb-run -a godot --path docs/bench/landscape_edits --rendering-driver vulkan --script view.gd -- --out=DIR
+#     [--raster | --both] [--snow=MM] [--spp=4] [--radius=5] [--plain] [--uplift=0.3] [--up=2.5 --back=3] [--lset=prop:value,...] [--mset=prop:value,...] [--edit-off=DX] [--scans=DIR] [--sea=y] [--only-after] [--vt-frames=300] [--exposure=1] [--grass]
+# (size: the engine's --resolution 960x540 before --script)
+extends SceneTree
+
+var args := {}
+var land: Landscape3D
+var raster := false
+var grasses: Array[GrassField3D] = []
+
+
+func _pt_ready() -> bool:
+	var mask := RenderingServer.RENDERING_NOT_READY_PIPELINE_COMPILATION | RenderingServer.RENDERING_NOT_READY_RT_SHADER_COMPILATION | RenderingServer.RENDERING_NOT_READY_RT_PENDING_SURFACES
+	return (int(RenderingServer.get_rendering_not_ready_reasons()) & mask) == 0
+
+
+# Frames until the view settled: the VT has no page wanted, the path tracer nothing pending (twelve frames
+# first: nothing is pending either before the ground's meshes come in), then a few more so the samples converge.
+func _settle(what: String) -> void:
+	var start := Time.get_ticks_msec()
+	var n := 0
+	var vt: TerrainVirtualTexture = null
+	var baked := 0
+	while Time.get_ticks_msec() - start < 900000:
+		land.update_lods_from_camera()
+		await RenderingServer.frame_post_draw
+		n += 1
+		vt = land.get_virtual_texture()
+		if vt:
+			baked += vt.get_baked_last_frame()
+		# The VT keeps asking for pages while its feedback moves; past --vt-frames it counts as settled.
+		var vt_done := vt == null or (vt.is_ready() and (vt.get_wanted_count() == 0 or n >= int(args.get("vt-frames", "300"))))
+		# Every blade tile built (they come in a few a frame, those an edit cleared too).
+		var grown := grasses.all(func(g: GrassField3D) -> bool: return g.is_still_frozen())
+		if n >= (4 if raster else 12) and vt_done and grown and (raster or _pt_ready()):
+			break
+	for i in int(args.get("frames", "2" if raster else "6")):
+		await RenderingServer.frame_post_draw
+		vt = land.get_virtual_texture()
+		if vt:
+			baked += vt.get_baked_last_frame()
+	print("%s: settled after %d frames, %.1f s; VT %s, %d pages baked" % [what, n, (Time.get_ticks_msec() - start) / 1000.0, "on" if vt else "OFF", baked])
+
+
+func _initialize() -> void:
+	for a in OS.get_cmdline_user_args():
+		var kv: PackedStringArray = a.trim_prefix("--").split("=", true, 1)
+		args[kv[0]] = kv[1] if kv.size() > 1 else "1"
+	# --both: the raster still, then path tracing switched on in the same settled scene for its own.
+	raster = args.has("raster") or args.has("both")
+	var world := Node3D.new()
+	get_root().add_child(world)
+	await process_frame
+	var gen := TerrainGenerator3D.new()
+	gen.generate_on_ready = false
+	gen.glacial_enabled = false
+	gen.glacial_converged = false
+	gen.tile_erosion_enabled = false
+	gen.strata_enabled = false
+	gen.dunes_enabled = false
+	gen.deposition = 0.0
+	gen.moraine_age = 0.0
+	gen.scree_age = 0.0
+	gen.meander_age = 0.0
+	gen.outwash_age = 0.0
+	gen.size = Vector2(512, 512)
+	gen.cell_size = 16.0
+	gen.seed = 3
+	gen.uplift = float(args.get("uplift", "0.3")) # rolling ground, where a crater reads
+	world.add_child(gen)
+	gen.generate()
+
+	var env := Environment.new()
+	var sky := Sky.new()
+	sky.sky_material = ProceduralSkyMaterial.new()
+	env.background_mode = Environment.BG_SKY
+	env.sky = sky
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+	env.pathtracing_sky_shader_enabled = true
+	env.tonemap_mode = Environment.TONE_MAPPER_AGX
+	env.tonemap_exposure = float(args.get("exposure", "1"))
+	env.pathtracing_enabled = not raster
+	env.pathtracing_samples_per_pixel = int(args.get("spp", "4"))
+	env.pathtracing_max_bounces = 2
+	var we := WorldEnvironment.new()
+	we.environment = env
+	world.add_child(we)
+	var sun := DirectionalLight3D.new()
+	sun.light_energy = 1.6
+	sun.shadow_enabled = true
+	sun.directional_shadow_max_distance = 300.0
+	world.add_child(sun)
+
+	land = Landscape3D.new()
+	land.spacing = 1.0
+	if args.has("lset"):
+		for kv in args["lset"].split(","):
+			var pv: PackedStringArray = kv.split(":")
+			land.set(pv[0], float(pv[1]))
+	if args.has("plain"):
+		var sm := StandardMaterial3D.new()
+		sm.albedo_color = Color(0.35, 0.3, 0.22)
+		land.material = sm
+	else:
+		var tm := TerrainMaterial3D.new()
+		tm.use_generator(gen)
+		tm.sea_level = float(args.get("sea", str(tm.sea_level))) # --sea=y: far below the ground, no beach sand
+		# --scans=DIR: a folder of ground scans (scans.cfg, as docs/bench/landscape/fetch_art.sh leaves in art/terrain_layers).
+		if args.has("scans"):
+			tm.update_shader()
+			print("ground scans: %d layers" % tm.load_scan_set(args["scans"]))
+			tm.update_shader()
+		# --mset=prop:value,...: the material's properties, as --lset is the landscape's.
+		if args.has("mset"):
+			for kv in args["mset"].split(","):
+				var pv: PackedStringArray = kv.split(":")
+				tm.set(pv[0], float(pv[1]))
+		land.material = tm
+	world.add_child(land)
+	land.source = land.get_path_to(gen)
+	land.rebuild()
+	land.load_all_heights()
+
+	# Looking down into the crater from its rim, the sun low across it so the bowl and lip shade.
+	# The flattest spot within 150 m of the centre (a crater on open ground), unless given.
+	var at := Vector3(float(args.get("x", "0")), 0.0, float(args.get("z", "0")))
+	if not args.has("x"):
+		var best := INF
+		for z in range(-150, 151, 10):
+			for x in range(-150, 151, 10):
+				var q := Vector3(x, 0, z)
+				var sl := absf(land.get_height(q + Vector3(12, 0, 0)) - land.get_height(q - Vector3(12, 0, 0))) + absf(land.get_height(q + Vector3(0, 0, 12)) - land.get_height(q - Vector3(0, 0, 12)))
+				if sl < best:
+					best = sl
+					at = q
+	at.y = land.get_height(at)
+	var r := float(args.get("radius", "5"))
+	var cam := Camera3D.new()
+	cam.fov = 50.0
+	cam.near = 0.05
+	world.add_child(cam)
+	var eye := at + Vector3(0, 0, r * float(args.get("back", "3.2")))
+	eye.y = maxf(land.get_height(eye), at.y) + r * float(args.get("up", "2.0"))
+	cam.look_at_from_position(eye, at - Vector3(0, r * 0.3, 0))
+	cam.make_current()
+	print("camera at %s looking at %s (ground %.1f under it)" % [cam.global_position, at, land.get_height(cam.global_position)])
+	land.camera = land.get_path_to(cam)
+	sun.look_at_from_position(at + Vector3(-300, 300, -120), at)
+
+	# --snow=MM: a snow cover over the ground (MM of water, new snow at 100 kg/m3) before the crater.
+	if args.has("snow"):
+		var snow := SnowCover3D.new()
+		snow.extent = 128.0
+		snow.resolution = int(args.get("snow-res", "256"))
+		world.add_child(snow)
+		snow.follow_target = snow.get_path_to(cam)
+		snow.height_source = snow.get_path_to(land)
+		await process_frame
+		snow.add_snow(float(args["snow"]), 100.0, false)
+	# --grass: a short sward round the crater (it clears the ground the edit moves), a tall layer over a dense one.
+	if args.has("grass"):
+		for layer in [[Vector2(0.12, 0.3), 260.0, 40.0], [Vector2(0.05, 0.14), 900.0, 24.0]]:
+			var grass := GrassField3D.new()
+			grass.blade_height = layer[0]
+			grass.density = layer[1]
+			grass.radius = layer[2]
+			grass.still_shot = true
+			world.add_child(grass)
+			grasses.push_back(grass)
+			await process_frame
+	print("crater centre projects to %s of %s" % [cam.unproject_position(at), get_root().get_visible_rect().size])
+	var out: String = args.get("out", "/tmp")
+	var tag := "raster" if raster else "pt"
+	if not args.has("only-after"): # --only-after: the crater's still alone, in half the time
+		await _settle("before")
+		get_root().get_texture().get_image().save_png("%s/crater_before_%s.png" % [out, tag])
+	# Pages the VT bakes over 120 frames with nothing changing, then over the 120 after the edit.
+	var vt: TerrainVirtualTexture = land.get_virtual_texture()
+	var idle := 0
+	if vt and not args.has("only-after"):
+		for i in 120:
+			await RenderingServer.frame_post_draw
+			idle += vt.get_baked_last_frame()
+	var builds0: int = land.get_stats()["mesh_builds"]
+	# --edit-off=DX: the crater that far along x from the view's centre (pages near the view should not rebake).
+	var ep := at + Vector3(float(args.get("edit-off", "0")), 0, 0)
+	ep.y = land.get_height(ep)
+	land.add_crater(ep, r)
+	land.flush_edits()
+	if vt and not args.has("only-after"):
+		var after := 0
+		for i in 120:
+			await RenderingServer.frame_post_draw
+			after += vt.get_baked_last_frame()
+		print("VT pages baked in 120 frames: %d with nothing changing, %d after the edit" % [idle, after])
+	await _settle("after")
+	get_root().get_texture().get_image().save_png("%s/crater_after_%s.png" % [out, tag])
+	if args.has("both"):
+		raster = false
+		env.pathtracing_enabled = true
+		await _settle("path traced")
+		get_root().get_texture().get_image().save_png("%s/crater_after_pt.png" % out)
+	var st := land.get_stats()
+	print("edit: %.2f ms, %d chunks, %d meshes built since; crater floor %.2f m down" % [st["last_edit_msec"], st["last_edit_chunks"], int(st["mesh_builds"]) - builds0, -land.get_edit_offset(ep)])
+	quit(0)

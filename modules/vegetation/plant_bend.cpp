@@ -34,9 +34,11 @@
 // are built at rest scale and the far cards are left out here.
 
 #include "plant_generator.h"
+#include "scene/resources/multimesh.h"
 
 #include "scene/resources/material.h"
 #include "scene/resources/mesh.h"
+#include "servers/rendering/rendering_server.h"
 
 Dictionary PlantGenerator::get_bend_bounds(const Ref<Mesh> &p_mesh, float p_wind_speed) {
 	Dictionary out;
@@ -151,6 +153,59 @@ Dictionary PlantGenerator::get_bend_bounds(const Ref<Mesh> &p_mesh, float p_wind
 // their largest World Position Offset (Max World Position Offset Displacement) so Nanite grows its instance and
 // cluster bounds by it. Shrinking effects (fire, the far fade to nothing, torn-out plants) stay inside the rest box
 // when it holds the root, so the box should be merged with the origin too.
+void PlantGenerator::set_cluster_foliage(const Ref<Mesh> &p_mesh) {
+	ERR_FAIL_COND(p_mesh.is_null());
+	bool cards = false;
+	bool card_reduction = true;
+	for (int s = 0; s < p_mesh->get_surface_count(); s++) {
+		// Leaf cards ranked for the card reduction (_card_lods(): CUSTOM0 as four floats, pivot and length + rank).
+		const uint64_t format = p_mesh->surface_get_format(s);
+		cards = cards || ((format & Mesh::ARRAY_FORMAT_CUSTOM0) && ((format >> Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT) & Mesh::ARRAY_FORMAT_CUSTOM_MASK) == Mesh::ARRAY_CUSTOM_RGBA_FLOAT);
+		const Ref<ShaderMaterial> mat = p_mesh->surface_get_material(s);
+		if (mat.is_valid()) {
+			const Variant cr = mat->get_shader_parameter(SNAME("card_reduction")); // Unset reads nil: the default (on).
+			card_reduction = card_reduction && (cr.get_type() != Variant::BOOL || bool(cr));
+		}
+	}
+	// plant_pose(): a card of length L (scaled with the copy) and rank r has shrunk to its pivot once
+	// L / d x 935 / 4 x 1.1 <= r, that is past d = L x 935 / 4 x 1.1 / r, and keep never goes under 0.125, so ranks
+	// under 0.125 x 1.1 never go. The shader grows the survivors on pages as on the vertex path.
+	RS::get_singleton()->mesh_set_cluster_foliage_cards(p_mesh->get_rid(), (cards && card_reduction) ? 935.0f / 4.0f * 1.1f : 0.0f, 0.125f * 1.1f);
+	RS::get_singleton()->mesh_set_cluster_foliage(p_mesh->get_rid(), true);
+}
+
+void PlantGenerator::set_card_lod_distances(const Ref<Mesh> &p_mesh) {
+	const Ref<ArrayMesh> am = p_mesh;
+	if (am.is_null()) {
+		return;
+	}
+	if (am->has_meta(SNAME("card_lod_distances"))) {
+		const Array drops = am->get_meta(SNAME("card_lod_distances"));
+		const Ref<ArrayMesh> shadow = am->get_shadow_mesh();
+		for (int s = 0; s < MIN(drops.size(), am->get_surface_count()); s++) {
+			PackedVector3Array levels = drops[s];
+			const Ref<ShaderMaterial> mat = am->surface_get_material(s);
+			if (mat.is_valid()) {
+				const Variant cr = mat->get_shader_parameter(SNAME("card_reduction")); // Unset reads nil: the default (on).
+				if (cr.get_type() == Variant::BOOL && !bool(cr)) {
+					levels.clear(); // The shader keeps every card.
+				}
+			}
+			RS::get_singleton()->mesh_surface_set_lod_drop_distances(am->get_rid(), s, levels);
+			if (shadow.is_valid() && s < shadow->get_surface_count()) {
+				RS::get_singleton()->mesh_surface_set_lod_drop_distances(shadow->get_rid(), s, levels);
+			}
+		}
+	}
+	const TypedArray<MultiMesh> parts = am->get_parts();
+	for (int i = 0; i < parts.size(); i++) {
+		const Ref<MultiMesh> part = parts[i];
+		if (part.is_valid()) {
+			set_card_lod_distances(part->get_mesh());
+		}
+	}
+}
+
 float PlantGenerator::get_displacement_bound(const Ref<Mesh> &p_mesh) {
 	ERR_FAIL_COND_V(p_mesh.is_null(), 0.0f);
 	static constexpr float CARD_GROWTH = 1.8285f; // 1 / sqrt(0.125) - 1: plant_pose()'s card reduction at its floor

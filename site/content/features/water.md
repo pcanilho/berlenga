@@ -8,6 +8,7 @@ share: "ocean-swell.jpg"
 
 ## Light in water
 
+- **Water on phones** (no setting): water surfaces, rivers, waterfalls, wakes and floating bodies need no PhysX, so they build for Android, iOS, macOS and the web, and render with their reflections on the Mobile renderer.
 - **Shadows on water** (always on): rivers, lakes and the sea take shadows from terrain, objects and clouds in raster, as they already do under path tracing, on the surface and inside the water, seen from above or below; path traced shadows pass through the water, so a shallow bed takes the depth's tint on the way down as well as up. The open sea's raster colour matches the path tracer's. At a low sun, waves shade their own lee sides (`wave_shadows`).
 - **Refraction** (`rendering/pathtracing/refraction`): water and glass blocks bend light by their IOR, with total internal reflection and depth tint; glTF `KHR_materials_volume`, `KHR_materials_ior`.
 - **Two-layer refraction** (`rendering/transparency/refraction_second_layer`): in raster, water and glass refract the water or glass behind them, so a pool shows through a falling stream.
@@ -17,6 +18,9 @@ share: "ocean-swell.jpg"
   *Refraction off, then on: the posts shift at the surface and the floor darkens with depth.*
 
 - **Murky water** (same setting): scattering media; `IOR`, `ABSORPTION` and `SCATTERING` in shaders; glTF `KHR_materials_scatter` draft.
+- **Water types** (`water_type` on sea, lakes and rivers): measured water from clear open ocean through coastal and turbid water to clear springs, tannin rivers and blackwater swamps, raster and path traced; `get_water_sighting_range()`.
+- **Scattering cap** (`rendering/pathtracing/medium_max_scatter_events`): past the cap, paths in water go on scattering in the similar medium, keeping its multiple scattering.
+- **River colour** (`PhysXRiver3D.dissolved_organic_absorption`, `clarity`): rivers carry dissolved organic matter and fine silt from measured stream data, and light leaving water follows the n-squared radiance law in raster and path tracing, so rivers read darker and browner, as real ones do.
 
   ![The pool with clear and with murky water](media/murky-water.jpg)
 
@@ -55,6 +59,8 @@ share: "ocean-swell.jpg"
   ![Sea surface height from above, 160 m at 14 m/s, four spreading models](media/ocean-spreading.jpg)
 
   *Wave spreading: cos² gave long parallel crests; the measured spreading breaks them up, and swell adds long crests back.*
+
+- **One-pass ocean transform** (`physics/physx_3d/water/shared_memory_fft`): each wave layer's transform runs whole in shared memory, two passes a step instead of one per stage; the same waves.
 
 - **Whitecaps by wind speed** (`whitecap_auto`; `whitecap_cover_scale`): whitecap cover follows the wind speed as measured at sea (Monahan 1980), whatever the wave settings.
 
@@ -166,6 +172,9 @@ share: "ocean-swell.jpg"
 
   *Plunging breakers: the sheet thrown off the crest, with spray along its thin edge.*
 
+- **Breakers off the main thread** (`physics/physx_3d/water/breakers_thread`): plunging lips are built on the surface's own thread.
+- **Breakers on the GPU** (`physics/physx_3d/water/breakers_gpu`; `breakers_gpu_samples`, `breakers_gpu_root`, `breakers_gpu_splash`, `breakers_crest_spacing`): plunging lips shaped on the GPU, with roots on the drawn surface and splash-up ahead of each landing jet.
+
 - **Shore wetness** (`contact_wetness` on PhysXWaterSurface3D and PhysXRiver3D): sand, rocks and plants stay wet up to where the waves ran or the river reached, and dry with the weather.
 - **Rock contact foam** (`contact_foam`): white water rings where the sea meets stacks, boulders and cliff feet, widening as each wave arrives, and washes over rock tops just under the surface.
 
@@ -182,3 +191,6 @@ Rivers, currents, waterfalls and floods: [Rivers and currents]({{< relref "river
   ![The camera dives through the water surface](media/underwater-dive.gif)
 
   *Under water: light scattering and the surface seen from below.*
+
+- **Bubbles** (`PhysXWaterBubbles3D`): air bubbles from moving bodies, entries, propellers and breath, sized and rising as measured, growing toward the surface, reflecting the water's light and catching the sun.
+- **Light shafts** (`rendering/pathtracing/caustics_volume`; raster `underwater_caustic_shafts`): sunlight focused by the waves runs down through the water in shafts, seen from below.

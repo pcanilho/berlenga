@@ -220,6 +220,7 @@ const char *ShaderLanguage::token_names[TK_MAX] = {
 	"HINT_RANGE",
 	"HINT_ENUM",
 	"HINT_INSTANCE_INDEX",
+	"HINT_SPECIALIZE",
 	"HINT_SCREEN_TEXTURE",
 	"HINT_NORMAL_ROUGHNESS_TEXTURE",
 	"HINT_DEPTH_TEXTURE",
@@ -396,6 +397,7 @@ const ShaderLanguage::KeyWord ShaderLanguage::keyword_list[] = {
 	{ TK_HINT_ROUGHNESS_A, "hint_roughness_a", CF_UNSPECIFIED, {}, {} },
 	{ TK_HINT_ROUGHNESS_NORMAL_TEXTURE, "hint_roughness_normal", CF_UNSPECIFIED, {}, {} },
 	{ TK_HINT_ROUGHNESS_GRAY, "hint_roughness_gray", CF_UNSPECIFIED, {}, {} },
+	{ TK_HINT_SPECIALIZE, "hint_specialize", CF_UNSPECIFIED, {}, {} },
 	{ TK_HINT_SCREEN_TEXTURE, "hint_screen_texture", CF_UNSPECIFIED, {}, {} },
 	{ TK_HINT_NORMAL_ROUGHNESS_TEXTURE, "hint_normal_roughness_texture", CF_UNSPECIFIED, {}, {} },
 	{ TK_HINT_DEPTH_TEXTURE, "hint_depth_texture", CF_UNSPECIFIED, {}, {} },
@@ -10086,6 +10088,17 @@ Error ShaderLanguage::_parse_shader(const HashMap<StringName, FunctionInfo> &p_f
 										return ERR_PARSE_ERROR;
 									}
 								} break;
+								case TK_HINT_SPECIALIZE: { // Berlenga: goes with any other hint of a number.
+									if (type > TYPE_VEC4 || uniform_scope != ShaderNode::Uniform::SCOPE_LOCAL) {
+										_set_error(vformat(RTR("'%s' is for boolean, integer and float material uniforms and vectors of them."), "hint_specialize"));
+										return ERR_PARSE_ERROR;
+									}
+									if (uniform.specialize) {
+										_set_error(vformat(RTR("Duplicated hint: '%s'."), "hint_specialize"));
+										return ERR_PARSE_ERROR;
+									}
+									uniform.specialize = true;
+								} break;
 								case TK_HINT_SCREEN_TEXTURE: {
 									new_hint = ShaderNode::Uniform::HINT_SCREEN_TEXTURE;
 									--texture_uniforms;
@@ -12163,9 +12176,11 @@ Error ShaderLanguage::complete(const String &p_code, const ShaderCompileInfo &p_
 
 					if (completion_base == DataType::TYPE_INT) {
 						options.push_back("hint_range(0, 100, 1)");
+						options.push_back("hint_specialize");
 						options.push_back("hint_enum(\"Zero\", \"One\", \"Two\")");
 					} else {
 						options.push_back("hint_range(0.0, 1.0, 0.1)");
+						options.push_back("hint_specialize");
 					}
 
 					for (const String &option_text : options) {

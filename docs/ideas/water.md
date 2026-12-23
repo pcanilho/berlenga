@@ -315,7 +315,7 @@ ch. 30) extend it to oceans. The setting is `rendering/pathtracing/caustics_casc
 
 ### What the fork already has (PhysX module, #113)
 
-Missed in the first pass of this note: `modules/godot_physx/water/` already holds most of an
+Missed in the first pass of this note: `modules/water/` already holds most of an
 ocean (one FFT domain, no extra cascades yet), so the ocean is not a new build.
 
 - `PhysXWaterSurface3D`: Tessendorf FFT ocean (fetch-limited JONSWAP, choppiness, whitecap foam
@@ -1528,8 +1528,8 @@ ones further up.
 - **Compared (960x540, 16 spp, 16 to 32 frames):** water column and rock within about 10% between
   raster and path tracing. Raster's floor is darker and has no caustics; its mirror past the
   critical angle only shows what is on screen. Shots: /mnt/project-files/fork/water/underwater/.
-- **Not built:** raster light shafts, raster caustics, fog on transparent objects under water in
-  raster, bubbles. With several cameras the node follows the active one.
+- **Not built:** fog on transparent objects under water in raster. Raster light shafts ("Light shafts
+  through the waves") and bubbles ("Bubbles") came on 22 Dec. With several cameras the node follows the active one.
 
 ## Step 5f: directional spreading and a shared-memory FFT (10 Nov, audit item 5)
 
@@ -1563,7 +1563,10 @@ ones further up.
 - `water_fft_rows.glsl`: rows then columns, all four transforms of a step along z: 2 dispatches a step
   per cascade. Same butterflies as `water_fft.glsl`, so the field is the same: the height map and the
   rendered frame are bit-identical to the per-stage passes. Up to N = 1024 (shared memory); larger grids,
-  and the project setting `physics/physx_3d/water/shared_memory_fft` off (the default until a GPU timing), take the per-stage passes.
+  and the project setting `physics/physx_3d/water/shared_memory_fft` off, take the per-stage passes. On by default since
+  the RTX 4090 A/B (22 Dec, build 656fb6e0, valley S1 path traced): dispatches 1054 -> 514 and command lists
+  446 -> 326 a frame, GPU 46.22 vs 46.76 ms and frame median 57.89 vs 57.64 ms (separate launches, noise), stills
+  52 dB apart (same field).
 
 ### Results (lavapipe, `docs/bench/water_surface --view=sea_top --height-out`, 3 cascades, 14 m/s)
 
@@ -1923,7 +1926,7 @@ fork can.
 
 ### As built
 
-- `PhysXWaterfalls3D` (modules/godot_physx/water) reads `get_waterfalls()` from its `source` (TerrainGenerator3D)
+- `PhysXWaterfalls3D` (modules/water) reads `get_waterfalls()` from its `source` (TerrainGenerator3D)
   and drapes a sheet down every fall that is not a free plunge (`type` cascade, horsetail or tiered).
 - The sheet covers the wet part of the lip only: the brink points no higher than 1.5 critical depths over the
   lowest one (a gorge's lip line runs up its walls). Each column follows the ground under it, sampled every
@@ -2276,6 +2279,119 @@ Left for later: the sky's share is still unoccluded (a cliff hides part of the s
 map could be read here), and an underwater rock's own shadow in the medium (the march reads the light at
 the surface only).
 
+## Light shafts through the waves (22 Dec, visual gap backlog)
+
+Under the water the raster medium was lit evenly between shadows: the waves' focusing showed on the bed
+(the caustics map) but not in the water above it, where it draws the moving shafts every underwater shot
+has. The path tracer gets them from its own medium (refracted shadow rays through the real surface).
+
+Research (latest first; no 2024-2026 talk or paper on raster underwater shafts turned up):
+- Unity HDRP 17.2 and Crest (2025 docs): caustics on surfaces only, from a texture with a focal or
+  "virtual plane" depth; nothing in the water volume. Unreal 5.x Water: shafts only from Volumetric Fog with
+  the light's shadow, without the waves' focusing.
+- Yang and Ouyang, "Ray-guided volumetric water caustics in single scattering media with DXR" (Ray Tracing
+  Gems II ch. 30, 2021): refracted rays from a light-space map, their bundles turned into volume light.
+- Prast 2013 (TU Wien thesis, light shafts and caustics), Ernst, Akenine-Moller and Jensen 2005
+  (interpolated warped caustic volumes), Iwasaki, Dobashi and Nishita 2002 (illumination volumes for
+  underwater optical effects): the shaft is the volume swept by a refracted ray bundle; its irradiance is the
+  bundle's area at the surface over its area at depth.
+- Our caustics map (step 2 above, after Evan Wallace's WebGL water, 2011) already holds that ratio per
+  texel at one reference depth.
+
+What we build (raster, `PhysXWaterSurface3D.underwater_caustic_shafts`, off by default): the shadowed march
+(24 steps) multiplies each step's sun by the focusing at that point. To first order the bundle's area
+changes linearly with the slant distance s along the refracted ray, so with R the map's ratio at the
+reference slant s_ref the ratio at s is 1 / |1 + (s / s_ref)(1 / R - 1)|: 1 just under the surface,
+sharpening to R at the reference depth and past a focus beyond it, the same ray's value all along, which
+is what stretches the pattern into shafts along the sun. Capped at 64 like the map, faded where the bed
+lookup fades (the map's edge and the grid's last eighth, and from 3 to 8 reference depths down, where the
+sun's 0.53 degree disc blurs the pattern, as the bed lookup already assumes). One texture read per step, inside the existing march and its budget (0.5 ms fog); nothing
+changes when off.
+
+Checked (22 Dec, lavapipe, water_surface bench): in the 3 m shallows (`--view=submerged`, `--view=up`) the shafts
+are faint, a few levels at most, since the in-scattered sun is a small share of a short path; 8 m down in open sea
+(`--view=deep`) they show plainly, fanning up toward the sun. The per-pixel jitter of the march leaves a fine dot
+pattern that TAA resolves.
+
+Path tracer (`rendering/pathtracing/caustics_volume`, off by default). Before it the path traced frame of
+`--view=deep` had no shafts: the caustics map (raytracing_caustics_inc.glsl) holds the bent-over-straight ratio where
+photons land on a surface, a point in the water only read it at the landing depth, the water's own sun light
+(rt_volume_direct) never read it at all, and open sea with no floor got no map.
+
+Research (latest first): no 2024-2026 paper or engine release does volumetric water caustics in a path tracer
+that we found; HDRP 17 and Crest draw caustics on surfaces only. The established methods are beam volumes:
+adaptive beam tracing (Liktor and Dachsbacher, I3D 2011: light-space grid of beams, in-scattering accumulated per
+beam) and ray-guided volumetric water caustics (Gruen, Ray Tracing Gems 2019 ch. 14: each water triangle and the
+triangle its refracted rays land on bound a beam, its compression ratio a(top) / a(bottom), in-scattering accumulated
+over tessellated beam hulls; 2.1-4.6 ms on a 2080 Ti), and photon beams (Jarosz et al. 2011) in offline renderers.
+
+What we build: a column map over cascade 0's square (256 texels, three slots, 4 uints a texel: bent, straight, and
+the straight photons' surface and landing depths; 3 MiB). Each sun photon that enters water already traces its bent
+and straight landings; both twins are also deposited at one depth below the surface, 2 m or the nearer of their
+floors, so the ratio there is the beam's compression at that depth. A point in the water, in the medium's sun light
+and in every sun light under water, reads the landing map first (floors, unchanged) and else the column map, with
+the beam's area linear in depth between the surface and the map's depth (the same 1 / |1 + (s / s_map)(1 / R - 1)|
+as raster, Gruen's beam evaluated per point). Fades from 6 to 16 m down. No rays added.
+
+Checked (22 Dec, lavapipe, `--view=deep`, 8 spp): shafts fan up toward the sun as in raster; the frame's mean moved
+by less than 1%. They cover the caustics square (`caustics_area`, 16 m by default) around where the camera looks;
+past it the water takes the plain sun.
+
+## Bubbles (22 Dec, visual gap backlog)
+
+Under the water nothing rose: no trail behind a swimmer or a boat, no burst where something fell in. The plume
+under whitecaps is drawn by the water shader as milkiness (`bubbles_under`); single bubbles were missing.
+
+Research (latest first): shipped open worlds show bubbles as particles emitted by swimmers, divers, hulls and
+splashes (no 2024-2026 talk on how; the backlog item notes divers' and boats' trails). The physics is old and
+measured:
+- Where air is trapped: Ihmsen et al. 2012 (Unified Spray, Foam and Bubbles) spawn trapped air where the water's
+  relative velocity is high and kinetic energy large; for a body breaking the surface that is the Froude onset our
+  white water already uses (`WaterBodyContacts::foam_for`, Ageorges et al. 2019).
+- Size spectrum under breaking waves: Deane and Stokes 2002 (Nature 418): count per radius goes as a^-3/2 below the
+  Hinze scale (about 1 mm, fragmentation by turbulence stops) and a^-10/3 above it.
+- Rise speed (Clift, Grace and Weber 1978; the 2025 review Gas bubble dynamics, arXiv 2501.02988): natural water carries
+  surfactants that make small bubbles' interfaces rigid, so they rise like solid spheres (Schiller and Naumann
+  1933 drag): about 0.1 m/s at 1 mm across, 0.2 m/s at 2 mm. Larger ones deform, and Mendelson's 1967 wave
+  analogy sqrt(2 sigma / (rho d) + g d / 2) takes over (0.23 m/s at 5 mm, 0.707 sqrt(g d) for caps, Davies and
+  Taylor 1950). We take the smaller of the two.
+- Growth on the way up: Boyle, r ~ p^-1/3 (a bubble from 10 m comes up 26% wider).
+- Breath: 15 breaths a minute and a 0.5 L tidal volume at rest, compressed to the depth's pressure. A breath is
+  metered by volume, so its bubbles are drawn by the volume they carry (the spectrum times a^3): a few hundred,
+  most of the air in the centimetre ones.
+- Look: an air pocket seen from water reflects totally past 48.6 degrees from its axis (silver rim), and lets the
+  view through its middle.
+
+What we build: `PhysXWaterBubbles3D`, one GPUParticles3D per water body, emitted from the CPU (`emit_particle`)
+for bodies breaking the surface (`entrainment_rate`), falling in (`entry_bubbles` and the cavity's air while it
+sinks), PhysXBoat3D propellers (`propeller_rate`) and bodies with the meta `bubble_breath`. Each particle carries
+its time to the surface, radius and rise speed; the particle shader grows it by Boyle and retires it at the
+surface. The draw mesh is a small sphere with water-side Fresnel as a mirror and the see-through share hashed away
+(discard), so raster and the path tracer draw the same bubbles. The rates per area are not measured (no source
+gives bubble counts per body); they are settings. Cost: a few thousand ten-segment spheres, inside the 0.1 ms
+budget. Left out: the zigzag of millimetre bubbles (path instability above Re about 600) and bubbles from
+plunging breakers, which the plume shading covers.
+
+Check (22 Dec, submerged bench, flat white bubbles so only coverage differs): raster at 960x540 and at 2x
+downsampled agree (column excess 107k and 85k). The path tracer first drew 27k with the upper column missing:
+with dynamic compaction on, the bubbles' BLAS was only refitted, and a bubble born after the last build (a
+collapsed triangle at build time) was never hit. A `rt_blas_rebuild` switch on the draw shader drew the full
+column (86k). The engine now rebuilds every particle system's BLAS each frame with dead particles left out as
+inactive (NaN) triangles (issue 642), so the switch was dropped. Checked without it (23 Dec, lavapipe with
+#705): a minimal scene's 4 m column covers the same as with dead particles collapsed, and on this bench, with
+the bubbles flat red in clear water, the path traced column runs unbroken to the surface as it did with the
+switch. Compare colour, not brightness, across builds: flat bubbles and their background changed brightness in
+between. Lit, raster's bubbles first read about four times the path tracer's: raster's mirror reflected the
+radiance map of the sky above the water. Raster now reflects the water's own light field in closed form, from
+the light and medium the underwater pass uses (uw_inscatter): single scattering along the reflected ray, then at
+the surface Snell's window (the sky through the surface, Fresnel from below, radiance raised n^2) or past it the
+surface's total internal reflection of the water below. Without the sun that gives 7.9k on the column against
+the path tracer's 10.4k (32 spp, noise about 3k). The sun is added as a glint: a normalised spherical Gaussian
+around the refracted sun, widened by the normal's spread over the pixel (Kaplanyan et al. 2016), weighted by the
+Fresnel at the half vector, so a sub-pixel bubble shows a mirror sphere's average E F(h) / 4 pi. With it the
+column reads 34k: sunlit bubbles sparkle. The path tracer shows no sun on the bubbles at all, also at roughness
+0.06 where it samples the sun directly (issue 648), so on this point raster is ahead of it.
+
 ## Clear water you can see into, shadowed (15 Nov, research for Paulo)
 
 Paulo: water should be partly transparent and shadow itself, for instance on a beach (examples he pointed
@@ -2544,7 +2660,7 @@ bodies' heights, the sources' inflow per cell (recomputed and compared, sent whe
 copy, as before. Streaming areas stay on the CPU (their edges trade water with sleeping tiles every substep).
 `LiveWaterGPU` holds the device objects (render thread), as GroundRipplesGPU does.
 
-- Setting `physics/physx_3d/water/live_water_gpu`, off until timed on a GPU (then on by default if it holds).
+- Setting `physics/physx_3d/water/live_water_gpu`, on since 23 Dec; the 4090 still has to time it.
   `is_solving_on_gpu()`; with no rendering device (`--headless`) it solves on the CPU.
 - Parity (lavapipe, dam break, 158 x 158 cells, 200 ticks, `BERLENGA_LIVE_WATER_GPU_SYNC=1` so both step from the
   same water): every depth identical (max difference 0.0 m), loss 210.075 vs 210.082 m^3 (summation order).
@@ -4363,7 +4479,7 @@ tick built, as before. Everything that rebuilds a grid the compute reads (shore 
 caches, wave obstacles, the next tick) waits for it first. Wakes are read through their own locked caches, and
 nodes are freed only after process. Off, the tick builds and hands over in place, as before.
 
-### Step 2 (built 14 Dec, `breakers_gpu`, off until the 4090): the lips bent on the GPU
+### Step 2 (built 14 Dec, `breakers_gpu`, on since 23 Dec): the lips bent on the GPU
 
 The lips are already drawn with the water shader (`BREAKER_LIP`), which has the whole surface height (cascades,
 wakes, reflections, shore waves) and the shore wave field (`shore_wave_tex_*`). So the lip can be a fixed mesh of
@@ -4400,3 +4516,82 @@ lips match (the remaining pixel differences are spray particles, which differ ru
   rates, not shape; a lead for the spray if it ever follows the splash sheet.
 - Crest spacing (`breakers_crest_spacing`, 0.2 m): 0.1 m gives about 1.3x the rings on the curl view.
 
+
+## River water is not pure water (22 Dec, the far shallow river read as land)
+
+A smooth reach 0.5 m deep, seen 300 to 1000 m away at about 23 degrees, showed its bed (RGB 99, 91, 77) and read as
+land. At that angle the surface reflects only about 8% (Fresnel), so what the eye gets is nearly all the light coming
+up out of the water. Two things were wrong with that light, in raster and path tracer alike.
+
+### 1. The water was nearly pure
+
+The river took pure water plus a hand-set tint (absorption 0.6, 0.14, 0.1 per metre, scattering 0.09). Real rivers
+carry dissolved organic matter (CDOM, the tea colour) and a fine wash load at every flow, and those dominate their
+optics:
+
+- **Dissolved organic matter.** The median absorption at 440 nm over 110 Waikato river sites, 2018-2023, is 0.96 per
+  metre (Waikato Regional Council, Regional river water quality monitoring programme: data report 2023, TR24-09, 2024).
+  The spectrum is not one exponential: Brezonik et al. 2015 (Remote Sensing of Environment 157, 199-215) fit 400-460
+  nm and 460-650 nm apart; for waters under 5 per metre at 440 nm, S = 0.0088 and 0.009 per nm. At the bands (650, 550,
+  450 nm) 0.96 gives 0.15, 0.36 and 0.88 per metre: far more than pure water in the green and blue (0.065, 0.02).
+- **Wash load, from clarity.** Black disc visibility is 4.8 over the beam attenuation at 550 nm (Davies-Colley 1988;
+  Zaneveld and Pegau 2003). In 96 New Zealand rivers at baseflow it spans 0.25 to 10.75 m, 7% under 1.2 m and 31% over
+  4 m, and suspended matter gives 87% of the attenuation on average (Davies-Colley and Close 1990, Hydrobiologia 208,
+  "Water colour and clarity of New Zealand rivers under baseflow conditions"). Default 3 m, about the middle: c(550) =
+  1.6 per metre; less pure water and the CDOM leaves 1.2 for particles, taken as mineral fines at their own absorption
+  and scattering per kg/m3 (water_sediment.h, Babin et al. 2003): about 5.5 mg/L, the turbidity of a few NTU those
+  surveys report.
+- **Pure water** itself now: Pope and Fry 1997 absorption (0.36, 0.065, 0.02) and Morel 1974 scattering (0.0022 at 500
+  nm, as lambda^-4.32: 0.0007, 0.0015, 0.0035).
+
+Built: `PhysXRiver3D.dissolved_organic_absorption` (440 nm, per metre, 0.96) and `clarity` (black disc, m, 3; 0 = no
+wash load). The wash load adds to the sediment contract's load, so a flood still browns it on top. A peat or blackwater
+stream is 5-25 per metre (Brezonik et al. 2015); a glacial river's clarity is under 0.5 m; a spring-fed chalk stream's
+over 5.
+
+### 2. The light out of the water was 1.78 times too bright
+
+Radiance crossing from water into air spreads into a solid angle n squared larger, so the radiance above is the
+radiance below over n^2 = 1.78 (Nicodemus 1963; Mobley 1994, Light and Water, 4.3; Veach 1997, 5.2). This is the bulk of
+why a wet or submerged bed reads darker than the same bed dry: Lekner and Dorf 1988's 1 - p, p = 0.475, is the same
+factor with the surface's mean reflectance. Neither renderer had it:
+
+- **Path tracer.** The refraction lobe left the eta^2 scale out, "it cancels once a path leaves the medium again". It
+  does for a path that leaves through the surface by the lobe, but not for light found by next event estimation in the
+  water: the sun and lamps through the surface come in as irradiance (power), which is right as it is. So the bed and
+  the water's own sun-lit glow came out n^2 too bright from the air, while the sky-in-water estimate
+  (`rt_water_sky_direct`), which also left n^2 out, happened to cancel. Now the lobe carries PBRT's radiance-mode scale
+  (n_i / n_t)^2 (not for caustic photons, which carry power), and the sky-in-water estimate takes its n^2.
+- **Raster.** `water_clear_through_ex()` (bed, its caustics, in-scattered sun and sky, the turbid two-stream) and
+  `water_lamp_beams()` now return their light over n^2; the underwater surface's view up through Snell's window takes
+  n^2. The surface's own transmittance stays the blend's.
+
+Left to the path tracer only: the light the surface reflects back down onto the bed (1 / (1 - 0.48 R), a few percent
+over a dark bed).
+
+### 3. Checked against measured rivers: silt scattered too little (22 Dec, Paulo: "compare with photos")
+
+Photos mix in exposure, white balance and sky, so the check uses measured water colour instead: GLORIA (Lehmann et
+al. 2023, Scientific Data 10, 100; PANGAEA 10.1594/PANGAEA.948492, CC BY 4.0), the global set of in situ remote
+sensing reflectance with its own water quality. Its rivers (249 spectra, mostly US coastal plain rivers and the Red
+River in Viet Nam; 155 unflagged with a_CDOM(440), Secchi depth and Rrs, 142 also with TSS) were run through the
+medium with each one's own measured dissolved matter and load (Lee et al. 2002 for Rrs from b_b / (a + b_b), Lee
+et al. 2005 for K_d, Lee et al. 2015 for the Secchi depth). Ratios, model over measured, medians (IQR):
+
+| particles | Rrs(550) | red / green (measured 0.99) | Secchi depth |
+| --- | --- | --- | --- |
+| b* 0.2 m2/g, g 0.95 (before) | 0.21 (0.08-0.41) | 1.27 | 1.09 |
+| b* 0.45 m2/g, g 0.924 (now) | 0.74 (0.27-1.42) | 1.28 | 0.66 |
+
+- Hue was already right after section 1: olive to brown, as measured; the old pure-water default was navy, its blue
+  over green about ten times the rivers'.
+- Brightness was not: about five times too dark. The mass-specific scattering of 0.2 m2/g was under half the
+  measured: Babin et al. 2003 (L&O 48, 843) measured b*(555) of 0.42-0.54 m2/g in mineral-dominated coastal water;
+  Neukermans et al. 2012 (L&O 57, 124) a median c*(650) of 0.45 and b_b*(650) of 0.010 m2/g (b_b / b about 0.022).
+  And the particles' g of 0.95 was not the backscattering ratio of 0.02 that its comment cited: that is Petzold's
+  average particle phase function, g 0.924 (b_b / b 0.0183; Mobley, Sundman and Boss 2002). HG at 0.95 backscatters
+  about 0.011. Both are measured values now (water_sediment.h); the rivers' own spread of a factor of five in Rrs
+  for the same load and dissolved matter covers what is left.
+- A river set by `clarity` (black disc, so beam attenuation) keeps its clarity: the wash load behind it falls by about
+  half, and its backscattering per unit attenuation rises about 1.3 times. A flood's load in kg/m3 is now about twice
+  as opaque, as measured (a few centimetres of visibility at a few hundred mg/L).

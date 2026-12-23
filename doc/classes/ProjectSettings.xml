@@ -492,6 +492,12 @@
 			The base strength of the panning effect for all [AudioStreamPlayer3D] nodes. The panning strength can be further scaled on each Node using [member AudioStreamPlayer3D.panning_strength]. A value of [code]0.0[/code] disables stereo panning entirely, leaving only volume attenuation in place. A value of [code]1.0[/code] completely mutes one of the channels if the sound is located exactly to the left (or right) of the listener.
 			The default value of [code]0.5[/code] is tuned for headphones which means that the opposite side channel goes no lower than 50% of the volume of the nearside channel. You may find that you can set this value higher for speakers to have the same effect since both ears can hear from each speaker.
 		</member>
+		<member name="audio/general/android/duck_others" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], the Android startup category asks for duckable transient audio focus, so other apps' audio is lowered instead of stopped. See [AudioSession].
+		</member>
+		<member name="audio/general/android/session_category" type="int" setter="" getter="" default="0">
+			The Android audio category at startup, as [enum AudioSession.Category]. Ambient (the default) takes no audio focus, so the player's music keeps playing; the others ask for audio focus with the game usage. Change it at runtime with [method AudioSession.set_category].
+		</member>
 		<member name="audio/general/default_playback_type" type="int" setter="" getter="" default="0" experimental="" keywords="stream, sample">
 			Specifies the default playback type of the platform.
 			The default value is set to [b]Stream[/b], as most platforms have no issues mixing streams.
@@ -507,6 +513,12 @@
 		</member>
 		<member name="audio/general/ios/session_category" type="int" setter="" getter="" default="0" keywords="ambient, play, record, solo">
 			Sets the [url=https://developer.apple.com/documentation/avfaudio/avaudiosessioncategory]AVAudioSessionCategory[/url] on iOS. Use the [code]Playback[/code] category to get sound output, even if the phone is in silent mode.
+		</member>
+		<member name="audio/general/mobile/pause_on_headphones_unplugged" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], audio output pauses on iOS and Android when headphones are unplugged, until [method AudioSession.resume_output].
+		</member>
+		<member name="audio/general/mobile/silence_bus_on_other_audio" type="String" setter="" getter="" default="&quot;Music&quot;">
+			The audio bus muted on iOS and Android while the player's own music plays (see [signal AudioSession.secondary_audio_hint_changed]), following Apple's guidance to silence a game's music but not its effects. Empty, or a name no bus has, turns it off.
 		</member>
 		<member name="audio/general/text_to_speech" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], text-to-speech support is enabled on startup, otherwise it is enabled the first time any TTS method is used. See also [method DisplayServer.tts_get_voices] and [method DisplayServer.tts_speak].
@@ -731,7 +743,7 @@
 		<member name="debug/settings/profiler/max_functions" type="int" setter="" getter="" default="16384">
 			Maximum number of functions per frame allowed when profiling.
 		</member>
-		<member name="debug/settings/profiler/max_timestamp_query_elements" type="int" setter="" getter="" default="256">
+		<member name="debug/settings/profiler/max_timestamp_query_elements" type="int" setter="" getter="" default="1024">
 			Maximum number of timestamp query elements allowed per frame for visual profiling.
 		</member>
 		<member name="debug/settings/stdout/print_fps" type="bool" setter="" getter="" default="false">
@@ -1702,6 +1714,21 @@
 			If [code]true[/code], [method Input.is_action_just_pressed] and [method Input.is_action_just_released] will only return [code]true[/code] if the action is still in the respective state, i.e. an action that is pressed [i]and[/i] released on the same frame will be missed.
 			If [code]false[/code], no input will be lost.
 			[b]Note:[/b] You should in nearly all cases prefer the [code]false[/code] setting. The legacy behavior is to enable supporting old projects that rely on the old logic, without changes to script.
+		</member>
+		<member name="input_devices/haptics/debug_log" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], every [Haptics] call is printed, so a pattern can be checked without a phone.
+		</member>
+		<member name="input_devices/haptics/enabled" type="bool" setter="" getter="" default="true">
+			If [code]false[/code], [Haptics] and [method Input.vibrate_handheld] do nothing. See [member Haptics.enabled].
+		</member>
+		<member name="input_devices/haptics/intensity" type="float" setter="" getter="" default="1.0">
+			Master strength of every haptic, from 0 to 1. See [member Haptics.intensity].
+		</member>
+		<member name="input_devices/haptics/low_power_scale" type="float" setter="" getter="" default="0.5">
+			Strength multiplier while iOS Low Power Mode or Android battery saver is on. [code]1.0[/code] ignores the power mode; [code]0.0[/code] turns haptics off in it.
+		</member>
+		<member name="input_devices/haptics/min_interval_ms" type="int" setter="" getter="" default="0">
+			Shortest time between two haptics in milliseconds; calls closer than this are dropped, so a burst of game events cannot become a constant rumble. [code]0[/code] turns the limit off.
 		</member>
 		<member name="input_devices/joypads/ignore_joypad_on_unfocused_application" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], joypad input (including motion sensors) and LED light changes will be ignored and joypad vibration will be stopped when the application is not focused.
@@ -2862,6 +2889,36 @@
 			Number of solver velocity iterations. The greater the number of iterations, the more accurate the simulation will be, at the cost of CPU performance.
 			[b]Note:[/b] This needs to be at least [code]2[/code] in order for friction to work, as friction is applied using the non-penetration impulse from the previous iteration.
 		</member>
+		<member name="physics/physx_3d/water/breakers_crest_spacing" type="float" setter="" getter="" default="0.2">
+			Metres between the cross-sections of a [PhysXWaterSurface3D]'s plunging lips along a breaking crest. Finer spacing gives smoother lips and more rings to build each frame. Takes effect on the next frame.
+		</member>
+		<member name="physics/physx_3d/water/breakers_gpu" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], a [PhysXWaterSurface3D]'s plunging lips are shaped on the GPU: the CPU finds the breaking crests and writes one small record per ring of the lip, and the water's vertex shader (and the path tracer's dynamic vertex stage) bends a fixed mesh of ring slots into the curl. If [code]false[/code], the CPU builds the lip mesh each frame. The same lips either way. Takes effect on the next frame.
+		</member>
+		<member name="physics/physx_3d/water/breakers_gpu_root" type="bool" setter="" getter="" default="false">
+			With [member physics/physx_3d/water/breakers_gpu], if [code]true[/code], each lip ring is moved so its root sits on the water surface as drawn this frame, instead of on crest heights read back from the GPU a frame or more behind. Takes effect on the next frame.
+		</member>
+		<member name="physics/physx_3d/water/breakers_gpu_samples" type="int" setter="" getter="" default="8">
+			With [member physics/physx_3d/water/breakers_gpu], the number of points along each lip ring's curl, from [code]2[/code] to [code]32[/code]. More points give a rounder curl at the cost of more vertices. Takes effect on the next frame.
+		</member>
+		<member name="physics/physx_3d/water/breakers_gpu_splash" type="bool" setter="" getter="" default="false">
+			With [member physics/physx_3d/water/breakers_gpu], if [code]true[/code], each lip also draws the splash-up: a second, shorter tube thrown up ahead of the crest where the plunging jet lands, rising to about the crest's height and fading over a fraction of the wave period. Takes effect on the next frame.
+		</member>
+		<member name="physics/physx_3d/water/breakers_thread" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], a [PhysXWaterSurface3D] builds its plunging lips on a thread of their own while the frame goes on, and applies them on the next frame. If [code]false[/code], they are built on the main thread. The same lips either way. Takes effect on the next frame.
+		</member>
+		<member name="physics/physx_3d/water/live_water_gpu" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], [PhysXLiveWater3D] solves its water on the GPU as a compute shader and reads the water back a few ticks behind for queries and the surface. If [code]false[/code], it solves on the CPU. The same water either way. Streaming areas, the editor and runs with no rendering device stay on the CPU.
+		</member>
+		<member name="physics/physx_3d/water/multigrid_flow" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the water flow bakes (sea and lake currents, rivers round rocks) solve with multigrid-preconditioned conjugate gradients. If [code]false[/code], they use the older SOR sweeps. The same flow either way.
+		</member>
+		<member name="physics/physx_3d/water/shader_feature_variants" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], a [PhysXWaterSurface3D]'s shader compiles in only the features that node uses, which makes a lighter compile with the same picture. If [code]false[/code], every node compiles every feature.
+		</member>
+		<member name="physics/physx_3d/water/shared_memory_fft" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the ocean FFT runs each line's whole transform in shared memory, two dispatches a step. If [code]false[/code], it runs one dispatch per butterfly stage. The same wave field either way.
+		</member>
 		<member name="rendering/2d/batching/item_buffer_size" type="int" setter="" getter="" default="16384">
 			Maximum number of canvas item commands that can be batched into a single draw call.
 		</member>
@@ -3030,6 +3087,9 @@
 		<member name="rendering/environment/sky/reprojection_resolution" type="int" setter="" getter="" default="0">
 			The resolution a sky shader with [code]render_mode half_res_reprojection[/code] accumulates its half resolution pass at, drawing one pixel of every 4x4 block a frame: [code]Full[/code] (0) the screen's, [code]Half[/code] (1) half of it on each axis, a quarter of the pixels drawn each frame (as the plain half resolution pass), upsampled where the sky is drawn.
 		</member>
+		<member name="rendering/environment/sky/specialized_compute" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], a sky shader's compute passes (see [member rendering/environment/sky/async_compute]) are compiled a second time with every uniform that has the [code]hint_specialize[/code] hint replaced by its default value, so the graphics driver leaves out all the code those defaults switch off. A sky whose material has all of them at their defaults is drawn by this smaller version, and any other sky by the general one. The change happens by itself when a material's values change, and no frame waits for a compilation: the general version stands in until the smaller one is ready. The image is the same. It helps large shaders, whose code does not fit the GPU's instruction cache, such as [WeatherSkyMaterial]'s. Followed at run time. The environment variable [code]RD_SKY_SPECIALIZE[/code] ([code]0[/code] or [code]1[/code]) overrides it.
+		</member>
 		<member name="rendering/environment/ssao/adaptive_target" type="float" setter="" getter="" default="0.5">
 			Quality target to use when [member rendering/environment/ssao/quality] is set to [code]Ultra[/code]. A value of [code]0.0[/code] provides a quality and speed similar to [code]Medium[/code] while a value of [code]1.0[/code] provides much higher quality than any of the other settings at the cost of performance.
 		</member>
@@ -3047,6 +3107,12 @@
 		</member>
 		<member name="rendering/environment/ssao/quality" type="int" setter="" getter="" default="2">
 			Sets the quality of the screen-space ambient occlusion effect. Higher values take more samples and so will result in better quality, at the cost of performance. Setting to [code]Ultra[/code] will use the [member rendering/environment/ssao/adaptive_target] setting.
+		</member>
+		<member name="rendering/environment/ssao/visibility_bitmask" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], screen-space ambient occlusion gathers with visibility bitmasks (Therrien et al. 2023): each depth sample is a slab [member rendering/environment/ssao/visibility_bitmask_thickness] thick rather than a solid reaching to infinity behind it, so thin geometry such as grass and leaves darkens only what lies just behind it. If [code]false[/code], the ASSAO gather is used. Read at startup; the environment variable [code]BERLENGA_SSAO_BITMASK=0/1[/code] overrides it.
+		</member>
+		<member name="rendering/environment/ssao/visibility_bitmask_thickness" type="float" setter="" getter="" default="0.2">
+			The thickness in metres given to each depth sample by [member rendering/environment/ssao/visibility_bitmask]. Read at startup; the environment variable [code]BERLENGA_SSAO_THICKNESS[/code] overrides it.
 		</member>
 		<member name="rendering/environment/ssil/adaptive_target" type="float" setter="" getter="" default="0.5">
 			Quality target to use when [member rendering/environment/ssil/quality] is set to [code]Ultra[/code]. A value of [code]0.0[/code] provides a quality and speed similar to [code]Medium[/code] while a value of [code]1.0[/code] provides much higher quality than any of the other settings at the cost of performance. When using the adaptive target, the performance cost scales with the complexity of the scene.
@@ -3203,6 +3269,9 @@
 		<member name="rendering/gpu_driven/cluster_culling" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], mesh surfaces with clusters (see [member rendering/gpu_driven/cluster_culling_min_triangles]) are drawn in Forward+ raster views by clusters of up to 128 triangles: a compute pass tests each cluster of each instance against the view, against its normal cone (whole clusters facing away from the camera) and, in the camera's motion vector pass, against the depth pyramid, and each cluster that passes for any instance is drawn once, instanced over those instances, through indirect draws whose count the GPU writes. Hidden clusters would be clipped, back-face culled or fail the depth test anyway, so the picture does not change. Needs [code]drawIndirectCount[/code] (Vulkan 1.2). Read every frame.
 		</member>
+		<member name="rendering/gpu_driven/cluster_foliage_coverage_error" type="float" setter="" getter="" default="16.0">
+			For foliage hierarchies (see [method RenderingServer.mesh_set_cluster_foliage]): the area, in square pixels, a group of clusters may lose against the original triangles it stands for where the cut draws it at a 1 px error. Leaves are mostly open border, so a shift of every edge by less than a pixel still loses much of a plant's coverage at a distance; groups that lose more stay finer until the plant is small enough on screen. Lower keeps coverage closer to full detail with more triangles; [code]0[/code] uses the geometric error alone. Changing it rebuilds foliage page files. Only applies to foliage hierarchies built after the project starts.
+		</member>
 		<member name="rendering/gpu_driven/cluster_lod" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] when a mesh surface with clusters is created (see [member rendering/gpu_driven/cluster_culling_min_triangles]), its clusters form a cluster LOD hierarchy (meshoptimizer's clusterlod: groups of clusters simplified together with their shared borders locked, level after level) instead of one set per LOD, and Forward+ raster views draw each part of the mesh at the coarsest level whose error stays under [member Viewport.mesh_lod_threshold] from the camera, cluster by cluster, so a large mesh is fine near the camera and coarse far away within one draw. Path tracing keeps the full mesh. Turning it off at runtime draws such meshes by their discrete LODs, whole.
 		</member>
@@ -3231,7 +3300,13 @@
 			Where buffer device addresses are supported, runs each [MultiMesh] culling run (a view's first cull, the colour pass's re-cull, the two phases of the depth prepass, the shadow views) as one compute dispatch over a job table, reaching each [MultiMesh]'s records and states by address, instead of one dispatch per culled draw. The results are identical. Read every frame.
 		</member>
 		<member name="rendering/gpu_driven/multimesh_culling" type="bool" setter="" getter="" default="true">
-			If [code]true[/code], each [MultiMesh] of 64 or more instances drawn by the camera or a shadow pass (Forward+ only) has its instances tested against that view in compute, and only those inside it are drawn, through an indirect draw. The path tracer always keeps every instance. When [code]false[/code], a [MultiMesh] draws all its instances in every view it touches. Read every frame.
+			If [code]true[/code], each [MultiMesh] of 64 or more instances, or with enough triangles ([member rendering/gpu_driven/multimesh_culling_min_triangles]), drawn by the camera or a shadow pass (Forward+ only) has its instances tested against that view in compute, and only those inside it are drawn, through an indirect draw. The path tracer always keeps every instance. When [code]false[/code], a [MultiMesh] draws all its instances in every view it touches. Read every frame.
+		</member>
+		<member name="rendering/gpu_driven/multimesh_culling_min_triangles" type="int" setter="" getter="" default="4096">
+			A [MultiMesh] of fewer than 64 instances is culled per instance ([member rendering/gpu_driven/multimesh_culling]) when it would otherwise draw at least this many triangles in a view: its mesh at the level of detail of its nearest point, times its instances, times the instances of a mesh part. Such a [MultiMesh] also picks its level of detail per instance ([member rendering/gpu_driven/multimesh_lod]) and skips hidden instances ([member rendering/gpu_driven/occlusion_culling]); its visibility range still applies to it as a whole. Lighter ones draw every instance, which costs less than culling them. Forward+ only. Read every frame.
+		</member>
+		<member name="rendering/gpu_driven/multimesh_culling_mobile" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the Mobile renderer culls each [MultiMesh] of 64 or more instances per instance in compute, for the camera and each shadow view, picks each instance's level of detail by its own distance ([member rendering/gpu_driven/multimesh_lod]) and applies visibility ranges per instance with a dithered crossfade ([member rendering/gpu_driven/multimesh_visibility_range]), as Forward+ does with [member rendering/gpu_driven/multimesh_culling]. Levels of detail per instance need indirect draws that start past the first instance, which Adreno 5xx GPUs lack: there every instance takes its [MultiMesh]'s level. Reflection probes and multiview draw every instance. Read every frame; the visibility ranges follow it from the next frame.
 		</member>
 		<member name="rendering/gpu_driven/prepass_motion_vectors" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], when motion vectors are drawn (upscaling or TAA) the depth prepass writes the motion vectors of moving surfaces in a second phase after the still ones, and those surfaces shade in the opaque colour pass instead of a separate motion pass (Forward+ only; one view, no MSAA, not with VoxelGI or MetalFX). Read every frame.
@@ -3253,6 +3328,18 @@
 		</member>
 		<member name="rendering/gpu_driven/shadow_thinning" type="bool" setter="" getter="" default="true">
 			Coverage-preserving thinning of blade MultiMeshes in directional shadow maps (see [method RenderingServer.multimesh_set_shadow_thinning]). Read every frame.
+		</member>
+		<member name="rendering/gpu_driven/software_raster" type="bool" setter="" getter="" default="false">
+			If [code]true[/code] (with [member rendering/forward_clustered/visibility_resolve] and [member rendering/gpu_driven/cluster_culling] on), the camera's depth pre-pass rasterizes the clusters of static opaque meshes whose triangles are small on screen (see [member rendering/gpu_driven/software_raster_max_edge_px]) in a compute pass into a 64-bit visibility buffer instead of drawing them, as Nanite does, and the visibility resolve shades them. Small triangles waste most of a hardware rasterizer's work on 2x2 quads and per-triangle setup. Needs 64-bit buffer atomics. Not used with MSAA, several views or in reflection probes. Read every frame.
+		</member>
+		<member name="rendering/gpu_driven/software_raster_edge_bound" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], [member rendering/gpu_driven/software_raster] decides per cluster from the cluster's longest triangle edge, measured when the mesh's clusters are built and projected at the cluster's nearest depth, as Nanite does, instead of estimating the mean edge from the cluster's size and triangle count. A cluster with one long thin triangle then stays in hardware. Clusters built without the measure keep the estimate. Override with the [code]BERLENGA_SW_RASTER_EDGE_BOUND[/code] environment variable ([code]0[/code] or [code]1[/code]). Read every frame.
+		</member>
+		<member name="rendering/gpu_driven/software_raster_max_edge_px" type="float" setter="" getter="" default="2.0">
+			The longest mean triangle edge, in pixels, of a cluster that [member rendering/gpu_driven/software_raster] rasterizes in compute; larger clusters are drawn by the hardware rasterizer. Read every frame.
+		</member>
+		<member name="rendering/gpu_driven/software_raster_vertex_reuse" type="bool" setter="" getter="" default="false">
+			If [code]true[/code] (with [member rendering/gpu_driven/software_raster] on when meshes load), each mesh cluster also gets a list of its distinct vertices, and the software rasterizer transforms each of them once into shared memory instead of once per triangle corner, as Nanite does. The lists take about 1.3 times the memory of the clusters' indices. The image is the same. Override with the [code]BERLENGA_SW_RASTER_VERTEX_REUSE[/code] environment variable ([code]0[/code] or [code]1[/code]). Changing this setting requires a restart.
 		</member>
 		<member name="rendering/gpu_driven/visible_record_filter" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] (with [member rendering/gpu_driven/multimesh_culling] on), the camera's depth pre-pass also writes triangle IDs, and the opaque and motion vector color passes draw only the GPU-culled [MultiMesh] instances that kept at least one pixel of the pre-pass. The others would fail the depth test in every pixel, so the picture does not change. Used only when the pre-pass already writes normals and roughness (SSAO, SSIL, SSR, SDFGI or a shader reading the normal buffer), and not with MSAA, VoxelGI, in reflection probes or with several views. Read every frame.
@@ -3354,16 +3441,19 @@
 			With [member rendering/lights_and_shadows/directional_shadow/cull_hidden_casters] on and a material using transmittance in view, how far behind each surface the camera sees (in meters, along the light) a caster still counts. Transmittance reads the distance to the nearest caster in the shadow map even when that caster is behind the surface, until its profile fades out at about 0.3 times the material's transmittance depth (0.8 times for skin). Raise it for materials with a transmittance depth over about 1.2 m.
 		</member>
 		<member name="rendering/lights_and_shadows/directional_shadow/far_cascades_cached" type="bool" setter="" getter="" default="true">
-			If [code]true[/code], a directional light's cascades from [member rendering/lights_and_shadows/directional_shadow/far_cascades_from] on are kept in two parts, as cached positional shadows are: the casters that stand still are drawn into a layer of their own and kept, and those that move (moved lately, skinned, particles, or with a material whose vertices move with [code]TIME[/code]) are drawn over a copy of it each frame. The layer scrolls with the camera by whole texels; only its 128-texel pages that come into view or whose still casters changed are drawn again, and their casters take their mesh LOD from the cascade's texel size. Forward+ only.
+			If [code]true[/code], a directional light's cascades from [member rendering/lights_and_shadows/directional_shadow/far_cascades_from] on are kept in two parts, as cached positional shadows are: the casters that stand still are drawn into a layer of their own and kept, and those that move (moved lately, skinned, particles, or with a material whose vertices move with [code]TIME[/code]) are drawn over a copy of it each frame. The layer scrolls with the camera by whole texels; only its 128-texel pages that come into view or whose still casters changed are drawn again, and their casters take their mesh LOD from the cascade's texel size. Forward+, and Mobile with [member rendering/lights_and_shadows/mobile/cached_shadows].
 		</member>
-		<member name="rendering/lights_and_shadows/directional_shadow/far_cascades_every_other_frame" type="bool" setter="" getter="" default="false">
+		<member name="rendering/lights_and_shadows/directional_shadow/far_cascades_every_other_frame" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], a directional light's cascades from [member rendering/lights_and_shadows/directional_shadow/far_cascades_from] on are culled and drawn on every other frame only, the last frame's kept between, while the light has not turned (by 0.03 degrees) and the camera has not moved more than 2 m since they were drawn. What moves in them lags a frame. Saves the far cascades' culling and drawing on half the frames.
 		</member>
 		<member name="rendering/lights_and_shadows/directional_shadow/far_cascades_from" type="int" setter="" getter="" default="2">
 			The first cascade (from 0) [member rendering/lights_and_shadows/directional_shadow/far_cascades_every_other_frame] draws every other frame and [member rendering/lights_and_shadows/directional_shadow/far_cascades_cached] keeps in two parts: [code]2[/code] keeps the third and fourth of four splits.
 		</member>
 		<member name="rendering/lights_and_shadows/directional_shadow/near_cascades_cached" type="bool" setter="" getter="" default="true">
-			If [code]true[/code], a directional light's cascades before [member rendering/lights_and_shadows/directional_shadow/far_cascades_from] are kept in two parts as [member rendering/lights_and_shadows/directional_shadow/far_cascades_cached] keeps the far ones. Forward+ only.
+			If [code]true[/code], a directional light's cascades before [member rendering/lights_and_shadows/directional_shadow/far_cascades_from] are kept in two parts as [member rendering/lights_and_shadows/directional_shadow/far_cascades_cached] keeps the far ones. Forward+, and Mobile with [member rendering/lights_and_shadows/mobile/cached_shadows].
+		</member>
+		<member name="rendering/lights_and_shadows/directional_shadow/receiver_plane_bias" type="bool" setter="" getter="" default="false">
+			Forward+ only. When [code]true[/code], each soft-shadow tap of the [DirectionalLight3D] shadow compares at the depth of the receiving surface's plane under that tap (receiver plane depth bias), so surfaces turned away from the light do not shadow themselves in a fine speckle. The plane is clamped to a 10:1 slope so faces edge-on to the light do not let light through nearby casters.
 		</member>
 		<member name="rendering/lights_and_shadows/directional_shadow/screen_space_shadows" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the first shadow-casting [DirectionalLight3D] also gets screen-space shadows in the Forward+ renderer: short rays marched towards the light through the depth pre-pass add the contact detail the shadow maps lose (small stones, creases). On by default: in grass it brings the near sward closer to the path-traced image, at the cost of some backlit leaves a high-resolution shadow map leaves lit. Not used with MSAA or multiview. Override with the [code]BERLENGA_SCREEN_SPACE_SHADOWS[/code] environment variable ([code]0[/code] or [code]1[/code]).
@@ -3384,6 +3474,12 @@
 		</member>
 		<member name="rendering/lights_and_shadows/directional_shadow/soft_shadow_filter_quality.mobile" type="int" setter="" getter="" default="0">
 			Lower-end override for [member rendering/lights_and_shadows/directional_shadow/soft_shadow_filter_quality] on mobile devices, due to performance concerns or driver support.
+		</member>
+		<member name="rendering/lights_and_shadows/mobile/cached_shadow_restore" type="int" setter="" getter="" default="0">
+			How the Mobile renderer puts a cached shadow (see [member rendering/lights_and_shadows/mobile/cached_shadows]) back each frame before drawing what moves over it. Draw In Pass ([code]0[/code]): the cascade's or lamp's rectangle is opened without loading it, the cached depth written into it by a full-rectangle quad and the moving casters drawn in the same render pass, so a tile-based GPU reads the cache once and stores once. Copy ([code]1[/code]): the cache is copied into the shadow atlas first and the atlas then drawn over, as Forward+ does; about twice the memory traffic on a tile-based GPU. Both give the same shadow map. Omni lights drawn as cubes always copy.
+		</member>
+		<member name="rendering/lights_and_shadows/mobile/cached_shadows" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the Mobile renderer keeps directional cascades and spot and omni (cube) light shadows in two parts as Forward+ does (see [member rendering/lights_and_shadows/directional_shadow/near_cascades_cached], [member rendering/lights_and_shadows/directional_shadow/far_cascades_cached] and [member rendering/lights_and_shadows/positional_shadow/rigid_motion_reuse]): the still casters drawn into a cache of their own only where they change, what moves drawn over it each frame. Forward+ ignores it.
 		</member>
 		<member name="rendering/lights_and_shadows/positional_shadow/atlas_16_bits" type="bool" setter="" getter="" default="true">
 			Use 16 bits for the omni/spot shadow depth map. Enabling this results in shadows having less precision and may result in shadow acne, but can lead to performance improvements on some devices.
@@ -3428,6 +3524,15 @@
 		</member>
 		<member name="rendering/lights_and_shadows/positional_shadow/soft_shadow_filter_quality.mobile" type="int" setter="" getter="" default="0">
 			Lower-end override for [member rendering/lights_and_shadows/positional_shadow/soft_shadow_filter_quality] on mobile devices, due to performance concerns or driver support.
+		</member>
+		<member name="rendering/lights_and_shadows/smoke_shadows/max_distance" type="float" setter="" getter="" default="32.0">
+			How far from the camera, in metres, the smoke shadow map reaches: it covers twice this distance across, around the camera, along the first directional light with shadows.
+		</member>
+		<member name="rendering/lights_and_shadows/smoke_shadows/mode" type="int" setter="" getter="" default="0">
+			Soft shadows from particle smoke onto the scene and onto the smoke itself, from the instances with a [member GeometryInstance3D.transmittance_shadow_density], for the first directional light with shadows (Forward+ and Mobile). [b]One Layer[/b] stores the smoke's optical depth and its spread along the light per texel: cheap, and right for surfaces in front of or behind the smoke. [b]Fourier[/b] stores the optical depth along the light as a short Fourier series (Fourier opacity mapping) in a second texture: better for surfaces inside the smoke, including the smoke's own shading.
+		</member>
+		<member name="rendering/lights_and_shadows/smoke_shadows/size" type="int" setter="" getter="" default="512">
+			The smoke shadow map's width and height in texels.
 		</member>
 		<member name="rendering/lights_and_shadows/tighter_shadow_caster_culling" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], items that cannot cast shadows into the view frustum will not be rendered into shadow maps.
@@ -3477,6 +3582,9 @@
 			If [code]true[/code], a mesh drawn into a [DirectionalLight3D]'s shadow cascade uses the coarser of the camera's LOD and the LOD whose error fits one texel of that cascade, since detail finer than a texel cannot show in the shadow. Far cascades then draw far fewer primitives with no visible change. Forward+ only.
 			[b]Note:[/b] This property is only read when the project starts.
 		</member>
+		<member name="rendering/mesh_lod/lod_change/shader_dropped_triangles" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], a mesh whose shader shrinks some of its triangles to nothing with distance, such as a plant's leaf cards, stops sending them to the GPU from the distance they are gone (Forward+ raster and shadows only; see [method RenderingServer.mesh_surface_set_lod_drop_distances]). The image is the same with it off; only the vertex work changes. Read every frame.
+		</member>
 		<member name="rendering/mesh_lod/lod_change/threshold_pixels" type="float" setter="" getter="" default="1.0">
 			The automatic LOD bias to use for meshes rendered within the [ReflectionProbe]. Higher values will use less detailed versions of meshes that have LOD variations generated. If set to [code]0.0[/code], automatic LOD is disabled. Increase [member rendering/mesh_lod/lod_change/threshold_pixels] to improve performance at the cost of geometry detail.
 			[b]Note:[/b] Depending on the mesh's attributes (vertex colors, blend shapes, ...), a mesh may have fewer levels of LOD generated to avoid visible distortion of the mesh once it is affected by vertex colors or blend shapes. Meshes with a very low vertex count will also not have any LODs generated, which means this setting will not affect them at all. In general, this setting makes the largest impact on static meshes with a high vertex count.
@@ -3522,12 +3630,15 @@
 		<member name="rendering/pathtracing/async_shader_compilation" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], path tracing ray hit shaders are compiled asynchronously in the background. This avoids frame stalls when new shader variants are first encountered during rendering. While a shader is compiling, a fallback shader may be used, which can cause temporary visual artifacts. Disable this if you require fully deterministic rendering from the first frame at the cost of potential stalls on shader warm-up.
 		</member>
-		<member name="rendering/pathtracing/custom_shader_texture_lod" type="bool" setter="" getter="" default="true">
-			If [code]true[/code], [code]texture()[/code] calls in custom shaders ([ShaderMaterial]) sample the mip level of the hit's ray cone in the path tracer, as the rasterizer picks it from screen derivatives: the call's coordinate is traced back through the shader to [code]UV[/code] or [code]UV2[/code], scaling the mesh UV footprint by uniform factors ([code]UV * scale[/code], [code]fract()[/code], [code]mod()[/code]) and keeping the most detailed level where the coordinate is not a known function of [code]UV[/code] (world positions, distortions), so no texture gets blurrier than before. If [code]false[/code], custom shaders read their most detailed mip level at every distance, which aliases distant detail into noise. [code]UV2[/code] footprints read the most detailed level for now.
-			[b]Note:[/b] This setting is only read on startup.
+		<member name="rendering/pathtracing/coverage_rest" type="bool" setter="" getter="" default="true">
+			If [code]true[/code] and [member rendering/pathtracing/mesh_lod] is on, each plant of a split [MultiMesh] (plants under records, or rigged plants) counts the camera rays that hit it, and a plant in view that took under two pixels of the last traced frame (hidden behind other plants or the ground) rests from its vertex capture until it takes four, as NVIDIA's RTX Mega Geometry forest demo stops animating hidden plants. Hidden, its sway can't show (its shadow, where it falls in view, stops swaying too), while captures, their memory and their builds drop. Read every frame.
 		</member>
 		<member name="rendering/pathtracing/curved_mirror_motion" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the specular motion vectors DLSS Ray Reconstruction receives follow each reflector's curvature: a mirror of curvature [i]k[/i] shows a point at distance [i]d[/i] at virtual depth [i]d / (1 + 2kd)[/i], magnified by the same ratio (thin mirror equation), so reflections in car bodies, chrome and curved panels move at the right speed instead of smearing. Primary surface replacement (the reflected surface's guides standing in for a perfect mirror's) then only runs on mirrors that are flat over the reflection distance. If [code]false[/code], every reflector is treated as a plane. Takes effect on the next frame.
+		</member>
+		<member name="rendering/pathtracing/custom_shader_texture_lod" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], [code]texture()[/code] calls in custom shaders ([ShaderMaterial]) sample the mip level of the hit's ray cone in the path tracer, as the rasterizer picks it from screen derivatives: the call's coordinate is traced back through the shader to [code]UV[/code] or [code]UV2[/code], scaling the mesh UV footprint by uniform factors ([code]UV * scale[/code], [code]fract()[/code], [code]mod()[/code]) and keeping the most detailed level where the coordinate is not a known function of [code]UV[/code] (world positions, distortions), so no texture gets blurrier than before. If [code]false[/code], custom shaders read their most detailed mip level at every distance, which aliases distant detail into noise. [code]UV2[/code] footprints read the most detailed level for now.
+			[b]Note:[/b] This setting is only read on startup.
 		</member>
 		<member name="rendering/pathtracing/debug_heatmap_max_ticks" type="float" setter="" getter="" default="100000.0">
 			Elapsed device clock ticks mapped to purple in [constant Environment.RT_DEBUG_TIMING_HEATMAP]. Zero ticks map to green, with cyan halfway through the range. Larger durations saturate at purple. Adjust this to the scene and GPU; Vulkan does not define a portable clock period for shader clocks. Measures all samples per pixel together.
@@ -3632,6 +3743,9 @@
 		<member name="rendering/pathtracing/back_lighting" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the path tracer passes light through surfaces with back lighting ([member BaseMaterial3D.backlight_enabled], or [code]BACKLIGHT[/code] in a shader), such as leaves, paper, curtains and lampshades. Lights behind the surface shine through it as the rasterizer shades them, and bounce light passes through too, tinted by the surface's colour times its back light colour. Surfaces with back lighting also let that light into their shadows, so a sunlit curtain or leaf canopy casts a coloured, partial shadow. [member BaseMaterial3D.backlight_texture] is added to the back light colour, as the rasterizer does. When disabled, BaseMaterial3D's back lighting is ignored and [code]BACKLIGHT[/code] only lights the surface from lights behind it, as Godot's path tracer did before.
 		</member>
+		<member name="rendering/pathtracing/bone_part_merge" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], rigged plants traced as rigid bone parts (see [method RenderingServer.mesh_set_rt_bone_parts]) merge their parts by the levels [TreeWind3D] gives (see [method RenderingServer.multimesh_set_rt_bone_merges]): the bones whose sway moves the plant least ride their parents first, as NVIDIA's RTX Mega Geometry forest demo merges bones, and the parts posed by one bone are traced as one structure. A plant takes the coarsest level whose error looks under the motion rest's pixel bound, blending its parts toward the next level's poses over the last doubling of the distance before it switches, so no pose jumps. Fewer top-level entries per plant, for extra structures per level of each species. Read every frame.
+		</member>
 		<member name="rendering/pathtracing/bounce_hit_groups" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], each material's hit shaders are built a second time for the rays that leave a surface (bounces, shadow rays and the like), with [code]RAY_IS_PRIMARY[/code] fixed to [code]false[/code] and everything only the camera's hit does (guides, depth, light reuse) left out. The GPU then gives the bounce shader only the registers bounces need, so more rays run at once; a material can branch on [code]RAY_IS_PRIMARY[/code] to give bounces a cheaper look-up. The camera's hits keep the full shader. Takes effect for pipelines built after it changes; turning it off at run time sends every ray to the camera's hit shaders again. Doubles the hit shaders the driver compiles.
 		</member>
@@ -3646,6 +3760,9 @@
 		</member>
 		<member name="rendering/pathtracing/caustics_cascades" type="int" setter="" getter="" default="3">
 			How many caustics maps cover the water, as shadow cascades do: each is 4 times wider than the one before around the same centre ([member rendering/pathtracing/caustics_area], then 4 and 16 times it: 16, 64 and 256 m by default). The first is 512 texels across and takes one photon from every pixel; the outer two are 256 texels across and take one more photon from a quarter of the pixels each, so near water keeps its sharp lines while the swell's broad bands reach far out. A point reads the finest map that covers it, blended into the next one across its border. [code]1[/code] is the single map.
+		</member>
+		<member name="rendering/pathtracing/caustics_volume" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], [member rendering/pathtracing/caustics] also lights the water itself: the sun focused by the waves runs down through it in shafts, seen from under the surface. A second map over the first caustics square holds the focusing 2 m below the surface (or on a floor nearer than that), and a point in the water reads it with the beam's area changing linearly in its depth, so open sea with no floor gets shafts too. The shafts fade out from 6 to 16 m down, where the sun's disc blurs the pattern. No rays are added; the map takes 3 MiB, allocated with the caustics buffer. Read every frame.
 		</member>
 		<member name="rendering/pathtracing/clearcoat" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the path tracer traces the clear coat of materials ([member BaseMaterial3D.clearcoat_enabled], or [code]CLEARCOAT[/code] in a shader) as the rasterizer shades it: a thin glossy dielectric layer over the surface, reflecting about 4% of light head-on and more at grazing angles, on the mesh's normal without the normal map. Its reflections, lights and bounce rays are all traced, and the surface under it receives the light it lets through. [member BaseMaterial3D.clearcoat_texture] scales the coat by its red channel and its roughness by its green channel, as the rasterizer does. When disabled, coats are ignored, as Godot's path tracer did before.
@@ -3680,14 +3797,29 @@
 		<member name="rendering/pathtracing/mesh_lod_per_record" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] and [member rendering/pathtracing/mesh_lod] is on, each instance of a [MultiMesh] traced with its own top-level entry (see [member rendering/pathtracing/multimesh_merged_blas_max_triangles]) traces the level of detail the rasterizer would draw that instance at on its own, from its bounds and scale, so the far copies of a wide field of plants or rocks trace their coarser levels while the near ones keep full detail. Each level is built once and shared. Such a MultiMesh keeps its persistent instances (see [member rendering/pathtracing/persistent_instances]) until the camera has moved far enough for one of its instances to change level. If [code]false[/code], those instances trace full detail. Read every frame.
 		</member>
+		<member name="rendering/pathtracing/mesh_lod_plane_aggregates" type="bool" setter="" getter="" default="true">
+			If [code]true[/code] and [member rendering/pathtracing/mesh_lod_ray_planes] is on, the far planes of a [MultiMesh]'s plants are grouped by ground cells of 128 meters, and a whole group far enough for every plant in it to take its planes is traced as one merged acceleration structure instead of one instance per plant, as NVIDIA's RTX Mega Geometry forest demo does with its plant groups. Traced images are the same. Read every frame.
+		</member>
+		<member name="rendering/pathtracing/mesh_lod_ray_cards" type="bool" setter="" getter="" default="true">
+			If [code]true[/code] and [member rendering/pathtracing/mesh_lod] is on, instances of a [MultiMesh] whose mesh has [member ArrayMesh.ray_cards] trace those cards in place of the mesh's parts where the cards' error passes its test and the planes' does not (see [method RenderingServer.mesh_set_parts_ray_cards]). If [code]false[/code], those instances trace their parts. Read every frame.
+		</member>
 		<member name="rendering/pathtracing/mesh_lod_ray_planes" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] and [member rendering/pathtracing/mesh_lod] is on, far instances of a [MultiMesh] whose mesh has [member ArrayMesh.ray_planes] trace those planes in place of the mesh's parts (see [method RenderingServer.mesh_set_parts_ray_planes]). If [code]false[/code], they trace their parts at every distance. Read every frame.
 		</member>
 		<member name="rendering/pathtracing/offscreen_record_cull" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], MultiMeshes that set [method RenderingServer.multimesh_set_rt_offscreen_cull] leave out of path tracing their instances outside the camera's view that look smaller than their set angle, as film renderers do with sub-pixel detail. Turn off to compare, or to keep every instance in reflections.
 		</member>
+		<member name="rendering/pathtracing/partitioned_tlas" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], every top-level acceleration structure is partitioned (Vulkan [code]VK_NV_partitioned_acceleration_structure[/code]): it keeps its instances between frames, grouped into partitions by where they stand, and each frame sends only the instances that changed, so only the partitions they are in are rebuilt. Partitions follow how many instances stand on the ground (see [member rendering/pathtracing/partitioned_tlas_partition_instances]): dense ground gets small ones, sparse ground large ones. Instances that change every frame, such as moving objects, are kept apart in one shared partition so they don't rebuild theirs each frame; they return to their partition after a second still. A changed mesh level of detail on an instance that didn't move only swaps its BLAS. Records written on the GPU (tetrahedral cages, instanced [MultiMesh] copies, grass at rest) get partitions of their own by the same rule. Traced images are the same. Ignored when the device lacks the extension. Changing this setting requires restarting the application.
+		</member>
+		<member name="rendering/pathtracing/partitioned_tlas_partition_instances" type="int" setter="" getter="" default="1024">
+			How many instances a partition of a partitioned top-level acceleration structure should hold (see [member rendering/pathtracing/partitioned_tlas]). Smaller partitions rebuild less when one instance changes; larger ones trace a little faster. A partition splits past twice this and merges with its neighbors below half of it. Read when an acceleration structure is created.
+		</member>
+		<member name="rendering/pathtracing/partitioned_tlas_zone_size" type="float" setter="" getter="" default="16.0">
+			Size in meters of the smallest square ground zone a partition of a partitioned top-level acceleration structure covers (see [member rendering/pathtracing/partitioned_tlas]). Partitions cover zones of this size or of a power of two times it. Read when an acceleration structure is created.
+		</member>
 		<member name="rendering/pathtracing/path_core" type="int" setter="" getter="" default="0">
-			How the path tracer runs each frame's paths. [code]0[/code] (Megakernel) traces each pixel's whole path in one dispatch. [code]1[/code] (One Dispatch Per Bounce) traces the camera segments, then one dispatch per bounce, then a last dispatch that finishes the paths, with each path's state kept in a buffer between dispatches. The bounce dispatches run a ray generation shader without the camera segment's code, so they need fewer registers and can keep more rays in flight. The image is the same. It uses about 130 to 230 bytes per pixel of the internal resolution. Applies only at one sample per pixel, and not with indirect light reuse, the per-frame radiance cache, or the ray-traced GI tier; otherwise the megakernel runs. Read every frame.
+			How the path tracer runs each frame's paths. [code]0[/code] (Megakernel) traces each pixel's whole path in one dispatch. [code]1[/code] (One Dispatch Per Bounce) traces the camera segments, then one dispatch per bounce, then a last dispatch that finishes the paths, with each path's state kept in a buffer between dispatches. It runs a pool of whole rows of up to 262144 paths through every dispatch, then the next pool, so the buffer holds one pool's paths. The bounce dispatches run a ray generation shader without the camera segment's code, so they need fewer registers and can keep more rays in flight. The image is the same. It uses 156 bytes per path of the pool, 228 with [member rendering/pathtracing/radiance_cache_every_bounce] (60 MB at most). [code]2[/code] (Wavefront) runs the camera and finishing dispatches the same way, and each bounce as a wavefront: a dispatch traces the bounce rays and stores each hit, a sort groups the hits by material, one compute dispatch per material shades its hits, and a last dispatch traces the shadow and sky rays the shading asked for and continues the paths. Each material's shading then runs with its own register count and in coherent groups. The image is the same. It uses 548 bytes per path of the pool (143 MB at most), and builds one compute shader per material. Bounces run as with [code]1[/code] with inline shadow rays, a debug view, the timing heatmap, simulated gas in view, or with [member rendering/pathtracing/shadow_single_site] or [member rendering/pathtracing/shadow_resolve_at_end] off. Applies only at one sample per pixel, and not with indirect light reuse, the per-frame radiance cache, or the ray-traced GI tier; otherwise the megakernel runs. Read every frame.
 		</member>
 		<member name="rendering/pathtracing/persistent_instances" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], each traced mesh instance keeps its acceleration-structure instances and geometry data from frame to frame, and only instances that changed (moved, changed material, mesh, layers or visibility) are written again. In scenes with many static objects this removes most of the path tracer's per-object CPU work each frame. A changed material rewrites only the instances that use it; changing a mesh, the shadow-caster masks of the lights or the camera's cull mask, or moving the relative origin, rewrites them all once. A MultiMesh above [member rendering/pathtracing/multimesh_merged_blas_max_triangles] keeps its per-record instances the same way, and writes them all again in a frame where any record changes. Skinned, blend-shape, vertex-captured, billboard and mesh-LOD surfaces, merged MultiMeshes and particles are written every frame as before. When disabled, every instance is written every frame, as Godot does; traced frames are the same either way apart from rounding.
@@ -3728,8 +3860,14 @@
 		<member name="rendering/pathtracing/ser_coherence_hints" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] and [member rendering/pathtracing/use_shader_execution_reordering] is in use, each path's hit is reordered with a hint from its material (light passing through it, hair fibres), so threads that shade alike run together. Reordering only regroups work, so the image is unchanged.
 		</member>
-		<member name="rendering/pathtracing/ser_termination_hint" type="bool" setter="" getter="" default="false">
+		<member name="rendering/pathtracing/ser_termination_hint" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] and [member rendering/pathtracing/use_shader_execution_reordering] is on, the path tracer also tells the reordering which bounce hits will likely end their path in [member rendering/pathtracing/radiance_cache] (by the same tests the hit makes, short of the cell's own state), so that the threads that only read a cell and return run together, apart from those that run the material and trace on. The image is the same. Read every frame.
+		</member>
+		<member name="rendering/pathtracing/specular_filtering" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the path tracer widens a surface's specular lobe by the spread of normals that a sample's footprint (its ray cone) covers on curved geometry, as the rasterizer's [member rendering/anti_aliasing/screen_space_roughness_limiter/enabled] does from screen derivatives (Tokuyoshi and Kaplanyan's geometric specular antialiasing). Mirror-like objects smaller than a pixel, such as air bubbles or drops, then show their reflection of the sun as a sparkle with the right average brightness instead of losing it to samples too rare to find. Large or near curved surfaces keep their sharp reflections. Read every frame.
+		</member>
+		<member name="rendering/pathtracing/tessellated_displacement" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], surfaces whose shader writes [code]DISPLACEMENT[/code] in [code]vertex()[/code] are traced finely tessellated: every frame their triangles are split to [member rendering/pathtracing/displacement_dice_rate] on screen (the tessellation pattern of Karis, "How to tessellate", 2026) and the material's own [code]vertex()[/code] displaces every generated point, so the path tracer sees the displaced relief rather than only the mesh's vertices. Raster draws the same dice meshes (an indexed indirect draw in every pass, shadows included), so both show the same relief. Crack-free across shared edges. Applies to mesh instances and to the nearest copies of a [MultiMesh] (see [member rendering/pathtracing/displacement_multimesh_copies]); other copies, particles and skinned surfaces displace at their own vertices. Needs a device with ray tracing (buffer device addresses on mesh buffers).
 		</member>
 		<member name="rendering/pathtracing/tet_cage_async_build" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], tetrahedral cages ([member rendering/pathtracing/tet_cages]) are built on worker threads, and each lands over a few frames (its cage levels are uploaded, then its acceleration structures are built, under [member rendering/pathtracing/tet_cage_upload_budget_mb] a frame) once its build is done. The mesh traces without its cage meanwhile. If [code]false[/code], the frame that starts a build waits for it, one cage per frame, so the frame on which each cage lands is the same from run to run (for image comparisons), at the cost of a frame time spike per cage.
@@ -3740,6 +3878,9 @@
 		<member name="rendering/pathtracing/tet_cage_lod" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], each moving copy traced through a tetrahedral cage ([member rendering/pathtracing/tet_cages]) uses the coarsest level of its cage whose motion stays within [member rendering/pathtracing/tet_cage_lod_pixel_error] of the finest one at its distance. A cage has its finest grid, grids with cells two and four times larger, and a rigid level: the whole mesh as one instance, moved with the cell nearest its bottom. Each level is measured every frame at the finest grid's corners and read back a few frames later, so a copy starts at the finest level. Fewer levels mean fewer TLAS instances, which makes the TLAS build and tracing cheaper. When disabled, every copy uses the finest level.
 		</member>
+		<member name="rendering/pathtracing/tet_cage_lod_off_view_scale" type="float" setter="" getter="" default="8.0">
+			With [member rendering/pathtracing/tet_cage_lod], copies that are outside the view and cast no shadow into it pick their cage level as if this many times farther away, since only bounce rays see them. [code]1.0[/code] treats them like copies in view.
+		</member>
 		<member name="rendering/pathtracing/tet_cage_lod_pixel_error" type="float" setter="" getter="" default="1.0">
 			The error, in pixels at the copy's distance, that [member rendering/pathtracing/tet_cage_lod] allows a coarser cage level against the finest one.
 		</member>
@@ -3747,7 +3888,7 @@
 			Path traces static surfaces whose shader has [code]render_mode rt_vertex_far_rest[/code] through a tetrahedral cage (Gruen et al., "Ray Tracing Massive Amounts of Animated Geometry", HPG 2026): the mesh's bounds are cut into a grid, each cell holding geometry into six tetrahedra, and each tetrahedron's piece of the mesh gets one BLAS, built once and shared by every instance of the mesh. Each tetrahedron is one TLAS instance. Cages are built on the CPU when a surface is first traced, one a frame; the plain mesh stands in meanwhile. Out of view, where [member rendering/pathtracing/vertex_capture_rest_distance] would rest such a surface, its cage moves instead: the cage's corners go through the material's [code]vertex()[/code] each frame, and each tetrahedron follows its four corners, so shadows and bounced light keep the sway without a BLAS per instance. Skinned and blend-shape surfaces still rest. In development.
 		</member>
 		<member name="rendering/pathtracing/tiny_far_cull" type="bool" setter="" getter="" default="false">
-			If [code]true[/code], opaque instances that look smaller than [member rendering/pathtracing/tiny_far_cull_pixels] from the camera leave the path tracer's shadow and bounce rays, as film renderers and Unreal's ray tracing culling angle do with sub-pixel detail. Camera rays, refraction and transparency layers still meet them, so every pixel keeps them; only the light they would block or bounce, which covers no more than they do, is left out. The size counts how far the lowest shadowing [DirectionalLight3D] stretches their shadows. Read every frame. Uses one of the six shadow-caster groups of the acceleration structure's instance mask, so scenes with more than five distinct light shadow-caster layer sets merge groups (shadows may over-cast). Off by default.
+			If [code]true[/code], opaque instances that look smaller than [member rendering/pathtracing/tiny_far_cull_pixels] from the camera leave the path tracer's shadow and bounce rays, as film renderers and Unreal's ray tracing culling angle do with sub-pixel detail. Camera rays, refraction and transparency layers still meet them, so every pixel keeps them; only the light they would block or bounce, which covers no more than they do, is left out. The size counts how far the lowest shadowing [DirectionalLight3D] stretches their shadows. Read every frame. Uses one of the six shadow-caster groups of the acceleration structure's instance mask, so scenes with more than five distinct light shadow-caster layer sets merge groups (shadows may over-cast).
 		</member>
 		<member name="rendering/pathtracing/tiny_far_cull_pixels" type="float" setter="" getter="" default="4.0">
 			The size, in output pixels across an instance's bounding sphere (stretched by the sun's shadow length, see [member rendering/pathtracing/tiny_far_cull]), below which [member rendering/pathtracing/tiny_far_cull] leaves it out of shadow and bounce rays. The bounding sphere is larger than the object, so the default leaves out objects of about a pixel. An instance already left out returns at 1.25 times this size, so instances near the limit do not switch every frame.
@@ -3770,6 +3911,9 @@
 		<member name="rendering/pathtracing/radiance_cache_per_frame" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], a radiance cache rebuilt every frame with no history (EA SEED's ORCA) adds to [member rendering/pathtracing/radiance_cache]: the frame is traced in two passes. In the first, one pixel in each 4x4 tile (a different one every frame) traces full paths, and each path's first bounce surface adds the light the rest of its path brought back to a hash map of voxels at six sizes (from about a pixel's width, growing eightfold, and with distance as [member rendering/pathtracing/radiance_cache]'s cells), keyed by position and the direction the light leaves in. In the second pass, the other pixels' first bounce after a diffuse scatter reads the smallest voxel there that holds light, before the surface's material runs, and the path ends. Where none does, or after a glossy scatter, the path goes on and reads [member rendering/pathtracing/radiance_cache] as without this setting. The first pass's pixels are also the ones that train [member rendering/pathtracing/radiance_cache], and their paths end in it, as F1 pairs ORCA with SHaRC. A light change or a moving object shows in the first bounce's light in the frame it happens. Under environment fog the map holds the surfaces' light without fog, and each reading path adds its own ray's fog. Uses 8 MiB more video memory while enabled. Not used with indirect light reuse or a depth composite.
 		</member>
+		<member name="rendering/pathtracing/rr_albedo_guide_flatten" type="float" setter="" getter="" default="0.0">
+			How far DLSS Ray Reconstruction's diffuse albedo guide fades toward grey where one pixel covers more than a leaf, as NVIDIA's RTX Mega Geometry forest demo does (it uses [code]0.5[/code]). The fade ramps in from 2 to 15 centimeters of world per pixel, so close surfaces keep their true guide. Ray Reconstruction divides the traced image by this guide; sub-pixel foliage puts a different leaf or gap in the pixel every frame, and the flickering guide shows as soft blotches in shaded canopy. Fading it steadies the canopy at the cost of some far micro-contrast. [code]0.0[/code] keeps the true guide everywhere. Read every frame.
+		</member>
 		<member name="rendering/pathtracing/relative_origin_grid" type="float" setter="" getter="" default="64.0">
 			Size in meters of the grid the path tracer's origin snaps to. The path tracer works in positions relative to the grid point nearest the camera (on the X and Z axes), so 32-bit positions on the GPU stay precise near the camera wherever it is in the world. Rays leave each surface a few hundred float steps of the position's size off it, so the further traced positions are from zero, the thicker the detail they step over: at 1 km that is about 3 cm (thin ice, glass and leaves lose what lies just behind their surface). The origin moves only when the camera is three quarters of a cell from it, and shaders still see absolute world positions. Set to [code]0.0[/code] to trace in absolute world positions, as Godot does.
 		</member>
@@ -3785,13 +3929,13 @@
 		<member name="rendering/pathtracing/shadow_ray_skip_unlit" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the path tracer traces no shadow ray toward a light that would add nothing to the point even if nothing were in the way (a lamp behind the surface, outside the material's lobe). The image is the same. If [code]false[/code], every light sample traces its shadow ray first. Changing this setting requires a restart.
 		</member>
-		<member name="rendering/pathtracing/shading_normal_adaptation" type="bool" setter="" getter="" default="false">
+		<member name="rendering/pathtracing/shading_normal_adaptation" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the path tracer keeps a surface's shading normal (normal maps, bent normals) at grazing views and only adapts it where its mirror reflection of the view would go below the surface, as NVIDIA Iray does. If [code]false[/code], below a geometric angle the shading normal is blended back towards the geometric normal, which flattens normal-mapped detail on surfaces seen at a grazing angle. Changing this setting requires a restart.
 		</member>
 		<member name="rendering/pathtracing/shadow_resolve_at_end" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] and [member rendering/pathtracing/shadow_single_site] is on, the closest hit shader traces its queued shadow rays at its very end, after it has picked the next ray, rather than straight after the light samples. Only the path's own state then has to be kept across the shadow rays, not the surface and its material. The rays are the same; only the order of the random numbers changes. Changing this setting requires a restart.
 		</member>
-		<member name="rendering/pathtracing/shadow_transmittance_roulette" type="float" setter="" getter="" default="0.0">
+		<member name="rendering/pathtracing/shadow_transmittance_roulette" type="float" setter="" getter="" default="0.25">
 			Above [code]0[/code], a shadow ray filtered through back-lit, glass or blended casters (grass blades, leaves, curtains) goes on past one only while the light it still carries exceeds this share; below it, Russian roulette keeps the ray with probability [i]light / threshold[/i] and divides its light by that probability, or stops it there. The shadows keep their expected value (unbiased), and deep stacks of thin casters, such as a meadow between a shaded point and the sun, run fewer any-hit and shadow callable invocations per ray, at the price of noise in shadows already darker than the threshold. At [code]0[/code], the light is filtered through every caster until less than [code]0.001[/code] of it is left. Takes effect on the next frame.
 		</member>
 		<member name="rendering/pathtracing/sky_light_sampling" type="bool" setter="" getter="" default="true">
@@ -3808,6 +3952,9 @@
 		</member>
 		<member name="rendering/pathtracing/sky_band_beside_trace" type="bool" setter="" getter="" default="true">
 			The band of the sky's radiance map drawn each frame when the map is time-sliced (on the async compute queue) runs beside the path tracer's trace instead of before it: the trace never reads it, only the map's composition at the end of a cycle does. The image is unchanged. Followed at run time. The environment variable [code]RT_SKY_BAND_BESIDE_TRACE[/code] ([code]0[/code] or [code]1[/code]) overrides it.
+		</member>
+		<member name="rendering/pathtracing/sky_ray_at_end" type="bool" setter="" getter="" default="true">
+			If [code]true[/code] and [member rendering/pathtracing/shadow_resolve_at_end] is on, the ray that checks whether a point sees the sky (see [member rendering/pathtracing/sky_light_sampling]) is traced at the very end of the closest hit shader with the lights' shadow rays, not in the middle of the shading. The surface and its material then don't have to be kept across it. The rays are the same; only the order of the random numbers changes, and only where simulated gas is in the way. If [code]false[/code], the sky's ray is traced as soon as its direction is picked. Changing this setting requires a restart.
 		</member>
 		<member name="rendering/pathtracing/subsurface_scattering" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the path tracer traces subsurface scattering ([member BaseMaterial3D.subsurf_scatter_enabled], or [code]SSS_STRENGTH[/code] in a shader) as light wandering inside the mesh: a bounce enters the surface, takes a random walk through a medium whose colour after many scattering events is the albedo and whose radius is [member rendering/pathtracing/subsurface_scattering_scale] times the strength, and leaves where it next meets the surface, where lights are sampled. Skin, wax and marble get soft terminators and light bleeding into shadow, and thin parts of closed meshes (ears, fingers, candles) glow when lit from behind. Skin Mode spreads red farthest and blue least, as measured skin. Meshes must be closed: open or single-sided surfaces shade as plain diffuse (use Back Lighting for leaves and paper). Albedo texture detail is kept; the light under it spreads. When disabled, subsurface materials trace as plain diffuse, as before.
@@ -3843,10 +3990,9 @@
 		<member name="rendering/pathtracing/multimesh_capture_resident_budget_mb" type="int" setter="" getter="" default="1024">
 			Soft memory budget, in megabytes, of the path tracer's merged and captured MultiMesh geometry (vertex buffers and BLASes). Over the budget, entries that no ray has reached for 30 frames are freed, least recently traced first, before [member rendering/pathtracing/multimesh_blas_cache_ttl_frames] runs out. Entries traced in the last 30 frames are never freed, so the budget can be passed. [code]-1[/code] keeps entries for the whole TTL.
 		</member>
-		<member name="rendering/pathtracing/multimesh_cache_cpu_transforms" type="bool" setter="" getter="" default="false">
+		<member name="rendering/pathtracing/multimesh_cache_cpu_transforms" type="bool" setter="" getter="" default="true">
 			When enabled, setting [member MultiMesh.buffer] keeps a CPU-side mirror of the instance transform data in sync with the GPU buffer. This allows the path tracer to read per-instance transforms without performing a GPU-to-CPU readback on first access, eliminating the one-time stall that occurs otherwise.
-			[b]Warning:[/b] Enabling this setting increases CPU memory usage. Every [MultiMesh] that assigns [member MultiMesh.buffer] will maintain a full duplicate of its transform data in RAM.
-			Enable this only when [MultiMesh] nodes with frequently updated transforms are present in path-traced scenes and the GPU readback stall is measurable.
+			[b]Note:[/b] Every [MultiMesh] that assigns [member MultiMesh.buffer] keeps a duplicate of its transform data in RAM. Disable this to save that memory in projects that never path trace.
 			[b]Note:[/b] Requires a restart to take effect.
 		</member>
 		<member name="rendering/pathtracing/linear_swept_spheres" type="bool" setter="" getter="" default="false">
@@ -3857,10 +4003,10 @@
 			If [code]true[/code], the instances of a [MultiMesh] traced with one top-level entry each (see [member rendering/pathtracing/multimesh_merged_blas_max_triangles]) have their top-level records written on the GPU each frame from the MultiMesh's own buffer, with each instance's level of detail ([member rendering/pathtracing/mesh_lod_per_record]) and off-screen culling ([method RenderingServer.multimesh_set_rt_offscreen_cull]) picked there too, so the CPU adds one job per MultiMesh surface instead of one record per instance. Instances that move this frame, transparent, billboard and emissive surfaces are written on the CPU as before. Read every frame.
 		</member>
 		<member name="rendering/pathtracing/max_dispatch_time_ms" type="float" setter="" getter="" default="100.0">
-			The time one path tracing dispatch may take. Each frame's dispatches are sized from the cost per sample the last frames measured (GPU timestamps), as Cycles sizes its kernel launches, so a frame that grows expensive (a dense volume, many samples a pixel) is split into more, shorter dispatches and never reaches the operating system's GPU watchdog (Windows TDR, 2 s by default). Until a cost is measured, and again for a few frames after the traced geometry jumps or the path tracing pipeline changes (a variant swap, or custom hit groups compiled in the background coming in), dispatches hold 16384 samples. Never more than [member rendering/pathtracing/max_samples_per_dispatch].
+			The time one path tracing dispatch may take. Each frame's dispatches are sized from the cost per sample the last frames measured (GPU timestamps), as Cycles sizes its kernel launches, so a frame that grows expensive (a dense volume, many samples a pixel) is split into more, shorter dispatches and never reaches the operating system's GPU watchdog (Windows TDR, 2 s by default). Until a cost is measured, and again for a few frames after the traced geometry jumps or the path tracing pipeline changes (a variant swap, or custom hit groups compiled in the background coming in), dispatches hold one sample for each invocation the GPU keeps in flight, or 16384 samples where the driver does not report that. Never more than [member rendering/pathtracing/max_samples_per_dispatch].
 		</member>
 		<member name="rendering/pathtracing/max_samples_per_dispatch" type="int" setter="" getter="" default="4194304">
-			The most pixel samples (pixels times [member Environment.pathtracing_samples_per_pixel]) one path tracing dispatch traces, an upper bound on what [member rendering/pathtracing/max_dispatch_time_ms] allows. A frame asking for more is traced as bands of rows, one dispatch each, and where one row's samples alone are too many, as runs of each pixel's samples, so no dispatch runs long enough for the operating system's GPU watchdog to reset the device (Windows TDR, 2 s by default, reported as [code]VK_ERROR_DEVICE_LOST[/code]).
+			The most pixel samples (pixels times [member Environment.pathtracing_samples_per_pixel]) one path tracing dispatch traces, an upper bound on what [member rendering/pathtracing/max_dispatch_time_ms] allows. A frame asking for more is traced as runs of each pixel's samples (as few samples a run as the cap allows), each run as bands of rows, one dispatch each, so no dispatch runs long enough for the operating system's GPU watchdog to reset the device (Windows TDR, 2 s by default, reported as [code]VK_ERROR_DEVICE_LOST[/code]).
 		</member>
 		<member name="rendering/pathtracing/multimesh_merged_blas_max_triangles" type="int" setter="" getter="" default="256">
 			Maximum total triangle count ([code]instance_count * triangles_per_surface[/code]) for a [MultiMesh] surface to use a single merged BLAS in the path tracer. Above it, every instance is its own top-level entry over the mesh's one shared BLAS, as games and engines trace foliage: the memory is the mesh's, whatever the instance count, and with [member rendering/pathtracing/gpu_tlas_records] the entries are written on the GPU. A merged BLAS bakes a copy of every instance's triangles, so raising this trades memory (one copy per MultiMesh) for fewer top-level entries; the default merges only tiny MultiMeshes. [method RenderingServer.multimesh_set_rt_merged] merges one MultiMesh whatever its size (a plant built from instanced parts).
@@ -3869,11 +4015,35 @@
 		<member name="rendering/pathtracing/opacity_micromap_2state_indirect" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] and [member rendering/pathtracing/opacity_micromaps] is on, indirect rays (bounces, caustic photons and the specular ray) read opacity micromaps in their two-state form: micro-triangles of unknown opacity count as opaque, so alpha-tested foliage needs no any-hit shader there. Camera and shadow rays keep the exact alpha test. Takes effect on restart.
 		</member>
+		<member name="rendering/pathtracing/opacity_micromap_2state_sky_visibility" type="bool" setter="" getter="" default="true">
+			If [code]true[/code] and [member rendering/pathtracing/opacity_micromap_2state_indirect] is in effect, the sky's visibility ray (the shadow ray of the sky light's sample at each hit) reads opacity micromaps in their two-state form, as the bounce ray it stands in for does: the sky's sample and a bounce that finds the sky then see the same leaves, and alpha-tested foliage runs no any-hit shader for that ray. If [code]false[/code], that ray keeps the exact alpha test. Sun and light shadow rays are not affected.
+		</member>
 		<member name="rendering/pathtracing/opacity_micromap_budget_mb" type="int" setter="" getter="" default="512">
 			The video memory, in megabytes, that the scene's opacity micromaps may take together. A surface whose micromap would pass it keeps the any-hit test alone, which gives the same image at more trace cost. [code]0[/code] sets no cap. See [member rendering/pathtracing/opacity_micromaps].
 		</member>
 		<member name="rendering/pathtracing/opacity_micromap_max_level" type="int" setter="" getter="" default="10">
 			The finest subdivision level of an opacity micromap triangle (4^level micro-triangles), also capped by the device. Each level past it costs four times the memory of a triangle that needs it. See [member rendering/pathtracing/opacity_micromaps].
+		</member>
+		<member name="rendering/pathtracing/displacement_clusters" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], on a device with cluster acceleration structures (RTX Mega Geometry), a surface diced by [member rendering/pathtracing/tessellated_displacement] is traced from a cluster BLAS: every tessellation pattern is a cluster template built once, and each frame only instantiates them over the displaced points, instead of rebuilding a BLAS over the whole dice mesh. Elsewhere, or when [code]false[/code], diced surfaces rebuild a plain BLAS. Takes effect on restart.
+		</member>
+		<member name="rendering/pathtracing/displacement_dice_rate" type="float" setter="" getter="" default="2.0">
+			Pixels each edge segment spans when the path tracer dices a displacing surface (see [member rendering/pathtracing/tessellated_displacement]): an edge is split into its length on screen, at its nearer end's distance, over this rate, at most 11 segments a triangle. Lower values trace finer displaced detail at more cost. Unreal Engine's Nanite tessellation dices at 2 pixels by default. This is the finest rate: when the surfaces in view need more than [member rendering/pathtracing/displacement_triangle_budget], the dicing coarsens its rate for all of them until they fit (see there).
+		</member>
+		<member name="rendering/pathtracing/displacement_fade_end_pixels" type="float" setter="" getter="" default="1.0">
+			The height on screen, in pixels, at which a tessellated surface's relief has faded out and it is no longer diced (see [member rendering/pathtracing/displacement_fade_start_pixels]). [code]0[/code] turns the fade off.
+		</member>
+		<member name="rendering/pathtracing/displacement_fade_start_pixels" type="float" setter="" getter="" default="4.0">
+			A shader that writes [code]DISPLACEMENT[/code] can declare the most it displaces by, in the mesh's units, with [code]uniform float displacement_max[/code]. While that height spans more than this many pixels on screen the relief is drawn in full; below it the relief eases out, and at [member rendering/pathtracing/displacement_fade_end_pixels] it is gone and the surface is drawn as its plain mesh, in raster and path tracing alike. Tessellating past that point would cost GPU time for relief that spans less than a pixel. Unreal Engine's Nanite displacement fade is set the same way, by the displacement's size on screen. Without the uniform a shader's relief never fades. [TerrainMaterial3D] sets it from its layers.
+		</member>
+		<member name="rendering/pathtracing/displacement_multimesh_copies" type="int" setter="" getter="" default="64">
+			The copies of a displacing [MultiMesh] surface the path tracer dices in a view (see [member rendering/pathtracing/tessellated_displacement]): those whose triangles span the most pixels, once their edges would span more than [member rendering/pathtracing/displacement_dice_rate]. Each is diced, captured and built on its own every frame and traced as an instance of its own; the other copies keep the displacement at their mesh's vertices. 0 dices no [MultiMesh] copies.
+		</member>
+		<member name="rendering/pathtracing/displacement_off_view_scale" type="float" setter="" getter="" default="5.0">
+			How many times coarser than [member rendering/pathtracing/displacement_dice_rate] a tessellated surface is split well outside the camera's view, where only its shadows and reflections show; it eases from the full rate over about 20 degrees past the view's sides. Applies to shaders that bound their relief with [code]uniform float displacement_max[/code] (see [member rendering/pathtracing/displacement_fade_start_pixels]), in perspective views. [code]1[/code] splits all around the camera alike.
+		</member>
+		<member name="rendering/pathtracing/displacement_triangle_budget" type="int" setter="" getter="" default="4194304">
+			The triangles the dicing of all displacing surfaces in a view may add (see [member rendering/pathtracing/tessellated_displacement]). Each surface's dice mesh is sized to what it needed at the dice rate a few frames before, with a quarter of headroom; when the needs exceed the budget it is shared out in proportion, and a surface over its share coarsens its rate until it fits, so memory stays bounded. A rate controller (that of NVIDIA's RTX Mega Geometry forest demo) keeps the needs within the budget: the rate holds while they stay within 60-90% of it, so the relief does not shift from frame to frame, settles back to 70-80% at most 1% a frame once they leave that band, and coarsens by a third at once past 95%; it never goes finer than [member rendering/pathtracing/displacement_dice_rate]. At 2 pixels a segment, a 1080p view's visible surfaces need about a million triangles, and the off-screen ones that reflections and shadows reach take the rest.
 		</member>
 		<member name="rendering/pathtracing/opacity_micromap_scale" type="float" setter="" getter="" default="2.0">
 			The alpha texels one opacity micromap micro-triangle covers; a triangle's level follows its area in texels. Lower values resolve cutout edges finer at more memory. See [member rendering/pathtracing/opacity_micromaps].
@@ -3984,6 +4154,27 @@
 		</member>
 		<member name="rendering/quality/remember_choice" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], [RenderingQuality] keeps the player's choice, or an automatic pick, in [code]user://rendering_quality.cfg[/code] and applies it on the next run over [member rendering/quality/level].
+		</member>
+		<member name="rendering/quality/thermal/enabled" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], [RenderingQuality] follows [method OS.get_thermal_state] and [method OS.get_thermal_headroom] in steps, in the order a 2025 mobile case study found best: first the largest dynamic resolution scale comes down, then the frame rate. Going hotter applies at once; cooling down goes back one step per [member rendering/quality/thermal/recover_seconds]. Takes effect only on platforms that report a thermal state (Android, iOS, macOS).
+		</member>
+		<member name="rendering/quality/thermal/fair_max_scale" type="float" setter="" getter="" default="0.85">
+			With [member rendering/quality/thermal/enabled], the largest dynamic resolution scale while the device is warm (thermal step [code]1[/code]).
+		</member>
+		<member name="rendering/quality/thermal/forecast_seconds" type="int" setter="" getter="" default="10">
+			With [member rendering/quality/thermal/enabled], how far ahead the thermal headroom is forecast, in seconds (Android 11 and up).
+		</member>
+		<member name="rendering/quality/thermal/min_fps" type="float" setter="" getter="" default="30.0">
+			With [member rendering/quality/thermal/enabled], the lowest frame rate cap the hot steps set ([member Engine.max_fps] is restored when the device cools down).
+		</member>
+		<member name="rendering/quality/thermal/quality_drop" type="bool" setter="" getter="" default="false">
+			With [member rendering/quality/thermal/enabled], if [code]true[/code], the hot steps ([code]3[/code] and up) also drop every quality group one level.
+		</member>
+		<member name="rendering/quality/thermal/recover_seconds" type="float" setter="" getter="" default="30.0">
+			With [member rendering/quality/thermal/enabled], the seconds the device must stay cooler before the thermal step goes back one step.
+		</member>
+		<member name="rendering/quality/thermal/serious_max_scale" type="float" setter="" getter="" default="0.7">
+			With [member rendering/quality/thermal/enabled], the largest dynamic resolution scale while the device is hot (thermal step [code]2[/code] and up).
 		</member>
 		<member name="rendering/raytraced_gi/converged_ray_rate" type="float" setter="" getter="" default="0.5">
 			Share of the diffuse gather's blocks that trace a ray in a frame once their history is full ([member rendering/raytraced_gi/temporal_max_frames]); the rest keep their history for that frame. [code]1[/code] traces every block every frame.
@@ -4151,6 +4342,9 @@
 			- [code]d3d12[/code], Direct3D 12 from native drivers. If [member rendering/rendering_device/fallback_to_d3d12] is enabled, this is used as a fallback if Vulkan is not supported.
 			[b]Note:[/b] Starting with Godot 4.6, new projects are configured by default to use [code]d3d12[/code] on Windows. Projects created before Godot 4.6 keep [code]vulkan[/code] for compatibility reasons, but it is recommended to switch them manually to [code]d3d12[/code].
 		</member>
+		<member name="rendering/rendering_device/engine_order" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the commands of each render graph level (which are independent of each other) are ordered so that the frame changes between copy, draw and compute work as few times as possible, chosen over the whole frame rather than level by level. On NVIDIA GPUs before Blackwell each such change on one queue (a subchannel switch) makes the front end wait for the GPU to go idle. Frames are unchanged. Followed at run time. [code]RD_GRAPH_STATS=1[/code] prints the changes per frame with this order and with the per-level type order. The environment variable [code]RD_ENGINE_ORDER[/code] ([code]0[/code] or [code]1[/code]) overrides this setting.
+		</member>
 		<member name="rendering/rendering_device/fallback_to_d3d12" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the Forward+ renderer will fall back to Direct3D 12 if Vulkan is not supported. The fallback is always attempted regardless of this setting if Vulkan driver support was disabled at compile time.
 			[b]Note:[/b] This setting is implemented only on Windows.
@@ -4220,7 +4414,7 @@
 			[b]Note:[/b] Changing this property requires a restart to take effect.
 		</member>
 		<member name="rendering/scaling_3d/dynamic_resolution" type="bool" setter="" getter="" default="false">
-			If [code]true[/code], a path-traced view upscaled by DLSS lowers and raises the size it renders at, frame to frame, to hold [member rendering/scaling_3d/dynamic_resolution_target_fps]. The render buffers keep the size [member rendering/scaling_3d/scale] gives them; each frame renders into part of them, so no history is lost when the size moves. Frames that use a feature that needs the whole size (transparent shaders reading the screen or depth texture, compositor effects, MSAA, depth of field) render at the whole size.
+			If [code]true[/code], a path-traced view upscaled by DLSS, or a Mobile renderer view upscaled by FSR 1 or [constant Viewport.SCALING_3D_MODE_GSR], lowers and raises the size it renders at, frame to frame, to hold [member rendering/scaling_3d/dynamic_resolution_target_fps]. The render buffers keep the size [member rendering/scaling_3d/scale] gives them; each frame renders into part of them, so no history is lost when the size moves. Frames that use a feature that needs the whole size (transparent shaders reading the screen or depth texture, compositor effects, MSAA, depth of field) render at the whole size.
 		</member>
 		<member name="rendering/scaling_3d/dynamic_resolution_headroom" type="float" setter="" getter="" default="0.05">
 			The share of the frame time budget kept free by [member rendering/scaling_3d/dynamic_resolution].
@@ -4234,9 +4428,18 @@
 		<member name="rendering/scaling_3d/fsr_sharpness" type="float" setter="" getter="" default="0.2">
 			Determines how sharp the upscaled image will be when using the FSR upscaling mode. Sharpness halves with every whole number. Values go from 0.0 (sharpest) to 2.0. Values above 2.0 won't make a visible difference.
 		</member>
+		<member name="rendering/scaling_3d/gsr_edge_direction" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], [constant Viewport.SCALING_3D_MODE_GSR] weighs its filter along edge direction (Snapdragon GSR 1's edge-direction variant): finer edges, a little more cost.
+		</member>
+		<member name="rendering/scaling_3d/gsr_edge_sharpness" type="float" setter="" getter="" default="2.0">
+			The sharpening [constant Viewport.SCALING_3D_MODE_GSR] applies on edges. Higher values sharpen more.
+		</member>
+		<member name="rendering/scaling_3d/gsr_edge_threshold" type="float" setter="" getter="" default="8.0">
+			The luma difference, out of [code]255[/code], above which [constant Viewport.SCALING_3D_MODE_GSR] treats a pixel as an edge and runs its full filter; other pixels take a bilinear tap. Lower values sharpen more pixels at more cost.
+		</member>
 		<member name="rendering/scaling_3d/mode" type="int" setter="" getter="" default="0">
 			Sets the scaling 3D mode. Bilinear scaling renders at different resolution to either undersample or supersample the viewport. FidelityFX Super Resolution 1.0, abbreviated to FSR, is an upscaling technology that produces high quality images at fast framerates by using a spatially-aware upscaling algorithm. FSR is slightly more expensive than bilinear, but it produces significantly higher image quality. On particularly low-end GPUs, the added cost of FSR may not be worth it (compared to using bilinear scaling with a slightly higher resolution scale to match performance).
-			[b]Note:[/b] FSR is only effective when using the Forward+ rendering method, not Mobile or Compatibility. If using an incompatible rendering method, FSR will fall back to bilinear scaling.
+			[b]Note:[/b] FSR is only effective when using the Forward+ or Mobile rendering method, not Compatibility. If using an incompatible rendering method, FSR will fall back to bilinear scaling.
 		</member>
 		<member name="rendering/scaling_3d/mode.ios" type="int" setter="" getter="">
 			iOS override for [member rendering/scaling_3d/mode]. This allows selecting the MetalFX spatial and MetalFX temporal scaling modes, which are exclusive to platforms where the Metal rendering driver is used.
@@ -4320,8 +4523,8 @@
 		<member name="rendering/streaming/raster_pages" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], the camera and shadow views draw streamed geometry from its resident pages, as the path tracer cuts it: per view, the GPU picks the clusters whose simplification error stays under [member rendering/streaming/raster_pixel_error], drawing a coarser resident group where a finer one is still loading and asking for it. Needs [member rendering/streaming/geometry_streaming] and a device with mesh shaders; other surfaces and devices draw as before. Read every frame. See [code]docs/ideas/geometry-streaming-pool.md[/code].
 		</member>
-		<member name="rendering/streaming/raster_pixel_error" type="float" setter="" getter="" default="1.0">
-			With [member rendering/streaming/raster_pages], how many pixels of the view's height a group's simplification error may span before a finer group draws instead. [code]0[/code] draws full detail wherever it is resident. Read every frame.
+		<member name="rendering/streaming/raster_pixel_error" type="float" setter="" getter="" default="0.25">
+			With [member rendering/streaming/raster_pages], how many pixels of the view's height a group's simplification error may span before a finer group draws instead, divided by the instance's [member GeometryInstance3D.lod_bias]. The default matches the cluster LOD drawn without streaming ([member rendering/gpu_driven/cluster_lod_threshold_scale] at the default [member rendering/mesh_lod/lod_change/threshold_pixels]). [code]0[/code] draws full detail wherever it is resident. Read every frame.
 		</member>
 		<member name="rendering/streaming/release_mesh_buffers" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], streamed static meshes keep a copy of their vertex and index data in system memory and free their GPU buffers while nothing asks for them (every pass draws them from their resident geometry pages, see [member rendering/streaming/raster_pages], and the path tracer does not hold them). A pass that needs them again gets them back a frame later. Needs [member rendering/streaming/geometry_streaming]. Takes effect after a restart. See [code]docs/ideas/geometry-streaming-pool.md[/code].
@@ -4337,6 +4540,10 @@
 		<member name="rendering/streamline/frame_generation" type="int" setter="" getter="" default="0">
 			NVIDIA DLSS Frame Generation for the window's own viewport: [code]0[/code] Off (default), [code]1[/code] 2x, [code]2[/code] 3x, [code]3[/code] 4x (frames shown per rendered frame), [code]4[/code] Max (the most the GPU allows). Any value but Off turns [member Viewport.frame_generation] on for the root viewport; the multiplier can be changed while running with [method Streamline.set_parameter] and [constant Streamline.STREAMLINE_PARAM_DLSSG_MULTIPLIER]. A multiplier above the GPU's limit runs at the limit (RTX 40 series: 2x; 3x and 4x need RTX 50 series).
 			[b]Note:[/b] Frame generation runs only with [member rendering/scaling_3d/mode] set to NVIDIA DLSS (DLAA at scale [code]1.0[/code] counts), on Windows with NVIDIA's DLSS-G, Streamline and Reflex libraries next to the executable, and never in the editor. It turns Reflex on by itself. Turn [member Viewport.frame_generation] off in pause and full-screen menu screens.
+		</member>
+		<member name="rendering/streamline/frame_generation_driver_profile" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the engine gives its executable a profile of its own in the NVIDIA driver at startup, so that a driver setting made for all programs does not keep [member rendering/streamline/frame_generation] from showing its frames: Smooth Motion (the driver's own frame generation, which competes for the same presents) is off for this executable, and a global frame generation mode of Off (or Dynamic, on Vulkan) no longer applies to it. Settings for all programs are never changed, nor is a setting the user made for this executable in the NVIDIA app. Written once per executable path, on Windows, only when NVIDIA's DLSS-G library is next to the executable. The driver may use a new profile only from the next start.
+			A warning says so when frame generation runs and its frames are still not shown. See also [method Streamline.get_frame_generation_state].
 		</member>
 		<member name="rendering/streamline/frame_generation_ui" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], while frame generation runs the window's viewport hands DLSS Frame Generation its frame without the 2D canvas (HUD-less colour) and the canvas' own colour and alpha, so the UI is not warped in generated frames. With Streamline 2.11 or newer libraries, DLSS Frame Generation also interpolates the UI apart from the scene and composites it after (user interface recomposition), which costs a little more GPU time and memory. Costs one copy and two full-screen passes, and two 8-bit textures the size of the window. The presented image is unchanged. Skipped with HDR 2D, 2D MSAA, a transparent window, or a viewport not shown 1:1 in its window.
@@ -4399,10 +4606,14 @@
 			If [code]true[/code], the texture importer will import lossless textures using the PNG format. Otherwise, it will default to using WebP.
 		</member>
 		<member name="rendering/textures/scans/compress" type="bool" setter="" getter="" default="true">
-			If [code]true[/code], the colour, roughness and height maps of the scanned textures that systems load from files at run time ([method TerrainMaterial3D.load_scan_set], [method RockField3D.load_scan_set], [method CaveNetwork3D.load_scan_set]) are compressed to BC7 as the texture importer would: a quarter of the video memory of the uncompressed texture, and a quarter of its bandwidth when sampled. Normal maps and the bark scans' detail encodings stay uncompressed. The compressed copy is kept in the world cache, keyed on the scan's content, so only the first launch after a scan changes compresses it. Ignored on devices that cannot sample BC7, and in builds without a BC7 compressor when the cache has no copy.
+			If [code]true[/code], the colour, roughness and height maps of the scanned textures that systems load from files at run time ([method TerrainMaterial3D.load_scan_set], [method RockField3D.load_scan_set], [method CaveNetwork3D.load_scan_set]) are compressed to BC7 as the texture importer would, and their normal maps to BC5: a quarter of the video memory of the uncompressed texture, and a quarter of its bandwidth when sampled. Devices that cannot sample BC (phones) take ASTC 4x4 and EAC RG11 instead, at the same size. The compressed copy is kept in the world cache, keyed on the scan's content, so only the first launch after a scan changes compresses it. Ignored on devices that sample neither, and in builds without the format's encoder when the cache has no copy (export templates need [code]cvtt_export_templates[/code] and [code]betsy_export_templates[/code] for BC, [code]astcenc_export_templates[/code] and [code]etcpak_export_templates[/code] for ASTC and EAC).
 		</member>
 		<member name="rendering/textures/scans/cpu_device_max_size" type="int" setter="" getter="" default="1024">
 			The largest edge of a scanned texture that systems load from files at run time, on a CPU (software) rendering device only. Larger scans are halved until they fit. [code]0[/code] keeps every scan at full size. GPU devices always keep the full size.
+		</member>
+		<member name="rendering/textures/stochastic_filtering" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], spatial shaders see [code]STOCHASTIC_FILTERING[/code] as [code]true[/code] wherever the frame is averaged afterwards: in the Forward+ renderer when TAA or a temporal upscaler (FSR 2, MetalFX temporal, DLSS) is active, and in the path tracer. A shader can then replace a weighted sum of texture reads (blended layers, projections, tiles) with one read chosen with probability equal to its weight, using [code]STOCHASTIC_RANDOM[/code] (stochastic texture filtering, Pharr et al. 2024). The average over frames is the same as the full sum; the cost is one read instead of several. Shadow passes, reflection probes, the Mobile and Compatibility renderers and views without a temporal resolve always see [code]false[/code].
+			[b]Note:[/b] The path tracer reads this setting when its shaders are built, so changing it there takes a restart.
 		</member>
 		<member name="rendering/textures/streaming/enabled" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], enables texture streaming. This system dynamically loads and unloads texture mipmaps based on visibility, reducing VRAM usage. Useful for projects with many large textures.

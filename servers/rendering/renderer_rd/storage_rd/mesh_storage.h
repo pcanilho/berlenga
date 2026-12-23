@@ -38,6 +38,7 @@
 #include "core/templates/safe_refcount.h"
 #include "core/templates/self_list.h"
 #include "servers/rendering/renderer_compositor.h"
+#include "servers/rendering/renderer_rd/shaders/multimesh_animation.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/skeleton.glsl.gen.h"
 #include "servers/rendering/rendering_server_globals.h"
 #include "servers/rendering/storage/mesh_storage.h"
@@ -79,6 +80,14 @@ public:
 	// cluster c's are override_positions[3 * (cluster_position_first[c] + i)] for its i-th local vertex, numbered in
 	// first use by its indices, unless cluster_position_first[c] is INVALID_POSITIONS (or the vector is empty), when it
 	// reads the mesh's positions.
+	// Leaf cards a mesh's shader shrinks out with distance (mesh_set_cluster_foliage_cards()): card triangles carry
+	// CUSTOM0 = (pivot, card length in mm + rank in [0, 1)), and a card is gone where its length x reach / rank is
+	// nearer than the camera; cards of rank min_rank or less never go. reach 0: no cards.
+	struct ClusterCards {
+		float reach = 0.0f;
+		float min_rank = 0.0f;
+	};
+
 	struct ClusterPages {
 		static constexpr uint32_t INVALID_POSITIONS = 0xFFFFFFFFu;
 		Vector<uint8_t> table; // CLUSTER_ROW_SIZE bytes a cluster.
@@ -103,8 +112,10 @@ public:
 		LocalVector<float> override_positions;
 		uint32_t vertex_bytes = 0; // Bytes a page stores per cluster vertex (the surface's vertex streams), as groups were sized.
 		bool foliage = false; // Built for pages only (mesh_set_cluster_foliage()); the resident draw does not use it.
+		// Card rows (mesh_set_cluster_foliage_cards()): clusters of leaf cards whose own error is minus the distance at
+		// which the shader has shrunk every card in them to nothing; no coarser group stands in for them.
+		uint32_t card_clusters = 0;
 	};
-
 
 	enum DefaultRDBuffer {
 		DEFAULT_RD_BUFFER_VERTEX,
@@ -190,8 +201,18 @@ private:
 			RID index_array;
 			uint32_t index_count = 0;
 
+			// mesh_set_rt_bone_parts(): the surface's triangles grouped by the bone that carries most of their weight,
+			// for the path tracer's rigid bone parts (docs/ideas/rigid-part-trees.md). The index buffer holds the same
+			// indices, in the index buffer's format, reordered part by part; each part is (bone, first index, count).
+			RID rt_bone_part_index_buffer;
+			LocalVector<Vector3i> rt_bone_parts;
+
 			struct LOD {
 				float edge_length = 0.0;
+				// From this distance the mesh's shader has shrunk to nothing every triangle this level drops, and
+				// what is left lies within drop_error of the full mesh (mesh_surface_set_lod_drop_distances()). 0: none.
+				float drop_distance = 0.0;
+				float drop_error = 0.0;
 				uint32_t index_count = 0;
 				RID index_buffer;
 				uint32_t index_buffer_size = 0;
@@ -211,6 +232,10 @@ private:
 				RID index_buffer;
 				RID index_array;
 				RID table; // 64 bytes per cluster: sphere, cone axis and cutoff, cone apex, first index and count
+				// The software rasterizer's per-cluster vertex lists (_mesh_cluster_local_data()), device addressable;
+				// only built while software rasterization is on (none: it transforms each triangle's corners).
+				RID local_buffer;
+				uint32_t local_triangles = 0;
 				uint32_t count = 0;
 				// Host copy of the table, for the path tracer's cluster LOD cut (docs/ideas/cluster-lod-streaming.md).
 				Vector<uint8_t> table_host;
@@ -219,7 +244,9 @@ private:
 			};
 			ClusterLevel *cluster_levels = nullptr;
 			uint32_t cluster_level_count = 0;
+			bool cluster_lod_asked = false; // Mesh::cluster_lod_asked.
 			bool cluster_dag = false; // level 0 is a cluster LOD hierarchy (step 5c), standing for every LOD
+			bool cluster_index_16 = false; // the cluster index buffers' format
 			uint64_t cluster_build = 0; // the worker build whose result this surface waits for (0: none)
 			// The hierarchy as pages take it: the resident one's (cluster_dag), or a foliage one built for pages only.
 			ClusterPages *cluster_pages = nullptr;
@@ -290,10 +317,20 @@ private:
 		uint32_t parts_thin_step = 0; // mesh_set_parts_thinning(): 0 none, 1-3 keep 3/4, 1/2, 3/8 per level
 		RID ray_planes; // mesh_set_parts_ray_planes(): the part MultiMesh the path tracer draws in place of far parts
 		float ray_planes_error = 0.0f; // Its error in mesh units, tested as a level's edge length is (ray_planes_take())
+		RID ray_cards; // mesh_set_parts_ray_cards(): the part MultiMesh the path tracer draws in place of parts nearer the planes
+		float ray_cards_error = 0.0f; // Its error, tested alike
 		// No cluster LOD hierarchy (step 5c) for this mesh's surfaces (mesh_set_cluster_lod()).
 		bool cluster_lod_off = false;
+		// No clusters at all for surfaces added from now on (mesh_set_no_clusters()).
+		bool clusters_off = false;
+		// Bone parts for the path tracer on every skinned surface (mesh_set_rt_bone_parts()).
+		bool rt_bone_parts = false;
+		// mesh_set_cluster_lod(true) was called: the hierarchy holds for materials that move the vertices too
+		// (mesh_surface_cluster_lod_holds()).
+		bool cluster_lod_asked = false;
 		// Foliage hierarchies for the geometry pages only (mesh_set_cluster_foliage()).
 		bool cluster_foliage = false;
+		ClusterCards cluster_cards; // mesh_set_cluster_foliage_cards()
 		uint64_t skeleton_aabb_version = 0;
 		RID skeleton_aabb_rid;
 
@@ -318,6 +355,12 @@ private:
 	bool release_mesh_buffers = false; // rendering/streaming/release_mesh_buffers (restart).
 	uint64_t buffer_frame = 0; // update_buffer_residency()'s frame.
 	LocalVector<Mesh::Surface *> buffer_surfaces; // Surfaces with a host copy.
+	// The GPU buffers of those surfaces, by RID, and holds taken by RID (mesh_buffer_hold()): a holder that keeps only a
+	// buffer's address (a path tracer geometry row, a cluster build's source) finds its surface, or nothing once the
+	// surface or that buffer is gone, without keeping a pointer to it.
+	HashMap<RID, Mesh::Surface *> buffer_rid_surfaces;
+	HashMap<RID, uint32_t> buffer_rid_holds;
+	void _buffers_map_rids(Mesh::Surface *p_surface, bool p_add);
 	struct BufferStats {
 		uint32_t released = 0; // Surfaces whose buffers are gone now.
 		uint64_t released_bytes = 0;
@@ -334,22 +377,24 @@ private:
 			_buffers_restore(p_surface);
 		}
 	}
-	// The path tracer keeps device addresses of the buffers in rows and caches it doesn't revisit through accessors:
-	// it holds them for good until its caches take and drop holds themselves (agreed with its owner, 15 Dec).
+	// The path tracer's accessors restore and stamp only: what keeps the addresses (geometry rows, cluster build
+	// sources) holds the buffers by RID (mesh_buffer_hold()) or marks them each frame it writes them (mesh_buffer_use()).
 	_FORCE_INLINE_ void _buffers_hold_for_raytracing(Mesh::Surface *p_surface) {
 		_buffers_use(p_surface);
-		if (p_surface->buffer_host && p_surface->buffer_holds == 0) {
-			p_surface->buffer_holds = 1;
-		}
 	}
 
 	/* MESHLETS */
 	/* MESHLETS */
 
 	bool meshlets_enabled = false;
-	LocalVector<Mesh::Surface *> meshlet_pending;
+	// A surface's build starts after it has lived this many frames (surfaces replaced sooner never build).
+	static constexpr uint32_t MESHLET_SETTLE_FRAMES = 8;
+	LocalVector<Mesh::Surface *> meshlet_queue; // Not started, oldest first.
+	LocalVector<Mesh::Surface *> meshlet_pending; // Running.
+	LocalVector<MeshletJob *> meshlet_orphans; // Running, surface dropped: freed when done.
 	void _meshlets_request(Mesh::Surface *p_surface, const RenderingServerTypes::SurfaceData &p_data);
 	void _meshlets_drop(Mesh::Surface *p_surface);
+	void _meshlets_free_all();
 	static void _meshlets_build_job(void *p_job);
 
 	uint32_t _next_rt_invalidation_counter() { return uint32_t(++rt_invalidation_version); }
@@ -426,6 +471,11 @@ private:
 		bool rt_instanced = false; // Path tracing: one TLAS entry per record even under the merged BLAS triangle cap.
 		bool rt_merged = false; // Path tracing: one merged BLAS of all records even over the cap (multimesh_set_rt_merged).
 		float rt_offscreen_cull = 0.0f; // Path tracing, rt_instanced: records outside the view under this angle (degrees) are left out; 0 off.
+		float rt_bone_part_error = -1.0f; // multimesh_set_rt_bone_part_error(): metres, -1 unknown.
+		// multimesh_set_rt_bone_merges(): per merge level, each bone's representative (levels x bones), and per level the
+		// most any plant's vertex moves off its own pose there (metres). Empty: no merges.
+		LocalVector<int32_t> rt_bone_merge_reps;
+		LocalVector<float> rt_bone_merge_errors;
 		uint64_t records_version = 0; // Bumped with every DEPENDENCY_CHANGED_MULTIMESH_DATA, motion vectors or not.
 		// multimesh_mark_buffer_rd_changed(): one GPU->CPU copy of the records in flight at a time.
 		uint32_t rd_readback_ticket = 0; // Bumped by every allocation and every readback issued.
@@ -456,6 +506,29 @@ private:
 		RID state_compute_set; // The records and the state, for the compute pass (uniform set of its set 1).
 		RID cull_compute_set; // The records alone, for the culling pass (docs/ideas/gpu-driven-plants.md, step 2).
 
+		// Baked bone animation (multimesh_set_baked_animation(), docs/ideas/mobile-animated-crowds.md): a compute pass
+		// writes every animated instance's bone records each frame from its clip, time and blend.
+		struct BakedAnimation {
+			uint32_t bone_count = 0;
+			uint32_t clip_count = 0;
+			AABB bounds; // Every baked pose of the mesh, in its own space.
+			RID frames; // Skin matrix rows per frame and bone.
+			RID clips; // vec4 per clip.
+			RID instances; // 6 vec4 per animated instance.
+			uint32_t instance_count = 0;
+			AABB aabb; // The instances' placements of bounds.
+			double time = 0.0;
+			float speed = 1.0f;
+			uint64_t frame = UINT64_MAX; // Frame the records were last written in.
+			bool written = false; // Records match the current inputs (a paused animation needs no pass).
+			RID uniform_set;
+			RID uniform_set_records; // The records buffer uniform_set was made for.
+			LocalVector<Transform3D> root_frames; // Bone 0's skin matrix per frame, for the cull margin.
+			AABB margin_mesh_aabb; // Mesh box cull_margin was measured against.
+			float cull_margin = -1.0f; // < 0: not measured yet.
+		};
+		BakedAnimation *animation = nullptr;
+
 		bool dirty = false;
 		MultiMesh *dirty_list = nullptr;
 
@@ -467,6 +540,27 @@ private:
 	mutable RID_Owner<MultiMesh, true> multimesh_owner;
 
 	MultiMesh *multimesh_dirty_list = nullptr;
+
+	struct MultiMeshAnimationShader {
+		struct PushConstant {
+			uint32_t instance_count;
+			uint32_t bone_count;
+			uint32_t clip_count;
+			uint32_t record_base;
+
+			float time;
+			uint32_t pad[3];
+		};
+
+		MultimeshAnimationShaderRD shader;
+		RID version;
+		RID version_shader;
+		RID pipeline;
+	} multimesh_animation_shader;
+
+	HashSet<RID> animated_multimeshes;
+	uint64_t animated_multimeshes_frame = UINT64_MAX;
+	void _multimesh_free_animation(MultiMesh *multimesh);
 
 	void _multimesh_make_local(MultiMesh *multimesh) const;
 	void _multimesh_enable_motion_vectors(MultiMesh *multimesh);
@@ -603,7 +697,25 @@ public:
 	virtual void mesh_set_custom_aabb(RID p_mesh, const AABB &p_aabb) override;
 	virtual AABB mesh_get_custom_aabb(RID p_mesh) const override;
 	virtual void mesh_set_cluster_lod(RID p_mesh, bool p_enable) override;
+	// Renderer-internal meshes the GPU writes (a path tracer dice mesh): their arrays are zeros when added, so a
+	// cluster build would cluster nothing, and on a small CPU it holds the low-priority workers pipeline compiles wait on.
+	void mesh_set_no_clusters(RID p_mesh);
+	// The path tracer may trace this mesh's skinned surfaces as rigid bone parts, one shared BLAS per part posed by its
+	// bone (docs/ideas/rigid-part-trees.md): each triangle goes to the bone with the largest summed weight over its
+	// vertices. Existing surfaces are grouped from a read-back of their buffers, surfaces added later as they come.
+	virtual void mesh_set_rt_bone_parts(RID p_mesh, bool p_enable) override;
+	// The surface's bone parts (mesh_set_rt_bone_parts()): the reordered index buffer and its parts (bone, first
+	// index, index count); RID() and no parts when it has none.
+	_FORCE_INLINE_ RID mesh_surface_get_rt_bone_parts(void *p_surface, const Vector3i *&r_parts, uint32_t &r_count) const {
+		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
+		r_parts = s->rt_bone_parts.ptr();
+		r_count = s->rt_bone_parts.size();
+		return s->rt_bone_part_index_buffer;
+	}
+	static void group_rt_bone_parts(const uint8_t *p_skin, uint32_t p_skin_stride, bool p_eight_weights, const uint8_t *p_indices, uint32_t p_index_count, bool p_index_16, Vector<uint8_t> &r_indices, LocalVector<Vector3i> &r_parts);
 	virtual void mesh_set_cluster_foliage(RID p_mesh, bool p_enable) override;
+	virtual void mesh_set_cluster_foliage_cards(RID p_mesh, float p_reach, float p_min_rank) override;
+	virtual void mesh_surface_set_lod_drop_distances(RID p_mesh, int p_surface, const Vector<Vector3> &p_levels) override;
 	virtual PackedStringArray mesh_bake_geometry_pages(RID p_mesh, const String &p_dir) override;
 
 	virtual AABB mesh_get_aabb(RID p_mesh, RID p_skeleton = RID()) override;
@@ -637,6 +749,9 @@ public:
 	virtual void mesh_set_parts_ray_planes(RID p_mesh, RID p_planes, float p_error) override;
 	// The MultiMesh of the mesh's parts' far planes, and in r_error their error (mesh_set_parts_ray_planes()); RID() for none.
 	RID mesh_get_parts_ray_planes(RID p_mesh, float &r_error) const;
+	virtual void mesh_set_parts_ray_cards(RID p_mesh, RID p_cards, float p_error) override;
+	// The same for the cards (mesh_set_parts_ray_cards()), the level before the planes.
+	RID mesh_get_parts_ray_cards(RID p_mesh, float &r_error) const;
 	// Whether a record of a mesh whose parts have far planes takes the planes in place of its parts: the planes' error,
 	// scaled by the record as a level's edge length is (mesh_surface_get_lod()), against the screen-space threshold times
 	// RAY_PLANES_PIXELS. The record's parts and its planes test it alike, so exactly one of them traces it.
@@ -649,6 +764,13 @@ public:
 	// tolerance, as the far planes and the paper's instance merging (NVIDIA, massive dynamic foliage, HPG 2026).
 	static _FORCE_INLINE_ bool motion_rests(float p_bound, float p_lod_bias, float p_distance_threshold, float p_mesh_lod_threshold) {
 		return p_bound >= 0.0f && p_mesh_lod_threshold > 0.0f && p_bound * p_lod_bias <= p_distance_threshold * p_mesh_lod_threshold * RAY_PLANES_PIXELS;
+	}
+	// Whether a plant whose joints open at most p_error metres as rigid bone parts (multimesh_set_rt_bone_part_error())
+	// is posed as parts rather than captured: the opening under half a pixel, the motion test's screen model
+	// (docs/ideas/rigid-part-trees.md).
+	static constexpr float BONE_PARTS_PIXELS = 0.5f;
+	static _FORCE_INLINE_ bool bone_parts_take(float p_error, float p_lod_bias, float p_distance_threshold, float p_mesh_lod_threshold) {
+		return p_error >= 0.0f && p_mesh_lod_threshold > 0.0f && p_error * p_lod_bias <= p_distance_threshold * p_mesh_lod_threshold * BONE_PARTS_PIXELS;
 	}
 	AABB _mesh_get_own_aabb(RID p_mesh, RID p_skeleton);
 	// The rest pose's box, without the custom AABB a vertex-moving shader's owner declares (mesh_get_aabb() returns that
@@ -740,9 +862,47 @@ public:
 		return s->cluster_levels[p_lod].count;
 	}
 
+	// The index buffer behind mesh_surface_get_clusters()'s index array (device addressable where ray tracing is), and
+	// whether its indices are 16 bit.
+	_FORCE_INLINE_ RID mesh_surface_get_cluster_index_buffer(void *p_surface, uint32_t p_lod, bool &r_index_16) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		if (s->cluster_dag) {
+			p_lod = 0;
+		}
+		if (p_lod >= s->cluster_level_count) {
+			return RID();
+		}
+		r_index_16 = s->cluster_index_16;
+		return s->cluster_levels[p_lod].index_buffer;
+	}
+
+	// The software rasterizer's vertex lists for mesh_surface_get_clusters()'s level (_mesh_cluster_local_data()), and
+	// the level's triangle count (where the lists start). RID() when the level has none.
+	_FORCE_INLINE_ RID mesh_surface_get_cluster_local_buffer(void *p_surface, uint32_t p_lod, uint32_t &r_triangles) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		if (s->cluster_dag) {
+			p_lod = 0;
+		}
+		if (p_lod >= s->cluster_level_count) {
+			return RID();
+		}
+		r_triangles = s->cluster_levels[p_lod].local_triangles;
+		return s->cluster_levels[p_lod].local_buffer;
+	}
+
 	_FORCE_INLINE_ bool mesh_surface_has_lod(void *p_surface) const {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
 		return s->lod_count > 0;
+	}
+
+	// Whether the surface's cluster hierarchy may stand in for it under a material that moves its vertices. The errors are
+	// measured on the rest shape, which says nothing of a surface the shader builds (a flat grid raised to a heightfield, a
+	// water surface, a cloth read from a texture): simplified there, it draws another shape. It holds where the mesh brings
+	// LODs of its own (made on the rest shape as well), where its owner asked for it (mesh_set_cluster_lod()), and for the
+	// foliage hierarchies, whose errors are measured with their shader in mind.
+	_FORCE_INLINE_ bool mesh_surface_cluster_lod_holds(void *p_surface) const {
+		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
+		return s->lod_count > 0 || s->cluster_lod_asked || (s->cluster_pages && s->cluster_pages->foliage);
 	}
 
 	// The cluster LOD hierarchy (level 0 when cluster_dag), for the path tracer: its cluster-ordered index buffer and the
@@ -776,6 +936,24 @@ public:
 			return 0.0f;
 		}
 		return s->lods[p_lod - 1].edge_length;
+	}
+	// Where a level starts, in mesh_surface_get_lod()'s units (distance times the LOD multiplier): where its error falls
+	// under the threshold, or earlier, where the shader draws none of the triangles it drops
+	// (mesh_surface_set_lod_drop_distances()). That is a true distance, so a level that p_floor (a shadow view's texel
+	// floor) would reach on its own keeps to its error. p_drop_scale: the instance's scale without the LOD bias's
+	// coarsening, 0 to use the error only.
+	_FORCE_INLINE_ float mesh_surface_get_lod_start(void *p_surface, uint32_t p_lod, float p_model_scale, float p_mesh_lod_threshold, float p_drop_scale, float p_distance_multiplier, float p_floor) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		if (p_lod == 0 || p_lod > s->lod_count) {
+			return 0.0f;
+		}
+		const Mesh::Surface::LOD &lod = s->lods[p_lod - 1];
+		const float start = Math::abs(lod.edge_length) * p_model_scale / p_mesh_lod_threshold;
+		if (lod.drop_distance <= 0.0f || p_drop_scale <= 0.0f) {
+			return start;
+		}
+		const float drop = MAX(lod.drop_distance * p_drop_scale * p_distance_multiplier, lod.drop_error * p_model_scale / p_mesh_lod_threshold);
+		return drop > p_floor ? MIN(start, drop) : start;
 	}
 	// How many of the surface's levels are shadow-only (negative edge lengths; finer than every camera level, so the
 	// first in the list): LOD l is then the (l - that)th camera level past the full mesh, or full detail for shadows.
@@ -830,6 +1008,22 @@ public:
 	// Holds: caches that keep the buffers' RIDs or addresses without asking through the accessors every frame.
 	void mesh_surface_hold_buffers(void *p_surface);
 	void mesh_surface_drop_buffers_hold(void *p_surface);
+	// The same by one of the surface's buffers, for holders that keep only its address: a hold on a buffer that is no
+	// mesh surface's releasable buffer (a capture buffer, a pool page) does nothing, and a drop after the surface or
+	// the buffer went does nothing. Every hold is dropped once.
+	void mesh_buffer_hold(RID p_buffer);
+	void mesh_buffer_drop_hold(RID p_buffer);
+	// Marks the buffer's surface asked for this frame (a geometry row written this frame points into it).
+	_FORCE_INLINE_ void mesh_buffer_use(RID p_buffer) {
+		if (buffer_rid_surfaces.is_empty() || p_buffer.is_null()) {
+			return;
+		}
+		Mesh::Surface **s = buffer_rid_surfaces.getptr(p_buffer);
+		if (s) {
+			(*s)->buffer_asked_frame = buffer_frame;
+		}
+	}
+	_FORCE_INLINE_ bool mesh_buffer_residency_active() const { return !buffer_rid_surfaces.is_empty(); }
 	_FORCE_INLINE_ uint32_t mesh_surface_get_buffer_generation(void *p_surface) const { return reinterpret_cast<const Mesh::Surface *>(p_surface)->buffer_generation; }
 	const BufferStats &get_buffer_stats() const { return buffer_stats; }
 
@@ -926,7 +1120,7 @@ public:
 
 	// A level with a negative edge length is shadow-only (RenderingServer::mesh_create_surface_data_from_arrays()):
 	// shadow passes (p_shadow) take it at its absolute error, every other pass skips it.
-	_FORCE_INLINE_ uint32_t mesh_surface_get_lod(void *p_surface, float p_model_scale, float p_distance_threshold, float p_mesh_lod_threshold, uint32_t &r_index_count, bool p_shadow = false) const {
+	_FORCE_INLINE_ uint32_t mesh_surface_get_lod(void *p_surface, float p_model_scale, float p_distance_threshold, float p_mesh_lod_threshold, uint32_t &r_index_count, bool p_shadow = false, float p_drop_scale = 0.0f, float p_distance_multiplier = 1.0f, float p_floor = 0.0f) const {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
 
 		int32_t current_lod = -1;
@@ -936,7 +1130,7 @@ public:
 				continue;
 			}
 			float screen_size = Math::abs(s->lods[i].edge_length) * p_model_scale / p_distance_threshold;
-			if (screen_size > p_mesh_lod_threshold) {
+			if (screen_size > p_mesh_lod_threshold && (p_drop_scale <= 0.0f || s->lods[i].drop_distance <= 0.0f || p_distance_threshold < mesh_surface_get_lod_start(p_surface, i + 1, p_model_scale, p_mesh_lod_threshold, p_drop_scale, p_distance_multiplier, p_floor))) {
 				break;
 			}
 			current_lod = i;
@@ -1117,6 +1311,7 @@ public:
 	struct ClusterBuildLevel {
 		Vector<uint8_t> indices;
 		Vector<uint8_t> table;
+		Vector<uint8_t> local; // _mesh_cluster_local_data(), when ClusterBuild::local
 		uint32_t count = 0;
 	};
 	struct ClusterBuild {
@@ -1127,7 +1322,10 @@ public:
 		bool index_16 = false;
 		uint32_t min_triangles = 0;
 		bool lod = false;
+		bool local = false; // also the software rasterizer's vertex lists
 		bool pages_only = false; // A foliage hierarchy for the pages (mesh_set_cluster_foliage()), no GPU buffers.
+		float foliage_coverage_error = 0.0f; // rendering/gpu_driven/cluster_foliage_coverage_error when it started.
+		ClusterCards cards; // The mesh's leaf cards (foliage only).
 		uint32_t vertex_bytes = 0;
 		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
 		SafeFlag cancelled; // Its surface went, or the server is closing: the build stops at its next check.
@@ -1155,14 +1353,35 @@ public:
 	LocalVector<ClusterBuild *> cluster_build_queue;
 	LocalVector<ClusterBuild *> cluster_builds; // submitted to the worker pool
 	uint64_t cluster_build_next = 1;
+	// mesh_set_cluster_foliage() on a mesh that already has surfaces reads their buffers back without stalling (the
+	// RD's asynchronous downloads), then starts the foliage build; keyed by the id the surface waits for
+	// (cluster_pages_build), so a surface freed or switched again meanwhile drops it.
+	struct FoliageReadback {
+		RID mesh;
+		uint32_t surface = 0;
+		RenderingServerTypes::SurfaceData data;
+		uint32_t pending = 0;
+	};
+	HashMap<uint64_t, FoliageReadback> foliage_readbacks;
+	void _foliage_readback_start(Mesh *p_mesh, RID p_mesh_rid, uint32_t p_surface);
+	static void _foliage_readback_landed(const Vector<uint8_t> &p_data, uint64_t p_id, int p_part);
 	static void _cluster_build_task(void *p_build);
 	static void _cluster_build_run(ClusterBuild *p_build);
 	void _cluster_builds_submit();
 	// p_keep_foliage_pages: the resident hierarchy goes, a foliage one built for pages stays (its mesh's opt-out).
 	void _surface_free_clusters(Mesh::Surface &r_surface, bool p_keep_foliage_pages = false);
 	void _surface_start_cluster_build(Mesh *p_mesh, Mesh::Surface *p_surface_data, RID p_mesh_rid, uint32_t p_surface, const RenderingServerTypes::SurfaceData &p_data, bool p_pages_only);
-	// Attaches the builds the workers finished (from the renderer, once per frame).
+	// Whether the renderer has a cluster path and collects builds with process_cluster_builds() (Forward+ turns it on at
+	// start). Off, no surface queues a cluster build: Mobile would keep each build's copy of the arrays for the life of
+	// the mesh and never use it.
+	bool cluster_builds_enabled = false;
+	void set_cluster_builds_enabled(bool p_enabled) { cluster_builds_enabled = p_enabled; }
+	// Attaches the builds the workers finished and starts the next (RendererCompositorRD::begin_frame(), once a frame,
+	// whether or not any viewport draws 3D: a build waiting on a drawn frame held the queue through a loading screen).
 	void process_cluster_builds(); // Also pumps geometry streaming once a frame.
+	// Surfaces whose clusters are still building or queued (RenderingServer.RENDERING_NOT_READY_MESH_CLUSTER_BUILDS):
+	// until they attach, those surfaces draw without their clusters and their cluster buffers are still to come.
+	uint32_t get_cluster_builds_pending() const { return cluster_builds.size() + cluster_build_queue.size(); }
 
 	/* GEOMETRY STREAMING (docs/ideas/geometry-streaming-pool.md): surfaces whose hierarchy has pages */
 	GeometryStreaming *geometry_streaming = nullptr; // Created with the first streamed surface.
@@ -1181,8 +1400,9 @@ public:
 	static void mesh_fetch_header(uint64_t p_format, uint32_t p_vertex_count, uint32_t *r_words);
 	// The raster traversal's table of a streamed surface (GeometryPageRaster, docs/ideas/geometry-streaming-pool.md
 	// step 4), PAGE_RASTER_* words: the page fetch header, then one row per hierarchy cluster (the cut's bounds and
-	// errors, its groups, the page group holding it and its index there), then the hierarchy-group table the rows
-	// point into. False when the surface has no pages or its hierarchy can't be cut by groups.
+	// errors, its groups, the page group holding it and its index there), sorted by the own group's error, largest
+	// first, then the hierarchy-group table the rows point into, then a sphere holding every row's own sphere (4 words).
+	// False when the surface has no pages or its hierarchy can't be cut by groups.
 	enum {
 		PAGE_RASTER_HEADER_WORDS = 16,
 		PAGE_RASTER_ROW_WORDS = 16,
@@ -1239,6 +1459,13 @@ public:
 	virtual void _multimesh_mark_buffer_rd_changed(RID p_multimesh) override;
 	virtual void _multimesh_set_buffer_range(RID p_multimesh, int p_first_instance, const Vector<float> &p_buffer) override;
 	virtual void multimesh_set_shadow_thinning(RID p_multimesh, float p_blade_width, float p_keep_min) override;
+	virtual void multimesh_set_baked_animation(RID p_multimesh, int p_bone_count, const Vector<float> &p_frames, const Vector<float> &p_clips, const AABB &p_bounds) override;
+	virtual void multimesh_set_animated_instances(RID p_multimesh, const Vector<float> &p_instances) override;
+	virtual void multimesh_set_animation_time(RID p_multimesh, double p_time) override;
+	virtual double multimesh_get_animation_time(RID p_multimesh) const override;
+	virtual void multimesh_set_animation_speed(RID p_multimesh, float p_speed) override;
+	// Once per frame, before culling: advance and write the records of every animated MultiMesh.
+	void _update_animated_multimeshes();
 	virtual void _multimesh_set_bones_per_instance(RID p_multimesh, int p_bones) override;
 	virtual int _multimesh_get_bones_per_instance(RID p_multimesh) const override;
 	virtual void _multimesh_set_rt_instanced(RID p_multimesh, bool p_instanced) override;
@@ -1312,9 +1539,42 @@ public:
 		return mm->data_cache.is_empty() ? nullptr : mm->data_cache.ptr();
 	}
 
+	_FORCE_INLINE_ bool multimesh_is_animated(RID p_multimesh) const {
+		const MultiMesh *mm = multimesh_owner.get_or_null(p_multimesh);
+		return mm && mm->animation;
+	}
+
+	// Baked bone animation whose clock runs: every frame differs, as with a shader that uses TIME.
+	_FORCE_INLINE_ bool multimesh_is_animation_playing(RID p_multimesh) const {
+		const MultiMesh *mm = multimesh_owner.get_or_null(p_multimesh);
+		return mm && mm->animation && mm->animation->speed != 0.0f && mm->animation->instance_count > 0;
+	}
+
 	_FORCE_INLINE_ uint32_t multimesh_bones_per_instance(RID p_multimesh) const {
 		MultiMesh *mm = multimesh_owner.get_or_null(p_multimesh);
 		return mm ? mm->bones_per_instance : 1;
+	}
+
+	virtual void multimesh_set_rt_bone_part_error(RID p_multimesh, float p_metres) override;
+	// The widest a joint of its plants opens when traced as rigid bone parts (multimesh_set_rt_bone_part_error()); -1
+	// unknown.
+	_FORCE_INLINE_ float multimesh_rt_bone_part_error(RID p_multimesh) const {
+		MultiMesh *mm = multimesh_owner.get_or_null(p_multimesh);
+		return mm ? mm->rt_bone_part_error : -1.0f;
+	}
+	virtual void multimesh_set_rt_bone_merges(RID p_multimesh, const PackedInt32Array &p_representatives, const PackedFloat32Array &p_errors) override;
+	// Its plants' bone merge levels (multimesh_set_rt_bone_merges()): the level count, the bones a level, each level's
+	// representatives (levels x bones, level-major) and errors (metres). 0 levels when there are none.
+	_FORCE_INLINE_ uint32_t multimesh_rt_bone_merges(RID p_multimesh, const int32_t *&r_representatives, const float *&r_errors, uint32_t &r_bones) const {
+		MultiMesh *mm = multimesh_owner.get_or_null(p_multimesh);
+		if (!mm || mm->rt_bone_merge_errors.is_empty()) {
+			return 0;
+		}
+		const uint32_t levels = mm->rt_bone_merge_errors.size();
+		r_bones = mm->rt_bone_merge_reps.size() / levels;
+		r_representatives = mm->rt_bone_merge_reps.ptr();
+		r_errors = mm->rt_bone_merge_errors.ptr();
+		return r_bones > 0 ? levels : 0;
 	}
 
 	_FORCE_INLINE_ float multimesh_rt_offscreen_cull(RID p_multimesh) const {
@@ -1399,6 +1659,9 @@ public:
 		bool format_2d = false;
 		float shadow_thin_width = 0.0f; // multimesh_set_shadow_thinning()
 		float shadow_thin_keep_min = 1.0f;
+		// Animated crowds: how far a baked pose reaches past the mesh's box placed by the first (root) bone record;
+		// the cull grows the box by this in the records' space.
+		float motion_margin = 0.0f;
 	};
 	bool multimesh_get_cull_layout(RID p_multimesh, MultiMeshCullLayout &r_layout);
 	RID multimesh_get_cull_compute_set(RID p_multimesh, RID p_shader, uint32_t p_set);

@@ -31,6 +31,10 @@ extends Node3D
 #                     REALTIME (wall ms per frame: mean, median, 95th percentile) and REALTIME_CPU (medians of the main
 #                     thread's process and physics steps, render-thread CPU, frame setup and GPU time); --fg[=N] adds DLSS frame generation
 #                     at Nx (2, 3, 4; 0 = most the GPU allows), --reflex=M sets Reflex; FG_REPORT gives shown fps and latency
+#   --falls-ab=KIND[,N]  with --realtime: in the timed frames, the waterfalls' KIND (column: the broken columns'
+#                     streaks; sheet: the contact sheets' mesh; effects: spray, puffs, mist and veil; all: the whole
+#                     PhysXWaterfalls3D) shown and hidden in turn every N frames (16), the first 3 after each switch
+#                     not counted; FALLS_AB gives the GPU and wall medians of each state (cost measured in one launch)
 #   --sr-preset=X --rr-preset=X  DLSS Super Resolution / Ray Reconstruction preset (A/B of the transformer models)
 #   --boulders=D     rockfall blocks below cliffs at density D (default 1, 0 none), grey stand-ins
 #   --no-far         no rock far tier (big stones and landmarks to 4 km), the before frame
@@ -111,6 +115,8 @@ extends Node3D
 #   --karst-stub=sx,sz,cap,rx,rz[,lag_days,base]|auto  a WorldCaves stub: one stream sink (on the river nearest sx,sz;
 #                         cap m3/s) feeding one spring at rx,rz; auto picks a sink a third down river 1 taking all
 #                         its water, and a spring 250 m off river 2. --map prints the karst rivers and the balance
+#   --gen-set=prop:value,...  TerrainGenerator3D properties set before it generates
+#   --height-probe=x0,z0,w,d,step,path  the generator's heights over a rect as raw float32 rows, then quit
 #   --map=path.png        save a top-down map of the generated land (hillshade, water, rivers, falls) and quit
 #                         (--map-clean: without the red fall markers, for docs pairs)
 #   --mesh=landscape|grid ground: Landscape3D, 1 m with LODs (default), or the 4 m grid mesh; --lod-error=px (2)
@@ -218,6 +224,7 @@ var _shots: Array = [] # --shots=FILE: each line's per-shot arguments (the first
 var _shot_base := {} # args before the first shot's were merged in
 var _weather_prop0 := {} # the WeatherMap3D properties any shot's --weather-props sets, as the bench built them
 var _sky_param0 := {} # the same for --sky-params
+var _sky_switched := false # a shot switched the sky's shader (see _sky_shader_wait())
 var _cloud_cover0 := -1.0 # the weather's cloud cover before --cloud-cover (a shot without it goes back to this)
 var _rocks_center := Vector3.INF # where the stones were built round (shots far from it build there too)
 var global_overrides := {} # --global-param values, re-set each capture frame with --global-every
@@ -470,6 +477,10 @@ func _ready() -> void:
 		return
 	if args.has("dune-map"):
 		_save_dune_map(args["dune-map"])
+		get_tree().quit(0)
+		return
+	if args.has("height-probe"):
+		_height_probe(args["height-probe"])
 		get_tree().quit(0)
 		return
 	if args.has("map"):
@@ -1177,6 +1188,22 @@ func _ready() -> void:
 				for st in rocks.get_stones(ClassDB.class_get_integer_constant("RockField3D", "LAYER_SCREE"), Rect2(sp.x - 1.5, sp.z - 1.5, 3.0, 3.0)):
 					var p: Vector3 = st.get("position", Vector3.ZERO)
 					_log("seat probe stone %s ground %s scale %s, generator there %.3f, landscape %.3f" % [str(p), str(st.get("ground")), str(st.get("scale")), gen.get_height(p), landscape.get_height(p)])
+	# Meshes cluster on worker threads (culling, LOD, software raster lists): wait for every build to attach, so the
+	# shots time and measure the finished scene, not one whose cluster buffers are still arriving. --cluster-wait=S
+	# caps it (600 s).
+	var cluster_flag: int = ClassDB.class_get_integer_constant("RenderingServer", "RENDERING_NOT_READY_MESH_CLUSTER_BUILDS") if ClassDB.class_has_integer_constant("RenderingServer", "RENDERING_NOT_READY_MESH_CLUSTER_BUILDS") else 0
+	if cluster_flag != 0:
+		var tc := Time.get_ticks_msec()
+		var cf := 0
+		get_viewport().disable_3d = true # waiting only (builds attach on every frame, drawn or not)
+		while (int(RenderingServer.get_rendering_not_ready_reasons()) & cluster_flag) != 0 and Time.get_ticks_msec() - tc < float(args.get("cluster-wait", "600")) * 1000.0:
+			await get_tree().process_frame
+			cf += 1
+			if cf % 300 == 0:
+				_log("cluster builds wait: %d frames, %d s" % [cf, (Time.get_ticks_msec() - tc) / 1000])
+		get_viewport().disable_3d = false
+		_log("cluster builds %s after %d frames, %.1f s" % ["done" if (int(RenderingServer.get_rendering_not_ready_reasons()) & cluster_flag) == 0 else "NOT done", cf, (Time.get_ticks_msec() - tc) / 1000.0])
+		_mem_log("after cluster builds")
 	if args.has("hide-class"):
 		# --hide-class=A,B: hide every node of these classes (single-toggle hunts for a stray drawable).
 		var hc := String(args["hide-class"]).split(",")
@@ -2521,6 +2548,42 @@ func check(ok: bool, what: String, gap := false) -> void:
 
 # --- Terrain -----------------------------------------------------------------------------------------------------
 
+# --height-probe=x0,z0,w,d,step,path: the generator's heights over that rect every step m, as raw float32 rows
+# (w / step + 1 columns), then quit. For hillshades of one spot without a render.
+func _height_probe(spec: String) -> void:
+	var a := spec.split(",")
+	var x0 := float(a[0])
+	var z0 := float(a[1])
+	var w := float(a[2])
+	var d := float(a[3])
+	var st := float(a[4])
+	var nx := int(w / st) + 1
+	var nz := int(d / st) + 1
+	var buf := PackedFloat32Array()
+	buf.resize(nx * nz)
+	for j in nz:
+		for i in nx:
+			buf[j * nx + i] = gen.get_height(Vector3(x0 + i * st, 0, z0 + j * st))
+	var f := FileAccess.open(a[5], FileAccess.WRITE)
+	f.store_buffer(buf.to_byte_array())
+	print("[landscape] height probe %d x %d to %s" % [nx, nz, a[5]])
+	# The generator's own grids beside it (cells, not the per-point detail): heights as EXR, geology as PNG.
+	var hi := gen.get_height_image()
+	if hi:
+		hi.save_exr(a[5] + ".height.exr")
+	var di := gen.get_drainage_image()
+	if di:
+		di.save_exr(a[5] + ".drainage.exr")
+	var si := gen.get_sediment_image()
+	if si:
+		si.save_exr(a[5] + ".sediment.exr")
+	var gi := gen.get_geology_image()
+	if gi:
+		gi.save_png(a[5] + ".geology.png")
+	print("[landscape] one-cell hills lowered: %d" % gen.get_last_spikes_capped())
+	print("[landscape] grids: height %s, cell %.1f m, size %s" % [str(hi.get_size()) if hi else "none", gen.cell_size, str(gen.size)])
+
+
 func _generate() -> void:
 	var layout: String = args.get("layout", "range")
 	var range_nodes: Array[Node3D] = []
@@ -2679,6 +2742,10 @@ func _generate() -> void:
 		gen.refine_steps = int(args["refine"])
 	if args.has("steps"):
 		gen.steps = int(args["steps"]) # rivers drop sediment where they slow (Yuan et al. 2019)
+	if args.has("gen-set"): # --gen-set=prop:value,...: any TerrainGenerator3D property (numbers and true/false)
+		for kv in args["gen-set"].split(","):
+			var pv: PackedStringArray = kv.split(":")
+			gen.set(pv[0], str_to_var(pv[1]))
 	add_child(gen)
 	# --coast-guide=x,z,x,z,...[;beach]: sea inside the closed line (repeat the first point) or left of an open one;
 	# --beach-guide=x,z,x,z,...;width;beach: a drawn beach (0: cliffs) along the coast within width of the line.
@@ -3869,12 +3936,12 @@ func _build_weather() -> void:
 		for pair in String(sh.get("sky-params", "")).split(",", false):
 			var sn := pair.split(":")[0]
 			if not _sky_param0.has(sn):
-				_sky_param0[sn] = sky_mat.get_shader_parameter(sn)
+				_sky_param0[sn] = _sky_param(sn)
 	if args.has("sky-params"):
 		# --sky-params=name:value,...: the sky's shader parameters, for A/B docs frames (e.g. cloud_light_grid_enabled:0).
 		for pair in String(args["sky-params"]).split(","):
 			var nv := pair.split(":")
-			sky_mat.set_shader_parameter(nv[0], float(nv[1]))
+			_set_sky_param(nv[0], float(nv[1]))
 	var sky := Sky.new()
 	sky.sky_material = sky_mat
 	sky.process_mode = Sky.PROCESS_MODE_INCREMENTAL
@@ -10996,7 +11063,7 @@ func _prim_report() -> void:
 			continue
 		if gi.visibility_range_begin > 0.0 and dc < gi.visibility_range_begin - gi.visibility_range_begin_margin:
 			continue
-		var scale: float = gi.global_transform.basis.get_scale().abs().x * gi.lod_bias
+		var scale: float = gi.global_transform.basis.get_scale().abs().x * gi.lod_bias * (gi.lod_record_scale if gi is MultiMeshInstance3D else 1.0)
 		var tris := 0
 		var lods := ""
 		for si in mesh.get_surface_count():
@@ -11241,6 +11308,32 @@ func _rockfall_cam() -> void:
 	_log("rockfall: %d physics steps run, physics %s" % [steps, "frozen" if args.get("rockfall-freeze", "1") != "0" else "running"])
 
 
+# A sky-params name: a shader parameter, or a property of the material itself (cloud_merged_march, which picks another shader).
+func _sky_param(p_name: String) -> Variant:
+	return sky_mat.get(p_name) if p_name == "cloud_merged_march" else sky_mat.get_shader_parameter(p_name)
+
+
+func _set_sky_param(p_name: String, p_value: Variant) -> void:
+	if p_name == "cloud_merged_march":
+		if bool(sky_mat.get(p_name)) != bool(p_value):
+			sky_mat.set(p_name, bool(p_value))
+			_sky_switched = true
+	else:
+		sky_mat.set_shader_parameter(p_name, p_value)
+
+
+# After a switch to another sky shader: its pipelines compile on workers while the sky draws without them, so nothing is
+# timed until they are in (600 s at most).
+func _sky_shader_wait() -> void:
+	var flag := RenderingServer.RENDERING_NOT_READY_PIPELINE_COMPILATION
+	var t0 := Time.get_ticks_msec()
+	for i in 4: # the switch reaches the renderer and asks for its pipelines
+		await RenderingServer.frame_post_draw
+	while (int(RenderingServer.get_rendering_not_ready_reasons()) & flag) != 0 and Time.get_ticks_msec() - t0 < 600000:
+		await RenderingServer.frame_post_draw
+	_log("sky shader ready after %.1f s" % ((Time.get_ticks_msec() - t0) / 1000.0))
+
+
 # --shots=FILE: several pictures of one built world in one launch. Each non-empty line of FILE (# starts a comment)
 # holds one shot's arguments, e.g.
 #   --cam=200,-150,700 --look=-300,-20,-1800 --time=15 --taa --raster --frames=48 --out=heroes/hero_aerial.png
@@ -11327,6 +11420,8 @@ func _apply_shot_sets(p_shot: Dictionary) -> void:
 	for sv in p_shot.get("set", []):
 		_shot_set_saved[sv[0]] = ProjectSettings.get_setting(sv[0])
 		ProjectSettings.set_setting(sv[0], str_to_var(sv[1]))
+		if String(sv[0]).ends_with("sky/specialized_compute"):
+			_sky_switched = true # it compiles on first use
 		_log("shot setting %s = %s" % [sv[0], str(ProjectSettings.get_setting(sv[0]))])
 
 
@@ -11366,10 +11461,13 @@ func _shot_setup() -> void:
 		weather.snap_to_settings()
 	if sky_mat != null:
 		for sn in _sky_param0:
-			sky_mat.set_shader_parameter(sn, _sky_param0[sn])
+			_set_sky_param(sn, _sky_param0[sn])
 		for pair in String(args.get("sky-params", "")).split(",", false):
 			var nv := pair.split(":")
-			sky_mat.set_shader_parameter(nv[0], float(nv[1]))
+			_set_sky_param(nv[0], float(nv[1]))
+		if _sky_switched:
+			_sky_switched = false
+			await _sky_shader_wait()
 	var raster := args.has("raster")
 	var aa: bool = raster and args.get("aa", "1") != "0"
 	env.pathtracing_enabled = not raster
@@ -11527,8 +11625,39 @@ func _time_realtime() -> void:
 	var split := {"process": PackedFloat64Array(), "physics": PackedFloat64Array(), "render_cpu": PackedFloat64Array(), "setup_cpu": PackedFloat64Array(), "gpu": PackedFloat64Array()}
 	var vp_rid := get_viewport().get_viewport_rid()
 	RenderingServer.viewport_set_measure_render_time(vp_rid, true)
+	# --falls-ab=KIND[,N]: interleaved on/off blocks in this one launch (drift between launches is larger than the cost).
+	var ab_nodes: Array[Node3D] = []
+	var ab_block := 16
+	var ab_kind := ""
+	var ab_gpu := {true: PackedFloat64Array(), false: PackedFloat64Array()}
+	var ab_wall := {true: PackedFloat64Array(), false: PackedFloat64Array()}
+	if args.has("falls-ab"):
+		var ab_parts := String(args["falls-ab"]).split(",")
+		ab_kind = ab_parts[0]
+		if ab_parts.size() > 1:
+			ab_block = maxi(int(ab_parts[1]), 6)
+		for wfn in get_tree().root.find_children("*", "PhysXWaterfalls3D", true, false):
+			if ab_kind == "all":
+				ab_nodes.append(wfn)
+				continue
+			for ch in wfn.get_children(true):
+				var nm := String(ch.name)
+				var pick := false
+				match ab_kind:
+					"column": pick = nm.begins_with("FallColumn")
+					"effects": pick = nm.begins_with("FallSpray") or nm.begins_with("FallMist") or nm.begins_with("FallVeil")
+					"sheet": pick = ch is MeshInstance3D and ch.material_override is ShaderMaterial and ch.material_override.shader != null and ch.material_override.shader.code.contains("wet_margin")
+				if pick and ch is Node3D:
+					ab_nodes.append(ch)
+		_log("FALLS_AB kind=%s nodes=%d block=%d" % [ab_kind, ab_nodes.size(), ab_block])
 	var last := Time.get_ticks_usec()
 	for i in int(args.get("time-frames", "240")):
+		var ab_on := true
+		if not ab_nodes.is_empty():
+			ab_on = (i / ab_block) % 2 == 0
+			if i % ab_block == 0:
+				for abn in ab_nodes:
+					abn.visible = ab_on
 		await RenderingServer.frame_post_draw
 		var now := Time.get_ticks_usec()
 		ms.append((now - last) / 1000.0)
@@ -11538,6 +11667,9 @@ func _time_realtime() -> void:
 		split["render_cpu"].append(RenderingServer.viewport_get_measured_render_time_cpu(vp_rid))
 		split["setup_cpu"].append(RenderingServer.get_frame_setup_time_cpu())
 		split["gpu"].append(RenderingServer.viewport_get_measured_render_time_gpu(vp_rid))
+		if not ab_nodes.is_empty() and i % ab_block >= 3:
+			ab_gpu[ab_on].append(split["gpu"][split["gpu"].size() - 1])
+			ab_wall[ab_on].append(ms[ms.size() - 1])
 		if not args.has("time-frames") and _timing_settled(ms, float(args.get("time-ci", "0"))):
 			_log("REALTIME time-ci settled at %d frames (tol %s)" % [ms.size(), args["time-ci"]])
 			break
@@ -11547,6 +11679,16 @@ func _time_realtime() -> void:
 		v.sort()
 		parts.append("%s_ms=%.2f %s_p95=%.2f" % [k, v[v.size() / 2], k, v[mini(v.size() - 1, int(v.size() * 0.95))]])
 	_log("REALTIME_CPU " + " ".join(parts))
+	if not ab_nodes.is_empty():
+		for abn in ab_nodes:
+			abn.visible = true
+		var med := func(a: PackedFloat64Array) -> float:
+			var s := a.duplicate()
+			s.sort()
+			return s[s.size() / 2] if s.size() > 0 else 0.0
+		var g_on: float = med.call(ab_gpu[true])
+		var g_off: float = med.call(ab_gpu[false])
+		_log("FALLS_AB kind=%s frames_on=%d frames_off=%d on_gpu_ms=%.3f off_gpu_ms=%.3f cost_gpu_ms=%.3f on_wall_ms=%.2f off_wall_ms=%.2f" % [ab_kind, ab_gpu[true].size(), ab_gpu[false].size(), g_on, g_off, g_on - g_off, med.call(ab_wall[true]), med.call(ab_wall[false])])
 	var sorted := ms.duplicate()
 	sorted.sort()
 	var mean := 0.0
@@ -11615,9 +11757,12 @@ static func _frame_gen_report(frame_gen: bool, mean_ms: float, start: Vector2i =
 	var ui_tagged := false
 	var ui_skip := ""
 	var lat := {}
+	var driver := ""
 	if Engine.has_singleton("Streamline"):
 		var sl = Engine.get_singleton("Streamline")
 		var st: Dictionary = sl.get_frame_generation_state()
+		driver = " driver_profile=%s driver_blocks=%s smooth_motion=%s smooth_motion_loaded=%s" % [
+				st.get("driver_profile", "?"), st.get("driver_blocks", "?"), st.get("smooth_motion", "?"), st.get("smooth_motion_loaded", "?")]
 		if st.get("active", false):
 			multiplier = int(st.get("multiplier", 2))
 			status = int(st.get("status", -1))
@@ -11633,7 +11778,7 @@ static func _frame_gen_report(frame_gen: bool, mean_ms: float, start: Vector2i =
 			lat = sl.get_latency_report()
 	return "FG_REPORT fg=%s multiplier=%d presented_per_frame=%.2f status=%d ui_tagged=%s ui_skip='%s' rendered_fps=%.1f shown_fps=%.1f latency_valid=%s sim_to_render_end_ms=%.2f sim_to_present_end_ms=%.2f reflex_gpu_frame_ms=%.2f" % [
 			frame_gen, multiplier, presented, status, ui_tagged, ui_skip, rendered_fps, rendered_fps * presented, lat.get("valid", false),
-			float(lat.get("sim_to_render_end_us", 0.0)) / 1000.0, float(lat.get("sim_to_present_end_us", 0.0)) / 1000.0, float(lat.get("gpu_frame_us", 0.0)) / 1000.0]
+			float(lat.get("sim_to_render_end_us", 0.0)) / 1000.0, float(lat.get("sim_to_present_end_us", 0.0)) / 1000.0, float(lat.get("gpu_frame_us", 0.0)) / 1000.0] + driver
 
 # --sr-preset=X / --rr-preset=X: the DLSS Super Resolution / Ray Reconstruction model preset ('?' = the driver's
 # default, today transformer K for SR and D for RR); per-frame options, so set any time before the timed frames.

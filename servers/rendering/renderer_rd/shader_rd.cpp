@@ -1251,7 +1251,12 @@ void ShaderRD::enable_group(int p_group) {
 	for (const RID &version_rid : version_owner.get_owned_list()) {
 		Version *version = version_owner.get_or_null(version_rid);
 		version->mutex->lock();
-		_compile_version_start(version, p_group);
+		// A version whose code changed since its last compile (dirty), or that has none yet, compiles every enabled
+		// group, this one included, when a variant is next asked for. Starting only this group here would clear dirty
+		// and leave the other groups' variants on the old code, while the material's uniform layout follows the new.
+		if (!version->dirty && !version->variants.is_empty()) {
+			_compile_version_start(version, p_group);
+		}
 		version->mutex->unlock();
 	}
 }
@@ -1666,7 +1671,16 @@ int ShaderRD::check_all_variants(const String &p_dump_dir) {
 				fa->store_buffer(ss.spirv);
 			}
 			if (index.is_valid()) {
-				index->store_line(file + "\t" + jobs[ss.first_job].label);
+				// What a module does not say about the draws it serves (tools/early_depth_gate.py): the material's own depth
+				// and stencil writes in the colour pass.
+				String writes;
+				if (ss.source.contains("#define DEPTH_DRAW_ALWAYS_USED\n")) {
+					writes += " depth_draw_always";
+				}
+				if (ss.source.contains("#define STENCIL_WRITE_USED\n")) {
+					writes += " stencil_write";
+				}
+				index->store_line(file + "\t" + jobs[ss.first_job].label + "\t" + writes.strip_edges());
 			}
 		}
 	}

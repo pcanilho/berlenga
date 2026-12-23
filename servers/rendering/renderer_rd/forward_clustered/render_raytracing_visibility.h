@@ -49,15 +49,60 @@ struct RTSchedulerItem {
 	RSE::RTBlasUpdate blas_update = RSE::RT_BLAS_UPDATE_AUTO;
 	AABB aabb;
 	uint32_t triangle_count = 0;
-	// Updated every frame outside the budgets: its BLAS is a cluster BLAS (RTClusters), rebuilt every frame anyway.
+	// Updated every frame outside the budgets: its BLAS is rebuilt every frame anyway (a cluster BLAS, RTClusters) or
+	// its geometry is made anew each frame (a dice mesh).
 	bool every_frame = false;
 	// Nonzero: items of one group are updated or held together, under their summed triangles (the surfaces of one
 	// assembly, whose parts must not lag the owner records they follow). The id only has to be unique per frame.
 	uint32_t group = 0;
+	// A particle system: unless its BLAS update mode is REFIT it is rebuilt every frame, outside the budgets, as cluster
+	// BLASes are (rt_particles_rebuild_every_frame()). Its particles are born, die and travel anywhere each frame, so a
+	// refit tree, which keeps the topology and dead slots of its last build, traces them badly or not at all (NVIDIA's
+	// RTX best practices: rebuild particle BLASes rather than refit, with dead particles left out; issue #642).
+	bool particles = false;
 };
+
+// Whether a particle item is rebuilt every frame: then its dead particles can be inactive primitives (NaN), which a
+// build leaves out of the tree, as the Vulkan spec keeps them inactive only through updates, never needed here.
+constexpr bool rt_particles_rebuild_every_frame(bool p_particles, RSE::RTBlasUpdate p_blas_update) {
+	return p_particles && p_blas_update != RSE::RT_BLAS_UPDATE_REFIT;
+}
+
+// Where a particle system's dead particles go in this frame's build: NaN, inactive primitives left out of the tree, when
+// it is rebuilt every frame. Otherwise p_collapsed, a point no ray hits (degenerate triangles, which refits and drivers
+// that mishandle inactive primitives take: RD::DriverWorkarounds::avoid_inactive_primitives).
+inline Vector3 rt_particles_dead_position(bool p_rebuilt_every_frame, bool p_avoid_inactive, const Vector3 &p_collapsed) {
+	return p_rebuilt_every_frame && !p_avoid_inactive ? Vector3(NAN, NAN, NAN) : p_collapsed;
+}
 
 constexpr RSE::RTBlasUpdate rt_resolve_blas_update(RSE::RTBlasUpdate p_instance, RSE::RTBlasUpdate p_shader) {
 	return p_instance != RSE::RT_BLAS_UPDATE_AUTO ? p_instance : p_shader;
+}
+
+// What a view's trace costs a sample depends on: the scene in its TLAS and where the camera looks from.
+struct RTTraceContent {
+	uint64_t primitives = 0;
+	uint32_t instances = 0;
+	Transform3D camera;
+	bool valid = false;
+};
+
+// Whether a view's traced content changed so much since its last trace that a cost measured before says nothing about
+// the next one: a scene swapped for another (instances or primitives by a quarter, either way: the new scene can be
+// smaller and dearer), or a camera cut (a jump no moving camera makes in one frame, or a turn past 45 degrees).
+inline bool rt_trace_content_changed(const RTTraceContent &p_last, const RTTraceContent &p_now) {
+	if (!p_last.valid) {
+		return true;
+	}
+	const auto differs = [](uint64_t p_a, uint64_t p_b, uint64_t p_slack) {
+		const uint64_t low = MIN(p_a, p_b);
+		return MAX(p_a, p_b) > low + low / 4 + p_slack;
+	};
+	constexpr real_t CUT_DISTANCE = 5.0; // Metres in one frame: 300 m/s at 60 fps.
+	constexpr real_t CUT_COS = 0.7071;
+	return differs(p_last.primitives, p_now.primitives, 1024) || differs(p_last.instances, p_now.instances, 64) ||
+			p_last.camera.origin.distance_squared_to(p_now.camera.origin) > CUT_DISTANCE * CUT_DISTANCE ||
+			p_last.camera.basis.get_column(2).normalized().dot(p_now.camera.basis.get_column(2).normalized()) < CUT_COS;
 }
 
 // Items are keyed by (slot, gen); estimators keep no per-item registration.

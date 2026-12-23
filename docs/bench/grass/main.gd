@@ -24,7 +24,11 @@ extends Node3D
 #   --shots=FILE     several shots of one built scene in one launch: each line of FILE holds one shot's --raster,
 #                    --taa, --spp, --frames, --out and any --set=<setting>:<value> (e.g. a raster and a path traced pair,
 #                    or realtime A/Bs of per-frame settings); the scene args stay on the command line.
+#                    --hide=A,B on a later shot hides the nodes named or of class A, B for that shot (a pass's cost by
+#                    what it draws; GRASS_HIDE lists what matched).
 #                    tools/split_shot_log.py LOG cuts the launch's log into one log per shot for tools/perf_gate.py
+#                    --parts-thin=K on a later shot sets every vegetation mesh's parts thinning (keep K of its part
+#                    records per level of detail) for that shot: the parts' share of a pass (GRASS_PARTS_THIN).
 #   --spp=N          path tracing samples (default 16)
 #   --pt-debug=N     Environment.pathtracing_debug_mode N (24: timing heatmap, where the trace spends its time)
 #   --pt-mesh-lod    rendering/pathtracing/mesh_lod on: the path tracer traces each mesh at the raster's LOD (A/B)
@@ -59,8 +63,8 @@ extends Node3D
 #   --no-cover-map   the weather sky computes its cover noises per sample instead of reading the baked map
 #   --no-sky-view-table  the weather sky marches the whole air per pixel (no sky-view table)
 #   --no-cell-mask   the weather sky's cloud search walks every neighbouring cell
-#   --cell-table     the weather sky's cloud cells read from a table baked once a frame (WeatherMap3D.cloud_cell_table)
-#   --sky-vis        the weather sky's cloud sky light probes baked round the camera (WeatherMap3D.cloud_sky_vis)
+#   --no-cell-table  the weather sky draws each cloud cell per sample instead of reading the table baked once a frame (WeatherMap3D.cloud_cell_table, on by default; --cell-table is accepted and changes nothing)
+#   --no-sky-vis     the weather sky computes its cloud sky light probes per sample instead of the bake round the camera (WeatherMap3D.cloud_sky_vis, on by default; --sky-vis is accepted and changes nothing)
 #   --wind=x,z       fallback wind in m/s (default 3,1); 0,0 for still grass
 #   --weather        a WeatherMap3D drives the wind instead
 #   --crop=NAME      a field of wheat, barley, oats or rye instead of the meadow (GrassField3D.crop),
@@ -332,13 +336,17 @@ var t_frames := 0
 # --sky-params=name:value,... (the weather sky's parameters; the launch's put back after), --no-sky-view-table and
 # --no-cell-mask (the weather map's). They apply from the second shot on (the first is built with the scene).
 # --fg[=N] and --reflex=M (frame generation and Reflex, per frame) apply from the first shot on.
-const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out", "set", "realtime", "time-frames", "sr-preset", "rr-preset", "sky-params", "no-sky-view-table", "no-cell-mask", "sky-vis", "cell-table", "fg", "reflex", "pt-scale"]
+# --hold: not --realtime, not the first shot: the same moment as the shot before (wind, water and sky stopped), for a
+# many-sample reference of a --pt-scale still. Without it every shot starts at its own TIME, so the plants stand elsewhere.
+const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out", "set", "realtime", "time-frames", "sr-preset", "rr-preset", "sky-params", "no-sky-view-table", "no-cell-mask", "sky-vis", "cell-table", "no-sky-vis", "no-cell-table", "fg", "reflex", "pt-scale", "hide", "parts-thin", "parts-off", "hold"]
 var _shot_sky: ShaderMaterial # the weather sky, for sky-params
+var _sky_switched := false # a shot switched the sky's shader: wait for its pipelines, then for the sky to settle
 var _shot_wm: WeatherMap3D # the weather map, for no-sky-view-table / no-cell-mask
 var _shot_sky_saved := {}
 var _sky_settled := false # the weather sky's first settle done (_time_realtime)
 var _shot_cover_saved := -1.0 # the weather map's cloud_cover before a shot's sky-params cloud_cover
 var _shot_set_saved := {} # setting path -> the launch's value, while a shot overrides it
+var _shot_hidden: Array[Node3D] = [] # nodes a shot's --hide hid, shown again before the next shot
 var _shots: Array = []
 var _shot_i := 0
 var _shot_cmd := {} # the render arguments as the command line gave them
@@ -1076,8 +1084,8 @@ func _ready() -> void:
 		wm.cloud_cover_map = not OS.get_cmdline_user_args().has("--no-cover-map")
 		wm.sky_view_table = not OS.get_cmdline_user_args().has("--no-sky-view-table")
 		wm.cloud_cell_mask = not OS.get_cmdline_user_args().has("--no-cell-mask")
-		wm.cloud_sky_vis = OS.get_cmdline_user_args().has("--sky-vis")
-		wm.cloud_cell_table = OS.get_cmdline_user_args().has("--cell-table")
+		wm.cloud_sky_vis = not OS.get_cmdline_user_args().has("--no-sky-vis")
+		wm.cloud_cell_table = not OS.get_cmdline_user_args().has("--no-cell-table")
 		_shot_wm = wm
 		if bamboo_shot:
 			# The clouds thread's bamboo sky (30 Nov, tested raster and path traced): a backlit stratocumulus deck.
@@ -1228,7 +1236,10 @@ void fragment() {
 			if a.begins_with("--sky-params="):
 				for pair in a.substr(13).split(","):
 					var nv := pair.split(":")
-					ws.set_shader_parameter(nv[0], float(nv[1]))
+					if nv[0] == "cloud_merged_march": # the material's own property
+						ws.set(nv[0], bool(float(nv[1])))
+					else:
+						ws.set_shader_parameter(nv[0], float(nv[1]))
 		sky.sky_material = ws
 		_shot_sky = ws
 		# Haze over the meadow: distance fog, light enough that the far groves show through it as the clip's tree
@@ -4873,7 +4884,9 @@ func _pt_scaling() -> void:
 # A shot's render arguments over the command line's. p_from: the frame the shot's --frames count from.
 func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 	# Each shot's TIME from its index: its frames count the same however long earlier shots waited for the sky.
-	_bench_time(100.0 * _shot_i)
+	# --hold keeps the TIME the last still stopped at, so the shot shows that still's moment.
+	if not p_shot.has("hold"):
+		_bench_time(100.0 * _shot_i)
 	raster = p_shot.has("raster") or bool(_shot_cmd["raster"])
 	get_viewport().use_taa = p_shot.has("taa") or bool(_shot_cmd["taa"])
 	spp = 1 if realtime > 0.0 else int(p_shot.get("spp", _shot_cmd["spp"]))
@@ -4886,6 +4899,10 @@ func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 	for sv in p_shot.get("set", []):
 		_shot_set_saved[sv[0]] = ProjectSettings.get_setting(sv[0])
 		ProjectSettings.set_setting(sv[0], str_to_var(sv[1]))
+		if String(sv[0]).ends_with("sky/specialized_compute"):
+			_sky_switched = true # it compiles on first use
+	_shot_hide(String(p_shot.get("hide", "")))
+	_shot_parts_thin(float(p_shot.get("parts-thin", "-1")), p_shot.has("parts-off"))
 	if realtime > 0.0:
 		realtime = float(p_shot.get("realtime", _shot_cmd["realtime"]))
 		get_viewport().scaling_3d_scale = realtime
@@ -4910,18 +4927,129 @@ func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 	_pt_scaling()
 
 
+# --hide=A,B,... on a shot line (not the first: the scene is built after it): the nodes named A, B, ... or of class A, B,
+# ... are hidden for that shot, so a pass's cost splits by what it draws (each shot against a shot hiding nothing).
+# Names and classes are matched over the whole scene, internal children included (fields' own MultiMeshes follow
+# their parent). Prints GRASS_HIDE with what it hid, so a name that matched nothing shows.
+# --parts-thin=K on a later shot: every vegetation mesh with instanced parts (bamboo twigs, tree shoots) keeps K of its
+# part records per level of detail for that shot (RenderingServer.mesh_set_parts_thinning; the mesh's own value is put
+# back after). For the parts' share of a pass's cost on the GPU, which the visible-primitive count does not show.
+# --parts-off: the same meshes draw no parts at all for that shot (their own surfaces only: the culms without twigs).
+var _parts_thin_saved := {} # mesh RID -> its own keep per level
+var _parts_off_saved := {} # ArrayMesh -> its parts
+func _shot_parts_thin(p_keep: float, p_off := false) -> void:
+	for rid in _parts_thin_saved:
+		RenderingServer.mesh_set_parts_thinning(rid, _parts_thin_saved[rid])
+	_parts_thin_saved.clear()
+	for am: ArrayMesh in _parts_off_saved:
+		am.set_parts(_parts_off_saved[am])
+	_parts_off_saved.clear()
+	if p_off:
+		for f in get_tree().root.find_children("*", "VegetationField3D", true, false):
+			var bo: Biome = f.get("biome")
+			if bo == null:
+				continue
+			for sp: PlantSpecies in bo.species:
+				if sp == null:
+					continue
+				for m in sp.get_meshes() + sp.get_near_meshes():
+					var am := m as ArrayMesh
+					if am != null and not am.get_parts().is_empty() and not _parts_off_saved.has(am):
+						_parts_off_saved[am] = am.get_parts()
+						am.set_parts(Array([], TYPE_OBJECT, &"MultiMesh", null))
+		print("GRASS_PARTS_OFF meshes=%d" % _parts_off_saved.size())
+	if p_keep < 0.0:
+		return
+	var meshes := 0
+	var records := 0
+	for f in get_tree().root.find_children("*", "VegetationField3D", true, false):
+		var b: Biome = f.get("biome")
+		if b == null:
+			continue
+		for sp: PlantSpecies in b.species:
+			if sp == null:
+				continue
+			var all: Array = sp.get_meshes() + sp.get_near_meshes()
+			for m in all:
+				var am := m as ArrayMesh
+				if am == null or am.get_parts().is_empty() or _parts_thin_saved.has(am.get_rid()):
+					continue
+				_parts_thin_saved[am.get_rid()] = am.get_parts_thinning()
+				RenderingServer.mesh_set_parts_thinning(am.get_rid(), p_keep)
+				meshes += 1
+				for mm: MultiMesh in am.get_parts():
+					records += mm.instance_count
+	print("GRASS_PARTS_THIN keep=%.3f meshes=%d part_records=%d" % [p_keep, meshes, records])
+
+
+func _shot_hide(p_list: String) -> void:
+	for n in _shot_hidden:
+		if is_instance_valid(n):
+			n.visible = true
+	_shot_hidden.clear()
+	if p_list.is_empty():
+		return
+	var want := p_list.split(",", false)
+	var stack: Array[Node] = [get_tree().root]
+	var hit := {}
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		var key := ""
+		if want.has(String(n.name)):
+			key = String(n.name)
+		elif want.has(n.get_class()):
+			key = n.get_class()
+		if key != "" and n is Node3D and (n as Node3D).visible:
+			(n as Node3D).visible = false
+			_shot_hidden.append(n)
+			hit[key] = int(hit.get(key, 0)) + 1
+			continue # its children follow it
+		for c in n.get_children(true):
+			stack.push_back(c)
+	var parts: PackedStringArray = []
+	for w in want:
+		parts.append("%s:%d" % [w, int(hit.get(w, 0))])
+	print("GRASS_HIDE ", " ".join(parts))
+
+
+# A sky-params name: a shader parameter, or a property of the material itself (cloud_merged_march, which picks another shader).
+func _sky_param(p_name: String) -> Variant:
+	return _shot_sky.get(p_name) if p_name == "cloud_merged_march" else _shot_sky.get_shader_parameter(p_name)
+
+
+func _set_sky_param(p_name: String, p_value: Variant) -> void:
+	if p_name == "cloud_merged_march":
+		if bool(_shot_sky.get(p_name)) != bool(p_value):
+			_shot_sky.set(p_name, bool(p_value))
+			_sky_switched = true
+	else:
+		_shot_sky.set_shader_parameter(p_name, p_value)
+
+
+# After a switch to another sky shader: its pipelines compile on workers while the sky draws without them, so nothing is
+# timed until they are in (600 s at most).
+func _sky_shader_wait() -> void:
+	var flag := RenderingServer.RENDERING_NOT_READY_PIPELINE_COMPILATION
+	var t0 := Time.get_ticks_msec()
+	for i in 4: # the switch reaches the renderer and asks for its pipelines
+		await RenderingServer.frame_post_draw
+	while (int(RenderingServer.get_rendering_not_ready_reasons()) & flag) != 0 and Time.get_ticks_msec() - t0 < 600000:
+		await RenderingServer.frame_post_draw
+	print("GRASS_SKY_SHADER ready after %.1f s" % ((Time.get_ticks_msec() - t0) / 1000.0))
+
+
 # The shot's sky, weather map and DLSS presets (objects built with the scene, so from the second shot on).
 func _apply_shot_scene(p_shot: Dictionary) -> void:
 	var args := OS.get_cmdline_user_args()
 	if _shot_sky:
 		for k in _shot_sky_saved:
-			_shot_sky.set_shader_parameter(k, _shot_sky_saved[k])
+			_set_sky_param(k, _shot_sky_saved[k])
 		_shot_sky_saved.clear()
 		if p_shot.has("sky-params"):
 			for pair in String(p_shot["sky-params"]).split(","):
 				var nv := pair.split(":")
-				_shot_sky_saved[nv[0]] = _shot_sky.get_shader_parameter(nv[0])
-				_shot_sky.set_shader_parameter(nv[0], float(nv[1]))
+				_shot_sky_saved[nv[0]] = _sky_param(nv[0])
+				_set_sky_param(nv[0], float(nv[1]))
 	if _shot_wm:
 		# cloud_cover is the weather map's (it pushes its own to the sky every update, and eases toward a new value):
 		# set there and snapped, put back the same way for the next shot.
@@ -4941,8 +5069,8 @@ func _apply_shot_scene(p_shot: Dictionary) -> void:
 			_shot_wm.snap_to_settings()
 		_shot_wm.sky_view_table = not (p_shot.has("no-sky-view-table") or args.has("--no-sky-view-table"))
 		_shot_wm.cloud_cell_mask = not (p_shot.has("no-cell-mask") or args.has("--no-cell-mask"))
-		_shot_wm.cloud_sky_vis = p_shot.has("sky-vis") or args.has("--sky-vis")
-		_shot_wm.cloud_cell_table = p_shot.has("cell-table") or args.has("--cell-table")
+		_shot_wm.cloud_sky_vis = not (p_shot.has("no-sky-vis") or args.has("--no-sky-vis"))
+		_shot_wm.cloud_cell_table = not (p_shot.has("no-cell-table") or args.has("--no-cell-table"))
 	if Engine.has_singleton("Streamline"):
 		var sl = Engine.get_singleton("Streamline")
 		for kv in [["sr-preset", "STREAMLINE_PARAM_DLSS_PRESET"], ["rr-preset", "STREAMLINE_PARAM_DLSS_RR_PRESET"]]:
@@ -4989,6 +5117,10 @@ static func _timing_settled(p_ms: PackedFloat64Array, p_tol: float) -> bool:
 
 
 func _time_realtime() -> void:
+	if _sky_switched:
+		await _sky_shader_wait()
+		_sky_switched = false
+		_sky_settled = false
 	# The weather sky's bakes first (WeatherMap3D.get_sky_not_ready_reasons(): without them the clouds cost about twice
 	# as much, which put a warm-up into the first ~20 s of every timed window), then 64 frames for its reprojection
 	# (16 at the 4x4 block, 64 at 8x8) and the radiance map's 16 bands to fill.
@@ -5069,9 +5201,12 @@ static func _frame_gen_report(frame_gen: bool, mean_ms: float, start: Vector2i =
 	var ui_tagged := false
 	var ui_skip := ""
 	var lat := {}
+	var driver := ""
 	if Engine.has_singleton("Streamline"):
 		var sl = Engine.get_singleton("Streamline")
 		var st: Dictionary = sl.get_frame_generation_state()
+		driver = " driver_profile=%s driver_blocks=%s smooth_motion=%s smooth_motion_loaded=%s" % [
+				st.get("driver_profile", "?"), st.get("driver_blocks", "?"), st.get("smooth_motion", "?"), st.get("smooth_motion_loaded", "?")]
 		if st.get("active", false):
 			multiplier = int(st.get("multiplier", 2))
 			status = int(st.get("status", -1))
@@ -5087,7 +5222,7 @@ static func _frame_gen_report(frame_gen: bool, mean_ms: float, start: Vector2i =
 			lat = sl.get_latency_report()
 	return "FG_REPORT fg=%s multiplier=%d presented_per_frame=%.2f status=%d ui_tagged=%s ui_skip='%s' rendered_fps=%.1f shown_fps=%.1f latency_valid=%s sim_to_render_end_ms=%.2f sim_to_present_end_ms=%.2f reflex_gpu_frame_ms=%.2f" % [
 			frame_gen, multiplier, presented, status, ui_tagged, ui_skip, rendered_fps, rendered_fps * presented, lat.get("valid", false),
-			float(lat.get("sim_to_render_end_us", 0.0)) / 1000.0, float(lat.get("sim_to_present_end_us", 0.0)) / 1000.0, float(lat.get("gpu_frame_us", 0.0)) / 1000.0]
+			float(lat.get("sim_to_render_end_us", 0.0)) / 1000.0, float(lat.get("sim_to_present_end_us", 0.0)) / 1000.0, float(lat.get("gpu_frame_us", 0.0)) / 1000.0] + driver
 
 # --raster-time[=N] (8): the viewport's GPU render time over N live frames (the wind moving), for raster A/Bs of the
 # per-vertex work (docs/ideas/gpu-driven-plants.md). GRASS_RASTER_TIME: GPU median, wall median and min per frame

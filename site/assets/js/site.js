@@ -485,3 +485,51 @@ document.querySelectorAll('[data-fade]').forEach(fig => {
 if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
   document.querySelectorAll('video[autoplay]').forEach(v => { v.removeAttribute('autoplay'); v.pause(); });
 }
+
+// Renderer switch: each feature line carries data-r, four letters for path
+// traced, Forward+, Mobile and Compatibility (Y draws, N does not, ? not
+// checked yet; site/tools/renderers.py). Lines a renderer does not draw fold
+// away; the choice is remembered and can be set with ?renderer=m.
+{
+  const keys = ['p', 'f', 'm', 'c'];
+  const names = {p: 'Path traced', f: 'Forward+', m: 'Mobile', c: 'Compatibility'};
+  const notes = {
+    p: 'Path traced: Forward+ with the path tracer on, on Windows and Linux.',
+    f: 'Forward+: desktop, on Vulkan and Direct3D 12.',
+    m: 'Mobile: Android and iOS, and desktop; Vulkan and Metal.',
+    c: 'Compatibility: Web and older devices; OpenGL.'
+  };
+  const picks = document.querySelectorAll('[data-pf-pick]');
+  const feats = [...document.querySelectorAll('li.feat[data-r]')];
+  for (const li of feats) {
+    const r = li.dataset.r;
+    if (!r.includes('N')) continue;
+    const yes = keys.filter((k, i) => r[i] === 'Y').map((k) => names[k]);
+    const s = document.createElement('span');
+    s.className = 'pfs'; s.dataset.pagefindIgnore = '';
+    s.textContent = yes.length ? yes.join(', ') : 'Not ' + keys.filter((k, i) => r[i] === 'N').map((k) => names[k].toLowerCase()).join(', ');
+    li.querySelector('.fname')?.insertBefore(s, li.querySelector('.fname .anchor'));
+  }
+  const note = document.createElement('p');
+  note.className = 'pf-note'; note.hidden = true;
+  if (feats.length) document.getElementById('main')?.prepend(note);
+  const apply = (f) => {
+    for (const b of document.querySelectorAll('[data-pf-pick] button')) b.setAttribute('aria-pressed', String(b.dataset.pf === f));
+    const i = keys.indexOf(f);
+    let hid = 0;
+    for (const li of feats) {
+      const off = i >= 0 && li.dataset.r[i] === 'N';
+      li.classList.toggle('pf-off', off); hid += off;
+    }
+    note.hidden = i < 0;
+    if (i >= 0) note.textContent = notes[f] + (hid ? ' ' + hid + (hid === 1 ? ' line it does not draw is' : ' lines it does not draw are') + ' hidden.' : '');
+    try { localStorage.setItem('renderer', f); } catch (e) {}
+  };
+  for (const pick of picks) pick.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) apply(b.dataset.pf); });
+  let saved = '';
+  try { saved = localStorage.getItem('renderer') || ''; } catch (e) {}
+  const q = new URLSearchParams(location.search).get('renderer');
+  if (q !== null && (q === '' || keys.includes(q))) saved = q;
+  if (!keys.includes(saved)) saved = '';
+  apply(saved);
+}

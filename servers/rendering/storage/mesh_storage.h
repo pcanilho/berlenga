@@ -102,6 +102,8 @@ public:
 	virtual void mesh_set_custom_aabb(RID p_mesh, const AABB &p_aabb) = 0;
 	virtual void mesh_set_cluster_lod(RID p_mesh, bool p_enable) {} // GPU-driven cluster LOD hierarchy (Forward+ only).
 	virtual void mesh_set_cluster_foliage(RID p_mesh, bool p_enable) {} // Foliage hierarchy for geometry pages (Forward+ only).
+	virtual void mesh_set_cluster_foliage_cards(RID p_mesh, float p_reach, float p_min_rank) {} // Its leaf cards (Forward+ only).
+	virtual void mesh_surface_set_lod_drop_distances(RID p_mesh, int p_surface, const Vector<Vector3> &p_levels) {} // What its shader stops drawing by distance (Forward+ only).
 	// Where an exported game finds the page files its export packed (GeometryPagesExportPlugin); the editor writes there.
 	static constexpr const char *GEOMETRY_PAGES_SHIPPED_DIR = "res://.godot/geometry_pages";
 	// Writes the geometry page files the mesh's streamed surfaces would use into p_dir (built now where missing) and
@@ -116,6 +118,10 @@ public:
 	virtual void mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level) {}
 	// The MultiMesh of its parts' far planes and their error (RenderingServer.mesh_set_parts_ray_planes); RID() for none.
 	virtual void mesh_set_parts_ray_planes(RID p_mesh, RID p_planes, float p_error) {}
+	// The same for its parts' cards, the level before the planes (RenderingServer.mesh_set_parts_ray_cards).
+	virtual void mesh_set_parts_ray_cards(RID p_mesh, RID p_cards, float p_error) {}
+	// The path tracer may trace its skinned surfaces as rigid bone parts (RenderingServer.mesh_set_rt_bone_parts).
+	virtual void mesh_set_rt_bone_parts(RID p_mesh, bool p_enable) {}
 
 	virtual void mesh_set_path(RID p_mesh, const String &p_path) = 0;
 	virtual String mesh_get_path(RID p_mesh) const = 0;
@@ -197,6 +203,12 @@ public:
 	virtual void multimesh_mark_buffer_rd_changed(RID p_multimesh);
 	virtual void multimesh_set_buffer_range(RID p_multimesh, int p_first_instance, const Vector<float> &p_buffer);
 	virtual void multimesh_set_shadow_thinning(RID p_multimesh, float p_blade_width, float p_keep_min) {} // GPU-driven cull only (RD)
+	// Baked bone animation for crowds (docs/ideas/mobile-animated-crowds.md): RenderingDevice renderers only.
+	virtual void multimesh_set_baked_animation(RID p_multimesh, int p_bone_count, const Vector<float> &p_frames, const Vector<float> &p_clips, const AABB &p_bounds) {}
+	virtual void multimesh_set_animated_instances(RID p_multimesh, const Vector<float> &p_instances) {}
+	virtual void multimesh_set_animation_time(RID p_multimesh, double p_time) {}
+	virtual double multimesh_get_animation_time(RID p_multimesh) const { return 0.0; }
+	virtual void multimesh_set_animation_speed(RID p_multimesh, float p_speed) {}
 	virtual void multimesh_set_bones_per_instance(RID p_multimesh, int p_bones);
 	virtual int multimesh_get_bones_per_instance(RID p_multimesh) const;
 	virtual void multimesh_set_rt_instanced(RID p_multimesh, bool p_instanced);
@@ -204,6 +216,10 @@ public:
 	virtual void multimesh_set_rt_merged(RID p_multimesh, bool p_merged);
 	virtual bool multimesh_is_rt_merged(RID p_multimesh) const;
 	virtual void multimesh_set_rt_offscreen_cull(RID p_multimesh, float p_min_degrees);
+	// The widest a joint of its plants opens traced as rigid bone parts (RenderingServer.multimesh_set_rt_bone_part_error).
+	virtual void multimesh_set_rt_bone_part_error(RID p_multimesh, float p_metres) {}
+	// Its plants' bone merge levels for the path tracer's bone parts (RenderingServer.multimesh_set_rt_bone_merges).
+	virtual void multimesh_set_rt_bone_merges(RID p_multimesh, const PackedInt32Array &p_representatives, const PackedFloat32Array &p_errors) {}
 	virtual float multimesh_get_rt_offscreen_cull(RID p_multimesh) const;
 	virtual Vector<float> multimesh_get_buffer(RID p_multimesh) const;
 

@@ -174,7 +174,7 @@ bool RTDynamicScheduler::_bounds_grew(const RTSchedulerItem &p_item, bool &r_mea
 
 RTSchedulerMeasureTag RTDynamicScheduler::get_measure_tag(const RTSchedulerItem &p_item, RTSchedulerAction p_action) const {
 	RTSchedulerMeasureTag tag;
-	if (budgets.refit_area_ratio <= 0.0f || p_action == RT_SCHEDULER_HOLD || p_item.blas_update != RSE::RT_BLAS_UPDATE_AUTO || !_has_history(p_item)) {
+	if (budgets.refit_area_ratio <= 0.0f || p_action == RT_SCHEDULER_HOLD || p_item.blas_update != RSE::RT_BLAS_UPDATE_AUTO || p_item.particles || !_has_history(p_item)) {
 		return tag;
 	}
 	tag.slot = p_item.slot;
@@ -268,11 +268,12 @@ void RTDynamicScheduler::schedule(RTVisibilityEstimator &p_estimator, const RTSc
 			continue;
 		}
 
-		// Cluster BLASes are rebuilt every frame whatever is chosen: only the capture and merge feeding them are
-		// scheduled here, each frame, outside the budgets. A group with such a member updates whole, as groups do.
+		// Items rebuilt every frame whatever is chosen (cluster BLASes, RTClusters; dice meshes of tessellated
+		// displacement, whose geometry is made anew each frame) update each frame outside the budgets. A group with such
+		// a member updates whole, as groups do.
 		bool every_frame = false;
 		for (uint32_t m = i; m != UINT32_MAX; m = group_next[m]) {
-			every_frame = every_frame || p_items[m].every_frame;
+			every_frame = every_frame || p_items[m].every_frame || rt_particles_rebuild_every_frame(p_items[m].particles, p_items[m].blas_update);
 		}
 		if (every_frame) {
 			for (uint32_t m = i; m != UINT32_MAX; m = group_next[m]) {
@@ -281,7 +282,8 @@ void RTDynamicScheduler::schedule(RTVisibilityEstimator &p_estimator, const RTSc
 				if (history && !item.needs_build && frame == slot_last_update[item.slot]) {
 					continue; // Already updated this frame by another viewport (shared entry).
 				}
-				r_actions[m] = (item.needs_build || !history) ? RT_SCHEDULER_REBUILD : RT_SCHEDULER_REFIT;
+				// Particle systems rebuild (rt_particles_rebuild_every_frame()); cluster BLASes refit their capture.
+				r_actions[m] = (item.needs_build || !history || rt_particles_rebuild_every_frame(item.particles, item.blas_update)) ? RT_SCHEDULER_REBUILD : RT_SCHEDULER_REFIT;
 				_record(item, uint16_t(MAX(budgets.rebuild_interval_frames, 1u)), r_actions[m] == RT_SCHEDULER_REBUILD);
 				stats.every_frame++;
 			}
@@ -414,6 +416,19 @@ void RTDynamicScheduler::schedule(RTVisibilityEstimator &p_estimator, const RTSc
 	}
 	stats.held += limited;
 	stats.budget_limited += limited;
+	for (const Candidate &candidate : mandatory) {
+		for (uint32_t m = candidate.index; m != UINT32_MAX; m = group_next[m]) {
+			stats.unbuilt += r_actions[m] == RT_SCHEDULER_HOLD ? 1 : 0;
+		}
+	}
+	for (const Candidate &candidate : optional) {
+		if (!candidate.forced) {
+			continue;
+		}
+		for (uint32_t m = candidate.index; m != UINT32_MAX; m = group_next[m]) {
+			stats.overdue += r_actions[m] == RT_SCHEDULER_HOLD ? 1 : 0;
+		}
+	}
 
 	cursor += stats.get_updated() - updated_before;
 }

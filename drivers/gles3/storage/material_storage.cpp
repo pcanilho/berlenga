@@ -1280,6 +1280,8 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["UV2"] = "uv2_interp";
 		actions.renames["COLOR"] = "color_interp";
 		actions.renames["POINT_SIZE"] = "point_size";
+		actions.renames["DISPLACEMENT"] = "displacement";
+		actions.renames["DISPLACEMENT_SPACING"] = "0.0"; // Not diced here: the mesh's own vertices.
 		actions.renames["INSTANCE_ID"] = "gl_InstanceID";
 		actions.renames["VERTEX_ID"] = "gl_VertexID";
 		actions.renames["Z_CLIP_SCALE"] = "z_clip_scale";
@@ -1313,6 +1315,7 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["PREVIOUS_VERTEX"] = "previous_vertex_unused";
 		actions.renames["PREVIOUS_VERTEX_WANTED"] = "false";
 		actions.renames["PREVIOUS_MAIN_CAM_INV_VIEW_MATRIX"] = "scene_data_block.data.main_cam_inv_view_matrix";
+		actions.renames["PREV_TIME"] = "scene_data_block.data.time"; // no last frame kept here, as for the camera above
 		for (int i = 0; i < 4; i++) {
 			actions.renames["INSTANCE_STATE_PREVIOUS_" + itos(i)] = "vec4(0.0)";
 		}
@@ -1325,9 +1328,12 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["BAKE_OUTPUT1"] = "bake_output_unused";
 		actions.renames["BAKE_OUTPUT2"] = "bake_output_unused";
 		actions.renames["BAKE_OUTPUT3"] = "bake_output_unused";
+		actions.renames["BAKE_OUTPUT4"] = "bake_output_unused.x";
 		actions.renames["PAGE_FEEDBACK"] = "page_feedback_unused";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "true";
 		actions.renames["IN_ANY_HIT"] = "false";
+		actions.renames["STOCHASTIC_FILTERING"] = "false"; // No temporal resolve here to average the choices.
+		actions.renames["STOCHASTIC_RANDOM"] = "0.5";
 		actions.renames["IN_RT_REST"] = "false"; // Set only by the path tracer's rest variant capture.
 		actions.renames["IN_CLUSTER_PAGES"] = "false"; // Until the cluster page fetch draws (geometry streaming step 4).
 		actions.renames["VIEWPORT_SIZE"] = "scene_data_block.data.viewport_size";
@@ -1375,6 +1381,8 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["FOG"] = "fog";
 		actions.renames["RADIANCE"] = "custom_radiance";
 		actions.renames["IRRADIANCE"] = "custom_irradiance";
+		actions.renames["SIX_WAY_RTB"] = "six_way_rtb";
+		actions.renames["SIX_WAY_LBF"] = "six_way_lbf";
 		actions.renames["BONE_INDICES"] = "bone_attrib";
 		actions.renames["BONE_WEIGHTS"] = "weight_attrib";
 		actions.renames["CUSTOM0"] = "custom0_attrib";
@@ -1418,6 +1426,7 @@ MaterialStorage::MaterialStorage() {
 		ShaderTypes::add_raster_ray_renames(actions.renames);
 
 		actions.usage_defines["NORMAL"] = "#define NORMAL_USED\n";
+		actions.usage_defines["DISPLACEMENT"] = "#define DISPLACEMENT_USED\n#ifndef NORMAL_USED\n#define NORMAL_USED\n#endif\n"; // It moves the point along NORMAL.
 		actions.usage_defines["TANGENT"] = "#define TANGENT_USED\n";
 		actions.usage_defines["BINORMAL"] = "@TANGENT";
 		actions.usage_defines["RIM"] = "#define LIGHT_RIM_USED\n";
@@ -3167,6 +3176,8 @@ void SceneShaderData::set_code(const String &p_code) {
 	actions.write_flag_pointers["MODELVIEW_MATRIX"] = &writes_modelview_or_projection;
 	actions.write_flag_pointers["PROJECTION_MATRIX"] = &writes_modelview_or_projection;
 	actions.write_flag_pointers["VERTEX"] = &uses_vertex;
+	// DISPLACEMENT moves vertices, so depth and shadow passes must run this shader.
+	actions.write_flag_pointers["DISPLACEMENT"] = &uses_vertex;
 	actions.write_flag_pointers["POSITION"] = &uses_position;
 	actions.write_flag_pointers["TANGENT"] = &writes_tangent;
 	actions.write_flag_pointers["BINORMAL"] = &writes_tangent;
@@ -3246,7 +3257,7 @@ void SceneShaderData::set_code(const String &p_code) {
 
 #ifdef DEBUG_ENABLED
 	if (uses_particle_trails) {
-		WARN_PRINT_ONCE_ED("Particle trails are only available when using the Forward+ or Mobile renderer.");
+		WARN_PRINT_ONCE_ED("Trails on particle systems are only available when using the Forward+ or Mobile renderer. (Animated MultiMeshes need no trail material on Compatibility.)");
 	}
 
 	if (uses_sss) {
@@ -3284,6 +3295,17 @@ void SceneShaderData::set_code(const String &p_code) {
 
 	MaterialStorage::get_singleton()->shaders.scene_shader.version_set_code(version, gen_code.code, gen_code.uniforms, gen_code.stage_globals[ShaderCompiler::STAGE_VERTEX], gen_code.stage_globals[ShaderCompiler::STAGE_FRAGMENT], gen_code.defines, texture_uniform_data);
 	ERR_FAIL_COND(!MaterialStorage::get_singleton()->shaders.scene_shader.version_is_valid(version));
+
+	// Precheck (tools/precheck.sh): the motion vector pass runs only for an XR runtime that asks for one, on a driver with
+	// 22 vertex attributes, so nothing else would notice that it no longer compiles (issue #692).
+	static const bool check_motion_vectors = OS::get_singleton()->has_environment("BERLENGA_GLES3_CHECK_MOTION_VECTORS");
+	if (check_motion_vectors) {
+		const uint64_t specialization = SceneShaderGLES3::RENDER_MOTION_VECTORS | SceneShaderGLES3::DISABLE_FOG | SceneShaderGLES3::DISABLE_LIGHT_DIRECTIONAL |
+				SceneShaderGLES3::DISABLE_LIGHTMAP | SceneShaderGLES3::DISABLE_LIGHT_OMNI | SceneShaderGLES3::DISABLE_LIGHT_SPOT;
+		for (SceneShaderGLES3::ShaderVariant variant : { SceneShaderGLES3::MODE_COLOR, SceneShaderGLES3::MODE_COLOR_INSTANCING }) {
+			MaterialStorage::get_singleton()->shaders.scene_shader.version_check_stages(version, variant, specialization);
+		}
+	}
 
 	ubo_size = gen_code.uniform_total_size;
 	ubo_offsets = gen_code.uniform_offsets;

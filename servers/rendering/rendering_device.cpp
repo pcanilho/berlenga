@@ -39,11 +39,14 @@
 #include "core/io/file_access.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "core/os/frame_cpu_stats.h"
 #include "core/os/os.h"
 #include "core/profiling/profiling.h"
 #include "core/templates/fixed_vector.h"
 #include "core/version.h"
+#include "servers/rendering/renderer_rd/pipeline_hash_map_rd.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
+#include "servers/rendering/rendering_compile_counters.h"
 #include "servers/rendering/rendering_device_binds.h"
 #include "servers/rendering/rendering_shader_container.h"
 #include "servers/rendering/shader_include_db.h"
@@ -649,7 +652,19 @@ RID RenderingDevice::tlas_create(uint32_t p_max_instance_count, BitField<Acceler
 
 	AccelerationStructure acceleration_structure;
 	acceleration_structure.type = RDD::ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
-	acceleration_structure.driver_id = driver->tlas_create(p_max_instance_count, p_flags);
+	// Before the partitioned state: it sizes its partitions from it (left at 0, every TLAS got one partition holding
+	// one instance, and every instance went to the global partition).
+	acceleration_structure.max_instance_count = p_max_instance_count;
+	if (_ptlas_enabled()) {
+		// Partitioned mode: every TLAS is one, so acceleration structure uniforms all take the same descriptor type.
+		_ptlas_state_create(&acceleration_structure);
+		acceleration_structure.driver_id = driver->ptlas_create(p_max_instance_count, acceleration_structure.ptlas->partition_count, acceleration_structure.ptlas->max_per_partition, p_flags);
+		if (!acceleration_structure.driver_id) {
+			memdelete(acceleration_structure.ptlas);
+		}
+	} else {
+		acceleration_structure.driver_id = driver->tlas_create(p_max_instance_count, p_flags);
+	}
 	ERR_FAIL_COND_V_MSG(!acceleration_structure.driver_id, RID(), "Failed to create TLAS.");
 
 	acceleration_structure.draw_tracker = RDG::resource_tracker_create();
@@ -887,6 +902,30 @@ Error RenderingDevice::cluster_build(const ClusterBuildInfo &p_build) {
 		_check_transfer_worker_buffer(dst_sizes);
 		build.dst_sizes = driver->buffer_get_device_address(dst_sizes->driver_id) + p_build.dst_sizes_offset;
 	}
+	if (caps.dry_run) {
+		// What the build would report: consecutive structures in the implicit block, each of the worst-case size.
+		uint64_t size = 0;
+		uint64_t scratch_size = 0;
+		driver->cluster_get_build_sizes(p_build.limits, size, scratch_size);
+		const uint64_t one = implicit ? size / p_build.limits.max_count : size;
+		if (implicit) {
+			LocalVector<uint64_t> addresses;
+			addresses.resize(p_build.count);
+			for (uint32_t i = 0; i < p_build.count; i++) {
+				addresses[i] = implicit_data + i * one;
+			}
+			buffer_update(p_build.dst_addresses, uint32_t(p_build.dst_addresses_offset), addresses.size() * sizeof(uint64_t), addresses.ptr());
+		}
+		if (p_build.dst_sizes.is_valid()) {
+			LocalVector<uint32_t> sizes;
+			sizes.resize(p_build.count);
+			for (uint32_t i = 0; i < p_build.count; i++) {
+				sizes[i] = uint32_t(one);
+			}
+			buffer_update(p_build.dst_sizes, uint32_t(p_build.dst_sizes_offset), sizes.size() * sizeof(uint32_t), sizes.ptr());
+		}
+		return OK;
+	}
 	draw_graph.add_cluster_build(build);
 	return OK;
 }
@@ -904,7 +943,12 @@ RID RenderingDevice::blas_create_from_cluster(RID p_storage, uint64_t p_offset) 
 	ERR_FAIL_COND_V(!acceleration_structure.driver_id, RID());
 	// Built by cluster_build(), never by this BLAS: TLAS builds may reference it at once.
 	acceleration_structure.invalidated = false;
+	acceleration_structure.cluster_view = true;
 	RID id = acceleration_structure_owner.make_rid(acceleration_structure);
+	if (_ptlas_enabled()) {
+		// Rebuilt in place every frame: partitioned TLASes write its instances at each build.
+		ptlas_cluster_views.insert(id);
+	}
 	// Freeing the storage frees the view with it.
 	_add_dependency(id, p_storage);
 	return id;
@@ -934,6 +978,7 @@ Error RenderingDevice::blas_build(RID p_blas) {
 	blas->build_serial = ++acceleration_structure_build_serial;
 	blas->topology_serial = blas->build_serial;
 	_blas_remove_tlas_dependencies(blas, p_blas);
+	_ptlas_note_rebuilt(p_blas);
 	if (blas->compactable) {
 		acceleration_structure_compaction.backlog.push_back({ p_blas, blas->topology_serial });
 	}
@@ -964,6 +1009,7 @@ Error RenderingDevice::blas_update(RID p_blas) {
 	blas->invalidated = false;
 	blas->build_serial = ++acceleration_structure_build_serial;
 	_blas_remove_tlas_dependencies(blas, p_blas);
+	_ptlas_note_rebuilt(p_blas);
 
 	return OK;
 }
@@ -989,7 +1035,21 @@ Error RenderingDevice::tlas_build(RID p_tlas, Span<AccelerationStructureInstance
 	thread_local LocalVector<RDG::ResourceTracker *> draw_trackers;
 	draw_trackers.clear();
 	RDG::RecordedAccelerationStructureBuild build;
-	err = _tlas_write_instances(tlas, p_tlas, p_instances, &draw_trackers, build);
+	if (tlas->ptlas) {
+		bool skip = false;
+		err = _ptlas_write(tlas, p_tlas, p_instances, Span<uint32_t>(), true, Vector3(), &draw_trackers, build, skip);
+		if (err != OK) {
+			tlas->invalidated = true;
+			return err;
+		}
+		if (skip) {
+			// Nothing changed: the structure stays as built.
+			tlas->relocation_serial = acceleration_structure_compaction.relocation_serial;
+			return OK;
+		}
+	} else {
+		err = _tlas_write_instances(tlas, p_tlas, p_instances, &draw_trackers, build);
+	}
 	ERR_FAIL_COND_V(err != OK, err);
 
 	draw_graph.add_tlas_build(tlas->driver_id, tlas->scratch_buffer, build.instance_buffer, build.instance_offset, build.instance_count, tlas->draw_tracker, draw_trackers);
@@ -1004,6 +1064,16 @@ Error RenderingDevice::tlas_build(RID p_tlas, Span<AccelerationStructureInstance
 Error RenderingDevice::_tlas_instance_staging(AccelerationStructure *p_tlas, uint32_t p_size, uint32_t &r_buffer_index, uint32_t &r_offset) {
 	uint32_t instance_size = driver->api_trait_get(RDD::API_TRAIT_ACCELERATION_STRUCTURE_INSTANCE_SIZE);
 	uint32_t instance_buffer_size = instance_size * p_tlas->max_instance_count;
+	if (p_tlas->ptlas) {
+		// After the write records (at most one per instance; an instance updated instead takes a smaller update record
+		// in its place): one translation record per partition when the build origin moves, the header, each block
+		// aligned. Without the translations a build that moved the origin of many partitions overran the buffer.
+		const RDD::PartitionedTLASCapabilities &caps = driver->get_partitioned_tlas_capabilities();
+		const uint64_t translations = uint64_t(p_tlas->ptlas->partition_count) * caps.translation_record_size;
+		const uint64_t size = uint64_t(instance_buffer_size) + translations + caps.header_size + 4 * MAX(caps.record_alignment, 1u);
+		ERR_FAIL_COND_V(size > UINT32_MAX, ERR_OUT_OF_MEMORY);
+		instance_buffer_size = uint32_t(size);
+	}
 	ERR_FAIL_COND_V(p_size > instance_buffer_size, ERR_INVALID_PARAMETER);
 
 	uint32_t instance_buffer_offset = 0;
@@ -1424,6 +1494,7 @@ Error RenderingDevice::_blas_batch_add(RID p_blas, bool p_refit) {
 		blas->topology_serial = blas->build_serial;
 	}
 	_blas_remove_tlas_dependencies(blas, p_blas);
+	_ptlas_note_rebuilt(p_blas);
 	if (blas->compactable && !refit) {
 		acceleration_structure_compaction.backlog.push_back({ p_blas, blas->topology_serial });
 	}
@@ -1439,7 +1510,16 @@ Error RenderingDevice::_tlas_batch_add(const TLASBuild &p_build) {
 	build.acceleration_structure = tlas->driver_id;
 	Error err = OK;
 	const uint32_t extra = p_build.appended_records.is_valid() ? p_build.appended_count : 0;
-	if (p_build.keyed) {
+	if (tlas->ptlas) {
+		ERR_FAIL_COND_V_MSG(extra > 0 && p_build.appended_first != p_build.instances.size(), ERR_INVALID_PARAMETER, vformat("Partitioned TLAS records written on the GPU start at instance %d, but there are %d instances.", p_build.appended_first, p_build.instances.size()));
+		bool skip = false;
+		err = _ptlas_write(tlas, p_build.tlas, p_build.instances, p_build.changed, !p_build.keyed, p_build.origin, nullptr, build, skip, extra > 0 ? p_build.appended_records : RID(), extra);
+		if (err == OK && skip) {
+			tlas->build_serial = acceleration_structure_build_serial;
+			tlas->relocation_serial = acceleration_structure_compaction.relocation_serial;
+			return OK;
+		}
+	} else if (p_build.keyed) {
 		err = _tlas_write_keyed(tlas, p_build.instances, p_build.changed, build, extra);
 	} else {
 		err = _tlas_validate_instances(tlas, p_build.instances);
@@ -1448,7 +1528,7 @@ Error RenderingDevice::_tlas_batch_add(const TLASBuild &p_build) {
 			err = _tlas_write_instances(tlas, p_build.tlas, p_build.instances, nullptr, build, extra);
 		}
 	}
-	if (err == OK && extra > 0) {
+	if (err == OK && extra > 0 && !tlas->ptlas) {
 		err = _tlas_record_appended(p_build, build);
 	}
 	if (err == OK) {
@@ -1514,7 +1594,12 @@ Error RenderingDevice::acceleration_structure_instance_encode(const Acceleration
 	rdd_instance.hit_sbt_offset = _decode_hit_sbt_range_offset(p_instance.hit_sbt_range);
 	rdd_instance.flags = p_instance.flags;
 	rdd_instance.blas = blas->driver_id;
-	driver->acceleration_structure_instance_write(r_record, rdd_instance);
+	if (_ptlas_enabled()) {
+		// A write record in the global partition; the GPU writer sets the instance index.
+		driver->ptlas_encode_write(r_record, rdd_instance, 0, RDD::PTLAS_GLOBAL_PARTITION);
+	} else {
+		driver->acceleration_structure_instance_write(r_record, rdd_instance);
+	}
 	return OK;
 }
 
@@ -6211,8 +6296,13 @@ RID RenderingDevice::render_pipeline_create(RID p_shader, FramebufferFormatID p_
 				output_mask |= 1 << i;
 			}
 		}
-		ERR_FAIL_COND_V_MSG(shader->fragment_output_mask != output_mask, RID(),
-				"Mismatch fragment shader output mask (" + itos(shader->fragment_output_mask) + ") and framebuffer color output mask (" + itos(output_mask) + ") when binding both in render pipeline.");
+		// A shader may leave some of the pass's colour attachments unwritten (an alpha pass that keeps the motion vector
+		// target for the few surfaces that write it, while the rest draw with shaders that have no such output): the
+		// pipeline then masks those attachments' writes (below), as WebGPU allows and Dawn implements ("Set writemask to
+		// 0 when no fs output matches color state"), since Vulkan leaves an unwritten output's value undefined. Writing a
+		// location the pass has no attachment for stays an error.
+		ERR_FAIL_COND_V_MSG((shader->fragment_output_mask & ~output_mask) != 0, RID(),
+				"Mismatch fragment shader output mask (" + itos(shader->fragment_output_mask) + ") and framebuffer color output mask (" + itos(output_mask) + ") when binding both in render pipeline: the shader writes attachments the pass does not have.");
 	}
 
 	RDD::VertexFormatID driver_vertex_format;
@@ -6297,6 +6387,25 @@ RID RenderingDevice::render_pipeline_create(RID p_shader, FramebufferFormatID p_
 		}
 	}
 
+	// Attachments the fragment shader does not write keep what they hold (see the output mask check above).
+	const PipelineColorBlendState *blend_state = &p_blend_state;
+	PipelineColorBlendState masked_blend_state;
+	for (int i = 0; i < pass.color_attachments.size(); i++) {
+		if (pass.color_attachments[i] == ATTACHMENT_UNUSED || (shader->fragment_output_mask & (1u << i))) {
+			continue;
+		}
+		if (blend_state == &p_blend_state) {
+			masked_blend_state = p_blend_state;
+			blend_state = &masked_blend_state;
+		}
+		PipelineColorBlendState::Attachment &attachment = masked_blend_state.attachments.write[i];
+		attachment.enable_blend = false;
+		attachment.write_r = false;
+		attachment.write_g = false;
+		attachment.write_b = false;
+		attachment.write_a = false;
+	}
+
 	RenderPipeline pipeline;
 	if (_cpu_device_serializes_pipelines()) {
 		cpu_device_pipeline_compile_lock.read_lock();
@@ -6308,7 +6417,7 @@ RID RenderingDevice::render_pipeline_create(RID p_shader, FramebufferFormatID p_
 			p_rasterization_state,
 			p_multisample_state,
 			p_depth_stencil_state,
-			p_blend_state,
+			*blend_state,
 			pass.color_attachments,
 			p_dynamic_state_flags,
 			fb_format.render_pass,
@@ -9323,6 +9432,7 @@ void RenderingDevice::_free_internal(RID p_id) {
 			_tlas_remove_blas_dependencies(acceleration_structure, p_id);
 			acceleration_structure_compaction.tlases.erase(p_id);
 		}
+		_ptlas_free(acceleration_structure, p_id);
 		RDG::resource_tracker_free(acceleration_structure->draw_tracker);
 		frames[_dispose_frame()].acceleration_structures_to_dispose_of.push_back(*acceleration_structure);
 		acceleration_structure_owner.free(p_id);
@@ -9661,10 +9771,19 @@ void RenderingDevice::swap_buffers(bool p_present) {
 	}
 
 	GodotProfileZoneGroupedFirst(_profile_zone, "_end_frame");
+	if (is_main_instance) {
+		FrameCpuStats::pass("(RD graph compile and record)");
+	}
 	_end_frame();
 
 	GodotProfileZoneGrouped(_profile_zone, "_execute_frame");
+	if (is_main_instance) {
+		FrameCpuStats::pass("(RD submit and present)");
+	}
 	_execute_frame(p_present);
+	if (is_main_instance) {
+		FrameCpuStats::pass("(RD next frame: pacing wait, frees)");
+	}
 
 	// Advance to the next frame and begin recording again.
 	frame = (frame + 1) % frames.size();
@@ -9672,6 +9791,9 @@ void RenderingDevice::swap_buffers(bool p_present) {
 
 	GodotProfileZoneGrouped(_profile_zone, "_begin_frame");
 	_begin_frame(true);
+	if (is_main_instance) {
+		FrameCpuStats::pass(String());
+	}
 }
 
 void RenderingDevice::submit() {
@@ -10056,7 +10178,9 @@ void RenderingDevice::_log_memory_report() {
 			cat_multimesh += e.size;
 		} else if (name.begins_with("RT MM") || name.begins_with("RT vertex capture") || name.begins_with("RT cage") || name.begins_with("RT deformed") ||
 				name.begins_with("RT cluster") || name.begins_with("RT OMM") || name.begins_with("RT swept sphere") || name.begins_with("RT procedural") ||
-				name.begins_with("RT BLAS")) {
+				name.begins_with("RT BLAS") || name.begins_with("RT grass rest records")) {
+			// Grass rest records are the copies' rest transforms and variants, geometry the hits read in place of a
+			// capture (render_raytracing.cpp, RestTile), so they count with it rather than as path tracer state.
 			cat_rt_geometry += e.size;
 		} else if (name.begins_with("RT ")) {
 			cat_pt_state += e.size;
@@ -10093,10 +10217,13 @@ void RenderingDevice::_log_memory_report() {
 		uint32_t block_count = 0;
 		driver->get_allocator_memory_info(allocation_bytes, allocation_count, block_bytes, block_count);
 		const int64_t scratch_staging = int64_t(buffer_memory.get()) - int64_t(owned_bytes);
-		print_line(vformat("RD memory categories (MB, frame %d): process=%.1f outside_allocator=%.1f allocator_free=%.1f render_targets=%.1f textures=%.1f blas=%.1f blas_captured=%.1f tlas=%.1f rt_geometry=%.1f mesh=%.1f multimesh=%.1f pt_state=%.1f scratch_staging=%.1f other_buffers=%.1f unattributed=%.1f geometry_pool=%.1f geometry_root=%.1f clas_pool=%.1f level_blas_pool=%.1f",
+		print_line(vformat("RD memory categories (MB, frame %d): process=%.1f outside_allocator=%.1f allocator_free=%.1f render_targets=%.1f textures=%.1f blas=%.1f blas_captured=%.1f tlas=%.1f rt_geometry=%.1f mesh=%.1f multimesh=%.1f pt_state=%.1f scratch_staging=%.1f other_buffers=%.1f unattributed=%.1f geometry_pool=%.1f geometry_root=%.1f clas_pool=%.1f level_blas_pool=%.1f compiles_in_flight=%d",
 				int64_t(frames_drawn), video_usage * mb, (int64_t(video_usage) - int64_t(block_bytes)) * mb, (int64_t(block_bytes) - int64_t(allocation_bytes)) * mb,
 				render_buffer_bytes * mb, other_bytes * mb, cat_blas * mb, cat_blas_captured * mb, cat_tlas * mb, cat_rt_geometry * mb, cat_mesh * mb, cat_multimesh * mb,
-				cat_pt_state * mb, scratch_staging * mb, cat_other_buffers * mb, cat_unattributed * mb, cat_geometry_pool * mb, cat_geometry_root * mb, cat_clas_pool * mb, cat_level_blas_pool * mb));
+				cat_pt_state * mb, scratch_staging * mb, cat_other_buffers * mb, cat_unattributed * mb, cat_geometry_pool * mb, cat_geometry_root * mb, cat_clas_pool * mb, cat_level_blas_pool * mb,
+				// Pipelines still compiling: memory still rises as they land (a hit group brings its surfaces into the ray
+				// traced scene), so a growth gate judges only the samples after warm-up (tools/vram_gate.py).
+				int64_t(pipeline_hash_map_rd_compilations_in_flight.get() + rendering_rt_compiles_in_flight.get())));
 	}
 
 	// Acceleration structures grouped the same way, with how many of each group live in compacted storage.
@@ -10164,6 +10291,9 @@ void RenderingDevice::_update_recording_settings() {
 	if (frame_overlap_settings_follow) {
 		draw_graph.set_frame_overlap(GLOBAL_GET("rendering/rendering_device/async_compute_frame_overlap"));
 	}
+	if (engine_order_settings_follow) {
+		draw_graph.set_engine_order(GLOBAL_GET("rendering/rendering_device/engine_order"));
+	}
 }
 
 uint32_t RenderingDevice::_dispose_count(int p_frame) const {
@@ -10176,7 +10306,14 @@ uint32_t RenderingDevice::_dispose_count(int p_frame) const {
 void RenderingDevice::_begin_frame(bool p_presented) {
 	GodotProfileZoneGroupedFirst(_profile_zone, "_stall_for_frame");
 	// Before writing to this frame, wait for it to be finished.
-	_stall_for_frame(frame);
+	if (unlikely(FrameCpuStats::enabled()) && p_presented && is_main_instance) {
+		// Frame CPU split: the frame pacing wait (the GPU is still on the frame this one reuses).
+		const uint64_t wait_begin = OS::get_singleton()->get_ticks_usec();
+		_stall_for_frame(frame);
+		FrameCpuStats::add(FrameCpuStats::DRAW_END_FRAME_WAIT, OS::get_singleton()->get_ticks_usec() - wait_begin);
+	} else {
+		_stall_for_frame(frame);
+	}
 
 	if (recording_settings_dirty.is_set()) {
 		recording_settings_dirty.clear();
@@ -10264,7 +10401,17 @@ void RenderingDevice::_begin_frame(bool p_presented) {
 		SWAP(frames[frame].timestamp_cpu_values, frames[frame].timestamp_cpu_result_values);
 	}
 
-	frames[frame].timestamp_result_count = frames[frame].timestamp_count;
+	// A flush in the middle of a frame (texture_get_data()) begins the same frame again and reads its timestamps here.
+	// The next frame's slot is then empty when that one was flushed too, and the flushed results are the latest: they
+	// are served until newer ones come, or a program that reads an image back every frame would never see a GPU time.
+	const bool has_timestamps = frames[frame].timestamp_count > 0;
+	if (has_timestamps || (p_presented && !timestamp_results_flushed)) {
+		timestamp_results_frame = frame;
+	}
+	timestamp_results_flushed = !p_presented && (has_timestamps || timestamp_results_flushed);
+	if (has_timestamps || p_presented) { // A flush with none of its own leaves the results already read in place.
+		frames[frame].timestamp_result_count = frames[frame].timestamp_count;
+	}
 	frames[frame].timestamp_count = 0;
 	frames[frame].index = Engine::get_singleton()->get_frames_drawn();
 }
@@ -10940,6 +11087,10 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 		const String overlap_env = OS::get_singleton()->get_environment("RD_FRAME_OVERLAP");
 		draw_graph.set_frame_overlap(overlap_env.is_empty() ? bool(GLOBAL_GET("rendering/rendering_device/async_compute_frame_overlap")) : overlap_env.to_int() != 0);
 		frame_overlap_settings_follow = overlap_env.is_empty();
+		// Fewest copy/draw/dispatch changes per frame (barrier-load.md): RD_ENGINE_ORDER=0/1 overrides the setting.
+		const String engine_order_env = OS::get_singleton()->get_environment("RD_ENGINE_ORDER");
+		draw_graph.set_engine_order(engine_order_env.is_empty() ? bool(GLOBAL_GET("rendering/rendering_device/engine_order")) : engine_order_env.to_int() != 0);
+		engine_order_settings_follow = engine_order_env.is_empty();
 		// Without an environment override both follow their settings at run time too, so an A/B can switch them
 		// between shots of one launch (two launches differ by more than the switch: the scene's own phases).
 		recording_settings_follow = parallel_recording_env.is_empty();
@@ -11470,29 +11621,29 @@ uint64_t RenderingDevice::get_device_allocs_by_object_type(uint32_t type) const 
 
 uint32_t RenderingDevice::get_captured_timestamps_count() const {
 	ERR_RENDER_THREAD_GUARD_V(0);
-	return frames[frame].timestamp_result_count;
+	return frames[timestamp_results_frame].timestamp_result_count;
 }
 
 uint64_t RenderingDevice::get_captured_timestamps_frame() const {
 	ERR_RENDER_THREAD_GUARD_V(0);
-	return frames[frame].index;
+	return frames[timestamp_results_frame].index;
 }
 
 uint64_t RenderingDevice::get_captured_timestamp_gpu_time(uint32_t p_index) const {
 	ERR_RENDER_THREAD_GUARD_V(0);
-	ERR_FAIL_UNSIGNED_INDEX_V(p_index, frames[frame].timestamp_result_count, 0);
-	return driver->timestamp_query_result_to_time(frames[frame].timestamp_result_values[p_index]);
+	ERR_FAIL_UNSIGNED_INDEX_V(p_index, frames[timestamp_results_frame].timestamp_result_count, 0);
+	return driver->timestamp_query_result_to_time(frames[timestamp_results_frame].timestamp_result_values[p_index]);
 }
 
 uint64_t RenderingDevice::get_captured_timestamp_cpu_time(uint32_t p_index) const {
 	ERR_RENDER_THREAD_GUARD_V(0);
-	ERR_FAIL_UNSIGNED_INDEX_V(p_index, frames[frame].timestamp_result_count, 0);
-	return frames[frame].timestamp_cpu_result_values[p_index];
+	ERR_FAIL_UNSIGNED_INDEX_V(p_index, frames[timestamp_results_frame].timestamp_result_count, 0);
+	return frames[timestamp_results_frame].timestamp_cpu_result_values[p_index];
 }
 
 String RenderingDevice::get_captured_timestamp_name(uint32_t p_index) const {
-	ERR_FAIL_UNSIGNED_INDEX_V(p_index, frames[frame].timestamp_result_count, String());
-	return frames[frame].timestamp_result_names[p_index];
+	ERR_FAIL_UNSIGNED_INDEX_V(p_index, frames[timestamp_results_frame].timestamp_result_count, String());
+	return frames[timestamp_results_frame].timestamp_result_names[p_index];
 }
 
 uint64_t RenderingDevice::limit_get(Limit p_limit) const {
@@ -12490,6 +12641,7 @@ void RenderingDevice::_bind_methods() {
 	BIND_ENUM_CONSTANT(SUPPORTS_RAYTRACING_LINEAR_SWEPT_SPHERES);
 	BIND_ENUM_CONSTANT(SUPPORTS_COMPUTE_SHADER_DERIVATIVES);
 	BIND_ENUM_CONSTANT(SUPPORTS_VERTEX_PIPELINE_STORES);
+	BIND_ENUM_CONSTANT(SUPPORTS_STORAGE_IMAGE_WITHOUT_FORMAT);
 
 	BIND_ENUM_CONSTANT(LIMIT_MAX_BOUND_UNIFORM_SETS);
 	BIND_ENUM_CONSTANT(LIMIT_MAX_FRAMEBUFFER_COLOR_ATTACHMENTS);

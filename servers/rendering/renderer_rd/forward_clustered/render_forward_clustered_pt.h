@@ -32,6 +32,7 @@
 
 #include "servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing.h"
+#include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_dice.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_fog_shadows.h"
 #include "servers/rendering/renderer_rd/shaders/effects/rt_gi_denoise.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/transparency_composite.glsl.gen.h"
@@ -48,6 +49,16 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 	RenderRaytracing *raytracing = nullptr;
 	RTFogShadows *fog_shadows = nullptr;
 	bool rt_startup_precompile_checked = false;
+	// Tessellated displacement for raster and path tracing; null where meshes have no device addresses.
+	RTDisplacementDicer *dicer = nullptr;
+	bool dicer_checked = false;
+	LocalVector<RTCaptureRequest> raster_dice_requests;
+	HashMap<const void *, RasterDiceCopies> raster_dice_copies; // By MultiMesh surface cache.
+	// Selects, dices and lays out the raster draws of p_surf's nearest copies (a MultiMesh surface).
+	void _prepare_raster_dice_copies(RTDisplacementDicer *p_dicer, GeometryInstanceForwardClustered *p_inst, GeometryInstanceSurfaceDataCache *p_surf, uint64_t p_frame);
+	RTDisplacementDicer *_get_dicer();
+	// Dices this raster view's displacing mesh surfaces and points them at their dice meshes (is_raster_diced).
+	void _prepare_raster_dicing(const RenderDataRD *p_render_data);
 
 	RID rt_capture_framebuffer;
 	LocalVector<RTCaptureRequest> rt_capture_requests;
@@ -91,7 +102,8 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 	struct RTGIHistory {
 		Transform3D cam_transform;
 		Projection projection;
-		Size2i full_size;
+		Size2i full_size; // the buffers' (internal) size
+		Size2i render_size; // the part drawn (dynamic resolution), which last frame's history is laid out by
 		uint32_t block = 0;
 		bool reflections = false;
 		bool parity = false;
@@ -102,7 +114,7 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 	uint32_t _rt_gi_flags(RID p_environment) const;
 	void _rt_gi_ensure_gi_buffers(RenderSceneBuffersRD *p_render_buffers, bool p_clear_ambient);
 	void _rt_gi_ensure_images(RenderSceneBuffersRD *p_render_buffers, const Size2i &p_block_size);
-	void _rt_gi_denoise_and_resolve(const RenderDataRD *p_render_data, const Size2i &p_full, const Size2i &p_blocks, uint32_t p_block, uint32_t p_frame, bool p_reflections, float p_trace_cutoff);
+	void _rt_gi_denoise_and_resolve(const RenderDataRD *p_render_data, const Size2i &p_buffers, const Size2i &p_full, int32_t p_spec_rows, const Size2i &p_blocks, uint32_t p_block, uint32_t p_frame, bool p_reflections, float p_trace_cutoff);
 
 	RID _transparency_layer_fb(RenderSceneBuffersRD *p_render_buffers, bool p_output_size = false, bool p_depth_only = false);
 	void _composite_transparency(const RenderDataRD *p_render_data, bool p_particles_at_output);

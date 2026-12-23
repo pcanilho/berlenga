@@ -498,7 +498,7 @@ void TreeGenerator::set_preset(Preset p_preset) {
 			leaf_color = Color(0.25f, 0.33f, 0.2f);
 			break;
 		case PRESET_LARCH: // Larix decidua: whorled conifer, deciduous needle tufts, hanging twigs.
-			p[PARAM_LEADER_GROWTH] = 0.9f;
+			p[PARAM_LEADER_GROWTH] = 0.7f; // At 0.9, 32 m on a 46 cm bole at 38 years: too slender to stand in a breeze.
 			p[PARAM_YEARS] = 38;
 			phyllotaxis = PHYLLOTAXIS_WHORLED;
 			p[PARAM_WHORL_BUDS] = 4;
@@ -988,6 +988,7 @@ void TreeGenerator::set_preset(Preset p_preset) {
 		case PRESET_FIELD_MAPLE: // Acer campestre (trees.md 5ad): a small round-headed tree, often a
 			// cut hedge shrub; small five-lobed leaves, corky twigs, butter-yellow in autumn.
 			p[PARAM_YEARS] = 40;
+			p[PARAM_LEADER_GROWTH] = 0.6f;
 			p[PARAM_INTERNODE_LENGTH] = 0.3f;
 			p[PARAM_APICAL_DOMINANCE] = 0.58f;
 			p[PARAM_APICAL_DOMINANCE_OLD] = 0.5f;
@@ -1412,7 +1413,7 @@ void TreeGenerator::_set_north_american(Preset p_preset) {
 			break;
 		case PRESET_WHITE_OAK: // Quercus alba: open-grown, a short bole and a wide-spreading crown.
 			p[PARAM_YEARS] = 50;
-			p[PARAM_APICAL_DOMINANCE_OLD] = 0.47f;
+			p[PARAM_APICAL_DOMINANCE_OLD] = 0.5f;
 			p[PARAM_BRANCH_ANGLE] = 55;
 			p[PARAM_GRAVITROPISM] = 0.02f;
 			p[PARAM_LEAF_SIZE] = 0.15f;
@@ -1688,6 +1689,130 @@ Vector3 TreeGenerator::_best_lit_direction(const Vector3 &p_pos, const Vector3 &
 	return g.length_squared() > 1e-8f ? g.normalized() : Vector3();
 }
 
+// Light in the crown of a measured species (_crown_fit): the share of open sky light on a leaf in each grid cell, kept as
+// shadow = 1 - light. The sky is taken in five cones of 45 degrees, straight up and to the four sides (voxel cone
+// occlusion): half the light a level leaf gets from a uniform sky comes from within 45 degrees of the zenith, the other half
+// from the lower band. Along a cone the light falls by Beer-Lambert with the foliage's area index on its cross-section
+// (extinction 0.5, leaves at all angles). The short additive pyramid (_build_shadow_grid) forgets a leaf layer four cells
+// below it, so crowns grew in tiers, dense then bare, and shoots crowded under a tree's top until every light there was
+// zero and whole branches were shed.
+void TreeGenerator::_build_light_grid(float p_room) {
+	const int sx = grid_size.x, sy = grid_size.y, sz = grid_size.z;
+	// Leaf area by cell: a shoot's own, up to 1.5 m2 per m3 (beech and oak crowns 1-2; Lalic and Mihailovic 2004), 2 in
+	// needles and 1.2 in larch's (two thirds of spruce's leaf area on trees of a size; Sterba et al. 2019). A needled shoot's area is its length by 2.4 needle lengths; 7 of hemlock's
+	// short, broad ones (a crown of 8-11 m2 of needles over each m2 of ground).
+	const bool needles = params[PARAM_NEEDLES] > 0.5f;
+	const float shoot = needles ? params[PARAM_INTERNODE_LENGTH] * params[PARAM_LEAF_SIZE] * (preset == PRESET_HEMLOCK ? 7.0f : 2.4f) : 0.05f;
+	const float most = (needles ? (preset == PRESET_LARCH ? 1.2f : 2.0f) : 1.5f) * cell * cell * cell;
+	LocalVector<float> area;
+	area.resize(shadow.size());
+	memset(area.ptr(), 0, area.size() * sizeof(float));
+	for (const Node &n : nodes) {
+		if (n.removed || n.dead || !(n.leafy || n.spur) || n.length <= 0.0f) {
+			continue;
+		}
+		const Vector3i c = _cell_of(n.end());
+		if (c.x < 0 || c.y < 0 || c.z < 0 || c.x >= sx || c.y >= sy || c.z >= sz) {
+			continue;
+		}
+		float &l = area[_cell_index(c)];
+		l = MIN(l + shoot, most);
+	}
+	crowding.resize(area.size());
+	for (uint32_t i = 0; i < area.size(); i++) {
+		crowding[i] = area[i] / most;
+	}
+	// Summed areas of the layers across each axis.
+	auto sat_of = [&](int p_axis, LocalVector<float> &r_sat, int &r_u, int &r_v, int &r_w) {
+		r_u = p_axis == 0 ? sz : sx; // Across.
+		r_v = p_axis == 1 ? sz : sy;
+		r_w = p_axis == 0 ? sx : (p_axis == 1 ? sy : sz); // Along.
+		const int su = r_u + 1;
+		r_sat.resize(size_t(r_w) * su * (r_v + 1));
+		memset(r_sat.ptr(), 0, r_sat.size() * sizeof(float));
+		for (int w = 0; w < r_w; w++) {
+			float *l = r_sat.ptr() + size_t(w) * su * (r_v + 1);
+			for (int v = 0; v < r_v; v++) {
+				float row = 0.0f;
+				for (int u = 0; u < r_u; u++) {
+					const Vector3i c = p_axis == 0 ? Vector3i(w, v, u) : (p_axis == 1 ? Vector3i(u, w, v) : Vector3i(u, v, w));
+					row += area[_cell_index(c)];
+					l[(v + 1) * su + u + 1] = l[v * su + u + 1] + row;
+				}
+			}
+		}
+	};
+	LocalVector<float> sat[3];
+	int du[3], dv[3], dw[3];
+	for (int a = 0; a < 3; a++) {
+		sat_of(a, sat[a], du[a], dv[a], dw[a]);
+	}
+	// Layers read along a cone, further apart as it widens, each standing for the gap to the next.
+	static const int STEP[] = { 0, 1, 2, 3, 4, 6, 8, 11, 15, 20, 27, 36, 48 };
+	static const int STEPS = 12;
+	const float k = 0.5f / (cell * cell);
+	const float room = p_room > 0.0f ? MAX(2.0f * p_room / cell, 1.0f) : 0.0f; // The tree's own ground across, in cells.
+	const int room_half = int(room * 0.5f);
+	const Vector3i stem = _cell_of(nodes[0].start);
+	const int stem_u = stem.x, stem_v = stem.z;
+	// Optical depth from (u, v) in layer w toward p_sign along the axis; a side cone keeps to its upper half (the sky).
+	auto depth = [&](int p_axis, int p_sign, int p_u, int p_v, int p_w) -> float {
+		const int su = du[p_axis] + 1;
+		const float *t = sat[p_axis].ptr();
+		float sum = 0.0f;
+		for (int s = 0; s < STEPS; s++) {
+			const int q = STEP[s];
+			const int w = p_w + p_sign * q;
+			if (w < 0 || w >= dw[p_axis]) {
+				break;
+			}
+			int u0 = p_u - q, u1 = p_u + q + 1;
+			int v0 = p_axis == 1 ? p_v - q : p_v, v1 = p_v + q + 1;
+			if (room > 0.0f && p_axis == 1) {
+				// Kept over the tree's own ground: what the cone meets past its edge is a neighbour with foliage like this.
+				const int half = MIN(q, room_half);
+				const int cu = CLAMP(p_u, stem_u - room_half + half, stem_u + room_half - half);
+				const int cv = CLAMP(p_v, stem_v - room_half + half, stem_v + room_half - half);
+				u0 = cu - half;
+				u1 = cu + half + 1;
+				v0 = cv - half;
+				v1 = cv + half + 1;
+			}
+			u0 = CLAMP(u0, 0, du[p_axis]);
+			u1 = CLAMP(u1, 0, du[p_axis]);
+			v0 = CLAMP(v0, 0, dv[p_axis]);
+			v1 = CLAMP(v1, 0, dv[p_axis]);
+			const float *l = t + size_t(w) * su * (dv[p_axis] + 1);
+			const float a = l[v1 * su + u1] - l[v0 * su + u1] - l[v1 * su + u0] + l[v0 * su + u0];
+			const float wide = room > 0.0f && p_axis == 1 ? float(2 * MIN(q, room_half) + 1) : float(2 * q + 1);
+			const float across = wide * (p_axis == 1 ? wide : float(q + 1));
+			// The cell's own leaves shade half of themselves.
+			sum += a / across * (q == 0 ? 0.5f : float(STEP[s + 1] - q));
+		}
+		return sum * k;
+	};
+	// In a stand of trees like this one the side light comes down through the canopy above at about 25 degrees (the mean
+	// of the band under 45, by its light), 2.4 times the way straight up.
+	LocalVector<float> stand;
+	stand.resize(sy);
+	float above = 0.0f;
+	for (int y = sy - 1; y >= 0; y--) {
+		const float layer = sat[1][size_t(y + 1) * (sx + 1) * (sz + 1) - 1];
+		stand[y] = room > 0.0f ? Math::exp(-k * 2.4f * (above + 0.5f * layer) / (room * room)) : 1.0f;
+		above += layer;
+	}
+	for (int y = 0; y < sy; y++) {
+		const float open = Math::lerp(stand[y], 1.0f, edge_open);
+		for (int z = 0; z < sz; z++) {
+			for (int x = 0; x < sx; x++) {
+				const float up = Math::exp(-depth(1, 1, x, z, y));
+				const float side = 0.25f * (MIN(Math::exp(-depth(0, 1, z, y, x)), open) + MIN(Math::exp(-depth(0, -1, z, y, x)), stand[y]) + MIN(Math::exp(-depth(2, 1, x, y, z)), stand[y]) + MIN(Math::exp(-depth(2, -1, x, y, z)), stand[y]));
+				shadow[_cell_index(Vector3i(x, y, z))] = 1.0f - 0.5f * (up + side);
+			}
+		}
+	}
+}
+
 // Palubicki 2009, shadow propagation: every leafy shoot end shades a pyramid of cells below it,
 // a * b^-q at depth q, spreading by one cell per level. A closed stand around the tree (forest
 // growth) adds side shade below the neighbours' crown top, which rises with the tree.
@@ -1712,58 +1837,63 @@ void TreeGenerator::_build_shadow_grid(int p_year) {
 	shadow.resize(grid_size.x * grid_size.y * grid_size.z);
 	memset(shadow.ptr(), 0, shadow.size() * sizeof(float));
 
-	const float a = params[PARAM_SHADOW_STRENGTH];
-	const float b = MAX(1.01f, params[PARAM_SHADOW_FALLOFF]);
-	// The pyramid of every source at depth q below it covers a (2q+1)^2 square, so the shadow in
-	// a cell is sum over q of a b^-q times the sources in the square of radius q one level q up.
-	// Summed-area tables per layer make each square O(1): cost cells x depth, any source count.
-	const int sx = grid_size.x + 1;
-	const int sz = grid_size.z + 1;
-	LocalVector<float> sat;
-	sat.resize(size_t(grid_size.y) * sx * sz);
-	memset(sat.ptr(), 0, sat.size() * sizeof(float));
-	for (const Node &n : nodes) {
-		if (n.removed || n.dead || !n.leafy || n.length <= 0.0f) {
-			continue;
+	if (measured_light) {
+		// Among neighbours (a stand), the foliage beside the tree's own ground is like its own.
+		_build_light_grid(forest_shade > 0.0f && crown_room <= 0.0f ? 0.5f * CLAMP(_stand_room() * top, 2.0f * cell, forest_spacing) : 0.0f);
+	} else {
+		const float a = params[PARAM_SHADOW_STRENGTH];
+		const float b = MAX(1.01f, params[PARAM_SHADOW_FALLOFF]);
+		// The pyramid of every source at depth q below it covers a (2q+1)^2 square, so the shadow in
+		// a cell is sum over q of a b^-q times the sources in the square of radius q one level q up.
+		// Summed-area tables per layer make each square O(1): cost cells x depth, any source count.
+		const int sx = grid_size.x + 1;
+		const int sz = grid_size.z + 1;
+		LocalVector<float> sat;
+		sat.resize(size_t(grid_size.y) * sx * sz);
+		memset(sat.ptr(), 0, sat.size() * sizeof(float));
+		for (const Node &n : nodes) {
+			if (n.removed || n.dead || !n.leafy || n.length <= 0.0f) {
+				continue;
+			}
+			const Vector3i c = _cell_of(n.end());
+			if (c.x < 0 || c.y < 0 || c.z < 0 || c.x >= grid_size.x || c.y >= grid_size.y || c.z >= grid_size.z) {
+				continue;
+			}
+			sat[(size_t(c.y) * sz + c.z + 1) * sx + c.x + 1] += 1.0f;
 		}
-		const Vector3i c = _cell_of(n.end());
-		if (c.x < 0 || c.y < 0 || c.z < 0 || c.x >= grid_size.x || c.y >= grid_size.y || c.z >= grid_size.z) {
-			continue;
-		}
-		sat[(size_t(c.y) * sz + c.z + 1) * sx + c.x + 1] += 1.0f;
-	}
-	for (int y = 0; y < grid_size.y; y++) {
-		float *l = sat.ptr() + size_t(y) * sx * sz;
-		for (int z = 1; z < sz; z++) {
-			for (int x = 1; x < sx; x++) {
-				l[z * sx + x] += l[(z - 1) * sx + x] + l[z * sx + x - 1] - l[(z - 1) * sx + x - 1];
+		for (int y = 0; y < grid_size.y; y++) {
+			float *l = sat.ptr() + size_t(y) * sx * sz;
+			for (int z = 1; z < sz; z++) {
+				for (int x = 1; x < sx; x++) {
+					l[z * sx + x] += l[(z - 1) * sx + x] + l[z * sx + x - 1] - l[(z - 1) * sx + x - 1];
+				}
 			}
 		}
-	}
-	float fall[65];
-	for (int q = 0; q <= depth; q++) {
-		fall[q] = a * Math::pow(b, -float(q));
-	}
-	for (int y = 0; y < grid_size.y; y++) {
+		float fall[65];
 		for (int q = 0; q <= depth; q++) {
-			const int ly = y + q;
-			if (ly >= grid_size.y) {
-				break;
-			}
-			const float *l = sat.ptr() + size_t(ly) * sx * sz;
-			if (l[sz * sx - 1] <= 0.0f) {
-				continue; // An empty layer.
-			}
-			const float w = fall[q];
-			for (int z = 0; z < grid_size.z; z++) {
-				const int z0 = MAX(0, z - q);
-				const int z1 = MIN(grid_size.z, z + q + 1);
-				float *row = shadow.ptr() + (y * grid_size.z + z) * grid_size.x;
-				for (int x = 0; x < grid_size.x; x++) {
-					const int x0 = MAX(0, x - q);
-					const int x1 = MIN(grid_size.x, x + q + 1);
-					const float sum = l[z1 * sx + x1] - l[z0 * sx + x1] - l[z1 * sx + x0] + l[z0 * sx + x0];
-					row[x] += w * sum;
+			fall[q] = a * Math::pow(b, -float(q));
+		}
+		for (int y = 0; y < grid_size.y; y++) {
+			for (int q = 0; q <= depth; q++) {
+				const int ly = y + q;
+				if (ly >= grid_size.y) {
+					break;
+				}
+				const float *l = sat.ptr() + size_t(ly) * sx * sz;
+				if (l[sz * sx - 1] <= 0.0f) {
+					continue; // An empty layer.
+				}
+				const float w = fall[q];
+				for (int z = 0; z < grid_size.z; z++) {
+					const int z0 = MAX(0, z - q);
+					const int z1 = MIN(grid_size.z, z + q + 1);
+					float *row = shadow.ptr() + (y * grid_size.z + z) * grid_size.x;
+					for (int x = 0; x < grid_size.x; x++) {
+						const int x0 = MAX(0, x - q);
+						const int x1 = MIN(grid_size.x, x + q + 1);
+						const float sum = l[z1 * sx + x1] - l[z0 * sx + x1] - l[z1 * sx + x0] + l[z0 * sx + x0];
+						row[x] += w * sum;
+					}
 				}
 			}
 		}
@@ -1776,7 +1906,7 @@ void TreeGenerator::_build_shadow_grid(int p_year) {
 		// the canopy early shades them out and leaves the clear bole of real stand-grown trees.
 		// With crown_room the crown keeps to a measured width instead: trees standing apart with light between
 		// them, their neighbours' crowns beside them but no closed canopy over their low limbs.
-		const float r0 = crown_room > 0.0f ? MAX(0.5f * crown_room, cell) : 0.5f * CLAMP(0.25f * top, 2.0f * cell, forest_spacing);
+		const float r0 = crown_room > 0.0f ? MAX(0.5f * crown_room, cell) : 0.5f * CLAMP(_stand_room() * top, 2.0f * cell, forest_spacing);
 		const float r1 = r0 + 2.0f * cell;
 		const Vector3 base = nodes[0].start;
 		for (int y = 0; y < grid_size.y; y++) {
@@ -1791,7 +1921,7 @@ void TreeGenerator::_build_shadow_grid(int p_year) {
 			// understorey dim, near the stem as well, so lower branches die and the stem self-prunes.
 			const float below = CLAMP((0.7f * top - wy) / MAX(0.2f * top, cell), 0.0f, 1.0f);
 			const float sy = crown_room > 0.0f ? 0.6f : forest_shade * 1.5f; // 0.6: a stand's default shade (0.4) x 1.5
-			const float under = crown_room > 0.0f ? 0.0f : forest_shade * 2.0f * below;
+			const float under = crown_room > 0.0f || measured_light ? 0.0f : forest_shade * 2.0f * below;
 			for (int z = 0; z < grid_size.z; z++) {
 				for (int x = 0; x < grid_size.x; x++) {
 					const float dx = grid_origin.x + (x + 0.5f) * cell - base.x;
@@ -1809,7 +1939,7 @@ void TreeGenerator::_build_shadow_grid(int p_year) {
 					// (light from above only) leave out: without it the tree's own crown shaded its edge limbs off, the
 					// lowest leaves 5-9 m up. Lit 60% from the side they come down to 0.3-3 m on most trees, the edge's
 					// green wall (Harper et al. 2005), and the tree grows a little shorter and wider (trees.md 5bd).
-					sh = sh * (1.0f - 0.6f * open) + (1.0f - open) * (under + sy * t * t * (3.0f - 2.0f * t));
+					sh = sh * (measured_light ? 1.0f : 1.0f - 0.6f * open) + (1.0f - open) * (under + sy * t * t * (3.0f - 2.0f * t));
 				}
 			}
 		}
@@ -1885,7 +2015,7 @@ TreeGenerator::ForkRule TreeGenerator::_fork_rule() const {
 		r.levels = 1;
 		r.angle = 62.0f; // Limbs spread out more than up.
 		r.gravitropism = 0.02f;
-		r.lift = 0.22f; // Pruned up to the cork harvest height in the montado.
+		r.lift = 0.38f; // Pruned up to the cork harvest height in the montado.
 		r.side = 0.8f; // Their branches fill a dense dome; the single split keeps the limbs few.
 	} else if (preset == PRESET_MARITIME_PINE && forest_shade <= 0.0f) {
 		// A long clear bole under the crown (Alia et al. 1996; the Landes pine): open-grown, the
@@ -1899,7 +2029,7 @@ TreeGenerator::ForkRule TreeGenerator::_fork_rule() const {
 		r.levels = 2;
 		r.angle = 50.0f;
 		r.gravitropism = 0.03f;
-		r.lift = 0.08f;
+		r.lift = 0.2f;
 		r.side = 1.0f;
 	} else if (preset == PRESET_HOLM_OAK && forest_shade <= 0.0f) {
 		// A short bole into a few limbs under a full dome (Rameau et al., Flore forestiere
@@ -1910,10 +2040,170 @@ TreeGenerator::ForkRule TreeGenerator::_fork_rule() const {
 		r.levels = 2;
 		r.angle = 45.0f;
 		r.gravitropism = 0.05f;
-		r.lift = 0.0f;
+		r.lift = 0.25f;
 		r.side = 1.0f;
 	}
 	return r;
+}
+
+const TreeGenerator::CrownFit *TreeGenerator::_crown_fit() const {
+	static const CrownFit table[] = {
+		{ PRESET_OAK, -0.5239f, 0.7163f, -1.4370f, 0.8157f, 0.543f, 0.070f }, // Quercus robur, n 69.
+		{ PRESET_BEECH, -0.2154f, 0.8607f, 0.0111f, 0.4710f, 0.626f, 0.010f }, // Fagus sylvatica, n 640.
+		{ PRESET_BIRCH, 0.6952f, 0.5490f, -0.9688f, 0.6483f, 0.435f, 0.200f }, // Betula pendula, n 26.
+		{ PRESET_SCOTS_PINE, -0.3449f, 0.9326f, -1.0345f, 0.6381f, 0.287f, 0.117f }, // Pinus sylvestris, n 331.
+		{ PRESET_NORWAY_SPRUCE, -0.1753f, 0.9113f, -0.6713f, 0.5083f, 0.282f, 0.036f }, // Picea abies, n 6713.
+		{ PRESET_LIME, 1.7286f, 0.2029f, -0.3375f, 0.5728f, 0.462f, 0.030f }, // Tilia cordata, n 264.
+		{ PRESET_SYCAMORE_MAPLE, 0.9669f, 0.5858f, -0.4446f, 0.5339f, 0.560f, 0.020f }, // Acer pseudoplatanus, n 3248.
+		{ PRESET_HORSE_CHESTNUT, -0.1019f, 0.6281f, -0.5481f, 0.6011f, 0.446f, 0.020f }, // Aesculus hippocastanum, n 231.
+		{ PRESET_BLACK_ALDER, 0.0800f, 0.8645f, -0.8563f, 0.6507f, 0.437f, 0.036f }, // Alnus glutinosa, n 687.
+		{ PRESET_LARCH, 0.8585f, 0.6378f, -1.2919f, 0.7131f, 0.308f, 0.120f }, // Larix decidua, n 833.
+		{ PRESET_SILVER_FIR, 0.8278f, 0.6948f, -0.1366f, 0.4239f, 0.278f, 0.011f }, // Abies alba, n 534.
+		{ PRESET_ROWAN, 0.3818f, 0.7431f, -0.3534f, 0.4621f, 0.500f, 0.065f }, // Sorbus aucuparia, n 45.
+		{ PRESET_HORNBEAM, 0.5009f, 0.7246f, -0.1744f, 0.5470f, 0.719f, 0.025f }, // Carpinus betulus, n 9011.
+		// Hazel, a multi-stemmed shrub: the thickest stem's base diameter on the shrub's height, from Pajtik et al. 2025
+		// (Forest Ecosystems 13:100316, Table 2, 30 shrubs 1.5-7.9 m): woody mass on height (e^(-1.368 + 2.727 ln h),
+		// lambda 1.132) set equal to woody mass on the thickest stem's base diameter (e^(-6.674 + 2.442 ln d0) in mm,
+		// lambda 1.388) gives ln h = 0.1910 + 0.8955 ln d0 (cm), the mean shrub (6.9 cm at 6.8 m; measured 1.5-10.8 cm).
+		// Measured at the stem base, so at 1.3 m it bounds the stem from above. No crown bound: a shrub's crown rests
+		// on all its stems, not on the thickest.
+		{ PRESET_HAZEL, 0.1910f, 0.8955f, 0.0f, 0.0f, 0.000f, 0.000f },
+		// No measured fit for these: their genus's European species stands in (trees.md 8j lists the gap).
+		{ PRESET_RED_OAK, -0.5239f, 0.7163f, -1.4370f, 0.8157f, 0.538f, 0.070f },
+		{ PRESET_WHITE_OAK, -0.5239f, 0.7163f, -1.4370f, 0.8157f, 0.543f, 0.070f },
+		{ PRESET_KONARA_OAK, -0.5239f, 0.7163f, -1.4370f, 0.8157f, 0.543f, 0.070f },
+		{ PRESET_SAWTOOTH_OAK, -0.5239f, 0.7163f, -1.4370f, 0.8157f, 0.543f, 0.070f },
+		{ PRESET_AMERICAN_BEECH, -0.2154f, 0.8607f, 0.0111f, 0.4710f, 0.626f, 0.010f },
+		// No measured bole fit: crown width only, on diameter. The Austrian inventory's broadleaf models (Forests 11: 114,
+		// 2020, Tables 2 and 5: 192 ashes, 96 maples, and its pooled model for the rest) at a crown over 0.85 of the height.
+		{ PRESET_ASH, 0.0f, 0.0f, 0.0f, 0.0f, 0.551f, 0.020f, 4.07f, 0.1736f, 1.0f },
+		{ PRESET_FIELD_MAPLE, 0.0f, 0.0f, 0.0f, 0.0f, 0.536f, 0.036f, 4.07f, 0.1736f, 1.0f },
+		{ PRESET_WILD_CHERRY, 0.0f, 0.0f, 0.0f, 0.0f, 0.520f, 0.020f, 3.77f, 0.1683f, 1.0f },
+		{ PRESET_WHITE_WILLOW, 0.0f, 0.0f, 0.0f, 0.0f, 0.523f, 0.036f, 3.77f, 0.1683f, 1.0f },
+		{ PRESET_ASPEN, 0.0f, 0.0f, 0.0f, 0.0f, 0.404f, 0.065f, 2.46f, 0.1683f, 1.0f },
+		{ PRESET_BLACK_POPLAR, 0.0f, 0.0f, 0.0f, 0.0f, 0.599f, 0.036f, 2.46f, 0.1683f, 1.0f },
+		{ PRESET_SWEET_CHESTNUT, 0.0f, 0.0f, 0.0f, 0.0f, 0.457f, 0.036f, 6.19f, 0.0581f, 1.0f },
+		// The widest crowns of 15 species in Maine (99% quantile; Russell and Weiskittel 2011, North. J. Appl. For. 28: 84,
+		// Table 2). Their shade leaves by the European species of the same shade tolerance.
+		{ PRESET_SUGAR_MAPLE, 0.0f, 0.0f, 0.0f, 0.0f, 0.560f, 0.020f, 0.0f, 3.31f, 0.356f },
+		{ PRESET_RED_MAPLE, 0.0f, 0.0f, 0.0f, 0.0f, 0.536f, 0.036f, 0.0f, 2.17f, 0.491f },
+		{ PRESET_PAPER_BIRCH, 0.0f, 0.0f, 0.0f, 0.0f, 0.435f, 0.200f, 0.0f, 1.48f, 0.623f },
+		{ PRESET_YELLOW_BIRCH, 0.0f, 0.0f, 0.0f, 0.0f, 0.592f, 0.065f, 0.0f, 4.04f, 0.308f },
+		{ PRESET_WHITE_PINE, 0.0f, 0.0f, 0.0f, 0.0f, 0.417f, 0.065f, 0.0f, 1.24f, 0.585f },
+		{ PRESET_HEMLOCK, 0.0f, 0.0f, 0.0f, 0.0f, 0.464f, 0.011f, 0.0f, 2.44f, 0.408f },
+		// Quantile regressions of the Tallo database (Jucker et al. 2022, Glob. Change Biol. 28: 5254, CC BY 4.0; trees of
+		// 5 cm and more, its outliers left out; trees.md 8o): stockiest 5%, widest 5% and tallest 5% on diameter. Nearly
+		// all are the Spanish national inventory's.
+		{ PRESET_STONE_PINE, -0.6794f, 0.7203f, -1.4742f, 0.8213f, 0.000f, 0.117f, 0.0f, 0.0f, 0.0f, 0.2228f, 0.6866f, -0.4658f, 0.7632f }, // n 3163.
+		{ PRESET_CORK_OAK, 0.0505f, 0.4489f, -1.5765f, 0.8757f, 0.543f, 0.070f, 0.0f, 0.0f, 0.0f, 0.7849f, 0.4677f, 0.4825f, 0.4394f }, // n 3256.
+		{ PRESET_HOLM_OAK, 0.4142f, 0.3115f, -1.3220f, 0.8163f, 0.543f, 0.020f, 0.0f, 0.0f, 0.0f, 1.5791f, 0.2214f, 0.6511f, 0.3480f }, // n 22746.
+		{ PRESET_MARITIME_PINE, -0.3705f, 0.6822f, -1.5877f, 0.8176f, 0.287f, 0.117f, 0.0f, 0.0f, 0.0f, 0.9504f, 0.5861f, -0.1068f, 0.7493f }, // n 11761.
+		{ PRESET_HOLLY, -0.6356f, 0.9835f, -0.1928f, 0.4658f, 0.500f, 0.011f, 0.0f, 0.0f, 0.0f, 2.7081f, 0.0f }, // n 25, 8-19 cm; the tallest 15 m.
+		// 360 carobs in Algarve orchards (Correia et al. 2017, Agrofor. Syst. 91: 295, Tables 2 and 3, the 300 of the pure
+		// orchards): crown 7.3 m wide (2.4-13.5) and 6.4 m tall (2.6-12.9) on a 45.1 cm trunk (9.8-115.8). Power laws
+		// through the means, their slope from the smallest to the largest. Orchard trees stand open, so the mean crown is the
+		// open-grown one, and the mean stem stands in for the stockiest. In a stand no taller than 12.9 m, also the tallest of
+		// 19 felled in Spain (Ruiz-Peinado et al. 2012, For. Syst. 21: 42, Table 1).
+		{ PRESET_CAROB, -0.6142f, 0.6486f, -1.3693f, 0.6994f, 0.543f, 0.020f, 0.0f, 0.0f, 0.0f, 2.5572f, 0.0f, -0.6142f, 0.6486f },
+	};
+	for (const CrownFit &t : table) {
+		if (t.preset == preset) {
+			return &t;
+		}
+	}
+	return nullptr;
+}
+
+// How far apart a stand keeps its trees, as a share of their height: a quarter (Hart-Becking; Wilson 1946), and wider in
+// species whose stands stay open: the median measured crown width over the median height at 40 cm (Tallo, as the rows).
+float TreeGenerator::_stand_room() const {
+	switch (preset) {
+		case PRESET_STONE_PINE:
+			return 0.69f;
+		case PRESET_CORK_OAK:
+			return 0.90f;
+		case PRESET_HOLM_OAK:
+			return 1.13f;
+		case PRESET_CAROB:
+			return 1.14f; // Mean width over mean height, orchards (_crown_fit).
+		case PRESET_MARITIME_PINE:
+			return 0.43f;
+		default:
+			return 0.25f;
+	}
+}
+
+// The stockiest stem measured at a height (_crown_fit's Table 4 row; species without one take spruce's or sycamore's, the
+// largest samples), or the widest rings its years allow (White 1998). cm at 1.3 m.
+float TreeGenerator::_crown_diameter(float p_height, int p_year) const {
+	const CrownFit *f = _crown_fit();
+	const bool needles = params[PARAM_NEEDLES] > 0.5f;
+	const float a = f->alpha > 0.0f ? f->a : (needles ? -0.1753f : 0.9669f);
+	const float alpha = f->alpha > 0.0f ? f->alpha : (needles ? 0.9113f : 0.5858f);
+	return MAX(MIN(Math::exp((Math::log(MAX(p_height, 0.5f)) - a) / alpha), 1.2f * float(p_year)), 1.0f);
+}
+
+// Height to the crown base as a share of the tree's height, 0 where the light alone sets it: Sharma et al. 2017 (PLoS ONE
+// 12: e0186394, Table 2; 6,331 Norway spruces and 3,963 beeches), at the diameter of _crown_reach().
+// Open-grown broadleaves by the beech fit with no taller neighbours (basal area of larger trees 0, the tree its plot's
+// tallest): about a sixth at 20 m; the plots' spread (random effect 0.67 on the logit) goes by seed. The other
+// broadleaves have no such fit and take beech's. Conifers in the open keep green branches to the ground,
+// but for the light-demanding pines: crowns 0.54 of the height with a standard deviation of 0.20 (866 white pines in Maine;
+// Russell and Weiskittel 2011, North. J. Appl. For. 28: 84, Table 1), an open tree one deviation above. Spruce and fir
+// in a stand by the spruce fit, broadleaves by the beech fit, in a pure stand with 20 m2/ha of larger trees, on a stem 0.7
+// as thick as the stockiest.
+float TreeGenerator::_crown_base_share(float p_height, int p_year) const {
+	const CrownFit *f = _crown_fit();
+	const bool needles = params[PARAM_NEEDLES] > 0.5f;
+	const bool open = forest_shade <= 0.0f;
+	if (const float fork_lift = _fork_rule().lift; fork_lift > 0.0f) {
+		return fork_lift; // The species' own clear bole (5y, 5aa, 5ac).
+	}
+	if ((preset == PRESET_STONE_PINE || preset == PRESET_MARITIME_PINE) && crown_room <= 0.0f) {
+		return 0.55f; // On a clear bole in a stand too (5y, 5ac).
+	}
+	if (open && preset == PRESET_HOLLY) {
+		return 0.0f; // Shade-tolerant, leafy to the ground: beech's clear trunk is not its own.
+	}
+	if (f && open && (preset == PRESET_SCOTS_PINE || preset == PRESET_WHITE_PINE) && crown_room <= 0.0f) {
+		return 0.26f;
+	}
+	if (!f || (needles && open) || crown_room > 0.0f || (needles && preset != PRESET_NORWAY_SPRUCE && preset != PRESET_SILVER_FIR)) {
+		return 0.0f;
+	}
+	const float d = _crown_diameter(p_height, p_year);
+	if (!needles && !open) {
+		return 1.0f / (1.0f + Math::exp(1.597849f + 0.014094f * 0.7f * d - (0.02886f + 0.01411f) * p_height - 0.00191f * 20.0f - 0.8237f));
+	}
+	const uint32_t m = hash_murmur3_one_32(uint32_t(seed), 0x63726f77u);
+	const float spread = 2.0f * float(m & 0xffffu) / 65535.0f - 1.0f;
+	const float x = open ? 1.597849f + 0.67f * spread + 0.014094f * d - (0.02886f + 0.01411f) * p_height
+						 : 1.246311f + 0.017698f * 0.7f * d - (0.04706f + 0.0071f) * p_height - 0.00486f * 20.0f - 0.10539f;
+	return 1.0f / (1.0f + Math::exp(x));
+}
+
+// How far out from the stem a crown may reach p_depth below its top, for a tree p_height tall (m; 0: no measured limit).
+// The widest crown is the 95% quantile of measured crown radius on diameter (Pretzsch et al. 2015, Table 2), at the
+// stockiest diameter measured for the height (Table 4) or the widest rings its years allow (White 1998): the bounds
+// _fit_trunk_allometry() holds the bole to. The outline follows Purves, Lichstein and Pacala 2007 (PLoS ONE 2: e870,
+// Tables S2 and S3, 250 species on 120,000 inventory trees): radius = widest x (depth / (0.95 crown depth))^B, with
+// B = 0.196 + 0.511 T from the species' trait score T. Spruce and larch by their measured leaf area instead (Sterba,
+// Dirnberger and Ritter 2019, Forests 10: 570, 74 and 120 felled trees): it grows from the top as depth^(p - 1), p 1.916 and
+// 1.777, so at an even density the radius grows as depth^((p - 1) / 2).
+// An open spruce is wider than the forest quantile: the Austrian inventory's fit (Forests 11: 114, 2020, Table 3, 5,436
+// spruces) at a crown to the ground and no spruce around it.
+float TreeGenerator::_crown_reach(float p_depth, float p_height, int p_year) const {
+	const CrownFit *f = _crown_fit();
+	if (!f || p_height < 0.1f) {
+		return 0.0f;
+	}
+	const float d = _crown_diameter(p_height, p_year);
+	float widest = f->w1 > 0.0f ? 0.5f * (f->w0 + f->w1 * Math::pow(d, f->w2)) : Math::exp(f->ca + f->calpha * Math::log(d));
+	if (preset == PRESET_NORWAY_SPRUCE && forest_shade <= 0.0f) {
+		widest = MAX(widest, 0.5f * Math::exp(0.052386f + 0.486831f * Math::log(d) - 0.31566f * p_height / d + 0.6153011f - 0.2123078f));
+	}
+	const float shape = preset == PRESET_NORWAY_SPRUCE ? 0.458f : (preset == PRESET_LARCH ? 0.389f : 0.196f + 0.511f * f->trait);
+	return widest * Math::pow(CLAMP(p_depth / (0.95f * p_height * (1.0f - _crown_base_share(p_height, p_year))), 0.0f, 1.0f), shape);
 }
 
 void TreeGenerator::_grow_year(int p_year) {
@@ -1996,6 +2286,7 @@ void TreeGenerator::_grow_year(int p_year) {
 		}
 	}
 	const float a = params[PARAM_SHADOW_STRENGTH];
+	const float light_min = measured_light ? _crown_fit()->shade : params[PARAM_BUD_LIGHT_MIN];
 	const int node_count = int(nodes.size());
 
 	// A gorse or broom bush in the open is about one shadow cell wide: the grid shades its whole lower half as the
@@ -2035,7 +2326,7 @@ void TreeGenerator::_grow_year(int p_year) {
 			continue;
 		}
 		const Vector3 p = n.end() + b.dir * (cell * 0.5f);
-		b.light = CLAMP(1.0f + a - _shadow_at(p), 0.0f, 1.0f);
+		b.light = CLAMP((measured_light ? 1.0f : 1.0f + a) - _shadow_at(p), 0.0f, 1.0f);
 		if (shrub_side && shrub_top > 0.3f) {
 			const int band = CLAMP(int((p.y - nodes[0].start.y) / shrub_top * 8.0f), 0, 7);
 			const float out = Vector2(p.x - nodes[0].start.x, p.z - nodes[0].start.z).length() / MAX(shrub_rim[band], 0.1f);
@@ -2058,7 +2349,7 @@ void TreeGenerator::_grow_year(int p_year) {
 			continue;
 		}
 		// A layered stem's first bud is fed by its new roots and the limb, not by its own light.
-		if (b.light < params[PARAM_BUD_LIGHT_MIN] && !b.layer) {
+		if (b.light < light_min && !b.layer) {
 			b.alive = false;
 		}
 	}
@@ -2106,7 +2397,9 @@ void TreeGenerator::_grow_year(int p_year) {
 	}
 
 	// Acropetal pass: Borchert-Honda allocation of vigor between the axis and its laterals.
-	nodes[0].vigor = params[PARAM_VIGOR] * (nodes[0].light_main + nodes[0].light_lateral);
+	// Fitted to the measured crowns (Sterba et al. 2019 for spruce, Hagemeier and Leuschner 2019 for beech and birch): how
+	// much growth the light of _build_light_grid() feeds, in the vigor of the older light.
+	nodes[0].vigor = (measured_light ? (params[PARAM_NEEDLES] > 0.5f ? 1.2f : 0.8f) : 1.0f) * params[PARAM_VIGOR] * (nodes[0].light_main + nodes[0].light_lateral);
 	const float lambda = _lambda(p_year);
 	for (int i = 0; i < node_count; i++) {
 		Node &n = nodes[i];
@@ -2168,6 +2461,48 @@ void TreeGenerator::_grow_year(int p_year) {
 			cone = 0.0f;
 		}
 	}
+	// The measured outline instead, for species that have one (_crown_reach): conifers and broadleaves alike. Cut,
+	// clipped, browsed and old trees shape their own crowns.
+	const bool outline = measured_light;
+	const CrownFit *fit = _crown_fit();
+	// An open-grown tree is stockier than a stand's: no taller than the median, where there is one.
+	const bool median = fit && forest_shade <= 0.0f && fit->mid_a != 0.0f;
+	const float tallest = fit && fit->top_a != 0.0f ? Math::exp((median ? fit->mid_a : fit->top_a) + (median ? fit->mid_alpha : fit->top_alpha) * Math::log(MAX(1.2f * params[PARAM_YEARS], 5.0f))) : 0.0f;
+	if (outline) {
+		for (const Node &n : nodes) {
+			if (!n.removed) {
+				top = MAX(top, n.end().y);
+			}
+		}
+	}
+	// The maritime pine's bole leans and winds, and a stand-grown carob's: the outline stands round the stem at each height, not over the root, where
+	// the leader left the crown to one side.
+	LocalVector<Vector3> bole;
+	if (outline && (preset == PRESET_MARITIME_PINE || (preset == PRESET_CAROB && forest_shade > 0.0f))) {
+		for (const Node &n : nodes) {
+			if (n.order == 0 && n.stem_level == 0 && !n.removed && !n.dead && n.length > 0.0f) {
+				bole.push_back(n.end());
+			}
+		}
+	}
+	auto off_axis = [&](const Vector3 &p_p) -> float {
+		Vector3 a = root;
+		for (uint32_t q = 0; q < bole.size(); q++) {
+			a = bole[q];
+			if (a.y >= p_p.y) {
+				break;
+			}
+		}
+		return Vector2(p_p.x - a.x, p_p.z - a.z).length();
+	};
+	float side_top = root.y; // The highest live side shoot.
+	if (outline) {
+		for (const Bud &b : buds) {
+			if (b.alive && b.terminal && nodes[b.node].order > 0) {
+				side_top = MAX(side_top, nodes[b.node].end().y);
+			}
+		}
+	}
 	const float fork_side = _fork_rule().side;
 	for (int bi = 0; bi < bud_count; bi++) {
 		if (!buds[bi].alive) {
@@ -2209,22 +2544,47 @@ void TreeGenerator::_grow_year(int p_year) {
 				buds[bi].vigor *= 1.0f - (0.45f + 0.4f * krummholz) * wind_exposure * above;
 			}
 		}
+		// The long-needled pines' leader is let be: one tuft fills its own cell, and no side shoot ever opened under the tip.
+		const bool own_tuft = (preset == PRESET_STONE_PINE || preset == PRESET_MARITIME_PINE) && nodes[buds[bi].node].order == 0;
+		if (measured_light && !own_tuft && buds[bi].node != 0 && (!buds[bi].terminal || nodes[buds[bi].node].order > 0)) {
+			// No new shoots where the leaves already stand as dense as they get.
+			const Vector3i c = _cell_of(nodes[buds[bi].node].end() + buds[bi].dir * base_len);
+			if (c.x >= 0 && c.y >= 0 && c.z >= 0 && c.x < grid_size.x && c.y < grid_size.y && c.z < grid_size.z) {
+				buds[bi].vigor *= 1.0f - crowding[_cell_index(c)];
+			}
+		}
+		// A branch lives on its own light (branch autonomy; Sprugel, Hinckley and Schaap 1991): the sunlit top's vigor does
+		// not carry a shaded shoot.
+		if (measured_light && buds[bi].node != 0 && (!buds[bi].terminal || nodes[buds[bi].node].order > 0)) {
+			buds[bi].vigor = MIN(buds[bi].vigor, 3.0f * buds[bi].light);
+		}
 		// Stochastic rounding: a bud with vigor 0.4 grows one internode four years in ten, so weak
 		// buds are slow rather than starved outright.
 		int count = MIN(int(Math::floor(buds[bi].vigor + rng.randf())), int(params[PARAM_MAX_SHOOT]));
 		bool waiting = false;
-		if (cone > 0.0f && count > 0) {
+		bool past = false;
+		if ((cone > 0.0f || outline) && count > 0) {
 			const Node &on = nodes[buds[bi].node];
 			const bool at_root = buds[bi].node == 0;
+			// The side shoots of a forked stem clothe it wherever it stands; past the outline the stem itself only creeps on
+			// (`past`): it stood out of the crown as a bare pole.
+			// So do the buds that open the fork: they stand at the crown's very top, where the outline has no width, and on a
+			// leaning trunk they waited for ever, the tree a stump.
+			const bool forked = outline && (buds[bi].fork || (on.order == 0 && on.stem_level > 0));
+			if (forked && buds[bi].terminal) {
+				past = Vector2(on.end().x - root.x, on.end().z - root.z).length() > _crown_reach(MAX(top - on.end().y, 0.0f), top - root.y, p_year);
+			}
 			if (!at_root && (!buds[bi].terminal || on.order > 0)) {
 				const Vector3 p0 = on.end();
 				const float l0 = base_len * CLAMP(buds[bi].vigor / float(count), 0.25f, 1.5f);
 				int allowed = 0;
 				for (int k = 0; k < count; k++) {
 					const Vector3 q = p0 + buds[bi].dir * (l0 * (k + 1));
-					const float reach = Vector2(q.x - root.x, q.z - root.z).length();
+					const float reach = off_axis(q);
 					// One internode of slack, so a new whorl at the tip can start its first shoot.
-					if (reach > cone * MAX(top - q.y, 0.0f) + l0) {
+					const float depth = MAX(top - q.y, 0.0f);
+					const float limit = outline ? _crown_reach(forked ? top - root.y : depth, top - root.y, p_year) : cone * depth;
+					if (reach > limit + l0) {
 						break;
 					}
 					allowed++;
@@ -2255,6 +2615,7 @@ void TreeGenerator::_grow_year(int p_year) {
 		// shoots stay short inside the crown instead of reaching out at full length.
 		const Node &from = nodes[bud.node];
 		const bool from_root = bud.node == 0;
+		const int from_level = from.stem_level; // `from` moves when the shoot's first internode is added.
 		const int order = (bud.terminal || bud.sprout || bud.fork || from_root) ? from.order : from.order + 1;
 		// Lateral extension (Wilson 2000; Kantola and Makela 2004): in excurrent conifers the
 		// branches lengthen far more slowly than the leader, which sets the narrow cone. Scaling the
@@ -2276,7 +2637,29 @@ void TreeGenerator::_grow_year(int p_year) {
 		const bool pole = bud.sprout || (bud.terminal && from.pole);
 		if (params[PARAM_LEADER_GROWTH] > 0.0f) { // Every shoot: a branch turned up to replace the leader obeys it too.
 			// A resprout's first few years only: then the poles grow on as limbs.
-			len = MIN(len, params[PARAM_LEADER_GROWTH] * (pole && p_year - last_cut_year <= 4 ? 2.0f : 1.0f) / float(count));
+			float most = params[PARAM_LEADER_GROWTH] * (pole && p_year - last_cut_year <= 4 ? 2.0f : 1.0f);
+			if (measured_light && order == 0 && forest_shade <= 0.0f && params[PARAM_NEEDLES] <= 0.5f) {
+				// An open-grown broadleaf's leader gives up its lead as the tree ages, the more so the less apical
+				// dominance its species keeps, and its limbs round the crown's top off (decurrent form; Oliver and Larson
+				// 1996). Held at the full rate it stood out over the crown as a bare pole.
+				const float keep = CLAMP((params[PARAM_APICAL_DOMINANCE_OLD] - 0.48f) / 0.1f, 0.0f, 1.0f);
+				most *= Math::lerp(1.0f, Math::lerp(0.6f, 1.0f, keep), CLAMP(float(p_year) / MAX(params[PARAM_MATURITY], 1.0f), 0.0f, 1.0f));
+			}
+			if (measured_light && order == 0 && params[PARAM_NEEDLES] <= 0.5f && top - root.y > 6.0f && from.end().y - side_top > params[PARAM_LEADER_GROWTH]) {
+				// Nor does it run on alone: more than a year's growth over the highest side shoot, it waits for them.
+				most *= 0.35f;
+			}
+			len = MIN(len, most / float(count));
+		}
+		if (tallest > 0.0f && bud.dir.y > 0.0f) {
+			// Height growth fades out towards the tallest tree measured on the stem its years allow (_crown_fit): in the
+			// upper half of that height the yearly rise falls with what is left of it.
+			const float left = 1.0f - MAX(float((from_root ? from.start.y : from.end().y) - root.y), 0.0f) / tallest;
+			const float rise = (params[PARAM_LEADER_GROWTH] > 0.0f ? params[PARAM_LEADER_GROWTH] : 1.0f) * CLAMP(2.0f * left, 0.02f, 1.0f);
+			len = MIN(len, rise / (MAX(float(bud.dir.y), 0.2f) * float(count)));
+		}
+		if (past) {
+			len *= 0.35f;
 		}
 		if (krummholz > 0.0f) {
 			// Dwarfed: short shoots on every axis under the snow (Holtmeier 2009), so the mat is
@@ -2395,7 +2778,7 @@ void TreeGenerator::_grow_year(int p_year) {
 			}
 			const int idx = _add_node(parent, pos, dir, len, order, p_year, main);
 			if (k == 0 && bud.fork) {
-				nodes[idx].stem_level = from.stem_level + 1;
+				nodes[idx].stem_level = from_level + 1;
 				nodes[idx].stem_born = p_year;
 			}
 			nodes[idx].pole = pole;
@@ -2460,11 +2843,32 @@ void TreeGenerator::_grow_year(int p_year) {
 		if (b.alive && (b.terminal || phyllotaxis != PHYLLOTAXIS_WHORLED)) {
 			Node &n = nodes[b.node];
 			n.leafy = !n.dead && !n.removed;
+			if (measured_light && b.terminal && params[PARAM_NEEDLES] > 0.5f && n.order > 0) {
+				// A branch held at the crown's outline goes on in short shoots of a few centimetres a year: its last
+				// leaf_years of needles stand on the outer metre or so of it, however old that wood is in this model.
+				// Larch bears one year of needles, on short shoots along its twigs.
+				const float outer = preset == PRESET_LARCH ? 0.5f : MIN(1.2f, 0.2f * float(leaf_years));
+				float back = n.length;
+				for (int q = n.parent; q > 0 && nodes[q].main >= 0 && nodes[q].order == n.order && back < outer; q = nodes[q].parent) {
+					nodes[q].leafy = !nodes[q].dead && !nodes[q].removed;
+					back += nodes[q].length;
+				}
+			}
 		}
 	}
 	if (p_year >= 2) {
 		_shed(p_year);
 	}
+	if (measured_light && params[PARAM_NEEDLES] <= 0.5f) {
+		for (Node &n : nodes) {
+			n.spur = _spur_lives(n, p_year);
+		}
+	}
+}
+
+// Short shoots with leaves on a broadleaf's older branches and its thin top (_mark_spurs), where the light still feeds them.
+bool TreeGenerator::_spur_lives(const Node &p_n, int p_year) const {
+	return !p_n.leafy && !p_n.dead && !p_n.removed && p_n.length > 0.0f && (p_n.order > 0 || p_n.radius <= 0.03f) && p_n.born > p_year - 30 && p_n.radius <= 0.12f && 1.0f - _shadow_at(p_n.end()) >= _crown_fit()->shade;
 }
 
 // The krummholz mat's top over a point (trees.md 5q, 5s): a low dome a few metres across (Marr
@@ -2515,15 +2919,17 @@ void TreeGenerator::_shed(int p_year) {
 	// the dome the upper limbs spread over them, and the crown lifts to sit on a clear bole of
 	// about half the tree's height by middle age, open-grown too.
 	float lift = 0.0f;
-	const float lift_share = _fork_rule().lift;
-	if (lift_share > 0.0f) {
+	const float fork_lift = _fork_rule().lift;
+	const bool open_lift = measured_light && _crown_base_share(10.0f, 10) > 0.0f;
+	if (fork_lift > 0.0f || open_lift) {
 		float top = nodes[0].start.y;
 		for (const Node &n : nodes) {
 			if (!n.removed) {
 				top = MAX(top, n.end().y);
 			}
 		}
-		lift = (top - nodes[0].start.y) * lift_share * Math::smoothstep(8.0f, 35.0f, float(p_year));
+		const float h = top - nodes[0].start.y;
+		lift = open_lift ? h * _crown_base_share(h, p_year) * Math::smoothstep(4.0f, 10.0f, h) * (1.0f - edge_open) : h * fork_lift * Math::smoothstep(8.0f, 35.0f, float(p_year));
 	}
 	LocalVector<Pair<int, float>> dead_stack;
 	for (int i = 1; i < int(nodes.size()); i++) {
@@ -2541,7 +2947,8 @@ void TreeGenerator::_shed(int p_year) {
 		const bool under_scrub = (scrub > 0.0f && nodes[n.parent].order == 0 && n.start.y - nodes[0].start.y < scrub) ||
 				(lift > 0.0f && nodes[n.parent].order == 0 && n.stem_level <= nodes[n.parent].stem_level && n.start.y - nodes[0].start.y < lift);
 		const float light = (n.light_main + n.light_lateral) / float(MAX(1, n.count));
-		if (light >= ratio && !under_scrub) {
+		// Under the measured light a branch lives while any bud on it does: each bud dies below its species' own light.
+		if ((measured_light ? n.light_main + n.light_lateral > 0.0f : light >= ratio) && !under_scrub) {
 			continue;
 		}
 		const bool keep = rng.randf() < params[PARAM_DEAD_BRANCH_KEEP];
@@ -2780,7 +3187,9 @@ void TreeGenerator::_grow_date_palm() {
 	// A clump's parent stands near upright, its side trunks leaning out only a little and curving up: steep opposed
 	// leans from one foot read as two palms placed into each other (docs, oasis hero 20 Nov).
 	const bool clump = !tended && int(params[PARAM_STEMS]) > 1;
-	const Vector3 lean0 = (up + Vector3(_rand(-1.0f, 1.0f), 0.0f, _rand(-1.0f, 1.0f)) * (tended ? 0.09f : (clump ? 0.12f : 0.28f))).normalized();
+	const float draw_1 = _rand(-1.0f, 1.0f);
+	const float draw_2 = _rand(-1.0f, 1.0f);
+	const Vector3 lean0 = (up + Vector3(draw_2, 0.0f, draw_1) * (tended ? 0.09f : (clump ? 0.12f : 0.28f))).normalized();
 	palm(root, lean0, trunk_h, trunk_r, alive, dead, frond_len);
 	// A wild clump: more trunks from old offshoots, leaning out; and young offshoots round the foot, each its own
 	// small crown (the grower's cut leaves only the stumps, not modelled).
@@ -2798,7 +3207,9 @@ void TreeGenerator::_grow_date_palm() {
 			// Each its own rooted foot a stride off the parent's, not one shared point: offshoots root round the mother
 			// 0.5-1.5 m out (Zaid and de Wet 2002), so a clump stands as separate trunks, not a sharp V from a single
 			// base (docs, oasis hero 20 Nov: read as two palms placed into each other).
-			palm(root + out * (trunk_r * _rand(3.5f, 5.0f)), (up + out * _rand(0.2f, 0.4f)).normalized(), th, trunk_r * 0.85f, int(alive * 0.8f), dead / 2, frond_len * 0.9f);
+			const float draw_3 = _rand(0.2f, 0.4f);
+			const float draw_4 = _rand(3.5f, 5.0f);
+			palm(root + out * (trunk_r * draw_4), (up + out * draw_3).normalized(), th, trunk_r * 0.85f, int(alive * 0.8f), dead / 2, frond_len * 0.9f);
 		}
 		const int offs = years > 8.0f ? int(params[PARAM_BASAL_SPROUTS] * _rand(2.0f, 9.0f)) : 0;
 		const float off0 = _rand(0.0f, float(Math::TAU));
@@ -2807,7 +3218,9 @@ void TreeGenerator::_grow_date_palm() {
 			const Vector3 out(Math::cos(a), 0.0f, Math::sin(a));
 			const float og = _rand(0.15f, 0.5f);
 			const float oth = og > 0.35f ? _rand(0.0f, 1.2f) : 0.0f;
-			palm(root + out * (trunk_r * _rand(1.3f, 2.2f)), (up + out * _rand(0.3f, 0.7f)).normalized(), oth, trunk_r * Math::lerp(0.45f, 0.75f, og), int(Math::lerp(10.0f, 24.0f, og)), 0, frond_len * Math::lerp(0.35f, 0.6f, og));
+			const float draw_5 = _rand(0.3f, 0.7f);
+			const float draw_6 = _rand(1.3f, 2.2f);
+			palm(root + out * (trunk_r * draw_6), (up + out * draw_5).normalized(), oth, trunk_r * Math::lerp(0.45f, 0.75f, og), int(Math::lerp(10.0f, 24.0f, og)), 0, frond_len * Math::lerp(0.35f, 0.6f, og));
 		}
 	}
 }
@@ -3529,47 +3942,9 @@ void TreeGenerator::_compute_radii() {
 // down whole. Cut, browsed, hedged, mat and old-growth trees keep their wood (their girth is their history; the
 // power law also overshoots past about 1 m: its beech bound at 40 m, 93 cm, is under Uholka's 140 cm giants).
 void TreeGenerator::_fit_trunk_allometry() {
-	struct HD {
-		Preset preset;
-		float a, alpha; // Height: ln h = a + alpha ln d, 5% quantile (Table 4).
-		float ca, calpha; // Crown radius: ln cr = ca + calpha ln d, 95% quantile (Table 2).
-	};
-	static const HD table[] = {
-		{ PRESET_OAK, -0.5239f, 0.7163f, -1.4370f, 0.8157f }, // Quercus robur, n 69.
-		{ PRESET_BEECH, -0.2154f, 0.8607f, 0.0111f, 0.4710f }, // Fagus sylvatica, n 640.
-		{ PRESET_BIRCH, 0.6952f, 0.5490f, -0.9688f, 0.6483f }, // Betula pendula, n 26.
-		{ PRESET_SCOTS_PINE, -0.3449f, 0.9326f, -1.0345f, 0.6381f }, // Pinus sylvestris, n 331.
-		{ PRESET_NORWAY_SPRUCE, -0.1753f, 0.9113f, -0.6713f, 0.5083f }, // Picea abies, n 6713.
-		{ PRESET_LIME, 1.7286f, 0.2029f, -0.3375f, 0.5728f }, // Tilia cordata, n 264.
-		{ PRESET_SYCAMORE_MAPLE, 0.9669f, 0.5858f, -0.4446f, 0.5339f }, // Acer pseudoplatanus, n 3248.
-		{ PRESET_HORSE_CHESTNUT, -0.1019f, 0.6281f, -0.5481f, 0.6011f }, // Aesculus hippocastanum, n 231.
-		{ PRESET_BLACK_ALDER, 0.0800f, 0.8645f, -0.8563f, 0.6507f }, // Alnus glutinosa, n 687.
-		{ PRESET_LARCH, 0.8585f, 0.6378f, -1.2919f, 0.7131f }, // Larix decidua, n 833.
-		{ PRESET_SILVER_FIR, 0.8278f, 0.6948f, -0.1366f, 0.4239f }, // Abies alba, n 534.
-		{ PRESET_ROWAN, 0.3818f, 0.7431f, -0.3534f, 0.4621f }, // Sorbus aucuparia, n 45.
-		{ PRESET_HORNBEAM, 0.5009f, 0.7246f, -0.1744f, 0.5470f }, // Carpinus betulus, n 9011.
-		// Hazel, a multi-stemmed shrub: the thickest stem's base diameter on the shrub's height, from Pajtik et al. 2025
-		// (Forest Ecosystems 13:100316, Table 2, 30 shrubs 1.5-7.9 m): woody mass on height (e^(-1.368 + 2.727 ln h),
-		// lambda 1.132) set equal to woody mass on the thickest stem's base diameter (e^(-6.674 + 2.442 ln d0) in mm,
-		// lambda 1.388) gives ln h = 0.1910 + 0.8955 ln d0 (cm), the mean shrub (6.9 cm at 6.8 m; measured 1.5-10.8 cm).
-		// Measured at the stem base, so at 1.3 m it bounds the stem from above. No crown bound: a shrub's crown rests
-		// on all its stems, not on the thickest.
-		{ PRESET_HAZEL, 0.1910f, 0.8955f, 0.0f, 0.0f },
-		// No measured fit for these: their genus's European species stands in (trees.md 8j lists the gap).
-		{ PRESET_RED_OAK, -0.5239f, 0.7163f, -1.4370f, 0.8157f },
-		{ PRESET_WHITE_OAK, -0.5239f, 0.7163f, -1.4370f, 0.8157f },
-		{ PRESET_KONARA_OAK, -0.5239f, 0.7163f, -1.4370f, 0.8157f },
-		{ PRESET_SAWTOOTH_OAK, -0.5239f, 0.7163f, -1.4370f, 0.8157f },
-		{ PRESET_AMERICAN_BEECH, -0.2154f, 0.8607f, 0.0111f, 0.4710f },
-	};
-	const HD *row = nullptr;
-	for (const HD &t : table) {
-		if (t.preset == preset) {
-			row = &t;
-		}
-	}
+	const CrownFit *row = _crown_fit();
 	const int count = int(nodes.size());
-	if (!row || count < 3 || !cut_heads.is_empty() || cut_height > 0.0f || krummholz > 0.0f || browse > 0.0f || grove_vase || veteran > 0.0f || stem_girth != 1.0f) {
+	if (!row || row->alpha <= 0.0f || count < 3 || !cut_heads.is_empty() || cut_height > 0.0f || krummholz > 0.0f || browse > 0.0f || grove_vase || veteran > 0.0f || stem_girth != 1.0f) {
 		return;
 	}
 	const float base = nodes[0].start.y;
@@ -5890,7 +6265,9 @@ Array TreeGenerator::_snow_cap_meshes(const LocalVector<CapSite> &p_sites) const
 			const float ph2 = r.randf() * float(Math::TAU);
 			const float a1 = 0.12f + 0.1f * r.randf();
 			const float a2 = 0.06f + 0.08f * r.randf();
-			const Vector2 crest(0.15f * (r.randf() - 0.5f), 0.3f * (r.randf() - 0.5f)); // Off-centre ridge.
+			const float draw_1 = r.randf();
+			const float draw_2 = r.randf();
+			const Vector2 crest(0.15f * (draw_2 - 0.5f), 0.3f * (draw_1 - 0.5f)); // Off-centre ridge.
 			auto place = [&](float p_u, float p_v, float p_h) {
 				const float uu = p_u * 0.5f * len;
 				verts.push_back(cs.center + cs.along * uu + side * (p_v * wid) + Vector3(0.0f, uu * cs.slope + p_h, 0.0f));
@@ -8194,7 +8571,9 @@ void TreeGenerator::_split_trunk() {
 	}
 	RandomPCG gr;
 	gr.seed(uint64_t(seed) * 0x9e3779b97f4a7c15ull + 0x6f6c6976u);
-	const float twist = (gr.randf() < 0.5f ? -1.0f : 1.0f) * Math::lerp(0.6f, 1.3f, gr.randf()); // Radians over a strand.
+	const float draw_1 = gr.randf();
+	const float draw_2 = gr.randf();
+	const float twist = (draw_1 < 0.5f ? -1.0f : 1.0f) * Math::lerp(0.6f, 1.3f, draw_2); // Radians over a strand.
 	// Strands stand apart round the hollow, a gap between them (the parted trunk of an old olive).
 	const float R = 1.3f * r_stem;
 	// The old stem and the root's other slots are rebuilt.
@@ -8717,8 +9096,15 @@ void TreeGenerator::_root_plate(Builder &r_bark) {
 		const float u = pr.randf();
 		const float sz = Math::lerp(0.03f, 0.22f, u * u * u) * (0.6f + 0.4f * R / 2.0f);
 		c.y = under(rho, c) + sz * Math::lerp(0.1f, 0.45f, pr.randf());
-		const Basis b = Basis(Vector3(pr.randf(), pr.randf(), pr.randf()).normalized(), pr.randf() * 3.0f);
-		const Vector3 sc(sz * Math::lerp(0.8f, 1.3f, pr.randf()), sz * Math::lerp(0.5f, 0.8f, pr.randf()), sz * Math::lerp(0.8f, 1.2f, pr.randf()));
+		const float draw_1 = pr.randf();
+		const float draw_2 = pr.randf();
+		const float draw_3 = pr.randf();
+		const float draw_4 = pr.randf();
+		const Basis b = Basis(Vector3(draw_4, draw_3, draw_2).normalized(), draw_1 * 3.0f);
+		const float draw_5 = pr.randf();
+		const float draw_6 = pr.randf();
+		const float draw_7 = pr.randf();
+		const Vector3 sc(sz * Math::lerp(0.8f, 1.3f, draw_7), sz * Math::lerp(0.5f, 0.8f, draw_6), sz * Math::lerp(0.8f, 1.2f, draw_5));
 		const float tone = 0.7f + 0.35f * pr.randf();
 		const Color stained = stone_c.lerp(mineral, Math::lerp(0.25f, 0.6f, pr.randf()));
 		lump(c, b, sc, 0.45f, Color(stained.r * tone, stained.g * tone, stained.b * tone), 1.8f, 6, 0.6f);
@@ -8734,8 +9120,15 @@ void TreeGenerator::_root_plate(Builder &r_bark) {
 		const float u = pr.randf();
 		const float sz = Math::lerp(0.05f, 0.24f, u * u) * (0.7f + 0.3f * R / 2.0f);
 		c.y = under(MIN(rho, 1.0f), c) + sz * 0.3f;
-		const Basis b = Basis(Vector3(pr.randf(), pr.randf(), pr.randf()).normalized(), pr.randf() * 3.0f);
-		const Vector3 sc(sz * Math::lerp(0.9f, 1.4f, pr.randf()), sz * Math::lerp(0.45f, 0.75f, pr.randf()), sz * Math::lerp(0.8f, 1.2f, pr.randf()));
+		const float draw_8 = pr.randf();
+		const float draw_9 = pr.randf();
+		const float draw_10 = pr.randf();
+		const float draw_11 = pr.randf();
+		const Basis b = Basis(Vector3(draw_11, draw_10, draw_9).normalized(), draw_8 * 3.0f);
+		const float draw_12 = pr.randf();
+		const float draw_13 = pr.randf();
+		const float draw_14 = pr.randf();
+		const Vector3 sc(sz * Math::lerp(0.9f, 1.4f, draw_14), sz * Math::lerp(0.45f, 0.75f, draw_13), sz * Math::lerp(0.8f, 1.2f, draw_12));
 		lump(c, b, sc, 0.6f, soil_colour(c, top(c) - c.y + 0.05f), 2.2f, 7);
 	}
 	// Crumbs: the soil of a torn face is crumb and small-block structure, not a smooth skin
@@ -8747,10 +9140,19 @@ void TreeGenerator::_root_plate(Builder &r_bark) {
 		const float rho = Math::lerp(0.1f, 1.0f, Math::sqrt(pr.randf()));
 		const Vector3 d(Math::cos(a), 0.0f, Math::sin(a));
 		Vector3 c = d * (rim_at(a) * rho);
-		const float sz = Math::lerp(0.012f, 0.045f, pr.randf() * pr.randf());
+		const float draw_15 = pr.randf();
+		const float draw_16 = pr.randf();
+		const float sz = Math::lerp(0.012f, 0.045f, draw_15 * draw_16);
 		c.y = under(rho, c) + sz * 0.35f;
-		const Basis b = Basis(Vector3(pr.randf(), pr.randf(), pr.randf()).normalized(), pr.randf() * 3.0f);
-		const Vector3 sc(sz * Math::lerp(0.8f, 1.3f, pr.randf()), sz * Math::lerp(0.6f, 0.9f, pr.randf()), sz * Math::lerp(0.8f, 1.2f, pr.randf()));
+		const float draw_17 = pr.randf();
+		const float draw_18 = pr.randf();
+		const float draw_19 = pr.randf();
+		const float draw_20 = pr.randf();
+		const Basis b = Basis(Vector3(draw_20, draw_19, draw_18).normalized(), draw_17 * 3.0f);
+		const float draw_21 = pr.randf();
+		const float draw_22 = pr.randf();
+		const float draw_23 = pr.randf();
+		const Vector3 sc(sz * Math::lerp(0.8f, 1.3f, draw_23), sz * Math::lerp(0.6f, 0.9f, draw_22), sz * Math::lerp(0.8f, 1.2f, draw_21));
 		lump(c, b, sc, 0.5f, soil_colour(c, top(c) - c.y + 0.03f * pr.randf()), 2.0f, 3);
 	}
 	// Leaf litter on the old surface: the forest floor the plate tore up is a mat of whole and broken
@@ -8782,7 +9184,9 @@ void TreeGenerator::_root_plate(Builder &r_bark) {
 			// Lying on the hummocks: tilted with the surface under it, and a little either way.
 			const float sx = (top(c + ax * 0.03f) - top(c - ax * 0.03f)) / 0.06f + 0.25f * (pr.randf() - 0.5f);
 			const float sz = (top(c + sd * 0.03f) - top(c - sd * 0.03f)) / 0.06f + 0.25f * (pr.randf() - 0.5f);
-			const float cup = wid * Math::lerp(0.1f, 0.45f, pr.randf()) * (pr.randf() < 0.7f ? 1.0f : -0.6f);
+			const float draw_24 = pr.randf();
+			const float draw_25 = pr.randf();
+			const float cup = wid * Math::lerp(0.1f, 0.45f, draw_24) * (draw_25 < 0.7f ? 1.0f : -0.6f);
 			const float age = pr.randf();
 			Color lc = Color(0.44f, 0.3f, 0.18f).srgb_to_linear().lerp(Color(0.2f, 0.14f, 0.09f).srgb_to_linear(), age);
 			lc = lc.lerp(Color(0.42f, 0.38f, 0.31f).srgb_to_linear(), pr.randf() < 0.12f ? 0.6f : 0.0f); // Bleached skeletons.
@@ -8923,7 +9327,9 @@ void TreeGenerator::_root_plate(Builder &r_bark) {
 		for (int sr = 0; sr < sides_n; sr++) {
 			const int at = 4 + int(pr.rand() % 6);
 			const Vector3 o = lp[at];
-			const float sa = Math::atan2(o.z, o.x) + (pr.randf() < 0.5f ? -1.0f : 1.0f) * Math::lerp(0.35f, 0.7f, pr.randf());
+			const float draw_26 = pr.randf();
+			const float draw_27 = pr.randf();
+			const float sa = Math::atan2(o.z, o.x) + (draw_26 < 0.5f ? -1.0f : 1.0f) * Math::lerp(0.35f, 0.7f, draw_27);
 			const float s0 = lr[at] * 0.55f;
 			LocalVector<Vector3> sp2;
 			LocalVector<float> sr2;
@@ -8965,7 +9371,10 @@ void TreeGenerator::_root_plate(Builder &r_bark) {
 			lp.push_back(at);
 			lr.push_back(r0 * Math::lerp(1.0f, 0.4f, f));
 			// Wiry and kinked: each piece turns off a little, and hangs as it goes.
-			head = (head + Vector3(pr.randf() - 0.5f, pr.randf() - 0.5f, pr.randf() - 0.5f) * 0.9f + Vector3(0, -0.15f, 0)).normalized();
+			const float draw_28 = pr.randf();
+			const float draw_29 = pr.randf();
+			const float draw_30 = pr.randf();
+			head = (head + Vector3(draw_30 - 0.5f, draw_29 - 0.5f, draw_28 - 0.5f) * 0.9f + Vector3(0, -0.15f, 0)).normalized();
 			at += head * (len / 6.0f);
 		}
 		root(lp, lr, false, 0, len * 0.5f);
@@ -8983,12 +9392,18 @@ void TreeGenerator::_root_plate(Builder &r_bark) {
 		const float u = pr.randf();
 		const float r0 = Math::lerp(0.008f, 0.04f, u * u) * (0.6f + 0.4f * tr / 0.3f);
 		const float len = Math::lerp(0.08f, 0.35f, pr.randf());
-		const Vector3 go = (Vector3(0, -1, 0) + d * Math::lerp(0.2f, 0.9f, pr.randf()) + Vector3(pr.randf() - 0.5f, 0.0f, pr.randf() - 0.5f) * 0.5f).normalized();
+		const float draw_31 = pr.randf();
+		const float draw_32 = pr.randf();
+		const float draw_33 = pr.randf();
+		const Vector3 go = (Vector3(0, -1, 0) + d * Math::lerp(0.2f, 0.9f, draw_33) + Vector3(draw_32 - 0.5f, 0.0f, draw_31 - 0.5f) * 0.5f).normalized();
 		lp.clear();
 		lr.clear();
 		for (int i = 0; i <= 3; i++) {
 			const float f = float(i) / 3.0f;
-			lp.push_back(o + go * (len * f) + Vector3(pr.randf() - 0.5f, pr.randf() - 0.5f, pr.randf() - 0.5f) * (0.02f * f));
+			const float draw_34 = pr.randf();
+			const float draw_35 = pr.randf();
+			const float draw_36 = pr.randf();
+			lp.push_back(o + go * (len * f) + Vector3(draw_36 - 0.5f, draw_35 - 0.5f, draw_34 - 0.5f) * (0.02f * f));
 			lr.push_back(r0 * Math::lerp(1.0f, 0.8f, f));
 		}
 		root(lp, lr, true);
@@ -9006,7 +9421,9 @@ void TreeGenerator::_root_plate(Builder &r_bark) {
 		const float y0 = under(0.0f, o) + 0.1f;
 		for (int i = 0; i <= 5; i++) {
 			const float f = float(i) / 5.0f;
-			lp.push_back(o + d * (0.12f * len * f) + Vector3(0, y0 - len * f, 0) + Vector3(pr.randf() - 0.5f, 0, pr.randf() - 0.5f) * (0.03f * f));
+			const float draw_37 = pr.randf();
+			const float draw_38 = pr.randf();
+			lp.push_back(o + d * (0.12f * len * f) + Vector3(0, y0 - len * f, 0) + Vector3(draw_38 - 0.5f, 0, draw_37 - 0.5f) * (0.03f * f));
 			lr.push_back(r0 * Math::lerp(1.0f, 0.45f, f));
 		}
 		root(lp, lr, true);
@@ -9101,7 +9518,9 @@ void TreeGenerator::_fracture(const Vector3 &p_end, const Vector3 &p_dir, float 
 	// short ones elsewhere; each a three-sided sliver tapering to a point, bent a little outwards.
 	const int count = 12 + int(sr.rand() % 9) + int(12.0f * green);
 	for (int q = 0; q < count; q++) {
-		const float a = (sr.randf() < 0.75f ? 0.0f : float(Math::PI)) + (sr.randf() - 0.5f) * 2.2f;
+		const float draw_1 = sr.randf();
+		const float draw_2 = sr.randf();
+		const float a = (draw_1 < 0.75f ? 0.0f : float(Math::PI)) + (draw_2 - 0.5f) * 2.2f;
 		const float pull = MAX(Math::cos(a), 0.0f);
 		const float rho = Math::lerp(0.5f, 0.92f, sr.randf());
 		const float len = p_r * Math::lerp(0.25f, 0.6f, sr.randf()) * (0.5f + (1.8f + 2.2f * green) * pull * pull);
@@ -9109,7 +9528,9 @@ void TreeGenerator::_fracture(const Vector3 &p_end, const Vector3 &p_dir, float 
 		const Vector3 radial = td * Math::cos(a) + sd * Math::sin(a);
 		const Vector3 tang = g.cross(radial);
 		const Vector3 base = p_end + radial * (p_r * rho) + g * (face_h(rho, a) * 0.6f);
-		const Vector3 dirs = (g + radial * Math::lerp(0.05f, 0.3f, sr.randf()) + tang * (sr.randf() - 0.5f) * 0.25f).normalized();
+		const float draw_3 = sr.randf();
+		const float draw_4 = sr.randf();
+		const Vector3 dirs = (g + radial * Math::lerp(0.05f, 0.3f, draw_4) + tang * (draw_3 - 0.5f) * 0.25f).normalized();
 		const int segs = 3;
 		const int s0 = w.verts.size();
 		for (int e = 0; e <= segs; e++) {
@@ -9253,7 +9674,9 @@ void TreeGenerator::_lightning_debris() {
 		};
 		if (rng.randf() < 0.6f) {
 			// A bark slab: a curled sheet as thick as the bark, arched over the ground or lying in its hollow.
-			const float len = Math::lerp(0.1f, 0.9f, rng.randf() * rng.randf());
+			const float draw_1 = rng.randf();
+			const float draw_2 = rng.randf();
+			const float len = Math::lerp(0.1f, 0.9f, draw_1 * draw_2);
 			const float wid = Math::lerp(0.03f, 0.14f, rng.randf());
 			const float th = MIN(0.004f + 0.02f * r0, 0.025f);
 			const float curl = 0.5f * MIN(1.0f, wid / MAX(r0, 0.05f)); // Half the arc (radians) it spanned: it flattens as it dries.
@@ -9307,7 +9730,9 @@ void TreeGenerator::_lightning_debris() {
 			}
 		} else {
 			// A splinter of sapwood: a three-sided sliver, wide across, thin, pointed at both ends.
-			const float len = Math::lerp(0.12f, 0.9f, rng.randf() * rng.randf());
+			const float draw_3 = rng.randf();
+			const float draw_4 = rng.randf();
+			const float len = Math::lerp(0.12f, 0.9f, draw_3 * draw_4);
 			const float wid = len * Math::lerp(0.015f, 0.05f, rng.randf());
 			Color sc = wood.lerp(heart, rng.randf() * 0.6f);
 			const float st = Math::lerp(0.75f, 1.05f, rng.randf());
@@ -9390,7 +9815,9 @@ void TreeGenerator::_nurse_seedlings(Builder &r_bark, Builder &r_leaves) {
 		side = side.length_squared() > 1e-6f ? side.normalized() : Vector3(0, 0, 1);
 		const Vector3 up = side.cross(along).normalized() * (side.cross(along).y >= 0.0f ? 1.0f : -1.0f);
 		// On the top, within about 50 degrees of it.
-		const float th = (nr.randf() - 0.5f) * 1.7f * Math::lerp(0.6f, 1.0f, nr.randf());
+		const float draw_1 = nr.randf();
+		const float draw_2 = nr.randf();
+		const float th = (draw_1 - 0.5f) * 1.7f * Math::lerp(0.6f, 1.0f, draw_2);
 		const Vector3 nrm = (up * Math::cos(th) + side * Math::sin(th)).normalized();
 		const Vector3 at = c + nrm * (g * 0.97f);
 		if (at.y - ground < 0.1f) {
@@ -9399,7 +9826,9 @@ void TreeGenerator::_nurse_seedlings(Builder &r_bark, Builder &r_leaves) {
 		// Heights: most a few centimetres, a long tail up to over a metre on old logs.
 		const float u = nr.randf();
 		const float h = Math::lerp(0.03f, 0.12f, nr.randf()) + u * u * u * u * Math::lerp(0.35f, 1.6f, older);
-		const Vector3 lean = Vector3(nr.randf() - 0.5f, 0.0f, nr.randf() - 0.5f) * 0.2f;
+		const float draw_3 = nr.randf();
+		const float draw_4 = nr.randf();
+		const Vector3 lean = Vector3(draw_4 - 0.5f, 0.0f, draw_3 - 0.5f) * 0.2f;
 		const float r = 0.0012f + 0.006f * h;
 		LocalVector<Vector3> sp;
 		LocalVector<float> sr;
@@ -9610,17 +10039,30 @@ void TreeGenerator::_flood_wrack() {
 		for (int q = 0; q < count; q++) {
 			// Lying across the limb along the flow, draped: both ends a little lower.
 			const float len = Math::lerp(0.12f, 0.5f, wr.randf());
-			const Vector3 dir = Vector3(1.0f, Math::lerp(-0.25f, 0.1f, wr.randf()), Math::lerp(-0.45f, 0.45f, wr.randf())).normalized();
-			const Vector3 mid = c + Vector3(Math::lerp(-0.08f, 0.04f, wr.randf()), wr.randf() * 0.03f, Math::lerp(-0.04f, 0.04f, wr.randf()));
-			stick(mid - dir * (len * 0.55f) - Vector3(0, len * 0.12f, 0), mid + dir * (len * 0.45f) - Vector3(0, len * 0.1f, 0), Math::lerp(0.002f, 0.006f, wr.randf()), jitter(twig), false);
+			const float draw_1 = wr.randf();
+			const float draw_2 = wr.randf();
+			const Vector3 dir = Vector3(1.0f, Math::lerp(-0.25f, 0.1f, draw_2), Math::lerp(-0.45f, 0.45f, draw_1)).normalized();
+			const float draw_3 = wr.randf();
+			const float draw_4 = wr.randf();
+			const float draw_5 = wr.randf();
+			const Vector3 mid = c + Vector3(Math::lerp(-0.08f, 0.04f, draw_5), draw_4 * 0.03f, Math::lerp(-0.04f, 0.04f, draw_3));
+			const Color draw_6 = jitter(twig);
+			const float draw_7 = wr.randf();
+			stick(mid - dir * (len * 0.55f) - Vector3(0, len * 0.12f, 0), mid + dir * (len * 0.45f) - Vector3(0, len * 0.1f, 0), Math::lerp(0.002f, 0.006f, draw_7), draw_6, false);
 		}
 		const int blades = 8 + int(wr.rand() % 14);
 		for (int q = 0; q < blades; q++) {
 			// Grass and reed blades hanging from the bundle, combed downstream.
-			const Vector3 top = c + Vector3(Math::lerp(-0.12f, 0.08f, wr.randf()), 0.01f, Math::lerp(-0.05f, 0.05f, wr.randf()));
+			const float draw_8 = wr.randf();
+			const float draw_9 = wr.randf();
+			const Vector3 top = c + Vector3(Math::lerp(-0.12f, 0.08f, draw_9), 0.01f, Math::lerp(-0.05f, 0.05f, draw_8));
 			const float len = Math::lerp(0.08f, 0.3f, wr.randf());
-			const Vector3 hang = Vector3(Math::lerp(0.2f, 0.6f, wr.randf()), -1.0f, Math::lerp(-0.2f, 0.2f, wr.randf())).normalized();
-			stick(top, top + hang * len, Math::lerp(0.002f, 0.004f, wr.randf()), jitter(straw), true);
+			const float draw_10 = wr.randf();
+			const float draw_11 = wr.randf();
+			const Vector3 hang = Vector3(Math::lerp(0.2f, 0.6f, draw_11), -1.0f, Math::lerp(-0.2f, 0.2f, draw_10)).normalized();
+			const Color draw_12 = jitter(straw);
+			const float draw_13 = wr.randf();
+			stick(top, top + hang * len, Math::lerp(0.002f, 0.004f, draw_13), draw_12, true);
 		}
 		bundles++;
 	}
@@ -9651,7 +10093,9 @@ void TreeGenerator::_flood_wrack() {
 				const Vector3 tang = Vector3(0, 1, 0).cross(out) * (Math::sin(a) > 0.0f ? -1.0f : 1.0f);
 				const float len = Math::lerp(0.08f, 0.25f, wr.randf());
 				const Vector3 dir = (Vector3(0, -1.0f, 0) + tang * Math::lerp(0.2f, 0.9f, wr.randf())).normalized();
-				stick(top, top + dir * len + out * 0.01f, Math::lerp(0.002f, 0.004f, wr.randf()), jitter(straw), true);
+				const Color draw_14 = jitter(straw);
+				const float draw_15 = wr.randf();
+				stick(top, top + dir * len + out * 0.01f, Math::lerp(0.002f, 0.004f, draw_15), draw_14, true);
 			}
 		}
 	}
@@ -9675,13 +10119,24 @@ void TreeGenerator::_flood_wrack() {
 		// Pressed against the stem across the current, curving round it a little.
 		const float side = Math::lerp(-1.0f, 1.0f, wr.randf());
 		const Vector3 c = foot + Vector3(-(r0 * 1.15f + Math::lerp(0.0f, 0.12f, wr.randf()) + 0.06f * (1.0f - hh / MAX(top, 0.01f))), hh + 0.01f, side * r0 * 0.5f);
-		const Vector3 dir = Vector3(Math::lerp(-0.25f, 0.25f, wr.randf()), Math::lerp(-0.05f, 0.05f, wr.randf()), 1.0f).normalized();
-		stick(c - dir * len * 0.5f, c + dir * len * 0.5f, Math::lerp(0.004f, 0.015f, wr.randf()), jitter(twig), false);
+		const float draw_16 = wr.randf();
+		const float draw_17 = wr.randf();
+		const Vector3 dir = Vector3(Math::lerp(-0.25f, 0.25f, draw_17), Math::lerp(-0.05f, 0.05f, draw_16), 1.0f).normalized();
+		const Color draw_18 = jitter(twig);
+		const float draw_19 = wr.randf();
+		stick(c - dir * len * 0.5f, c + dir * len * 0.5f, Math::lerp(0.004f, 0.015f, draw_19), draw_18, false);
 	}
 	for (int q = 0; q < count; q++) {
-		const Vector3 c = foot + Vector3(-(r0 * 1.1f + wr.randf() * 0.1f), top * wr.randf(), Math::lerp(-1.0f, 1.0f, wr.randf()) * r0 * 0.7f);
-		const Vector3 dir = Vector3(Math::lerp(-0.3f, 0.3f, wr.randf()), Math::lerp(-0.4f, 0.2f, wr.randf()), 1.0f).normalized();
-		stick(c, c + dir * Math::lerp(0.1f, 0.3f, wr.randf()), 0.003f, jitter(straw), true);
+		const float draw_20 = wr.randf();
+		const float draw_21 = wr.randf();
+		const float draw_22 = wr.randf();
+		const Vector3 c = foot + Vector3(-(r0 * 1.1f + draw_22 * 0.1f), top * draw_21, Math::lerp(-1.0f, 1.0f, draw_20) * r0 * 0.7f);
+		const float draw_23 = wr.randf();
+		const float draw_24 = wr.randf();
+		const Vector3 dir = Vector3(Math::lerp(-0.3f, 0.3f, draw_24), Math::lerp(-0.4f, 0.2f, draw_23), 1.0f).normalized();
+		const Color draw_25 = jitter(straw);
+		const float draw_26 = wr.randf();
+		stick(c, c + dir * Math::lerp(0.1f, 0.3f, draw_26), 0.003f, draw_25, true);
 	}
 }
 
@@ -10947,7 +11402,10 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_uni
 				for (int k = 0; k < first; k++) {
 					// Every way round the limb: the ball hangs below it as much as it stands above (the young shoots
 					// turn up a little, the old stems bow under their own weight).
-					Vector3 d = Vector3(cr.randf() - 0.5f, cr.randf() * 1.2f - 0.5f, cr.randf() - 0.5f).normalized();
+					const float draw_1 = cr.randf();
+					const float draw_2 = cr.randf();
+					const float draw_3 = cr.randf();
+					Vector3 d = Vector3(draw_3 - 0.5f, draw_2 * 1.2f - 0.5f, draw_1 - 0.5f).normalized();
 					stack.push_back({ at, d, 0, cr.randf() * float(Math::TAU) });
 				}
 				float reach = 0.0f;
@@ -11046,8 +11504,13 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_uni
 				// The infection's swelling: a lumpy gall of a few overlapping knobs, not one ball.
 				const int knobs = 3 + int(cr.randf() * 4.0f);
 				for (int q = 0; q < knobs; q++) {
-					const Vector3 o = Vector3(cr.randf() - 0.5f, cr.randf() - 0.3f, cr.randf() - 0.5f) * (hn.radius * 2.0f);
-					ball(at + o, hn.radius * Math::lerp(0.7f, 1.3f, cr.randf()), knob_c * Math::lerp(0.75f, 1.0f, cr.randf()));
+					const float draw_4 = cr.randf();
+					const float draw_5 = cr.randf();
+					const float draw_6 = cr.randf();
+					const Vector3 o = Vector3(draw_6 - 0.5f, draw_5 - 0.3f, draw_4 - 0.5f) * (hn.radius * 2.0f);
+					const float draw_7 = cr.randf();
+					const float draw_8 = cr.randf();
+					ball(at + o, hn.radius * Math::lerp(0.7f, 1.3f, draw_8), knob_c * Math::lerp(0.75f, 1.0f, draw_7));
 				}
 				// Then the broom, modelled (Taphrina betulina; Spanos and Woodward 1994): from the gall
 				// many shoots, each a run of short internodes kinked at every bud, branching again
@@ -11062,7 +11525,10 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_uni
 				LocalVector<Shoot> stack;
 				const int primaries = 16 + int(cr.randf() * 18.0f);
 				for (int q = 0; q < primaries; q++) {
-					const Vector3 d = (out * 0.4f + Vector3(0, 0.6f, 0) + Vector3(cr.randf() - 0.5f, cr.randf() - 0.4f, cr.randf() - 0.5f) * 1.8f).normalized();
+					const float draw_9 = cr.randf();
+					const float draw_10 = cr.randf();
+					const float draw_11 = cr.randf();
+					const Vector3 d = (out * 0.4f + Vector3(0, 0.6f, 0) + Vector3(draw_11 - 0.5f, draw_10 - 0.4f, draw_9 - 0.5f) * 1.8f).normalized();
 					stack.push_back({ at + d * (hn.radius * 1.1f), d, Math::lerp(0.0022f, 0.0032f, cr.randf()), 0 });
 				}
 				float reach = 0.0f;
@@ -11114,7 +11580,9 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_uni
 					seats.push_back(i);
 				}
 			}
-			const int brooms = MIN(int(seats.size()), 1 + int(cr.randf() * cr.randf() * 5.0f * MIN(witches_brooms, 2.0f)));
+			const float draw_12 = cr.randf();
+			const float draw_13 = cr.randf();
+			const int brooms = MIN(int(seats.size()), 1 + int(draw_12 * draw_13 * 5.0f * MIN(witches_brooms, 2.0f)));
 			const bool in_needle = in_days(140.0f, 285.0f); // Out in June, yellow through summer, shed in October.
 			const Color shoot_c = lin(0.5f, 0.42f, 0.28f);
 			const Color needle0 = lin(0.5f, 0.58f, 0.22f), needle1 = lin(0.66f, 0.7f, 0.3f);
@@ -11133,7 +11601,9 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_uni
 				const float sw = hn.radius * Math::lerp(1.35f, 1.7f, cr.randf());
 				spindle(at, hn.dir, MIN(0.15f, sw * 3.0f), hn.radius, sw, swell_c);
 				// The broom's age sets its height: 0.3-1.5 m.
-				const float size = Math::lerp(0.3f, 1.5f, cr.randf() * cr.randf());
+				const float draw_14 = cr.randf();
+				const float draw_15 = cr.randf();
+				const float size = Math::lerp(0.3f, 1.5f, draw_14 * draw_15);
 				struct Shoot {
 					Vector3 p, d;
 					float r, len;
@@ -11144,7 +11614,9 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_uni
 				for (int q = 0; q < primaries; q++) {
 					// From the swelling's top, splaying a little: a broom stands up off the limb.
 					const float t = (cr.randf() - 0.5f) * 2.0f;
-					const Vector3 d = (Vector3(0, 1, 0) + Vector3(cr.randf() - 0.5f, 0.0f, cr.randf() - 0.5f) * 1.2f).normalized();
+					const float draw_16 = cr.randf();
+					const float draw_17 = cr.randf();
+					const Vector3 d = (Vector3(0, 1, 0) + Vector3(draw_17 - 0.5f, 0.0f, draw_16 - 0.5f) * 1.2f).normalized();
 					stack.push_back({ at + hn.dir * (t * sw * 1.5f) + Vector3(0, sw * 0.7f, 0), d, Math::lerp(0.004f, 0.007f, cr.randf()) * MIN(1.0f, 0.4f + size), size * Math::lerp(0.35f, 0.6f, cr.randf()), 0 });
 				}
 				float reach = 0.0f;
@@ -12179,7 +12651,9 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_uni
 		switch (kind) {
 			case CONE_PINE: {
 				// One to three, ovoid, 4-7 cm, bent back on the shoot; grey-tipped scales.
-				const int k = 1 + int(cr.randf() * cr.randf() * 3.0f);
+				const float draw_18 = cr.randf();
+				const float draw_19 = cr.randf();
+				const int k = 1 + int(draw_18 * draw_19 * 3.0f);
 				for (int q = 0; q < k; q++) {
 					const Vector3 ax = (d * 0.2f + Vector3(0, -1, 0) + sd.rotated(d, q * 2.1f) * 0.6f).normalized();
 					const float len = Math::lerp(0.04f, 0.065f, cr.randf());
@@ -12371,7 +12845,9 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_uni
 				LocalVector<Vector3> subs;
 				const int nsub = ash ? 3 + int(cr.randf() * 3.0f) : 1;
 				for (int q = 0; q < nsub; q++) {
-					const Vector3 sd2 = (Vector3(0, -1, 0) + Vector3(cr.randf() - 0.5f, 0.0f, cr.randf() - 0.5f) * 1.4f).normalized();
+					const float draw_20 = cr.randf();
+					const float draw_21 = cr.randf();
+					const Vector3 sd2 = (Vector3(0, -1, 0) + Vector3(draw_21 - 0.5f, 0.0f, draw_20 - 0.5f) * 1.4f).normalized();
 					const Vector3 e = ash ? hub + sd2 * Math::lerp(0.015f, 0.035f, cr.randf()) : hub;
 					stalk(hub, e, 0.0009f, stalk_c);
 					subs.push_back(e);
@@ -12379,11 +12855,15 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_uni
 				for (int q = 0; q < k; q++) {
 					const Vector3 sub = subs[q % subs.size()];
 					const Vector3 from = ash ? hub.lerp(sub, Math::lerp(0.3f, 1.0f, cr.randf())) : hub;
-					const Vector3 kd = (Vector3(0, -1, 0) + Vector3(cr.randf() - 0.5f, 0.0f, cr.randf() - 0.5f) * 0.9f).normalized();
+					const float draw_22 = cr.randf();
+					const float draw_23 = cr.randf();
+					const Vector3 kd = (Vector3(0, -1, 0) + Vector3(draw_23 - 0.5f, 0.0f, draw_22 - 0.5f) * 0.9f).normalized();
 					const Vector3 st = from + kd * Math::lerp(0.006f, 0.015f, cr.randf());
 					stalk(from, st, 0.0006f, stalk_c);
 					if (ash) {
-						blade(st, kd, perp(kd).rotated(kd, cr.randf() * 3.0f), 0.035f, 0.008f, key_prof, Math::lerp(0.5f, 1.2f, cr.randf()), 0.05f, c0 * 0.8f, c1);
+						const float draw_24 = cr.randf();
+						const float draw_25 = cr.randf();
+						blade(st, kd, perp(kd).rotated(kd, draw_25 * 3.0f), 0.035f, 0.008f, key_prof, Math::lerp(0.5f, 1.2f, draw_24), 0.05f, c0 * 0.8f, c1);
 						// The seed: a slim swelling down the key's first third, darker.
 						LocalVector<Vector3> sp;
 						LocalVector<float> sr;
@@ -12566,7 +13046,10 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_uni
 						const Vector3 sb = base + ax * (0.004f + L * 0.4f * tt) + rd * (r0 * Math::lerp(0.5f, 1.12f, Math::sqrt(tt)));
 						const Vector3 tip = sb + (rd * 0.8f - ax * 0.4f).normalized() * (L * 0.18f);
 						const Vector3 w = ax.cross(rd).normalized() * (L * 0.03f);
-						tri(vert(sb - w, Vector2(), cup_c), vert(tip, Vector2(), cup_c * 0.7f), vert(sb + w, Vector2(), cup_c));
+						const int s2 = vert(sb + w, Vector2(), cup_c);
+						const int s1 = vert(tip, Vector2(), cup_c * 0.7f);
+						const int s0 = vert(sb - w, Vector2(), cup_c);
+						tri(s0, s1, s2);
 					}
 					stalk(n.start + d * (n.length * 0.5f), base, 0.0012f, cup_c);
 				}
@@ -12581,7 +13064,10 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_uni
 				const Color stalk_c = lin(0.42f, 0.2f, 0.12f);
 				stalk(n.start + d * (n.length * 0.5f), hub, 0.0008f, stalk_c);
 				for (int q = 0; q < k; q++) {
-					const Vector3 o = Vector3(cr.randf() - 0.5f, (cr.randf() - 0.8f) * 0.8f, cr.randf() - 0.5f) * 0.03f;
+					const float draw_26 = cr.randf();
+					const float draw_27 = cr.randf();
+					const float draw_28 = cr.randf();
+					const Vector3 o = Vector3(draw_28 - 0.5f, (draw_27 - 0.8f) * 0.8f, draw_26 - 0.5f) * 0.03f;
 					const float rb = 0.0022f * Math::lerp(0.85f, 1.15f, cr.randf());
 					const Vector3 bc = hub + o;
 					const Vector3 away = o.length_squared() > 1e-10f ? o.normalized() : Vector3(0, -1, 0);
@@ -12661,9 +13147,13 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_uni
 					} else if (cherry) {
 						// Two umbels a spur (its tip and a bud below), round it on stalks 3-5 cm.
 						const Vector3 root = q % 2 == 0 ? at : n.start + n.dir * (n.length * 0.55f);
-						fc = root + sd.rotated(d, q * 2.4f + cr.randf()) * Math::lerp(0.025f, 0.045f, cr.randf()) + d * 0.01f - Vector3(0, 0.01f, 0);
+						const float draw_29 = cr.randf();
+						const float draw_30 = cr.randf();
+						fc = root + sd.rotated(d, q * 2.4f + draw_30) * Math::lerp(0.025f, 0.045f, draw_29) + d * 0.01f - Vector3(0, 0.01f, 0);
 					} else {
-						fc = n.start + n.dir * (n.length * Math::lerp(0.2f, 1.0f, cr.randf())) + sd.rotated(d, cr.randf() * float(Math::TAU)) * 0.006f;
+						const float draw_31 = cr.randf();
+						const float draw_32 = cr.randf();
+						fc = n.start + n.dir * (n.length * Math::lerp(0.2f, 1.0f, draw_32)) + sd.rotated(d, draw_31 * float(Math::TAU)) * 0.006f;
 					}
 					// Facing out from the shoot and up toward the light.
 					const Vector3 face = (sd.rotated(d, cr.randf() * float(Math::TAU)) * 0.7f + Vector3(0, 0.5f, 0) + d * 0.4f).normalized();
@@ -12730,7 +13220,9 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_uni
 					const Vector3 out = sd.rotated(d, cr.randf() * float(Math::TAU));
 					const float nr = Math::lerp(0.004f, 0.0055f, cr.randf());
 					const Vector3 fc = on + out * (nr * 1.6f) + Vector3(0, -nr * 0.4f, 0);
-					const Color bc = fresh.lerp(dry, CLAMP(fade + 0.25f * (cr.randf() - 0.5f), 0.0f, 1.0f)) * Math::lerp(0.85f, 1.1f, cr.randf());
+					const float draw_33 = cr.randf();
+					const float draw_34 = cr.randf();
+					const Color bc = fresh.lerp(dry, CLAMP(fade + 0.25f * (draw_34 - 0.5f), 0.0f, 1.0f)) * Math::lerp(0.85f, 1.1f, draw_33);
 					stalk(on, fc, 0.0006f, lin(0.4f, 0.38f, 0.28f));
 					// The nut, stretched along its axis.
 					const Vector3 ax = (out * 0.5f + d * 0.5f).normalized();
@@ -12744,7 +13236,10 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_uni
 							for (int j = 0; j < 3; j++) {
 								const float lat = Math::lerp(-1.0f, 1.0f, (j + 0.5f) / 3.0f) * 0.85f;
 								const Vector3 radial = (u1 * Math::cos(az) + u2 * Math::sin(az)) * Math::sqrt(MAX(1.0f - lat * lat, 0.05f)) + ax * lat;
-								const Vector3 jit = Vector3(cr.randf() - 0.5f, cr.randf() - 0.5f, cr.randf() - 0.5f) * 0.35f;
+								const float draw_35 = cr.randf();
+								const float draw_36 = cr.randf();
+								const float draw_37 = cr.randf();
+								const Vector3 jit = Vector3(draw_37 - 0.5f, draw_36 - 0.5f, draw_35 - 0.5f) * 0.35f;
 								const Vector3 bd = (radial + jit).normalized();
 								const Vector3 b0 = fc + radial * (nr * 0.8f);
 								const Vector3 w = perp(bd) * 0.00035f;
@@ -12776,7 +13271,10 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_uni
 					stalk(at, hub, 0.0013f, stalk_c);
 				}
 				for (int q = 0; q < k; q++) {
-					const Vector3 o = Vector3(cr.randf() - 0.5f, (cr.randf() - 0.8f) * 0.6f, cr.randf() - 0.5f) * (2.0f * spread);
+					const float draw_38 = cr.randf();
+					const float draw_39 = cr.randf();
+					const float draw_40 = cr.randf();
+					const Vector3 o = Vector3(draw_40 - 0.5f, (draw_39 - 0.8f) * 0.6f, draw_38 - 0.5f) * (2.0f * spread);
 					const float rb = br * Math::lerp(0.85f, 1.15f, cr.randf());
 					const Vector3 bc = hub + o;
 					const Vector3 away = o.length_squared() > 1e-10f ? o.normalized() : Vector3(0, -1, 0);
@@ -12948,7 +13446,9 @@ void TreeGenerator::_grow_fungi(const Builder &p_bark, Builder &r_fungi) {
 			// The foot: within the cluster's patch on the wood, a little inside it.
 			// Feet close together (the tuft grows from one point of the mycelium), stalks fanning out.
 			const float fan_a = (fr.randf() - 0.5f) * 2.4f;
-			const Vector3 foot = p_at + side * ((fr.randf() - 0.5f) * p_width * 0.35f) + lift * ((fr.randf() - 0.5f) * p_width * 0.2f) - p_normal * (rs * 1.5f);
+			const float draw_1 = fr.randf();
+			const float draw_2 = fr.randf();
+			const Vector3 foot = p_at + side * ((draw_2 - 0.5f) * p_width * 0.35f) + lift * ((draw_1 - 0.5f) * p_width * 0.2f) - p_normal * (rs * 1.5f);
 			// The stalk leaves the wood outwards and turns up (quadratic Bezier).
 			const Vector3 lean = (side * (fr.randf() - 0.5f) * 0.6f + lift * 0.1f).normalized() * 0.0f;
 			const Vector3 p1 = foot + (p_normal * 0.8f + side * Math::sin(fan_a) + lift * 0.2f).normalized() * (stalk_len * 0.5f) + lean;
@@ -13353,13 +13853,19 @@ void TreeGenerator::_grow_fungi(const Builder &p_bark, Builder &r_fungi) {
 					const float len = Math::lerp(0.05f, 0.16f, fr.randf());
 					for (int sidx = 0; sidx < strands; sidx++) {
 						LocalVector<Vector3> pts;
-						Vector3 p = base + side * ((fr.randf() - 0.5f) * 0.02f) + nd.dir * ((fr.randf() - 0.5f) * 0.03f);
-						Vector3 d = (side * (fr.randf() - 0.5f) * 1.6f + nd.dir * (fr.randf() - 0.5f) * 1.0f - up * 0.6f).normalized();
+						const float draw_3 = fr.randf();
+						const float draw_4 = fr.randf();
+						Vector3 p = base + side * ((draw_4 - 0.5f) * 0.02f) + nd.dir * ((draw_3 - 0.5f) * 0.03f);
+						const float draw_5 = fr.randf();
+						const float draw_6 = fr.randf();
+						Vector3 d = (side * (draw_6 - 0.5f) * 1.6f + nd.dir * (draw_5 - 0.5f) * 1.0f - up * 0.6f).normalized();
 						const float sl = len * Math::lerp(0.5f, 1.0f, fr.randf());
 						const int segs = 8;
 						pts.push_back(p);
 						for (int q = 0; q < segs; q++) {
-							d = (d - up * 0.3f + Vector3(fr.randf() - 0.5f, 0.0f, fr.randf() - 0.5f) * 0.25f).normalized();
+							const float draw_7 = fr.randf();
+							const float draw_8 = fr.randf();
+							d = (d - up * 0.3f + Vector3(draw_8 - 0.5f, 0.0f, draw_7 - 0.5f) * 0.25f).normalized();
 							p += d * (sl / segs);
 							pts.push_back(p);
 							if (q == 2 || q == 4) {
@@ -13380,7 +13886,10 @@ void TreeGenerator::_grow_fungi(const Builder &p_bark, Builder &r_fungi) {
 						for (uint32_t q = 1; q + 1 < pts.size(); q++) {
 							if (fr.randf() < 0.35f) {
 								const Vector3 t = (pts[q + 1] - pts[q - 1]).normalized();
-								Vector3 o = t.cross(Vector3(fr.randf() - 0.5f, fr.randf() - 0.5f, fr.randf() - 0.5f));
+								const float draw_9 = fr.randf();
+								const float draw_10 = fr.randf();
+								const float draw_11 = fr.randf();
+								Vector3 o = t.cross(Vector3(draw_11 - 0.5f, draw_10 - 0.5f, draw_9 - 0.5f));
 								if (o.length_squared() < 1e-6f) {
 									continue;
 								}
@@ -13406,7 +13915,9 @@ void TreeGenerator::_grow_fungi(const Builder &p_bark, Builder &r_fungi) {
 					const int lobes = 5 + int(fr.rand() % 5);
 					const int max_depth = 2 + int(fr.rand() % 2);
 					for (int sidx = 0; sidx < lobes; sidx++) {
-						const Vector3 d = (up * 0.7f + side * (fr.randf() - 0.5f) * 1.8f + nd.dir * (fr.randf() - 0.5f) * 1.0f).normalized();
+						const float draw_12 = fr.randf();
+						const float draw_13 = fr.randf();
+						const Vector3 d = (up * 0.7f + side * (draw_13 - 0.5f) * 1.8f + nd.dir * (draw_12 - 0.5f) * 1.0f).normalized();
 						stack.push_back({ base + nd.dir * ((fr.randf() - 0.5f) * 0.02f), d, Math::lerp(0.009f, 0.018f, fr.randf()), Math::lerp(0.004f, 0.006f, fr.randf()), 0 });
 					}
 					while (!stack.is_empty()) {
@@ -14062,7 +14573,9 @@ void TreeGenerator::_plan_wounds() {
 		w.s0 = 0.0f;
 		w.s1 = len * Math::lerp(0.7f, 0.95f, cr.randf());
 		w.az0 = -cliff_dead_az;
-		w.twist = (cr.randf() < 0.5f ? -1.0f : 1.0f) * float(Math::TAU) / Math::lerp(6.0f, 14.0f, cr.randf());
+		const float draw_1 = cr.randf();
+		const float draw_2 = cr.randf();
+		w.twist = (draw_1 < 0.5f ? -1.0f : 1.0f) * float(Math::TAU) / Math::lerp(6.0f, 14.0f, draw_2);
 		w.half_w = MIN(cliff_dead * 0.6f, 1.2f) * MAX(nodes[ms].radius, 0.03f);
 		w.age = Math::lerp(30.0f, 120.0f, cr.randf());
 		w.salt = cr.rand();
@@ -14101,9 +14614,15 @@ void TreeGenerator::_plan_wounds() {
 	RandomPCG rng;
 	rng.seed(uint64_t(seed) * 2654435761u + 0x776f756eu);
 	auto chance = [&](float p_base) { return rng.randf() < MIN(1.0f, p_base * bark_wounds); };
-	auto age = [&](float p_lo, float p_hi) { return Math::lerp(p_lo, p_hi, rng.randf() * rng.randf()); };
+	auto age = [&](float p_lo, float p_hi) {
+		const float draw_a = rng.randf();
+		const float draw_b = rng.randf();
+		return Math::lerp(p_lo, p_hi, draw_a * draw_b);
+	};
 	// The grain's spiral: a turn every 8-25 m, either hand.
-	const float twist = (rng.randf() < 0.5f ? -1.0f : 1.0f) * float(Math::TAU) / Math::lerp(8.0f, 25.0f, rng.randf());
+	const float draw_5 = rng.randf();
+	const float draw_6 = rng.randf();
+	const float twist = (draw_5 < 0.5f ? -1.0f : 1.0f) * float(Math::TAU) / Math::lerp(8.0f, 25.0f, draw_6);
 
 	// Lightning strikes the tallest trees of a stand most, oaks and conifers above all (Taylor
 	// 1974; Minko 1975). A scar from high in the crown to the foot, a few centimetres to a hand
@@ -15072,7 +15591,9 @@ void TreeGenerator::_grow_beetle_signs(Builder &p_bark, Builder &r_parts) {
 	for (int k = 0; k < beads; k++) {
 		Vector3 c, out;
 		int nd;
-		if (!place(Math::lerp(0.6f, top, br.randf()), Math::lerp(-float(Math::PI), float(Math::PI), br.randf()), c, out, nd)) {
+		const float draw_1 = br.randf();
+		const float draw_2 = br.randf();
+		if (!place(Math::lerp(0.6f, top, draw_2), Math::lerp(-float(Math::PI), float(Math::PI), draw_1), c, out, nd)) {
 			continue;
 		}
 		r_parts.bone = nd < int(node_bone.size()) ? node_bone[nd] : 0;
@@ -15117,14 +15638,19 @@ void TreeGenerator::_grow_beetle_signs(Builder &p_bark, Builder &r_parts) {
 	// the sign foresters look for first (Wermelinger 2004).
 	const int patches = int(Math::lerp(18.0f, 30.0f, br.randf()) * (1.0f - 0.6f * dry));
 	for (int k = 0; k < patches; k++) {
-		const float ph = Math::lerp(0.3f, 3.0f, br.randf() * br.randf());
+		const float draw_3 = br.randf();
+		const float draw_4 = br.randf();
+		const float ph = Math::lerp(0.3f, 3.0f, draw_3 * draw_4);
 		const float paz = Math::lerp(-float(Math::PI), float(Math::PI), br.randf());
 		const int crumbs = 12 + int(br.randf() * 20.0f);
 		for (int g = 0; g < crumbs; g++) {
 			Vector3 c, out;
 			int nd;
 			// A patch spreads round and down the stem (dust trickles down from the hole).
-			if (!place(MAX(ph - 0.25f * br.randf() + 0.04f * (br.randf() - 0.5f), 0.05f), paz + 0.12f * (br.randf() - 0.5f), c, out, nd)) {
+			const float draw_5 = br.randf();
+			const float draw_6 = br.randf();
+			const float draw_7 = br.randf();
+			if (!place(MAX(ph - 0.25f * draw_6 + 0.04f * (draw_7 - 0.5f), 0.05f), paz + 0.12f * (draw_5 - 0.5f), c, out, nd)) {
 				continue;
 			}
 			r_parts.bone = nd < int(node_bone.size()) ? node_bone[nd] : 0;
@@ -15146,7 +15672,9 @@ void TreeGenerator::_grow_beetle_signs(Builder &p_bark, Builder &r_parts) {
 		const int grains = 24 + int(br.randf() * 24.0f);
 		for (int g = 0; g < grains; g++) {
 			// Thickest against the bark, thinning out; spread along it.
-			const float o = 0.18f * br.randf() * br.randf();
+			const float draw_8 = br.randf();
+			const float draw_9 = br.randf();
+			const float o = 0.18f * draw_8 * draw_9;
 			const Vector3 at = Vector3(c.x, base_y, c.z) + out * (o + 0.005f) + side * (0.16f * (br.randf() - 0.5f));
 			const float gr = Math::lerp(0.006f, 0.014f, br.randf()) * (1.0f - 2.0f * o);
 			blob(at, Vector3(0, 1, 0), MAX(gr, 0.004f), 0.5f, 0.0f, dust_c * (0.85f + 0.3f * br.randf()));
@@ -15267,7 +15795,9 @@ void TreeGenerator::_grow_resin(Builder &r_resin) {
 			const Color col = fresh.lerp(old, CLAMP(0.25f + 0.75f * a, 0.0f, 1.0f));
 			if (rng.randf() < 0.55f * flow) {
 				// A run: from the edge down the bark, wandering a little, thickening to its drop.
-				const float run = Math::lerp(0.03f, 0.3f, rng.randf() * rng.randf()) * flow;
+				const float draw_1 = rng.randf();
+				const float draw_2 = rng.randf();
+				const float run = Math::lerp(0.03f, 0.3f, draw_1 * draw_2) * flow;
 				const float rm = Math::lerp(0.003f, 0.008f, rng.randf());
 				LocalVector<Vector3> rp;
 				LocalVector<float> rr;
@@ -15339,13 +15869,24 @@ Ref<Texture2D> TreeGenerator::_lichen_texture() {
 	rng.seed(0x6c696368u);
 	LocalVector<Colony> crusts, rosettes;
 	for (int i = 0; i < 9; i++) {
-		const float r = Math::lerp(0.08f, 0.24f, rng.randf() * rng.randf());
+		const float draw_1 = rng.randf();
+		const float draw_2 = rng.randf();
+		const float r = Math::lerp(0.08f, 0.24f, draw_1 * draw_2);
 		// Ids under 0.5 can be drawn orange (Xanthoria): only small colonies, as its rosettes are.
 		const float id = r < 0.11f ? rng.randf() : 0.5f + 0.5f * rng.randf();
-		crusts.push_back({ Vector2(rng.randf(), rng.randf()), r / LICHEN_TILE, id, 0, 0.0f, Math::lerp(1.0f, 1.5f, rng.randf()) });
+		const float draw_3 = rng.randf();
+		const float draw_4 = rng.randf();
+		const float draw_5 = rng.randf();
+		crusts.push_back({ Vector2(draw_4, draw_3), r / LICHEN_TILE, id, 0, 0.0f, Math::lerp(1.0f, 1.5f, draw_5) });
 	}
 	for (int i = 0; i < 7; i++) {
-		rosettes.push_back({ Vector2(rng.randf(), rng.randf()), Math::lerp(0.035f, 0.08f, rng.randf()) / LICHEN_TILE, rng.randf(), 7 + int(rng.rand() % 6), rng.randf() * float(Math::TAU), 1.0f });
+		const float draw_6 = rng.randf();
+		const float draw_7 = rng.randf();
+		const float draw_8 = rng.randf();
+		const float draw_9 = rng.randf();
+		const uint32_t draw_10 = rng.rand();
+		const float draw_11 = rng.randf();
+		rosettes.push_back({ Vector2(draw_7, draw_6), Math::lerp(0.035f, 0.08f, draw_8) / LICHEN_TILE, draw_9, 7 + int(draw_10 % 6), draw_11 * float(Math::TAU), 1.0f });
 	}
 	auto wrap = [](Vector2 d) {
 		d.x -= Math::round(d.x);
@@ -15899,7 +16440,12 @@ void TreeGenerator::_grow_climbers(Builder &r_bark, Builder &r_leaves) {
 	}
 	RandomPCG cr;
 	cr.seed(uint64_t(seed) * 1013904223u + uint64_t(climber) * 31u + 7u);
-	auto gauss = [&]() { return (cr.randf() + cr.randf() + cr.randf() - 1.5f) * 1.414f; };
+	auto gauss = [&]() {
+		const float draw_a = cr.randf();
+		const float draw_b = cr.randf();
+		const float draw_c = cr.randf();
+		return (draw_a + draw_b + draw_c - 1.5f) * 1.414f;
+	};
 	const Vector3 world_up(0, 1, 0);
 	// Per support: arc length at each point, tangents and a transported normal (as _tube does).
 	struct Frames {
@@ -16099,7 +16645,9 @@ void TreeGenerator::_grow_climbers(Builder &r_bark, Builder &r_leaves) {
 					pick = b;
 				}
 			}
-			const Vector3 side = Vector3(gauss(), 0.0f, gauss()).normalized();
+			const float draw_4 = gauss();
+			const float draw_5 = gauss();
+			const Vector3 side = Vector3(draw_5, 0.0f, draw_4).normalized();
 			if (pick >= 0 && cr.randf() < 0.6f) {
 				const Vector3 pb = supports[anchors[pick].x].pts[anchors[pick].y];
 				const int bone_b = supports[anchors[pick].x].bone[anchors[pick].y];
@@ -16441,6 +16989,10 @@ void TreeGenerator::_mark_spurs(int p_year) {
 	// Ecology", 2003).
 	for (int i = 1; i < int(nodes.size()); i++) {
 		const Node &n = nodes[i];
+		if (measured_light) {
+			spurs[i] = _spur_lives(n, p_year) ? 1 : 0;
+			continue;
+		}
 		if (n.leafy || n.dead || n.removed || n.length <= 0.0f || n.order == 0 || n.born <= p_year - 30 || n.radius > 0.12f) {
 			continue;
 		}
@@ -16690,7 +17242,13 @@ void TreeGenerator::_break_limbs() {
 			const Vector3 pivot = nodes[k].end();
 			const Vector3 d = nodes[next].dir;
 			Vector3 hd = Vector3(d.x, 0.0f, d.z);
-			hd = hd.length() > 0.05f ? hd.normalized() : Vector3(Math::cos(br.randf() * Math::TAU), 0.0f, Math::sin(br.randf() * Math::TAU));
+			if (hd.length() > 0.05f) {
+				hd.normalize();
+			} else {
+				const float draw_z = br.randf();
+				const float draw_x = br.randf();
+				hd = Vector3(Math::cos(draw_x * Math::TAU), 0.0f, Math::sin(draw_z * Math::TAU));
+			}
 			const Vector3 h = (Vector3(0, -1, 0) + hd * Math::lerp(0.15f, 0.55f, br.randf())).normalized();
 			Vector3 axis = d.cross(h);
 			if (axis.length() > 0.05f) {
@@ -17097,19 +17655,26 @@ void TreeGenerator::_apply_veteran() {
 		// Catfaces on Swedish pine run from a hand to two metres high, their base about a third of the girth.
 		// Flame height sets it more than girth does.
 		const float hh = Math::lerp(0.3f, 0.5f, vr.randf()) * (0.6f + 0.3f * float(fire_scars)) * CLAMP(r_stem / 0.22f, 0.6f, 1.3f);
-		add(VET_FIRE_SCAR, hh * 0.8f, hh, r_stem * Math::lerp(0.8f, 1.05f, vr.randf()) * (0.85f + 0.1f * float(fire_scars)), Math::lerp(0.12f, 0.2f, vr.randf()));
+		const float draw_1 = vr.randf();
+		const float draw_2 = vr.randf();
+		add(VET_FIRE_SCAR, hh * 0.8f, hh, r_stem * Math::lerp(0.8f, 1.05f, draw_2) * (0.85f + 0.1f * float(fire_scars)), Math::lerp(0.12f, 0.2f, draw_1));
 	}
 	// A basal hollow, opening at the root collar.
 	if (vr.randf() < 0.55f * veteran * big) {
 		const float hh = r_stem * Math::lerp(0.9f, 2.2f, vr.randf());
-		add(VET_BASAL_HOLLOW, hh * 0.85f, hh, r_stem * Math::lerp(0.5f, 0.9f, vr.randf()), Math::lerp(0.5f, 0.7f, vr.randf()));
+		const float draw_3 = vr.randf();
+		const float draw_4 = vr.randf();
+		add(VET_BASAL_HOLLOW, hh * 0.85f, hh, r_stem * Math::lerp(0.5f, 0.9f, draw_4), Math::lerp(0.5f, 0.7f, draw_3));
 	}
 	// Rot holes where a limb broke off long ago, on the stem below the crown.
 	const int rot = int(Math::floor(veteran * big * Math::lerp(0.5f, 2.5f, vr.randf())));
 	for (int k = 0; k < rot; k++) {
 		const float hh = Math::lerp(0.1f, 0.25f, vr.randf());
 		// Clear of the crotch: one cut into the first fork read as a missing polygon.
-		add(VET_ROT_HOLE, Math::lerp(1.2f, MAX(1.2f, crown - hh - 0.4f), vr.randf()), hh, hh * Math::lerp(0.5f, 0.8f, vr.randf()), Math::lerp(0.45f, 0.6f, vr.randf()));
+		const float draw_5 = vr.randf();
+		const float draw_6 = vr.randf();
+		const float draw_7 = vr.randf();
+		add(VET_ROT_HOLE, Math::lerp(1.2f, MAX(1.2f, crown - hh - 0.4f), draw_7), hh, hh * Math::lerp(0.5f, 0.8f, draw_6), Math::lerp(0.45f, 0.6f, draw_5));
 	}
 	// Woodpecker holes, round, 4-6 cm across (great spotted; black woodpecker 9-12 cm, oval).
 	const int pecks = int(Math::floor(veteran * Math::lerp(0.3f, 3.0f, vr.randf())));
@@ -17124,14 +17689,19 @@ void TreeGenerator::_apply_veteran() {
 		const float hh = r_stem * Math::lerp(0.3f, 0.7f, vr.randf());
 		// Clear of the ground: a burl reaching into the root flare ballooned out over the soil.
 		const float lo = MIN(MAX(0.4f, hh + 0.25f), crown);
-		add(VET_BURL, Math::lerp(lo, MAX(crown, lo), vr.randf()), hh, hh * Math::lerp(0.8f, 1.3f, vr.randf()), Math::lerp(0.3f, 0.55f, vr.randf()));
+		const float draw_8 = vr.randf();
+		const float draw_9 = vr.randf();
+		const float draw_10 = vr.randf();
+		add(VET_BURL, Math::lerp(lo, MAX(crown, lo), draw_10), hh, hh * Math::lerp(0.8f, 1.3f, draw_9), Math::lerp(0.3f, 0.55f, draw_8));
 	}
 	// Epicormic shoots: clusters from dormant buds on the stem, many on oak and lime.
 	if (!conifer) {
 		const bool prone = preset == PRESET_OAK || preset == PRESET_LIME || preset == PRESET_WHITE_OAK || preset == PRESET_RED_OAK;
 		const int clusters = int(Math::floor(veteran * (prone ? Math::lerp(3.0f, 8.0f, vr.randf()) : Math::lerp(0.0f, 2.5f, vr.randf()))));
 		for (int k = 0; k < clusters; k++) {
-			add(VET_EPICORMIC, Math::lerp(0.6f, crown, vr.randf()), 0.0f, 0.0f, Math::lerp(3.0f, 8.0f, vr.randf()));
+			const float draw_11 = vr.randf();
+			const float draw_12 = vr.randf();
+			add(VET_EPICORMIC, Math::lerp(0.6f, crown, draw_12), 0.0f, 0.0f, Math::lerp(3.0f, 8.0f, draw_11));
 		}
 	}
 }
@@ -22055,7 +22625,10 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 								bp += bo * MAX(0.0f, g.amount * MIN(br, vet_r_stem) * k0 * k0 * 0.8f - 0.01f);
 							}
 						}
-						const Vector3 dir = (bo * 0.75f + Vector3(0, 0.65f, 0) + Vector3(er.randf() - 0.5f, er.randf() * 0.3f, er.randf() - 0.5f) * 0.4f).normalized();
+						const float draw_1 = er.randf();
+						const float draw_2 = er.randf();
+						const float draw_3 = er.randf();
+						const Vector3 dir = (bo * 0.75f + Vector3(0, 0.65f, 0) + Vector3(draw_3 - 0.5f, draw_2 * 0.3f, draw_1 - 0.5f) * 0.4f).normalized();
 						const float age = er.randf();
 						const float len = Math::lerp(0.3f, 1.1f, age);
 						const float sr = Math::lerp(0.004f, 0.011f, age);
@@ -22084,7 +22657,9 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 							const float uu = seg == 0 ? u / 0.4f : (seg == 1 ? (u - 0.4f) / 0.35f : (u - 0.75f) / 0.25f);
 							const Vector3 at = sp[seg].lerp(sp[seg + 1], uu);
 							const float ar = Math::lerp(srr[seg], srr[seg + 1], uu) * 0.6f;
-							const Vector3 side = up_dir.cross(Vector3(er.randf() - 0.5f, 0.0f, er.randf() - 0.5f) + bo * 0.01f).normalized();
+							const float draw_4 = er.randf();
+							const float draw_5 = er.randf();
+							const Vector3 side = up_dir.cross(Vector3(draw_5 - 0.5f, 0.0f, draw_4 - 0.5f) + bo * 0.01f).normalized();
 							const Vector3 td = (side * 0.8f + up_dir * 0.6f).normalized();
 							const float tl = len * Math::lerp(0.2f, 0.4f, er.randf());
 							LocalVector<Vector3> tp;
@@ -24134,7 +24709,11 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 		mesh->set_parts(parts);
 		if (far_shoots && ray_planes) {
 			// The path tracer's last level past the thinned shoots: three crossed opacity-micromap planes (step 7d).
-			PlantGenerator::add_ray_planes(mesh);
+			// Between them, cards (mega-geometry-forest.md step 5d): the shoots cut into an OBB tree whose leaves each bake
+			// onto three cards, at a quarter of the planes' error (so taken from four times as near).
+			if (PlantGenerator::add_ray_planes(mesh)) {
+				PlantGenerator::add_ray_cards(mesh, mesh->get_ray_planes_error() * 0.25f);
+			}
 		}
 	}
 	shoot_parts = Array();
@@ -25044,9 +25623,10 @@ vec3 plant_wind(vec3 wp, float h) {
 		// Leaf flutter (TreeGenerator::_flutter_material).
 		vec3 fw = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 		float fh = max(fw.y - tree_root.y, 1.0);
-		// The wind's speed once per tree per frame (instance_state() below), else worked out here. A shoot's record
-		// sits at the shoot, not the tree's foot, so instance_state() would sample the wind at the wrong heights.
-		float fs = (INSTANCE_STATE_VALID && shoot_parts < 0.5) ? tree_wind_speed(INSTANCE_STATE_0, fh) : length(plant_wind(fw, fh));
+		// The wind's speed once per tree per frame (instance_state() below), else worked out here. A shoot under
+		// MultiMesh records reads its owner record's state (INSTANCE_INDEX is the record there, and the draw binds the
+		// owner MultiMesh's states, sampled at the tree's foot), so shoots take it too; a lone mesh's shoots work it out.
+		float fs = INSTANCE_STATE_VALID ? tree_wind_speed(INSTANCE_STATE_0, fh) : length(plant_wind(fw, fh));
 		// Measured leaf flutter (trees.md 8i): leaves start to flutter at about 1.4 to 4 m/s (Tadrist et al. 2015, 2018)
 		// and flutter at 6 to 14 Hz, small leaves fastest (frequency scales as the inverse of the blade's length at a
 		// given wind, de Langre 2008); each leaf its own rate within about 15 per cent.
@@ -25472,7 +26052,9 @@ void TreeGenerator::_grow_fire_regrowth(Builder &r_bark, Builder &r_leaves) {
 		for (int k = 0; k < sticks; k++) {
 			const float az = fr.randf() * float(Math::TAU);
 			const float d = 0.2f + spread * Math::sqrt(fr.randf());
-			const float r = Math::lerp(0.004f, 0.022f, fr.randf() * fr.randf()) * MAX(0.4f, MIN(height / 8.0f, 1.0f));
+			const float draw_1 = fr.randf();
+			const float draw_2 = fr.randf();
+			const float r = Math::lerp(0.004f, 0.022f, draw_1 * draw_2) * MAX(0.4f, MIN(height / 8.0f, 1.0f));
 			const float len = Math::lerp(0.15f, 0.9f, fr.randf()) * (0.5f + 30.0f * r);
 			const float ra = fr.randf() * float(Math::TAU);
 			const Vector3 run(Math::cos(ra), 0.0f, Math::sin(ra));
@@ -25515,7 +26097,9 @@ void TreeGenerator::_grow_fire_regrowth(Builder &r_bark, Builder &r_leaves) {
 	// One shoot: out from its bud, curving up to the light, side twigs once it is a year or two old, leaves along its
 	// upper two thirds.
 	auto shoot = [&](const Vector3 &p_at, const Vector3 &p_out, float p_len, float p_r, int p_bone, float p_leaf_k) {
-		const Vector3 dir = (p_out * 0.6f + Vector3(0, 0.8f, 0) + Vector3(fr.randf() - 0.5f, 0.0f, fr.randf() - 0.5f) * 0.35f).normalized();
+		const float draw_3 = fr.randf();
+		const float draw_4 = fr.randf();
+		const Vector3 dir = (p_out * 0.6f + Vector3(0, 0.8f, 0) + Vector3(draw_4 - 0.5f, 0.0f, draw_3 - 0.5f) * 0.35f).normalized();
 		const Vector3 up_dir = (dir + Vector3(0, 0.7f, 0)).normalized();
 		LocalVector<Vector3> sp;
 		LocalVector<float> sr;
@@ -25525,7 +26109,9 @@ void TreeGenerator::_grow_fire_regrowth(Builder &r_bark, Builder &r_leaves) {
 		sr.push_back(p_r * 0.75f);
 		sp.push_back(sp[1] + up_dir * (p_len * 0.35f));
 		sr.push_back(p_r * 0.5f);
-		sp.push_back(sp[2] + (up_dir + Vector3(fr.randf() - 0.5f, 0.2f, fr.randf() - 0.5f) * 0.3f).normalized() * (p_len * 0.3f));
+		const float draw_5 = fr.randf();
+		const float draw_6 = fr.randf();
+		sp.push_back(sp[2] + (up_dir + Vector3(draw_6 - 0.5f, 0.2f, draw_5 - 0.5f) * 0.3f).normalized() * (p_len * 0.3f));
 		sr.push_back(p_r * 0.25f);
 		r_bark.bone = p_bone;
 		Vector4i part;
@@ -25540,7 +26126,9 @@ void TreeGenerator::_grow_fire_regrowth(Builder &r_bark, Builder &r_leaves) {
 			const int seg = MIN(int(u * 3.0f), 2);
 			const Vector3 at = sp[seg].lerp(sp[seg + 1], u * 3.0f - seg);
 			const float ar = Math::lerp(sr[seg], sr[seg + 1], u * 3.0f - seg) * 0.6f;
-			const Vector3 side = up_dir.cross(Vector3(fr.randf() - 0.5f, 0.0f, fr.randf() - 0.5f)).normalized();
+			const float draw_7 = fr.randf();
+			const float draw_8 = fr.randf();
+			const Vector3 side = up_dir.cross(Vector3(draw_8 - 0.5f, 0.0f, draw_7 - 0.5f)).normalized();
 			const Vector3 td = (side * 0.8f + up_dir * 0.6f).normalized();
 			const float tl = p_len * Math::lerp(0.2f, 0.4f, fr.randf());
 			LocalVector<Vector3> tp;
@@ -25619,9 +26207,14 @@ void TreeGenerator::_grow_fire_regrowth(Builder &r_bark, Builder &r_leaves) {
 				const Vector3 at = n.start + n.dir * (n.length * t) + out * n.radius;
 				const int shoots = 2 + int(fr.randf() * 4.0f);
 				for (int q = 0; q < shoots && budget > 0; q++, budget--) {
-					const Vector3 o2 = (out + Vector3(fr.randf() - 0.5f, fr.randf() - 0.5f, fr.randf() - 0.5f) * 0.4f).normalized();
+					const float draw_9 = fr.randf();
+					const float draw_10 = fr.randf();
+					const float draw_11 = fr.randf();
+					const Vector3 o2 = (out + Vector3(draw_11 - 0.5f, draw_10 - 0.5f, draw_9 - 0.5f) * 0.4f).normalized();
 					const float len = len_k * Math::lerp(0.5f, 1.1f, fr.randf());
-					shoot(at + Vector3(0, (fr.randf() - 0.5f) * 0.08f, 0), o2, len, Math::lerp(0.003f, 0.006f, fr.randf()) * (1.0f + 0.5f * MIN(y, 4.0f)), node_bone.is_empty() ? 0 : node_bone[i], 2.2f);
+					const float draw_12 = fr.randf();
+					const float draw_13 = fr.randf();
+					shoot(at + Vector3(0, (draw_13 - 0.5f) * 0.08f, 0), o2, len, Math::lerp(0.003f, 0.006f, draw_12) * (1.0f + 0.5f * MIN(y, 4.0f)), node_bone.is_empty() ? 0 : node_bone[i], 2.2f);
 				}
 			}
 		}
@@ -25675,10 +26268,14 @@ void TreeGenerator::_grow_fire_regrowth(Builder &r_bark, Builder &r_leaves) {
 		for (int k = 0; k < count; k++) {
 			const float az = fr.randf() * float(Math::TAU);
 			// Densest a little out from the stem, thinning to the seed shadow's edge.
-			const float d = spread * Math::sqrt(fr.randf()) * Math::lerp(0.3f, 1.0f, fr.randf()) + 0.25f;
+			const float draw_14 = fr.randf();
+			const float draw_15 = fr.randf();
+			const float d = spread * Math::sqrt(draw_14) * Math::lerp(0.3f, 1.0f, draw_15) + 0.25f;
 			const Vector3 at = Vector3(nodes[0].start.x + Math::cos(az) * d, base_y - 0.01f, nodes[0].start.z + Math::sin(az) * d);
 			const float h = h_mean * Math::lerp(0.4f, 1.4f, fr.randf());
-			const Vector3 lean = Vector3(fr.randf() - 0.5f, 0.0f, fr.randf() - 0.5f) * 0.25f;
+			const float draw_16 = fr.randf();
+			const float draw_17 = fr.randf();
+			const Vector3 lean = Vector3(draw_17 - 0.5f, 0.0f, draw_16 - 0.5f) * 0.25f;
 			LocalVector<Vector3> sp;
 			LocalVector<float> sr;
 			const float r = 0.0015f + 0.006f * h;
@@ -30456,6 +31053,8 @@ Ref<ArrayMesh> TreeGenerator::generate() {
 		buds.push_back(b);
 	};
 	const bool palm = palm_preset(preset);
+	const CrownFit *fit = _crown_fit();
+	measured_light = fit && (fit->calpha > 0.0f || fit->w1 > 0.0f) && krummholz <= 0.0f && cut_height <= 0.0f && envelope.size.x <= 0.0f && browse <= 0.0f && !grove_vase && stems == 1;
 	for (int s = 0; s < stems && !palm; s++) {
 		const float tilt = stems == 1 ? _rand(0.0f, 0.04f) : spread * _rand(0.4f, 1.0f);
 		add_stem_bud(Math::TAU * s / stems + _rand(-0.4f, 0.4f), tilt);
@@ -30484,7 +31083,9 @@ Ref<ArrayMesh> TreeGenerator::generate() {
 		// ground (layering), so it stands on many stems.
 		const float sprouts = MAX(params[PARAM_BASAL_SPROUTS], 0.06f * krummholz);
 		if (sprouts > 0.0f && rng.randf() < sprouts && last_cut < 0) {
-			add_stem_bud(_rand(0.0f, Math::TAU), spread * _rand(0.3f, 1.0f));
+			const float draw_1 = _rand(0.3f, 1.0f);
+			const float draw_2 = _rand(0.0f, Math::TAU);
+			add_stem_bud(draw_2, spread * draw_1);
 		}
 		browse_now = browse > 0.0f && (browse_years <= 0 || y > years - browse_years);
 		if (y == 1) {

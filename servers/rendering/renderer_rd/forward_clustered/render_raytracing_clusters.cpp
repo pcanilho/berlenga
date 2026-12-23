@@ -110,6 +110,7 @@ struct RTClusterInstance {
 	uint32_t replicas = 0;
 	uint32_t vertex_count = 0;
 	uint64_t vertex_address = 0;
+	RID vertex_source; // The buffer at vertex_address, held while builds may read it (MeshStorage::mesh_buffer_hold()).
 	uint64_t serial = 0; // Renewed when the records change.
 	RID blas_storage;
 	uint64_t blas_address = 0;
@@ -189,6 +190,9 @@ RTClusterPartition rt_partition_clusters(const uint8_t *p_indices, bool p_32_bit
 	return partition;
 }
 
+bool (*RTClusters::persistent_blas_referenced)(RID p_blas) = nullptr;
+void (*RTClusters::persistent_blas_freed)(RID p_blas) = nullptr;
+
 bool RTClusters::is_supported() {
 	// The driver enables the extension wherever the device has it; the setting only switches its use.
 	return RD::get_singleton()->get_cluster_acceleration_structure_capabilities().supported;
@@ -207,8 +211,8 @@ bool RTClusters::_active() {
 }
 
 String RTClusters::shader_defines() {
-	if (!is_supported()) {
-		return String();
+	if (!is_supported() || RD::get_singleton()->get_cluster_acceleration_structure_capabilities().dry_run) {
+		return String(); // A dry run traces no cluster, on a device that can't compile the hit shaders' cluster ID.
 	}
 	String defines = "\n#define RT_CLUSTERS\n";
 	if (hit_streaming_supported()) {
@@ -594,6 +598,16 @@ void RTClusters::_cut(RTClusterInstance *p_instance, const RTClusterLod &p_lod, 
 		const float distance = MAX(center.distance_to(view->camera) - p_sphere[3] * scale, view->z_near);
 		return p_error * scale / distance;
 	};
+	// Leaf-card rows (own error below 0, MeshStorage::ClusterCards): traced while a card of the group is still drawn,
+	// that is while the group's nearest point is nearer the camera than minus that error (the plant shader shrinks cards
+	// to nothing past it). No view: every card row.
+	const auto card_wanted = [&](const float *p_sphere, float p_error) -> bool {
+		if (!view) {
+			return true;
+		}
+		const Vector3 center = p_lod.transform.xform(Vector3(p_sphere[0], p_sphere[1], p_sphere[2]));
+		return center.distance_to(view->camera) - p_sphere[3] * scale < -p_error * scale;
+	};
 	LocalVector<uint32_t> previous = std::move(p_instance->selection);
 	p_instance->selection.clear();
 	p_instance->selection_triangles = 0;
@@ -637,9 +651,25 @@ void RTClusters::_cut(RTClusterInstance *p_instance, const RTClusterLod &p_lod, 
 	// the cut whole (tools/cluster_cut_check.cpp replays this with random demand on dumped hierarchies).
 	const auto demanded = [&](int32_t p_group, float p_error) -> bool { return _rt_demand_open(t, streaming, p_streaming, demand_cache, p_group, p_error); };
 	if (streaming) {
+		// Card rows have no finer group to be requested through: their own groups are asked for while wanted.
+		for (uint32_t k = 0; k < t->lod_rows.size(); k++) {
+			const RTClusterTemplate::LodRow &row = t->lod_rows[k];
+			if (row.self_error < 0.0f && card_wanted(row.self, row.self_error)) {
+				const RTCutRow &cut = t->cut_rows[k];
+				for (uint32_t i = 0; i < cut.self_count; i++) {
+					const uint32_t g = t->cut_groups[cut.self_first + i];
+					if (!streaming->is_group_resident(p_streaming, g)) {
+						streaming->request_group(p_streaming, g, 1.0f);
+					}
+				}
+			}
+		}
 		rt_cluster_cut_resident(
 				t->lod_rows.size(), t->cut_rows.ptr(), t->cut_groups.ptr(),
 				[&](uint32_t k) {
+					if (t->lod_rows[k].self_error < 0.0f) {
+						return card_wanted(t->lod_rows[k].self, t->lod_rows[k].self_error);
+					}
 					const bool coarse = full_detail || seen_error(t->lod_rows[k].self, t->lod_rows[k].self_error) > threshold;
 					return coarse && (!by_hits || full_detail || demanded(t->row_group[k], t->lod_rows[k].self_error));
 				},
@@ -662,7 +692,9 @@ void RTClusters::_cut(RTClusterInstance *p_instance, const RTClusterLod &p_lod, 
 	for (uint32_t k = 0; k < t->lod_rows.size() && !streaming; k++) {
 		const RTClusterTemplate::LodRow &row = t->lod_rows[k];
 		bool draw;
-		if (full_detail) {
+		if (row.self_error < 0.0f) {
+			draw = card_wanted(row.self, row.self_error); // A leaf-card row.
+		} else if (full_detail) {
 			draw = row.refined_error < 0.0f; // Full detail.
 		} else {
 			draw = seen_error(row.self, row.self_error) > threshold && (row.refined_error < 0.0f || seen_error(row.refined, row.refined_error) <= threshold);
@@ -1006,6 +1038,12 @@ RID RTClusters::use(RTClusterInstance *&r_instance, void *p_mesh_surface, uint32
 	if (instance->replicas != p_replicas || instance->vertex_address != vertex_address || instance->vertex_count != vertex_count) {
 		instance->replicas = p_replicas;
 		instance->vertex_address = vertex_address;
+		if (instance->vertex_source != p_vertices) {
+			// A mesh buffer that may be released (geometry-streaming-pool.md "Step 5c"): CLAS builds read it later.
+			RendererRD::MeshStorage::get_singleton()->mesh_buffer_drop_hold(instance->vertex_source);
+			instance->vertex_source = p_vertices;
+			RendererRD::MeshStorage::get_singleton()->mesh_buffer_hold(p_vertices);
+		}
 		instance->vertex_count = vertex_count;
 		instance->serial = next_serial++;
 	}
@@ -1084,6 +1122,9 @@ void RTClusters::release(RTClusterInstance *&r_instance) {
 	}
 	if (instance->source) {
 		instance->source->refs--;
+	}
+	if (RendererRD::MeshStorage::get_singleton()) {
+		RendererRD::MeshStorage::get_singleton()->mesh_buffer_drop_hold(instance->vertex_source);
 	}
 	const uint32_t index = instance->index;
 	if (index < instances.size() && instances[index] == instance) {
@@ -1596,9 +1637,11 @@ RID RTClusters::use_static_level(void *p_mesh_surface, RID p_vertices, uint32_t 
 	r_lod.dag_index_count = 0;
 	r_lod.dag_full_triangles = 0;
 	r_lod.page_clusters_address = 0;
+	r_lod.level_triangles_address = 0;
+	r_lod.level_triangles = 0;
 	r_lod.streamed = false;
 	const bool leaves = p_level == STATIC_LEAF_LEVEL;
-	if (!_active() || p_mesh_surface == nullptr || !p_vertices.is_valid() || p_level > STATIC_LEAF_LEVEL || (leaves ? p_threshold != 0.0f : !(p_threshold > 0.0f)) || p_vertex_stride < 12) {
+	if (!_active() || p_mesh_surface == nullptr || !p_vertices.is_valid() || p_level > STATIC_LEAF_LEVEL || (leaves ? p_threshold != 0.0f : !(p_threshold > 0.0f)) || p_vertex_stride == 0) {
 		return RID();
 	}
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
@@ -1623,14 +1666,16 @@ RID RTClusters::use_static_level(void *p_mesh_surface, RID p_vertices, uint32_t 
 	}
 	StaticSurface **found = static_surfaces.getptr(t->key);
 	StaticSurface *s = found ? *found : nullptr;
-	const uint64_t vertex_address = RD::get_singleton()->buffer_get_device_address(p_vertices) + p_vertex_offset;
-	if (s && (s->vertex_address != vertex_address || s->vertex_stride != p_vertex_stride)) {
+	// Page-built surfaces never read the mesh's vertices (with rendering/streaming/release_mesh_buffers the buffer may be
+	// gone, its RID freed): only template surfaces, which instantiate from them, look at the address.
+	if (s && s->streaming == 0xFFFFFFFFu && (s->vertex_address != RD::get_singleton()->buffer_get_device_address(p_vertices) + p_vertex_offset || s->vertex_stride != p_vertex_stride)) {
 		// The mesh's vertex buffer moved: its CLAS are stale.
 		_static_free_surface(s);
 		static_surfaces.erase(t->key);
 		s = nullptr;
 	}
 	if (!s) {
+		const uint64_t vertex_address = RD::get_singleton()->buffer_get_device_address(p_vertices) + p_vertex_offset;
 		const RendererRD::MeshStorage::ClusterPages *pages = mesh_storage->mesh_surface_get_cluster_pages(p_mesh_surface);
 		const uint32_t count = t->lod_rows.size();
 		if (!pages || pages->foliage || pages->cluster_count != count || pages->cluster_group.size() != count) {
@@ -1640,6 +1685,7 @@ RID RTClusters::use_static_level(void *p_mesh_surface, RID p_vertices, uint32_t 
 		s->source = t;
 		t->refs++;
 		s->vertex_address = vertex_address;
+		s->vertex_source = p_vertices;
 		s->vertex_stride = p_vertex_stride;
 		const uint32_t groups = pages->groups.size();
 		s->group_first_cluster.resize(groups);
@@ -1684,6 +1730,13 @@ RID RTClusters::use_static_level(void *p_mesh_surface, RID p_vertices, uint32_t 
 				}
 			}
 		}
+		if (s->streaming == 0xFFFFFFFFu && p_vertex_stride < 12) {
+			s->group_first_cluster.clear(); // Compressed positions: only pages hold the float3 a CLAS needs.
+			fits = false;
+		} else if (s->streaming == 0xFFFFFFFFu) {
+			mesh_storage->mesh_buffer_hold(p_vertices); // Its levels' CLAS instantiations read it, frames later.
+			s->vertex_held = true;
+		}
 		static_surfaces.insert(t->key, s);
 		if (!fits) {
 			s->group_first_cluster.clear(); // Marks the surface as unable to use the pool.
@@ -1708,7 +1761,8 @@ RID RTClusters::use_static_level(void *p_mesh_surface, RID p_vertices, uint32_t 
 		level.groups.clear();
 		for (uint32_t k = 0; k < t->lod_rows.size(); k++) {
 			const RTClusterTemplate::LodRow &row = t->lod_rows[k];
-			if (leaves ? row.refined_error < 0.0f : (row.self_error > p_threshold && (row.refined_error < 0.0f || row.refined_error <= p_threshold))) {
+			// Leaf-card rows (own error below 0) are in every level: a level has no camera to drop them by.
+			if (leaves ? row.refined_error < 0.0f : (row.self_error < 0.0f || (row.self_error > p_threshold && (row.refined_error < 0.0f || row.refined_error <= p_threshold)))) {
 				level.clusters.push_back(k);
 				const uint32_t g = s->cluster_group[k];
 				if (level.groups.is_empty() || level.groups[level.groups.size() - 1] != g) {
@@ -1750,6 +1804,17 @@ RID RTClusters::use_static_level(void *p_mesh_surface, RID p_vertices, uint32_t 
 	r_lod.dag_index_count = t->triangle_count * 3;
 	r_lod.dag_full_triangles = t->dag_full_triangles;
 	r_lod.page_clusters_address = s->page_clusters.is_valid() ? RD::get_singleton()->buffer_get_device_address(s->page_clusters) : 0;
+	if (s->streaming != 0xFFFFFFFFu && !s->page_streams_mixed) {
+		r_lod.page_stream_count = s->page_stream_count;
+		r_lod.page_positions_quantized = s->page_positions_quantized;
+		for (uint32_t i = 0; i < GeometryPageBuilder::MAX_STREAMS; i++) {
+			r_lod.page_stream_strides[i] = s->page_stream_strides[i];
+		}
+	}
+	if (level.light_table.is_valid()) {
+		r_lod.level_triangles_address = RD::get_singleton()->buffer_get_device_address(level.light_table);
+		r_lod.level_triangles = level.light_triangles;
+	}
 	return level.blas;
 }
 
@@ -1763,6 +1828,9 @@ void RTClusters::_static_free_level(StaticSurface &r_surface, StaticLevel &r_lev
 	r_level.built = false;
 	// The view first: it reads the storage.
 	if (r_level.blas.is_valid()) {
+		if (persistent_blas_freed) {
+			persistent_blas_freed(r_level.blas); // Slots tracing it are written again next frame.
+		}
 		rd->free_rid(r_level.blas);
 	}
 	r_level.blas = RID();
@@ -1776,6 +1844,43 @@ void RTClusters::_static_free_level(StaticSurface &r_surface, StaticLevel &r_lev
 		r_level.pool_offset = UINT64_MAX;
 	}
 	r_level.bytes = 0;
+	if (r_level.light_table.is_valid()) {
+		rd->free_rid(r_level.light_table);
+	}
+	r_level.light_table = RID();
+	r_level.light_triangles = 0;
+}
+
+// Emissive light sampling picks among the triangles a level's BLAS holds (Veach 1997: the light strategy's density at a
+// hit is only right for points that strategy can draw; full-detail triangles under a coarser level put light samples
+// beside or inside the surface rays hit). A uniform triangle of the level: binary search of the per-cluster prefix.
+void RTClusters::_static_level_light_table(const StaticSurface &p_surface, StaticLevel &r_level) {
+	const RTClusterTemplate *t = p_surface.source;
+	if (r_level.light_table.is_valid() || !t || r_level.clusters.is_empty()) {
+		return;
+	}
+	LocalVector<uint32_t> rows;
+	rows.resize(4 + uint64_t(r_level.clusters.size()) * 2);
+	uint32_t triangles = 0;
+	for (uint32_t i = 0; i < r_level.clusters.size(); i++) {
+		const uint32_t k = r_level.clusters[i];
+		ERR_FAIL_UNSIGNED_INDEX(k, t->partition.clusters.size());
+		rows[4 + i * 2 + 0] = t->partition.clusters[k].first_triangle;
+		rows[4 + i * 2 + 1] = triangles;
+		triangles += t->partition.clusters[k].triangle_count;
+	}
+	rows[0] = r_level.clusters.size();
+	rows[1] = triangles;
+	rows[2] = 0;
+	rows[3] = 0;
+	if (triangles == 0) {
+		return;
+	}
+	r_level.light_table = RD::get_singleton()->storage_buffer_create(rows.size() * sizeof(uint32_t), Span<uint8_t>(reinterpret_cast<const uint8_t *>(rows.ptr()), rows.size() * sizeof(uint32_t)), 0, RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
+	if (r_level.light_table.is_valid()) {
+		RD::get_singleton()->set_resource_name(r_level.light_table, "RT cluster level light triangles");
+		r_level.light_triangles = triangles;
+	}
 }
 
 bool RTClusters::_level_pool_init() {
@@ -1813,6 +1918,9 @@ void RTClusters::_static_free_surface(StaticSurface *p_surface) {
 	if (p_surface->source) {
 		p_surface->source->refs--;
 	}
+	if (p_surface->vertex_held && RendererRD::MeshStorage::get_singleton()) {
+		RendererRD::MeshStorage::get_singleton()->mesh_buffer_drop_hold(p_surface->vertex_source);
+	}
 	if (p_surface->page_clusters.is_valid()) {
 		RD::get_singleton()->free_rid(p_surface->page_clusters);
 	}
@@ -1829,8 +1937,25 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 	RD *rd = RD::get_singleton();
 	const RDD::ClusterAccelerationStructureCapabilities &caps = rd->get_cluster_acceleration_structure_capabilities();
 	LocalVector<uint64_t> gone;
+	stats.static_levels_held = 0;
 	for (KeyValue<uint64_t, StaticSurface *> &kv : static_surfaces) {
 		StaticSurface *s = kv.value;
+		// Levels persistent slots trace: in use although no copy asked for them this frame, and so are their pages.
+		for (StaticLevel &level : s->levels) {
+			if (!level.built || !persistent_blas_referenced || !persistent_blas_referenced(level.blas)) {
+				continue;
+			}
+			stats.static_levels_held++;
+			if (level.used_frame == p_frame) {
+				continue; // use_static_level() touched its pages.
+			}
+			level.used_frame = p_frame;
+			s->used_frame = p_frame;
+			GeometryStreaming *streaming = s->streaming != 0xFFFFFFFFu ? RendererRD::MeshStorage::get_singleton()->get_geometry_streaming() : nullptr;
+			for (uint32_t i = 0; streaming && i < level.groups.size(); i++) {
+				streaming->touch_group(s->streaming, level.groups[i]);
+			}
+		}
 		if (p_frame - s->used_frame > RT_STATIC_LEVEL_TTL || s->source->state != RTClusterTemplate::STATE_BUILT) {
 			gone.push_back(kv.key);
 			_static_free_surface(s);
@@ -2059,6 +2184,15 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 			const bool ok = streaming && streaming->get_group_clusters(p.surface->streaming, p.group, gc) && gc.cluster_count == n;
 			ERR_FAIL_COND_V(!ok, ERR_BUG); // Checked when the load was planned, this flush.
 			p.surface->group_page_address[p.group] = gc.page_address;
+			if (p.surface->page_stream_count == 0 && !p.surface->page_streams_mixed) {
+				p.surface->page_stream_count = MIN(gc.header->stream_count, uint32_t(GeometryPageBuilder::MAX_STREAMS));
+				for (uint32_t si = 0; si < GeometryPageBuilder::MAX_STREAMS; si++) {
+					p.surface->page_stream_strides[si] = gc.header->stream_strides[si];
+				}
+				p.surface->page_positions_quantized = gc.header->quantized == 1;
+			} else if (p.surface->page_stream_count != gc.header->stream_count || p.surface->page_positions_quantized != (gc.header->quantized == 1) || memcmp(p.surface->page_stream_strides, gc.header->stream_strides, sizeof(p.surface->page_stream_strides)) != 0) {
+				p.surface->page_streams_mixed = true;
+			}
 			uint32_t table[4 * STATIC_GROUP_CLUSTERS];
 			const uint32_t record_size = caps.triangle_record_size;
 			if (gpu_records) {
@@ -2222,7 +2356,7 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 				built += (kv.value->streaming != 0xFFFFFFFFu && level.built) ? 1 : 0;
 			}
 		}
-		print_line(vformat("RT_STATIC_PAGES frame=%d surfaces=%d streamed=%d built_levels=%d page_clusters=%d level_pool_mb=%.1f level_pool_used_mb=%.1f level_pool_fallbacks=%d level_pool_evictions=%d", p_frame, static_surfaces.size(), streamed, built, stats.static_page_loads, level_pool_size / 1048576.0, level_ranges.get_used() / 1048576.0, int64_t(level_pool_fallbacks), int64_t(level_pool_evictions)));
+		print_line(vformat("RT_STATIC_PAGES frame=%d surfaces=%d streamed=%d built_levels=%d held_levels=%d page_clusters=%d level_pool_mb=%.1f level_pool_used_mb=%.1f level_pool_fallbacks=%d level_pool_evictions=%d", p_frame, static_surfaces.size(), streamed, built, stats.static_levels_held, stats.static_page_loads, level_pool_size / 1048576.0, level_ranges.get_used() / 1048576.0, int64_t(level_pool_fallbacks), int64_t(level_pool_evictions)));
 	}
 	if (!loads.is_empty() || !unloads.is_empty()) {
 		static_pool.update(unloads, loads, loads.is_empty() ? RID() : static_built_sizes, loads.is_empty() ? RID() : static_built_addresses);
@@ -2366,6 +2500,7 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 			blas_destinations[b] = base + offset;
 			level.blas = rd->blas_create_from_cluster(level.storage, offset);
 		}
+		_static_level_light_table(*s, level);
 		RD::ClusterBottomLevelRecord record;
 		record.cluster_count = level.clusters.size();
 		record.cluster_addresses = level_addresses_base + uint64_t(building[b].first_address) * 8;

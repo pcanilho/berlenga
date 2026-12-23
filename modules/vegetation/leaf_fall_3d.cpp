@@ -24,6 +24,7 @@
 
 #include "core/config/engine.h"
 #include "core/object/class_db.h"
+#include "core/object/worker_thread_pool.h"
 #include "core/os/os.h"
 #include "scene/3d/camera_3d.h"
 #include "scene/3d/multimesh_instance_3d.h"
@@ -257,9 +258,15 @@ int LeafFall3D::_spawn(const Vector3 &p_p, const Vector3 &p_v, int p_kind, bool 
 	l.p = p_p;
 	l.v = p_v;
 	// Any attitude: a detached leaf hangs at whatever angle its petiole held it.
-	const Vector3 axis = Vector3(rng.randf() - 0.5f, rng.randf() - 0.5f, rng.randf() - 0.5f).normalized();
+	const float draw_1 = rng.randf();
+	const float draw_2 = rng.randf();
+	const float draw_3 = rng.randf();
+	const Vector3 axis = Vector3(draw_3 - 0.5f, draw_2 - 0.5f, draw_1 - 0.5f).normalized();
 	l.b = Basis(axis.is_normalized() ? axis : Vector3(0, 1, 0), rng.randf() * float(Math::TAU));
-	l.w = Vector3(rng.randf() - 0.5f, rng.randf() - 0.5f, rng.randf() - 0.5f) * 4.0f;
+	const float draw_4 = rng.randf();
+	const float draw_5 = rng.randf();
+	const float draw_6 = rng.randf();
+	l.w = Vector3(draw_6 - 0.5f, draw_5 - 0.5f, draw_4 - 0.5f) * 4.0f;
 	l.scale = 0.8f + 0.4f * rng.randf();
 	l.lying = p_lying ? 0.0f : -1.0f;
 	if (p_lying) {
@@ -275,7 +282,54 @@ void LeafFall3D::drop_leaf(const Vector3 &p_position, int p_kind) {
 	_spawn(p_position, Vector3(), p_kind, false);
 }
 
-void LeafFall3D::_step_leaf(Leaf &p_leaf, float p_delta, const WorldWeather *p_weather) {
+// The part of a leaf's step that only reads the world and writes the leaf's own scratch, so leaves run on the worker
+// threads: the wind where it is, and for a leaf aloft its flight. What needs the leaves in order (the random numbers,
+// the settling, the slots, the litter cache) stays in _step_leaf() on the main thread, which gives the same leaves as
+// stepping them one by one.
+void LeafFall3D::_step_ahead(uint32_t p_chunk, StepAheadPass *p_pass) {
+	const uint32_t end = MIN((p_chunk + 1) * STEP_AHEAD_CHUNK, leaves.size());
+	for (uint32_t i = p_chunk * STEP_AHEAD_CHUNK; i < end; i++) {
+		const Leaf &l = leaves[i];
+		StepAhead &a = step_ahead[i];
+		a.valid = false;
+		if (!l.alive || (l.lying >= 0.0f && l.buried)) {
+			continue;
+		}
+		a.valid = true;
+		a.at = l.p;
+		if (l.lying >= 0.0f) {
+			a.air = p_pass->weather->wind_at(l.p, 0.1f);
+			continue;
+		}
+		a.air = p_pass->weather->wind_at(l.p);
+		if (!p_pass->fire) {
+			a.p = l.p;
+			a.v = l.v;
+			a.b = l.b;
+			a.w = l.w;
+			_fly(kinds[l.kind], l.scale, a.air, p_pass->delta, a.p, a.v, a.b, a.w);
+		}
+	}
+}
+
+void LeafFall3D::_fly(const Kind &p_kind, float p_scale, const Vector3 &p_air, float p_delta, Vector3 &r_p, Vector3 &r_v, Basis &r_b, Vector3 &r_w) const {
+	PlateState s{ r_p, r_v, r_b, r_w };
+	const float length = p_kind.length * p_scale;
+	const float area = p_kind.area * p_scale * p_scale;
+	const float mass = p_kind.mass * p_scale * p_scale;
+	const int n = plate_substeps(p_delta, (r_v - p_air).length(), length, area, mass, air_density);
+	const float dt = p_delta / n;
+	for (int i = 0; i < n; i++) {
+		plate_step(s, p_air, length, area, mass, p_kind.flutter, air_density, dt);
+	}
+	s.b.orthonormalize();
+	r_p = s.p;
+	r_v = s.v;
+	r_b = s.b;
+	r_w = s.w;
+}
+
+void LeafFall3D::_step_leaf(Leaf &p_leaf, float p_delta, const WorldWeather *p_weather, const StepAhead *p_ahead) {
 	const Kind &k = kinds[p_leaf.kind];
 	const float sc = p_leaf.scale;
 	uint8_t on = SURFACE_GROUND;
@@ -320,7 +374,8 @@ void LeafFall3D::_step_leaf(Leaf &p_leaf, float p_delta, const WorldWeather *p_w
 		const WorldFire *fire = WorldContracts::fire();
 		if (p_weather || fire->has_provider()) {
 			// The fires' indraft near the ground draws leaves in towards the flames.
-			const Vector3 a = (p_weather ? p_weather->wind_at(p_leaf.p, 0.1f) : Vector3()) + (fire->has_provider() ? fire->wind_at(p_leaf.p) : Vector3());
+			// (The wind sampled ahead holds unless the leaf was just set down on a lowered surface.)
+			const Vector3 a = (p_ahead && p_ahead->at == p_leaf.p ? p_ahead->air : (p_weather ? p_weather->wind_at(p_leaf.p, 0.1f) : Vector3())) + (fire->has_provider() ? fire->wind_at(p_leaf.p) : Vector3());
 			float u = Vector2(a.x, a.z).length();
 			if (u > 0.5f * creep_speed && !litter_fields.is_empty()) {
 				float drift = 1.0f;
@@ -365,7 +420,10 @@ void LeafFall3D::_step_leaf(Leaf &p_leaf, float p_delta, const WorldWeather *p_w
 			if (u > lift_speed && rng.randf() < (u / lift_speed - 1.0f) * 4.0f * p_delta) {
 				p_leaf.lying = -1.0f;
 				p_leaf.v = a * 0.4f + Vector3(0, 0.4f + 0.6f * rng.randf(), 0);
-				p_leaf.w = Vector3(rng.randf() - 0.5f, rng.randf() - 0.5f, rng.randf() - 0.5f) * 10.0f;
+				const float draw_1 = rng.randf();
+				const float draw_2 = rng.randf();
+				const float draw_3 = rng.randf();
+				p_leaf.w = Vector3(draw_3 - 0.5f, draw_2 - 0.5f, draw_1 - 0.5f) * 10.0f;
 				p_leaf.p.y = ground + 0.02f;
 				lifted_count++;
 			}
@@ -373,22 +431,20 @@ void LeafFall3D::_step_leaf(Leaf &p_leaf, float p_delta, const WorldWeather *p_w
 		return;
 	}
 	p_leaf.age += p_delta;
-	Vector3 air = p_weather ? p_weather->wind_at(p_leaf.p) : Vector3();
-	if (const WorldFire *fire = WorldContracts::fire(); fire->has_provider()) {
-		// The indraft is a near-ground inflow: it fades over the first few metres, where the plume takes over.
-		air += fire->wind_at(p_leaf.p) * (1.0f - Math::smoothstep(2.0f, 6.0f, float(p_leaf.p.y - ground)));
+	const WorldFire *fire = WorldContracts::fire();
+	if (p_ahead && !fire->has_provider()) {
+		p_leaf.p = p_ahead->p;
+		p_leaf.v = p_ahead->v;
+		p_leaf.b = p_ahead->b;
+		p_leaf.w = p_ahead->w;
+	} else {
+		Vector3 air = p_ahead ? p_ahead->air : (p_weather ? p_weather->wind_at(p_leaf.p) : Vector3());
+		if (fire->has_provider()) {
+			// The indraft is a near-ground inflow: it fades over the first few metres, where the plume takes over.
+			air += fire->wind_at(p_leaf.p) * (1.0f - Math::smoothstep(2.0f, 6.0f, float(p_leaf.p.y - ground)));
+		}
+		_fly(k, sc, air, p_delta, p_leaf.p, p_leaf.v, p_leaf.b, p_leaf.w);
 	}
-	PlateState s{ p_leaf.p, p_leaf.v, p_leaf.b, p_leaf.w };
-	const int n = plate_substeps(p_delta, (p_leaf.v - air).length(), k.length * sc, k.area * sc * sc, k.mass * sc * sc, air_density);
-	const float dt = p_delta / n;
-	for (int i = 0; i < n; i++) {
-		plate_step(s, air, k.length * sc, k.area * sc * sc, k.mass * sc * sc, k.flutter, air_density, dt);
-	}
-	s.b.orthonormalize();
-	p_leaf.p = s.p;
-	p_leaf.v = s.v;
-	p_leaf.b = s.b;
-	p_leaf.w = s.w;
 	if (p_leaf.p.y <= ground + 0.005f) {
 		// Settled: flat on the ground, keeping its heading.
 		p_leaf.p.y = ground + 0.005f;
@@ -506,7 +562,10 @@ void LeafFall3D::_step(float p_delta) {
 			shed_accum[i] -= 1.0f;
 			Vector3 d;
 			do {
-				d = Vector3(rng.randf() * 2.0f - 1.0f, rng.randf() * 2.0f - 1.0f, rng.randf() * 2.0f - 1.0f);
+				const float draw_1 = rng.randf();
+				const float draw_2 = rng.randf();
+				const float draw_3 = rng.randf();
+				d = Vector3(draw_3 * 2.0f - 1.0f, draw_2 * 2.0f - 1.0f, draw_1 * 2.0f - 1.0f);
 			} while (d.length_squared() > 1.0f);
 			const Vector3 p = c.center + d * c.radii;
 			_spawn(p, wm ? wm->wind_at(p) * 0.5f : Vector3(), c.kind, false);
@@ -552,7 +611,9 @@ void LeafFall3D::_step(float p_delta) {
 					continue;
 				}
 				if (u > lift_speed) {
-					_spawn(p + Vector3(0, 0.02f, 0), a * 0.4f + Vector3(0, 0.5f + 0.5f * rng.randf(), 0), int(rng.rand() % kinds.size()), false);
+					const uint32_t draw_4 = rng.rand();
+					const float draw_5 = rng.randf();
+					_spawn(p + Vector3(0, 0.02f, 0), a * 0.4f + Vector3(0, 0.5f + 0.5f * draw_5, 0), int(draw_4 % kinds.size()), false);
 					lifted_count++;
 				} else {
 					const int at = _spawn(p + Vector3(0, 0.005f, 0), Vector3(), int(rng.rand() % kinds.size()), true);
@@ -581,7 +642,9 @@ void LeafFall3D::_step(float p_delta) {
 				const float t = rng.randf() * float(Math::TAU);
 				Vector3 p(cam.x + r * Math::cos(t), 0.0f, cam.z + r * Math::sin(t));
 				p.y = _ground_at(p) + 0.02f;
-				_spawn(p, a * 0.4f + Vector3(0, 0.5f + 0.5f * rng.randf(), 0), int(rng.rand() % kinds.size()), false);
+				const uint32_t draw_6 = rng.rand();
+				const float draw_7 = rng.randf();
+				_spawn(p, a * 0.4f + Vector3(0, 0.5f + 0.5f * draw_7, 0), int(draw_6 % kinds.size()), false);
 				lifted_count++;
 			}
 		}
@@ -589,12 +652,24 @@ void LeafFall3D::_step(float p_delta) {
 
 	_kick_step(p_delta, cam);
 
+	// A script's weather (a stub) answers on the main thread only.
+	const bool ahead = wm && wm->get_script_instance() == nullptr && alive_count > 0;
+	if (ahead) {
+		step_ahead.resize(leaves.size());
+		StepAheadPass pass;
+		pass.weather = wm;
+		pass.delta = p_delta;
+		pass.fire = WorldContracts::fire()->has_provider();
+		const int chunks = Math::division_round_up(leaves.size(), STEP_AHEAD_CHUNK);
+		WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+		pool->wait_for_group_task_completion(pool->add_template_group_task(this, &LeafFall3D::_step_ahead, &pass, chunks, -1, true, SNAME("LeafFall3D leaves")));
+	}
 	for (uint32_t i = 0; i < leaves.size(); i++) {
 		Leaf &l = leaves[i];
 		if (!l.alive) {
 			continue;
 		}
-		_step_leaf(l, p_delta, wm);
+		_step_leaf(l, p_delta, wm, ahead && step_ahead[i].valid ? &step_ahead[i] : nullptr);
 		const bool far = l.p.distance_to(cam) > range * 1.5f;
 		const bool old = l.lying >= 0.0f && l.lying > lie_time;
 		if (far || old || l.age > 600.0f) {
@@ -656,8 +731,13 @@ void LeafFall3D::_kick_step(float p_delta, const Vector3 &p_cam) {
 					continue; // buried in snow, or floating (the body pushes through it)
 				}
 				l.lying = -1.0f;
-				l.v = sv * Math::lerp(0.4f, 0.9f, rng.randf()) + Vector3(0, (0.3f + 0.15f * MIN(sspeed, 10.0f)) * Math::lerp(0.5f, 1.0f, rng.randf()), 0);
-				l.w = Vector3(rng.randf() - 0.5f, rng.randf() - 0.5f, rng.randf() - 0.5f) * 12.0f;
+				const float draw_1 = rng.randf();
+				const float draw_2 = rng.randf();
+				l.v = sv * Math::lerp(0.4f, 0.9f, draw_2) + Vector3(0, (0.3f + 0.15f * MIN(sspeed, 10.0f)) * Math::lerp(0.5f, 1.0f, draw_1), 0);
+				const float draw_3 = rng.randf();
+				const float draw_4 = rng.randf();
+				const float draw_5 = rng.randf();
+				l.w = Vector3(draw_5 - 0.5f, draw_4 - 0.5f, draw_3 - 0.5f) * 12.0f;
 				l.p.y = MAX(l.p.y, ground + 0.02f);
 				kicked_count++;
 			}
@@ -676,7 +756,10 @@ void LeafFall3D::_kick_step(float p_delta, const Vector3 &p_cam) {
 				const float side = (rng.randf() * 2.0f - 1.0f) * b.radius;
 				Vector3 p(b.center.x - dir.y * side, 0.0f, b.center.z + dir.x * side);
 				p.y = ground + 0.02f;
-				_spawn(p, vel * Math::lerp(0.4f, 0.9f, rng.randf()) + Vector3(0, (0.3f + 0.15f * MIN(speed, 10.0f)) * Math::lerp(0.5f, 1.0f, rng.randf()), 0), int(rng.rand() % kinds.size()), false);
+				const uint32_t draw_6 = rng.rand();
+				const float draw_7 = rng.randf();
+				const float draw_8 = rng.randf();
+				_spawn(p, vel * Math::lerp(0.4f, 0.9f, draw_8) + Vector3(0, (0.3f + 0.15f * MIN(speed, 10.0f)) * Math::lerp(0.5f, 1.0f, draw_7), 0), int(draw_6 % kinds.size()), false);
 				kicked_count++;
 			}
 		}
@@ -702,7 +785,6 @@ void LeafFall3D::_rebuild_draws() {
 		mm.instantiate();
 		mm->set_transform_format(MultiMesh::TRANSFORM_3D);
 		mm->set_mesh(kinds[k].mesh);
-		mm->set_instance_count(max_leaves);
 		mm->set_visible_instance_count(0);
 		MultiMeshInstance3D *mi = memnew(MultiMeshInstance3D);
 		mi->set_multimesh(mm);
@@ -714,39 +796,59 @@ void LeafFall3D::_rebuild_draws() {
 		draws.push_back(mi);
 		multimeshes.push_back(mm);
 	}
+	upload_buffers.clear();
+	upload_buffers.resize(kinds.size());
 }
 
 void LeafFall3D::_upload() {
 	if (multimeshes.size() != kinds.size()) {
 		_rebuild_draws();
 	}
+	LocalVector<int> counts;
+	counts.resize_initialized(kinds.size());
+	for (const Leaf &l : leaves) {
+		counts[l.kind] += l.alive ? 1 : 0;
+	}
+	LocalVector<float *> out;
+	out.resize_initialized(kinds.size());
 	for (uint32_t k = 0; k < kinds.size(); k++) {
-		Vector<float> buf;
-		buf.resize(max_leaves * 12);
-		float *w = buf.ptrw();
-		int count = 0;
-		for (const Leaf &l : leaves) {
-			if (!l.alive || l.kind != k || count >= max_leaves) {
-				continue;
-			}
-			const Basis b = l.b.scaled(Vector3(l.scale, l.scale, l.scale));
-			float *o = w + count * 12;
-			o[0] = b.rows[0][0];
-			o[1] = b.rows[0][1];
-			o[2] = b.rows[0][2];
-			o[3] = l.p.x;
-			o[4] = b.rows[1][0];
-			o[5] = b.rows[1][1];
-			o[6] = b.rows[1][2];
-			o[7] = l.p.y;
-			o[8] = b.rows[2][0];
-			o[9] = b.rows[2][1];
-			o[10] = b.rows[2][2];
-			o[11] = l.p.z;
-			count++;
+		if (counts[k] > multimeshes[k]->get_instance_count()) {
+			// Room for the leaves this kind has, not for the whole budget: every upload writes all of it. The new buffer
+			// takes last frame's leaves first, so the frame that grows it keeps its motion vectors.
+			const int room = MIN(int(Math::next_power_of_2(uint32_t(MAX(counts[k], 64)))), MAX(max_leaves, counts[k]));
+			multimeshes[k]->set_instance_count(room);
+			upload_buffers[k].resize_initialized(room * 12);
+			RenderingServer::get_singleton()->multimesh_set_buffer(multimeshes[k]->get_rid(), upload_buffers[k]);
 		}
-		RenderingServer::get_singleton()->multimesh_set_buffer(multimeshes[k]->get_rid(), buf);
-		multimeshes[k]->set_visible_instance_count(count);
+		out[k] = upload_buffers[k].ptrw();
+	}
+	for (const Leaf &l : leaves) {
+		if (!l.alive) {
+			continue;
+		}
+		const Basis b = l.b.scaled(Vector3(l.scale, l.scale, l.scale));
+		float *&o = out[l.kind];
+		o[0] = b.rows[0][0];
+		o[1] = b.rows[0][1];
+		o[2] = b.rows[0][2];
+		o[3] = l.p.x;
+		o[4] = b.rows[1][0];
+		o[5] = b.rows[1][1];
+		o[6] = b.rows[1][2];
+		o[7] = l.p.y;
+		o[8] = b.rows[2][0];
+		o[9] = b.rows[2][1];
+		o[10] = b.rows[2][2];
+		o[11] = l.p.z;
+		o += 12;
+	}
+	for (uint32_t k = 0; k < kinds.size(); k++) {
+		if (counts[k] > 0) {
+			RenderingServer::get_singleton()->multimesh_set_buffer(multimeshes[k]->get_rid(), upload_buffers[k]);
+		}
+		if (multimeshes[k]->get_visible_instance_count() != counts[k]) {
+			multimeshes[k]->set_visible_instance_count(counts[k]);
+		}
 	}
 }
 
@@ -897,6 +999,7 @@ void LeafFall3D::_notification(int p_what) {
 			if (!Engine::get_singleton()->is_editor_hint()) {
 				rng.seed(uint64_t(get_instance_id()));
 				set_physics_process_internal(true);
+				set_process_internal(true);
 			}
 		} break;
 		case NOTIFICATION_INTERNAL_PHYSICS_PROCESS: {
@@ -904,7 +1007,14 @@ void LeafFall3D::_notification(int p_what) {
 				return;
 			}
 			_step(float(get_physics_process_delta_time()));
-			_upload();
+			upload_pending = true;
+		} break;
+		case NOTIFICATION_INTERNAL_PROCESS: {
+			// Once a drawn frame, however many physics steps it took.
+			if (upload_pending) {
+				upload_pending = false;
+				_upload();
+			}
 		} break;
 	}
 }

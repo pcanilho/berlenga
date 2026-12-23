@@ -12,3 +12,7 @@ summary: "DLSS 4.5 Ray Reconstruction; pixel antialiasing when it is off."
   ![Path traced strand hair: sparkling at 256 spp before, smooth at 64 spp with pixel antialiasing](media/pixel-aa.jpg)
 
   *Pixel antialiasing: sub-pixel strands sparkled even at 256 samples; now 64 resolve smoothly.*
+
+- **Curved mirror motion** (`rendering/pathtracing/curved_mirror_motion`): reflections in curved chrome, car bodies and panels move at the right speed instead of smearing.
+- **Steadier far canopy** (`rendering/pathtracing/rr_albedo_guide_flatten`, 0 = off by default): the colour guide fades toward grey where one pixel covers more than a leaf, so distant leaves don't flicker into soft blotches.
+- **Frame generation driver profile** (`rendering/streamline/frame_generation_driver_profile`): the game gets a driver profile of its own on Windows, so settings made for all programs don't keep generated frames from showing; a warning says when they aren't shown.

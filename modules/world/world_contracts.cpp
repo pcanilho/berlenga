@@ -1265,6 +1265,38 @@ void WorldGround::coarse_cover_points(const Vector2 *p_points, int p_count, Vect
 	}
 }
 
+float WorldGround::plant_share_at(const Vector3 &p_position) const {
+	float r;
+	if (GDVIRTUAL_CALL(_plant_share_at, p_position, r)) {
+		return r;
+	}
+	if (const LocalVector<WorldGroundColorProvider *> *list = WorldContracts::ground_color_providers_list()) {
+		for (const WorldGroundColorProvider *g : *list) {
+			const float v = g->contract_ground_plant_share_at(p_position);
+			if (v >= 0.0f) {
+				return MIN(v, 1.0f);
+			}
+		}
+	}
+	return 1.0f;
+}
+
+int WorldGround::surface_class_at(const Vector3 &p_position) const {
+	int r;
+	if (GDVIRTUAL_CALL(_surface_class_at, p_position, r)) {
+		return r;
+	}
+	if (const LocalVector<WorldGroundColorProvider *> *list = WorldContracts::ground_color_providers_list()) {
+		for (const WorldGroundColorProvider *g : *list) {
+			const int v = g->contract_ground_surface_class_at(p_position);
+			if (v >= 0) {
+				return v;
+			}
+		}
+	}
+	return -1;
+}
+
 Color WorldGround::albedo_at(const Vector3 &p_position) const {
 	Color r;
 	if (GDVIRTUAL_CALL(_albedo_at, p_position, r)) {
@@ -1332,6 +1364,10 @@ void WorldGround::_bind_methods() {
 	GDVIRTUAL_BIND(_stones_near, "rect");
 	ClassDB::bind_method(D_METHOD("albedo_at", "position"), &WorldGround::albedo_at);
 	GDVIRTUAL_BIND(_albedo_at, "position");
+	ClassDB::bind_method(D_METHOD("plant_share_at", "position"), &WorldGround::plant_share_at);
+	GDVIRTUAL_BIND(_plant_share_at, "position");
+	ClassDB::bind_method(D_METHOD("surface_class_at", "position"), &WorldGround::surface_class_at);
+	GDVIRTUAL_BIND(_surface_class_at, "position");
 	ClassDB::bind_method(D_METHOD("relief_at", "position", "steps", "recess"), &WorldGround::relief_at, DEFVAL(true), DEFVAL(true));
 	GDVIRTUAL_BIND(_relief_at, "position");
 	ClassDB::bind_method(D_METHOD("recess_at", "position"), &WorldGround::recess_at);
@@ -1345,6 +1381,9 @@ void WorldGround::_bind_methods() {
 	ADD_SIGNAL(MethodInfo("recess_changed", PropertyInfo(Variant::AABB, "box")));
 	ClassDB::bind_method(D_METHOD("notify_relief_changed", "area"), &WorldGround::notify_relief_changed);
 	ADD_SIGNAL(MethodInfo("relief_changed", PropertyInfo(Variant::RECT2, "area")));
+	ClassDB::bind_method(D_METHOD("edit_at", "position"), &WorldGround::edit_at);
+	ClassDB::bind_method(D_METHOD("notify_ground_edited", "area"), &WorldGround::notify_ground_edited);
+	ADD_SIGNAL(MethodInfo("ground_edited", PropertyInfo(Variant::RECT2, "area")));
 	ClassDB::bind_method(D_METHOD("add_runoff_load", "position", "mineral_kg", "ash_kg"), &WorldGround::add_runoff_load);
 	ClassDB::bind_method(D_METHOD("track_mud", "position", "radius", "depth", "wet", "print"), &WorldGround::track_mud);
 	ClassDB::bind_method(D_METHOD("has_runoff"), &WorldGround::has_runoff);
@@ -1977,6 +2016,26 @@ void WorldContracts::unregister_relief(WorldReliefProvider *p_provider) {
 
 void WorldGround::notify_relief_changed(const Rect2 &p_area) {
 	emit_signal(SNAME("relief_changed"), p_area);
+}
+
+void WorldGround::notify_ground_edited(const Rect2 &p_area) {
+	emit_signal(SNAME("ground_edited"), p_area);
+}
+
+float WorldGround::edit_at(const Vector3 &p_position) const {
+	if (get_script_instance()) {
+		return 0.0f; // a script stub answers relief_at whole
+	}
+	const LocalVector<WorldReliefProvider *> *list = WorldContracts::relief_providers_list();
+	if (list) {
+		for (const WorldReliefProvider *p : *list) {
+			const float e = p->contract_relief_edit_at(p_position);
+			if (e != 0.0f && Math::is_finite(e)) {
+				return e;
+			}
+		}
+	}
+	return 0.0f;
 }
 
 void WorldContracts::register_recess(WorldRecessProvider *p_provider) {

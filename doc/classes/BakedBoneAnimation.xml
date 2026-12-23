@@ -1,0 +1,119 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="BakedBoneAnimation" inherits="Resource" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+	<brief_description>
+		Animation clips of a skinned mesh baked to skin matrices, for animated [MultiMesh] crowds.
+	</brief_description>
+	<description>
+		Holds the skin matrix of every bone of a skinned mesh at every baked frame of some clips (a bone animation texture). Set it as a [member MultiMesh.baked_animation] to play the clips on hundreds of instances at once: a compute pass writes each instance's bones every frame from its clip, rate, offset and blend, and the renderers skin the mesh from them as MultiMesh instance bones ([member MultiMesh.bones_per_instance]). All LODs of the mesh share the same bake.
+		[codeblock]
+		var baked = BakedBoneAnimation.new()
+		baked.bake($Character/Skeleton3D/Body, $Character/AnimationPlayer, ["walk", "run", "idle"])
+		var mm = MultiMesh.new()
+		mm.mesh = $Character/Skeleton3D/Body.mesh # Its material needs use_particle_trails.
+		mm.baked_animation = baked
+		mm.set_animated_instance_count(500)
+		for i in 500:
+		    mm.set_animated_instance(i, Transform3D(Basis(), Vector3(i % 25, 0, i / 25)), baked.find_clip("walk"), randf() * 2.0)
+		$Crowd.multimesh = mm
+		[/codeblock]
+		Clips play in place. If the player has an [member AnimationMixer.root_motion_track], the bake also keeps where that track moves the character, and [method MultiMesh.apply_root_motion] walks the instances by it:
+		[codeblock]
+		var last_time = mm.animation_time
+		func _process(_delta):
+		    mm.apply_root_motion(last_time, mm.animation_time)
+		    last_time = mm.animation_time
+		[/codeblock]
+		The import of a 3D scene can bake it too: in the [b]Advanced Import Settings[/b] dialog, select the skinned mesh's node and turn on [b]Crowd Animation > Bake[/b]. It bakes the scene's animations, or those of an animation library made for the same skeleton, to a file of their own on every import.
+		Up to 4 weights per vertex are used.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="bake">
+			<return type="int" enum="Error" />
+			<param index="0" name="mesh_instance" type="MeshInstance3D" />
+			<param index="1" name="player" type="AnimationPlayer" />
+			<param index="2" name="clips" type="PackedStringArray" />
+			<param index="3" name="fps" type="float" default="60.0" />
+			<description>
+				Bakes the named animations of [param player] as they pose the skeleton of [param mesh_instance], [param fps] frames per second. Between frames, the pose follows a Catmull-Rom curve through the four nearest ones; a rate of [code]30[/code] halves the memory and shows only close up. Each frame stores, per bind of the mesh's [Skin] (or per bone with no skin), the matrix Godot's skinning applies, in the mesh's own space, so a live skeleton playing the same clip at a baked frame shows the same pose. Looping clips take [code]round(length * fps)[/code] frames and wrap from the last to the first; ping-pong clips are baked forward then backward, twice as many frames; other clips take one more, ending on the clip's last pose. Also fills [member bounds], and [member root_motion] if [param player] has an [member AnimationMixer.root_motion_track] (a bone of the mesh's skeleton, or a [Node3D]). No blend times, method calls or audio of the player take part, and an inactive player is turned on for the bake; afterwards it goes back to what it was playing.
+			</description>
+		</method>
+		<method name="find_clip" qualifiers="const">
+			<return type="int" />
+			<param index="0" name="name" type="StringName" />
+			<description>
+				Returns the index of the clip baked from the animation [param name], or [code]-1[/code].
+			</description>
+		</method>
+		<method name="get_clip_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the number of baked clips.
+			</description>
+		</method>
+		<method name="get_clip_length" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="clip" type="int" />
+			<description>
+				Returns the length of a clip in seconds. For a ping-pong clip that is the whole cycle, forward and backward.
+			</description>
+		</method>
+		<method name="get_clip_time" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="clip" type="int" />
+			<param index="1" name="time" type="float" />
+			<description>
+				Returns the seconds into [param clip] that a playback time maps to: wrapped for looping clips, clamped for the others. For a ping-pong clip this is the position in the source animation, which runs backward in the second half of [method get_clip_length].
+			</description>
+		</method>
+		<method name="get_frame_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the number of baked frames over all clips.
+			</description>
+		</method>
+		<method name="get_root_motion_delta" qualifiers="const">
+			<return type="Transform3D" />
+			<param index="0" name="clip" type="int" />
+			<param index="1" name="from" type="float" />
+			<param index="2" name="to" type="float" />
+			<description>
+				Returns how the character moves while [param clip] plays from the playback time [param from] to [param to], in seconds, relative to where it is at [param from]: [code]transform * delta[/code] is its new placement. Whole cycles of a looping clip in between count, and [param to] can be the earlier time. The identity with no [member root_motion].
+			</description>
+		</method>
+		<method name="has_root_motion" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] if the bake holds root motion.
+			</description>
+		</method>
+		<method name="is_clip_looping" qualifiers="const">
+			<return type="bool" />
+			<param index="0" name="clip" type="int" />
+			<description>
+				Returns [code]true[/code] if the clip loops.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="bone_count" type="int" setter="set_bone_count" getter="get_bone_count" default="0">
+			Bones (skin binds) per frame. A [MultiMesh] playing this bake uses this many records per instance.
+		</member>
+		<member name="bounds" type="AABB" setter="set_bounds" getter="get_bounds" default="AABB(0, 0, 0, 0, 0, 0)">
+			A box holding the mesh in every baked pose, in the mesh's space. The [MultiMesh] culls with it.
+		</member>
+		<member name="clip_names" type="PackedStringArray" setter="set_clip_names" getter="get_clip_names" default="PackedStringArray()">
+			The animation each clip was baked from.
+		</member>
+		<member name="clips" type="PackedFloat32Array" setter="set_clips" getter="get_clips" default="PackedFloat32Array()">
+			Four floats per clip: first frame, frame count, frames per second, and [code]1[/code] if it loops, [code]2[/code] if it was baked from a ping-pong loop or [code]0[/code] if it holds its last frame.
+		</member>
+		<member name="frames" type="PackedFloat32Array" setter="set_frames" getter="get_frames" default="PackedFloat32Array()">
+			Twelve floats per bone per frame: the three rows of the bone's 3x4 skin matrix (basis row, then origin).
+		</member>
+		<member name="root_motion" type="PackedFloat32Array" setter="set_root_motion" getter="get_root_motion" default="PackedFloat32Array()">
+			Seven floats per frame, position and rotation quaternion of the character in the mesh's space. Each clip has one more than its frames: where its last frame leads to. Empty with no root motion.
+		</member>
+	</members>
+</class>

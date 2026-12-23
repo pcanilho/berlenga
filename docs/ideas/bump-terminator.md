@@ -57,3 +57,26 @@ only 12 against 12). There the triangles themselves face away from the sun. Rast
 normal-mapped ridges there, because its N.L uses the normal map and the shadow map's normal bias
 lets the light through. PT shadows them, which is what the real trunk would do. Matching raster
 there would mean lighting surfaces the sun cannot reach, so it is left as is.
+
+## Hollows (23 Dec 2026)
+
+A crater's wall under a sun at about its own slope showed whole black triangles that raster did not. Hanika's lift is 0
+where the surface is hollow: every point of the triangle lies above its vertices' tangent planes. No newer method turned
+up in a search (23 Dec 2026): Cycles still ramps its geometry offset with the light's height over the flat triangle
+([commit](https://developer.blender.org/rB9c6a382)), and Chiang et al. (2019) scale the light instead.
+
+Two causes, two fixes:
+
+- `Landscape3D` took one-sided (ENO) slopes at the crater's lip, as at a cliff's edge, so the wall's vertices got the
+  wall's own normal and nothing said the ground curves there. Soil an edit turned over is loose and holds no edge finer than a cell:
+  its normals are now central differences, fading back to one-sided past a 45 degree bend (a trench cut in firm soil).
+- `rt_shadow_origin()` lifts the ray's origin in a hollow when the light stands lower over the flat triangle than
+  the hollow's angle, by half the slope it lacks times the triangle's size (capped at a quarter of it). The angle is how
+  steeply the triangle's corners rise over each other's tangent planes.
+
+Lifting by the vertex normals' whole bend, whatever its sign, was tried first. It moved another object's shadow edge
+on a coarse torus (a dark wedge), so surfaces that bow out keep Hanika's lift alone. Checked on spheres of 8, 16 and 64
+segments, a torus, a cone, a box and a ball resting on a sphere: unchanged against the old image within its noise.
+
+Cost: no extra rays or fetches, some arithmetic per shaded hit and one more vec4 kept across the light loop. Not timed on
+a GPU yet.

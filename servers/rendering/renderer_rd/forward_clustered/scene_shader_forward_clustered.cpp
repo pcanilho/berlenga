@@ -42,6 +42,12 @@
 
 using namespace RendererSceneRenderImplementation;
 
+void SceneShaderForwardClustered::ShaderData::_add_displacement_defines(Vector<String> &r_defines) const {
+	if (declares_displacement_max) {
+		r_defines.push_back("#define DISPLACEMENT_MAX_USED\n");
+	}
+}
+
 void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	//compile
 
@@ -216,6 +222,9 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	actions.write_flag_pointers["MODELVIEW_MATRIX"] = &writes_modelview;
 	actions.write_flag_pointers["PROJECTION_MATRIX"] = &writes_projection;
 	actions.write_flag_pointers["VERTEX"] = &uses_vertex;
+	// A displacement moves the traced point as VERTEX does: the path tracer captures it.
+	bool writes_displacement = false;
+	actions.write_flag_pointers["DISPLACEMENT"] = &writes_displacement;
 	actions.write_flag_pointers["POSITION"] = &uses_position;
 	actions.write_flag_pointers["TANGENT"] = &writes_tangent;
 	actions.write_flag_pointers["BINORMAL"] = &writes_tangent;
@@ -272,9 +281,17 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	billboard.mode = RenderingBillboard::Mode(billboard_modei);
 	rt_capture.override_mode = RTVertexCapture::ShaderOverride(rt_vertexi);
 	rt_blas_update = RSE::RTBlasUpdate(rt_blasi);
+	// A displacing shader moves vertices: depth and shadow passes must run it too.
+	uses_vertex = uses_vertex || writes_displacement;
 	rt_capture.writes_vertex = uses_vertex;
+	rt_capture.displaces = writes_displacement;
+	// A plain float uniform displacement_max: the material's bound on its DISPLACEMENT (fades and stops the dicing).
+	const ShaderLanguage::ShaderNode::Uniform *displacement_bound = uniforms.getptr(SNAME("displacement_max"));
+	declares_displacement_max = writes_displacement && displacement_bound && displacement_bound->type == ShaderLanguage::TYPE_FLOAT &&
+			displacement_bound->array_size == 0 && displacement_bound->scope == ShaderLanguage::ShaderNode::Uniform::SCOPE_LOCAL;
 	writes_modelview_or_projection = writes_modelview || writes_projection;
-	mesh_cull_safe = !uses_vertex && !uses_position && !writes_modelview_or_projection && !uses_particle_trails && !billboard.is_camera_dependent() && !uses_z_clip_scale;
+	mesh_bound_cull_safe = !uses_position && !writes_modelview_or_projection && !uses_particle_trails && !billboard.is_camera_dependent() && !uses_z_clip_scale;
+	mesh_cull_safe = mesh_bound_cull_safe && !uses_vertex;
 	rt_capture.writes_modelview = writes_modelview;
 	rt_capture.particle_trails = uses_particle_trails;
 	rt_capture.keeps_vertex_outputs = gen_code.uses_vertex_varyings || writes_vertex_attributes;
@@ -303,7 +320,8 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	stencil_flags = stencil_readi | stencil_writei | stencil_write_depth_faili;
 	stencil_compare = StencilCompare(stencil_comparei);
 	stencil_reference = stencil_referencei;
-	mesh_hiz_safe = mesh_cull_safe && depth_test == DEPTH_TEST_ENABLED && !writes_depth && !stencil_enabled;
+	mesh_bound_hiz_safe = mesh_bound_cull_safe && depth_test == DEPTH_TEST_ENABLED && !writes_depth && !stencil_enabled;
+	mesh_hiz_safe = mesh_cull_safe && mesh_bound_hiz_safe;
 
 #if 0
 	print_line("**compiling shader:");
@@ -328,6 +346,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 		// The two-layer peel passes keep only screen-reading surfaces (see SCENE_DATA_FLAGS_PEEL_*).
 		gen_code.defines.push_back("#define SCREEN_TEXTURE_USED\n");
 	}
+	_add_displacement_defines(gen_code.defines);
 	SceneShaderForwardClustered::singleton->shader.version_set_code(version, gen_code.code, gen_code.uniforms, gen_code.stage_globals[ShaderCompiler::STAGE_VERTEX], gen_code.stage_globals[ShaderCompiler::STAGE_FRAGMENT], gen_code.defines);
 
 	ubo_size = gen_code.uniform_total_size;
@@ -406,6 +425,7 @@ void SceneShaderForwardClustered::ShaderData::_compile_instance_state() {
 	HashMap<String, String> code_map;
 	code_map["INSTANCE_STATE"] = gen.code["instance_state"];
 	instance_state.version = ss->instance_state_shader.version_create();
+	_add_displacement_defines(gen.defines);
 	ss->instance_state_shader.version_set_compute_code(instance_state.version, code_map, gen.uniforms, gen.stage_globals[ShaderCompiler::STAGE_COMPUTE], gen.defines);
 	if (!ss->instance_state_shader.version_is_valid(instance_state.version)) {
 		_free_instance_state();
@@ -1146,6 +1166,7 @@ bool SceneShaderForwardClustered::ShaderData::visibility_resolve_compile() {
 		gen.defines.push_back("#define SCREEN_TEXTURE_USED\n");
 	}
 	visibility_resolve.version = ss->visibility_resolve_shader.version_create(false);
+	_add_displacement_defines(gen.defines);
 	ss->visibility_resolve_shader.version_set_code(visibility_resolve.version, gen.code, gen.uniforms, gen.stage_globals[ShaderCompiler::STAGE_VERTEX], gen.stage_globals[ShaderCompiler::STAGE_FRAGMENT], gen.defines);
 	if (!ss->visibility_resolve_shader.version_is_valid(visibility_resolve.version)) {
 		ss->visibility_resolve_shader.version_free(visibility_resolve.version);
@@ -1198,6 +1219,49 @@ RID SceneShaderForwardClustered::ShaderData::get_visibility_resolve_pipeline(RD:
 	return pipeline;
 }
 
+RID SceneShaderForwardClustered::ShaderData::get_visibility_resolve_normal_roughness_pipeline(RD::FramebufferFormatID p_framebuffer_format, const ShaderSpecialization &p_specialization) {
+	if (!visibility_resolve_compile()) {
+		return RID();
+	}
+	// Apart from the colour keys: bit 62 (the colour key's motion bit is 63, separate specular bit 0).
+	const uint64_t key = ((uint64_t(p_framebuffer_format) * 2654435761u) ^ (uint64_t(p_specialization.packed_0) << 1) ^ (uint64_t(p_specialization.packed_1) << 33)) | 0x4000000000000000ull;
+	if (RID *pipeline = visibility_resolve.pipelines.getptr(key)) {
+		return *pipeline;
+	}
+	SceneShaderForwardClustered *ss = SceneShaderForwardClustered::singleton;
+	const int variant = VISIBILITY_RESOLVE_VARIANT_NORMAL_ROUGHNESS;
+	if (!ss->visibility_resolve_shader.is_group_enabled(variant)) {
+		ss->visibility_resolve_shader.enable_group(variant);
+	}
+	RID shader_rid = ss->visibility_resolve_shader.version_get_shader(visibility_resolve.version, variant);
+	if (shader_rid.is_null()) {
+		visibility_resolve.pipelines[key] = RID();
+		return RID();
+	}
+	Vector<RD::PipelineSpecializationConstant> specialization_constants;
+	RD::PipelineSpecializationConstant sc;
+	sc.constant_id = 0;
+	sc.int_value = p_specialization.packed_0;
+	sc.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_INT;
+	specialization_constants.push_back(sc);
+	sc.constant_id = 1;
+	sc.int_value = p_specialization.packed_1;
+	specialization_constants.push_back(sc);
+	sc = {};
+	sc.constant_id = 2;
+	sc.bool_value = false;
+	sc.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_BOOL;
+	specialization_constants.push_back(sc);
+
+	RD::PipelineRasterizationState raster_state;
+	raster_state.cull_mode = RD::POLYGON_CULL_DISABLED;
+	RD::PipelineDepthStencilState depth_stencil_state; // no test, no write
+	RD::PipelineColorBlendState blend_state = RD::PipelineColorBlendState::create_disabled(1);
+	RID pipeline = RD::get_singleton()->render_pipeline_create(shader_rid, p_framebuffer_format, RD::INVALID_ID, RD::RENDER_PRIMITIVE_TRIANGLES, raster_state, RD::PipelineMultisampleState(), depth_stencil_state, blend_state, 0, 0, specialization_constants);
+	visibility_resolve.pipelines[key] = pipeline;
+	return pipeline;
+}
+
 bool SceneShaderForwardClustered::visibility_resolve_supported() const {
 	RD *rd = RD::get_singleton();
 	return rd->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS) &&
@@ -1221,6 +1285,7 @@ bool SceneShaderForwardClustered::visibility_resolve_initialize() {
 	versions.push_back(ShaderRD::VariantDefine(VISIBILITY_RESOLVE_VARIANT_SEPARATE_SPECULAR, "\n#define MODE_VISIBILITY_RESOLVE\n#define MODE_SEPARATE_SPECULAR\n", false));
 	versions.push_back(ShaderRD::VariantDefine(VISIBILITY_RESOLVE_VARIANT_MOTION_VECTORS, "\n#define MODE_VISIBILITY_RESOLVE\n#define MOTION_VECTORS\n", false));
 	versions.push_back(ShaderRD::VariantDefine(VISIBILITY_RESOLVE_VARIANT_SEPARATE_SPECULAR_MOTION_VECTORS, "\n#define MODE_VISIBILITY_RESOLVE\n#define MODE_SEPARATE_SPECULAR\n#define MOTION_VECTORS\n", false));
+	versions.push_back(ShaderRD::VariantDefine(VISIBILITY_RESOLVE_VARIANT_NORMAL_ROUGHNESS, "\n#define MODE_VISIBILITY_RESOLVE\n#define MODE_RENDER_DEPTH\n#define MODE_RENDER_NORMAL_ROUGHNESS\n", false));
 	Vector<uint64_t> dynamic_buffers;
 	dynamic_buffers.push_back(ShaderRD::DynamicBuffer::encode(RenderForwardClustered::RENDER_PASS_UNIFORM_SET, 2));
 	visibility_resolve_shader.initialize(versions, visibility_resolve_defines, Vector<RD::PipelineImmutableSampler>(), dynamic_buffers);
@@ -1250,6 +1315,11 @@ void SceneShaderForwardClustered::MaterialData::set_next_pass(RID p_pass) {
 }
 
 bool SceneShaderForwardClustered::MaterialData::update_parameters(const HashMap<StringName, Variant> &p_parameters, bool p_uniform_dirty, bool p_textures_dirty) {
+	displacement_max = -1.0f;
+	if (shader_data->declares_displacement_max) {
+		const Variant *bound = p_parameters.getptr(SNAME("displacement_max"));
+		displacement_max = MAX(float(bound && bound->get_type() != Variant::NIL ? *bound : shader_data->get_default_parameter(SNAME("displacement_max"))), 0.0f);
+	}
 	if (shader_data->version.is_valid()) {
 		RID shader_rid = SceneShaderForwardClustered::singleton->shader.version_get_shader(shader_data->version, 0);
 
@@ -1536,6 +1606,8 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["UV2"] = "uv2_interp";
 		actions.renames["COLOR"] = "color_interp";
 		actions.renames["POINT_SIZE"] = "point_size";
+		actions.renames["DISPLACEMENT"] = "displacement";
+		actions.renames["DISPLACEMENT_SPACING"] = "displacement_spacing";
 		actions.renames["INSTANCE_ID"] = "INSTANCE_INDEX";
 		actions.renames["VERTEX_ID"] = "VERTEX_INDEX";
 		actions.renames["Z_CLIP_SCALE"] = "z_clip_scale";
@@ -1585,11 +1657,14 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["BAKE_OUTPUT1"] = "bake_output1";
 		actions.renames["BAKE_OUTPUT2"] = "bake_output2";
 		actions.renames["BAKE_OUTPUT3"] = "bake_output3";
+		actions.renames["BAKE_OUTPUT4"] = "bake_output4";
 		actions.renames["PAGE_FEEDBACK"] = "page_feedback";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "(!sc_camera_cutout_off())";
 		actions.renames["IN_ANY_HIT"] = "false";
+		actions.renames["STOCHASTIC_FILTERING"] = "bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_STOCHASTIC_FILTERING)";
+		actions.renames["STOCHASTIC_RANDOM"] = "stochastic_random()";
 		actions.renames["IN_RT_REST"] = "SHADER_IN_RT_REST"; // True only in the path tracer's rest captures (rt_capture_inc.glsl).
-		actions.renames["IN_CLUSTER_PAGES"] = "false"; // Until the cluster page fetch draws (geometry streaming step 4).
+		actions.renames["IN_CLUSTER_PAGES"] = "in_cluster_pages"; // True in the paged mesh variants (scene_forward_clustered_inc.glsl).
 		actions.renames["VIEWPORT_SIZE"] = "read_viewport_size";
 
 		actions.renames["FRAGCOORD"] = "gl_FragCoord";
@@ -1637,6 +1712,8 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["FOG"] = "fog";
 		actions.renames["RADIANCE"] = "custom_radiance";
 		actions.renames["IRRADIANCE"] = "custom_irradiance";
+		actions.renames["SIX_WAY_RTB"] = "six_way_rtb";
+		actions.renames["SIX_WAY_LBF"] = "six_way_lbf";
 		actions.renames["BONE_INDICES"] = "bone_attrib";
 		actions.renames["BONE_WEIGHTS"] = "weight_attrib";
 		actions.renames["CUSTOM0"] = "custom0_attrib";
@@ -1729,10 +1806,14 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.usage_defines["FOG"] = "#define CUSTOM_FOG_USED\n";
 		actions.usage_defines["RADIANCE"] = "#define CUSTOM_RADIANCE_USED\n";
 		actions.usage_defines["IRRADIANCE"] = "#define CUSTOM_IRRADIANCE_USED\n";
+		actions.usage_defines["SIX_WAY_RTB"] = "#define SIX_WAY_USED\n#define TANGENT_USED\n#define NORMAL_USED\n";
+		actions.usage_defines["SIX_WAY_LBF"] = "@SIX_WAY_RTB";
 
 		actions.usage_defines["MODEL_MATRIX"] = "#define MODEL_MATRIX_USED\n";
 
 		actions.usage_defines["POINT_SIZE"] = "#define POINT_SIZE_USED\n";
+		actions.usage_defines["DISPLACEMENT_SPACING"] = "#define DISPLACEMENT_SPACING_USED\n";
+		actions.usage_defines["DISPLACEMENT"] = "#define DISPLACEMENT_USED\n#ifndef NORMAL_USED\n#define NORMAL_USED\n#endif\n"; // It moves the point along NORMAL.
 		actions.usage_defines["POINT_COORD"] = "#define POINT_COORD_USED\n";
 
 		actions.usage_defines["DISCARD"] = "#define DISCARD_USED\n";
@@ -1843,7 +1924,9 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["CAMERA_CUTOUT_REACH"] = "false";
 		actions.renames["IN_ANY_HIT"] = "false";
 		actions.renames["IN_RT_REST"] = "false"; // The path tracer's rest capture runs vertex() only, never this pass.
-		actions.renames["IN_CLUSTER_PAGES"] = "false"; // Until the cluster page fetch draws (geometry streaming step 4).
+		actions.renames["STOCHASTIC_FILTERING"] = "false"; // No temporal resolve averages this pass.
+		actions.renames["STOCHASTIC_RANDOM"] = "0.5";
+		actions.renames["IN_CLUSTER_PAGES"] = "false"; // Instance state runs per record, never per page cluster.
 		actions.renames["PI"] = String::num(Math::PI);
 		actions.renames["TAU"] = String::num(Math::TAU);
 		actions.renames["E"] = String::num(Math::E);

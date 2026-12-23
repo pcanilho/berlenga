@@ -82,6 +82,7 @@ private:
 		int species = 0;
 		bool deadwood = false; // A log: plants on and beside it ignore its footprint.
 		bool top = false; // On a stone's top: plants on the ground round the stone and on its top do not crowd each other.
+		bool known = false; // A surveyed plant (plant_survey): its own species' pattern keeps off it too.
 	};
 	// A placed log (a species marked "deadwood" whose meshes carry tree_deadwood_axis), in world space.
 	struct Deadwood {
@@ -141,6 +142,7 @@ private:
 	// Painted or generated density over a world rect: each species reads one channel (PlantSpecies.mask_channel).
 	Ref<Texture2D> density_mask;
 	Rect2 density_mask_rect;
+	Ref<Resource> plant_survey; // a PlantSurvey: known plants (docs/ideas/survey-terrain.md, item 2)
 	// Biome map (docs/ideas/editor-tools.md, D; Unreal PCG Biome Core's texture biomes): fields that share one painted
 	// map each take one channel, its share of the channels painted there (normalised when they sum past 1); outside
 	// the map's rect the field grows everywhere.
@@ -235,6 +237,9 @@ private:
 		float reach = 0.0f; // Streaming: where its thinned tail ends (range times far_reach); otherwise the range.
 		LocalVector<Ref<Mesh>> meshes;
 		LocalVector<Ref<Mesh>> near_meshes;
+		// Whether its first mesh is over HEAVY_TRIANGLES, counted once a frame (_heavy_cell() asks for every tile).
+		mutable bool heavy = false;
+		mutable uint64_t heavy_frame = UINT64_MAX;
 		Pattern pattern;
 		float footprint = 0.0f;
 		float canopy_top = 0.0f;
@@ -321,6 +326,21 @@ private:
 		PackedVector3Array stone_top_normals; // Their surface normals, matched to stone_tops.items (empty: domes).
 		VegetationHoles holes; // Openings in the ground (cave mouths): no plant there (a copy).
 		LocalVector<Vector4> removals; // Plants taken away (add_plant_removal): x, z, radius, species (-1 any); a copy.
+		// Surveyed plants (plant_survey, docs/ideas/survey-terrain.md item 2): each with its species, the variant nearest
+		// its height and form and the scale to its height, by tile; generated crowned species keep out of a complete
+		// survey's area.
+		struct Known {
+			Vector2 xz;
+			float scale = 1.0f;
+			float crown = 0.0f; // m, measured (0 unknown)
+			float height = 0.0f; // m, measured
+			int species = -1;
+			int variant = 0;
+		};
+		LocalVector<Known> known;
+		HashMap<Vector2i, LocalVector<int>> known_tiles;
+		Rect2 known_area;
+		bool known_complete = false;
 		bool removed_at(const Vector2 &p_xz, int p_species) const {
 			for (const Vector4 &r : removals) {
 				if ((r.w < 0.0f || int(r.w) == p_species) && Vector2(r.x, r.y).distance_squared_to(p_xz) < r.z * r.z) {
@@ -446,6 +466,7 @@ private:
 		int count = 0;
 	};
 	void _publish_deadwood(const LocalVector<const LocalVector<Deadwood> *> &p_lists);
+	void _read_plant_survey(PlaceSetup &r_setup) const;
 	DesertSprings springs_seen; // The last setup's springs, for get_spring_wetness_at() and get_springs().
 	bool _make_setup(PlaceSetup &r_setup);
 	float _species_range(const Ref<PlantSpecies> &p_species, real_t p_pixel_angle) const;
@@ -470,6 +491,7 @@ private:
 	// What one species of _place() leaves to the next, so a placement can stop between species and go on (_place_run()).
 	struct PlaceRun {
 		bool started = false;
+		bool known_seeded = false; // the surveyed plants are in the footprint grid
 		int next_species = 0;
 		int next_tile = 0; // In next_species' halo, row by row.
 		const WorldGround *frost_ground = nullptr;
@@ -492,9 +514,19 @@ private:
 	// draw_block_size metres, which the GPU culls, LODs and fades per record (docs/ideas/gpu-driven-plants.md,
 	// "Draw blocks"). r_blocks takes the tile's share (none passed: cells as before).
 	struct BlockRef {
-		Vector4i key; // x: species | variant << 12 | pass << 22, y, z: the block
+		Vector4i key; // x: species | variant << 12 | pass << 22, y, z: the block, w: a near mesh on demand's code + 1
 		uint32_t member = 0;
+		uint64_t lazy = 0; // its lazy_near entry (near meshes on demand), which then holds the member's place
 	};
+	// The forms a block's key names: the plant as it stands, its near mesh, its crown hull, and the plant from its near
+	// range on (near meshes on demand: once the near mesh is there).
+	enum DrawPass {
+		DRAW_PASS_FAR,
+		DRAW_PASS_NEAR,
+		DRAW_PASS_HULL,
+		DRAW_PASS_FAR_SWAPPED,
+	};
+	static constexpr int DRAW_PASS_MASK = 7; // its bits in the key
 	void _commit_species(const PlaceSetup &p_setup, const TileOut &p_tile, int p_species, LocalVector<MultiMeshInstance3D *> &r_nodes, float p_max_rank = 1.0f, LocalVector<BlockRef> *r_blocks = nullptr);
 	// A cell's node for p_pass (0 far, 1 near, 2 hull) over p_span metres, its ranges set as _commit_species() sets them.
 	MultiMeshInstance3D *_cell_node(const PlaceSetup &p_setup, int p_species, int p_variant, int p_pass, const Ref<Mesh> &p_draw_mesh, bool p_near_swap, bool p_hull, float p_span, const LocalVector<Transform3D> &p_xforms, const LocalVector<Color> &p_customs, const String &p_name);
@@ -509,7 +541,7 @@ private:
 			uint32_t slot = UINT32_MAX; // first record of its range in the block's MultiMesh, UINT32_MAX: none
 			uint32_t cap = 0; // records the range holds (more than xforms: room for the tile's next, larger commit)
 			MultiMeshInstance3D *overflow = nullptr; // its own cell until the block is rebuilt with it
-			// Made once (_draw_block_prepare()): its records in multimesh_set_buffer()'s layout, its box, its lod_bias.
+			// Made once (_draw_block_prepare()): its records in multimesh_set_buffer()'s layout, its box, its largest scale.
 			Vector<float> packed;
 			AABB box;
 			real_t bias = 0.0;
@@ -536,9 +568,8 @@ private:
 	// record on the GPU.
 	static constexpr uint32_t MM_RECORDS_PER_RECORD_FADE = 64;
 	HashMap<Vector4i, DrawBlock> draw_blocks;
-	// populate()'s blocks once placed: their nodes are in generated, their records on the GPU only, so queries
-	// (_draw_block_records()) read their members here. Cleared with the nodes (_clear_generated()).
-	HashMap<Vector4i, DrawBlock> placed_blocks;
+	PlaceSetup placed_setup; // populate()'s: what its blocks are rebuilt with (the species without their patterns)
+	bool placed_setup_valid = false;
 	LocalVector<Vector4i> draw_blocks_dirty;
 	LocalVector<Vector4i> draw_blocks_rebuild; // blocks with overflow cells, rebuilt as the budget allows
 	// Main-thread time a streamed frame's block rebuilds may take; a block past it keeps its members in cells (no hole).
@@ -547,6 +578,13 @@ private:
 	uint32_t block_frame_overflow = 0; // members put in cells of their own
 	uint32_t block_frame_rebuilds = 0;
 	void _draw_block_free_nodes(DrawBlock &r_blk);
+	// Records join their key's block (made as needed), or leave it; both show at the next flush, in one frame.
+	BlockRef _draw_block_add(const Vector4i &p_key, const Ref<Mesh> &p_draw_mesh, const LocalVector<Transform3D> &p_xforms, const LocalVector<Color> &p_customs);
+	void _draw_block_remove(const BlockRef &p_ref);
+	MultiMeshInstance3D *_draw_block_node(const PlaceSetup &p_setup, const Vector4i &p_key, const Ref<Mesh> &p_draw_mesh, float p_span, const LocalVector<Transform3D> &p_xforms, const LocalVector<Color> &p_customs, const String &p_suffix);
+	bool _tree_blocks(const PlaceSpecies &p_species, const Ref<Mesh> &p_mesh) const; // Drawn per tree in blocks (heavy meshes, near swaps, crown hulls).
+	bool _hull_drawn(const PlaceSpecies &p_species, const Ref<Mesh> &p_mesh, float p_span) const;
+	void _draw_blocks_split(); // populate()'s blocks as a cell per member, while path traced.
 	// The block's slotted MultiMesh rebuilt with every member: each one's range with room to grow, spare after.
 	void _draw_block_build_slotted(const PlaceSetup &p_setup, DrawBlock &r_blk, const Vector4i &p_key, float p_span);
 	// A member written into a free range of the block's MultiMesh; false when none fits.
@@ -720,6 +758,18 @@ private:
 	};
 	LocalVector<CanopySpecies> canopy_species;
 	LocalVector<Ref<PlantSpecies>> canopy_sp; // Per canopy species: its PlantSpecies.
+	// Surveyed trees (plant_survey) of the canopy species, for the far trees: each drawn at its own place and height
+	// past where its streamed form ends, as the far tiles' generated trees stand for the site rules' (the placed meshes
+	// at their cheapest level of detail, as Unreal's World Partition "Instancing" HLOD layers replace them).
+	struct CanopyKnown {
+		Vector2 xz;
+		float height = 0.0f; // m
+		float shade = 0.0f; // m^2: its crown's area times its opacity (pi r^2 o), its share of the cell's k times the cell's area
+		int species = -1; // canopy species
+		int field_species = -1; // the field's species (for removals)
+	};
+	LocalVector<CanopyKnown> canopy_known;
+	HashMap<int64_t, LocalVector<uint32_t>> canopy_known_cells; // per canopy cell (z * canopy_w + x): its records
 	// Far trees (docs/ideas/steep-ranges.md, "Forest impostor band"): past where the streamed trees end, out to
 	// far_trees_range, the canopy map's trees drawn one by one as octahedral impostors of their crown hulls (raster;
 	// the hulls themselves when path traced), thinned with the square of the distance as the streamed tail is, the
@@ -777,6 +827,7 @@ private:
 	bool far_trees_traced = false;
 	float _tree_end() const;
 	float _far_tree_start(const FarTreeKind &p_kind) const;
+	float _far_known_start(const FarTreeKind &p_kind) const;
 	void _far_tree_kinds();
 	bool _update_far_trees(const Vector2 &p_centre, uint64_t p_t0, uint64_t p_budget);
 	void _build_far_tree_tile(const Vector3i &p_key, const Vector2 &p_centre, float p_start, FarTreeTile &r_tile);
@@ -811,6 +862,12 @@ private:
 		LocalVector<LocalVector<float>> crown_k; // per canopy species, as CoverJob.crown_k
 		LocalVector<uint8_t> k; // out: per cell and species
 		LocalVector<float> ground; // out: per cell
+		// Surveyed trees (plant_survey): their own crowns' k per cell and canopy species, which stands for the site
+		// rules' where the survey is complete (known_area) and adds to them elsewhere.
+		LocalVector<float> known_k;
+		Rect2 known_area;
+		bool known_complete = false;
+		LocalVector<CanopyKnown> known;
 		WorkerThreadPool::GroupID group = WorkerThreadPool::INVALID_TASK_ID;
 		uint64_t t0 = 0;
 		SafeNumeric<uint64_t> row_usec; // the rows' own time, summed over the threads
@@ -919,6 +976,13 @@ private:
 	// Near meshes on demand (PlantSpecies.near_mesh_source): per far cell, by its instance id, the
 	// plants it holds, so the near cell is built once the source has the mesh.
 	struct LazyNear {
+		// In draw blocks: the cell's records are members, in the far form's block (DRAW_PASS_FAR, or DRAW_PASS_FAR_SWAPPED
+		// while its near mesh draws) and in that near mesh's; else two nodes.
+		bool in_block = false;
+		bool near_drawn = false;
+		BlockRef far_ref;
+		BlockRef near_ref;
+		Ref<Mesh> far_mesh;
 		MultiMeshInstance3D *far = nullptr;
 		MultiMeshInstance3D *near = nullptr;
 		ObjectID source;
@@ -931,13 +995,14 @@ private:
 		int glaze_band = 0; // The near mesh's glaze band (TreeGenerator::glaze_band of WorldWeather.glaze_at).
 		int season_band = 0; // Its local season band (TreeGenerator.near_season_band of WorldWeather.season_at).
 	};
-	HashMap<ObjectID, LazyNear> lazy_near;
+	HashMap<uint64_t, LazyNear> lazy_near; // By the far node's instance id, or in draw blocks LAZY_BLOCK | a serial.
+	static constexpr uint64_t LAZY_BLOCK = uint64_t(1) << 63;
 	uint64_t glaze_checked_usec = 0;
 	int near_waiting = 0; // Lazy near cells in reach still without their near mesh (the last _lazy_near_update).
 	bool has_near_swap = false; // Some cells swap to near meshes (their margins follow path tracing).
 	void _set_swap_margins(bool p_traced);
 	void _lazy_near_update(const Vector3 &p_camera);
-	static real_t _lod_scale(const LocalVector<Transform3D> &p_xforms); // A plant cell's lod_bias: its biggest plant's scale.
+	static real_t _lod_scale(const LocalVector<Transform3D> &p_xforms); // A plant cell's lod_record_scale: its biggest plant's scale.
 	static int64_t _mesh_triangles(const Ref<Mesh> &p_mesh);
 	// Species whose mesh has more triangles than this are drawn in cells of HEAVY_CELL metres near the camera, so
 	// each cell picks its own mesh LOD, coarser with the tile's distance (_heavy_cell(); _commit_species()).
@@ -1071,6 +1136,9 @@ public:
 	void set_data_map(const NodePath &p_path);
 	NodePath get_data_map() const { return data_map; }
 	void set_density_mask(const Ref<Texture2D> &p_mask) { density_mask = p_mask; }
+	// Known plants (a PlantSurvey): placed as plants of their species at the next populate (or streamed tile).
+	void set_plant_survey(const Ref<Resource> &p_survey);
+	Ref<Resource> get_plant_survey() const { return plant_survey; }
 	Ref<Texture2D> get_density_mask() const { return density_mask; }
 	void notify_density_mask_changed(const Rect2 &p_area);
 	void set_biome_map(const Ref<Texture2D> &p_map) { biome_map = p_map; }
@@ -1256,7 +1324,15 @@ public:
 	// The published vegetation_near_radius: the smallest stream radius of the streaming fields (0: none).
 	static float get_near_radius() { return near_radius_published; }
 	// Both at once (the shade returned, the litter in r_litter when given).
-	float sward_at(const Vector3 &p_global_position, Color *r_litter) const;
+	// What many sward_at() calls in a row share: the species that shade the sward or lay litter (read again after the
+	// biome changes, so never kept past a frame) and, where site_read, the ground's fields at the point asked for.
+	struct SwardRead {
+		LocalVector<const PlantSpecies *> species;
+		PlantSpecies::Site site;
+		bool site_read = false;
+	};
+	void sward_begin(SwardRead &r_read) const;
+	float sward_at(const Vector3 &p_global_position, Color *r_litter, const SwardRead *p_read = nullptr) const;
 	float get_conifer_at(const Vector3 &p_global_position) const;
 	// Leaf fall from the placed crowns, 0 to 1, with a drift past their edges (PlantSpecies.RULE_LITTER).
 	static constexpr float LITTER_SPREAD = 6.0f; // Metres: the drift's e-folding distance past a crown's edge.

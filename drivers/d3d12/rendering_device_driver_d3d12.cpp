@@ -6000,6 +6000,8 @@ uint64_t RenderingDeviceDriverD3D12::limit_get(Limit p_limit) {
 			return subgroup_capabilities.supported_operations_flags_rd();
 		case LIMIT_MAX_SHADER_VARYINGS:
 			return MIN(D3D12_VS_OUTPUT_REGISTER_COUNT, D3D12_PS_INPUT_REGISTER_COUNT);
+		case LIMIT_CONCURRENT_INVOCATIONS:
+			return 0; // D3D12 does not report the device's multiprocessors.
 		default: {
 #ifdef DEV_ENABLED
 			WARN_PRINT("Returning maximum value for unknown limit " + itos(p_limit) + ".");
@@ -6044,6 +6046,8 @@ bool RenderingDeviceDriverD3D12::has_feature(Features p_feature) {
 			return true;
 		case SUPPORTS_IMAGE_ATOMIC_32_BIT:
 			return true;
+		case SUPPORTS_STORAGE_IMAGE_WITHOUT_FORMAT:
+			return true; // Device creation requires TypedUAVLoadAdditionalFormats.
 		case SUPPORTS_VULKAN_MEMORY_MODEL:
 			return false;
 		case SUPPORTS_POINT_SIZE:

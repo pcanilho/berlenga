@@ -95,6 +95,13 @@ colours mean other things) stay merged, which keeps their look exactly.
    **per-tree crown tone** applies: a third atlas (RG, BC5) holds sky visibility and tone share, the impostor writes
    the same AO and hashes the same tone from each instance's position. Without these the far trees came out 1.8x too
    bright (the crown's inside is about a fifth as lit by the sky as its outside).
+   **Hashed cut** (23 Dec; every impostor but the plant shader's, whose cards grow with distance): a texel kept at a
+   coverage of one half loses a crown thinner than that at every mip, so a spruce one or two pixels wide was not drawn
+   at all and far conifer forests were bare hills. The pixel is kept with the chance of its coverage instead: hashed
+   alpha testing (Wyman and McGuire, "Hashed Alpha Testing", I3D 2017), the hash fixed to the quad in cells about a
+   pixel wide so it does not crawl, two octaves blended and their distribution flattened. The atlases' colour, sky light
+   and tone mips are coverage-weighted means (the colour in linear light; premultiplied averaging, Porter and Duff
+   1984): a plain mean counts the empty frame round a tree as black, and small far trees went nearly black.
    **Filtered light** (HLOD's impostors only; the vegetation fields keep theirs): a texel covers many leaves facing
    every way, and their mean normal points about at the viewer, so a crown lit by that normal shades flat and too
    dark or too bright with the sun's side. The bake keeps the mean normal's length k per texel (the shade atlas's
@@ -170,6 +177,63 @@ The 2.5 km frame with streamed atlases is byte-identical to the same bake with r
 streamed atlases pinned whole (`--stream-pin`). At 850 m (inside the fade band) the fading trees draw both forms,
 dithered, with no holes against the fade-off frame; 1,246 objects against 1,227. The dither's look under DLSS, and
 the cost against the blended fade (`--dither=0`), go to the PC (next-batch-impostors.md).
+
+## Far rays for placed forests: motion bounds (22 Dec)
+
+The path tracer's far trees (plant-assemblies.md step 7) trace a tree's parts at per-record levels and, past the
+planes' error, as three crossed micromap planes, but only for a record that rests: one that is out of view, past the
+capture budget, or whose vertex motion is under 4 px on screen (`MeshStorage::motion_rests()`, the screen-size
+animation cutoff of NVIDIA's "Real-time Path Tracing of Massive Dynamic Foliage", HPG 2026). The motion comes from
+`GeometryInstance3D.vertex_motion_bound`, which only `VegetationField3D` (its own cells) and `TreeWind3D` (rigged
+trees) set. Trees placed under `HLOD3D` or `WorldPartition3D` kept -1 (unknown), so none ever rested by motion: on
+the forest bench below, 80 beeches at 300 m traced 372 M triangles with `mesh_lod` on.
+
+What the newest engines do for far foliage in rays (read 22 Dec 2026, newest first):
+- **NVIDIA, massive dynamic foliage (HPG 2026, vk_forest_ray_tracing)**: animation stops past a screen-size cutoff;
+  past it plants are rigid instances that merge and take coarser levels. Built here as step 7c; this change feeds it.
+- **Unreal Engine 5.9**: per-primitive World Position Offset Disable Distance, and
+  `bEvaluateWorldPositionOffsetInRayTracing`; Nanite foliage in rays through fallback meshes
+  (`r.RayTracing.Nanite.Mode`). A distance, not a screen size: the motion bound here gives the screen-size rule.
+- **Lumen HWRT far field** (UE 5.x): an HLOD1 scene traced past 200 m out to 10 km (`r.LumenScene.FarField`). The
+  fork's equivalent for fields is open PR 586 (per-cell far plane aggregates, ray cards); not repeated here.
+
+The bound alone was not enough. A tree placed as a single `MeshInstance3D` draws its parts as part MultiMeshes of
+that one instance (`assembly_single_owner`), and only owners that are MultiMesh records got the far planes part and the
+per-record choice between planes and parts (`_push_part_levels()`). Single trees traced every part at the instance's
+mesh LOD whatever their distance: 4.65 M triangles a beech at 300 m.
+
+Built:
+- `VegetationMotionBound::wind_speed_bound()` and `mesh_offset()` (vegetation_motion_bound.cpp), the field's own rule
+  moved out of `VegetationField3D::_motion_bound_step()`. A mesh drawn only with built-in materials
+  (StandardMaterial3D, no billboard) now gets 0: they never move a vertex in time.
+- `HLOD3D` (and so `WorldPartition3D`) runs the same step twice a second at runtime, never in the editor (scenes keep
+  -1): each impostor node gets its current mesh's bound (the plant while path traced, the impostor's lean while raster)
+  times its largest record scale; each unrigged original hung on an impostor node, whose bound was unknown and which
+  has no material override, gets its mesh's bound times its scale.
+- A single instance's parts get the far planes too (scene cull, renderers that keep ray-only parts out of raster) and
+  `RenderGeometryInstance::set_assembly_owner_mesh()`. The path tracer picks planes or parts per instance
+  (`RTTlasBuilder::_single_owner_traces()`): planes once their error passes the 4 px test (as per record) and the
+  instance's motion is under the same 4 px (`motion_rests()`); an unknown bound never rests, since a captured part
+  would sway while its planes stand still. Both sides test the same instance values, so exactly one traces.
+
+Without a `WeatherMap3D` the bound is the plant shader's hard cap (lean 1.3 rad), and the weather map's bound takes
+three sigma of gusts: at a mean 8 m/s the beech's crown may move 22 m (21 m/s gusts), so it stays whole at 300 m and
+traces its parts, which is right.
+
+Lavapipe, forest bench `--forest=80 --town=400 --species=1 --tree-variants=1 --views=300 --distance=150 --pt --spp=1
+--res=320x180 --frames=12 --settle=4 --skip-off`, `mesh_lod` on, after the path tracer is ready (the bench now waits
+for it; before, a shot could catch levels still building and trace nothing):
+
+| wind (`--weather-wind`) | bound (m) | traced triangles | frame (lavapipe) |
+| --- | --- | --- | --- |
+| 8 m/s, before this change (no bound) | -1 | 372.1 M | 3.4 s |
+| 8 m/s | 22 to 28 | 372.1 M (whole: the trees sway) | 3.4 s |
+| 2 m/s | 2.0 to 2.4 | 44.4 M (planes) | 0.28 s |
+
+`mesh_lod` off traces 587.6 M on the same view. The 2 m/s crowns on planes are lighter and flatter than the whole
+trees (8 x 8 block RMS 3.8 levels over the frame, 1 spp; the tree band 1.3 levels darker in red and blue): the
+planes' known look (plant-assemblies.md step 7d), judged with the rest of `mesh_lod` on the 4090
+(next-batch-far-foliage-rays.md).
 
 ## Tests
 

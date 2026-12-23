@@ -75,13 +75,15 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ inputs.ref || github.sha }}
-      - name: Shader preprocessor, flag and rt_params allocations, SBT offsets and record layouts, ray tracing stage built-ins, MSVC built-ins
+      - name: Shader preprocessor, flag and rt_params allocations, SBT offsets and record layouts, ray tracing stage built-ins, MSVC built-ins, order of random draws
         run: |
           python3 tools/check_shader_preprocessor.py .
           python3 tools/check_shader_allocations.py .
           python3 tools/check_gpu_records.py .
           python3 tools/check_rt_stage_builtins.py .
           python3 tools/check_msvc_builtins.py .
+          python3 tools/check_rng_order.py --self-test
+          python3 tools/check_rng_order.py .
 
   shaders:
     name: every shader variant + clang (linux, lavapipe)
@@ -275,7 +277,7 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ndk" > /dev/null
 
       - name: Build the Android template (arm64)
-        run: scons platform=android arch=arm64 target=template_release optimize=speed lto=none debug_symbols=no generate_android_binaries=no cache_path="$SCONS_CACHE" cache_limit=7
+        run: scons platform=android arch=arm64 target=template_release optimize=speed lto=none debug_symbols=no generate_android_binaries=no astcenc_export_templates=yes etcpak_export_templates=yes cache_path="$SCONS_CACHE" cache_limit=7
 
       - name: Save build cache
         if: ${{ !cancelled() }}

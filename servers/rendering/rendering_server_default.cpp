@@ -31,6 +31,7 @@
 #include "rendering_server_default.h"
 
 #include "core/object/callable_mp.h"
+#include "core/os/frame_cpu_stats.h"
 #include "core/os/os.h"
 #include "core/profiling/profiling.h"
 #include "servers/display/display_server.h"
@@ -93,7 +94,10 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step, void 
 			shader_time_is_pending = false;
 		}
 	}
-	RSG::rasterizer->begin_frame(frame_step);
+	{
+		FRAME_CPU_SCOPE(DRAW_BEGIN_FRAME);
+		RSG::rasterizer->begin_frame(frame_step);
+	}
 
 	TIMESTAMP_BEGIN()
 
@@ -113,24 +117,45 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step, void 
 	GodotProfileZoneGrouped(_profile_zone, "scene->update");
 	RSG::scene->update(); //update scenes stuff before updating instances
 	GodotProfileZoneGrouped(_profile_zone, "canvas->update");
-	RSG::canvas->update();
+	{
+		FRAME_CPU_SCOPE(SETUP_CANVAS);
+		RSG::canvas->update();
+	}
 
 	frame_setup_time = double(OS::get_singleton()->get_ticks_usec() - time_usec) / 1000.0;
+	if (unlikely(FrameCpuStats::enabled())) {
+		FrameCpuStats::add(FrameCpuStats::DRAW_SETUP, OS::get_singleton()->get_ticks_usec() - time_usec);
+	}
 
 	GodotProfileZoneGrouped(_profile_zone, "particles_storage->update_particles");
-	RSG::particles_storage->update_particles(); //need to be done after instances are updated (colliders and particle transforms), and colliders are rendered
+	{
+		FRAME_CPU_SCOPE(DRAW_PARTICLES);
+		RSG::particles_storage->update_particles(); //need to be done after instances are updated (colliders and particle transforms), and colliders are rendered
+	}
 
 	GodotProfileZoneGrouped(_profile_zone, "scene->render_probes");
-	RSG::scene->render_probes();
+	{
+		FRAME_CPU_SCOPE(DRAW_PROBES);
+		RSG::scene->render_probes();
+	}
 
 	GodotProfileZoneGrouped(_profile_zone, "viewport->draw_viewports");
-	RSG::viewport->draw_viewports(p_swap_buffers);
+	{
+		FRAME_CPU_SCOPE(DRAW_VIEWPORTS);
+		RSG::viewport->draw_viewports(p_swap_buffers);
+	}
 
 	GodotProfileZoneGrouped(_profile_zone, "canvas_render->update");
-	RSG::canvas_render->update();
+	{
+		FRAME_CPU_SCOPE(DRAW_CANVAS_RENDER);
+		RSG::canvas_render->update();
+	}
 
 	GodotProfileZoneGrouped(_profile_zone, "rasterizer->end_frame");
-	RSG::rasterizer->end_frame(p_swap_buffers);
+	{
+		FRAME_CPU_SCOPE(DRAW_END_FRAME);
+		RSG::rasterizer->end_frame(p_swap_buffers);
+	}
 
 #ifndef XR_DISABLED
 	if (xr_server != nullptr) {
@@ -141,8 +166,12 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step, void 
 #endif // XR_DISABLED
 
 	GodotProfileZoneGrouped(_profile_zone, "update_visibility_notifiers");
-	RSG::canvas->update_visibility_notifiers();
-	RSG::scene->update_visibility_notifiers();
+	{
+		FRAME_CPU_SCOPE(DRAW_NOTIFIERS);
+		RSG::canvas->update_visibility_notifiers();
+		RSG::scene->update_visibility_notifiers();
+	}
+	const uint64_t post_steps_begin = FrameCpuStats::enabled() ? OS::get_singleton()->get_ticks_usec() : 0;
 
 	GodotProfileZoneGrouped(_profile_zone, "post_draw_steps");
 	if (create_thread) {
@@ -208,8 +237,16 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step, void 
 			String name = frame_profile[i].name;
 			const int close = name.begins_with("[") ? name.find("] ") : -1;
 			const String pass = close > 0 ? name.substr(close + 2) : name;
-			if (pass.is_empty() || pass[0] == '<' || pass[0] == '>' || next_in_lane[i] < 0) {
+			if (pass.is_empty() || next_in_lane[i] < 0) {
 				continue;
+			}
+			if (pass[0] == '<' || pass[0] == '>') {
+				// Work recorded after a group's marker and before the next pass has no name of its own. It is in the
+				// total, so it gets a line too. A lane's end marker is followed by idle time, not work.
+				if (close > 0) {
+					continue;
+				}
+				name = vformat(pass[0] == '<' ? "(unnamed, after %s)" : "(unnamed, in %s)", pass.substr(1).strip_edges());
 			}
 
 			double time = frame_profile[next_in_lane[i]].gpu_msec - frame_profile[i].gpu_msec;
@@ -245,6 +282,9 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step, void 
 
 	GodotProfileZoneGrouped(_profile_zone, "memory_info");
 	RSG::utilities->update_memory_info();
+	if (post_steps_begin) {
+		FrameCpuStats::add(FrameCpuStats::DRAW_POST_STEPS, OS::get_singleton()->get_ticks_usec() - post_steps_begin);
+	}
 }
 
 void RenderingServerDefault::_run_post_draw_steps() {

@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="GroundDecalSet" inherits="Resource" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		One kind of ground mark for [GroundDecalScatter3D]: its textures, size and where on a street it gathers.
+	</brief_description>
+	<description>
+		The textures are a [Decal]'s ([member Decal.texture_albedo], [member Decal.texture_normal], [member Decal.texture_orm]); [member placement] says where on the street the marks gather and [member density] how many.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="albedo_mix" type="float" setter="set_albedo_mix" getter="get_albedo_mix" default="1.0">
+			As [member Decal.albedo_mix].
+		</member>
+		<member name="albedo_texture" type="Texture2D" setter="set_albedo_texture" getter="get_albedo_texture">
+			The mark's colour and coverage (alpha), as [member Decal.texture_albedo].
+		</member>
+		<member name="along_road" type="bool" setter="set_along_road" getter="is_along_road" default="true">
+			Aligned with the road, turned by up to [member rotation_jitter] (tyre marks, cracks, kerb grime). Off: any heading (stains, gum).
+		</member>
+		<member name="density" type="float" setter="set_density" getter="get_density" default="10.0">
+			Marks per 100 m of each line the [member placement] follows (each lane, wheel path, kerb or joint), or per 100 square metres for [constant PLACEMENT_ANYWHERE]. Ignored for [constant PLACEMENT_INLETS], which puts one on each inlet.
+		</member>
+		<member name="modulate" type="Color" setter="set_modulate" getter="get_modulate" default="Color(1, 1, 1, 1)">
+			As [member Decal.modulate].
+		</member>
+		<member name="normal_texture" type="Texture2D" setter="set_normal_texture" getter="get_normal_texture">
+			As [member Decal.texture_normal].
+		</member>
+		<member name="orm_texture" type="Texture2D" setter="set_orm_texture" getter="get_orm_texture">
+			As [member Decal.texture_orm].
+		</member>
+		<member name="placement" type="int" setter="set_placement" getter="get_placement" enum="GroundDecalSet.Placement" default="3">
+			Where on the street the marks gather.
+		</member>
+		<member name="rotation_jitter" type="float" setter="set_rotation_jitter" getter="get_rotation_jitter" default="10.0">
+			Degrees either way about the road's axis, with [member along_road].
+		</member>
+		<member name="size_max" type="Vector2" setter="set_size_max" getter="get_size_max" default="Vector2(1, 1)">
+			The largest mark, in metres along and across the road.
+		</member>
+		<member name="size_min" type="Vector2" setter="set_size_min" getter="get_size_min" default="Vector2(0.4, 0.4)">
+			The smallest mark, in metres along and across the road.
+		</member>
+		<member name="stop_boost" type="float" setter="set_stop_boost" getter="get_stop_boost" default="1.0">
+			How many times denser the marks are where traffic queues: the last [member stop_zone] metres of each lane before the end of the road it heads for (a junction's stop line, a toll). For drips and tyre marks.
+		</member>
+		<member name="stop_zone" type="float" setter="set_stop_zone" getter="get_stop_zone" default="20.0">
+			Metres before an end of the road that the queue covers, for [member stop_boost].
+		</member>
+		<member name="traffic_weight" type="float" setter="set_traffic_weight" getter="get_traffic_weight" default="0.0">
+			How much the density follows the road's [member RoadRelief3D.traffic]: 0 the same on any street, 1 twice as many at full traffic and none on an unused road. For fatigue cracking, ravelling and tyre marks.
+		</member>
+	</members>
+	<constants>
+		<constant name="PLACEMENT_LANE_CENTER" value="0" enum="Placement">
+			Down the middle of each lane, in a strip about 0.6 m wide: oil and coolant drips.
+		</constant>
+		<constant name="PLACEMENT_WHEEL_PATHS" value="1" enum="Placement">
+			In each lane's two wheel paths: tyre marks, fatigue cracking, ravelling.
+		</constant>
+		<constant name="PLACEMENT_KERB" value="2" enum="Placement">
+			Against both kerbs, thinning out into the road as measured street dirt does ([member GroundDecalScatter3D.parked_kerbs]): grime, litter, leaf stains.
+		</constant>
+		<constant name="PLACEMENT_ANYWHERE" value="3" enum="Placement">
+			Anywhere on the carriageway: stains, patches, gum.
+		</constant>
+		<constant name="PLACEMENT_INLETS" value="4" enum="Placement">
+			One on each storm inlet the road builds, a grate's size: gully grates and covers.
+		</constant>
+		<constant name="PLACEMENT_LANE_JOINTS" value="5" enum="Placement">
+			Along the paving joints between lanes: longitudinal cracks and crack sealant.
+		</constant>
+	</constants>
+</class>

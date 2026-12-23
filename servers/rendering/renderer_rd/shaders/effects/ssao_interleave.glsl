@@ -31,8 +31,17 @@ layout(push_constant, std430) uniform Params {
 	float inv_sharpness;
 	uint size_modifier;
 	vec2 pixel_size;
+	vec2 part_uv_max;
+	vec2 pad2;
 }
 params;
+
+// Dynamic resolution (docs/ideas/dynamic-resolution.md): the source's part rendered this frame ends at part_uv_max,
+// its last texel's centre (2 without dynamic resolution, when the texture's edge bounds every tap). Taps past it read
+// its edge, as the linear clamp sampler reads past the texture's edge.
+vec2 part_clamp_uv(vec2 p_uv) {
+	return params.part_uv_max.x < 1.5 ? min(p_uv, params.part_uv_max) : p_uv;
+}
 
 vec4 unpack_edges(float p_packed_val) {
 	uint packed_val = uint(p_packed_val * 255.5);
@@ -80,11 +89,11 @@ void main() {
 
 	// calculate final sampling offsets and sample using bilinear filter
 	vec2 uv_horizontal = (gl_GlobalInvocationID.xy + vec2(0.5) + vec2(fmx + fmxe - 0.5, 0.5 - fmy)) * params.pixel_size;
-	float ao_horizontal = textureLod(source_texture, vec3(uv_horizontal, index_horizontal), 0.0).x;
+	float ao_horizontal = textureLod(source_texture, vec3(part_clamp_uv(uv_horizontal), index_horizontal), 0.0).x;
 	vec2 uv_vertical = (gl_GlobalInvocationID.xy + vec2(0.5) + vec2(0.5 - fmx, fmy - 0.5 + fmye)) * params.pixel_size;
-	float ao_vertical = textureLod(source_texture, vec3(uv_vertical, index_vertical), 0.0).x;
+	float ao_vertical = textureLod(source_texture, vec3(part_clamp_uv(uv_vertical), index_vertical), 0.0).x;
 	vec2 uv_diagonal = (gl_GlobalInvocationID.xy + vec2(0.5) + vec2(fmx - 0.5 + fmxe, fmy - 0.5 + fmye)) * params.pixel_size;
-	float ao_diagonal = textureLod(source_texture, vec3(uv_diagonal, index_diagonal), 0.0).x;
+	float ao_diagonal = textureLod(source_texture, vec3(part_clamp_uv(uv_diagonal), index_diagonal), 0.0).x;
 
 	// reduce weight for samples near edge - if the edge is on both sides, weight goes to 0
 	vec4 blendWeights;
@@ -102,15 +111,15 @@ void main() {
 
 	vec2 uv = (gl_GlobalInvocationID.xy + vec2(0.5)) * params.pixel_size;
 #ifdef MODE_HALF
-	float a = textureLod(source_texture, vec3(uv, 0), 0.0).x;
-	float d = textureLod(source_texture, vec3(uv, 3), 0.0).x;
+	float a = textureLod(source_texture, vec3(part_clamp_uv(uv), 0), 0.0).x;
+	float d = textureLod(source_texture, vec3(part_clamp_uv(uv), 3), 0.0).x;
 	float avg = (a + d) * 0.5;
 
 #else
-	float a = textureLod(source_texture, vec3(uv, 0), 0.0).x;
-	float b = textureLod(source_texture, vec3(uv, 1), 0.0).x;
-	float c = textureLod(source_texture, vec3(uv, 2), 0.0).x;
-	float d = textureLod(source_texture, vec3(uv, 3), 0.0).x;
+	float a = textureLod(source_texture, vec3(part_clamp_uv(uv), 0), 0.0).x;
+	float b = textureLod(source_texture, vec3(part_clamp_uv(uv), 1), 0.0).x;
+	float c = textureLod(source_texture, vec3(part_clamp_uv(uv), 2), 0.0).x;
+	float d = textureLod(source_texture, vec3(part_clamp_uv(uv), 3), 0.0).x;
 	float avg = (a + b + c + d) * 0.25;
 
 #endif

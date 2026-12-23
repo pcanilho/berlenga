@@ -152,6 +152,7 @@ private:
 		RD::DataFormat shadow_cache_format = RD::DATA_FORMAT_MAX;
 		bool shadow_cache_cube = false;
 		int shadow_cache_layers = 1;
+		bool shadow_cache_sampled = false;
 
 		LightInstance() {}
 	};
@@ -254,6 +255,12 @@ private:
 		float volume_shadow_u[4];
 		float volume_shadow_v[4];
 		float volume_shadow_w[4];
+		// View-space position to the smoke shadow's u, v and depth (see directional_smoke_shadow_set); all zero
+		// without one. params: x mode (1 one layer, 2 Fourier), y depth range (m), z, w unused.
+		float smoke_shadow_u[4];
+		float smoke_shadow_v[4];
+		float smoke_shadow_w[4];
+		float smoke_shadow_params[4];
 	};
 
 	uint32_t max_directional_lights;
@@ -272,6 +279,19 @@ private:
 		uint64_t frame = 0;
 	} volume_shadow;
 	RID volume_shadow_empty;
+	// A directional light's shadow through particle smoke (docs/ideas/smoke-shadows-six-way.md): a light-space 2D
+	// map of the smoke's optical depth and its spread along the light (one layer), or Fourier coefficients of it,
+	// splatted each frame by RendererRD::SmokeShadow. One at a time; it lapses unless renewed.
+	struct SmokeShadow {
+		RID light; // the directional light (base RID)
+		RID texture_a; // 2D, RGBA16F
+		RID texture_b; // 2D, RGBA16F (Fourier only)
+		Transform3D world_to_map; // world -> (u, v, depth) in 0..1
+		uint32_t mode = 0; // 1 one layer, 2 Fourier
+		float depth_range = 0.0f;
+		uint64_t frame = 0;
+	} smoke_shadow;
+	RID smoke_shadow_empty;
 	// The light the medium of the volume shadow scatters onto the surfaces around it: a mipmapped 3D texture over it
 	// (rgb: the light it scatters times its opacity, a: its opacity), which the opaque pass cone-traces for the
 	// light reaching a surface from the medium and how much of the sky the medium hides, and how much of a point or
@@ -1250,7 +1270,9 @@ public:
 	// Makes (or remakes, at a new size or format) a light's still-casters cache; true when made.
 	// p_layers: that many layers (a directional light's cascades), when not a cube; p_pair: a pool of
 	// single textures made as they are first used instead of one array (light_instance_get_shadow_cache_pair).
-	bool light_instance_ensure_shadow_cache(RID p_light_instance, const Size2i &p_size, RD::DataFormat p_format, bool p_cube, int p_layers = 1, bool p_pair = false);
+	// p_sampled: also made sampleable, so a renderer can write it back with a depth-writing quad (the Mobile renderer's
+	// in-pass restore, docs/ideas/mobile-shadow-caching.md).
+	bool light_instance_ensure_shadow_cache(RID p_light_instance, const Size2i &p_size, RD::DataFormat p_format, bool p_cube, int p_layers = 1, bool p_pair = false, bool p_sampled = false);
 	bool light_instance_take_shadow_cache_fresh(RID p_light_instance, int p_slot);
 	RID light_instance_get_shadow_cache(RID p_light_instance) const;
 	RID light_instance_get_shadow_cache_fb(RID p_light_instance, int p_face) const;
@@ -1327,6 +1349,10 @@ public:
 	void directional_volume_shadow_set(RID p_light, RID p_texture, const Transform3D &p_world_to_shadow, float p_albedo = 0.0f, float p_anisotropy = 0.0f);
 	// The volume shadow texture the scene shaders bind (a white 1x1 without one).
 	RID directional_volume_shadow_get_texture();
+	// The smoke shadow (SmokeShadow) of directional light p_light for this frame; an empty p_light leaves the textures
+	// bound but casts nothing, an empty p_texture_a releases them.
+	void directional_smoke_shadow_set(RID p_light, RID p_texture_a, RID p_texture_b, const Transform3D &p_world_to_map, uint32_t p_mode, float p_depth_range);
+	RID directional_smoke_shadow_get_texture(int p_index); // 0: a, 1: b; a black 2D texture without one
 	void gas_glow_set(RID p_texture, const Transform3D &p_world_to_glow, float p_albedo, float p_anisotropy);
 	RID gas_glow_get_texture();
 	RID gas_glow_get_buffer();

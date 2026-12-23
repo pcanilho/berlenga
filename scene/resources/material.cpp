@@ -2040,6 +2040,7 @@ void BaseMaterial3D::_update_shader() {
 		rt.wetness_canopy = features[FEATURE_WETNESS] && wetness_from_weather && wetness_canopy;
 		rt.wetness_moving = features[FEATURE_WETNESS] && wetness_from_weather && !wetness_canopy && wetness_moving;
 		rt.wetness_standing_water = features[FEATURE_WETNESS] && wetness_from_weather && !wetness_canopy && wetness_standing_water;
+		rt.wetness_body = features[FEATURE_WETNESS] && wetness_body;
 		rt.glaze = glaze;
 		rt.snow = features[FEATURE_SNOW];
 		rt.snow_from_weather = snow_from_weather;
@@ -2661,8 +2662,14 @@ uniform vec3 uv2_offset;
 		code += _ground_deform_code(false, true);
 	}
 	// The rain's functions (raindrop rings on the patch's standing water, beads on a wet canopy), once.
-	if ((features[FEATURE_GROUND_DEFORM] && ground_deform_patch) || (features[FEATURE_WETNESS] && wetness_from_weather) || glaze) {
+	if ((features[FEATURE_GROUND_DEFORM] && ground_deform_patch) || (features[FEATURE_WETNESS] && (wetness_from_weather || wetness_body)) || glaze) {
 		code += get_rain_functions_code(true);
+	}
+	if (features[FEATURE_WETNESS] && wetness_body) {
+		// A body's own water (docs/ideas/wet-skin.md), per instance from PhysXSkinWetness3D: x the drops the rain left
+		// (0..1), y the world height the body has been under water up to, z that band's water (0..1). The path tracer
+		// reads the same slot.
+		code += "instance uniform vec4 body_wet : instance_index(15);\n";
 	}
 	// The rain the face catches (walls run with it in streaks).
 	const bool surface_rain = features[FEATURE_WETNESS] && wetness_from_weather && !wetness_canopy;
@@ -3807,8 +3814,41 @@ void fragment() {)";
 		if (features[FEATURE_GROUND_DEFORM]) {
 			code += "\twet = max(wet, ground_wet.x);\n";
 		}
-		code += R"(	weather_wetness_apply(wet, (INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).y, METALLIC, wetness_porosity, ALBEDO, ROUGHNESS);
+		if (wetness_body) {
+			// A body's own water (docs/ideas/wet-skin.md): the rain's drops, and the band it waded or swam through up to
+			// a wavering line. Water clings to a body on every face, so where the body's water leads, the face's own
+			// facing no longer thins it; drops stand on it as on a leaf (skin's water contact angle is 80 to 113
+			// degrees: Ginn et al. 1968, Beilstein J. Nanotechnol. 5:147) through rain_surface_beads().
+			if (!wetness_from_weather) {
+				code += "\twet = 0.0; // the body's water is all its wetness: wetness_amount only scales it\n";
+			}
+			code += R"(	float bw_ny = (INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).y;
+	vec3 bw_wp = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	float bw = body_wet_at(body_wet, bw_wp) * wetness_amount;
+	if (bw > wet) {
+		wet = bw;
+		bw_ny = 1.0;
+	}
 )";
+		} else {
+			code += "\tfloat bw_ny = (INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).y;\n";
+		}
+		code += R"(	weather_wetness_apply(wet, bw_ny, METALLIC, wetness_porosity, ALBEDO, ROUGHNESS);
+)";
+		if (wetness_body) {
+			code += R"(	{
+		vec3 bead_n = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
+		vec3 bead_fw = fwidth(bw_wp);
+		float bead_fp = max(max(bead_fw.x, bead_fw.y), bead_fw.z);
+		vec4 bead = rain_surface_beads(bw_wp, bead_n, bw * smoothstep(-0.8, 0.3, bead_n.y), bead_fp);
+		if (bead.w > 0.0) {
+			NORMAL = normalize(NORMAL - (VIEW_MATRIX * vec4(bead.xyz, 0.0)).xyz);
+			ROUGHNESS = mix(ROUGHNESS, 0.05, bead.w);
+			SPECULAR = mix(SPECULAR, 0.5, bead.w);
+		}
+	}
+)";
+		}
 		if (wetness_from_weather && !wetness_canopy && wetness_standing_water && transparency == TRANSPARENCY_DISABLED && !features[FEATURE_TRANSMISSION]) {
 			// Standing water (Lagarde 2013, "Water drop 3b", accumulated water): the weather's pooled water on a level
 			// enough face (weather_surface_puddle(), mm above the lowest point) fills the face's relief from the lowest
@@ -5424,6 +5464,18 @@ bool BaseMaterial3D::is_wetness_moving() const {
 	return wetness_moving;
 }
 
+void BaseMaterial3D::set_wetness_body(bool p_enable) {
+	if (wetness_body == p_enable) {
+		return;
+	}
+	wetness_body = p_enable;
+	_queue_shader_change();
+}
+
+bool BaseMaterial3D::is_wetness_body() const {
+	return wetness_body;
+}
+
 void BaseMaterial3D::set_glaze(bool p_enable) {
 	if (glaze == p_enable) {
 		return;
@@ -7021,6 +7073,28 @@ float ground_deform_water_mud(vec3 p_world) {
 	}
 	return 400.0 * max(-ground_deform_sample(p_world.xz).a, 0.0);
 }
+)";
+	// The four texels round a point of a map's red and green channels, in textureGather order. The Compatibility renderer
+	// (GLSL ES 3.0) has no textureGather: it fetches the same four texels, clamped at the map's edge. Chosen here and not
+	// with a shader #if, because BaseMaterial3D hands its code to the server without the shader preprocessor.
+	const bool has_texture_gather = !RenderingServer::get_singleton()->is_low_end();
+	if (!has_texture_gather) {
+		code += R"(
+void ground_gather_rg(sampler2D p_map, vec2 p_uv, out vec4 r_r, out vec4 r_g) {
+	ivec2 size = textureSize(p_map, 0);
+	ivec2 t0 = ivec2(floor(p_uv * vec2(size) - 0.5));
+	ivec2 lo = clamp(t0, ivec2(0), size - 1);
+	ivec2 hi = clamp(t0 + 1, ivec2(0), size - 1);
+	vec4 x = texelFetch(p_map, ivec2(lo.x, hi.y), 0);
+	vec4 y = texelFetch(p_map, hi, 0);
+	vec4 z = texelFetch(p_map, ivec2(hi.x, lo.y), 0);
+	vec4 w = texelFetch(p_map, lo, 0);
+	r_r = vec4(x.r, y.r, z.r, w.r);
+	r_g = vec4(x.g, y.g, z.g, w.g);
+}
+)";
+	}
+	code += R"(
 // Standing water's depth between texels. The water's level (bed plus depth) is what varies smoothly, so the depth
 // is taken as the level less the bed, interpolated, with dry texels given their wet neighbours' mean level (a
 // level-set extension, as heightfield water renderers do at the wet/dry front): the waterline then runs across the
@@ -7047,16 +7121,23 @@ float ground_deform_water(vec3 p_world) {
 		return 0.0;
 	}
 	vec2 f = fract(uv * vec2(textureSize(ground_deform_map, 0)) - 0.5);
-	float w = ground_water_between(textureGather(ground_deform_map, uv, 0), textureGather(ground_deform_map, uv, 1), f);
+	vec4 gr, gg;
+	GROUND_GATHER_MAP
+	float w = ground_water_between(gr, gg, f);
 	float nw = ground_deform_near_weight(p_world.xz);
 	if (nw > 0.0) {
 		vec2 nuv = (p_world.xz - ground_deform_near_rect.xy) / ground_deform_near_rect.z;
 		vec2 nf = fract(nuv * vec2(textureSize(ground_deform_near_map, 0)) - 0.5);
-		w = mix(w, ground_water_between(textureGather(ground_deform_near_map, nuv, 0), textureGather(ground_deform_near_map, nuv, 1), nf), nw);
+		GROUND_GATHER_NEAR
+		w = mix(w, ground_water_between(gr, gg, nf), nw);
 	}
 	return w;
 }
 )";
+	const char *gather = has_texture_gather ? "$r = textureGather($m, $uv, 0); $g = textureGather($m, $uv, 1);" : "ground_gather_rg($m, $uv, $r, $g);";
+	const String gather_rg = String(gather).replace("$r", "gr").replace("$g", "gg");
+	code = code.replace("GROUND_GATHER_MAP", gather_rg.replace("$m", "ground_deform_map").replace("$uv", "uv"));
+	code = code.replace("GROUND_GATHER_NEAR", gather_rg.replace("$m", "ground_deform_near_map").replace("$uv", "nuv"));
 	return code;
 }
 
@@ -7569,6 +7650,8 @@ void BaseMaterial3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_wetness_standing_relief", "mm"), &BaseMaterial3D::set_wetness_standing_relief);
 	ClassDB::bind_method(D_METHOD("get_wetness_standing_relief"), &BaseMaterial3D::get_wetness_standing_relief);
 	ClassDB::bind_method(D_METHOD("is_wetness_moving"), &BaseMaterial3D::is_wetness_moving);
+	ClassDB::bind_method(D_METHOD("set_wetness_body", "enable"), &BaseMaterial3D::set_wetness_body);
+	ClassDB::bind_method(D_METHOD("is_wetness_body"), &BaseMaterial3D::is_wetness_body);
 	ClassDB::bind_method(D_METHOD("set_glaze", "enable"), &BaseMaterial3D::set_glaze);
 	ClassDB::bind_method(D_METHOD("is_glaze"), &BaseMaterial3D::is_glaze);
 	ClassDB::bind_method(D_METHOD("set_snow_amount", "amount"), &BaseMaterial3D::set_snow_amount);
@@ -7901,6 +7984,7 @@ void BaseMaterial3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "wetness_from_weather"), "set_wetness_from_weather", "is_wetness_from_weather");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "wetness_canopy"), "set_wetness_canopy", "is_wetness_canopy");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "wetness_moving"), "set_wetness_moving", "is_wetness_moving");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "wetness_body"), "set_wetness_body", "is_wetness_body");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "wetness_standing_water"), "set_wetness_standing_water", "is_wetness_standing_water");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "wetness_standing_relief", PROPERTY_HINT_RANGE, "0,50,0.1,suffix:mm"), "set_wetness_standing_relief", "get_wetness_standing_relief");
 

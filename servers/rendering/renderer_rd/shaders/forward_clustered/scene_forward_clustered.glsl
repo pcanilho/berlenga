@@ -17,7 +17,10 @@
 // The mesh stage writes gl_MeshVerticesEXT[v].gl_Position from a global (ShaderRD::_mesh_stage_from_vertex()).
 #define VS_INVARIANT_POSITION
 #else
-#define VS_INVARIANT_POSITION invariant gl_Position;
+// precise (SPIR-V NoContraction) as well as invariant: invariance holds only between shaders of one stage, and the
+// mesh stage draws the same positions (mesh_gl_position is precise too), so neither may fuse the transform into FMAs
+// its own way. Without it the 4090 drew 76 shadow pixels apart (MESH_SHADOW_TEST, A13); lavapipe never fuses.
+#define VS_INVARIANT_POSITION invariant gl_Position; precise gl_Position;
 #endif
 #define VS_POSITION gl_Position
 #define VS_VERTEX_INDEX gl_VertexIndex
@@ -79,7 +82,7 @@ void main() {
 #define SHADER_IN_PATH_TRACER false
 #endif
 #define SHADER_IN_RT_REST false
-// IN_BAKE_PASS: render_material()'s bake pass (scenario_bake_material), where BAKE_OUTPUT0..3 go to the attachments.
+// IN_BAKE_PASS: render_material()'s bake pass (scenario_bake_material), where BAKE_OUTPUT0..4 go to the attachments.
 #ifdef MODE_RENDER_MATERIAL
 #define SHADER_IN_BAKE_PASS bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_BAKE_PASS)
 #else
@@ -102,6 +105,7 @@ void main() {
 /* Include half precision types. */
 #include "../half_inc.glsl"
 #include "scene_forward_clustered_inc.glsl"
+#include "../six_way_inc.glsl"
 
 #ifdef MODE_VISIBILITY_RESOLVE
 // The visibility resolve (docs/ideas/visibility-buffer.md, phase 2): the vertex stage's declarations, its outputs as
@@ -139,24 +143,25 @@ bool vs_front_facing;
 
 /* Varyings */
 
-#if defined(TEXTURE_STREAMING) && !defined(MODE_RENDER_DEPTH) && (defined(UV_USED) || defined(STREAMING_UV_USED))
-// Since material feedback writes to a ssbo buffer, early fragment tests likely get disabled by the
-// driver so unless we want really bad performance, we need to force enable it again.
+#if !defined(MODE_RENDER_DEPTH) && (defined(PAGE_FEEDBACK_USED) || (defined(TEXTURE_STREAMING) && (defined(UV_USED) || defined(STREAMING_UV_USED))))
+// Since material and page feedback write to a ssbo buffer, early fragment tests get disabled by the
+// driver, and every hidden layer of the surface is shaded in full, so we need to force enable it again.
 //
 // To Early-Z, or Not To Early-Z
 //  - https://therealmjp.github.io/posts/to-earlyz-or-not-to-earlyz/#uavsstorage-texturesstorage-buffers
-#if defined(ALPHA_SCISSOR_USED) || defined(ALPHA_HASH_USED) || defined(ENABLE_CLIP_ALPHA) || defined(UBERSHADER) || defined(DISCARD_USED)
-#define TEXTURE_STREAMING_MAY_DISCARD
+// SCREEN_TEXTURE_USED: the two-layer refraction passes discard by layer (SCENE_DATA_FLAGS_PEEL_*).
+#if defined(ALPHA_SCISSOR_USED) || defined(ALPHA_HASH_USED) || defined(ENABLE_CLIP_ALPHA) || defined(UBERSHADER) || defined(DISCARD_USED) || defined(SCREEN_TEXTURE_USED)
+#define FEEDBACK_MAY_DISCARD
 #endif
 
-#if defined(DEPTH_TEST_DISABLED_USED) || defined(DEPTH_DRAW_NEVER_USED) || (defined(TEXTURE_STREAMING_DEPTH_PREPASS) && !defined(DEPTH_DRAW_ALWAYS_USED))
-#define TEXTURE_STREAMING_NO_DEPTH_WRITE
+#if defined(DEPTH_TEST_DISABLED_USED) || defined(DEPTH_DRAW_NEVER_USED) || (defined(OPAQUE_DEPTH_PREPASS) && !defined(DEPTH_DRAW_ALWAYS_USED))
+#define FEEDBACK_NO_DEPTH_WRITE
 #endif
 
-#if !defined(DEPTH_USED) && (!defined(TEXTURE_STREAMING_MAY_DISCARD) || (defined(TEXTURE_STREAMING_NO_DEPTH_WRITE) && !defined(STENCIL_WRITE_USED)))
+#if !defined(FEEDBACK_LATE_DEPTH_TESTS) && !defined(DEPTH_USED) && (!defined(FEEDBACK_MAY_DISCARD) || (defined(FEEDBACK_NO_DEPTH_WRITE) && !defined(STENCIL_WRITE_USED)))
 layout(early_fragment_tests) in;
 #endif
-#endif // TEXTURE_STREAMING
+#endif // PAGE_FEEDBACK_USED || TEXTURE_STREAMING
 
 FS_IN(0, vec3, vertex_interp)
 
@@ -442,10 +447,10 @@ vec3 relief_sun_direction() {
 
 // Two-layer refraction (depth peeling). color_buffer_peel holds, per pixel, the second screen-reading layer where
 // there is one, else the front one, else the opaque scene; peel_depth and peel_depth_second hold the front and second
-// layers' depths (reverse Z, 0 where none). A screen texture lookup reads it only where the layer it shows there is
-// another sheet clearly behind this surface: the pool under or beside the falling stream, a second pane of glass.
-// Elsewhere it reads the opaque copy, as without peeling, so a surface never refracts its own image. The shader
-// compiler wraps screen texture lookups with this.
+// layers' depths (reverse Z) where they are nearer than the opaque scene, and its depth elsewhere. A screen texture
+// lookup reads it only where the layer it shows there is another sheet clearly behind this surface: the pool under or
+// beside the falling stream, a second pane of glass. Elsewhere it reads the opaque copy, as without peeling, so a
+// surface never refracts its own image. The shader compiler wraps screen texture lookups with this.
 #if defined(MODE_RENDER_SDF) || defined(USE_MULTIVIEW)
 #define color_buffer_peel color_buffer
 #endif
@@ -453,6 +458,15 @@ float peel_linear_depth(float z) {
 	// inv_projection_matrix is a macro needing a local scene_data here; view 0 is the same matrix.
 	vec4 v = scene_data_block.data.inv_projection_matrix_view[0] * vec4(0.0, 0.0, z, 1.0);
 	return -v.z / v.w;
+}
+// The depths of the texels that show a peeled surface, 0 where the opaque scene shows.
+vec4 peel_visible(vec4 peel, vec4 opaque) {
+	return mix(vec4(0.0), peel, greaterThan(peel, opaque));
+}
+// Whether the layer (nearest depth: nearest) ends among the texels: one shows the scene behind it. Where a nearer opaque
+// surface covers the layer, it may go on behind.
+bool peel_gap(vec4 layer, vec4 opaque, float nearest) {
+	return any(lessThan(mix(opaque, vec4(nearest), greaterThan(layer, vec4(0.0))), vec4(nearest)));
 }
 // The depth (reverse Z) of the layer color_buffer_peel shows at uv when this surface may refract it, else 0.
 float peel_layer_depth(vec2 uv) {
@@ -465,11 +479,12 @@ float peel_layer_depth(vec2 uv) {
 	// The 2x2 texels a filtered colour lookup at uv blends: all must agree, judged by the nearest of them, so the
 	// edge of a layer never lets in a pixel of this surface's own image.
 	// uv is the view's; the peel depths are read in the buffers' UVs (dynamic resolution, multiview_uv()).
-	vec4 second4 = textureGather(sampler2D(peel_depth_second, SAMPLER_NEAREST_CLAMP), multiview_uv(uv), 0);
-	vec4 front4 = textureGather(sampler2D(peel_depth, SAMPLER_NEAREST_CLAMP), multiview_uv(uv), 0);
+	vec4 opaque4 = textureGather(sampler2D(depth_buffer, SAMPLER_NEAREST_CLAMP), multiview_uv(uv), 0);
+	vec4 second4 = peel_visible(textureGather(sampler2D(peel_depth_second, SAMPLER_NEAREST_CLAMP), multiview_uv(uv), 0), opaque4);
+	vec4 front4 = peel_visible(textureGather(sampler2D(peel_depth, SAMPLER_NEAREST_CLAMP), multiview_uv(uv), 0), opaque4);
 	float second = max(max(second4.x, second4.y), max(second4.z, second4.w));
 	float front = max(max(front4.x, front4.y), max(front4.z, front4.w));
-	if (second > 0.0 && min(min(second4.x, second4.y), min(second4.z, second4.w)) <= 0.0) {
+	if (second > 0.0 && peel_gap(second4, opaque4, second)) {
 		return 0.0; // the edge of the second layer
 	}
 	float own_lin = peel_linear_depth(FS_FRAG_COORD.z);
@@ -482,7 +497,7 @@ float peel_layer_depth(vec2 uv) {
 	if (front <= 0.0) {
 		return 0.0; // nothing screen-reading there: both copies match
 	}
-	if (min(min(front4.x, front4.y), min(front4.z, front4.w)) <= 0.0) {
+	if (peel_gap(front4, opaque4, front)) {
 		return 0.0; // the edge of the front layer
 	}
 	// The front layer: it must lie clearly behind this surface and be another sheet, not this one curving away. Walk
@@ -494,18 +509,28 @@ float peel_layer_depth(vec2 uv) {
 	// A jump: a step well beyond the last one (a curved surface's slope grows smoothly, even toward its rim).
 	float prev = own_lin;
 	float prev_step = 0.01 + 0.01 * own_lin;
+	float steps = 1.0; // since the last sample that showed a screen-reading surface
 	for (int i = 1; i <= 8; i++) {
-		float d = textureLod(sampler2D(peel_depth, SAMPLER_NEAREST_CLAMP), multiview_uv(mix(start, uv, float(i) * 0.125)), 0.0).r;
-		if (d <= 0.0) {
+		vec2 at = multiview_uv(mix(start, uv, float(i) * 0.125));
+		float d = textureLod(sampler2D(peel_depth, SAMPLER_NEAREST_CLAMP), at, 0.0).r;
+		float opaque = textureLod(sampler2D(depth_buffer, SAMPLER_NEAREST_CLAMP), at, 0.0).r;
+		if (d <= opaque) {
+			// The opaque scene: a gap, unless it is nearer than a jump of this surface (below) and may only cover it.
+			if (opaque > 0.0 && peel_linear_depth(opaque) < prev + 3.0 * steps * max(prev_step, 0.0) + 0.005 + 0.005 * prev) {
+				steps += 1.0;
+				continue;
+			}
 			return front;
 		}
 		float l = peel_linear_depth(d);
-		float step = l - prev;
-		float jump = 3.0 * abs(prev_step) + 0.005 + 0.005 * l;
+		float step = (l - prev) / steps;
+		float margin = (0.005 + 0.005 * l) / steps;
+		steps = 1.0;
+		float jump = 3.0 * abs(prev_step) + margin;
 		if (step < -jump) {
 			return 0.0; // another surface in front on the way: can't tell, keep the opaque copy
 		}
-		if (step > 3.0 * max(prev_step, 0.0) + 0.005 + 0.005 * l) {
+		if (step > 3.0 * max(prev_step, 0.0) + margin) {
 			return front;
 		}
 		prev = l;
@@ -524,6 +549,14 @@ vec4 peel_depth_merge(vec2 uv, vec4 depth) {
 	depth.r = max(depth.r, peel_layer_depth(uv));
 #endif
 	return depth;
+}
+
+// STOCHASTIC_RANDOM: interleaved gradient noise (Jimenez, "Next Generation Post Processing in Call of Duty: Advanced
+// Warfare", SIGGRAPH 2014), shifted each frame by 5.588238 pixels along the diagonal over a 64-frame cycle as Unreal's
+// temporal AA does, so neighbouring pixels and consecutive frames take well spread values for TAA or DLSS to average.
+float stochastic_random() {
+	vec2 p = gl_FragCoord.xy + 5.588238 * float(scene_data_block.data.frame_number % 64u);
+	return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
 }
 
 #GLOBALS
@@ -556,7 +589,7 @@ layout(location = 1) out uvec2 voxel_gi_buffer;
 // Triangle IDs (a shader version of their own, docs/ideas/visibility-buffer.md: only the framebuffer with the IDs'
 // attachment may take a pipeline whose fragment stage writes location 1): x = 1 + instance data index (24 bits) with the
 // primitive's low byte on top, y = a GPU-culled record's key with bit 31 set (the visible-record filter, step 5j), else
-// the primitive. Phase 1 counts distinct IDs per 2x2 quad (visibility_stats.glsl); the rare collision only merges two
+// the primitive (bits 0-29; bit 30 marks a pixel the software rasterizer drew, docs/ideas/software-raster.md). Phase 1 counts distinct IDs per 2x2 quad (visibility_stats.glsl); the rare collision only merges two
 // triangles in a quad.
 layout(location = 1) out uvec2 visibility_id_output;
 #endif
@@ -758,37 +791,7 @@ vec3 encode24(vec3 v) {
 }
 #endif // MODE_RENDER_NORMAL_ROUGHNESS
 
-// Directional light p_index through the participating media in its volume shadow (a volumetric shadow
-// map of optical depth from the light's side), at view-space p_vertex.
-float directional_volume_shadow(uint p_index, vec3 p_vertex) {
-	vec4 u = directional_lights.data[p_index].volume_shadow_u;
-	if (u == vec4(0.0)) {
-		return 1.0;
-	}
-	vec4 v4 = vec4(p_vertex, 1.0);
-	vec3 uvw = vec3(dot(v4, u), dot(v4, directional_lights.data[p_index].volume_shadow_v), dot(v4, directional_lights.data[p_index].volume_shadow_w));
-	if (any(lessThan(uvw.xy, vec2(0.0))) || any(greaterThan(uvw.xy, vec2(1.0))) || uvw.z < 0.0) {
-		return 1.0;
-	}
-	// Past the box, all of the medium: its last slice.
-	float optical_depth = textureLod(sampler3D(volume_shadow_texture, SAMPLER_LINEAR_CLAMP), vec3(uvw.xy, min(uvw.z, 1.0)), 0.0).r;
-	// A forward-scattering medium passes on more than its direct beam: the light it scatters within the
-	// forward peak goes on toward the ground as if unscattered. The delta-Eddington scaling (Joseph, Wiscombe
-	// and Weinman 1976): the peak's share f = g^2 of each scatter, w f of the extinction, is taken out of the
-	// optical depth. A dark or isotropic medium keeps Beer's law.
-	float w = uintBitsToFloat(directional_lights.data[p_index].pad.x);
-	float g = uintBitsToFloat(directional_lights.data[p_index].pad.y);
-	float direct = exp(-optical_depth * (1.0 - w * g * g));
-	// A bright medium (snow powder, steam, white smoke) also lets through the light it scatters many times: the
-	// two-stream total transmittance of a slab (direct and diffuse; Meador and Weaver 1980, with the similarity
-	// relations), exp(-kappa tau_a') / (1 + 3/4 tau_s'), kappa^2 = 3 (1 + tau_s' / tau_a'), tau_s' = (1 - g) w tau
-	// and tau_a' = (1 - w) tau. Beer's law alone left the ground under a white cloud as dark as under black smoke,
-	// where the path tracer's is lit through it.
-	float tau_s = (1.0 - g) * w * optical_depth;
-	float tau_a = (1.0 - w) * optical_depth;
-	float total = exp(-sqrt(3.0 * tau_a * (tau_a + tau_s))) / (1.0 + 0.75 * tau_s);
-	return max(direct, total);
-}
+#include "../smoke_shadow_inc.glsl"
 
 // The light gas scatters onto a surface at view-space p_vertex with normal p_normal, and how much of the light from
 // around (the sky) still reaches it through the gas: voxel cone tracing (Crassin et al. 2011, "Interactive indirect
@@ -966,6 +969,7 @@ void fragment_shader(in SceneData scene_data) {
 	vec4 bake_output1 = vec4(0.0);
 	vec4 bake_output2 = vec4(0.0);
 	vec4 bake_output3 = vec4(0.0);
+	float bake_output4 = 0.0; // to the fifth attachment (R32F), where depth goes outside the bake pass
 	uvec2 page_feedback = uvec2(0u); // PAGE_FEEDBACK: a page this pixel wants (0 none)
 	float transmission = 0.0; // Written by TRANSMISSION; path tracing only.
 	float ior = 0.0; // Written by IOR; path tracing only.
@@ -1656,6 +1660,16 @@ void fragment_shader(in SceneData scene_data) {
 #if defined(CUSTOM_IRRADIANCE_USED)
 	ambient_light = mix(ambient_light, custom_irradiance.rgb, custom_irradiance.a);
 #endif
+#ifdef SIX_WAY_USED
+	six_way_t = normalize(tangent);
+	six_way_b = normalize(binormal);
+	six_way_n = normalize(normal);
+#ifndef USE_LIGHTMAP
+	if (bool(scene_data.flags & SCENE_DATA_FLAGS_USE_AMBIENT_LIGHT)) {
+		ambient_light = six_way_ambient(scene_data.ambient_light_color_energy.rgb, bool(scene_data.flags & SCENE_DATA_FLAGS_USE_AMBIENT_CUBEMAP), REFLECTION_MULTIPLIER * scene_data.IBL_exposure_normalization * sky_light_clouds * scene_data.ambient_light_color_energy.a, scene_data.ambient_color_sky_mix);
+	}
+#endif // !USE_LIGHTMAP
+#endif // SIX_WAY_USED
 
 #ifdef LIGHT_CLEARCOAT_USED
 	vec3 cc_specular_light = vec3(0.0);
@@ -1912,8 +1926,8 @@ void fragment_shader(in SceneData scene_data) {
 		vec4 buffer_ambient = textureLod(sampler2DArray(ambient_buffer, SAMPLER_LINEAR_CLAMP), vec3(coord, ViewIndex), 0.0);
 		vec4 buffer_reflection = textureLod(sampler2DArray(reflection_buffer, SAMPLER_LINEAR_CLAMP), vec3(coord, ViewIndex), 0.0);
 #else // USE_MULTIVIEW
-		vec4 buffer_ambient = textureLod(sampler2D(ambient_buffer, SAMPLER_LINEAR_CLAMP), coord, 0.0);
-		vec4 buffer_reflection = textureLod(sampler2D(reflection_buffer, SAMPLER_LINEAR_CLAMP), coord, 0.0);
+		vec4 buffer_ambient = textureLod(sampler2D(ambient_buffer, SAMPLER_LINEAR_CLAMP), multiview_uv(coord), 0.0); // dynamic resolution: the drawn part's UV
+		vec4 buffer_reflection = textureLod(sampler2D(reflection_buffer, SAMPLER_LINEAR_CLAMP), multiview_uv(coord), 0.0);
 #endif // USE_MULTIVIEW
 
 		ambient_light = mix(ambient_light, buffer_ambient.rgb, buffer_ambient.a);
@@ -2359,6 +2373,8 @@ void fragment_shader(in SceneData scene_data) {
 
 						vec4 pssm_coord;
 						float blur_factor;
+						vec3 rp_plane;
+						float rp_on = bool(scene_data.flags & SCENE_DATA_FLAGS_RECEIVER_PLANE_BIAS) ? 1.0 : 0.0;
 
 						if (depth_z < directional_lights.data[i].shadow_split_offsets.x) {
 							vec4 v = vec4(vertex, 1.0);
@@ -2366,6 +2382,7 @@ void fragment_shader(in SceneData scene_data) {
 							BIAS_FUNC(v, 0)
 
 							pssm_coord = (directional_lights.data[i].shadow_matrix1 * v);
+							rp_plane = directional_receiver_plane(directional_lights.data[i].shadow_matrix1, vertex_ddx, vertex_ddy, scene_data.directional_shadow_pixel_size, light_dir);
 							blur_factor = 1.0;
 						} else if (depth_z < directional_lights.data[i].shadow_split_offsets.y) {
 							vec4 v = vec4(vertex, 1.0);
@@ -2373,6 +2390,7 @@ void fragment_shader(in SceneData scene_data) {
 							BIAS_FUNC(v, 1)
 
 							pssm_coord = (directional_lights.data[i].shadow_matrix2 * v);
+							rp_plane = directional_receiver_plane(directional_lights.data[i].shadow_matrix2, vertex_ddx, vertex_ddy, scene_data.directional_shadow_pixel_size, light_dir);
 							// Adjust shadow blur with reference to the first split to reduce discrepancy between shadow splits.
 							blur_factor = directional_lights.data[i].shadow_split_offsets.x / directional_lights.data[i].shadow_split_offsets.y;
 						} else if (depth_z < directional_lights.data[i].shadow_split_offsets.z) {
@@ -2381,6 +2399,7 @@ void fragment_shader(in SceneData scene_data) {
 							BIAS_FUNC(v, 2)
 
 							pssm_coord = (directional_lights.data[i].shadow_matrix3 * v);
+							rp_plane = directional_receiver_plane(directional_lights.data[i].shadow_matrix3, vertex_ddx, vertex_ddy, scene_data.directional_shadow_pixel_size, light_dir);
 							// Adjust shadow blur with reference to the first split to reduce discrepancy between shadow splits.
 							blur_factor = directional_lights.data[i].shadow_split_offsets.x / directional_lights.data[i].shadow_split_offsets.z;
 						} else {
@@ -2389,13 +2408,14 @@ void fragment_shader(in SceneData scene_data) {
 							BIAS_FUNC(v, 3)
 
 							pssm_coord = (directional_lights.data[i].shadow_matrix4 * v);
+							rp_plane = directional_receiver_plane(directional_lights.data[i].shadow_matrix4, vertex_ddx, vertex_ddy, scene_data.directional_shadow_pixel_size, light_dir);
 							// Adjust shadow blur with reference to the first split to reduce discrepancy between shadow splits.
 							blur_factor = directional_lights.data[i].shadow_split_offsets.x / directional_lights.data[i].shadow_split_offsets.w;
 						}
 
 						pssm_coord /= pssm_coord.w;
 
-						shadow = sample_directional_pcf_shadow(directional_shadow_atlas, scene_data.directional_shadow_pixel_size * directional_lights.data[i].soft_shadow_scale * (blur_factor + (1.0 - blur_factor) * float(directional_lights.data[i].blend_splits)), pssm_coord, scene_data.taa_frame_count);
+						shadow = sample_directional_pcf_shadow_rp(directional_shadow_atlas, scene_data.directional_shadow_pixel_size * directional_lights.data[i].soft_shadow_scale * (blur_factor + (1.0 - blur_factor) * float(directional_lights.data[i].blend_splits)), pssm_coord, scene_data.taa_frame_count, rp_plane * rp_on);
 
 						if (directional_lights.data[i].blend_splits) {
 							float pssm_blend;
@@ -2405,6 +2425,7 @@ void fragment_shader(in SceneData scene_data) {
 								vec4 v = vec4(vertex, 1.0);
 								BIAS_FUNC(v, 1)
 								pssm_coord = (directional_lights.data[i].shadow_matrix2 * v);
+								rp_plane = directional_receiver_plane(directional_lights.data[i].shadow_matrix2, vertex_ddx, vertex_ddy, scene_data.directional_shadow_pixel_size, light_dir);
 								pssm_blend = smoothstep(directional_lights.data[i].shadow_split_offsets.x - directional_lights.data[i].shadow_split_offsets.x * 0.1, directional_lights.data[i].shadow_split_offsets.x, depth_z);
 								// Adjust shadow blur with reference to the first split to reduce discrepancy between shadow splits.
 								blur_factor2 = directional_lights.data[i].shadow_split_offsets.x / directional_lights.data[i].shadow_split_offsets.y;
@@ -2412,6 +2433,7 @@ void fragment_shader(in SceneData scene_data) {
 								vec4 v = vec4(vertex, 1.0);
 								BIAS_FUNC(v, 2)
 								pssm_coord = (directional_lights.data[i].shadow_matrix3 * v);
+								rp_plane = directional_receiver_plane(directional_lights.data[i].shadow_matrix3, vertex_ddx, vertex_ddy, scene_data.directional_shadow_pixel_size, light_dir);
 								pssm_blend = smoothstep(directional_lights.data[i].shadow_split_offsets.y - directional_lights.data[i].shadow_split_offsets.y * 0.1, directional_lights.data[i].shadow_split_offsets.y, depth_z);
 								// Adjust shadow blur with reference to the first split to reduce discrepancy between shadow splits.
 								blur_factor2 = directional_lights.data[i].shadow_split_offsets.x / directional_lights.data[i].shadow_split_offsets.z;
@@ -2419,6 +2441,7 @@ void fragment_shader(in SceneData scene_data) {
 								vec4 v = vec4(vertex, 1.0);
 								BIAS_FUNC(v, 3)
 								pssm_coord = (directional_lights.data[i].shadow_matrix4 * v);
+								rp_plane = directional_receiver_plane(directional_lights.data[i].shadow_matrix4, vertex_ddx, vertex_ddy, scene_data.directional_shadow_pixel_size, light_dir);
 								pssm_blend = smoothstep(directional_lights.data[i].shadow_split_offsets.z - directional_lights.data[i].shadow_split_offsets.z * 0.1, directional_lights.data[i].shadow_split_offsets.z, depth_z);
 								// Adjust shadow blur with reference to the first split to reduce discrepancy between shadow splits.
 								blur_factor2 = directional_lights.data[i].shadow_split_offsets.x / directional_lights.data[i].shadow_split_offsets.w;
@@ -2429,7 +2452,7 @@ void fragment_shader(in SceneData scene_data) {
 
 							pssm_coord /= pssm_coord.w;
 
-							float shadow2 = sample_directional_pcf_shadow(directional_shadow_atlas, scene_data.directional_shadow_pixel_size * directional_lights.data[i].soft_shadow_scale * (blur_factor2 + (1.0 - blur_factor2) * float(directional_lights.data[i].blend_splits)), pssm_coord, scene_data.taa_frame_count);
+							float shadow2 = sample_directional_pcf_shadow_rp(directional_shadow_atlas, scene_data.directional_shadow_pixel_size * directional_lights.data[i].soft_shadow_scale * (blur_factor2 + (1.0 - blur_factor2) * float(directional_lights.data[i].blend_splits)), pssm_coord, scene_data.taa_frame_count, rp_plane * rp_on);
 							shadow = mix(shadow, shadow2, pssm_blend);
 						}
 					}
@@ -2579,9 +2602,9 @@ void fragment_shader(in SceneData scene_data) {
 
 			light_compute(normal, directional_lights.data[i].direction, normalize(view), size_A,
 #ifndef DEBUG_DRAW_PSSM_SPLITS
-					directional_lights.data[i].color * directional_lights.data[i].energy * directional_cloud_projector(i, vertex) * directional_volume_shadow(i, vertex),
+					directional_lights.data[i].color * directional_lights.data[i].energy * directional_cloud_projector(i, vertex) * directional_volume_shadow(i, vertex) * directional_smoke_shadow(i, vertex),
 #else
-					directional_lights.data[i].color * directional_lights.data[i].energy * tint * directional_cloud_projector(i, vertex) * directional_volume_shadow(i, vertex),
+					directional_lights.data[i].color * directional_lights.data[i].energy * tint * directional_cloud_projector(i, vertex) * directional_volume_shadow(i, vertex) * directional_smoke_shadow(i, vertex),
 #endif
 					true, shadow, f0, roughness, metallic, directional_lights.data[i].specular, albedo, alpha, screen_uv, energy_compensation,
 #ifdef LIGHT_BACKLIGHT_USED
@@ -2967,7 +2990,7 @@ void fragment_shader(in SceneData scene_data) {
 		normal_output_buffer = bake_output1;
 		orm_output_buffer = bake_output2;
 		emission_output_buffer = bake_output3;
-		depth_output_buffer.r = -vertex.z;
+		depth_output_buffer.r = bake_output4;
 		return;
 	}
 
@@ -3001,7 +3024,9 @@ void fragment_shader(in SceneData scene_data) {
 #ifdef MODE_VISIBILITY_IDS
 	// x: 1 + the instance data index, the primitive's low byte on top; y: a culled record's key (bit 31 set), else the
 	// primitive (visibility_stats.glsl compares whole IDs; marks read y).
-	visibility_id_output = uvec2(((instance_index_interp & 0xFFFFFFu) + 1u) | ((uint(gl_PrimitiveID) & 0xFFu) << 24u), visibility_record_interp != 0u ? visibility_record_interp : (uint(gl_PrimitiveID) & 0x7FFFFFFFu));
+	// A lone mesh's cluster draw (bits 31-30 = 01): its first triangle plus the draw's primitive, the surface's triangle.
+	uint visibility_primitive = (visibility_record_interp & 0xC0000000u) == 0x40000000u ? (visibility_record_interp & 0x3FFFFFFFu) + uint(gl_PrimitiveID) : uint(gl_PrimitiveID);
+	visibility_id_output = uvec2(((instance_index_interp & 0xFFFFFFu) + 1u) | ((visibility_primitive & 0xFFu) << 24u), (visibility_record_interp & 0x80000000u) != 0u ? visibility_record_interp : (visibility_primitive & 0x3FFFFFFFu));
 #endif
 #ifdef MODE_RENDER_VOXEL_GI
 	if (bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_VOXEL_GI)) { // process voxel_gi_instances

@@ -264,6 +264,10 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		if (use_rt && RenderRaytracing::path_core_wanted(rt_flags)) {
 			rt_shader->request_pipeline_bundle(SceneShaderRaytracing::path_camera_flags(rt_flags));
 			rt_shader->request_pipeline_bundle(SceneShaderRaytracing::path_bounce_flags(rt_flags));
+			// rendering/pathtracing/path_core 2: the wavefront's raygen variant too; its shade kernels follow its pipeline.
+			if (RenderRaytracing::path_wavefront_wanted(rt_flags) && rt_shader->request_pipeline_bundle(SceneShaderRaytracing::path_wavefront_flags(rt_flags))) {
+				rt_shader->request_wavefront_kernels(SceneShaderRaytracing::path_wavefront_flags(rt_flags));
+			}
 		}
 		if (use_rt) {
 			last_traced_rt_flags = rt_flags;
@@ -286,6 +290,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			}
 			rb->set_depth_reconstruct_requested(false);
 		}
+		_prepare_raster_dicing(p_render_data);
 		RenderForwardClustered::_render_scene(p_render_data, p_default_bg_color);
 		return;
 	}
@@ -699,11 +704,13 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// runs long enough for the system's watchdog to reset the device (Windows TDR after 2 s: VK_ERROR_DEVICE_LOST).
 		// Unreal's path tracer splits its dispatches the same way (r.PathTracing.DispatchSize), and Cycles' render
 		// scheduler sizes each kernel launch in samples from the time the last ones took. Each dispatch is a band of
-		// rows (raytracing_common_inc.glsl, RTLaunchBand); where one row's samples alone are too many (a dense volume
-		// at many samples a pixel), a run of each pixel's samples, the runs adding up in the output image's running
-		// mean, one raytracing list each so the next run waits for the last. The cap is the samples that fit
-		// rendering/pathtracing/max_dispatch_time_ms at the cost measured on the last frames (GPU timestamps), never
-		// above rendering/pathtracing/max_samples_per_dispatch, and small until a cost is measured.
+		// rows (raytracing_common_inc.glsl, RTLaunchBand); where the frame's samples are too many, runs of each pixel's
+		// samples, the runs adding up in the output image's running mean, one raytracing list each so the next run
+		// waits for the last. The cap is the samples that fit rendering/pathtracing/max_dispatch_time_ms at the cost
+		// measured on the last frames (GPU timestamps), never above rendering/pathtracing/max_samples_per_dispatch.
+		// A small dispatch takes one sample's latency times the samples each invocation traces in turn, however few its
+		// pixels: so a run holds as few samples as the cap allows and a dispatch as many pixels (one sample of every pixel
+		// first, as Cycles' path states and Unreal's passes each hold one sample).
 		// Dynamic resolution (RendererViewport::_update_dynamic_resolution()): the frame is traced at its render size, in
 		// the top left of buffers kept at the internal size (as Unreal's view rect in its buffer extent); the upscaler
 		// reads that part (DLSS's input subrect). The reservoirs that outlive the frame stay on the internal size's grid
@@ -718,15 +725,15 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		static const String trace_begin_name = "PT Trace Begin";
 		// sample_end of the radiance cache's resolve dispatch (RT_LAUNCH_RC_RESOLVE, raytracing_common_inc.glsl).
 		static constexpr uint32_t RT_LAUNCH_RC_RESOLVE = 0xfffffffeu;
-		static const String trace_end_name = "PT Trace End "; // followed by the samples traced
+		static const String trace_end_name = "PT Trace End "; // followed by the samples traced and the content's first trace (content_change_trace)
 		// Cost per sample (ns) measured on an earlier frame; 0 until one is.
 		static double ns_per_sample = 0.0;
 		// The cost is measured a few frames late, so it cannot see geometry that joins the trace now (a surface leaving
 		// its pending state, hair coming into a close-up): a cost per sample past the cap's 20x margin under the
-		// watchdog makes dispatches sized at the old cost run past 2 s. A sharp rise in
-		// the TLAS's primitives counts as a new, unmeasured cost (the small first cap) until a trace made after it has
-		// been timed (timestamps come back up to the frames in flight late: 8 traces later is safe), as Cycles'
-		// scheduler restarts small after a scene change.
+		// watchdog makes dispatches sized at the old cost run past 2 s. A sharp change in what the TLAS holds, either
+		// way, or a camera cut (rt_trace_content_changed()) counts as a new, unmeasured cost (the small first cap)
+		// until a trace made since has been timed (the timestamp's name says which content it timed, so the first of
+		// the new one counts), as Cycles' scheduler restarts small after a scene change.
 		// A new pipeline counts the same: a variant swap (flags) or a background rebuild that brings custom hit
 		// groups in (water, terrain: several times the standard group's cost a hit) changes the cost a sample at
 		// once, and a cap sized on the standard group ran a valley trace past the watchdog the frame the custom
@@ -734,22 +741,24 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// reset (scene or shader change) the same way.
 		static uint64_t traces = 0;
 		static uint64_t content_change_trace = 0;
-		static uint64_t content_primitives = 0;
 		static RID content_pipeline;
 		static uint32_t content_flags = 0;
 		traces++;
 		{
-			const uint64_t primitives = raytracing->get_trace_primitives();
+			RTTraceContent content;
+			content.primitives = raytracing->get_trace_primitives();
+			content.instances = raytracing->get_trace_instances();
+			content.camera = p_render_data->scene_data->cam_transform;
+			content.valid = true;
 			const bool pipeline_changed = rt_pipeline != content_pipeline || rt_flags != content_flags;
-			if (pipeline_changed || primitives > content_primitives + content_primitives / 4 + 1024) {
+			if (pipeline_changed || rt_trace_content_changed(rt_state->trace_content, content)) {
 				content_change_trace = traces;
 				ns_per_sample = 0.0;
 			}
-			content_primitives = primitives;
+			rt_state->trace_content = content;
 			content_pipeline = rt_pipeline;
 			content_flags = rt_flags;
 		}
-		const bool measured_after_change = traces > content_change_trace + 8;
 		{
 			RD *rd = RD::get_singleton();
 			// The last finished frame's trace (its timestamps come back a few frames late), the latest cost rather
@@ -759,11 +768,12 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			for (uint32_t i = 0; i < count; i++) {
 				const String name = rd->get_captured_timestamp_name(i);
 				if (name == trace_begin_name) {
-					begin_ns = measured_after_change ? rd->get_captured_timestamp_gpu_time(i) : 0;
+					begin_ns = rd->get_captured_timestamp_gpu_time(i);
 				} else if (begin_ns > 0 && name.begins_with(trace_end_name)) {
 					const uint64_t end_ns = rd->get_captured_timestamp_gpu_time(i);
-					const int64_t traced = name.substr(trace_end_name.length()).to_int();
-					if (end_ns > begin_ns && traced > 0) {
+					const int64_t traced = name.get_slicec(' ', 3).to_int();
+					const uint64_t content = (uint64_t)name.get_slicec(' ', 4).to_int();
+					if (end_ns > begin_ns && traced > 0 && content == content_change_trace) {
 						ns_per_sample = double(end_ns - begin_ns) / double(traced);
 					}
 					begin_ns = 0;
@@ -773,10 +783,11 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		const uint64_t spp = (uint64_t)MAX(p_render_data->environment.is_valid() ? RendererEnvironmentStorage::get_singleton()->environment_get_pathtracing_samples_per_pixel(p_render_data->environment) : 1, 1);
 		const uint64_t width = (uint64_t)MAX(rt_size.width, 1);
 		const uint64_t height = (uint64_t)MAX(rt_size.height, 1);
-		// Unmeasured: 16384 samples (8.5 rows of a 1080p frame at one sample a pixel; 262144 before 9 Dec, two rows at
-		// 64 samples a pixel), under the watchdog up to 120 us a sample; a few frames of many small dispatches until
-		// the cost is known.
-		uint64_t cap = ns_per_sample > 0.0 ? uint64_t(MAX(max_dispatch_ns / ns_per_sample, 1.0)) : uint64_t(16384);
+		// Unmeasured: a sample for each invocation the device keeps in flight, which grows with the GPU (196608 on an RTX
+		// 4090, under the watchdog up to 10 us a sample there); 16384 where the driver does not say. For the few frames
+		// until the cost is known.
+		static const uint64_t first_cap = MAX(RD::get_singleton()->limit_get(RD::LIMIT_CONCURRENT_INVOCATIONS), (uint64_t)16384);
+		uint64_t cap = ns_per_sample > 0.0 ? uint64_t(MAX(max_dispatch_ns / ns_per_sample, 1.0)) : first_cap;
 		cap = CLAMP(cap, (uint64_t)4096, max_samples);
 		// Runs of samples need the pixel's work around its samples to be its own (raygen): not with indirect light
 		// reuse's reservoir or a co-tenant's depth composite, which traces as bands of whole pixels.
@@ -784,7 +795,8 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// frame, then the others read it; each pass is its own raytracing list so the second waits for the first.
 		const bool orca = RenderRaytracing::orca_wanted(rt_flags) && rt_state->radiance_cache_has_orca && rt_state->radiance_cache_buffer.is_valid();
 		const bool split_samples = !orca && (rt_flags & (SceneShaderRaytracing::RT_FLAG_INDIRECT_REUSE_ENABLED | SceneShaderRaytracing::RT_FLAG_DEPTH_COMPOSITE_ENABLED)) == 0;
-		const uint64_t run_samples = (split_samples && width * spp > cap) ? MAX(cap / width, (uint64_t)1) : spp;
+		// Runs of as few samples as the cap allows: the whole frame's pixels each take one before any takes a second.
+		const uint64_t run_samples = (split_samples && width * height * spp > cap) ? CLAMP(cap / (width * height), (uint64_t)1, spp) : spp;
 		const uint32_t band_rows = (uint32_t)CLAMP(cap / (width * run_samples), (uint64_t)1, height);
 		const RID hit_sbt = raytracing->get_shader()->get_hit_sbt(rt_flags);
 		// BERLENGA_PT_DISPATCH_LOG=1: how each trace was cut into dispatches and the cost it was sized at, to tell a
@@ -795,7 +807,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			const uint64_t bands = (height + band_rows - 1) / band_rows;
 			print_line(vformat("PT_DISPATCH trace %d: %dx%d, %d spp, cap %d samples (max %d, %.1f ms), cost %.2f ns/sample%s, %d runs of %d samples x %d bands of %d rows = %d dispatches of up to %d samples, flags 0x%x, primitives %d, pipeline %d, changed at trace %d",
 					(int64_t)traces, (int64_t)width, (int64_t)height, (int64_t)spp, (int64_t)cap, (int64_t)max_samples, max_dispatch_ns * 1.0e-6, ns_per_sample, ns_per_sample > 0.0 ? "" : " (unmeasured)",
-					(int64_t)runs, (int64_t)run_samples, (int64_t)bands, (int64_t)band_rows, (int64_t)(runs * bands), (int64_t)(width * band_rows * run_samples), (int64_t)rt_flags, (int64_t)content_primitives, (int64_t)rt_pipeline.get_id(), (int64_t)content_change_trace));
+					(int64_t)runs, (int64_t)run_samples, (int64_t)bands, (int64_t)band_rows, (int64_t)(runs * bands), (int64_t)(width * band_rows * run_samples), (int64_t)rt_flags, (int64_t)rt_state->trace_content.primitives, (int64_t)rt_pipeline.get_id(), (int64_t)content_change_trace));
 		}
 
 		// The radiance cache's resolve (raytracing_radiance_cache_inc.glsl) in its own dispatch before the trace, as
@@ -834,9 +846,21 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		const uint32_t path_camera_flags = SceneShaderRaytracing::path_camera_flags(rt_flags);
 		const uint32_t path_bounce_flags = SceneShaderRaytracing::path_bounce_flags(rt_flags);
 		const bool path_core = RenderRaytracing::path_core_wanted(rt_flags) && !orca && spp == 1 && run_samples >= spp &&
-				rt_state->path_queue_paths >= uint32_t(width * height) && // sized for the internal size; planes of the render size's paths (rt_pq())
+				rt_state->path_queue_paths >= uint32_t(width) && // a pool of whole rows of the internal width at least (rt_pq_capacity())
 				raytracing->get_shader()->is_pipeline_bundle_ready(path_camera_flags) && raytracing->get_shader()->is_pipeline_bundle_ready(path_bounce_flags) &&
 				raytracing->get_shader()->get_raytracing_pipeline(path_camera_flags).is_valid() && raytracing->get_shader()->get_raytracing_pipeline(path_bounce_flags).is_valid();
+		// rendering/pathtracing/path_core 2 (docs/ideas/pt-core-occupancy.md, Form B): the bounce passes as a wavefront. Per
+		// bounce and band of rows: extend (the wavefront variant traces each parked path's segment; a hit records itself for
+		// its hit group's shade kernel and the path waits, a miss goes on as in a bounce pass), the sort by hit group, one
+		// compute kernel a hit group shades its hits (its closest hit's code), then resume (the variant redoes the segment
+		// up to its trace from the parked state, takes the shaded hit, traces the rays the kernel could not: the sky's
+		// visibility ray and the queued shadow rays, and parks the path). Path core 1 runs the camera and finish passes.
+		// Same image. Not with simulated gas in the frame (the kernels' sky ray assumes none); until its kernels are built,
+		// the bounce passes run as path core 1's.
+		const uint32_t path_wf_flags = SceneShaderRaytracing::path_wavefront_flags(rt_flags);
+		const bool path_wavefront = path_core && RenderRaytracing::path_wavefront_wanted(rt_flags) && !rt_state->volume_active && rt_state->path_wf_capacity == rt_state->path_queue_paths && rt_state->path_wf_capacity > 0 &&
+				!rt_state->scene_uniforms.is_empty() && raytracing->get_shader()->is_pipeline_bundle_ready(path_wf_flags) &&
+				raytracing->get_shader()->get_raytracing_pipeline(path_wf_flags).is_valid() && raytracing->get_shader()->request_wavefront_kernels(path_wf_flags);
 		RD::get_singleton()->capture_timestamp(trace_begin_name);
 		if (path_core) {
 			const RID camera_pipeline = raytracing->get_shader()->get_raytracing_pipeline(path_camera_flags);
@@ -847,25 +871,70 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			static constexpr uint32_t RT_PASS_PATH_CAMERA = 5u; // raytracing_common_inc.glsl
 			static constexpr uint32_t RT_PASS_PATH_BOUNCE = 6u;
 			static constexpr uint32_t RT_PASS_PATH_FINISH = 7u;
+			static constexpr uint32_t RT_PASS_PATH_EXTEND = 8u;
+			static constexpr uint32_t RT_PASS_PATH_RESUME = 9u;
+			// The pool (RenderRaytracing::path_pool_paths()): as many whole rows as the queue's planes hold. Each pool runs
+			// through every pass, then the next, so the queue holds a pool's paths (raytracing_common_inc.glsl rt_pq_local()).
+			// Every pass carries the planes' size in word 7 (rt_pq_capacity()); the wavefront runs its passes on a whole pool.
+			const uint32_t pool_paths = rt_state->path_queue_paths;
+			const uint32_t pool_rows = CLAMP(pool_paths / (uint32_t)width, 1u, (uint32_t)height);
 			if (dispatch_log) {
-				print_line(vformat("PT_DISPATCH trace %d: path core, camera + %d bounce + finish passes, camera flags 0x%x, bounce flags 0x%x", (int64_t)traces, (int64_t)bounce_passes, (int64_t)path_camera_flags, (int64_t)path_bounce_flags));
+				print_line(vformat("PT_DISPATCH trace %d: path core, camera + %d bounce + finish passes, camera flags 0x%x, bounce flags 0x%x, pools of %d rows (%d paths)%s", (int64_t)traces, (int64_t)bounce_passes, (int64_t)path_camera_flags, (int64_t)path_bounce_flags,
+						(int64_t)pool_rows, (int64_t)pool_paths,
+						path_wavefront ? vformat(", wavefront flags 0x%x, %d hit groups", (int64_t)path_wf_flags, (int64_t)raytracing->get_shader()->get_wavefront_kernel_slots(path_wf_flags)) : String()));
 			}
-			for (uint32_t i = 0; i <= bounce_passes + 1; i++) {
-				const bool bounce = i > 0 && i <= bounce_passes;
-				const uint32_t pass = i == 0 ? RT_PASS_PATH_CAMERA : (bounce ? RT_PASS_PATH_BOUNCE : RT_PASS_PATH_FINISH);
-				RENDER_TIMESTAMP(i == 0 ? String("PT Path Camera") : (bounce ? vformat("PT Path Bounce %d", i) : String("PT Path Finish")));
-				RD::RaytracingListID path_list = RD::get_singleton()->raytracing_list_begin();
-				RD::get_singleton()->raytracing_list_bind_raytracing_pipeline(path_list, bounce ? bounce_pipeline : camera_pipeline);
-				RD::get_singleton()->raytracing_list_bind_uniform_set(path_list, rt_uniform_set, 0);
-				if (bindless_set.is_valid()) {
-					RD::get_singleton()->raytracing_list_bind_uniform_set(path_list, bindless_set, 1);
+			for (uint32_t pool_y = 0; pool_y < (uint32_t)height; pool_y += pool_rows) {
+				const uint32_t pool_end = MIN(pool_y + pool_rows, (uint32_t)height);
+				// The profiler's timestamps name the first pool's passes, then one for the other pools (its 256 queries a
+				// frame would not hold every pool's).
+				if (pool_y == pool_rows) {
+					RENDER_TIMESTAMP("PT Path Other Pools");
 				}
-				for (uint32_t y = 0; y < height; y += band_rows) {
-					const uint32_t band[10] = { y, (uint32_t)height, 0u, 0u, pass, 0u, (uint32_t)width & 0xffffu, i, reuse_grid, prev_size };
-					RD::get_singleton()->raytracing_list_set_push_constant(path_list, band, sizeof(band));
-					RD::get_singleton()->raytracing_list_trace_rays(path_list, 0, bounce ? bounce_hit_sbt : camera_hit_sbt, (uint32_t)width, MIN(band_rows, (uint32_t)height - y), 1);
+				for (uint32_t i = 0; i <= bounce_passes + 1; i++) {
+					const bool bounce = i > 0 && i <= bounce_passes;
+					if (bounce && path_wavefront) {
+						const RID wf_pipeline = raytracing->get_shader()->get_raytracing_pipeline(path_wf_flags);
+						const RID wf_hit_sbt = raytracing->get_shader()->get_hit_sbt(path_wf_flags);
+						for (uint32_t step = 0; step < 2; step++) {
+							if (pool_y == 0) {
+								RENDER_TIMESTAMP(vformat(step == 0 ? "PT Path Extend %d" : "PT Path Resume %d", i));
+							}
+							const uint32_t band[10] = { pool_y, (uint32_t)height, 0u, 0u, step == 0 ? RT_PASS_PATH_EXTEND : RT_PASS_PATH_RESUME, 0u, (uint32_t)width & 0xffffu, pool_paths, reuse_grid, prev_size };
+							RD::RaytracingListID wf_list = RD::get_singleton()->raytracing_list_begin();
+							RD::get_singleton()->raytracing_list_bind_raytracing_pipeline(wf_list, wf_pipeline);
+							RD::get_singleton()->raytracing_list_bind_uniform_set(wf_list, rt_uniform_set, 0);
+							if (bindless_set.is_valid()) {
+								RD::get_singleton()->raytracing_list_bind_uniform_set(wf_list, bindless_set, 1);
+							}
+							RD::get_singleton()->raytracing_list_set_push_constant(wf_list, band, sizeof(band));
+							RD::get_singleton()->raytracing_list_trace_rays(wf_list, 0, wf_hit_sbt, (uint32_t)width, pool_end - pool_y, 1);
+							RD::get_singleton()->raytracing_list_end();
+							if (step == 0) {
+								if (pool_y == 0) {
+									RENDER_TIMESTAMP(vformat("PT Path Shade %d", i));
+								}
+								raytracing->path_wavefront_sort_and_shade(rt_state, path_wf_flags, band, sizeof(band), (pool_end - pool_y) * (uint32_t)width);
+							}
+						}
+						continue;
+					}
+					const uint32_t pass = i == 0 ? RT_PASS_PATH_CAMERA : (bounce ? RT_PASS_PATH_BOUNCE : RT_PASS_PATH_FINISH);
+					if (pool_y == 0) {
+						RENDER_TIMESTAMP(i == 0 ? String("PT Path Camera") : (bounce ? vformat("PT Path Bounce %d", i) : String("PT Path Finish")));
+					}
+					RD::RaytracingListID path_list = RD::get_singleton()->raytracing_list_begin();
+					RD::get_singleton()->raytracing_list_bind_raytracing_pipeline(path_list, bounce ? bounce_pipeline : camera_pipeline);
+					RD::get_singleton()->raytracing_list_bind_uniform_set(path_list, rt_uniform_set, 0);
+					if (bindless_set.is_valid()) {
+						RD::get_singleton()->raytracing_list_bind_uniform_set(path_list, bindless_set, 1);
+					}
+					for (uint32_t y = pool_y; y < pool_end; y += band_rows) {
+						const uint32_t band[10] = { y, (uint32_t)height, 0u, 0u, pass, 0u, (uint32_t)width & 0xffffu, pool_paths, reuse_grid, prev_size };
+						RD::get_singleton()->raytracing_list_set_push_constant(path_list, band, sizeof(band));
+						RD::get_singleton()->raytracing_list_trace_rays(path_list, 0, bounce ? bounce_hit_sbt : camera_hit_sbt, (uint32_t)width, MIN(band_rows, pool_end - y), 1);
+					}
+					RD::get_singleton()->raytracing_list_end();
 				}
-				RD::get_singleton()->raytracing_list_end();
 			}
 		}
 		for (uint32_t phase = orca ? 1u : 0u; !path_core && phase <= (orca ? 2u : 0u); phase++) {
@@ -892,7 +961,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 				RD::get_singleton()->raytracing_list_end();
 			}
 		}
-		RD::get_singleton()->capture_timestamp(trace_end_name + itos(int64_t(width * height * spp)));
+		RD::get_singleton()->capture_timestamp(trace_end_name + itos(int64_t(width * height * spp)) + " " + itos(int64_t(content_change_trace)));
 
 		// Indirect light reuse (raytracing_indirect_reuse_inc.glsl): the trace left each pixel's initial reservoir;
 		// a temporal pass resamples it with last frame's, a pair pass traces the paired spatial shifts, then a spatial
@@ -950,6 +1019,9 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			RENDER_TIMESTAMP("PT Sky Composite");
 			raytracing->sky_after_trace_composite(rb.ptr());
 		}
+
+		// The plants' primary-hit coverage the trace counted, read back for their capture rest (forest demo item 8).
+		raytracing->coverage_after_trace(p_render_data);
 
 		// Copy RT depth (R32F storage image) to D32F depth buffer after tracing.
 		if (rb_data.is_valid() && raytracing->rt_has_depth_texture(rb.ptr())) {
@@ -1198,6 +1270,10 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			dlss_rr_guides.specular_albedo = raytracing->dlss_rr_get_specular_albedo(rb.ptr());
 			dlss_rr_guides.normal_roughness = raytracing->dlss_rr_get_normal_roughness(rb.ptr());
 			dlss_rr_guides.specular_motion_vectors = raytracing->dlss_rr_get_specular_motion_vectors(rb.ptr());
+			if (scale_type == SCALE_3D_DLSS) {
+				RENDER_TIMESTAMP("PT RR Albedo Guide Fade");
+				raytracing->dlss_rr_flatten_albedo_guide(rb.ptr(), p_render_data->scene_data->get_cam_projection());
+			}
 		}
 		_render_3d_upscaling(p_render_data, scale_type, using_taa, time_step, dlss_rr_guides);
 		if (transparency_layer) {
@@ -1284,6 +1360,7 @@ bool RenderForwardClusteredPT::_setup_rt() {
 	if (!raytracing) {
 		raytracing = memnew(RenderRaytracing);
 		raytracing->initialize(this);
+		raytracing->set_dicer(_get_dicer());
 		raytracing->shader = SceneShaderRaytracing::get_singleton();
 		String rt_defines;
 		rt_defines += "\n#define RT 1\n";
@@ -1304,6 +1381,7 @@ bool RenderForwardClusteredPT::_setup_rt() {
 }
 
 void RenderForwardClusteredPT::_record_rt_captures(const RenderDataRD *p_render_data, uint32_t p_rt_flags, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index) {
+	FrameCpuStats::pass("RT Capture Plan");
 	raytracing->prepare_vertex_captures(p_render_data, p_rt_flags, rt_capture_requests);
 	_update_rt_capture_preloads();
 	if (rt_capture_requests.is_empty()) {
@@ -1327,8 +1405,27 @@ void RenderForwardClusteredPT::_record_rt_captures(const RenderDataRD *p_render_
 		owner->flags_cache = (owner->flags_cache & ~capture_flag_bits) | wanted;
 		capture_list.add_element(surf);
 	}
-	_fill_instance_data(RENDER_LIST_SECONDARY);
+	_fill_instance_data(RENDER_LIST_SECONDARY, nullptr, 0, -1, false);
+	// A request drawing another mesh surface (a dice mesh, cage corners) decodes that surface's positions and UVs: its
+	// own compression bounds and UV scale, not the surface's it stands in for.
+	for (uint32_t i = 0; i < rt_capture_requests.size(); i++) {
+		void *drawn = rt_capture_requests[i].dice_surface ? rt_capture_requests[i].dice_surface : rt_capture_requests[i].cage_corners;
+		if (!drawn) {
+			continue;
+		}
+		RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+		const bool compressed = mesh_storage->mesh_surface_get_format(drawn) & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES;
+		SceneState::InstanceData &data = scene_state.curr_gpu_ptr[RENDER_LIST_SECONDARY][i];
+		data.set_compressed_aabb(compressed ? mesh_storage->mesh_surface_get_aabb(drawn) : AABB(Vector3(), Vector3(1.0, 1.0, 1.0)));
+		data.set_uv_scale(compressed ? mesh_storage->mesh_surface_get_uv_scale(drawn) : Vector4());
+	}
+	RD::get_singleton()->buffer_flush(scene_state.instance_buffer[RENDER_LIST_SECONDARY]._get(0u));
 	RID render_pass_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_SECONDARY, p_render_data, RID(), p_samplers, p_uniform_buffer_index);
+
+	// Dice meshes first: their capture draws read what the dicing writes.
+	if (dicer) {
+		dicer->dispatch_dicing(p_render_data, rt_capture_requests);
+	}
 
 	if (rt_capture_framebuffer.is_null()) {
 		rt_capture_framebuffer = RD::get_singleton()->framebuffer_create_empty(Size2i(1, 1), RD::TEXTURE_SAMPLES_1, RD::get_singleton()->framebuffer_format_create_empty());
@@ -1434,7 +1531,15 @@ bool RenderForwardClusteredPT::_record_rt_capture(RD::DrawListID p_draw_list, ui
 	const uint64_t input_mask = _rt_capture_input_mask(shader);
 	RID vertex_array;
 	RD::VertexFormatID vertex_format = 0;
-	if (request.cage_corners) {
+	RID dice_args;
+	uint32_t dice_args_offset = 0;
+	if (request.dice_surface) {
+		// A displacing surface captures its dice mesh: the points the dicing generated this frame.
+		if (!dicer || !dicer->get_dice_draw_args(request.surf, request.dice_record, dice_args, dice_args_offset)) {
+			return false;
+		}
+		mesh_storage->mesh_surface_get_vertex_arrays_and_format(request.dice_surface, input_mask, false, false, vertex_array, vertex_format);
+	} else if (request.cage_corners) {
 		// A caged surface captures only its cage's corners: a point mesh carrying the nearest vertices' inputs.
 		mesh_storage->mesh_surface_get_vertex_arrays_and_format(request.cage_corners, input_mask, false, false, vertex_array, vertex_format);
 	} else if (surf->owner->mesh_instance.is_valid()) {
@@ -1458,7 +1563,7 @@ bool RenderForwardClusteredPT::_record_rt_capture(RD::DrawListID p_draw_list, ui
 	}
 	const RID capture_uniform_set = UniformSetCacheRD::get_singleton()->get_cache(shader->get_shader_variant(version, 0, false), RT_CAPTURE_UNIFORM_SET,
 			RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, raytracing->get_capture_params_buffer()),
-			RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, raytracing->get_capture_arena()),
+			RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, request.output.is_valid() ? request.output : raytracing->get_capture_arena()),
 			RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, raytracing->get_capture_records_buffer()));
 	rd->draw_list_bind_uniform_set(p_draw_list, capture_uniform_set, RT_CAPTURE_UNIFORM_SET);
 
@@ -1476,8 +1581,12 @@ bool RenderForwardClusteredPT::_record_rt_capture(RD::DrawListID p_draw_list, ui
 		mesh_storage->_multimesh_get_motion_vectors_offsets(surf->owner->data->base, push_constant.multimesh_motion_vectors_current_offset, push_constant.multimesh_motion_vectors_previous_offset);
 	}
 	rd->draw_list_set_push_constant(p_draw_list, &push_constant, sizeof(SceneState::PushConstant) - sizeof(SceneState::PushConstantUbershader));
-	// A rest record pass needs vertex 0 of each copy only (rt_capture_store_record()).
-	rd->draw_list_draw(p_draw_list, false, request.layout.instance_count, request.rest_records ? 1u : request.layout.vertex_count);
+	if (dice_args.is_valid()) {
+		rd->draw_list_draw_indirect(p_draw_list, false, dice_args, dice_args_offset);
+	} else {
+		// A rest record pass needs vertex 0 of each copy only (rt_capture_store_record()).
+		rd->draw_list_draw(p_draw_list, false, request.layout.instance_count, request.rest_records ? 1u : request.layout.vertex_count);
+	}
 	return true;
 }
 
@@ -1673,9 +1782,14 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 	RD *rd = RD::get_singleton();
 	const Size2i full = rb->get_internal_size();
 
-	if (!_setup_rt() || !raytracing->get_shader() || rb_data.is_null() || !rb_data->has_normal_roughness() || rb->get_view_count() != 1 ||
+	if (!_setup_rt() || rb_data.is_null() || !rb_data->has_normal_roughness() || rb->get_view_count() != 1 ||
 			rb->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED) {
 		WARN_PRINT_ONCE("Ray-traced GI needs one view without 3D MSAA and a ray tracing device; the raster ambient light is kept.");
+		_rt_gi_ensure_gi_buffers(rb.ptr(), true);
+		return false;
+	}
+	// The ray tracing shader still compiling at start-up passes: the raster ambient stays meanwhile, without a warning.
+	if (!raytracing->get_shader()) {
 		_rt_gi_ensure_gi_buffers(rb.ptr(), true);
 		return false;
 	}
@@ -1699,12 +1813,19 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 
 	const int resolution = CLAMP((int)GLOBAL_GET_CACHED(int, "rendering/raytraced_gi/resolution"), 0, 2);
 	const uint32_t block = 1u << resolution;
-	const Size2i blocks((full.x + int(block) - 1) / int(block), (full.y + int(block) - 1) / int(block));
+	// Dynamic resolution (docs/ideas/dynamic-resolution.md): the raster drew the render size's part at the origin; the
+	// gather, its denoise and the resolve cover that part. The block images keep the buffers' size, their reflection
+	// half at the buffers' block rows, so a render size change keeps every block's history where it was.
+	const Size2i render = rb->get_render_size().min(full);
+	const Size2i capacity((full.x + int(block) - 1) / int(block), (full.y + int(block) - 1) / int(block));
+	const Size2i blocks((render.x + int(block) - 1) / int(block), (render.y + int(block) - 1) / int(block));
 	// Reflection rays (step 2): a second half of the launch and of the block images, below the diffuse one.
 	const bool reflections = GLOBAL_GET_CACHED(bool, "rendering/raytraced_gi/reflections");
 	const float trace_cutoff = CLAMP((float)GLOBAL_GET_CACHED(float, "rendering/raytraced_gi/reflection_roughness_cutoff"), 0.0f, 1.0f);
-	const Size2i extent(blocks.x, blocks.y * (reflections ? 2 : 1));
-	_rt_gi_ensure_images(rb.ptr(), extent);
+	// The launch: the part's diffuse rows, then (reflections) the reflection half from the buffers' rows; the rows
+	// between, only with a smaller render size, return at once.
+	const Size2i extent(blocks.x, reflections ? capacity.y + blocks.y : blocks.y);
+	_rt_gi_ensure_images(rb.ptr(), Size2i(capacity.x, capacity.y * (reflections ? 2 : 1)));
 	_rt_gi_ensure_gi_buffers(rb.ptr(), false);
 
 	RD::get_singleton()->draw_command_begin_label("Ray-Traced GI");
@@ -1720,7 +1841,7 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 		raytracing->build_decal_volumes(rt_state, p_render_data);
 	}
 	rt_state->sky_screen_enabled = false;
-	raytracing->update_scene_ubo(rt_state, p_render_data, full, p_default_bg_color);
+	raytracing->update_scene_ubo(rt_state, p_render_data, render, p_default_bg_color);
 	const uint32_t frame = rt_state->frame_counter - 1;
 	// The trace reads what the batch built (as the path traced frame waits before its fog and trace).
 	rd->untracked_barrier();
@@ -1771,7 +1892,9 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 		const uint32_t max_frames = (uint32_t)CLAMP((int)GLOBAL_GET_CACHED(int, "rendering/raytraced_gi/temporal_max_frames"), 1, 255);
 		uint32_t rate_bits = 0u;
 		memcpy(&rate_bits, &converged_rate, sizeof(rate_bits));
-		const uint32_t band[10] = { 0u, (uint32_t)extent.y, cutoff_bits, 0u, 0u, 0u, rate_bits, converged_rate < 1.0f ? max_frames : 0u, 0u, 0u }; // word 5: ORCA's phase, off
+		// Word 8: the drawn part's size with dynamic resolution (0: the buffers').
+		const uint32_t render_word = render != full ? (uint32_t(render.x) | (uint32_t(render.y) << 16u)) : 0u;
+		const uint32_t band[10] = { 0u, (uint32_t)extent.y, cutoff_bits, 0u, 0u, 0u, rate_bits, converged_rate < 1.0f ? max_frames : 0u, render_word, 0u }; // word 5: ORCA's phase, off
 		rd->raytracing_list_set_push_constant(list, band, sizeof(band));
 		rd->raytracing_list_trace_rays(list, 0, rt_shader->get_hit_sbt(flags), (uint32_t)extent.x, (uint32_t)extent.y, 1);
 		rd->raytracing_list_end();
@@ -1783,12 +1906,12 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 	// Without it they may run beside the gather (the 4090 meadow device loss of 9 Dec fits this; lavapipe runs serially).
 	rd->untracked_barrier();
 
-	_rt_gi_denoise_and_resolve(p_render_data, full, blocks, block, frame, reflections, trace_cutoff);
+	_rt_gi_denoise_and_resolve(p_render_data, full, render, capacity.y, blocks, block, frame, reflections, trace_cutoff);
 	RD::get_singleton()->draw_command_end_label();
 	return true;
 }
 
-void RenderForwardClusteredPT::_rt_gi_denoise_and_resolve(const RenderDataRD *p_render_data, const Size2i &p_full, const Size2i &p_blocks, uint32_t p_block, uint32_t p_frame, bool p_reflections, float p_trace_cutoff) {
+void RenderForwardClusteredPT::_rt_gi_denoise_and_resolve(const RenderDataRD *p_render_data, const Size2i &p_buffers, const Size2i &p_full, int32_t p_spec_rows, const Size2i &p_blocks, uint32_t p_block, uint32_t p_frame, bool p_reflections, float p_trace_cutoff) {
 	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
 	Ref<RenderBufferDataForwardClustered> rb_data = rb->get_custom_data(RB_SCOPE_FORWARD_CLUSTERED);
 	RD *rd = RD::get_singleton();
@@ -1799,17 +1922,21 @@ void RenderForwardClusteredPT::_rt_gi_denoise_and_resolve(const RenderDataRD *p_
 		rt_gi.shader.initialize(modes, "");
 		rt_gi.version = rt_gi.shader.version_create();
 		rt_gi.pipeline = rd->compute_pipeline_create(rt_gi.shader.version_get_shader(rt_gi.version, 0));
-		rt_gi.params_buffer = rd->uniform_buffer_create(sizeof(float) * 76);
+		rt_gi.params_buffer = rd->uniform_buffer_create(sizeof(float) * 80);
 	}
 
-	// The last frame's camera for this target; a new target, size or block size starts the history over.
+	// The last frame's camera for this target; a new target, buffer size or block size starts the history over (a new
+	// render size does not: the history is read at last frame's).
+	// p_full is the drawn part (the render size with dynamic resolution), p_buffers the internal size.
 	if (rt_gi_history.size() > 32) {
 		rt_gi_history.clear();
 	}
 	RTGIHistory &h = rt_gi_history[rb->get_render_target()];
 	const Transform3D cam = p_render_data->scene_data->cam_transform;
 	const Projection proj = p_render_data->scene_data->get_cam_projection();
-	const bool history_valid = h.valid && h.full_size == p_full && h.block == p_block && h.reflections == p_reflections;
+	const bool history_valid = h.valid && h.full_size == p_buffers && h.block == p_block && h.reflections == p_reflections;
+	const Size2i prev_full = history_valid ? h.render_size : p_full;
+	const Size2i prev_blocks((prev_full.x + int(p_block) - 1) / int(p_block), (prev_full.y + int(p_block) - 1) / int(p_block));
 
 	struct Params {
 		float inv_projection[16];
@@ -1825,9 +1952,11 @@ void RenderForwardClusteredPT::_rt_gi_denoise_and_resolve(const RenderDataRD *p_
 		uint32_t specular;
 		float trace_cutoff;
 		float trace_fade;
-		uint32_t pad;
+		int32_t spec_rows;
+		int32_t prev_full_size[2];
+		int32_t prev_block_size[2];
 	} params = {};
-	static_assert(sizeof(Params) == sizeof(float) * 76, "Matches the std140 block in rt_gi_denoise.glsl.");
+	static_assert(sizeof(Params) == sizeof(float) * 80, "Matches the std140 block in rt_gi_denoise.glsl.");
 	RendererRD::MaterialStorage::store_camera(proj.inverse(), params.inv_projection);
 	// In double precision on the CPU: both cameras may stand kilometres out, their difference does not.
 	RendererRD::MaterialStorage::store_transform(history_valid ? h.cam_transform.affine_inverse() * cam : Transform3D(), params.cur_to_prev_view);
@@ -1845,11 +1974,17 @@ void RenderForwardClusteredPT::_rt_gi_denoise_and_resolve(const RenderDataRD *p_
 	params.trace_cutoff = p_reflections ? p_trace_cutoff : 0.0f;
 	// Lumen's RoughnessFadeLength default.
 	params.trace_fade = 0.1f;
+	params.spec_rows = p_spec_rows;
+	params.prev_full_size[0] = prev_full.x;
+	params.prev_full_size[1] = prev_full.y;
+	params.prev_block_size[0] = prev_blocks.x;
+	params.prev_block_size[1] = prev_blocks.y;
 	rd->buffer_update(rt_gi.params_buffer, 0, sizeof(Params), &params);
 
 	h.cam_transform = cam;
 	h.projection = proj;
-	h.full_size = p_full;
+	h.full_size = p_buffers;
+	h.render_size = p_full;
 	h.block = p_block;
 	h.reflections = p_reflections;
 	h.valid = true;
@@ -1909,7 +2044,7 @@ void RenderForwardClusteredPT::_rt_gi_denoise_and_resolve(const RenderDataRD *p_
 		run(Pass{ 1, 1, 1 << i, 0 }, temp0, temp1, temp0, temp1, raw0, raw1, extent);
 	}
 	rd->capture_timestamp("RTGI Spatial");
-	// Resolve at the internal size into the GI ambient and reflection buffers.
+	// Resolve over the drawn part (the internal size without dynamic resolution) into the GI ambient and reflection buffers.
 	run(Pass{ 2, 0, 1, 0 }, final0, final1, final0, final1, ambient, rb->get_texture(RB_SCOPE_GI, RB_TEX_REFLECTION), p_full);
 	rd->capture_timestamp("RTGI Resolve");
 }
@@ -1978,7 +2113,228 @@ RenderForwardClusteredPT::~RenderForwardClusteredPT() {
 		rt_gi.shader.version_free(rt_gi.version);
 		RD::get_singleton()->free_rid(rt_gi.params_buffer);
 	}
+	// Shutdown checkpoints (--verbose): a dicing launch on the 4090 hung at exit (7 Dec), lavapipe exits cleanly.
+	print_verbose("RenderForwardClusteredPT: freeing the path tracer.");
 	if (raytracing) {
 		memdelete(raytracing);
 	}
+	print_verbose(vformat("RenderForwardClusteredPT: freeing %d raster dice copy sets.", raster_dice_copies.size()));
+	for (KeyValue<const void *, RasterDiceCopies> &kv : raster_dice_copies) {
+		if (kv.value.range_args.is_valid()) {
+			RD::get_singleton()->free_rid(kv.value.range_args);
+		}
+	}
+	if (dicer) {
+		print_verbose("RenderForwardClusteredPT: freeing the displacement dicer.");
+		memdelete(dicer);
+	}
+	print_verbose("RenderForwardClusteredPT: freed.");
+}
+
+RTDisplacementDicer *RenderForwardClusteredPT::_get_dicer() {
+	if (!dicer_checked) {
+		dicer_checked = true;
+		dicer = memnew(RTDisplacementDicer);
+		if (!dicer->is_available()) {
+			memdelete(dicer);
+			dicer = nullptr;
+		}
+	}
+	return dicer;
+}
+
+// Raster draws a displacing mesh surface from the same dice mesh the path tracer captures: the material's vertex()
+// displaces its points (the DISPLACEMENT output), so raster and path tracing show the same relief. Like Nanite
+// tessellation, dicing follows the camera; shadow views draw the camera's dice.
+void RenderForwardClusteredPT::_prepare_raster_dicing(const RenderDataRD *p_render_data) {
+	static const bool enabled = GLOBAL_GET("rendering/pathtracing/tessellated_displacement");
+	if (dicer) {
+		dicer->_dice_prune(); // Here too: once nothing displaces in view, nothing dices.
+	}
+	if (p_render_data && p_render_data->scene_data && p_render_data->reflection_probe.is_valid()) {
+		// A probe draws the dice meshes a camera made this frame, at that camera's spacing.
+		p_render_data->scene_data->dice_spacing_per_metre = raster_dice_spacing_per_metre;
+		p_render_data->scene_data->dice_spacing = raster_dice_spacing;
+		memcpy(p_render_data->scene_data->dice_fade, raster_dice_fade, sizeof(raster_dice_fade));
+		memcpy(p_render_data->scene_data->dice_off_view, raster_dice_off_view, sizeof(raster_dice_off_view));
+		return;
+	}
+	raster_dice_spacing_per_metre = 0.0f;
+	raster_dice_spacing = 0.0f;
+	memset(raster_dice_fade, 0, sizeof(raster_dice_fade));
+	memset(raster_dice_off_view, 0, sizeof(raster_dice_off_view));
+	if (p_render_data && p_render_data->scene_data) {
+		p_render_data->scene_data->dice_spacing_per_metre = 0.0f;
+		p_render_data->scene_data->dice_spacing = 0.0f;
+		memset(p_render_data->scene_data->dice_fade, 0, sizeof(p_render_data->scene_data->dice_fade));
+		memset(p_render_data->scene_data->dice_off_view, 0, sizeof(p_render_data->scene_data->dice_off_view));
+	}
+	if (!enabled || !p_render_data || !p_render_data->instances || !p_render_data->scene_data) {
+		return;
+	}
+	raster_dice_requests.clear();
+	RTDisplacementDicer *d = nullptr;
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
+	const PagedArray<RenderGeometryInstance *> &instances = *p_render_data->instances;
+	for (uint32_t i = 0; i < (uint32_t)instances.size(); i++) {
+		GeometryInstanceForwardClustered *inst = static_cast<GeometryInstanceForwardClustered *>(instances[i]);
+		if (!inst || !inst->data || (inst->data->base_type != RSE::INSTANCE_MESH && inst->data->base_type != RSE::INSTANCE_MULTIMESH)) {
+			continue;
+		}
+		for (GeometryInstanceSurfaceDataCache *surf = inst->surface_caches; surf; surf = surf->next) {
+			if (!surf->shader || !surf->shader->rt_capture.displaces) {
+				continue;
+			}
+			if (!d) {
+				d = _get_dicer();
+				if (!d) {
+					return;
+				}
+				d->set_view(p_render_data);
+				// DISPLACEMENT_SPACING on the dice draws (INSTANCE_DATA_FLAG_DICED), as the capture's.
+				float spacing = 0.0f;
+				const bool orthogonal = d->get_view_spacing(spacing);
+				(orthogonal ? p_render_data->scene_data->dice_spacing : p_render_data->scene_data->dice_spacing_per_metre) = spacing;
+				raster_dice_spacing_per_metre = p_render_data->scene_data->dice_spacing_per_metre;
+				raster_dice_spacing = p_render_data->scene_data->dice_spacing;
+				// The fade, in every draw of a displacing surface, diced or not.
+				d->get_view_fade(raster_dice_fade);
+				memcpy(p_render_data->scene_data->dice_fade, raster_dice_fade, sizeof(raster_dice_fade));
+				d->get_view_off_view(raster_dice_off_view);
+				memcpy(p_render_data->scene_data->dice_off_view, raster_dice_off_view, sizeof(raster_dice_off_view));
+			}
+			if (surf->raster_dice_frame == frame || surf->raster_dice_copies_frame == frame) {
+				continue; // Diced for an earlier view this frame, whose dice meshes this one draws at its own spacing.
+			}
+			if (inst->data->base_type == RSE::INSTANCE_MULTIMESH) {
+				_prepare_raster_dice_copies(d, inst, surf, frame);
+				continue;
+			}
+			void *dice_surface = d->_dice_prepare(surf, inst->transform);
+			if (!dice_surface || !d->get_dice_indexed_args(surf, UINT32_MAX, surf->raster_dice_args, surf->raster_dice_args_offset)) {
+				continue;
+			}
+			surf->raster_dice_surface = dice_surface;
+			surf->raster_dice_frame = frame;
+			RTCaptureRequest request;
+			request.surf = surf;
+			request.dice_surface = dice_surface;
+			raster_dice_requests.push_back(request);
+		}
+	}
+	if (d && !raster_dice_requests.is_empty()) {
+		d->dispatch_dicing(p_render_data, raster_dice_requests);
+	}
+	// Copies of surfaces no longer drawn.
+	LocalVector<const void *> stale;
+	for (KeyValue<const void *, RasterDiceCopies> &kv : raster_dice_copies) {
+		if (frame - kv.value.frame > 120 && kv.value.frame != UINT64_MAX) {
+			stale.push_back(kv.key);
+		}
+	}
+	for (const void *key : stale) {
+		RasterDiceCopies &dc = raster_dice_copies[key];
+		if (dc.range_args.is_valid()) {
+			RD::get_singleton()->free_rid(dc.range_args);
+		}
+		raster_dice_copies.erase(key);
+	}
+}
+
+// A MultiMesh surface's copies near enough to dice (the path tracer's selection): each diced as its own instance; the
+// rest drawn as ranges of instances around them, one indexed indirect draw each, so nothing is drawn twice.
+void RenderForwardClusteredPT::_prepare_raster_dice_copies(RTDisplacementDicer *p_dicer, GeometryInstanceForwardClustered *p_inst, GeometryInstanceSurfaceDataCache *p_surf, uint64_t p_frame) {
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	const RID multimesh = p_inst->data->base;
+	if (p_inst->assembly != 0 || mesh_storage->multimesh_get_transform_format(multimesh) != RSE::MULTIMESH_TRANSFORM_3D || (p_inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT) ||
+			(mesh_storage->mesh_surface_get_format(p_surf->surface) & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) || !mesh_storage->mesh_surface_get_index_array(p_surf->surface, 0).is_valid()) {
+		return;
+	}
+	RTInstanceSource source;
+	source.base = multimesh;
+	source.count = mesh_storage->multimesh_get_instances_to_draw(multimesh);
+	source.stride = mesh_storage->multimesh_get_stride(multimesh);
+	mesh_storage->_multimesh_get_motion_vectors_offsets(multimesh, source.current_offset, source.prev_offset);
+	LocalVector<uint32_t> records;
+	p_dicer->_dice_select_records(p_surf, source, p_inst->transform, records);
+	if (records.is_empty()) {
+		return;
+	}
+	const float *mm_data = mesh_storage->multimesh_get_local_data_ptr(multimesh);
+	if (!mm_data) {
+		return;
+	}
+	RasterDiceCopies &dc = raster_dice_copies[p_surf];
+	dc.copies.clear();
+	LocalVector<uint32_t> diced;
+	for (uint32_t record : records) {
+		const float *r = mm_data + (source.current_offset + record) * source.stride;
+		Transform3D xform;
+		for (int row = 0; row < 3; row++) {
+			xform.basis.rows[row][0] = r[row * 4 + 0];
+			xform.basis.rows[row][1] = r[row * 4 + 1];
+			xform.basis.rows[row][2] = r[row * 4 + 2];
+			xform.origin[row] = r[row * 4 + 3];
+		}
+		void *dice_surface = p_dicer->_dice_prepare(p_surf, p_inst->transform * xform, record);
+		RasterDiceCopies::Copy copy;
+		if (!dice_surface || !p_dicer->get_dice_indexed_args(p_surf, record, copy.args, copy.args_offset)) {
+			continue;
+		}
+		copy.dice_surface = dice_surface;
+		dc.copies.push_back(copy);
+		diced.push_back(record);
+		RTCaptureRequest request;
+		request.surf = p_surf;
+		request.dice_surface = dice_surface;
+		request.dice_record = record;
+		raster_dice_requests.push_back(request);
+	}
+	if (diced.is_empty()) {
+		return;
+	}
+	// Ranges of undiced copies: [0, diced[0]), (diced[0], diced[1]), ... (diced[n - 1], count).
+	LocalVector<Vector2i> ranges;
+	uint32_t from = 0;
+	for (uint32_t record : diced) {
+		if (record > from) {
+			ranges.push_back(Vector2i(from, record - from));
+		}
+		from = record + 1;
+	}
+	if (source.count > from) {
+		ranges.push_back(Vector2i(from, source.count - from));
+	}
+	void *shadow = p_surf->surface_shadow && p_surf->surface_shadow != p_surf->surface ? p_surf->surface_shadow : nullptr;
+	dc.lod_levels = mesh_storage->mesh_surface_get_lod_count(p_surf->surface) + 1;
+	dc.shadow_levels = shadow ? mesh_storage->mesh_surface_get_lod_count(shadow) + 1 : 0;
+	dc.range_count = ranges.size();
+	LocalVector<uint32_t> args;
+	for (uint32_t block = 0; block < dc.lod_levels + dc.shadow_levels; block++) {
+		const bool is_shadow = block >= dc.lod_levels;
+		const uint32_t level = is_shadow ? block - dc.lod_levels : block;
+		const uint32_t index_count = mesh_storage->mesh_surface_get_index_count(is_shadow ? shadow : p_surf->surface, level);
+		for (const Vector2i &range : ranges) {
+			args.push_back(index_count);
+			args.push_back(uint32_t(range.y));
+			args.push_back(0);
+			args.push_back(0);
+			args.push_back(uint32_t(range.x));
+		}
+	}
+	const uint32_t bytes = MAX(args.size(), 5u) * sizeof(uint32_t);
+	RD *rd = RD::get_singleton();
+	if (!dc.range_args.is_valid() || dc.range_args_bytes < bytes) {
+		if (dc.range_args.is_valid()) {
+			rd->free_rid(dc.range_args);
+		}
+		dc.range_args_bytes = Math::next_power_of_2(bytes);
+		dc.range_args = rd->storage_buffer_create(dc.range_args_bytes, Span<uint8_t>(), RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
+	}
+	if (!args.is_empty()) {
+		rd->buffer_update(dc.range_args, 0, args.size() * sizeof(uint32_t), args.ptr());
+	}
+	dc.frame = p_frame;
+	p_surf->raster_dice_copies = &dc;
+	p_surf->raster_dice_copies_frame = p_frame;
 }

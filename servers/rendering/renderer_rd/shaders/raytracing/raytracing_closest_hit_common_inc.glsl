@@ -289,6 +289,52 @@ void rt_geometry_hit_report(in GeometryData geom, uint p_primitive, float p_worl
 	atomicMax(rt_geometry_hits.data[entries + entry * 2u + 1u], packed);
 }
 #endif
+// Primary-hit coverage per plant record (NVIDIA's forest demo, updatePixelCounter(); docs/ideas/mega-geometry-forest.md
+// item 8): a camera ray's first hit, or its first bounce's (a plant seen in a reflection or lighting what is seen), on
+// an entry the CPU counts (RenderRaytracing::coverage_register()) adds four pixels to its record's slot, on a quarter
+// pixel grid, as the demo counts both. Read back, it rests plants in view that are hidden. Header: the first
+// counted geometry row, the entry count, the slot count, a pad word, per entry its first slot (0xFFFFFFFF: none) and
+// copy divisor, then the counters. The stand-in holds no entries.
+layout(set = 0, binding = 62, std430) buffer restrict RTCoverage {
+	uint data[];
+}
+rt_coverage;
+
+// Page feedback for virtual textures (PageFeedbackRD), the buffer the raster colour pass writes: one request per 8 x 8
+// pixel cell, up to 3840 x 2160. Only materials that write PAGE_FEEDBACK store to it (raytracing_custom_fragment_inc.glsl);
+// declared here so the default hit group, whose layout every pipeline takes, holds the binding.
+#define RT_PAGE_FEEDBACK_CELLS (480u * 270u)
+layout(set = 0, binding = 63, std430) buffer restrict writeonly RTPageFeedback {
+	uvec2 data[RT_PAGE_FEEDBACK_CELLS];
+}
+rt_page_feedback;
+
+void rt_count_primary_coverage(uint p_geometry_idx, uint p_primitive) {
+	if (rt_hit_bounces(payload.packed_bounces_flags) > 1u || !is_sample_zero(payload.packed_bounces_flags) ||
+			(payload.packed_bounces_flags & PEEL_RAY_FLAG) != 0u || ((RT_LAUNCH_ID.x | RT_LAUNCH_ID.y) & 1u) != 0u) {
+		return;
+	}
+	const uint first = rt_coverage.data[0];
+	const uint entries = rt_coverage.data[1];
+	if (p_geometry_idx < first || p_geometry_idx - first >= entries) {
+		return;
+	}
+	const uint e = 4u + (p_geometry_idx - first) * 2u;
+	const uint base = rt_coverage.data[e];
+	if (base == 0xFFFFFFFFu) {
+		return;
+	}
+	const uint divisor = rt_coverage.data[e + 1u];
+	const uint slot = base + instance_record(geometries[p_geometry_idx], p_primitive) / max(divisor, 1u);
+	const uint slots = rt_coverage.data[2];
+	if (slot >= slots) {
+		return;
+	}
+	const uint counter = 4u + entries * 2u + slot;
+	if (rt_coverage.data[counter] < 0xFFFFu) {
+		atomicAdd(rt_coverage.data[counter], 4u);
+	}
+}
 
 // Fetch vertex attributes and transform to world space.
 // Requires hitAttributeEXT HitAttribs and GeometryBuffer/MaterialBuffer bindings.
@@ -1067,6 +1113,38 @@ vec3 rt_emissive_to_world(uint p_base, vec3 p_obj) {
 			dot(uintBitsToFloat(uvec4(rt_light_grid[p_base + 8u], rt_light_grid[p_base + 9u], rt_light_grid[p_base + 10u], rt_light_grid[p_base + 11u])), p));
 }
 
+// A cached LOD level's triangle table (RTClusters::StaticLevel::light_table): a 16-byte header {cluster count,
+// triangle count}, then per level cluster {first triangle, the level's triangles before it}.
+layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer RTEmissiveLevelTriangles {
+	uvec2 rows[];
+};
+
+// The p_n-th triangle of the geometry's light sampling set, as an index buffer triangle: a cached LOD level samples its
+// own triangles (the ones its BLAS holds, so a light sample lands on the surface rays hit), others the first
+// primitive_count triangles.
+uint rt_emissive_level_triangle(GeometryData p_geom, uint p_n) {
+	if (p_geom.emissive_triangles_address == 0ul) {
+		return p_n;
+	}
+	RTEmissiveLevelTriangles table = RTEmissiveLevelTriangles(p_geom.emissive_triangles_address);
+	uint count = table.rows[0].x;
+	if (count == 0u) {
+		return 0u;
+	}
+	uint lo = 0u;
+	uint hi = count;
+	while (lo + 1u < hi) {
+		uint mid = (lo + hi) >> 1u;
+		if (table.rows[2u + mid].y <= p_n) {
+			lo = mid;
+		} else {
+			hi = mid;
+		}
+	}
+	uvec2 row = table.rows[2u + lo];
+	return row.x + (p_n - min(row.y, p_n));
+}
+
 // A triangle's world-space corners.
 void rt_emissive_triangle(uint p_base, GeometryData p_geom, uint p_prim, out vec3 r_p0, out vec3 r_p1, out vec3 r_p2, out uint r_i0, out uint r_i1, out uint r_i2) {
 	get_triangle_indices_ex(p_geom, p_prim, r_i0, r_i1, r_i2);
@@ -1254,7 +1332,9 @@ vec3 lights_emissive_sample(vec3 p_origin, vec3 N, vec3 V, MaterialProperties ma
 	if (triangles == 0u) {
 		return vec3(0.0);
 	}
-	uint prim = min(uint(rand(rng_state) * float(triangles)), triangles - 1u);
+	uint prim = rt_emissive_level_triangle(geom, min(uint(rand(rng_state) * float(triangles)), triangles - 1u));
+	// A level built from streamed pages: the triangle's corners and attributes come from its page.
+	rt_resolve_streamed(geom, prim);
 	vec3 p0, p1, p2;
 	uint i0, i1, i2;
 	rt_emissive_triangle(base, geom, prim, p0, p1, p2, i0, i1, i2);
@@ -1334,6 +1414,9 @@ vec3 lights_emissive_sample(vec3 p_origin, vec3 N, vec3 V, MaterialProperties ma
 // own mask and back-face culling, stopped by everything they would hit (SKY_SHADOW_FLAG), through cut-out holes,
 // and through the simulated gas by its transmittance (ratio tracking), whose scattering the bounce ray would draw.
 vec3 rt_sky_visibility(vec3 p_origin, vec3 p_dir, inout uint rng_state) {
+#ifdef RT_STAGE_SHADE
+	return vec3(0.0); // never called in a shade kernel: its ray waits for the resume pass (shade_local_surface())
+#else
 	PathPayload saved_payload = payload;
 	PathState shadow_ps;
 	shadow_ps.bsdf_pdf = 0.0;
@@ -1345,7 +1428,7 @@ vec3 rt_sky_visibility(vec3 p_origin, vec3 p_dir, inout uint rng_state) {
 	shadow_ps.offset_normal = vec3(0.0, 0.0, 1.0);
 	shadow_ps.next_ray_dir = vec3(0.0, 0.0, 1.0);
 	path_pack(payload, shadow_ps);
-	const uint flags = RT_RAY_FLAGS | gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT;
+	uint flags = RT_SKY_VISIBILITY_RAY_FLAGS | gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT;
 #ifdef USE_SER
 	hitObjectEXT hitObject;
 	hitObjectTraceRayEXT(hitObject, tlas, flags, RT_BOUNCE_MASK, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), 0, 0, p_origin, 0.001, p_dir, 10000.0, 0);
@@ -1361,6 +1444,7 @@ vec3 rt_sky_visibility(vec3 p_origin, vec3 p_dir, inout uint rng_state) {
 		return vec3(0.0);
 	}
 	return vec3(rt_volume_transmittance(p_origin, p_dir, 10000.0, rng_state));
+#endif
 }
 
 // One next event estimation sample of the sky at a shaded point (raytracing_sky_nee_inc.glsl): a direction drawn
@@ -1405,10 +1489,12 @@ float rt_emissive_hit_weight(uint p_geometry_idx, uint p_prim, vec3 p_from, vec3
 		return 1.0;
 	}
 	GeometryData geom = geometries[p_geometry_idx];
+	uint triangles = max(geom.primitive_count, 1u);
+	rt_resolve_streamed(geom, p_prim);
 	vec3 p0, p1, p2;
 	uint i0, i1, i2;
 	rt_emissive_triangle(rt_emissive_entry_base(e - 1u), geom, p_prim, p0, p1, p2, i0, i1, i2);
-	float pdf_l = rt_emissive_pdf(e - 1u, max(geom.primitive_count, 1u), p0, p1, p2, p_from, p_hit);
+	float pdf_l = rt_emissive_pdf(e - 1u, triangles, p0, p1, p2, p_from, p_hit);
 	return rt_mis_power(p_bsdf_pdf, pdf_l);
 }
 
@@ -1419,7 +1505,11 @@ float rt_emissive_hit_weight(uint p_geometry_idx, uint p_prim, vec3 p_from, vec3
 // Terminator", Ray Tracing Gems II (2021), ch. 4: lift the shadow ray's origin onto the curved surface
 // the vertex normals imply, by projecting the hit onto each vertex's tangent plane where it lies below
 // it and blending those by the barycentrics. Points already above every tangent plane do not move.
-vec3 rt_terminator_shadow_point(HitData h) {
+// r_flat: rt_shadow_flat for rt_shadow_origin(): the triangle's flat normal on the shaded side times its size, and how
+// hollow the surface is over it; 0 where it is not, or where the vertex normals lean over 25 degrees from the triangle
+// (bent on purpose, as on foliage cards).
+vec3 rt_terminator_shadow_point(HitData h, out vec4 r_flat) {
+	r_flat = vec4(0.0);
 #ifdef ENABLE_INTERSECTION_SHADERS
 	if ((geometries[h.geometry_idx].flags & FLAG_PROCEDURAL) != 0u) {
 		return h.hit_pos;
@@ -1465,6 +1555,17 @@ vec3 rt_terminator_shadow_point(HitData h) {
 	vec3 lift = bary.x * min(0.0, dot(p - p0, n0)) * n0 + bary.y * min(0.0, dot(p - p1, n1)) * n1 + bary.z * min(0.0, dot(p - p2, n2)) * n2;
 	// Keep it local: a lift past a fraction of the triangle's size means a broken normal, not curvature.
 	float size = max(max(distance(p0, p1), distance(p1, p2)), distance(p2, p0));
+	vec3 e01 = normalize(p1 - p0), e12 = normalize(p2 - p1), e20 = normalize(p0 - p2);
+	float hollow = max(max(max(dot(e01, n0), -dot(e20, n0)), max(dot(e12, n1), -dot(e01, n1))), max(dot(e20, n2), -dot(e12, n2)));
+	// Under half a degree the mesh is flat here (normals stored in 16 bits).
+	if (hollow > 0.01) {
+		vec3 flat_normal = cross(e01, e12);
+		float area = length(flat_normal);
+		float facing = dot(flat_normal, h.geometry_normal);
+		if (area > 0.0 && abs(facing) > 0.9 * area) {
+			r_flat = vec4(flat_normal * ((facing < 0.0 ? -size : size) / area), hollow);
+		}
+	}
 	float len = length(lift);
 	if (len > 0.25 * size) {
 		lift *= 0.25 * size / len;
@@ -1474,6 +1575,31 @@ vec3 rt_terminator_shadow_point(HitData h) {
 
 // p_is_indirect: the path made a diffuse bounce, scaling lights by indirect_energy and emission by emission_indirect.
 // p_bsdf_pdf: PathState::bsdf_pdf of the ray that hit (0: the emission counts in full).
+#ifdef RT_STAGE_SHADE
+// rendering/pathtracing/path_core 2: what a shade kernel leaves for the resume pass (raygen), which traces the rays a
+// compute shader cannot (the shade kernel's main() stores these). The sky's visibility ray waits too: the hit's light is
+// kept with it blocked (the payload, rt_sh_radiance) and through (rt_sh_radiance_open), each formed as the hit forms it.
+bool rt_sh_tail = false; // the hit reached its end: the shadow queue (rt_shadow_req) waits
+bool rt_sh_peel = false;
+vec3 rt_sh_radiance = vec3(0.0);
+vec3 rt_sh_light_scale = vec3(0.0);
+uint rt_sh_rng = 0u;
+bool rt_sh_sky_pending = false;
+vec3 rt_sh_sky_origin = vec3(0.0);
+vec3 rt_sh_sky_dir = vec3(0.0, 0.0, 1.0);
+uint rt_sh_sky_rng = 0u;
+vec3 rt_sh_lit_open = vec3(0.0);
+vec3 rt_sh_radiance_open = vec3(0.0);
+#endif
+
+#ifdef RT_SKY_RESOLVE_AT_END
+// rendering/pathtracing/sky_ray_at_end: the sky sample's visibility ray waits for the end of the hit, with the queued
+// shadow rays. rt_sky_req_light is the light it brings if nothing is in the way; 0 when there is no ray to trace.
+vec3 rt_sky_req_light = vec3(0.0);
+vec3 rt_sky_req_origin = vec3(0.0);
+vec3 rt_sky_req_dir = vec3(0.0, 0.0, 1.0);
+#endif
+
 vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_indirect, float p_bsdf_pdf, inout uint rng_state) {
 	float emission_weight = p_is_indirect ? m.emission_indirect : 1.0;
 	if (surface_is_unshaded(h.geometry_idx)) {
@@ -1486,8 +1612,10 @@ vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_
 	vec3 lit = m.emissive * emission_weight;
 	MaterialProperties material = material_properties_from_result(h, m, N, V);
 	uint light_count = uint(get_rt_param(RT_PARAM_LIGHT_COUNT));
-	vec3 hit_pos_offset = offset_ray_origin(rt_terminator_shadow_point(h), h.geometry_normal, gl_HitTEXT);
+	vec4 terminator_flat;
+	vec3 hit_pos_offset = offset_ray_origin(rt_terminator_shadow_point(h, terminator_flat), h.geometry_normal, gl_HitTEXT);
 	rt_set_shadow_origins(hit_pos_offset, offset_ray_origin(h.hit_pos, -h.geometry_normal, gl_HitTEXT), h.geometry_normal);
+	rt_shadow_flat = terminator_flat;
 	uint layers = geometries[h.geometry_idx].layers;
 	uint shadow_mask = rt_receiver_shadow_mask(h.geometry_idx);
 #ifdef RT_SHADOW_DEFER_NEE
@@ -1528,7 +1656,22 @@ vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_
 			}
 #endif
 			if (any(greaterThan(sky_light, vec3(0.0)))) {
+#ifdef RT_STAGE_SHADE
+				// rendering/pathtracing/path_core 2: the ray goes in the resume pass. rt_sky_visibility() is 0 blocked and
+				// 1 through (no simulated gas where the wavefront runs), so both sums are this one's.
+				rt_sh_sky_pending = true;
+				rt_sh_sky_origin = sky_origin;
+				rt_sh_sky_dir = sky_dir;
+				rt_sh_sky_rng = rng_state;
+				rt_sh_lit_open = lit + sky_light * vec3(1.0);
+				lit += sky_light * vec3(0.0);
+#elif defined(RT_SKY_RESOLVE_AT_END)
+				rt_sky_req_light = sky_light;
+				rt_sky_req_origin = sky_origin;
+				rt_sky_req_dir = sky_dir;
+#else
 				lit += sky_light * rt_sky_visibility(sky_origin, sky_dir, rng_state);
+#endif
 			}
 		}
 	}
@@ -1671,9 +1814,19 @@ bool sample_surface_lobe(HitData h, MaterialResult m, vec3 N, vec3 V, inout Path
 			if (volume) {
 				// Into the medium through a front face, out of it through a back face (raygen tracks it).
 				float ior = m.ior;
-				if (!sampleDielectricRefraction(rand2(ps.rng_state), N, h.geometry_normal, V, material, h.is_front_face ? 1.0 / ior : ior,
+				float eta = h.is_front_face ? 1.0 / ior : ior;
+				if (!sampleDielectricRefraction(rand2(ps.rng_state), N, h.geometry_normal, V, material, eta,
 							trans_dir, trans_weight, refracted)) {
 					return false;
+				}
+				// Radiance crossing into a denser medium is n squared higher there (the n-squared law of radiance;
+				// Veach 1997, 5.2; PBRT's radiance-mode BTDF scale 1 / eta'^2): a camera path entering the water
+				// takes (n_i / n_t)^2 = 1 / 1.78, one leaving it 1.78. Light found at a vertex in the water by next
+				// event estimation (the sun or a lamp through the surface, as irradiance) is not, so without it a
+				// bed or the water's own light seen from the air came out 1.78 times too bright (docs/ideas/water.md
+				// "River water is not pure water"). Photons carry power, not radiance: they cross unscaled.
+				if (refracted && (ps.packed_bounces_flags & CAUSTIC_PHOTON_FLAG) == 0u) {
+					trans_weight *= eta * eta;
 				}
 			} else if (!sampleThinTransmission(rand2(ps.rng_state), N, h.geometry_normal, V, material, trans_dir, trans_weight)) {
 				return false;
@@ -1804,7 +1957,6 @@ bool sample_surface_continuation(HitData h, MaterialResult m, vec3 N, vec3 V, in
 	return continued;
 }
 
-#if defined(DLSS_RR_ENABLED) || defined(RT_DEBUG_ENABLED)
 // Curved mirror motion (after NVIDIA-RTX/godot nvidia-pt-dlss-dev 964ff0ecba). A reflector's curvature moves and
 // scales the virtual image a mirror shows: by the thin mirror equation (paraxial optics), a mirror of curvature k
 // (1 / radius, > 0 convex) images a point at distance d at virtual depth d / (1 + 2kd), magnified by the same
@@ -1895,6 +2047,7 @@ vec2 rt_hit_curvature(HitData h) {
 	return vec2(side * mean, abs(mean) + spread);
 }
 
+#if defined(DLSS_RR_ENABLED) || defined(RT_DEBUG_ENABLED)
 // The curvature the specular motion takes: rt_hit_curvature() where curved mirrors are on and the reflection is sharp
 // enough to have its own motion (dlss_rr_specular_motion_vector() uses the surface's past the threshold).
 vec2 dlss_rr_mirror_curvature(HitData h, float p_roughness) {
@@ -2169,6 +2322,38 @@ bool rt_rc_end_before_material(HitData h) {
 }
 
 // Also handles DLSS-RR G-buffer output on primary ray.
+// Geometric specular antialiasing on the path's footprint (rendering/pathtracing/specular_filtering): the normals a
+// sample's footprint covers on a curved surface widen the specular lobe it should see, by Tokuyoshi and Kaplanyan's
+// filter ("Improved Geometric Specular Antialiasing", I3D 2019; "Stable Geometric Specular Antialiasing with
+// Projected-Space NDF Filtering", JCGT 2021): alpha^2 += min(2 sigma^2 (|dn/du|^2 + |dn/dv|^2), kappa), sigma^2 =
+// 1 / (2 pi) a pixel's filter variance, kappa 0.18. Raster has no ray cones but takes the same filter from screen
+// derivatives (screen_space_roughness_limiter). Here a footprint is the ray cone's width (rt_texture_cone()), and
+// the normal's change across it is the triangle's largest principal curvature (rt_hit_curvature()) times that width,
+// stretched by 1 / cos along the slant. A mirror sphere far smaller than its footprint (an air bubble, a dew drop)
+// otherwise only reflects the sun where a sample meets the one normal that faces it: a spike no sample count finds,
+// so the sun's share of its average was missing (a filtered lobe keeps that energy, spread over the sphere as the
+// pixel would). Near and large curved surfaces cover few normals a pixel and keep their sharpness.
+#define RT_SPECULAR_FILTER_SIGMA2 0.15915494
+#define RT_SPECULAR_FILTER_KAPPA 0.18
+// Rougher lobes take the kernel in barely visible amounts (alpha^2 >= 0.0625): no curvature fetch for them.
+#define RT_SPECULAR_FILTER_ROUGHNESS_MAX 0.5
+float rt_specular_filtered_roughness(HitData h, float p_roughness) {
+	if (!rt_material_feature(RT_MATERIAL_FEATURE_SPECULAR_FILTERING) || rt_cone_width <= 0.0 || p_roughness >= RT_SPECULAR_FILTER_ROUGHNESS_MAX) {
+		return p_roughness;
+	}
+	float k = rt_hit_curvature(h).y;
+	if (k <= 0.0) {
+		return p_roughness;
+	}
+	float cos_v = max(abs(dot(h.geometry_normal, gl_WorldRayDirectionEXT)), 0.05);
+	float dv = k * rt_cone_width;
+	float du = dv / cos_v;
+	float kernel = min(2.0 * RT_SPECULAR_FILTER_SIGMA2 * (du * du + dv * dv), RT_SPECULAR_FILTER_KAPPA);
+	float a2 = p_roughness * p_roughness;
+	a2 = min(a2 * a2 + kernel, 1.0);
+	return sqrt(sqrt(a2));
+}
+
 void shade_and_bounce(HitData h, MaterialResult m) {
 	// Any-hit already rejected alpha-scissored texels.
 	m.alpha = rt_entry_alpha(rt_entry_material(h.geometry_idx), m.alpha, 0.0);
@@ -2195,6 +2380,10 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 			get_diffuse_bounces(ps.packed_bounces_flags) >= MAX_DIFFUSE_BOUNCES;
 	if ((ps.packed_bounces_flags & PEEL_RAY_FLAG) != 0u || surface_is_unshaded(h.geometry_idx) || path_ends) {
 		m.subsurface = 0.0;
+	}
+	// Before every use of the lobe (light samples, continuation, ReSTIR PT replays, denoiser guides): one roughness.
+	if (m.hair == 0.0) {
+		m.roughness = rt_specular_filtered_roughness(h, m.roughness);
 	}
 
 	vec3 V = -gl_WorldRayDirectionEXT;
@@ -2389,6 +2578,12 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 		if (shade) {
 			float source_alpha = (bclass == RT_BLEND_CLASS_PREMULT) ? 1.0 : material_alpha;
 			vec3 contribution = ps.throughput * source_alpha * lit;
+#ifdef RT_STAGE_SHADE
+			if (rt_sh_sky_pending) {
+				vec3 contribution_open = ps.throughput * source_alpha * rt_sh_lit_open;
+				rt_sh_radiance_open = bclass == RT_BLEND_CLASS_SUB ? ps.radiance - contribution_open : ps.radiance + contribution_open;
+			}
+#endif
 			if (bclass == RT_BLEND_CLASS_SUB) {
 				ps.radiance -= contribution;
 			} else {
@@ -2404,6 +2599,9 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 			continuation_alpha = (bclass == RT_BLEND_CLASS_PREMULT) ? 1.0 : material_alpha;
 			if (bclass != RT_BLEND_CLASS_ADD && bclass != RT_BLEND_CLASS_SUB) {
 				ps.radiance += branch_fog * material_alpha;
+#ifdef RT_STAGE_SHADE
+				rt_sh_radiance_open += branch_fog * material_alpha;
+#endif
 			}
 
 			// Dominant surface: the first peel layer on the primary segment
@@ -2434,6 +2632,11 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 		// it, so faint layers rarely spawn a full indirect path.
 		sample_continuation = rand(ps.rng_state) < continuation_alpha;
 	} else {
+#ifdef RT_STAGE_SHADE
+		if (rt_sh_sky_pending) {
+			rt_sh_radiance_open = ps.radiance + ps.throughput * rt_sh_lit_open;
+		}
+#endif
 		ps.radiance += ps.throughput * lit;
 #ifdef RT_SHADOW_RESOLVE_AT_END
 		shadow_light_scale = ps.throughput;
@@ -2539,14 +2742,31 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 	if (peel) {
 		payload_set_peel_alpha(payload, peel_alpha); // the peel ray's payload keeps its alpha where the random state was
 	}
+#ifdef RT_STAGE_SHADE
+	// rendering/pathtracing/path_core 2: the rest (the sky's ray, then the queue) is the resume pass's (raygen,
+	// rt_wf_resume_hit_end()), from these.
+	rt_sh_tail = true;
+	rt_sh_peel = peel;
+	rt_sh_radiance = ps.radiance;
+	rt_sh_rng = ps.rng_state;
+	rt_sh_light_scale = shadow_light_scale;
+#else
 	vec3 resolved_radiance = ps.radiance;
 	uint resolve_rng = ps.rng_state;
+#ifdef RT_SKY_RESOLVE_AT_END
+	// Before the queue: its light, scaled, is all that stays of the sky's sample.
+	if (any(greaterThan(rt_sky_req_light, vec3(0.0)))) {
+		vec3 sky_scale = shadow_light_scale * rt_sky_req_light;
+		resolved_radiance += sky_scale * rt_sky_visibility(rt_sky_req_origin, rt_sky_req_dir, resolve_rng);
+	}
+#endif
 	resolved_radiance += shadow_light_scale * rt_shadow_resolve(resolve_rng);
 	rt_pt_x1_light_resolved();
 	payload_set_radiance(payload, resolved_radiance);
 	if (!peel) {
 		payload.rng_state = resolve_rng;
 	}
+#endif
 #else
 	path_pack(payload, ps);
 #endif

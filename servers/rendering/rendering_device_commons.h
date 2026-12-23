@@ -1121,6 +1121,25 @@ public:
 		uint32_t bottom_level_record_size = 0;
 		uint32_t move_record_size = 0;
 		uint32_t triangle_record_size = 0;
+		// BERLENGA_CLUSTER_DRY_RUN=1 on a device without the extension (lavapipe): everything up to the builds runs
+		// (records, pools, streaming requests, readbacks), RenderingDevice::cluster_build() only writes the addresses
+		// and sizes a build would report, and cluster BLASes are inactive in the TLAS. For checking the CPU side and the
+		// compute passes without the hardware; what the cluster path would trace is missing from the image.
+		bool dry_run = false;
+	};
+
+	// VK_NV_partitioned_acceleration_structure: TLASes kept between builds as partitions, each rebuilt only when one of
+	// its instances is written (RenderingDeviceDriver::ptlas_*()).
+	struct PartitionedTLASCapabilities {
+		bool supported = false; // The device has the extension.
+		bool enabled = false; // Every TLAS is partitioned (rendering/pathtracing/partitioned_tlas at startup).
+		uint32_t max_partition_count = 0;
+		// Bytes of one record of each operation, as ptlas_encode_*() write them, and of the header.
+		uint32_t write_record_size = 0;
+		uint32_t update_record_size = 0;
+		uint32_t translation_record_size = 0; // 0: no partition translation.
+		uint32_t header_size = 0;
+		uint32_t record_alignment = 1; // Of each block of records and of the header.
 	};
 
 	/**************/
@@ -1208,6 +1227,9 @@ public:
 		LIMIT_METALFX_TEMPORAL_SCALER_MIN_SCALE = 46,
 		LIMIT_METALFX_TEMPORAL_SCALER_MAX_SCALE,
 		LIMIT_MAX_SHADER_VARYINGS,
+		// Invocations the device keeps in flight at once (multiprocessors x resident subgroups x subgroup size), 0 when
+		// the driver does not say.
+		LIMIT_CONCURRENT_INVOCATIONS,
 	};
 
 	enum Features {
@@ -1233,6 +1255,16 @@ public:
 		SUPPORTS_COMPUTE_SHADER_DERIVATIVES,
 		// Indirect draws whose count the GPU writes (Vulkan 1.2 drawIndirectCount).
 		SUPPORTS_DRAW_INDIRECT_COUNT,
+		// 64-bit integer atomics on storage buffers (Vulkan 1.2 shaderBufferInt64Atomics): the software rasterizer's
+		// depth and ID test (docs/ideas/software-raster.md).
+		SUPPORTS_BUFFER_INT64_ATOMICS,
+		// Indirect draws whose commands start past instance 0 (Vulkan drawIndirectFirstInstance): the Mobile
+		// MultiMesh cull's LOD bands (docs/ideas/mobile-multimesh-culling.md). Missing on Adreno 5xx.
+		SUPPORTS_DRAW_INDIRECT_FIRST_INSTANCE,
+		// Storage images read and written without a format in the shader (Vulkan shaderStorageImageReadWithoutFormat +
+		// shaderStorageImageWriteWithoutFormat, Metal read-write texture tier 2): shaders written for desktop GPUs, such as
+		// PhysX Flow's, need it on phones.
+		SUPPORTS_STORAGE_IMAGE_WITHOUT_FORMAT,
 	};
 
 	enum SubgroupOperations {
@@ -1251,6 +1283,8 @@ public:
 		bool avoid_compute_after_draw = false;
 		bool dont_print_on_render_pipeline_creation_failure = false;
 		bool disable_ubershaders = false;
+		// Acceleration structure builds lose live primitives that come after inactive ones (NaN vertices).
+		bool avoid_inactive_primitives = false;
 	};
 
 	////////////////////////////////////////////

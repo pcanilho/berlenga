@@ -281,6 +281,8 @@ class EditorFileSystem : public Node {
 
 	void _update_extensions();
 
+	SafeNumeric<uint32_t> import_write_failures; // Counted on the import threads.
+	void _import_write_failed(const String &p_file, const String &p_base_path);
 	Error _reimport_file(const String &p_file, const HashMap<StringName, Variant> &p_custom_options = HashMap<StringName, Variant>(), const String &p_custom_importer = String(), Variant *generator_parameters = nullptr, bool p_update_file_system = true);
 	Error _reimport_group(const String &p_group_file, const Vector<String> &p_files);
 
@@ -396,6 +398,8 @@ public:
 	EditorFileSystemDirectory *get_filesystem();
 	bool is_scanning() const;
 	bool is_importing() const { return importing; }
+	// Imports since start whose results could not be written (a full disk): a command line import then exits with an error.
+	uint32_t get_import_write_failures() const { return import_write_failures.get(); }
 	bool doing_first_scan() const { return first_scan; }
 	float get_scanning_progress() const;
 	void scan();

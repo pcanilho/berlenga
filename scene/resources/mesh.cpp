@@ -2293,6 +2293,7 @@ Ref<ArrayMesh> ArrayMesh::get_shadow_mesh() const {
 }
 
 void ArrayMesh::set_parts(const TypedArray<MultiMesh> &p_parts) {
+	_create_if_empty(); // Parts may come before the first surface, or without any.
 	parts.clear();
 	parts_aabb = AABB();
 	TypedArray<RID> rids;
@@ -2310,6 +2311,7 @@ void ArrayMesh::set_parts(const TypedArray<MultiMesh> &p_parts) {
 }
 
 void ArrayMesh::set_parts_thinning(float p_keep_per_level) {
+	_create_if_empty();
 	parts_thinning = CLAMP(p_keep_per_level, 0.375f, 1.0f);
 	RS::get_singleton()->mesh_set_parts_thinning(mesh, parts_thinning);
 }
@@ -2319,6 +2321,7 @@ float ArrayMesh::get_parts_thinning() const {
 }
 
 void ArrayMesh::_update_ray_planes() {
+	_create_if_empty();
 	if (ray_planes.is_null() || ray_planes_error <= 0.0f) {
 		ray_planes_records.unref();
 		RS::get_singleton()->mesh_set_parts_ray_planes(mesh, RID(), 0.0f);
@@ -2350,6 +2353,40 @@ void ArrayMesh::set_ray_planes_error(float p_error) {
 
 float ArrayMesh::get_ray_planes_error() const {
 	return ray_planes_error;
+}
+
+void ArrayMesh::_update_ray_cards() {
+	if (ray_cards.is_null() || ray_cards_error <= 0.0f) {
+		ray_cards_records.unref();
+		RS::get_singleton()->mesh_set_parts_ray_cards(mesh, RID(), 0.0f);
+		return;
+	}
+	if (ray_cards_records.is_null()) {
+		ray_cards_records.instantiate();
+		ray_cards_records->set_transform_format(MultiMesh::TRANSFORM_3D);
+		ray_cards_records->set_instance_count(1);
+		ray_cards_records->set_instance_transform(0, Transform3D());
+	}
+	ray_cards_records->set_mesh(ray_cards);
+	RS::get_singleton()->mesh_set_parts_ray_cards(mesh, ray_cards_records->get_rid(), ray_cards_error);
+}
+
+void ArrayMesh::set_ray_cards(const Ref<Mesh> &p_cards) {
+	ray_cards = p_cards;
+	_update_ray_cards();
+}
+
+Ref<Mesh> ArrayMesh::get_ray_cards() const {
+	return ray_cards;
+}
+
+void ArrayMesh::set_ray_cards_error(float p_error) {
+	ray_cards_error = MAX(p_error, 0.0f);
+	_update_ray_cards();
+}
+
+float ArrayMesh::get_ray_cards_error() const {
+	return ray_cards_error;
 }
 
 TypedArray<MultiMesh> ArrayMesh::get_parts() const {
@@ -2406,6 +2443,10 @@ void ArrayMesh::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_ray_planes"), &ArrayMesh::get_ray_planes);
 	ClassDB::bind_method(D_METHOD("set_ray_planes_error", "error"), &ArrayMesh::set_ray_planes_error);
 	ClassDB::bind_method(D_METHOD("get_ray_planes_error"), &ArrayMesh::get_ray_planes_error);
+	ClassDB::bind_method(D_METHOD("set_ray_cards", "cards"), &ArrayMesh::set_ray_cards);
+	ClassDB::bind_method(D_METHOD("get_ray_cards"), &ArrayMesh::get_ray_cards);
+	ClassDB::bind_method(D_METHOD("set_ray_cards_error", "error"), &ArrayMesh::set_ray_cards_error);
+	ClassDB::bind_method(D_METHOD("get_ray_cards_error"), &ArrayMesh::get_ray_cards_error);
 
 	ClassDB::bind_method(D_METHOD("_set_blend_shape_names", "blend_shape_names"), &ArrayMesh::_set_blend_shape_names);
 	ClassDB::bind_method(D_METHOD("_get_blend_shape_names"), &ArrayMesh::_get_blend_shape_names);
@@ -2422,6 +2463,8 @@ void ArrayMesh::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "parts_thinning", PROPERTY_HINT_RANGE, "0.375,1,0.125"), "set_parts_thinning", "get_parts_thinning");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "ray_planes", PROPERTY_HINT_RESOURCE_TYPE, Mesh::get_class_static()), "set_ray_planes", "get_ray_planes");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ray_planes_error", PROPERTY_HINT_RANGE, "0,100,0.001,or_greater,suffix:m"), "set_ray_planes_error", "get_ray_planes_error");
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "ray_cards", PROPERTY_HINT_RESOURCE_TYPE, Mesh::get_class_static()), "set_ray_cards", "get_ray_cards");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ray_cards_error", PROPERTY_HINT_RANGE, "0,100,0.001,or_greater,suffix:m"), "set_ray_cards_error", "get_ray_cards_error");
 }
 
 void ArrayMesh::reload_from_file() {

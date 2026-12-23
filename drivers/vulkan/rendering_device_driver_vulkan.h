@@ -195,18 +195,37 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 	RenderingShaderContainerFormatVulkan shader_container_format;
 	bool buffer_device_address_support = false;
 	bool draw_indirect_count_support = false;
+	bool buffer_int64_atomics_support = false;
 	// Mesa lavapipe (up to at least 25.2 and main, Dec 2026): handle_draw_indirect() in lvp_execute.c never clears the
 	// count buffer the previous vkCmdDraw*IndirectCount left in its pipe_draw_indirect_info, so a plain indirect draw
 	// after a count draw in the same command buffer draws min(that stale count, drawCount) times: none when it is 0.
 	// Plain indirect draws there go through the count path with a count that never limits (lavapipe_count_ones).
 	bool lavapipe_stale_indirect_count = false;
+	// Mesa lavapipe 25.2 (LLVM 20) miscompiles the Mobile scene shader's half-precision variant: a StandardMaterial3D
+	// lit by the Burley diffuse and Schlick-GGX lobes loses its direct light (dark and flat) once the shader also holds a
+	// discard and a third texture fetch, while the same shader built with 32-bit floats, or without either of those, is
+	// lit correctly. Half floats are reported missing there, so Mobile builds its FP32 variants (what Forward+ uses).
+	// BERLENGA_LAVAPIPE_FP16=1 keeps them on, to recheck a newer Mesa.
+	bool lavapipe_fp16_miscompile = false;
+	// MoltenVK 1.4.0 and later translate SPIR-V for MSL 3.2 whenever the OS offers it, and SPIRV-Cross then writes a
+	// memory barrier with no execution scope (GLSL memoryBarrier*(), groupMemoryBarrier()) as atomic_thread_fence and a
+	// Coherent variable as coherent(device) / memory_coherence_device. The MSL specification (3.2, sections 6.16.3 and 2.9)
+	// gives both to Apple silicon only: on Intel and AMD Macs the Metal compiler stops with "AIR builtin function was
+	// called but no definition was found" and every compute pipeline with such a barrier fails. On those GPUs the SPIR-V is
+	// rewritten to what SPIRV-Cross emitted before MSL 3.2 (_spirv_lower_msl32_memory_ops()).
+	// BERLENGA_MVK_KEEP_MSL32_FENCES=1 keeps the SPIR-V as it is, to recheck a newer MoltenVK.
+	bool moltenvk_msl32_fences_unsupported = false;
 	BufferID lavapipe_count_ones;
 	bool vulkan_memory_model_support = false;
 	bool vulkan_memory_model_device_scope_support = false;
 	AccelerationStructureCapabilities acceleration_structure_capabilities;
 	OpacityMicromapCapabilities opacity_micromap_capabilities;
 	ClusterAccelerationStructureCapabilities cluster_capabilities;
+	uint64_t cluster_dry_run_stand_in = 0; // BERLENGA_CLUSTER_DRY_RUN: a real BLAS, held by instances of cluster BLASes.
 	MeshShaderCapabilities mesh_shader_capabilities;
+	PartitionedTLASCapabilities ptlas_capabilities;
+	// LIMIT_CONCURRENT_INVOCATIONS: from VK_NV_shader_sm_builtins or VK_AMD_shader_core_properties, 0 when neither.
+	uint64_t concurrent_invocations = 0;
 	bool ray_query_support = false;
 	RaytracingCapabilities raytracing_capabilities;
 	DescriptorIndexingCapabilities descriptor_indexing_capabilities;
@@ -567,14 +586,17 @@ private:
 		uint64_t respv_serial = 0; // tells the pipeline threads' parse caches apart from a freed shader's
 		TightLocalVector<Vector<uint8_t>> spirv_stage_bytes;
 		TightLocalVector<uint64_t> original_stage_size;
+		uint64_t spirv_hash = 0; // BERLENGA_RT_LIBRARY_LOG: all stages' SPIR-V, to tell a changed shader from a cache miss
 		VkPipelineLayout vk_pipeline_layout = VK_NULL_HANDLE;
 	};
 
+	bool rt_library_log_enabled = false; // BERLENGA_RT_LIBRARY_LOG
 	static std::shared_ptr<respv::Shader> _respv_parsed_stage(const ShaderInfo *p_shader_info, uint32_t p_stage);
 	static void _respv_parse_cache_release_idle();
 
 public:
 	static void _spirv_rename_compute_derivatives_extension(Vector<uint8_t> &r_spirv);
+	static void _spirv_lower_msl32_memory_ops(Vector<uint8_t> &r_spirv, bool p_compute);
 
 	virtual ShaderID shader_create_from_container(const Ref<RenderingShaderContainer> &p_shader_container, const Vector<ImmutableSampler> &p_immutable_samplers) override final;
 	virtual void shader_free(ShaderID p_shader) override final;
@@ -818,6 +840,10 @@ public:
 		TightLocalVector<VkMicromapUsageEXT> micromap_usages;
 		// Per geometry, chained into it when it is linear swept spheres.
 		TightLocalVector<VkAccelerationStructureGeometryLinearSweptSpheresDataNV> lss_data;
+		// A partitioned TLAS (ptlas_create()): no handle, its storage is bound by address.
+		bool partitioned = false;
+		VkPartitionedAccelerationStructureInstancesInputNV ptlas_input = {};
+		VkPartitionedAccelerationStructureFlagsNV ptlas_flags = {}; // Chained to ptlas_input.
 	};
 
 	struct MicromapInfo {
@@ -849,6 +875,13 @@ public:
 	virtual void micromap_free(MicromapID p_micromap) override final;
 	virtual const ClusterAccelerationStructureCapabilities &get_cluster_acceleration_structure_capabilities() override final;
 	virtual const MeshShaderCapabilities &get_mesh_shader_capabilities() override final;
+	virtual const PartitionedTLASCapabilities &get_partitioned_tlas_capabilities() override final;
+	virtual AccelerationStructureID ptlas_create(uint32_t p_max_instance_count, uint32_t p_partition_count, uint32_t p_max_per_partition, BitField<AccelerationStructureFlagBits> p_flags) override final;
+	virtual void ptlas_encode_write(uint8_t *r_dst, const AccelerationStructureInstance &p_instance, uint32_t p_index, uint32_t p_partition) override final;
+	virtual void ptlas_encode_update(uint8_t *r_dst, const AccelerationStructureInstance &p_instance, uint32_t p_index) override final;
+	virtual void ptlas_encode_translation(uint8_t *r_dst, uint32_t p_partition, const Vector3 &p_translation) override final;
+	virtual void ptlas_encode_header(uint8_t *r_dst, BufferID p_buffer, uint64_t p_writes_offset, uint32_t p_write_count, uint64_t p_updates_offset, uint32_t p_update_count, uint64_t p_translations_offset, uint32_t p_translation_count) override final;
+	virtual PTLASRecordDifference ptlas_compare_writes(const uint8_t *p_a, const uint8_t *p_b) override final;
 	virtual void cluster_get_build_sizes(const ClusterOperationLimits &p_limits, uint64_t &r_size, uint64_t &r_scratch_size) override final;
 	virtual void cluster_encode_template(const ClusterTemplateRecord &p_record, uint8_t *r_dst) override final;
 	virtual void cluster_encode_triangles(const ClusterTriangleRecord &p_record, uint8_t *r_dst) override final;
@@ -859,7 +892,7 @@ public:
 	virtual AccelerationStructureID blas_create_from_cluster(uint64_t p_address) override final;
 
 private:
-	void _acceleration_structure_create(VkAccelerationStructureTypeKHR p_type, VkAccelerationStructureBuildSizesInfoKHR p_size_info, AccelerationStructureInfo *r_accel_info);
+	bool _acceleration_structure_create(VkAccelerationStructureTypeKHR p_type, VkAccelerationStructureBuildSizesInfoKHR p_size_info, AccelerationStructureInfo *r_accel_info);
 	bool _acceleration_structure_create_storage(VkAccelerationStructureTypeKHR p_type, VkDeviceSize p_size, AccelerationStructureInfo *r_accel_info, bool p_to_compact = false);
 	AccelerationStructureID _blas_move_storage(AccelerationStructureInfo *p_accel_info, VkDeviceSize p_size);
 
@@ -947,6 +980,14 @@ private:
 	HashMap<uint64_t, LocalVector<uint32_t>> rt_group_remaps; // Under rt_group_remap_mutex.
 	Mutex rt_group_remap_mutex;
 	Mutex rt_hit_group_library_cache_mutex; // raytracing_pipeline_create() can run off the render thread (async compile lane) concurrently with other callers (e.g. bootstrap builds).
+	// A pipeline library must outlive every pipeline linked from it: it is in use while one of them is (Vulkan spec,
+	// "Pipeline Libraries"). Each library counts its holders, the cache (until its shader is freed), each linked
+	// pipeline, and a build between taking it from the cache and linking; the last to let go destroys it. Under
+	// rt_hit_group_library_cache_mutex.
+	HashMap<uint64_t, uint32_t> rt_library_refs;
+	HashMap<uint64_t, LocalVector<RaytracingPipelineID>> rt_linked_libraries; // Linked pipeline -> the libraries it holds.
+	void _rt_library_ref_locked(RaytracingPipelineID p_library);
+	void _rt_library_unref_locked(RaytracingPipelineID p_library);
 
 	bool _rt_parallel_library_builds() const;
 	template <typename F>

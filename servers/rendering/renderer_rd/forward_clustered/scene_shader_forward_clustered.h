@@ -359,6 +359,8 @@ public:
 		DiffuseMode diffuse_mode = DIFFUSE_LAMBERT;
 		SpecularMode specular_mode = SPECULAR_SCHLICK_GGX;
 		bool uses_vertex = false;
+		bool declares_displacement_max = false; // writes DISPLACEMENT and bounds it with a displacement_max uniform
+		void _add_displacement_defines(Vector<String> &r_defines) const;
 		bool uses_position = false;
 		// A screen-space overlay: POSITION placed in clip space and not world geometry, so the path tracer leaves it
 		// out of the TLAS and draws it over the traced frame.
@@ -377,6 +379,10 @@ public:
 		// Also: fragments keep the raster depth and the normal depth test, stencil off: meshlets behind the depth
 		// prepass draw nothing in the colour pass, so its task stage may skip them.
 		bool mesh_hiz_safe = false;
+		// Moves vertices only in vertex(), in model space: a box its mesh declares for every pose (custom AABB) bounds
+		// them, so a page draw may cull clusters by spheres grown by that reach (no normal cones: the normals move too).
+		bool mesh_bound_cull_safe = false;
+		bool mesh_bound_hiz_safe = false; // mesh_bound_cull_safe, and the depth conditions of mesh_hiz_safe.
 		bool writes_depth = false;
 		bool uses_world_coordinates = false;
 		RenderingBillboard::Settings billboard;
@@ -443,6 +449,8 @@ public:
 		bool visibility_resolve_compile();
 		void _free_visibility_resolve();
 		RID get_visibility_resolve_pipeline(RD::FramebufferFormatID p_framebuffer_format, bool p_separate_specular, bool p_motion_vectors, const ShaderSpecialization &p_specialization);
+		// The normal-roughness target alone: the prepass's outputs for the pixels the software rasterizer drew.
+		RID get_visibility_resolve_normal_roughness_pipeline(RD::FramebufferFormatID p_framebuffer_format, const ShaderSpecialization &p_specialization);
 
 		enum RTBlendClass {
 			RT_BLEND_OPAQUE,
@@ -582,6 +590,8 @@ public:
 		uint32_t index = 0;
 		RID next_pass;
 		uint8_t priority;
+		// The material's bound on its DISPLACEMENT in the mesh's units (its displacement_max uniform); -1: none declared.
+		float displacement_max = -1.0f;
 		virtual void set_render_priority(int p_priority);
 		virtual void set_next_pass(RID p_pass);
 		virtual bool update_parameters(const HashMap<StringName, Variant> &p_parameters, bool p_uniform_dirty, bool p_textures_dirty);
@@ -609,6 +619,7 @@ public:
 		VISIBILITY_RESOLVE_VARIANT_SEPARATE_SPECULAR,
 		VISIBILITY_RESOLVE_VARIANT_MOTION_VECTORS,
 		VISIBILITY_RESOLVE_VARIANT_SEPARATE_SPECULAR_MOTION_VECTORS,
+		VISIBILITY_RESOLVE_VARIANT_NORMAL_ROUGHNESS, // the software rasterizer's pixels' normal and roughness (prepass outputs)
 		VISIBILITY_RESOLVE_VARIANT_MAX,
 	};
 	SceneForwardClusteredShaderRD visibility_resolve_shader;

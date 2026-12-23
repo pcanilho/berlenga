@@ -17,6 +17,7 @@ extends Node3D
 #   --view=storm    a gale over deep open sea (22 m/s, 4 cascades, depth 80 m, no floor) from 7 m up; storm_sun looks
 #                   toward the sun from 9 m up, through the crests; storm_low looks downwind from 3.5 m at 20 m/s
 #                   (the windrows run away from the viewer)
+#   --view=deep     8 m down in open sea (5 m/s), looking up toward the sun's side (underwater light shafts)
 #   --view=sea_level  eye 1 m above a moderate sea (5 m/s), into a low sun: near crests in silhouette
 #   --view=storm_roller 1.75 m up, across the wind at the front face of spilling crests, low side sun (20 degrees)
 #   --view=storm_plume 4 m up, steeply down on a fresh whitecap and its turquoise bubble plume (as storm_foam)
@@ -42,6 +43,7 @@ extends Node3D
 #   --wader-speed=U  the legs' speed (m/s), e.g. 4 for running through the shallows
 #   --wader-contact  the legs also in the world_contact group (WaterBodyContacts: ripples and the Froude-gated white
 #                   water round bodies; docs/ideas/water.md "White water round bodies in the water")
+#   --bubbles       PhysXWaterBubbles3D: a breathing body under water in the submerged view and a vent on the floor
 #   --stack         a sea stack (8 x 6 m, 10 m tall) in 3 m of water at z = -30: wave impact spray up its face, the
 #                   waves reflected off it and the lee behind it; --view=stack looks at its face from the side,
 #                   --view=stack_top straight down on it and its lee
@@ -144,6 +146,9 @@ var tracer_pos := PackedVector3Array()
 var tracer_rng := RandomNumberGenerator.new()
 var n := 0
 var water: Node3D
+var bubbles_on := false
+var bubbles: Node3D
+var bubble_rng := RandomNumberGenerator.new()
 var sea_series := PackedFloat32Array()
 var height_out := ""
 var whitecap_winds := PackedFloat32Array()
@@ -236,6 +241,7 @@ func _ready() -> void:
 		elif a.begins_with("--wader-speed="): wader_speed = float(a.substr(14))
 		elif a == "--wader-contact": wader_contact = true
 		elif a == "--stack": stack = true
+		elif a == "--bubbles": bubbles_on = true
 		elif a.begins_with("--shadow-bar="): _add_shadow_bar.call_deferred(float(a.substr(13)))
 		elif a == "--clip-test": _add_clip_test.call_deferred()
 		elif a == "--contact": contact = true
@@ -403,7 +409,7 @@ func _ready() -> void:
 		# Under water the floor needs to fall away faster, for depth to look through.
 		slope_deg = 12.0 if view in ["submerged", "waterline", "up"] else 5.0
 	var slope := deg_to_rad(slope_deg)
-	if boat_speed > 0.0 or view.begins_with("storm"):
+	if boat_speed > 0.0 or view.begins_with("storm") or view == "deep":
 		pass # open sea: no floor
 	else:
 		# Wide enough that its far edge (a straight colour line through clear water) stays out of every view.
@@ -468,7 +474,7 @@ func _ready() -> void:
 		elif view == "storm_glitter":
 			water.set("wind_speed", 8.0)
 			water.set("wave_cascades", 3)
-	if view == "sea_level":
+	if view == "sea_level" or view == "deep":
 		water.set("render_extent", 3000.0)
 		water.set("depth", 80.0)
 		water.set("wind_speed", 5.0)
@@ -483,6 +489,18 @@ func _ready() -> void:
 			push_error("--node=%s: the water has no such property (a shader uniform takes --water=)" % k)
 		water.set(k, node_params[k])
 	add_child(water)
+	if bubbles_on:
+		# PhysXWaterBubbles3D (docs/ideas/water.md "Bubbles"): a body breathing under water in the submerged view, and a
+		# steady vent on the floor (emit_bubble) so a still always has bubbles at every height.
+		bubbles = ClassDB.instantiate("PhysXWaterBubbles3D")
+		water.add_child(bubbles)
+		var diver := Node3D.new()
+		diver.add_to_group("world_contact")
+		diver.set_meta("touch_radius", 0.25)
+		diver.set_meta("bubble_breath", true)
+		diver.position = Vector3(-3.0, -1.9, -10.5)
+		add_child(diver)
+		bubble_rng.seed = 11
 	var wm: ShaderMaterial = water.call("get_water_material")
 	for k in water_params:
 		if wm: wm.set_shader_parameter(k, water_params[k])
@@ -636,6 +654,11 @@ func _ready() -> void:
 			var wdc := Vector2(-0.3, 1.0).normalized()
 			var across := Vector3(wdc.y, 0.0, -wdc.x)
 			cam.look_at_from_position(Vector3(0, 1.75, 0.0), across * 18.0 + Vector3(0, 0.2, 0))
+		"deep":
+			# 8 m down in open sea (5 m/s), looking 20 degrees up toward the sun's side: the waves' light shafts.
+			var to_sun_d := sun.transform.basis.z
+			var fwd_d := Vector3(to_sun_d.x, 0.0, to_sun_d.z).normalized()
+			cam.look_at_from_position(Vector3(0, -8.0, 0.0), Vector3(0, -8.0, 0.0) + fwd_d * 10.0 + Vector3(0, 3.6, 0))
 		"sea_level":
 			# Eye 1 m above the mean sea, looking across a moderate sea at the low sun: the near crests stand in
 			# silhouette against the sky and the glitter.
@@ -728,6 +751,10 @@ func _add_wader() -> void:
 
 
 func _physics_process(delta: float) -> void:
+	if bubbles != null:
+		for i in 3:
+			var r := bubble_rng.randf_range(0.0006, 0.003)
+			bubbles.emit_bubble(Vector3(-1.5 + bubble_rng.randf_range(-0.1, 0.1), -2.3, -11.5 + bubble_rng.randf_range(-0.1, 0.1)), r)
 	if wader != null:
 		wader.position.x = minf(wader.position.x + wader_speed * delta, 4.0)
 	if boat != null:

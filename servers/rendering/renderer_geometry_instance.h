@@ -52,6 +52,7 @@ public:
 	virtual void set_transform(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) = 0;
 	virtual void set_pivot_data(float p_sorting_offset, bool p_use_aabb_center) = 0;
 	virtual void set_lod_bias(float p_lod_bias) = 0;
+	virtual void set_lod_record_scale(float p_scale) = 0;
 	// The most the material moves a vertex from rest, metres (vertex_motion_bound; negative: not declared).
 	virtual void set_motion_bound(float p_metres) {}
 	virtual void set_layer_mask(uint32_t p_layer_mask) = 0;
@@ -93,6 +94,9 @@ public:
 	// A part of a single instance's mesh (RenderingServer.mesh_set_parts): the instance's transform is the assembly's
 	// (the shaders' ASSEMBLY_MATRIX), not its records'.
 	virtual void set_assembly_single_owner(bool p_enable) {}
+	// Of such a part: the instance's mesh, whose parts it draws (its far planes and their error,
+	// RenderingServer.mesh_set_parts_ray_planes, decide which of its parts the path tracer traces).
+	virtual void set_assembly_owner_mesh(RID p_mesh) {}
 	// Drawn by the path tracer only (a plant's far planes, RenderingServer.mesh_set_parts_ray_planes): raster skips it.
 	virtual void set_ray_only(bool p_enable) {}
 	// Nonzero: this instance and others with the same id are one assembly (a mesh and its parts), whose geometry
@@ -118,6 +122,10 @@ public:
 	bool non_uniform_scale = false;
 	float lod_model_scale = 1.0;
 	float lod_bias = 0.0;
+	// A MultiMesh's largest record scale. A level picked for the whole instance counts it (lod_instance_scale()); one
+	// picked per record counts the record's own instead.
+	float lod_record_scale = 1.0;
+	_FORCE_INLINE_ float lod_instance_scale() const { return lod_model_scale * lod_bias * lod_record_scale; }
 	float motion_bound = -1.0f;
 	float sorting_offset = 0.0;
 	bool use_aabb_center = true;
@@ -178,6 +186,7 @@ public:
 	virtual void set_transform(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) override;
 	virtual void set_pivot_data(float p_sorting_offset, bool p_use_aabb_center) override;
 	virtual void set_lod_bias(float p_lod_bias) override;
+	virtual void set_lod_record_scale(float p_scale) override;
 	virtual void set_motion_bound(float p_metres) override { motion_bound = p_metres; }
 	virtual void set_layer_mask(uint32_t p_layer_mask) override;
 	virtual void set_fade_range(bool p_enable_near, float p_near_begin, float p_near_end, bool p_enable_far, float p_far_begin, float p_far_end) override;

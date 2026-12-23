@@ -16,7 +16,6 @@
 /* MIT license in LICENSE.txt.                                            */
 /**************************************************************************/
 
-
 #include "page_feedback_rd.h"
 
 #include "core/object/callable_mp.h"
@@ -39,6 +38,15 @@ RID PageFeedbackRD::get_uniform_rid() {
 		_create(0);
 	}
 	return buffers[current];
+}
+
+RID PageFeedbackRD::get_unused_uniform_rid() {
+	if (unused_buffer.is_null()) {
+		RD *rd = RD::get_singleton();
+		unused_buffer = rd->storage_buffer_create(8); // one uvec2: nothing writes it
+		rd->set_resource_name(unused_buffer, "PageFeedback_unused");
+	}
+	return unused_buffer;
 }
 
 void PageFeedbackRD::swap() {
@@ -135,6 +143,9 @@ PageFeedbackRD::~PageFeedbackRD() {
 		if (buffers[i].is_valid() && rd) {
 			rd->free_rid(buffers[i]);
 		}
+	}
+	if (unused_buffer.is_valid() && rd) {
+		rd->free_rid(unused_buffer);
 	}
 	// Another renderer may have been made meanwhile (the path tracer's replaces the plain one): it stays.
 	if (singleton == this) {

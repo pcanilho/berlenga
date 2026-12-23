@@ -30,6 +30,7 @@
 
 #include "scene_tree.h"
 
+#include "core/os/frame_cpu_stats.h"
 #include "core/os/slow_call_trace.h"
 
 STATIC_ASSERT_INCOMPLETE_TYPE(class, RenderingServer);
@@ -43,6 +44,7 @@ STATIC_ASSERT_INCOMPLETE_TYPE(class, RenderingServer);
 #include "core/object/class_db.h"
 #include "core/object/worker_thread_pool.h"
 #include "core/os/os.h"
+#include "core/os/server_sync_stats.h"
 #include "core/profiling/profiling.h"
 #include "scene/animation/tween.h"
 #include "scene/debugger/scene_debugger.h"
@@ -87,6 +89,10 @@ static uint64_t slow_tick_gpu_begin = 0;
 static String _slow_tick_owner_name(uint64_t p_id) {
 	Node *n = ObjectDB::get_instance<Node>(ObjectID(p_id));
 	return n == nullptr ? String("(freed)") : (n->is_inside_tree() ? String(n->get_path()) : String(n->get_name()));
+}
+
+static String _frame_cpu_owner_name(ObjectID p_id) {
+	return _slow_tick_owner_name(uint64_t(p_id));
 }
 
 static void _slow_tick_server_snapshot() {
@@ -2251,6 +2257,11 @@ SceneTree::SceneTree() {
 		SlowCallTrace::enable_from_environment();
 		SlowCallTrace::owner_name = &_slow_tick_owner_name;
 	}
+	ServerSyncStats::init_from_environment();
+	if (OS::get_singleton()->has_environment("BERLENGA_FRAME_CPU_STATS")) {
+		FrameCpuStats::init_from_environment();
+		FrameCpuStats::owner_name = &_frame_cpu_owner_name;
+	}
 	if (singleton == nullptr) {
 		singleton = this;
 	}
@@ -2338,7 +2349,7 @@ SceneTree::SceneTree() {
 	root->set_use_occlusion_culling(use_occlusion_culling);
 
 	float mesh_lod_threshold = GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/mesh_lod/lod_change/threshold_pixels", PROPERTY_HINT_RANGE, "0,1024,0.1"), 1.0);
-	GLOBAL_DEF("rendering/mesh_lod/lod_change/shadow_texel_lod", true); // Read by the Forward+ shadow passes.
+	GLOBAL_DEF("rendering/mesh_lod/lod_change/shadow_texel_lod", true); // Read by the Forward+ shadow passes, and Mobile's with cached shadows.
 	GLOBAL_DEF("rendering/mesh_lod/lod_change/shadow_only_meshes", true); // Read by the Forward+ shadow passes.
 	root->set_mesh_lod_threshold(mesh_lod_threshold);
 

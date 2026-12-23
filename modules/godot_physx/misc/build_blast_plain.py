@@ -9,7 +9,12 @@ sources, include dirs and release defines) and lays the result out like the
 official build: <out>/include (Blast's headers) and <out>/bin (the .so files).
 Fracture authoring needs Boost.Multiprecision headers (libboost-dev).
 
-  build_blast_plain.py <blast dir> <out dir> [--jobs N]
+  build_blast_plain.py <blast dir> <out dir> [--jobs N] [--cxx CXX] [--static --ar AR]
+
+--static makes .a archives instead of shared libraries, for platforms where the
+module links Blast into the engine binary (Android, iOS). Cross-compile by
+passing the target compiler, e.g. the NDK's aarch64-linux-android24-clang++
+or `xcrun -sdk iphoneos clang++ -arch arm64` wrapped in a script.
 """
 
 import argparse
@@ -75,6 +80,9 @@ def main():
     ap.add_argument("out_dir")
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 4)
     ap.add_argument("--cxx", default=os.environ.get("CXX", "g++"))
+    ap.add_argument("--static", action="store_true", help="build static .a archives (Android, iOS)")
+    ap.add_argument("--ar", default=os.environ.get("AR", "ar"), help="archiver for --static")
+    ap.add_argument("--cxxflags", default="", help="extra compiler flags, space separated")
     args = ap.parse_args()
 
     blast = os.path.abspath(args.blast_dir)
@@ -86,7 +94,7 @@ def main():
     for name, src_dirs, incs, links in LIBS:
         main_dir = src_dirs[0]
         include_dirs = ["include", "source/sdk/common", "include/" + main_dir, "source/sdk/" + main_dir] + incs
-        flags = CXXFLAGS + ['-DLOG_COMPONENT="%s"' % name] + ["-I" + os.path.join(blast, d) for d in include_dirs]
+        flags = CXXFLAGS + args.cxxflags.split() + ['-DLOG_COMPONENT="%s"' % name] + ["-I" + os.path.join(blast, d) for d in include_dirs]
         sources = sorted(glob.glob(os.path.join(blast, "source/sdk/common/*.cpp")))
         for d in src_dirs:
             sources += sorted(glob.glob(os.path.join(blast, "source/sdk", d, "*.cpp")))
@@ -106,8 +114,17 @@ def main():
             results = list(pool.map(compile_one, sources))
         errors = [e for _, e in results if e]
         if errors:
-            print(errors[0])
+            for e in errors:  # all of them: one slow (hosted Mac) run should show every failure
+                print(e)
             sys.exit("Blast: %s failed to compile (%d files)" % (name, len(errors)))
+
+        if args.static:
+            archive = os.path.join(bin_dir, "lib%s.a" % name)
+            if os.path.exists(archive):
+                os.remove(archive)
+            print("Blast: archiving lib%s.a" % name, flush=True)
+            subprocess.check_call([args.ar, "rcs", archive] + [o for o, _ in results])
+            continue
 
         so = os.path.join(bin_dir, "lib%s.so" % name)
         cmd = (

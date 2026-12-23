@@ -98,7 +98,7 @@ public:
 		RT_FLAG_SCENE_NO_GROUND = (1 << 13), // Ground Deform (patch and terrain), with its sand grain glints.
 		RT_FLAG_SCENE_NO_MUD = (1 << 14), // Mud (a vehicle's body mud).
 		RT_FLAG_SCENE_NO_CANOPY_WET = (1 << 15), // wetness_canopy (a leaf's intercepted water and beads).
-		RT_FLAG_SCENE_NO_MOVING_WET = (1 << 16), // wetness_moving (slipstream and wiper).
+		RT_FLAG_SCENE_NO_MOVING_WET = (1 << 16), // wetness_moving (slipstream and wiper) and wetness_body (a body's own water).
 		RT_FLAG_SCENE_NO_HAIR = (1 << 17), // BaseMaterial3D Hair (shader HAIR is not elided).
 		RT_FLAG_SKY_NEE_ENABLED = (1 << 18), // rendering/pathtracing/sky_light_sampling (raytracing_sky_nee_inc.glsl).
 		// Indirect light reuse's passes after the trace, in a variant of their own (render_forward_clustered_pt.cpp): the
@@ -155,6 +155,19 @@ public:
 	// the sample mode field 0 for the camera and finish passes' raygen, 1 for the bounce passes'.
 	static uint32_t path_camera_flags(uint32_t p_rt_flags);
 	static uint32_t path_bounce_flags(uint32_t p_rt_flags);
+	// rendering/pathtracing/path_core 2 (Form B, the wavefront): its raygen variant, sample mode field 2, for the bounce
+	// passes' extend and resume dispatches (RT_PASS_PATH_EXTEND/RESUME); the camera and finish passes are path_core 1's.
+	static uint32_t path_wavefront_flags(uint32_t p_rt_flags);
+	// The wavefront's shade kernels (scene_raytracing_raygen.glsl #[closest_hit] under RT_STAGE_SHADE): each hit group's
+	// closest hit compiled as a compute shader, with the specialization constants of its camera and its bounce hit
+	// group in p_wf_flags' pipeline. Built on a worker for the hit groups that pipeline holds, again when it changes.
+	// True once every one of them has both kernels; until then the bounce passes run as path_core 1's.
+	bool request_wavefront_kernels(uint32_t p_wf_flags);
+	// Kernel of sort key p_key (hit group slot * 2 + bounce hit group), and the shader its uniform sets are made for;
+	// RID() for a slot the pipeline has no hit group in. Valid after request_wavefront_kernels() returned true.
+	RID get_wavefront_kernel(uint32_t p_wf_flags, uint32_t p_key) const;
+	RID get_wavefront_kernel_shader(uint32_t p_wf_flags, uint32_t p_slot) const;
+	uint32_t get_wavefront_kernel_slots(uint32_t p_wf_flags) const;
 
 	// RT pipeline limits (must match GLSL payload/hit attribute struct sizes).
 	// 1: primary/bounce from raygen
@@ -209,6 +222,11 @@ public:
 	static constexpr uint32_t RT_MATERIAL_FEATURE_BOUNCE_LIGHT_SELECTION = 512;
 	// rendering/pathtracing/ser_termination_hint: the reordering's hint also says whether the hit will likely end in the radiance cache.
 	static constexpr uint32_t RT_MATERIAL_FEATURE_SER_TERMINATION_HINT = 1024;
+	// rendering/pathtracing/specular_filtering: specular lobes widened by the normals a sample's footprint covers.
+	static constexpr uint32_t RT_MATERIAL_FEATURE_SPECULAR_FILTERING = 2048;
+	// rendering/pathtracing/opacity_micromap_2state_sky_visibility: the sky's visibility ray reads the micromaps as the
+	// bounce ray it stands in for does (two-state, RT_SKY_VISIBILITY_RAY_FLAGS). Only where RT_OMM_2STATE_INDIRECT is on.
+	static constexpr uint32_t RT_MATERIAL_FEATURE_SKY_VISIBILITY_2STATE = 4096;
 	// Hit SBT layout: two records a hit group slot (TLAS instances point at RT_SBT_RAY_TYPES * slot), the camera's hit
 	// group and the bounce one, chosen by traceRayEXT's sbtRecordOffset (stride 0). Must match raytracing_inc.glsl.
 	static constexpr uint32_t RT_SBT_RAY_TYPES = 2;
@@ -677,6 +695,7 @@ public:
 		bool needs_full_any_hit = false; // Blend-transparent or alpha: per-HG any-hit for peel/scissor evaluation
 		bool casts_transmitted_shadow = false; // Writes TRANSMISSION or BACKLIGHT: shadow rays keep the light it lets through.
 		bool bounds_medium = false; // Writes TRANSMISSION and IOR: rays cross it into a medium, so it is traced from both sides.
+		bool displaces = false; // vertex() writes DISPLACEMENT: tessellated displacement dices the surface.
 		bool may_refract = false; // Writes TRANSMISSION and IOR, procedural too: a path or caustic photon can cross it into a medium.
 		bool uses_scene_depth = false; // Reads SCENE_DEPTH; gates the rt_scene_depth imageLoad
 		bool uses_instance_custom = false; // Gates the MultiMesh custom-data buffer read.
@@ -746,6 +765,9 @@ public:
 		// hit-group pipelines, which a CPU driver keeps in system memory.
 		uint64_t last_used_tick = 0;
 		uint64_t last_used_usec = 0;
+		// The rasterizer frame it was last asked for: bundle_tick only moves on traced frames, so on raster frames a
+		// variant last traced long ago would still look "traced lately" by its tick.
+		uint64_t last_used_frame = 0;
 	};
 
 	HashMap<uint32_t, PipelineBundle> pipeline_bundles;
@@ -770,6 +792,8 @@ public:
 	uint32_t get_hit_group_slot_count() const { return hit_group_slots.size(); }
 
 	bool is_hg_ready_in_bundle(uint32_t p_slot_index, uint32_t p_rt_flags) const;
+	// The hit groups ready in the variant's pipeline (is_hg_ready_in_bundle() of each), slot 0 included.
+	void get_ready_hit_groups(uint32_t p_rt_flags, LocalVector<uint8_t> &r_ready) const;
 	uint32_t get_ready_version() const { return ready_version; }
 	// A variant a traced view needs is building (RENDERING_NOT_READY_RT_SHADER_COMPILATION).
 	bool is_compiling();
@@ -889,6 +913,7 @@ private:
 		RD::ShaderStageSPIRVData base_any_hit_stage; // Used when slot doesn't override AH.
 		bool base_any_hit_valid = false;
 		String ch_template; // Template GLSL with /* RT_CUSTOM_* */ markers.
+		String ch_base; // The base hit group's closest hit (HG0), for its wavefront shade kernel (path_core 2).
 		String ah_template;
 		String is_template;
 		// The shadow callable (inline shadow ray variants, _shadow_callables_enabled()): every hit group gets one,
@@ -955,6 +980,24 @@ private:
 	RID _shader_from_bytecode_shared(const Vector<uint8_t> &p_binary);
 	void _shader_release(RID p_shader);
 	static Vector<RD::PipelineSpecializationConstant> _hit_stage_spec_constants(uint32_t p_rt_flags);
+	// rendering/pathtracing/path_core 2's shade kernels for one variant's pipeline (request_wavefront_kernels()). The
+	// worker fills shaders/pipelines from sources and sets done; the render thread reads them only after.
+	struct WavefrontKernels {
+		uint32_t rt_flags = 0;
+		RID for_pipeline; // The variant's raytracing pipeline when the build started: its hit groups.
+		LocalVector<String> sources; // A slot's closest hit with RT_STAGE_SHADE, empty where the pipeline has none.
+		LocalVector<RID> shaders; // A slot.
+		LocalVector<RID> pipelines; // A key: slot * 2 + bounce hit group.
+		bool failed = false;
+		SafeFlag done;
+		WorkerThreadPool::TaskID worker_id = WorkerThreadPool::INVALID_TASK_ID;
+		uint64_t start_usec = 0;
+	};
+	HashMap<uint32_t, WavefrontKernels *> wavefront_kernels;
+	static void _build_wavefront_kernels_static(void *p_userdata);
+	void _build_wavefront_kernels(WavefrontKernels *p_kernels);
+	static void _free_wavefront_kernels(WavefrontKernels *p_kernels);
+	void _free_all_wavefront_kernels();
 	CompileLane compile_lane;
 	uint32_t ready_version = 0;
 

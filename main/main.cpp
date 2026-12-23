@@ -32,6 +32,7 @@
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
+#include "core/core_bind.h"
 #include "core/core_globals.h"
 #include "core/crypto/crypto.h"
 #include "core/debugger/engine_debugger.h"
@@ -51,8 +52,11 @@
 #include "core/object/class_db.h"
 #include "core/object/message_queue.h"
 #include "core/object/script_language.h"
+#include "core/os/frame_cpu_stats.h"
 #include "core/os/os.h"
+#include "core/os/server_sync_stats.h"
 #include "core/os/process_id.h"
+#include "core/os/slow_call_trace.h"
 #include "core/os/time.h"
 #include "core/profiling/profiling.h"
 #include "core/register_core_types.h"
@@ -64,6 +68,7 @@
 #ifdef TOOLS_ENABLED
 #include "main/editor_icon.gen.h"
 #endif
+#include "core/object/callable_mp.h"
 #include "main/main_timer_sync.h"
 #include "main/performance.h"
 #include "main/splash.gen.h"
@@ -81,11 +86,11 @@
 #include "servers/display/display_server.h"
 #include "servers/movie_writer/movie_writer.h"
 #include "servers/register_server_types.h"
+#include "servers/rendering/renderer_rd/shader_rd.h"
 #include "servers/rendering/rendering_device.h"
+#include "servers/rendering/rendering_quality.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_default.h"
-#include "servers/rendering/renderer_rd/shader_rd.h"
-#include "core/object/callable_mp.h"
 #include "servers/text/text_server.h"
 #include "servers/text/text_server_dummy.h"
 
@@ -5189,6 +5194,9 @@ bool Main::iteration() {
 
 		physics_process_ticks = MAX(physics_process_ticks, OS::get_singleton()->get_ticks_usec() - physics_begin); // keep the largest one for reference
 		main_work_usec += OS::get_singleton()->get_ticks_usec() - physics_begin;
+		if (unlikely(FrameCpuStats::enabled())) {
+			FrameCpuStats::add(FrameCpuStats::MAIN_PHYSICS, OS::get_singleton()->get_ticks_usec() - physics_begin);
+		}
 		physics_process_max = MAX(OS::get_singleton()->get_ticks_usec() - physics_begin, physics_process_max);
 
 		Engine::get_singleton()->_in_physics = false;
@@ -5199,6 +5207,7 @@ bool Main::iteration() {
 	}
 
 	uint64_t process_begin = OS::get_singleton()->get_ticks_usec();
+	const uint64_t process_server_usec = SlowCallTrace::enabled ? SlowCallTrace::server_usec : 0;
 
 	GodotProfileZoneGrouped(_profile_zone, "process");
 	if (OS::get_singleton()->get_main_loop()->process(process_step * time_scale)) {
@@ -5221,9 +5230,28 @@ bool Main::iteration() {
 
 	main_work_usec += OS::get_singleton()->get_ticks_usec() - process_begin;
 	Engine::get_singleton()->_main_thread_work_usec = main_work_usec;
+	if (unlikely(FrameCpuStats::enabled())) {
+		FrameCpuStats::add(FrameCpuStats::MAIN_PROCESS, OS::get_singleton()->get_ticks_usec() - process_begin);
+		if (SlowCallTrace::enabled) {
+			FrameCpuStats::add(FrameCpuStats::MAIN_PROCESS_SERVER, SlowCallTrace::server_usec - process_server_usec);
+		}
+	}
+
+	// The device's heat (docs/ideas/mobile-thermal-scaling.md): OS.thermal_state_changed, and the quality ladder's
+	// thermal steps (rendering/quality/thermal/enabled), before this frame is drawn.
+	if (CoreBind::OS::get_singleton()) {
+		CoreBind::OS::get_singleton()->poll_thermal_state();
+	}
+	if (RenderingQuality::get_singleton()) {
+		RenderingQuality::get_singleton()->update_thermal();
+	}
 
 	GodotProfileZoneGrouped(_profile_zone, "RenderingServer::sync");
-	RenderingServer::get_singleton()->sync(); //sync if still drawing from previous frames.
+	{
+		FRAME_CPU_SCOPE(MAIN_RS_SYNC);
+		RenderingServer::get_singleton()->sync(); //sync if still drawing from previous frames.
+	}
+	const uint64_t rs_draw_begin = FrameCpuStats::enabled() ? OS::get_singleton()->get_ticks_usec() : 0;
 
 	GodotProfileZoneGrouped(_profile_zone, "RenderingServer::draw");
 	const bool has_pending_resources_for_processing = RD::get_singleton() && RD::get_singleton()->has_pending_resources_for_processing();
@@ -5247,6 +5275,10 @@ bool Main::iteration() {
 
 	process_ticks = OS::get_singleton()->get_ticks_usec() - process_begin;
 	process_max = MAX(process_ticks, process_max);
+	const uint64_t other_begin = rs_draw_begin ? OS::get_singleton()->get_ticks_usec() : 0;
+	if (rs_draw_begin) {
+		FrameCpuStats::add(FrameCpuStats::MAIN_RS_DRAW, other_begin - rs_draw_begin);
+	}
 	uint64_t frame_time = OS::get_singleton()->get_ticks_usec() - ticks;
 
 	GodotProfileZoneGrouped(_profile_zone, "GDExtensionManager::frame");
@@ -5262,6 +5294,14 @@ bool Main::iteration() {
 
 	if (EngineDebugger::is_active()) {
 		EngineDebugger::get_singleton()->iteration(frame_time, process_ticks, physics_process_ticks, physics_step);
+	}
+
+	if (unlikely(other_begin != 0)) {
+		FrameCpuStats::add(FrameCpuStats::MAIN_OTHER, OS::get_singleton()->get_ticks_usec() - other_begin);
+		FrameCpuStats::end_frame();
+	}
+	if (unlikely(ServerSyncStats::enabled())) {
+		ServerSyncStats::end_frame();
 	}
 
 	frames++;
@@ -5353,6 +5393,11 @@ bool Main::iteration() {
 #ifdef TOOLS_ENABLED
 	if (wait_for_import && EditorFileSystem::get_singleton() && EditorFileSystem::get_singleton()->doing_first_scan()) {
 		exit = false;
+	}
+	if (exit && wait_for_import && EditorFileSystem::get_singleton() && EditorFileSystem::get_singleton()->get_import_write_failures() > 0) {
+		// --import, --export and the like: never a success with imported files missing.
+		ERR_PRINT(vformat("%d imports could not write their files (is the disk full?). Free some space and import again.", EditorFileSystem::get_singleton()->get_import_write_failures()));
+		OS::get_singleton()->set_exit_code(EXIT_FAILURE);
 	}
 #endif
 

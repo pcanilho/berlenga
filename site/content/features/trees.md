@@ -8,6 +8,7 @@ summary: "Sixty-two tree and shrub species grown by light competition, with stan
 ## Growth
 
 - **Tree generator** (`TreeGenerator`: `preset`, `years`, `seed`): trees and woody shrubs grow bud by bud, competing for light, so the same settings always give the same tree. 36 species from Europe and eastern North America, each with its climate, slope and soil habitat (`apply_habitat`); aspen and poplar leaves tremble in the lightest air, hornbeam stems are fluted, sweet chestnut bark spirals round the bole with age, and wild cherry flowers white in April; aspen grows in clones whose stems share bark, form, leaf-out and autumn colour (species meta `clone_scale`), and stands place hornbeam and wild cherry under oaks, black poplar on floodplains and aspen in taiga burns.
+- **Measured crowns** (`TreeGenerator.preset`, `forest_shade`): 37 species grow to the height, crown width, outline, crown base and leaf height measured on real trees, open-grown or in a stand, under sky light that falls through the crown layer by layer.
 
   ![Seven tree species grown in the open, raster](media/trees-species.jpg)
 
@@ -77,7 +78,7 @@ summary: "Sixty-two tree and shrub species grown by light competition, with stan
 
   *Seasons: by November the beech has turned, the maple and birch are bare and the larch is gold.*
 
-- **Tree LODs** (`far_lod1`, `far_thinning`): far levels drop thin wood and thin out leaves, enlarging the rest so leaf area holds; leaves stay geometry at every level. Far broadleaf meshes use the lighter leaf level, with about 60% fewer leaf vertices and the same path traced look at 60 m. Past a species' range, distant trees swap to light crown hulls of lobes that keep the crown's cover and colour; trees whose crowns break the skyline are never thinned, so ridgelines keep their silhouette (species meta `far_skyline`).
+- **Tree LODs** (`far_lod1`, `far_thinning`): far levels drop thin wood and thin out leaves, enlarging the rest so leaf area holds; leaves stay geometry at every level. Trees of a stand share large draws, and each one changes form at its own distance. Far broadleaf meshes use the lighter leaf level, with about 60% fewer leaf vertices and the same path traced look at 60 m. Past a species' range, distant trees swap to light crown hulls of lobes that keep the crown's cover and colour; trees whose crowns break the skyline are never thinned, so ridgelines keep their silhouette (species meta `far_skyline`).
 
 ## Old trees and deadwood
 

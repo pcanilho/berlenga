@@ -27,6 +27,7 @@
 #include "servers/rendering/renderer_rd/storage_rd/clas_pool.h"
 #include "servers/rendering/renderer_rd/storage_rd/page_clas_records.h"
 #include "servers/rendering/storage/deferred_range_allocator.h"
+#include "servers/rendering/storage/geometry_page_builder.h"
 
 // Cluster acceleration structures (RTX Mega Geometry; docs/ideas/mega-geometry.md), with
 // rendering/pathtracing/cluster_acceleration_structures on a device that has VK_NV_cluster_acceleration_structure.
@@ -65,10 +66,15 @@ struct RTClusterInstance;
 
 // An opacity micromap of a surface's LOD 0 triangles (render_raytracing_omm.cpp) for its cluster templates: one int32
 // index per triangle in mesh order, so cluster c reads the index buffer at its first triangle.
+namespace RendererSceneRenderImplementation {
+struct RTOmmEntry;
+} // namespace RendererSceneRenderImplementation
+
 struct RTClusterOmm {
 	uint64_t serial = 0; // RTOmmEntry::serial; a micromap is never rebuilt under one.
 	RID micromap;
 	RID index_buffer;
+	const RendererSceneRenderImplementation::RTOmmEntry *entry = nullptr; // Its primitive levels, for plain BLASes over a subset (cached levels).
 };
 
 // Cluster LOD (docs/ideas/cluster-lod-streaming.md): a captured copy of a surface with a cluster LOD hierarchy
@@ -104,6 +110,15 @@ struct RTClusterLod {
 	RTClusterTemplate *hit_template = nullptr;
 	uint32_t hit_streaming = 0xFFFFFFFFu;
 	uint64_t page_clusters_address = 0; // Out: use_static_level() of a surface built from pages (StaticSurface::page_clusters).
+	// Out: use_static_level(): the level's triangle table for emissive light sampling (StaticLevel::light_table) and
+	// its triangle count.
+	uint64_t level_triangles_address = 0;
+	uint32_t level_triangles = 0;
+	// Out: use_static_level() of a page-built level: its pages' vertex streams (0: unknown or mixed), for the caller to
+	// tell whether hits resolve every attribute from the pages (rt_resolve_streamed()'s layout check).
+	uint32_t page_stream_count = 0;
+	uint32_t page_stream_strides[GeometryPageBuilder::MAX_STREAMS] = {};
+	bool page_positions_quantized = false; // Out: stream 0 quantized (rt_resolve_streamed() decodes it).
 	bool streamed = false; // Out: use_static_level() of a surface whose levels build from pages, built or not.
 };
 
@@ -179,6 +194,7 @@ class RTClusters {
 		uint64_t blas_bytes = 0;
 		uint64_t template_bytes = 0;
 		uint64_t static_page_loads = 0; // Clusters built from pages (path traced pages), all time.
+		uint32_t static_levels_held = 0; // Cached levels persistent TLAS slots trace.
 	} stats;
 
 	// Cached cluster LOD levels of static copies (rendering/pathtracing/cluster_lod_static; vk_lod_clusters'
@@ -196,12 +212,19 @@ class RTClusters {
 		uint64_t pool_offset = UINT64_MAX; // Its range in the level BLAS pool when on.
 		uint64_t bytes = 0;
 		RID blas;
+		// Emissive light sampling of the level (lights_emissive_sample()): the triangles its BLAS holds, so a light
+		// sample lands on the surface rays hit. 16-byte header {cluster count, triangle count}, then per level cluster
+		// {first triangle in the hierarchy's numbering, the level's triangles before it}. Built with the BLAS.
+		RID light_table;
+		uint32_t light_triangles = 0;
 		uint64_t used_frame = 0;
 		bool built = false;
 	};
 	struct StaticSurface {
 		RTClusterTemplate *source = nullptr; // A ref held.
 		uint64_t vertex_address = 0;
+		RID vertex_source; // The buffer at vertex_address, held (MeshStorage::mesh_buffer_hold()) by template surfaces.
+		bool vertex_held = false; // Template surfaces instantiate from the mesh's vertices; page-built ones never read them.
 		uint32_t vertex_stride = 0;
 		LocalVector<uint32_t> group_first_cluster;
 		LocalVector<uint32_t> group_cluster_count;
@@ -220,6 +243,12 @@ class RTClusters {
 		// streamed_clusters_address): a 16-byte header (cluster count) then per hierarchy cluster, in first triangle
 		// order, {first triangle, PageCluster byte offset in its page, page address (0: not built from a page)}.
 		RID page_clusters;
+		// The vertex streams of its pages (GeometryPageBuilder::PageHeader), from the first group loaded; mixed when a
+		// later page's differ (then hits may fall back to the mesh's buffers, so its rows keep holding them).
+		uint32_t page_stream_count = 0;
+		uint32_t page_stream_strides[GeometryPageBuilder::MAX_STREAMS] = {};
+		bool page_positions_quantized = false; // Stream 0 is quantized (stride 0, PageHeader::quantized).
+		bool page_streams_mixed = false;
 	};
 	HashMap<uint64_t, StaticSurface *> static_surfaces; // By the hierarchy template's key.
 	ClasPool static_pool;
@@ -261,6 +290,7 @@ class RTClusters {
 	bool _level_pool_init();
 	bool _static_pool_ready();
 	void _static_free_level(StaticSurface &r_surface, StaticLevel &r_level);
+	void _static_level_light_table(const StaticSurface &p_surface, StaticLevel &r_level);
 	void _static_free_surface(StaticSurface *p_surface);
 	Error _flush_static(uint64_t p_frame);
 
@@ -345,6 +375,8 @@ public:
 	void initialize(); // Reads the setting and the device's capabilities.
 	void finalize();
 	bool is_enabled() const { return enabled; }
+	// Enabled and rendering/pathtracing/cluster_acceleration_structures on now: what builds and traces clusters.
+	bool is_active() { return _active(); }
 
 	// True when the templates of the surface's LOD level are built, so its animated copies can trace clusters.
 	// Lookup only.
@@ -391,6 +423,10 @@ public:
 	// Path traced pages (rendering/streaming/path_traced_pages): cached levels of streamed surfaces build their CLAS from
 	// pages, and hit shaders read those clusters from their pages (RT_STREAMED_CLUSTERS).
 	static bool path_traced_pages_supported();
+	// Persistent TLAS slots (render_raytracing_persistent.h) trace a still copy's level without asking for it again:
+	// whether any holds this BLAS (its level, groups and pages then stay in use), and word of one freed under them.
+	static bool (*persistent_blas_referenced)(RID p_blas);
+	static void (*persistent_blas_freed)(RID p_blas);
 	static constexpr uint32_t STATIC_LEAF_LEVEL = 8; // use_static_level()'s slot for the leaves (STATIC_MAX_LEVELS).
 	static_assert(STATIC_LEAF_LEVEL == STATIC_MAX_LEVELS);
 	RID get_hit_buffer() const { return hit_buffer; }

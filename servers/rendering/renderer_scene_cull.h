@@ -32,6 +32,7 @@
 
 #include "core/math/dynamic_bvh.h"
 #include "core/math/transform_interpolator.h"
+#include "core/os/frame_cpu_stats.h"
 #include "core/templates/bin_sorted_array.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/paged_allocator.h"
@@ -356,6 +357,8 @@ public:
 		RID reflection_atlas;
 		uint64_t used_viewport_visibility_bits;
 		HashMap<RID, uint64_t> viewport_visibility_masks;
+		// Per viewport, where a sun's kept shadow layers measure the records' visibility ranges from (_shadow_record_eye()).
+		HashMap<RID, Vector3> viewport_shadow_record_eyes;
 
 		SelfList<Instance>::List instances;
 
@@ -431,6 +434,7 @@ public:
 		// set_assembly_part()), or (assembly_single_owner) the base is the part MultiMesh of a single instance's mesh.
 		RID assembly_part;
 		bool assembly_single_owner = false;
+		RID assembly_owner_mesh; // Of a single instance's part: that instance's mesh.
 		// A part only the path tracer draws (mesh_set_parts_ray_planes(): a plant's far planes); raster skips it
 		// (RenderGeometryInstance::set_ray_only()).
 		bool ray_only = false;
@@ -444,6 +448,9 @@ public:
 		bool teleported = false;
 
 		float lod_bias;
+		float lod_record_scale = 1.0;
+		// Transmittance (smoke) shadow: the peak optical depth of one fully opaque particle (0: casts none).
+		float transmittance_shadow_density = 0.0f;
 
 		bool ignore_occlusion_culling;
 		bool ignore_all_culling;
@@ -540,6 +547,7 @@ public:
 
 		static void dependency_changed(Dependency::DependencyChangedNotification p_notification, DependencyTracker *tracker) {
 			Instance *instance = (Instance *)tracker->userdata;
+			FrameCpuStats::count(FrameCpuStats::DIRTY_DEPENDENCY_NOTIFY);
 			switch (p_notification) {
 				case Dependency::DEPENDENCY_CHANGED_SKELETON_DATA:
 				case Dependency::DEPENDENCY_CHANGED_SKELETON_BONES: {
@@ -1328,6 +1336,12 @@ public:
 
 	virtual void instance_geometry_set_lightmap(RID p_instance, RID p_lightmap, const Rect2 &p_lightmap_uv_scale, int p_slice_index);
 	virtual void instance_geometry_set_lod_bias(RID p_instance, float p_lod_bias);
+	virtual void instance_geometry_set_lod_record_scale(RID p_instance, float p_scale);
+	virtual void instance_geometry_set_transmittance_shadow_density(RID p_instance, float p_density);
+	// The instances with a transmittance shadow density (smoke casters), gathered per render (_gather_smoke_casters()).
+	HashSet<Instance *> smoke_shadow_instances;
+	LocalVector<RendererSceneRender::SmokeShadowCaster> smoke_shadow_casters;
+	void _gather_smoke_casters(Scenario *p_scenario, uint32_t p_visible_layers);
 	virtual void instance_geometry_set_motion_bound(RID p_instance, float p_metres);
 	virtual void instance_geometry_bump_motion_version(RID p_instance);
 
@@ -1342,6 +1356,7 @@ public:
 
 	HashMap<RID, Vector<RID>> mesh_parts; // Mesh -> MultiMeshes of its parts.
 	HashMap<RID, RID> mesh_ray_planes; // Mesh -> the MultiMesh of its parts' far planes (mesh_set_parts_ray_planes).
+	HashMap<RID, RID> mesh_ray_cards; // Mesh -> the MultiMesh of its parts' cards (mesh_set_parts_ray_cards).
 	mutable LocalVector<RID> parts_refresh; // MultiMesh instances whose mesh changed: their parts are remade in update().
 	void _instance_update_parts(Instance *p_instance);
 	void _instance_set_assembly_group(Instance *p_instance, uint32_t p_group);
@@ -1350,6 +1365,7 @@ public:
 	virtual TypedArray<RID> mesh_get_parts(RID p_mesh) const;
 	virtual void mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level);
 	virtual void mesh_set_parts_ray_planes(RID p_mesh, RID p_planes, float p_error);
+	virtual void mesh_set_parts_ray_cards(RID p_mesh, RID p_cards, float p_error);
 	virtual void mesh_parts_free(RID p_mesh);
 	virtual uint32_t get_pipeline_compilations(RSE::PipelineSource p_source);
 	virtual BitField<RSE::RenderingNotReadyReason> get_not_ready_reasons();
@@ -1476,6 +1492,12 @@ public:
 	// This render's camera culls MultiMeshes per record on the GPU (raster, not path traced): widen by record_slack.
 	bool visibility_record_ranges = false;
 	float _visibility_record_slack(const Instance *p_instance) const;
+	// A directional light's kept shadow layers draw a MultiMesh's records by their ranges from here: the camera where it
+	// last was SHADOW_RECORD_EYE_STEP away from it, so a still layer stays right and a page redraws once a step, only
+	// under the MultiMeshes with a range's edge among their records (_shadow_record_signature()).
+	static constexpr float SHADOW_RECORD_EYE_STEP = 2.0f;
+	Vector3 shadow_record_eye;
+	uint32_t _shadow_record_signature(const InstanceVisibilityData &p_vis_data) const;
 
 	struct CullData {
 		Cull *cull = nullptr;

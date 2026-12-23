@@ -2009,6 +2009,14 @@
 				Sets the level of detail bias to use when rendering the specified 3D geometry instance. Higher values result in higher detail from further away. Equivalent to [member GeometryInstance3D.lod_bias].
 			</description>
 		</method>
+		<method name="instance_geometry_set_lod_record_scale">
+			<return type="void" />
+			<param index="0" name="instance" type="RID" />
+			<param index="1" name="scale" type="float" />
+			<description>
+				Sets the largest scale among the instances of the MultiMesh the instance draws. Equivalent to [member MultiMeshInstance3D.lod_record_scale].
+			</description>
+		</method>
 		<method name="instance_geometry_set_material_overlay">
 			<return type="void" />
 			<param index="0" name="instance" type="RID" />
@@ -2056,6 +2064,14 @@
 			<param index="1" name="renderers" type="int" enum="RenderingServer.ShadowRenderer" is_bitfield="true" />
 			<description>
 				Sets the renderers that draw this geometry instance's shadow while its cast shadows setting is not [constant SHADOW_CASTING_SETTING_OFF]. Equivalent to [member GeometryInstance3D.shadow_renderers].
+			</description>
+		</method>
+		<method name="instance_geometry_set_transmittance_shadow_density">
+			<return type="void" />
+			<param index="0" name="instance" type="RID" />
+			<param index="1" name="density" type="float" />
+			<description>
+				Sets how much the instance's particles darken the sun through the smoke shadow map. Equivalent to [member GeometryInstance3D.transmittance_shadow_density].
 			</description>
 		</method>
 		<method name="instance_geometry_set_transparency">
@@ -2711,7 +2727,16 @@
 			<param index="0" name="mesh" type="RID" />
 			<param index="1" name="enable" type="bool" />
 			<description>
-				If [param enable] is [code]true[/code], the mesh's triangle surfaces get a foliage cluster LOD hierarchy for geometry streaming pages only (Forward+ only): its simplification pushes open borders, such as leaf and card edges, outward to keep the covered area, so each cluster keeps its own positions. What the mesh draws while resident does not change, including [method mesh_set_cluster_lod]'s choice. Default: [code]false[/code].
+				If [param enable] is [code]true[/code], the mesh's triangle surfaces get a foliage cluster LOD hierarchy for geometry streaming pages only (Forward+ only): its simplification pushes open borders, such as leaf and card edges, outward to keep the covered area, so each cluster keeps its own positions. What the mesh draws while resident does not change, including [method mesh_set_cluster_lod]'s choice. Built only with [member ProjectSettings.rendering/streaming/geometry_streaming] on, as nothing else reads it. Default: [code]false[/code].
+			</description>
+		</method>
+		<method name="mesh_set_cluster_foliage_cards">
+			<return type="void" />
+			<param index="0" name="mesh" type="RID" />
+			<param index="1" name="reach" type="float" />
+			<param index="2" name="min_rank" type="float" />
+			<description>
+				Declares the leaf cards of a mesh with a foliage hierarchy (see [method mesh_set_cluster_foliage]) whose shader shrinks cards out with distance and grows the survivors to keep the covered area (SpeedTree's leaf reduction). A card's triangles carry [constant Mesh.ARRAY_CUSTOM0] in [constant Mesh.ARRAY_CUSTOM_RGBA_FLOAT] format: the card's pivot in [code]xyz[/code] and, in [code]w[/code], its length in millimetres plus its rank in [code][0, 1)[/code]; triangles whose [code]w[/code] is under [code]1[/code] are not cards. The shader must have shrunk a card to nothing wherever the camera is farther than [code]length * reach / rank[/code] (length in metres, scaled as the instance is); cards of rank [param min_rank] or less never go. The geometry pages then keep the cards as they are instead of simplifying them, in clusters of cards that leave together, and draw a cluster until the camera is that far from it, so streamed pages show the same plants as the mesh's own levels. [param reach] [code]0[/code] declares no cards. Default: [code]0[/code].
 			</description>
 		</method>
 		<method name="mesh_set_cluster_lod">
@@ -2719,7 +2744,8 @@
 			<param index="0" name="mesh" type="RID" />
 			<param index="1" name="enable" type="bool" />
 			<description>
-				If [param enable] is [code]false[/code], the mesh's surfaces draw by their discrete LODs instead of a cluster LOD hierarchy when [member ProjectSettings.rendering/gpu_driven/cluster_lod] is on (Forward+ only). Use it for a mesh whose shader moves or resizes its parts with distance, such as leaf cards that shrink out and grow their survivors to keep the covered area: the hierarchy's simplification measures the error of the rest shape, and its LODs would not match what the shader keeps. Surfaces that already have a hierarchy drop it. Default: [code]true[/code].
+				If [param enable] is [code]false[/code], the mesh's surfaces draw by their discrete LODs instead of a cluster LOD hierarchy when [member ProjectSettings.rendering/gpu_driven/cluster_lod] is on (Forward+ only). Use it for a mesh whose shader moves or resizes its parts with distance, such as leaf cards that shrink out and grow their survivors to keep the covered area: the hierarchy's simplification measures the error of the rest shape, and its LODs would not match what the shader keeps. Surfaces that already have a hierarchy drop it.
+				If [param enable] is [code]true[/code], the hierarchy is also used under a material whose [code]vertex()[/code] writes [code]VERTEX[/code]. Use it for a mesh the shader only sways or nudges. Until this method is called, a mesh with no LODs of its own draws its original triangles under such a material: the errors are measured on the rest shape, so a flat grid that the shader raises to a heightfield or a water surface would be simplified away.
 			</description>
 		</method>
 		<method name="mesh_set_custom_aabb">
@@ -2738,6 +2764,15 @@
 				Sets parts of [param mesh]: multimeshes whose instances are placed in the mesh's own space, such as the leafy shoots of a tree or the leaves of a plant built from a few shared shapes (an assembly). Every instance of the mesh draws its parts with its own transform, layers, visibility, shadow casting, visibility range, level of detail bias and instance shader parameters, in raster and in the path tracer, without extra nodes. A multimesh of the mesh draws its parts under each of its instances: every instance draws every part instance, in one draw per part that is culled and given its level of detail per instance on the GPU (Forward+ only; the Mobile and Compatibility renderers draw parts of mesh instances only). A part shader reads the instance that owns it with the vertex built-ins [code]ASSEMBLY_MATRIX[/code] (the owner's transform, times its multimesh instance's) and [code]ASSEMBLY_CUSTOM[/code] (that multimesh instance's custom data), since a part's [code]MODEL_MATRIX[/code] includes its own part instance's transform and [code]INSTANCE_CUSTOM[/code] is the part instance's. Instance shader parameters set on the owner are passed to its parts as well. The mesh's bounds include its parts' as they are when this is called, so set the parts after their instances. For the path tracer, set each part multimesh with [method multimesh_set_rt_merged] so all instances of the mesh share one baked structure per part. An empty array removes the parts.
 			</description>
 		</method>
+		<method name="mesh_set_parts_ray_cards">
+			<return type="void" />
+			<param index="0" name="mesh" type="RID" />
+			<param index="1" name="cards" type="RID" />
+			<param index="2" name="error" type="float" />
+			<description>
+				Sets [param cards], a multimesh placed in the mesh's space like a part, as what the path tracer traces in place of every part of [param mesh] (see [method mesh_set_parts]) for each instance of a multimesh of the mesh where [param error] passes the test of [method mesh_set_parts_ray_planes] and the planes' own error does not: the level between a plant's parts and its planes, such as crossed alpha-scissor cards in each of a tree of boxes over its leaves. Raster never draws it. Taken under the same conditions as the planes, with [code]rendering/pathtracing/mesh_lod_ray_cards[/code] on. An invalid [param cards] or an [param error] of 0 removes them.
+			</description>
+		</method>
 		<method name="mesh_set_parts_ray_planes">
 			<return type="void" />
 			<param index="0" name="mesh" type="RID" />
@@ -2745,6 +2780,14 @@
 			<param index="2" name="error" type="float" />
 			<description>
 				Sets [param planes], a multimesh placed in the mesh's space like a part, as what the path tracer traces in place of every part of [param mesh] (see [method mesh_set_parts]) for each instance of a multimesh of the mesh where [param error], in the mesh's units and scaled by the instance, is under four times the mesh LOD threshold in pixels (Forward+): the last level of detail of a plant, such as three crossed alpha-scissor planes of its crown, whose opacity micromaps then do the alpha test (van Antwerpen et al., "Real-time Path Tracing of Massive Dynamic Foliage", 2026). Raster never draws it. The path tracer takes the planes only with its mesh levels of detail on ([code]rendering/pathtracing/mesh_lod[/code] and [code]rendering/pathtracing/mesh_lod_ray_planes[/code]), never while the other parts are captured (wind), nor when the mesh LOD threshold is 0 or the camera is orthogonal. An invalid [param planes] or an [param error] of 0 removes them.
+			</description>
+		</method>
+		<method name="mesh_set_rt_bone_parts">
+			<return type="void" />
+			<param index="0" name="mesh" type="RID" />
+			<param index="1" name="enable" type="bool" />
+			<description>
+				If [param enable] is [code]true[/code], the path tracer may trace the mesh's skinned surfaces as rigid bone parts: each triangle goes to the bone carrying most of its vertices' weight, every part is traced from one acceleration structure in the bind pose shared by all instances, and a [MultiMesh] instance with bones ([member MultiMesh.bones_per_instance]) places each part at its bone's pose, so a swaying instance needs no per-frame capture. The nearest instances, where a rigid joint could open by a pixel, are still captured skinned. Raster drawing is unchanged.
 			</description>
 		</method>
 		<method name="mesh_set_parts_thinning">
@@ -2894,6 +2937,15 @@
 				Sets a mesh's surface's material.
 			</description>
 		</method>
+		<method name="mesh_surface_set_lod_drop_distances">
+			<return type="void" />
+			<param index="0" name="mesh" type="RID" />
+			<param index="1" name="surface" type="int" />
+			<param index="2" name="levels" type="PackedVector3Array" />
+			<description>
+				Declares, for LOD levels of a mesh surface, the distance from which the surface's shader has already shrunk every triangle the level leaves out to nothing. Forward+ then draws the level from that distance on, even where its error is still over [member ProjectSettings.rendering/mesh_lod/lod_change/threshold_pixels]. In each element, [code]x[/code] is the level's error as given when the surface was made, [code]y[/code] the distance from the main camera to the instance's bounding box in meters, for an instance of scale 1, and [code]z[/code] the error of the triangles the level keeps, which is still held under the threshold. Levels not listed, or with a distance of [code]0[/code], are chosen by their error alone. With a [MultiMesh] of scaled instances, give the largest scale to [method instance_geometry_set_lod_record_scale]. See also [member ProjectSettings.rendering/mesh_lod/lod_change/shader_dropped_triangles].
+			</description>
+		</method>
 		<method name="mesh_surface_update_attribute_region">
 			<return type="void" />
 			<param index="0" name="mesh" type="RID" />
@@ -2966,6 +3018,13 @@
 			<param index="0" name="multimesh" type="RID" />
 			<description>
 				Calculates and returns the axis-aligned bounding box that encloses all instances within the multimesh.
+			</description>
+		</method>
+		<method name="multimesh_get_animation_time" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="multimesh" type="RID" />
+			<description>
+				Returns the clock of the MultiMesh's animated instances, in seconds (see [method multimesh_set_animation_time]).
 			</description>
 		</method>
 		<method name="multimesh_get_bones_per_instance" qualifiers="const">
@@ -3158,6 +3217,41 @@
 				[b]Note:[/b] With [code]use_indirect[/code], the path tracer traces [method multimesh_get_visible_instances] records (all of them by default), not the count in the command buffer. Collapse unused records to zero scale.
 			</description>
 		</method>
+		<method name="multimesh_set_animated_instances">
+			<return type="void" />
+			<param index="0" name="multimesh" type="RID" />
+			<param index="1" name="instances" type="PackedFloat32Array" />
+			<description>
+				Sets the animated instances of a MultiMesh with a baked animation ([method multimesh_set_baked_animation]), 24 floats each: the three rows of the placement's 3x4 transform (basis row, then origin), the color, the custom data, and the playback: clip index plus [code]4096[/code] times the blend clip's index, blend weight to the blend clip, rate, offset in seconds. The instance plays at [code]time * rate + offset[/code] seconds into its clip ([method multimesh_set_animation_time]); the blend clip plays on the same normalized phase. A compute pass writes each instance's [code]bone_count[/code] records (placement times skin matrix, the color and the custom data) every frame the clock moves or the instances change, into the half of the buffer motion vectors read as current. The MultiMesh needs [constant MULTIMESH_TRANSFORM_3D] with colors and custom data, [method multimesh_set_bones_per_instance] set to [code]bone_count[/code] and at least [code]bone_count[/code] records per instance. Its AABB, unless a custom one is set, is every instance's placement of the bake's bounds.
+			</description>
+		</method>
+		<method name="multimesh_set_animation_speed">
+			<return type="void" />
+			<param index="0" name="multimesh" type="RID" />
+			<param index="1" name="speed" type="float" />
+			<description>
+				Sets how fast the animated instances' clock advances, as a multiple of each drawn frame's time step. [code]0[/code] pauses them; a paused MultiMesh runs no compute pass.
+			</description>
+		</method>
+		<method name="multimesh_set_animation_time">
+			<return type="void" />
+			<param index="0" name="multimesh" type="RID" />
+			<param index="1" name="time" type="float" />
+			<description>
+				Sets the clock of the MultiMesh's animated instances, in seconds.
+			</description>
+		</method>
+		<method name="multimesh_set_baked_animation">
+			<return type="void" />
+			<param index="0" name="multimesh" type="RID" />
+			<param index="1" name="bone_count" type="int" />
+			<param index="2" name="frames" type="PackedFloat32Array" />
+			<param index="3" name="clips" type="PackedFloat32Array" />
+			<param index="4" name="bounds" type="AABB" />
+			<description>
+				Gives a MultiMesh baked bone animation for animated crowds (see [BakedBoneAnimation] for the layout of [param frames] and [param clips]; [param bounds] holds the mesh in every baked pose). Then set its instances with [method multimesh_set_animated_instances]. A [param bone_count] of [code]0[/code] removes the animation.
+			</description>
+		</method>
 		<method name="multimesh_set_bones_per_instance">
 			<return type="void" />
 			<param index="0" name="multimesh" type="RID" />
@@ -3256,6 +3350,23 @@
 			<param index="1" name="merged" type="bool" />
 			<description>
 				If [code]true[/code], the path tracer bakes all instances of [param multimesh] into one structure even above [member ProjectSettings.rendering/pathtracing/multimesh_merged_blas_max_triangles], and every node drawing the multimesh shares it as one top-level entry. Use it for a multimesh of many parts that make up one object drawn many times, such as the leafy shoots of a tree variant: as separate entries, each copy of the object would add every part. [method multimesh_set_rt_instanced] takes precedence.
+			</description>
+		</method>
+		<method name="multimesh_set_rt_bone_part_error">
+			<return type="void" />
+			<param index="0" name="multimesh" type="RID" />
+			<param index="1" name="metres" type="float" />
+			<description>
+				Sets how wide, in metres, a joint of the multimesh's plants opens at most in their current poses when the path tracer traces them as rigid bone parts (see [method mesh_set_rt_bone_parts]): a bone's wood radius times its turn from its parent's, plus whatever its material moves a vertex that the parts do not carry. A plant whose opening looks under half a pixel is traced as posed parts instead of a per-plant capture. A negative value (the default) means unknown: only plants that rest for the capture budget are posed.
+			</description>
+		</method>
+		<method name="multimesh_set_rt_bone_merges">
+			<return type="void" />
+			<param index="0" name="multimesh" type="RID" />
+			<param index="1" name="representatives" type="PackedInt32Array" />
+			<param index="2" name="errors" type="PackedFloat32Array" />
+			<description>
+				Sets merge levels for the path tracer's rigid bone parts of the multimesh's plants (see [method mesh_set_rt_bone_parts]), used when [member ProjectSettings.rendering/pathtracing/bone_part_merge] is on. [param representatives] holds, for each level in turn, the bone each bone is posed by at that level (the bone it merged into, or itself); parts posed by the same bone are traced as one structure, so a plant needs fewer top-level entries. [param errors] holds, per level, the furthest any vertex of the multimesh's plants moves from its own pose at that level, in metres (a negative value: unknown, never taken). A plant takes the coarsest level whose error looks under the motion rest's pixel bound, and blends its parts toward the next level's poses before it switches. An empty [param errors] removes the levels.
 			</description>
 		</method>
 		<method name="multimesh_set_rt_offscreen_cull">
@@ -5759,7 +5870,11 @@
 		<constant name="VIEWPORT_SCALING_3D_MODE_DLSS" value="6" enum="ViewportScaling3DMode">
 			Use NVIDIA DLSS upscaling for the viewport's 3D buffer. The amount of scaling can be set using [member Viewport.scaling_3d_scale]. Values less than [code]1.0[/code] will result in the viewport being upscaled using DLSS Super Resolution or DLSS Ray Regeneration, depending on raytracing mode. Values greater than [code]1.0[/code] are not supported and bilinear downsampling will be used instead. A value of [code]1.0[/code] will use DLSS at native resolution as a TAA solution (DLAA).
 		</constant>
-		<constant name="VIEWPORT_SCALING_3D_MODE_MAX" value="7" enum="ViewportScaling3DMode">
+		<constant name="VIEWPORT_SCALING_3D_MODE_GSR" value="7" enum="ViewportScaling3DMode">
+			Use Snapdragon Game Super Resolution 1 upscaling for the viewport's 3D buffer: one fragment pass with edge-adaptive sharpening, suited to tile-based mobile GPUs. The amount of scaling can be set using [member Viewport.scaling_3d_scale]. Values less than [code]1.0[/code] will result in the viewport being upscaled using GSR. Values greater than [code]1.0[/code] are not supported and bilinear downsampling will be used instead. A value of [code]1.0[/code] disables scaling.
+			[b]Note:[/b] Only supported by the Forward+ and Mobile renderers. With [member ProjectSettings.rendering/scaling_3d/dynamic_resolution] on the Mobile renderer, the render size moves under GSR every frame.
+		</constant>
+		<constant name="VIEWPORT_SCALING_3D_MODE_MAX" value="8" enum="ViewportScaling3DMode">
 			Represents the size of the [enum ViewportScaling3DMode] enum.
 		</constant>
 		<constant name="VIEWPORT_UPDATE_DISABLED" value="0" enum="ViewportUpdateMode">
@@ -6755,6 +6870,9 @@
 		</constant>
 		<constant name="RENDERING_NOT_READY_PIPELINE_PRECOMPILE" value="16" enum="RenderingNotReadyReason" is_bitfield="true">
 			Path tracing pipelines that earlier launches used are compiling in the background before any view asked for them (see [member ProjectSettings.rendering/pathtracing/precompile/recorded_variants]). Nothing drawn now waits for them; a loading screen can wait for this reason to clear so the first traced frames do not.
+		</constant>
+		<constant name="RENDERING_NOT_READY_MESH_CLUSTER_BUILDS" value="32" enum="RenderingNotReadyReason" is_bitfield="true">
+			Meshes added recently are still building their clusters on worker threads (cluster culling, cluster LOD and the software rasterizer's lists). Until they finish, those surfaces draw without their clusters, and their cluster buffers are still to be allocated: a loading screen or a benchmark can wait for this reason to clear so that frame times and video memory are those of the finished scene.
 		</constant>
 		<constant name="PIPELINE_SOURCE_CANVAS" value="0" enum="PipelineSource">
 			Pipeline compilation that was triggered by the 2D canvas renderer.

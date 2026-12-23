@@ -102,12 +102,13 @@ extends Node3D
 #   --sky-reprojection-block4  one pixel of each 4x4 block a frame (the default before 7 Dec)
 #   --sky-reprojection-settled  one 4x4 tile in 16 a frame, revealed sky at the 4x4 rate (reprojection_block 16x16 Settled)
 #   --no-sky-view-table  the sky marches the whole air per pixel (WeatherMap3D.sky_view_table off)
-#   --cell-table      clouds views: each cell's draw read from a table baked once a frame (WeatherMap3D.cloud_cell_table)
-#   --sky-vis         clouds views: the clouds' sky light probes baked round the camera (WeatherMap3D.cloud_sky_vis)
+#   --no-cell-table   clouds views: each cell's draw made per sample, not read from the table baked once a frame (WeatherMap3D.cloud_cell_table, on by default)
+#   --no-sky-vis      clouds views: the clouds' sky light probes computed per sample, not baked round the camera (WeatherMap3D.cloud_sky_vis, on by default)
 #   --no-cell-mask     clouds views: wc_cells walks every neighbouring cell (WeatherMap3D.cloud_cell_mask off)
 #   --no-cover-map    clouds views: the sky computes the cover noises per sample (WeatherMap3D.cloud_cover_map off)
 #   --no-cell-prune   clouds views: the single clouds' grid tests all nine neighbours (A/B for profiling)
 #   --pan=D           clouds view: the camera turns D degrees a second (reprojection under motion)
+#   --fly=x,y,z       clouds view: the camera moves by x,y,z m a second (the far panorama's parallax and restarts)
 #   --cloud-time=S    clouds views: the clouds have evolved S seconds (the drift stays), for time-lapse strips
 #   --frozen          clouds views: cloud_evolution off (shapes only slide, as before step 3e)
 #
@@ -168,6 +169,7 @@ var light_scale := 1.0
 var thunder_out := ""
 var reprojection := true
 var pan := 0.0
+var fly := Vector3.ZERO
 var cloud_time := -1.0
 var frozen := false
 var fire_w := 0.0
@@ -217,6 +219,9 @@ func _ready() -> void:
 		elif a == "--no-reprojection": reprojection = false
 		elif a == "--debug-cost": debug_cost = true
 		elif a.begins_with("--pan="): pan = float(a.substr(6))
+		elif a.begins_with("--fly="):
+			var fv := a.substr(6).split_floats(",")
+			fly = Vector3(fv[0], fv[1], fv[2])
 		elif a.begins_with("--cloud-time="): cloud_time = float(a.substr(13))
 		elif a == "--frozen": frozen = true
 		elif a.begins_with("--sun-spin="): sun_spin = float(a.substr(11))
@@ -1401,6 +1406,9 @@ func _build_clouds() -> void:
 		if a.begins_with("--sky-params="):
 			for pair in a.substr(13).split(","):
 				var nv := pair.split(":")
+				if nv[0] == "cloud_merged_march": # the material's own property
+					sky_mat.set(nv[0], bool(float(nv[1])))
+					continue
 				var vv := nv[1].split("|")
 				sky_mat.set_shader_parameter(nv[0], float(nv[1]) if vv.size() == 1 else Vector4(float(vv[0]), float(vv[1]), float(vv[2]), float(vv[3])))
 	var sky := Sky.new()
@@ -1481,8 +1489,8 @@ func _build_clouds() -> void:
 	weather.cloud_cover_map = not no_cover_map
 	weather.sky_view_table = not OS.get_cmdline_user_args().has("--no-sky-view-table")
 	weather.cloud_cell_mask = not OS.get_cmdline_user_args().has("--no-cell-mask")
-	weather.cloud_sky_vis = OS.get_cmdline_user_args().has("--sky-vis")
-	weather.cloud_cell_table = OS.get_cmdline_user_args().has("--cell-table")
+	weather.cloud_sky_vis = not OS.get_cmdline_user_args().has("--no-sky-vis")
+	weather.cloud_cell_table = not OS.get_cmdline_user_args().has("--no-cell-table")
 	weather.wind_speed = 6.0
 	weather.wind_direction = Vector2(0.6, -0.8)
 	weather.cloud_cover = 0.3 if view == "clouds_wide" else 0.45
@@ -1980,6 +1988,8 @@ func _process(_delta: float) -> void:
 			print("height fog: density %.4f falloff %.4f height %.0f start %.0f, aerial perspective %.2f, sky affect %.2f" % [env.fog_height_density, env.fog_height_falloff, env.fog_height, env.fog_height_start, env.fog_aerial_perspective, env.fog_sky_affect])
 	if pan != 0.0 and pan_cam:
 		pan_cam.rotate_y(deg_to_rad(pan) * _delta)
+	if fly != Vector3.ZERO and pan_cam:
+		pan_cam.position += fly * _delta
 	if pt_from > 0 and n == pt_from:
 		env.pathtracing_enabled = not raster
 	if lightning and n == frames - strike_frames - 1:

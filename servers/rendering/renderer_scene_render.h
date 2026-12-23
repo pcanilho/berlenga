@@ -316,6 +316,11 @@ public:
 	// Whether render_scene draws a shadow kept in two parts (RenderShadowData::cached). A renderer that
 	// does not is handed every caster in `instances`.
 	virtual bool supports_cached_shadows() const { return false; }
+	// Whether the renderer gives each record of a big MultiMesh its own visibility range (Forward+'s GPU cull). Only
+	// then may the culler keep a MultiMesh while any record may be in range; others fade the MultiMesh whole.
+	virtual bool supports_multimesh_record_ranges() const { return false; }
+	// Where a directional light's kept shadow layers measure the records' ranges from, for the next render_scene().
+	virtual void set_shadow_record_eye(const Vector3 &p_eye) {}
 
 	struct RenderShadowData {
 		RID light;
@@ -335,6 +340,9 @@ public:
 		float receiver_near = 0.0;
 		float receiver_far = 0.0;
 		float soft_expand = 0.0;
+		// A directional cascade: what an instance was culled against (outward normals). A renderer that culls inside an
+		// instance on the CPU (Compatibility's animated MultiMeshes) uses the same.
+		LocalVector<Plane> caster_planes;
 		// A directional cascade's still part kept in a texture of the light's pool (docs/ideas/shadow-caching.md):
 		// it is in `cache_layer` (0 to 7). With `static_redraw` the whole layer is drawn with `instances`;
 		// otherwise, with `scroll`, the layer last drawn (`copy_layer`, the same one) is first copied across by the
@@ -376,6 +384,17 @@ public:
 		const RID *positional_light_instances;
 		uint32_t positional_light_count;
 	};
+
+	// A particle smoke caster of the transmittance (smoke) shadow (docs/ideas/smoke-shadows-six-way.md).
+	struct SmokeShadowCaster {
+		RID base; // particles, MultiMesh or mesh
+		RSE::InstanceType type = RSE::INSTANCE_NONE;
+		Transform3D transform;
+		AABB aabb; // world space
+		float density = 0.0f; // peak optical depth of one fully opaque particle
+	};
+	// The smoke casters of the next render_scene() (valid until it returns); renderers without smoke shadows ignore it.
+	virtual void set_smoke_shadow_casters(const SmokeShadowCaster *p_casters, uint32_t p_count) {}
 
 	struct RTCullData {
 		const PagedArray<RenderGeometryInstance *> *instances = nullptr;

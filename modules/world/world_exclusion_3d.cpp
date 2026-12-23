@@ -26,6 +26,17 @@
 #include "scene/resources/curve.h"
 
 LocalVector<WorldExclusion3D *> WorldExclusion3D::registry;
+LocalVector<WorldExclusionSource *> WorldExclusion3D::sources;
+
+void WorldExclusion3D::register_source(WorldExclusionSource *p_source) {
+	if (p_source && !sources.has(p_source)) {
+		sources.push_back(p_source);
+	}
+}
+
+void WorldExclusion3D::unregister_source(WorldExclusionSource *p_source) {
+	sources.erase(p_source);
+}
 
 namespace {
 inline float edge_weight(real_t p_inside, real_t p_fade) {
@@ -72,6 +83,22 @@ float WorldExclusionShape::keep_out(const Vector2 &p_xz) const {
 			}
 			const bool inside = Geometry2D::is_point_in_polygon(p_xz, points);
 			return inside ? edge_weight(d, fade) : 0.0f;
+		}
+		case TYPE_GRID: {
+			const Vector2 l = to_local.xform(p_xz);
+			const int n = grid_size.x * grid_size.y;
+			if (l.x < 0.0 || l.y < 0.0 || l.x > real_t(grid_size.x - 1) || l.y > real_t(grid_size.y - 1) || grid.size() < n || grid_cover.size() < n) {
+				return 0.0f;
+			}
+			const int i = MIN(int(l.x), grid_size.x - 2), j = MIN(int(l.y), grid_size.y - 2);
+			const float u = float(l.x - i), v = float(l.y - j);
+			auto at = [&](int p_i, int p_j) {
+				const int k = p_j * grid_size.x + p_i;
+				return ((grid[k] & grid_kind) ? MAX(int(grid_cover[k]), 128) : MIN(int(grid_cover[k]), 127)) / 255.0f;
+			};
+			const float c = Math::lerp(Math::lerp(at(i, j), at(i + 1, j), u), Math::lerp(at(i, j + 1), at(i + 1, j + 1), u), v);
+			// The band over which TerrainMaterial3D's turned soil closes (tm_turned_cover), so plants thin as it shows.
+			return Math::smoothstep(0.4f, 0.6f, c);
 		}
 		case TYPE_TRACK: {
 			real_t d = 1e30;
@@ -144,6 +171,13 @@ void WorldExclusion3D::read_all(uint32_t p_kind, LocalVector<WorldExclusionShape
 			if (s.bounds.has_area()) {
 				r_shapes.push_back(s);
 			}
+		}
+	}
+	for (const WorldExclusionSource *src : sources) {
+		const uint32_t from = r_shapes.size();
+		src->exclusion_shapes(p_kind, r_shapes);
+		for (uint32_t i = from; i < r_shapes.size(); i++) {
+			r_shapes[i].grid_kind = p_kind;
 		}
 	}
 }

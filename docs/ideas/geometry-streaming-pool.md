@@ -246,7 +246,8 @@ buffers are freed, so devices without mesh shading keep the resident buffers (ge
 ### Step 4 as built (15 Dec)
 
 Branch `claude/project-thread-qajf2f`, stacked on the cluster BLAS PR (544). Setting `rendering/streaming/raster_pages`
-(off, read every frame) and `rendering/streaming/raster_pixel_error` (1.0).
+(off, read every frame) and `rendering/streaming/raster_pixel_error` (0.25 since 23 Dec, 1.0 before: see "Displaced
+surfaces").
 
 - **Traversal** `geometry_page_traversal.glsl`, host `storage_rd/geometry_page_raster.*`. One job per (view,
   streamed instance), one thread per hierarchy row, the same resident cut as `rt_cluster_cut.h` (so raster and path
@@ -327,9 +328,14 @@ streamed CLAS straight from loaded geometry:
   and attribute streams at the cluster's first vertex. Any layout mismatch leaves the mesh's own buffers answering.
   Called where hit shading loads a geometry: closest hit data, TBN-only paths, SSS probe, curvature, any-hit, custom
   fragment, inline and query shadows (fog's ray query shadows too).
-- Emissive light sampling still picks full-detail triangles from the mesh buffers (primitive_count =
-  dag_full_triangles); step 5c must exclude streamed surfaces from the emissive list (or sample the level) before
-  their mesh buffers go.
+- Emissive light sampling (5c-2, 15 Dec) samples the traced level's own triangles: each built level carries a
+  triangle table (`StaticLevel::light_table`: {first triangle, level triangles before it} per level cluster) in
+  `RT_GeometryData::emissive_triangles_address` (176 bytes), `primitive_count` is the level's triangle count, and
+  `lights_emissive_sample()` / `rt_emissive_hit_weight()` resolve the picked or hit triangle through
+  `rt_resolve_streamed()` like hit shading. Before, it picked full-detail triangles from the mesh buffers under any
+  level, so light samples landed beside or inside the coarser surface rays hit and the MIS densities of the two
+  strategies described different surfaces (Veach 1997, ch. 9: the weights need both densities of the same point).
+  Per-instance hierarchy cuts (deformed copies) still sample the full-detail triangles of their own copy.
 - Page data is a byte copy of the mesh's streams, so on vs off is the same image. Next: step 5c drops the mesh buffers
   of streamed surfaces.
 - Foliage (dilated positions) and non-float3 page positions stay on templates.
@@ -417,7 +423,7 @@ everything finer lives in the geometry pool. Every GPU consumer of those buffers
 | PT level 0 (near static copies) | mesh BLAS | 5c-1: leaves as a page-built level (done below) |
 | PT level still loading | full-detail mesh BLAS | 5c-1: nearest coarser built level (done below) |
 | PT hit attributes | pages for page-built levels (5b) | done |
-| PT emissive sampling | mesh buffers via dag_full_triangles | 5c-2: sample the traced level's resident clusters, or hit-only emission (MIS weight 1) for streamed surfaces |
+| PT emissive sampling | the traced level's triangles, from pages (5c-2) | done (15 Dec) |
 | PT captured/deformed copies (vertex() capture) | capture draw reads mesh buffers | out of scope: deforming surfaces keep their buffers (Nanite: WPO meshes stream too, but our capture is a raster draw; revisit with raster pages) |
 | Raster, mesh shading passes | pages when streaming/raster_pages (step 4) | 5c-3: every pass the surface draws in (prepass, shadows, colour, motion) on the page path; vertex-path fallbacks (wind, MultiMesh copies, resolve-keyed) keep buffers |
 | Fog ray queries | pages via rt_resolve_streamed (5b) | done |
@@ -453,7 +459,8 @@ non-Nanite path asks for it:
   vertex_address already does, meshlet fetch headers, VB resolve element table, cluster templates).
 - Surfaces whose buffers went unasked for `N` frames (every draw and trace came from pages) drop them, behind a restart
   setting (`rendering/streaming/release_mesh_buffers`, off). Eligible: streamed, static (no skin, blend shapes or
-  captures), not emissive (emissive light sampling reads full-detail triangles), not foliage.
+  captures), not foliage. (Emissive surfaces were excluded while light sampling read full-detail triangles; it
+  samples the traced level since 5c-2, and the path tracer's buffer holds keep whatever its rows still read.)
 - Raster: surfaces only qualify while every pass they draw in takes the page path (mesh shading device,
   `raster_pages` on, no vertex-path fallback such as MultiMesh copies or resolve-keyed elements).
 
@@ -489,9 +496,25 @@ non-Nanite path asks for it:
   (`released_skips` in PAGE_RASTER_STATS); no buffer is made inside a draw list.
 - Restore makes NEW RIDs, bumps `buffer_generation` and `rt_invalidation_counter`, and rewrites the meshlet header's
   buffer addresses.
-- Holds: `mesh_surface_hold_buffers()` / `_drop_buffers_hold()`. The path tracer's accessors
-  (`get_vertex_buffer`, `get_attribute_buffer`) hold for good until its caches take and drop holds themselves (agreed
-  with the PT owner); scripts asking for the RD RIDs, and in-place region updates, drop the host copy (never released).
+- Holds: `mesh_surface_hold_buffers()` / `_drop_buffers_hold()`, and by buffer RID (`mesh_buffer_hold()` /
+  `mesh_buffer_drop_hold()`, a no-op once the surface or that buffer went) for holders that keep only an address.
+  Scripts asking for the RD RIDs, and in-place region updates, drop the host copy (never released).
+- Path tracer (15 Dec, PT cluster owner): its accessors restore and stamp only. Every geometry row names the buffers
+  its addresses point into (`RTGeometrySources`, already checked by the RT validation layer): a row written this
+  frame marks them used (`mesh_buffer_use()`); a persistent slot that keeps its rows holds them by RID until it is
+  disabled, rewritten, freed or reset. Emissive sampling reads rows, so it follows. Cluster BLAS instances and static
+  cluster levels hold the vertex buffer their queued CLAS builds read. BLASes and OMMs need nothing once built.
+  Lavapipe (3 streamed bamboo meshes, PT 1 spp, raster pages on): traced frames keep the buffers (released=0 to
+  frame 120); hidden they are released (frame ~180, 5.7 MB); shown again they are restored (2.6 ms) and the trace
+  differs from the release-off run by as much after the release (322 of 129600 px) as before it (298), i.e. launch noise.
+- Page-only levels (15 Dec): a level built from pages whose streams match its row's layout (the CPU twin of
+  `rt_resolve_streamed()`'s check, `_rt_level_reads_pages_only()`; mixed page layouts in one surface never qualify)
+  writes its row without the mesh's vertex/attribute sources, so the row marks and holds nothing of the mesh; its
+  index source is the hierarchy's buffer (never released). Page-built `StaticSurface`s no longer hold or check the
+  vertex buffer (only template surfaces instantiate from it), and a streamed surface's later frames take the vertex
+  buffer RID from the level entry instead of the mesh's accessors, which would restore released buffers. Emissive
+  sampling resolves from pages since 5c-2. Not reachable on lavapipe (no cluster acceleration structures): judged
+  on the 4090 (pc-jobs/next-batch-mega-geometry.md, MESH_BUFFER_STATS released > 0 while far copies trace).
 - Lavapipe raster (rocks, raster pages on, `BERLENGA_GEOMETRY_STREAMING_STATS`): the rock's buffers released at frame
   ~152, still byte-identical to release off; `BERLENGA_MESH_BUFFER_FLIP=200,230` (frames off the page path) restores
   them (0.2 ms) and the still after matches again, also with the vertex path to the end. Path traced: held, never
@@ -522,6 +545,38 @@ What it caught:
   131088 bytes"); the leaves thread's fix (32-byte records + alignment slack, CLUSTER_DAG_VERSION 3) makes it 0.
   At 40 or 56 bytes the rocks' groups stay under a page (max 120 KB), which is why the leaves bench found it first.
 
+## Dry run (23 Dec): the cluster path without the extension
+
+Path traced pages, page CLAS records, the level pool and hit streaming run only where clusters do
+(`rendering/pathtracing/cluster_acceleration_structures` on a device with VK_NV_cluster_acceleration_structure). Every
+4090 line of 22 Dec compared nothing because its overrides left that setting out, and no cloud run could have shown it.
+
+`BERLENGA_CLUSTER_DRY_RUN=1` plans all of it on any ray tracing device: the driver reports RTX limits, a build writes
+only the addresses and sizes it would report, and instances of cluster BLASes hold a real BLAS shrunk to a point
+(lavapipe crashes in a TLAS with many inactive instances). Pages load, compute passes write the records, pools fill and
+evict. The clusters are missing from the image, so its pictures and times prove nothing.
+`docs/bench/cluster_lod --meshes=24 --fly=300` with `cluster_lod_pixel_error` scaled by (height / 1440) picks the levels
+of a 1440p view at 160x90. The Precheck runs it ("smoke cluster dry run"); judge a 4090 line on the same figures first:
+resident > 0, built_levels and held_levels past frame 180, and registered > 0 for swaying copies only (still copies
+trace cached levels, never hit streaming).
+
+The still run reads its pages from page files, as the default `geometry_page_cache` does; cold and warm runs load the same
+pages and levels as one from system memory.
+
+What it found:
+- Cached levels that only persistent instance slots trace expired after 120 frames, plain or cluster. The caches now ask
+  the slots, and a slot is told when its level goes.
+- A slot kept the first level its copy got: full detail when the level was still loading, and the same level however far
+  the camera went. A slot now waits for its level and keeps it only while the camera moves less than the distance to the
+  next switch (`lod_keep`, as MultiMesh records do).
+- Quantized positions failed wherever the host decodes them (GPU records off, or the verify mode): the host copy of a
+  page ended before the position blocks.
+- Compressed meshes (unorm16 positions) never took the page path, though pages hold their positions as floats.
+- With `release_mesh_buffers`, a copy falling back to full detail while its level loads took a cached BLAS that RD had
+  freed with the released buffers: path tracing skipped that frame. The cache now checks the BLAS still exists.
+- Page-built levels ignored the page pool's pressure. They now coarsen with `quality_scale()`, as the raster's and the
+  captured copies' cuts do.
+
 ## Page path gaps closed (15 Dec): omni dual paraboloid, multiview
 
 - **Dual paraboloid** omni shadow halves draw from pages. Page-only shader version
@@ -542,3 +597,23 @@ What it caught:
   Cloud: every variant compiles and passes spirv-val; a draw needs the 4090 (`--xr=1` on the gate scene through the
   Native mobile interface). Seen on the way: the fork's XR path logs uniform-set/texture-type errors on lavapipe
   with streaming OFF too (not this branch), so the 4090 line waits on that being fixed.
+
+## Displaced surfaces and the error budget (23 Dec)
+
+Two faults seen on lavapipe in the rocks scene with raster pages on, both general:
+
+- A surface whose material writes `VERTEX` is simplified by errors measured on its rest shape. That holds for sway and
+  small offsets, not for a surface the shader makes: a flat grid raised to a heightfield (ground prints, snow), a water
+  grid, a cloth read from a texture. There every group's error is 0, so the coarsest cut draws. The resident raster
+  cluster LOD (on by default) and the path tracer's cluster LOD of captured surfaces had it too. Unreal's
+  landscape builds its Nanite mesh from the heightfield itself, not a flat grid raised in the material (Epic, "Bringing
+  Nanite to Fortnite Battle Royale in Chapter 4"), as Landscape3D does here. Rule (`MeshStorage::mesh_surface_cluster_lod_holds()`): under such a material the
+  hierarchy stands in only if the mesh brings LODs of its own (also made on the rest shape), if its owner called
+  `RenderingServer.mesh_set_cluster_lod(mesh, true)` (Landscape3D, TreeWind3D's pieces) or if it is a foliage hierarchy.
+  Otherwise the raster draws the hierarchy's leaves, still culled by cluster, the pages leave it to its buffers, and the
+  path tracer traces the whole captured copy.
+- The pages allowed 1 px of error where the resident cluster LOD allows 0.25 (`cluster_lod_threshold_scale` x the mesh LOD
+  threshold), and ignored `lod_bias`. Same default now, and the bias divides it.
+
+`docs/bench/displaced_lod` (Precheck "smoke displaced LOD") holds both: grids raised by the material and grids with a high
+LOD bias differ from the whole draw by 0 px, by clusters and from pages. Before: 13,839 and 6,380 of 28,800.

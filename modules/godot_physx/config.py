@@ -27,6 +27,13 @@ def can_build(env, platform):
             _notified = True
         return False
 
+    # Phones: the CPU SDK is built for arm64 devices only (build_physx.py --platform
+    # android|ios). PhysX 5 has no 32-bit build, and no SDK is built for the iOS
+    # simulator or x86_64 Android emulators, so those templates leave the module out.
+    if platform in ("android", "ios"):
+        if env["arch"] != "arm64" or env.get("ios_simulator", False):
+            return False
+
     env.module_add_dependencies("godot_physx", ["world"])
     return True
 
@@ -68,17 +75,6 @@ def get_doc_classes():
         "PhysXWinch3D",
         "PhysXMotorcycle3D",
         "PhysXTank3D",
-        "PhysXRiver3D",
-        "PhysXWaterSurface3D",
-        "PhysXBuoyancy3D",
-        "PhysXBoat3D",
-        "PhysXWaterWake3D",
-        "PhysXWaterSpray3D",
-        "PhysXLiveWater3D",
-        "PhysXSeaCaveWater3D",
-        "PhysXWaterPusher3D",
-        "PhysXWaterMist3D",
-        "PhysXWaterfalls3D",
     ]
 
 

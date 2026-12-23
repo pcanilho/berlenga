@@ -1,0 +1,2 @@
+### Added
+- Path tracing: `RenderingServer.mesh_set_rt_bone_parts()` groups a skinned mesh's triangles by bone into parts, each traced from one shared acceleration structure in the bind pose. Rigged plants that rest for the vertex capture budget are traced as their parts posed at their bones (MultiMesh instance bones), so they keep swaying in the path tracer without a capture. TreeWind3D sets it on its rigs.

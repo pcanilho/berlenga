@@ -258,6 +258,139 @@ A/B measures it instead of the model below.
   register count. The 4090 run's `BERLENGA_PIPELINE_STATS=1` (PR 488) prints both pipelines' raygen registers, labelled
   by spec flags (bit 25 set on the bounce variant).
 
+## Form B as built (22 Dec)
+
+Paulo asked for all work that is not blocked to start, without overnight pauses (22 Dec). So Form B is built ahead of
+sizing on top of Form A, off by default, and the 4090 A/B measures it.
+
+Sources checked first (22 Dec): the SIGGRAPH 2026 Advances list (ORCA and MW4's variable rate ray tracing, no wavefront
+talk), the `VK_EXT_ray_tracing_invocation_reorder` proposal (hit objects only from ray queries, no hit object from raw
+data, and it calls compute "not ideal for reordering"), arXiv 2605.27323 (wavefront +16% with Vulkan ray queries), RE
+Engine at GDC 2026 (compute plus ray queries, one dispatch per bounce). Laine, Karras and Aila (HPG 2013) is the
+background. No newer source describes a different shape, so the plan below stands, with the changes listed.
+
+- **Setting.** `rendering/pathtracing/path_core` 2. Read every frame, so one launch takes all three sides of an A/B.
+- **Passes.** Form A's camera and finish passes. Each bounce, per band of whole rows:
+  1. **Extend** (raytracing list). The wavefront raygen variant (sample mode field 2) runs Form A's bounce segment up
+     to its trace with payload `hit_t` set to `RT_WF_RECORD_T`. A closest hit seeing that value writes its built-ins
+     (instance, geometry, primitive, cluster, hit kind, t, attributes, both transforms, the world ray, the swept-sphere
+     values) and the payload into the path queue, and returns. The raygen marks the path as waiting (status bit 11)
+     and returns without parking. A miss goes on and parks as in Form A.
+  2. **Sort** (three compute lists, `raytracing_path_sort.glsl`). A counting sort of the band's waiting paths by key,
+     hit group slot times two plus the bounce hit group bit: count, an exclusive scan that also writes each key's
+     indirect dispatch, and a scatter.
+  3. **Shade** (one compute list). One kernel a key: the hit group's own closest hit source compiled as a compute
+     shader (`RT_STAGE_SHADE`), its built-ins macro-mapped to globals loaded from the record, with the specialization
+     constants the raytracing pipeline gives that hit group's camera or bounce record. Its register count is that
+     material's own, the occupancy lever. A compute shader cannot trace, so the hit's two kinds of rays wait: the
+     sky's visibility ray (the hit keeps its light both with the ray blocked and with it through) and the queued
+     shadow rays (`shadow_resolve_at_end`'s queue, stored with the radiance, the light scale and the random state).
+  4. **Resume** (raytracing list). The same variant redoes the segment up to its trace from the parked state (the same
+     numbers), takes the shaded payload in place of the trace, traces the sky ray (picks the blocked or the through
+     radiance) and the shadow queue exactly as `rt_shadow_resolve()` would, and runs the rest of the segment and parks.
+- **Changes from the plan.**
+  - Extend uses the raytracing pipeline with a record branch in every closest hit, not ray queries: any-hits (alpha,
+    grass back light) and SER keep working, and no new pipeline is needed. The branch is one compare before the hit's
+    work.
+  - The radiance cache's early end is not sorted out first: the hit's own closest hit code makes that call, as today.
+  - Connect is part of resume, in the raygen, because the closest hit's own rays come from a hit shader's state.
+- **Path queue.** Form A's planes (57 words a path whatever the cache records, so the wavefront region has a fixed
+  place), then a header (count, offset and cursor for 8192 keys), then the sorted locals and 79 fields a path, all for
+  one pool of whole rows (see "Bounded path pool" below). A separate 96 KB buffer holds the kernels' indirect
+  dispatches. No new set-0 binding, no rt_param, no RT_FLAG bit: the sample mode field value 2 and launch band word 7
+  (the pool's plane size) carry it.
+- **Kernels.** Built on a worker for every hit group the wavefront variant's pipeline holds, again whenever that
+  pipeline changes. Until they are built, or if one fails to compile (logged with `PT_PIPELINE wavefront kernels`),
+  the bounce passes run as Form A's.
+- **Runs as Form A instead** with inline shadow rays, a debug view, the timing heatmap, `shadow_single_site` or
+  `shadow_resolve_at_end` off, or simulated gas in the frame (the kernels' sky ray assumes no gas).
+- **Proof on lavapipe** (materials bench, 320x180, 1 spp, 24 frames, SER off):
+  - Form B is byte-identical to the megakernel on 10 scenes: clearcoat (and to Form A), backlight, transmission,
+    water (medium), mirrors, subsurface, hair, caustics, and two with custom shader materials, each with shade kernels
+    of its own: textures (3 hit groups) and water with a ShaderMaterial (2). The bench's defaults have the radiance
+    cache, light visibility memory and bounce hit groups on.
+  - With `path_core` 0, the build is byte-identical to main (8980cc9c) on all 10 scenes: the record branch in
+    every closest hit and the folded raygen branches change no image.
+  - A shade kernel compiles in about 3 to 10 s on lavapipe, like a hit group; the bench's variant changed twice while
+    the scene loaded, so the kernels were built four times before the frames settled.
+- **4090 job.** `pc-jobs/next-batch-path-wavefront.md`: in-launch A/B of path_core 0, 1 and 2 on the storm meadow,
+  with per-pass timestamps (`PT Path Extend/Shade/Resume N`), `BERLENGA_PIPELINE_STATS=1` (the shade kernels' own
+  registers) and `RD_MEMORY_REPORT=1`.
+
+## Bounded path pool (22 Dec)
+
+The first cut held every pixel's path: at the meadow's 1920x1080 internal size the queue was 641 MB with Form B and
+473 MB with Form A (radiance_cache_every_bounce is on by default, so 4 records a path), against a meadow budget of about
+4.1 GB a process with 0.2 GB for all PT state (docs/ideas/vram-budget.md). Neither path core could have gone on by
+default.
+
+What the wavefront tracers do (latest first):
+- Capcom's RE Engine (GDC 2026) runs one compute dispatch a bounce over the screen; the talk gives no path state size.
+- arXiv 2605.27323 (2026) keeps "persistent per-pixel global buffers" for its hit records, with path states in queues
+  and an active count per bounce; it gives no pool size.
+- pbrt-v4's wavefront integrator (Pharr, Jakob and Humphreys, 4th ed.) "generates camera rays for a number of pixel
+  samples (typically, a million or so)" at a time, so it renders the image in batches of rows.
+- Laine, Karras and Aila (HPG 2013) keep 1 Mi paths alive at 212 B a path (212 MB) and regenerate paths as they end;
+  8 Mi paths were only about 5% faster, "as a high memory consumption is usually undesirable".
+
+Built: pbrt-v4's batches. The path core runs a pool of whole rows through every pass (camera, every bounce, finish), then
+the next pool, so the queue holds one pool's paths. Laine's regeneration would refill a slot with another pixel's path
+mid-frame, which changes the order the radiance cache and light visibility memory see; batches keep each path's
+passes in the same order as before, so the image stays the same.
+- `RenderRaytracing::RT_PATH_POOL_PATHS` = 2^18 paths (1080p in 8 pools of 136 rows), or `BERLENGA_PT_PATH_POOL`
+  (paths) for tests and memory A/Bs. That is several times what a 4090 keeps resident at the raygen's 130 registers
+  (about 15 warps an SM, so about 61k threads), and a quarter of Laine's pool.
+- The queue: Form A 2^18 x 57 words = 60 MB, Form B 60 MB + 96 KB + 2^18 x 80 words = 144 MB. Both fit the 0.2 GB
+  pt_state line alone; what else in pt_state is measured on the 4090 (the job's memory lines).
+- Shaders: every path pass carries the pool's plane size in word 7 (`rt_pq_capacity()`); a pixel's path is
+  `(y % rows) * width + x` (`rt_pq_local()`), rows = capacity / width, pools start at multiples of rows. The wavefront
+  runs its extend, sort, shade and resume on a whole pool.
+- Profiler: the first pool's passes keep their timestamps; the other pools share one, `PT Path Other Pools` (the
+  profiler holds 256 timestamps a frame).
+- Packing the fields was looked at too. Every field is fp32 bits because the passes must hand on exact values; only
+  the small counts (record count, scatter counts) could share a word, about 3 of 57 words. Not worth the risk to
+  exactness next to the pool's 8 times.
+- Cost: more dispatches (8 pools x 5 passes at 1080p for Form A) and a drain between them. The 4090 job times it
+  against one pool the size of the frame.
+- Proof (lavapipe, materials bench, 320x180, `BERLENGA_PT_PATH_POOL=7000` = pools of 21 rows, 9 pools with the last one
+  partial): byte-identical to the megakernel with both path cores on clearcoat, water, hair, textures (3 custom hit
+  groups), mirrors and subsurface, and with Form B on water with a ShaderMaterial. The default pool (one pool at this
+  size) is byte-identical too on clearcoat, both path cores.
+
+## 4090 result (22 Dec, build A12)
+
+Storm meadow, 1920x1080 internal (2560x1440 at 0.75), 1 spp, 2 bounces, 17 hit groups. Two launches: the default pool
+(8 pools of 136 rows) and one pool the size of the frame. Trace time, medians over about 50 frames a shot:
+
+| side | pools of 136 rows | one pool |
+|---|---|---|
+| megakernel (0) | 43.1-43.9 ms | 41.6-42.6 ms |
+| Form A (1) | 54.6 ms | 42.3-43.5 ms |
+| Form B (2) | 59.3-59.4 ms | 49.6-49.7 ms |
+
+- **No flip.** Form A with one pool ties the megakernel (+0.6 ms, inside the megakernel's own drift). Form B is 7 ms
+  slower. The images are within the megakernel's shot-to-shot floor, and the memory matches the estimate to the MiB.
+- **Form A.** Its camera pass (19.6 ms) and first bounce (19.7 ms) cost about the same, so the bounce raygen's smaller
+  code bought no measurable occupancy at 1 spp. NVIDIA reports no register counts for ray tracing pipelines, so the
+  register side of the bar can't be read. On time, Form A misses its bar (2 ms or more).
+- **Form B.** Every shade kernel, all 34 of them, compiles to 168 registers. The registers come from the shared
+  lighting and cache code, not the material, so the bar (30% fewer than the bounce group) fails. Bounce 1 costs
+  extend 6.1 + shade 4.8 + resume 15.0 ms against Form A's 19.7. The resume pass redoes the segment's pre-trace code
+  and traces the sky and shadow rays from the raygen; that redo is where the time goes.
+- **Pooling as built** costs 11 ms (Form A) and 10 ms (Form B): 4 passes x 8 pools, each pass its own list with a
+  barrier after it. The cause is likely the drain of each pass's slowest paths at every barrier (32 a frame, not
+  measured per barrier). Independent pools need no barrier between them, so the passes of two pools could overlap.
+- **Where the time is.** On the meadow the trace is the camera segment and the first bounce, about 20 ms each, mostly
+  their light and sky rays. Changing how the dispatches are shaped doesn't move that; casting fewer or cheaper rays
+  does.
+
+Next steps:
+1. Keep `path_core` 0 as the default. Leave 1 and 2 in, off, as the base for a later port to compute with inline ray
+   queries (RE Engine's form). That would remove the resume pass's redo and the second raygen.
+2. No more work on the wavefront's shading or on the pools while no path core wins. If one ever does, overlap the
+   pools first: they cost a quarter of the trace.
+3. Spend the 4090 time on ray-count levers in the camera and first-bounce segments, since 40 of the 42 ms are there.
+
 ## Sizing it from the 13 Dec 4090 run
 
 The run (`pc-jobs/plan-lean-13dec.md`) already holds what is needed. Nothing new has to be queued for sizing.

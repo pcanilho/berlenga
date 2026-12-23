@@ -745,7 +745,11 @@ vec3 lights_directional_projector_beam(RTLightData light, vec3 p_pos) {
 // TerminateOnFirstHit exits on the first opaque or stochastic alpha blocker.
 // p_shadow_mask is the light's 8-bit shadow-caster group mask.
 vec3 lights_trace_shadow_ray_pipeline(vec3 origin, vec3 direction, float max_dist, uint p_shadow_mask, inout uint rng_state) {
-#if defined(USE_SER)
+#if defined(RT_STAGE_SHADE)
+	// A compute shade kernel (rendering/pathtracing/path_core 2) traces nothing: its shadow queue waits for the resume
+	// pass (raygen), which traces it here with the same rays. Never reached: the hit only queues (RT_SHADOW_DEFER_NEE).
+	return vec3(0.0);
+#elif defined(USE_SER)
 	PathPayload saved_payload = payload;
 	PathState shadow_ps;
 	shadow_ps.bsdf_pdf = 0.0;
@@ -834,16 +838,38 @@ vec3 lights_trace_shadow_ray(vec3 origin, vec3 direction, float max_dist, uint p
 vec3 rt_shadow_front_origin = vec3(0.0);
 vec3 rt_shadow_back_origin = vec3(0.0);
 vec3 rt_shadow_side_normal = vec3(0.0);
+// xyz: the flat normal of the point's triangle, on the shaded side, times the triangle's size (rt_shadow_side_normal is
+// the interpolated one). w: how steeply its corners rise over each other's tangent planes (radians, about): how hollow
+// the surface is over the triangle. 0 where it is flat or bows out (rt_terminator_shadow_point()).
+vec4 rt_shadow_flat = vec4(0.0);
 
 void rt_set_shadow_origins(vec3 p_front, vec3 p_back, vec3 p_geometry_normal) {
 	rt_shadow_front_origin = p_front;
 	rt_shadow_back_origin = p_back;
 	rt_shadow_side_normal = p_geometry_normal;
+	rt_shadow_flat = vec4(0.0);
 }
 
 // p_origin, or the back origin for a light behind the shaded point (p_origin its front origin).
+// Between the two is the terminator's band: the smooth surface faces the light, but the flat triangle standing for it, or
+// the next one, already turns away and shades what it should not. Where the surface bows out, the vertex tangent planes'
+// lift (Hanika 2021) clears them. In a hollow (a crater's wall, a gully) it is 0: whole triangles, or a dark sliver along
+// the edge where the surface turns, go black. There a neighbour rises over this triangle by about the hollow's angle,
+// so where the light stands lower than that the ray starts higher by the slope it lacks over half the triangle (Cycles
+// ramps its geometry offset in the same way as the light nears the triangle's plane).
 vec3 rt_shadow_origin(vec3 p_origin, vec3 p_direction) {
-	return p_origin == rt_shadow_front_origin && dot(p_direction, rt_shadow_side_normal) < 0.0 ? rt_shadow_back_origin : p_origin;
+	if (p_origin != rt_shadow_front_origin) {
+		return p_origin;
+	}
+	if (dot(p_direction, rt_shadow_side_normal) < 0.0) {
+		return rt_shadow_back_origin;
+	}
+	float size = length(rt_shadow_flat.xyz);
+	float lack = rt_shadow_flat.w * size - dot(p_direction, rt_shadow_flat.xyz);
+	if (rt_shadow_flat.w > 0.0 && lack > 0.0) {
+		return p_origin + rt_shadow_flat.xyz * min(0.5 * lack / size, 0.25);
+	}
+	return p_origin;
 }
 
 vec3 lights_shadow_transmittance(RTLightData light, vec3 origin, vec3 direction, float max_dist, uint p_receiver_shadow_mask, inout uint rng_state) {

@@ -289,6 +289,7 @@
 #include "scene/resources/3d/navigation_mesh_source_geometry_data_3d.h"
 #include "scene/resources/3d/primitive_meshes.h"
 #include "scene/resources/3d/sky_material.h"
+#include "scene/resources/3d/smoke_material_3d.h"
 #include "scene/resources/3d/world_3d.h"
 #ifndef NAVIGATION_3D_DISABLED
 #include "scene/3d/navigation/navigation_agent_3d.h"
@@ -770,6 +771,7 @@ void register_scene_types() {
 	GDREGISTER_CLASS(WorldEnvironment);
 	GDREGISTER_CLASS(FogVolume);
 	GDREGISTER_CLASS(FogMaterial);
+	GDREGISTER_CLASS(SmokeMaterial3D);
 	GDREGISTER_CLASS(RemoteTransform3D);
 
 #ifndef PHYSICS_3D_DISABLED
@@ -901,6 +903,7 @@ void register_scene_types() {
 	GDREGISTER_CLASS(PlaceholderMesh);
 	GDREGISTER_CLASS(ImmediateMesh);
 	GDREGISTER_CLASS(MultiMesh);
+	GDREGISTER_CLASS(BakedBoneAnimation);
 	GDREGISTER_CLASS(SurfaceTool);
 	GDREGISTER_CLASS(MeshDataTool);
 
@@ -1392,6 +1395,7 @@ void unregister_scene_types() {
 	PanoramaSkyMaterial::cleanup_shader();
 	ProceduralSkyMaterial::cleanup_shader();
 	FogMaterial::cleanup_shader();
+	SmokeMaterial3D::cleanup_shader();
 #endif // _3D_DISABLED
 
 	ParticleProcessMaterial::finish_shaders();

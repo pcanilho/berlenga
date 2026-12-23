@@ -37,6 +37,8 @@
 
 #include "modules/world/world_contracts.h"
 
+#include <initializer_list>
+
 // One weather state for a region of the world, after Guerrilla's Nubis weather map
 // (Schneider 2015): a square of cells that follows the camera and holds, per cell, the
 // mean wind at 10 m, cloud cover and type, rain rate, and the water that rain has left
@@ -726,12 +728,14 @@ private:
 	bool cover_map_applied = false; // the sky reads the baked pair (_apply_cover_map)
 	class MeshInstance3D *shafts_mesh = nullptr;
 	Ref<ShaderMaterial> shafts_material;
+	LocalVector<StringName> shafts_params; // the sky's parameters it copies (_sky_param_names())
 	void _update_shafts();
 	void _free_shafts();
 	// The sky-view table (Hillaire 2020): the far air and ground, baked once a frame for the sky's air pass.
 	bool sky_view_table = true;
 	class SubViewport *sky_view_viewport = nullptr;
 	Ref<ShaderMaterial> sky_view_material;
+	LocalVector<StringName> sky_view_params;
 	void _update_sky_view_table();
 	void _free_sky_view_table();
 	void _update_sky_reprojection_layer();
@@ -745,19 +749,24 @@ private:
 	void _update_cloud_cell_mask();
 	void _free_cloud_cell_mask();
 	// The cell table (weather_cloud_cell_mask.cpp): each cell's draw in the mask's window, 7 texels a cell.
-	bool cloud_cell_table = false;
+	bool cloud_cell_table = true;
 	class SubViewport *cell_table_viewport = nullptr;
 	Ref<ShaderMaterial> cell_table_material;
 	LocalVector<StringName> cell_table_params;
+	// The parameters of p_material's shader that it shares with the sky, all but those starting with one of p_own. Read
+	// once when the material is made: asking for a shader's list waits for a render thread of its own.
+	static void _sky_param_names(const Ref<ShaderMaterial> &p_material, std::initializer_list<const char *> p_own, LocalVector<StringName> &r_names);
+	static void _copy_sky_params(RID p_sky, RID p_to, const LocalVector<StringName> &p_names);
 	void _update_cloud_cell_table(const Vector2 &p_corner, int p_cells);
 	void _free_cloud_cell_table();
 	// The clouds' sky visibility (weather_cloud_sky_vis.cpp): the sky light probes' optical depths baked round the camera.
 	static constexpr int kSkyVisResolution = 192; // texels across
 	static constexpr int kSkyVisLevels = 32; // texels up
 	static constexpr float kSkyVisTexel = 64.0f; // m
-	bool cloud_sky_vis = false;
+	bool cloud_sky_vis = true;
 	class SubViewport *sky_vis_viewports[2] = {};
 	Ref<ShaderMaterial> sky_vis_materials[2];
+	LocalVector<StringName> sky_vis_params; // the same for both
 	Vector4 sky_vis_box[2];
 	Vector4 sky_vis_y[2];
 	int sky_vis_baking = -1;
@@ -862,6 +871,10 @@ private:
 	Vector2i oro_origin = Vector2i(INT32_MAX, INT32_MAX);
 	double oro_age = 1e9;
 	void _update_orography(double p_weather_dt);
+	// Run-time ground edits (WorldGround.ground_edited; docs/ideas/landscape-runtime-edits.md, "Snow and water over
+	// edits"): the terrain wind's heights and the cells' terrain heights under the edit are read again.
+	void _on_ground_edited(const Rect2 &p_area);
+	uint64_t ground_edit_reads = 0;
 	// Cold air pools in hollows on clear calm nights (cold_pools).
 	static constexpr float COLD_POOL_RADIUS = 600.0f; // m, the topographic position index's box
 	bool cold_pools = true;
@@ -1306,6 +1319,7 @@ public:
 	float get_terrain_floor() const { return terrain_wind.floor; }
 	// Rebuild the terrain wind now (after the terrain changed), sampling every height at once.
 	void rebake_terrain_wind();
+	int64_t get_ground_edit_reads() const { return int64_t(ground_edit_reads); }
 	bool is_terrain_wind_ready() const { return terrain_wind.valid; }
 	float get_terrain_wind_derive_time() const { return terrain_wind.derive_ms; }
 	Rect2 get_terrain_wind_rect() const { return terrain_wind.valid ? terrain_wind.rect() : Rect2(); }

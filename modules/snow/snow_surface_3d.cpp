@@ -29,6 +29,7 @@
 
 #include "core/config/engine.h"
 #include "core/math/random_pcg.h"
+#include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/os/os.h"
 #include "core/templates/hash_set.h"
@@ -114,6 +115,7 @@ vec4 snow_pack(vec2 p) {
 		return vec4(0.0, 0.84, 0.0, 0.1);
 	}
 	vec4 v = textureLod(snow_tex, uv, 0.0);
+	v.r = max(v.r, 0.0); // negative on the bare side of an edge (SnowCover3D)
 	// Under a roof the pack lies on the roof (the cover's catch map): none on the ground here.
 	if (has_catch) {
 		vec4 c = textureLod(catch_tex, uv, 0.0);
@@ -186,7 +188,7 @@ vec3 snow_depth_cover_grad(vec2 p) {
 	for (int j = 0; j < 4; j++) {
 		for (int i = 0; i < 4; i++) {
 			ivec2 c = clamp(ivec2(b) + ivec2(i - 1, j - 1), ivec2(0), size - 1);
-			float v = texelFetch(snow_tex, c, 0).r;
+			float v = max(texelFetch(snow_tex, c, 0).r, 0.0); // negative on the bare side of an edge (SnowCover3D)
 			sum += v * wx[i] * wz[j];
 			g += v * vec2(dx[i] * wz[j], wx[i] * dz[j]);
 			if (i >= 1 && i <= 2 && j >= 1 && j <= 2) {
@@ -1136,7 +1138,7 @@ void SnowSurface3D::_follow(Vector3 p_center) {
 	}
 }
 
-void SnowSurface3D::_shift_ground(Vector2i p_origin) {
+void SnowSurface3D::_shift_ground(Vector2i p_origin, const Rect2 &p_reread) {
 	const int gh = int(Math::round(extent * 0.5f / ground_spacing));
 	const int n = 2 * gh + 1;
 	LocalVector<float> next;
@@ -1149,7 +1151,8 @@ void SnowSurface3D::_shift_ground(Vector2i p_origin) {
 		for (int x = 0; x < n; x++) {
 			const int sx = x + d.x;
 			const int sz = z + d.y;
-			if (keep && sx >= 0 && sz >= 0 && sx < n && sz < n) {
+			const bool reread = p_reread.has_area() && p_reread.has_point(Vector2((p_origin.x + x) * ground_spacing, (p_origin.y + z) * ground_spacing));
+			if (keep && !reread && sx >= 0 && sz >= 0 && sx < n && sz < n) {
 				next[z * n + x] = ground[sz * n + sx];
 				missing[z * n + x] = 0;
 			} else {
@@ -1741,7 +1744,10 @@ int SnowSurface3D::_crumble(double p_delta, bool p_gpu) {
 			const int pieces = rnd() < 0.5f ? 0 : CLAMP(int((2 * half + 1) * t / 0.35f), 1, 2);
 			for (int k = 0; k < pieces; k++) {
 				const float along = ((k + 0.5f) / pieces - 0.5f) * (2 * half + 1) * t;
-				const Vector3 size(CLAMP((2 * half + 1) * t / pieces * (0.7f + 0.3f * rnd()), 0.08f, 0.45f), CLAMP(block_depth * (0.3f + 0.25f * rnd()), 0.05f, 0.4f), CLAMP(wedge * (0.5f + 0.3f * rnd()), 0.05f, 0.35f));
+				const float draw_1 = rnd();
+				const float draw_2 = rnd();
+				const float draw_3 = rnd();
+				const Vector3 size(CLAMP((2 * half + 1) * t / pieces * (0.7f + 0.3f * draw_3), 0.08f, 0.45f), CLAMP(block_depth * (0.3f + 0.25f * draw_2), 0.05f, 0.4f), CLAMP(wedge * (0.5f + 0.3f * draw_1), 0.05f, 0.35f));
 				const float wx = (field.origin.x + x0 + 0.5f) * t + ax * along - DX[d] * 0.5f * size.z;
 				const float wz = (field.origin.y + z0 + 0.5f) * t + az * along - DZ[d] * 0.5f * size.z;
 				const float top_y = _surface_at(wx - DX[d] * 0.6f, wz - DZ[d] * 0.6f, cover);
@@ -1749,7 +1755,9 @@ int SnowSurface3D::_crumble(double p_delta, bool p_gpu) {
 				const Vector3 out_dir(float(DX[d]), 0.0f, float(DZ[d]));
 				const Basis yaw(Vector3(0, 1, 0), Math::atan2(-float(az), float(ax)) + (rnd() - 0.5f) * 0.3f);
 				const Transform3D xf(yaw, Vector3(wx, top_y - 0.5f * size.y + 0.02f, wz) + out_dir * 0.03f);
-				const Vector3 spin = Vector3(0, 1, 0).cross(out_dir) * (2.0f + 2.0f * rnd()) + Vector3(0, (rnd() - 0.5f) * 0.6f, 0);
+				const float draw_4 = rnd();
+				const float draw_5 = rnd();
+				const Vector3 spin = Vector3(0, 1, 0).cross(out_dir) * (2.0f + 2.0f * draw_5) + Vector3(0, (draw_4 - 0.5f) * 0.6f, 0);
 				bodies->throw_block(xf, size, out_dir * (0.4f + 0.4f * rnd()), spin, cover->get_density_at(Vector3(wx, 0, wz)), false);
 			}
 		}
@@ -1815,6 +1823,18 @@ void SnowSurface3D::clear_deformation() {
 	gpu_host.clear_cache();
 	gpu_host.reset = true;
 	collision_dirty = true;
+}
+
+// A run-time ground edit (WorldGround.ground_edited): the lattice points over it are read again, the rest kept.
+void SnowSurface3D::_on_ground_edited(const Rect2 &p_area) {
+	if (!ground_valid || !is_inside_tree()) {
+		return;
+	}
+	const Rect2 lattice(ground_origin.x * ground_spacing, ground_origin.y * ground_spacing, (ground_n - 1) * ground_spacing, (ground_n - 1) * ground_spacing);
+	if (!lattice.grow(ground_spacing).intersects(p_area)) {
+		return;
+	}
+	_shift_ground(ground_origin, p_area.grow(0.5f * ground_spacing));
 }
 
 void SnowSurface3D::refresh_ground() {
@@ -2121,6 +2141,12 @@ void SnowSurface3D::_notification(int p_what) {
 		case NOTIFICATION_ENTER_TREE: {
 			active = this;
 			_ensure_children();
+			if (WorldGround *g = WorldContracts::ground()) {
+				const Callable cb = callable_mp(this, &SnowSurface3D::_on_ground_edited);
+				if (!g->is_connected(SNAME("ground_edited"), cb)) {
+					g->connect(SNAME("ground_edited"), cb);
+				}
+			}
 			if (!Engine::get_singleton()->is_editor_hint()) {
 				set_physics_process_internal(true);
 			}
@@ -2136,6 +2162,12 @@ void SnowSurface3D::_notification(int p_what) {
 			}
 			set_physics_process_internal(false);
 			_gpu_release();
+			if (WorldGround *g = WorldContracts::ground()) {
+				const Callable cb = callable_mp(this, &SnowSurface3D::_on_ground_edited);
+				if (g->is_connected(SNAME("ground_edited"), cb)) {
+					g->disconnect(SNAME("ground_edited"), cb);
+				}
+			}
 		} break;
 		case NOTIFICATION_INTERNAL_PHYSICS_PROCESS: {
 			const uint64_t t0 = OS::get_singleton()->get_ticks_usec();

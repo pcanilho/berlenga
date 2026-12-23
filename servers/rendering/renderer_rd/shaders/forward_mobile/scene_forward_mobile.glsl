@@ -19,6 +19,13 @@
 #else
 #define IN_SHADOW_PASS false
 #endif
+// IN_BAKE_PASS: render_material()'s bake pass (scenario_bake_material), where BAKE_OUTPUT0..3 go to the attachments
+// (the terrain virtual texture's pages), as on Forward+.
+#ifdef MODE_RENDER_MATERIAL
+#define SHADER_IN_BAKE_PASS bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_BAKE_PASS)
+#else
+#define SHADER_IN_BAKE_PASS false
+#endif
 
 #ifdef USE_MULTIVIEW
 #define OUTPUT_IS_MULTIVIEW true
@@ -138,6 +145,27 @@ layout(set = MATERIAL_UNIFORM_SET, binding = 0, std140) uniform MaterialUniforms
 layout(location = 9) out float dp_clip;
 
 #endif
+
+// MultiMesh culling per view (docs/ideas/mobile-multimesh-culling.md, multimesh_cull.glsl): a culled draw's
+// instances are the survivors of its view, listed by record with the record's range fade in the top byte. The list
+// offset + 1 rides in the instance data's compressed_aabb_position_pad.w (0: not culled).
+layout(set = 1, binding = 36, std430) restrict readonly buffer CullLists {
+	uint data[];
+}
+cull_lists;
+
+int vertex_instance_index;
+// The record's visibility range fade (multimesh_cull.glsl, step 4) for the fragment's dither: bit 7 fades in, bits
+// 0-6 the share faded, 0 none.
+layout(location = 10) flat out uint record_fade_interp;
+
+// The record a culled draw's instance draws, and its fade (Forward+'s scene_forward_clustered_vertex_inc.glsl).
+void cull_list_resolve() {
+	uint cull_list = sc_multimesh() ? floatBitsToUint(instances.data[draw_call.instance_index].compressed_aabb_position_pad.w) : 0u;
+	uint entry = cull_list != 0u ? cull_lists.data[cull_list - 1u + uint(RAW_INSTANCE_INDEX)] : 0u;
+	vertex_instance_index = cull_list != 0u ? int(entry & 0xFFFFFFu) : RAW_INSTANCE_INDEX;
+	record_fade_interp = entry >> 24u;
+}
 
 #if defined(MODE_RENDER_MOTION_VECTORS)
 layout(location = 12) out highp vec4 screen_position;
@@ -346,6 +374,12 @@ void vertex_shader(in vec3 vertex,
 			pcolor += transforms.data[boffset + 3] * weight_attrib.w;
 #endif
 		}
+		// Four of a vertex's weights: less than 1 in all on a mesh that has eight.
+		float weight_total = max(matrix[3].w, 1e-6);
+		matrix /= weight_total;
+#ifdef COLOR_USED
+		pcolor /= weight_total;
+#endif
 
 		instance_custom = transforms.data[offset + 4];
 
@@ -483,6 +517,9 @@ void vertex_shader(in vec3 vertex,
 #ifdef POINT_SIZE_USED
 	float point_size = 1.0;
 #endif
+#ifdef DISPLACEMENT_USED
+	float displacement = 0.0;
+#endif
 
 #ifdef BILLBOARD_RENDER_MODE_USED
 	billboard_apply_render_modes(modelview, modelview_normal, read_view_matrix, scene_data.main_cam_inv_view_matrix, inv_view_matrix, projection_matrix, instance_custom, OUTPUT_IS_MULTIVIEW);
@@ -491,6 +528,11 @@ void vertex_shader(in vec3 vertex,
 	{
 #CODE : VERTEX
 	}
+
+#ifdef DISPLACEMENT_USED
+	// DISPLACEMENT raises the point along its normal, in vertex()'s space (the path tracer dices it finer).
+	vertex += normalize(normal_highp) * displacement;
+#endif
 
 #if defined(COLOR_USED)
 	color_interp = hvec4(color_highp);
@@ -713,6 +755,7 @@ void vertex_shader(in vec3 vertex,
 }
 
 void main() {
+	cull_list_resolve();
 #if defined(MODE_RENDER_MOTION_VECTORS)
 	vec3 prev_vertex;
 #ifdef NORMAL_USED
@@ -848,8 +891,13 @@ void main() {
 #else
 #define IN_SHADOW_PASS false
 #endif
-// BAKE_OUTPUT0..3 have no bake pass here (render_material()'s, Forward+ only): written and dropped.
-vec4 bake_output_unused;
+// IN_BAKE_PASS: render_material()'s bake pass (scenario_bake_material), where BAKE_OUTPUT0..3 go to the attachments
+// (the terrain virtual texture's pages), as on Forward+.
+#ifdef MODE_RENDER_MATERIAL
+#define SHADER_IN_BAKE_PASS bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_BAKE_PASS)
+#else
+#define SHADER_IN_BAKE_PASS false
+#endif
 uvec2 page_feedback_unused; // PAGE_FEEDBACK: Forward+ only
 
 #ifdef USE_MULTIVIEW
@@ -863,6 +911,7 @@ uvec2 page_feedback_unused; // PAGE_FEEDBACK: Forward+ only
 
 /* Include our forward mobile UBOs definitions etc. */
 #include "scene_forward_mobile_inc.glsl"
+#include "../six_way_inc.glsl"
 
 /* Varyings */
 
@@ -1022,6 +1071,10 @@ ivec2 multiview_uv(ivec2 uv) {
 layout(location = 14) in vec2 point_coord_interp;
 #endif
 
+// A GPU-culled MultiMesh record's visibility range fade (multimesh_cull.glsl, step 4): bit 7 fades in, bits 0-6 the
+// share faded, 0 none.
+layout(location = 10) flat in uint record_fade_interp;
+
 //defines to keep compatibility with vertex
 
 #ifdef USE_MULTIVIEW
@@ -1159,6 +1212,7 @@ layout(location = 0) out vec4 frag_color;
 #endif
 
 #include "../scene_forward_lights_inc.glsl"
+#include "../smoke_shadow_inc.glsl"
 
 #endif //!defined(MODE_RENDER_DEPTH) && !defined(MODE_UNSHADED) && !defined(USE_VERTEX_LIGHTING)
 
@@ -1276,6 +1330,21 @@ hvec4 fog_process(vec3 vertex) {
 #endif //!MODE_RENDER DEPTH
 
 void main() {
+	{
+		// A MultiMesh record crossfading between two forms by its own distance: one form keeps the pixels under the
+		// share, the other the rest, by the same per-pixel threshold, so each pixel shows exactly one form, opaque (UE
+		// and Unity's dithered LOD crossfade; Jimenez 2014, interleaved gradient noise). As on Forward+.
+		// Behind the MultiMesh specialization: a discard any other pipeline keeps would cost tile GPUs their early
+		// depth test (Arm Mali's Forward Pixel Kill, Adreno's LRZ).
+		uint record_fade = sc_multimesh() ? record_fade_interp : 0u;
+		if (record_fade != 0u) {
+			float share = float(record_fade & 0x7Fu) / 127.0;
+			float threshold = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));
+			if (((record_fade & 0x80u) != 0u) ? (threshold >= share) : (threshold < share)) {
+				discard;
+			}
+		}
+	}
 #ifdef UBERSHADER
 	bool front_facing = gl_FrontFacing;
 	if (uc_cull_mode() == POLYGON_CULL_BACK && !front_facing) {
@@ -1309,6 +1378,12 @@ void main() {
 	float specular_highp = 0.5;
 	vec3 emission_highp = vec3(0.0);
 	float emission_indirect = 1.0; // Written by EMISSION_INDIRECT; no indirect emission here.
+	// BAKE_OUTPUT0..4: what a material writes to the attachments in the bake pass (IN_BAKE_PASS).
+	vec4 bake_output0 = vec4(0.0);
+	vec4 bake_output1 = vec4(0.0);
+	vec4 bake_output2 = vec4(0.0);
+	vec4 bake_output3 = vec4(0.0);
+	float bake_output4 = 0.0; // BAKE_OUTPUT4 (the VT bake's R32F relief): no fifth attachment on Mobile, dropped.
 	float transmission = 0.0; // Written by TRANSMISSION; path tracing only.
 	float ior = 0.0; // Written by IOR; path tracing only.
 	vec3 absorption = vec3(0.0); // Written by ABSORPTION; path tracing only.
@@ -1915,6 +1990,16 @@ void main() {
 #if defined(CUSTOM_IRRADIANCE_USED)
 	ambient_light = mix(ambient_light, custom_irradiance.rgb, custom_irradiance.a);
 #endif // CUSTOM_IRRADIANCE_USED
+#ifdef SIX_WAY_USED
+	six_way_t = normalize(vec3(tangent));
+	six_way_b = normalize(vec3(binormal));
+	six_way_n = normalize(vec3(normal));
+#ifndef USE_LIGHTMAP
+	if (bool(scene_data.flags & SCENE_DATA_FLAGS_USE_AMBIENT_LIGHT)) {
+		ambient_light = hvec3(six_way_ambient(scene_data.ambient_light_color_energy.rgb, sc_scene_use_ambient_cubemap(), REFLECTION_MULTIPLIER * scene_data.IBL_exposure_normalization * scene_data.ambient_light_color_energy.a, scene_data.ambient_color_sky_mix));
+	}
+#endif // !USE_LIGHTMAP
+#endif // SIX_WAY_USED
 #ifdef LIGHT_CLEARCOAT_USED
 	hvec3 cc_specular_light = hvec3(0.0);
 	hvec3 cc_ref_vec = hvec3(0.0);
@@ -2082,7 +2167,20 @@ void main() {
 
 #endif // USE_LIGHTMAP
 
-	// skipping ssao, do we remove ssao totally?
+#if !defined(MODE_RENDER_DEPTH) && !defined(MODE_RENDER_MOTION_VECTORS)
+	// Screen-space ambient occlusion from the depth prepass, combined as Forward+ does: it darkens ambient light, and
+	// direct light by ssao_light_affect.
+	if (sc_use_ssao()) {
+		vec2 ao_uv = screen_uv * vec2(scene_data.buffer_uv_scale_x, scene_data.buffer_uv_scale_y);
+#ifdef USE_MULTIVIEW
+		half ssao = half(texture(sampler2DArray(ao_buffer, SAMPLER_LINEAR_CLAMP), vec3(ao_uv, ViewIndex)).r);
+#else
+		half ssao = half(texture(sampler2D(ao_buffer, SAMPLER_LINEAR_CLAMP), ao_uv).r);
+#endif
+		ao = min(ao, ssao);
+		ao_light_affect = mix(ao_light_affect, max(ao_light_affect, half(scene_data.ssao_light_affect)), half(scene_data.ssao_ao_affect));
+	}
+#endif
 
 	uint reflection_probe_count = sc_reflection_probes(8);
 	if (reflection_probe_count > 0) {
@@ -2455,7 +2553,7 @@ void main() {
 			float size_A = sc_use_light_soft_shadows() ? directional_lights.data[i].size : 0.0;
 
 			light_compute(normal, hvec3(directional_lights.data[i].direction), view, saturateHalf(size_A),
-					hvec3(directional_lights.data[i].color * directional_lights.data[i].energy * tint * directional_projector_color(i, vec3(vertex))),
+					hvec3(directional_lights.data[i].color * directional_lights.data[i].energy * tint * directional_projector_color(i, vec3(vertex)) * (directional_volume_shadow(i, vec3(vertex)) * directional_smoke_shadow(i, vec3(vertex)))),
 					true, shadow, f0, roughness, metallic, half(directional_lights.data[i].specular), albedo, alpha,
 					screen_uv, hvec3(1.0),
 #ifdef LIGHT_BACKLIGHT_USED
@@ -2707,6 +2805,15 @@ void main() {
 #ifdef MODE_RENDER_DEPTH
 
 #ifdef MODE_RENDER_MATERIAL
+
+	if (bool(scene_data.flags & SCENE_DATA_FLAGS_BAKE_PASS)) {
+		albedo_output_buffer = bake_output0;
+		normal_output_buffer = bake_output1;
+		orm_output_buffer = bake_output2;
+		emission_output_buffer = bake_output3;
+		depth_output_buffer.r = -vertex.z;
+		return;
+	}
 
 	albedo_output_buffer.rgb = albedo;
 	albedo_output_buffer.a = alpha;

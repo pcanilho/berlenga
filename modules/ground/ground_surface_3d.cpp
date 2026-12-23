@@ -7751,6 +7751,12 @@ void GroundSurface3D::_notification(int p_what) {
 			if (!Engine::get_singleton()->is_editor_hint()) {
 				set_physics_process_internal(true);
 			}
+			if (WorldGround *g = WorldContracts::ground()) {
+				const Callable cb = callable_mp(this, &GroundSurface3D::_on_ground_edited);
+				if (!g->is_connected(SNAME("ground_edited"), cb)) {
+					g->connect(SNAME("ground_edited"), cb);
+				}
+			}
 		} break;
 		case NOTIFICATION_READY: {
 			_follow(_follow_position());
@@ -7758,6 +7764,12 @@ void GroundSurface3D::_notification(int p_what) {
 			_publish();
 		} break;
 		case NOTIFICATION_EXIT_TREE: {
+			if (WorldGround *g = WorldContracts::ground()) {
+				const Callable cb = callable_mp(this, &GroundSurface3D::_on_ground_edited);
+				if (g->is_connected(SNAME("ground_edited"), cb)) {
+					g->disconnect(SNAME("ground_edited"), cb);
+				}
+			}
 			WorldContracts::unregister_water(this);
 			WorldContracts::unregister_ground(this);
 			set_physics_process_internal(false);
@@ -9165,7 +9177,9 @@ void GroundSurface3D::_world_puddles_update(double p_delta) {
 			uint32_t hsh = hash_murmur3_one_32(uint32_t(gx) * 73856093u ^ uint32_t(gz) * 19349663u);
 			RandomPCG rng(hsh);
 			const float u = rng.randf();
-			const Vector3 p((gx + 0.2f + 0.6f * rng.randf()) * G, 0.0f, (gz + 0.2f + 0.6f * rng.randf()) * G);
+			const float draw_1 = rng.randf();
+			const float draw_2 = rng.randf();
+			const Vector3 p((gx + 0.2f + 0.6f * draw_2) * G, 0.0f, (gz + 0.2f + 0.6f * draw_1) * G);
 			const float radius = 0.6f + 1.0f * rng.randf();
 			const float depth = 0.05f + 0.07f * rng.randf();
 			if (u >= world_puddle_density * (G * G / 100.0f) * _world_puddle_suit(p)) {
@@ -10868,6 +10882,54 @@ void GroundSurface3D::clear_deformation() {
 	}
 }
 
+// A crater or trench made at run time. The points under it are marked as lacking and the lattice is laid again at the
+// same place, which reads only those (pore water, ruts, deposits, frost and crusts stay with their cells), and the
+// patch, its heights and its normals follow. The runoff sees the new ground, so rain runs into a bowl and stands
+// there as its soil lets it (clay holds a pond, sand drains). A beach's table stays at its level: its depth under
+// the surface changes by what the ground moved.
+void GroundSurface3D::_on_ground_edited(const Rect2 &p_area) {
+	const int n = ground_n;
+	if (!ground_valid || !is_inside_tree() || n < 2 || (int)ground.size() != n * n) {
+		return;
+	}
+	const Rect2 area = p_area.grow(0.5f * ground_spacing);
+	const int x0 = MAX(int(Math::ceil(area.position.x / ground_spacing)) - ground_origin.x, 0);
+	const int x1 = MIN(int(Math::floor(area.get_end().x / ground_spacing)) - ground_origin.x, n - 1);
+	const int z0 = MAX(int(Math::ceil(area.position.y / ground_spacing)) - ground_origin.y, 0);
+	const int z1 = MIN(int(Math::floor(area.get_end().y / ground_spacing)) - ground_origin.y, n - 1);
+	if (x0 > x1 || z0 > z1) {
+		return;
+	}
+	if ((int)ground_lack.size() != n * n) {
+		ground_lack.resize(n * n);
+		for (uint8_t &v : ground_lack) {
+			v = 0;
+		}
+	}
+	LocalVector<float> before;
+	before = ground;
+	for (int z = z0; z <= z1; z++) {
+		for (int x = x0; x <= x1; x++) {
+			ground_lack[z * n + x] = 1;
+		}
+	}
+	_sample_ground(ground_origin, n);
+	if ((int)ground.size() == n * n && (int)water_table.size() == n * n) {
+		for (int z = z0; z <= z1; z++) {
+			for (int x = x0; x <= x1; x++) {
+				const int i = z * n + x;
+				if (water_table[i] < 10.0f) {
+					water_table[i] += ground[i] - before[i];
+				}
+			}
+		}
+	}
+	ground_edit_points += uint64_t((x1 - x0 + 1) * (z1 - z0 + 1));
+	mesh_dirty = true;
+	globals_published = false;
+	_publish();
+}
+
 void GroundSurface3D::refresh_ground() {
 	ground_valid = false;
 	if (is_inside_tree()) {
@@ -11445,6 +11507,7 @@ void GroundSurface3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("settle", "seconds", "step"), &GroundSurface3D::settle, DEFVAL(1.0f / 60.0f));
 	ClassDB::bind_method(D_METHOD("clear_deformation"), &GroundSurface3D::clear_deformation);
 	ClassDB::bind_method(D_METHOD("refresh_ground"), &GroundSurface3D::refresh_ground);
+	ClassDB::bind_method(D_METHOD("get_ground_edit_points"), &GroundSurface3D::get_ground_edit_points);
 	ClassDB::bind_method(D_METHOD("get_surface_height_at", "position"), &GroundSurface3D::get_surface_height_at);
 	ClassDB::bind_method(D_METHOD("get_ground_height_at", "position"), &GroundSurface3D::get_ground_height_at);
 	ClassDB::bind_method(D_METHOD("get_height", "position"), &GroundSurface3D::get_height);

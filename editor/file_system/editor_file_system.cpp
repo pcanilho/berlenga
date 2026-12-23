@@ -2859,6 +2859,22 @@ Error EditorFileSystem::_reimport_group(const String &p_group_file, const Vector
 	return err;
 }
 
+// An import whose results could not be written. The scan trusts the cached modification times and _test_for_reimport() the
+// .md5 file, so both are dropped: the next scan imports the source again.
+void EditorFileSystem::_import_write_failed(const String &p_file, const String &p_base_path) {
+	import_write_failures.increment();
+	const String md5_path = p_base_path + ".md5";
+	if (FileAccess::exists(md5_path)) {
+		DirAccess::remove_absolute(ProjectSettings::get_singleton()->globalize_path(md5_path));
+	}
+	EditorFileSystemDirectory *fs = nullptr;
+	int cpos = -1;
+	if (_find_file(p_file, &fs, cpos)) {
+		fs->files[cpos]->modified_time = 0;
+		fs->files[cpos]->import_md5 = "";
+	}
+}
+
 Error EditorFileSystem::_reimport_file(const String &p_file, const HashMap<StringName, Variant> &p_custom_options, const String &p_custom_importer, Variant *p_generator_parameters, bool p_update_file_system) {
 	print_verbose(vformat("EditorFileSystem: Importing file: %s", p_file));
 	uint64_t start_time = OS::get_singleton()->get_ticks_msec();
@@ -2990,6 +3006,13 @@ Error EditorFileSystem::_reimport_file(const String &p_file, const HashMap<Strin
 	Variant meta;
 	Error err = importer->import(uid, p_file, base_path, params, &import_variants, &gen_files, &meta);
 
+	if (err == ERR_FILE_CANT_WRITE) {
+		// The source is fine, its result did not fit on the disk: the .import file stays as it was (valid=false would stop
+		// every later attempt), and without its .md5 the next scan imports the file again.
+		_import_write_failed(p_file, base_path);
+		ERR_FAIL_V_MSG(err, "Error importing '" + p_file + "': its imported files could not be written (is the disk full?). It is imported again on the next scan.");
+	}
+
 	// As import is complete, save the .import file.
 
 	Vector<String> dest_paths;
@@ -3082,6 +3105,11 @@ Error EditorFileSystem::_reimport_file(const String &p_file, const HashMap<Strin
 			VariantWriter::write_to_string(params[base], value);
 			f->store_line(base + "=" + value);
 		}
+
+		if (f->finish_write() != OK) {
+			_import_write_failed(p_file, base_path);
+			ERR_FAIL_V_MSG(ERR_FILE_CANT_WRITE, "Could not write all of '" + p_file + ".import' (is the disk full?).");
+		}
 	}
 
 	// Store the md5's of the various files. These are stored separately so that the .import files can be version controlled.
@@ -3092,6 +3120,11 @@ Error EditorFileSystem::_reimport_file(const String &p_file, const HashMap<Strin
 		md5s->store_line("source_md5=\"" + FileAccess::get_md5(p_file) + "\"");
 		if (dest_paths.size()) {
 			md5s->store_line("dest_md5=\"" + FileAccess::get_multiple_md5(dest_paths) + "\"\n");
+		}
+		if (md5s->finish_write() != OK) {
+			md5s.unref();
+			_import_write_failed(p_file, base_path);
+			ERR_FAIL_V_MSG(ERR_FILE_CANT_WRITE, "Could not write all of '" + base_path + ".md5' (is the disk full?).");
 		}
 	}
 

@@ -35,6 +35,7 @@
 #include "core/io/file_access.h"
 #include "core/io/json.h"
 #include "core/os/midi_driver.h"
+#include "core/templates/local_vector.h"
 #include "core/version_generated.gen.h"
 
 #include <cstdarg>
@@ -426,6 +427,72 @@ Dictionary OS::get_memory_info() const {
 	meminfo["stack"] = -1;
 
 	return meminfo;
+}
+
+// Tests (docs/ideas/mobile-thermal-scaling.md): BERLENGA_THERMAL_FORCE="state[:headroom]@seconds,..." replaces the
+// platform's answer with a schedule, each entry held for its seconds from the first query (the last one stays). A state
+// is nominal, fair, serious or critical; without a headroom the forced headroom is -1 (none).
+struct ThermalForceEntry {
+	OS::ThermalState state = OS::THERMAL_STATE_NOMINAL;
+	float headroom = -1.0f;
+	double seconds = 0.0;
+};
+
+static const LocalVector<ThermalForceEntry> &_thermal_force_schedule() {
+	static LocalVector<ThermalForceEntry> schedule;
+	static bool parsed = false;
+	if (parsed) {
+		return schedule;
+	}
+	parsed = true;
+	const String spec = OS::get_singleton()->get_environment("BERLENGA_THERMAL_FORCE");
+	const Vector<String> entries = spec.split(",", false);
+	for (const String &e : entries) {
+		ThermalForceEntry entry;
+		const String head = e.get_slicec('@', 0).strip_edges();
+		entry.seconds = e.contains_char('@') ? MAX(e.get_slicec('@', 1).to_float(), 0.0) : 0.0;
+		const String state = head.get_slicec(':', 0).to_lower();
+		if (state == "fair") {
+			entry.state = OS::THERMAL_STATE_FAIR;
+		} else if (state == "serious") {
+			entry.state = OS::THERMAL_STATE_SERIOUS;
+		} else if (state == "critical") {
+			entry.state = OS::THERMAL_STATE_CRITICAL;
+		} else if (state == "unknown") {
+			entry.state = OS::THERMAL_STATE_UNKNOWN;
+		}
+		if (head.contains_char(':')) {
+			entry.headroom = head.get_slicec(':', 1).to_float();
+		}
+		schedule.push_back(entry);
+	}
+	return schedule;
+}
+
+static const ThermalForceEntry *_thermal_force_now() {
+	const LocalVector<ThermalForceEntry> &schedule = _thermal_force_schedule();
+	if (schedule.is_empty()) {
+		return nullptr;
+	}
+	static const uint64_t start = OS::get_singleton()->get_ticks_msec();
+	double t = double(OS::get_singleton()->get_ticks_msec() - start) / 1000.0;
+	for (const ThermalForceEntry &e : schedule) {
+		if (t < e.seconds) {
+			return &e;
+		}
+		t -= e.seconds;
+	}
+	return &schedule[schedule.size() - 1];
+}
+
+OS::ThermalState OS::get_thermal_state() const {
+	const ThermalForceEntry *forced = _thermal_force_now();
+	return forced ? forced->state : _get_thermal_state();
+}
+
+float OS::get_thermal_headroom(int p_forecast_seconds) const {
+	const ThermalForceEntry *forced = _thermal_force_now();
+	return forced ? forced->headroom : _get_thermal_headroom(p_forecast_seconds);
 }
 
 void OS::yield() {

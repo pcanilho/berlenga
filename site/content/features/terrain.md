@@ -29,7 +29,6 @@ share: "terrain-coast-guide.jpg"
 - **World cache** (`world/cache/enabled`, `world/cache/path`): generated terrain and dunes are stored by their inputs and reloaded on the next launch.
 
 - **Live water edits** (`sea_level`, `river_runoff`, `river_month`): changing them after generation rebuilds the ground and its water.
-- **Imported heightmaps** (`base_height_map`, `base_height_range`): a 16-bit PNG, EXR or RAW from another terrain tool becomes the ground, and rivers, rock and soil, erosion detail and the data maps are worked out on it.
 - **Terrain guides** (`TerrainGuide3D`: Raise, Lower, Bar, `apron_slope`): paths drawn under the generator raise ridges, cut valleys and place rock bars, read before erosion. With `guide_preview`, a 4x coarser run follows a guide in the editor as it is drawn.
 
   ![A generated valley from above, without and with a drawn ridge guide](media/terrain-guide.jpg)
@@ -79,6 +78,16 @@ share: "terrain-coast-guide.jpg"
 - **Cliff ledges** (`cliff_ledge_spacing`, `cliff_ledge_strength`): rock beds of uneven thickness step faces steeper than 40 degrees into ledges.
 - **Scree** (`scree_age`): rock walls shed aprons and cones at their feet, kept out of lakes and river floors. Scree draws as bare blocks; up close, each is an angular stone standing in a bed of gravel and fines.
 - **Fallen blocks** (`get_boulders(rect, density)`): blocks shed by cliffs rest below them, the largest furthest out.
+- **Rounded knobs** (`TerrainGenerator3D.knob_limit`): lone soft-ground knobs one grid cell wide settle into rounded hummocks instead of sharp cones; knobs by a channel and on hard rock stay as they are.
+
+## From map data
+
+The ground from a heightmap and survey maps instead of a seed. Surveyed trees and shrubs: [Plant surveys]({{< relref "vegetation" >}}#plant-surveys).
+
+- **Imported heightmaps** (`base_height_map`, `base_height_range`): a 16-bit PNG, EXR or RAW from another terrain tool becomes the ground, and rivers, rock and soil, erosion detail and the data maps are worked out on it.
+- **Surface class maps** (`TerrainMaterial3D.surface_class_map`, `surface_classes`, `surface_tint_map`; `asphalt_surface`, `paving_surface`, `gravel_surface`, `concrete_surface`): a land cover image sets the ground per pixel, natural layers or sealed surfaces, blended at class edges; unmapped pixels keep the geology rules, and grass and plants keep off sealed ground.
+- **Breaklines** (`Landscape3D.breaklines`, `breakline_levels`; `TerrainBreakline`: `top`, `bottom`, `closed`, `material`): quays, kerbs and retaining walls cut the near ground along a sharp edge with a wall in their own material; collision and `get_height` follow the cut.
+- **Road markings** (`TerrainMaterial3D.markings`, `marking_texel`; `TerrainMarking`: `width`, `dash`, `dash_offset`, `color`): painted lines and joints on the ground, with sharp edges and square dash ends at any distance, raster and path traced.
 
 ## Rivers, coasts and lakes
 
@@ -88,7 +97,7 @@ share: "terrain-coast-guide.jpg"
 
   *River deposition: the rivers fill the valley between the ridges with a flat alluvial floor.*
 
-- **Meandering rivers** (`meander_age`, years): bends grow and migrate across flat valley floors; cut-off loops leave oxbows that silt up, and the river water follows the new course.
+- **Meandering rivers** (`meander_age`, years): bends grow and migrate across flat valley floors; cut-off loops leave oxbows that silt up, and the river water follows the new course. Rivers cut into eroded ground wind in natural bends, each deepening to a pool under its outer bank, and the valley floor along them stays smooth.
 
   ![A river across a valley floor before and after 3000 years of meandering, raster](media/terrain-meanders.jpg)
 
@@ -148,6 +157,8 @@ Prints, ruts, mud, frozen ground and sand: [Prints, mud and sand]({{< relref "gr
 
   ![A generated range with its ground material under the cloud layer: rock, scree, soil, forest and a sand beach, raster vs path traced](media/terrain-ground.jpg)
 
+- **Ground material on Compatibility**: fits the texture units OpenGL ES 3.0 guarantees; the layers, climate, geology and cliffs draw, and the other ground systems compile out on that renderer only.
+
   *Ground material: rock on crests and cliffs, grass and soil on the slopes, a sand beach at the coast, all from the generator's geology.*
 
   ![A sunlit rock face under a clear sky, lichen colonies and seep stripes down its gullies, raster](media/terrain-face-weathering.jpg)
@@ -161,6 +172,11 @@ Prints, ruts, mud, frozen ground and sand: [Prints, mud and sand]({{< relref "gr
   ![The same bare rock slope at 2 m without and with scanned detail, raster](media/terrain-ground-scan.jpg)
 
   *A bare slope at 2 m, left without scans, right with scanned joints, fractures and grit.*
+
+- **Ground page cache** (`rendering/terrain/virtual_texture/enabled`): the ground material is baked into pages around the camera once and read back each frame, on Forward+ and Mobile, with the bake's pipelines compiled ahead so the first bake never holds up a frame.
+
+- **Ground pages by view** (`rendering/terrain/virtual_texture/feedback`): on Forward+ and path traced, the ground seen each frame names the pages it reads, and those pages load first.
+- **Ground relief from scans** (`TerrainMaterial3D.relief_displacement`, off by default; `TerrainMaterialLayer.displacement`, `displacement_midlevel`): the ground layers' scans displace the ground by each scan's own relief, in Forward+ and path traced.
 
 - **Far sun shadows** (`TerrainMaterial3D.far_shadow_start`, `TerrainGenerator3D.sun_shadow_window`): past the shadow maps' reach, ridges cast the low sun's shadow across distant terrain in raster, kept sharp in a window round the camera on large worlds.
 
@@ -188,3 +204,5 @@ Prints, ruts, mud, frozen ground and sand: [Prints, mud and sand]({{< relref "gr
 - **Collision on drawn relief** (`Landscape3D.collision_relief`, `collision_relief_radius`): near the player, ground collision follows the drawn ledges, slumps and grazing steps, so feet and wheels stand on them.
 
 - **Terrain deformation** (`TerrainDeformer3D`, `TerrainBrush3D`): non-destructive height brushes (rivers, craters, plots) over Terrain3D or a height map; moving a brush restores the ground.
+- **Run-time edits** (`Landscape3D.edit_heights`, `add_crater`, `clear_edits`, `height_edits`): craters and trenches cut into the drawn ground while the game runs and are saved with the scene; collision, paths, rocks and plants follow. A crater takes the bowl, lip and ejecta of a surface burst, with turned soil and scorch on the ground.
+- **Edits other systems follow** (`WorldGround.ground_edited`): snow, weather, ground puddles, lakes and rivers read again only the edited area. Snow over a crater is thrown out or buried, a crater on a stream fills to its sill, and drifts fill the bowl over later storms.

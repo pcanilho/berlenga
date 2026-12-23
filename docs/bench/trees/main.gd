@@ -53,7 +53,7 @@ const HEIGHT_RANGE := [Vector2(12, 30), Vector2(14, 34), Vector2(10, 28), Vector
 		Vector2(15, 40), Vector2(5, 15), Vector2(2.5, 8), Vector2(4, 15), Vector2(5, 20), Vector2(1.5, 6),
 		Vector2(15, 37), Vector2(12, 30), Vector2(15, 35), Vector2(15, 32), Vector2(18, 46), Vector2(15, 40), Vector2(15, 35),
 		Vector2(12, 30), Vector2(15, 32), Vector2(3, 9), Vector2(1.5, 6), Vector2(1.0, 2.6), Vector2(1.0, 2.6),
-		Vector2(1.0, 2.5), Vector2(0.5, 2.2), Vector2(1.0, 3.0), Vector2(0.4, 2.5), Vector2(10, 25), Vector2(8, 22), Vector2(6, 22), Vector2(3, 12), Vector2(15, 35), Vector2(5, 15), Vector2(1.5, 5), Vector2(6, 16), Vector2(1, 4), Vector2(0.8, 3), Vector2(1, 3.5), Vector2(0.8, 3), Vector2(8, 22),
+		Vector2(1.0, 2.5), Vector2(0.5, 2.2), Vector2(1.0, 3.0), Vector2(0.4, 2.5), Vector2(10, 25), Vector2(6, 18), Vector2(6, 14), Vector2(3, 12), Vector2(15, 35), Vector2(5, 15), Vector2(1.5, 5), Vector2(6, 16), Vector2(1, 4), Vector2(0.8, 3), Vector2(1, 3.5), Vector2(0.8, 3), Vector2(8, 22),
 		Vector2(12, 30), Vector2(18, 35), Vector2(12, 30), Vector2(12, 28), Vector2(15, 35), Vector2(1.0, 4.0),
 		Vector2(1.5, 6), Vector2(1, 3), Vector2(1, 5), Vector2(1, 5),
 		Vector2(10, 25), Vector2(10, 30)] # Grove shrubs: Flora of China heights (trees.md 5bo).
@@ -264,7 +264,85 @@ func _check(ok: bool, what: String) -> void:
 		fails += 1
 	print(("PASS " if ok else "FAIL ") + what)
 
+# Where a tree carries its leaves (trees.md 8n): leaf area by height in 40 slices, from the foliage triangles.
+func _crown_profile(p: int, forest: bool, s: int) -> Dictionary:
+	var g := TreeGenerator.new()
+	g.preset = p
+	g.seed = s
+	g.needle_sprays = true
+	g.shoot_instancing = false
+	g.crown_occlusion = false
+	g.forest_shade = 0.4 if forest else 0.0
+	g.forest_spacing = STAND_SPACING[p] * 1.3
+	var mesh: ArrayMesh = g.generate()
+	var h := g.get_height()
+	var area := PackedFloat32Array()
+	area.resize(40)
+	var total := 0.0
+	var out_to := PackedFloat32Array()
+	for i in mesh.get_surface_count():
+		if mesh.surface_get_name(i).begins_with("bark") or mesh.surface_get_name(i) == "moss":
+			continue
+		var a := mesh.surface_get_arrays(i)
+		var v: PackedVector3Array = a[Mesh.ARRAY_VERTEX]
+		var ix: PackedInt32Array = a[Mesh.ARRAY_INDEX]
+		for k in range(0, ix.size() - 2, 12): # Every fourth triangle.
+			var t := [v[ix[k]], v[ix[k + 1]], v[ix[k + 2]]]
+			var s2: float = (t[1] - t[0]).cross(t[2] - t[0]).length()
+			var c: Vector3 = (t[0] + t[1] + t[2]) / 3.0
+			area[clampi(int(c.y / h * 40.0), 0, 39)] += s2
+			total += s2
+			out_to.append(Vector2(c.x, c.z).length())
+	out_to.sort()
+	var base := 0
+	var median := 0
+	var sum := 0.0
+	for b in 40:
+		sum += area[b]
+		if sum < 0.02 * total: base = b + 1
+		if sum < 0.5 * total: median = b + 1
+	# The longest bare stretch in the crown, below the narrow tip.
+	var gap := 0
+	var run := 0
+	for b in range(base, 37):
+		run = run + 1 if area[b] < 0.15 * total / (40 - base) else 0
+		gap = maxi(gap, run)
+	var thirds := [0.0, 0.0, 0.0] # Top, middle, bottom.
+	for b in range(base, 40):
+		thirds[2 - mini(2, (b - base) * 3 / (40 - base))] += area[b] / total
+	return {"height": h, "base": base / 40.0, "median": median / 40.0, "gap": gap / 40.0, "thirds": thirds,
+		"width": 2.0 * out_to[int(out_to.size() * 0.95)]}
+
+func _test_crowns() -> void:
+	for p in [0, 1, 2, 4, 13, 14]:
+		if not pick.is_empty() and not p in pick:
+			continue
+		for s in [seed, 7]:
+			var o := _crown_profile(p, false, s)
+			_check(o.gap <= 0.101, "%s seed %d open-grown crown without a bare stretch (longest %.3f of the height)" % [NAMES[p], s, o.gap])
+			_check(o.width < o.height * (1.0 if p < 3 else 0.45), "%s seed %d open-grown crown %.1f m across on %.1f m" % [NAMES[p], s, o.width, o.height])
+			if p == 4: # Sterba, Dirnberger and Ritter 2019: 0.19, 0.42, 0.38 of the leaf area by thirds from the top.
+				_check(absf(o.thirds[0] - 0.19) < 0.12 and absf(o.thirds[1] - 0.42) < 0.12 and absf(o.thirds[2] - 0.38) < 0.12,
+						"Norway spruce seed %d leaf area by thirds of the crown %.2f, %.2f, %.2f (measured 0.19, 0.42, 0.38)" % [s, o.thirds[0], o.thirds[1], o.thirds[2]])
+			var f := _crown_profile(p, true, s)
+			_check(f.gap <= 0.101, "%s seed %d stand-grown crown without a bare stretch (longest %.3f of the height)" % [NAMES[p], s, f.gap])
+			if p < 3: # Hagemeier and Leuschner 2019: most leaves at 0.78 of the height in oak, 0.70 beech, 0.80 birch.
+				var want: float = [0.78, 0.70, 0.80][p]
+				_check(absf(f.median - want) < 0.2, "%s seed %d stand-grown half its leaves above %.2f of the height (measured most at %.2f)" % [NAMES[p], s, f.median, want])
+
+	# Tallest and widest measured on the stem their years allow (trees.md 8o; carob the mean open crown).
+	var most := {37: Vector2(23.6, 15.4), 38: Vector2(16.2, 17.5), 39: Vector2(12.5, 17.5), 41: Vector2(26.7, 10.7), 42: Vector2(12.9, 8.3), 17: Vector2(15.0, 10.0)} # Width from the root: a leaning bole adds to it.
+	for p in most:
+		if not pick.is_empty() and not p in pick:
+			continue
+		for s in [seed, 7]:
+			for forest in [false, true]:
+				var o := _crown_profile(p, forest, s)
+				_check(o.height <= most[p].x * 1.05 and o.width <= most[p].y * 1.15, "%s seed %d %s %.1f m tall, %.1f m across (measured to %.1f, %.1f)" % [NAMES[p], s, "stand-grown" if forest else "open-grown", o.height, o.width, most[p].x, most[p].y])
+				_check(o.gap <= 0.126, "%s seed %d %s crown without a bare stretch (longest %.3f of the height)" % [NAMES[p], s, "stand-grown" if forest else "open-grown", o.gap])
+
 func _run_test() -> void:
+	_test_crowns()
 	# Falling leaves (make_leaf_mesh, get_leaf_physics): a leaf at true size with its material,
 	# broad leaves falling at 1-2 m/s.
 	for lp in [0, 41]:

@@ -360,6 +360,13 @@ void SkyRD::SkyShaderData::set_code(const String &p_code) {
 		compute_shaders[i] = RID();
 		compute_pipelines[i] = RID(); // Freed with their shader.
 	}
+	specialized_uniforms.clear();
+	for (const KeyValue<StringName, ShaderLanguage::ShaderNode::Uniform> &E : uniforms) {
+		const ShaderLanguage::ShaderNode::Uniform &u = E.value;
+		if (u.specialize && !u.default_value.is_empty() && u.array_size == 0 && u.scope == ShaderLanguage::ShaderNode::Uniform::SCOPE_LOCAL) {
+			specialized_uniforms.push_back({ E.key, ShaderLanguage::constant_value_to_variant(u.default_value, u.type, 0, u.hint), scene_singleton->sky.sky_shader.compiler.get_uniform_code_name(E.key), "(" + ShaderCompiler::get_constant_code(u.type, u.default_value) + ")" });
+		}
+	}
 	compute_group = -1;
 	compute_code.clear();
 	compute_defines.clear();
@@ -399,6 +406,24 @@ void SkyRD::SkyShaderData::set_code(const String &p_code) {
 	valid = true;
 }
 
+Vector<String> SkyRD::SkyShaderData::_get_compute_defines(int p_group, int p_segments) const {
+	// The workgroup (rendering/environment/sky/compute_group): 8 x 8 by default; 8 x 4 or 4 x 4 make 2 or 4 times
+	// the workgroups of the same pixels, so a small pass (the radiance map's band) reaches more SMs.
+	Vector<String> defines = compute_defines;
+	if (compute_uses_segments && p_segments > 1) {
+		defines.push_back(vformat("\n#define SKY_SEGMENTED\n#define SKY_SEGMENT_COUNT %d\n", p_segments));
+		if (static_cast<RendererSceneRenderRD *>(RendererSceneRenderRD::singleton)->sky.sky_compute.segment_share) {
+			defines.push_back("\n#define SKY_SEGMENT_SHARE\n");
+		}
+	}
+	if (p_group == 1) {
+		defines.push_back("\n#define SKY_GROUP_X 8\n#define SKY_GROUP_Y 4\n");
+	} else if (p_group == 2) {
+		defines.push_back("\n#define SKY_GROUP_X 4\n#define SKY_GROUP_Y 4\n");
+	}
+	return defines;
+}
+
 void SkyRD::SkyShaderData::compile_compute(int p_group, int p_segments) {
 	RendererSceneRenderRD *scene_singleton = static_cast<RendererSceneRenderRD *>(RendererSceneRenderRD::singleton);
 	SkyComputeShaderRD &compute_shader = scene_singleton->sky.sky_compute.shader;
@@ -406,6 +431,11 @@ void SkyRD::SkyShaderData::compile_compute(int p_group, int p_segments) {
 	for (int i = 0; i < SKY_COMPUTE_VERSION_MAX; i++) {
 		compute_shaders[i] = RID();
 		compute_pipelines[i] = RID(); // Freed with their shader.
+	}
+	specialized_compiled = false; // Made again by _sync_compute_group().
+	for (int i = 0; i < SKY_COMPUTE_VERSION_MAX; i++) {
+		specialized_shaders[i] = RID();
+		specialized_pipelines[i] = RID();
 	}
 	compute_group = p_group;
 	compute_segments = p_segments;
@@ -415,20 +445,7 @@ void SkyRD::SkyShaderData::compile_compute(int p_group, int p_segments) {
 	if (compute_version.is_null()) {
 		compute_version = compute_shader.version_create();
 	}
-	// The workgroup (rendering/environment/sky/compute_group): 8 x 8 by default; 8 x 4 or 4 x 4 make 2 or 4 times
-	// the workgroups of the same pixels, so a small pass (the radiance map's band) reaches more SMs.
-	Vector<String> defines = compute_defines;
-	if (compute_uses_segments && p_segments > 1) {
-		defines.push_back(vformat("\n#define SKY_SEGMENTED\n#define SKY_SEGMENT_COUNT %d\n", p_segments));
-		if (scene_singleton->sky.sky_compute.segment_share) {
-			defines.push_back("\n#define SKY_SEGMENT_SHARE\n");
-		}
-	}
-	if (p_group == 1) {
-		defines.push_back("\n#define SKY_GROUP_X 8\n#define SKY_GROUP_Y 4\n");
-	} else if (p_group == 2) {
-		defines.push_back("\n#define SKY_GROUP_X 4\n#define SKY_GROUP_Y 4\n");
-	}
+	const Vector<String> defines = _get_compute_defines(p_group, p_segments);
 	compute_shader.version_set_compute_code(compute_version, compute_code, compute_uniforms, compute_globals, defines);
 	if (compute_shader.version_is_valid(compute_version)) {
 		for (int i = 0; i < SKY_COMPUTE_VERSION_MAX; i++) {
@@ -463,7 +480,74 @@ void SkyRD::SkyShaderData::_make_compute_pipeline(SkyComputeVersion p_version) {
 	pipeline_hash_map_rd_compilations_in_flight.decrement();
 }
 
+String SkyRD::SkyShaderData::_specialize_code(const String &p_code) const {
+	String code_out = p_code;
+	for (const SpecializedUniform &u : specialized_uniforms) {
+		String out;
+		int from = 0;
+		int at = code_out.find(u.code_name);
+		while (at >= 0) {
+			const int end = at + u.code_name.length();
+			const bool whole = end >= code_out.length() || !is_ascii_identifier_char(code_out[end]); // not another's prefix
+			out += code_out.substr(from, at - from) + (whole ? u.constant : u.code_name);
+			from = end;
+			at = code_out.find(u.code_name, end);
+		}
+		code_out = out + code_out.substr(from);
+	}
+	return code_out;
+}
+
+// The general compute variants serve every material; a specialized set beside them is swapped in while it applies, as a
+// renderer's ubershader stands in for its specialized pipelines until those have compiled, and as games compile a shader
+// for the uniform values it mostly runs with (Crawford and O'Boyle, "Specialization Opportunities in Graphical
+// Workloads", PACT 2019). What it buys here is code size: a march that spans more code than an SM's instruction cache
+// (128 KB, 16 bytes an instruction) waits on instruction fetches (docs/ideas/clouds.md).
+void SkyRD::SkyShaderData::compile_specialized() {
+	specialized_compiled = true;
+	if (specialized_uniforms.is_empty() || compute_code.is_empty() || compute_group < 0) {
+		return;
+	}
+	SkyComputeShaderRD &compute_shader = static_cast<RendererSceneRenderRD *>(RendererSceneRenderRD::singleton)->sky.sky_compute.shader;
+	if (specialized_version.is_null()) {
+		specialized_version = compute_shader.version_create();
+	}
+	HashMap<String, String> code_s;
+	for (const KeyValue<String, String> &E : compute_code) {
+		code_s[E.key] = _specialize_code(E.value);
+	}
+	compute_shader.version_set_compute_code(specialized_version, code_s, compute_uniforms, _specialize_code(compute_globals), _get_compute_defines(compute_group, compute_segments));
+	if (!compute_shader.version_is_valid(specialized_version)) {
+		WARN_PRINT_ONCE("A sky shader's specialized compute variant failed to compile: its general one is used.");
+		return;
+	}
+	for (int i = 0; i < SKY_COMPUTE_VERSION_MAX; i++) {
+		specialized_shaders[i] = compute_shader.version_get_shader(specialized_version, i);
+		pipeline_hash_map_rd_compilations_in_flight.increment();
+	}
+	specialized_task = WorkerThreadPool::get_singleton()->add_native_group_task(
+			[](void *p_data, uint32_t p_index) { static_cast<SkyShaderData *>(p_data)->_make_specialized_pipeline(SkyComputeVersion(p_index)); },
+			this, SKY_COMPUTE_VERSION_MAX, -1, true, "Sky specialized compute pipelines");
+}
+
+void SkyRD::SkyShaderData::_make_specialized_pipeline(SkyComputeVersion p_version) {
+	if (specialized_shaders[p_version].is_valid()) {
+		const uint64_t start = OS::get_singleton()->get_ticks_usec();
+		specialized_pipelines[p_version] = RD::get_singleton()->compute_pipeline_create(specialized_shaders[p_version]);
+		if (specialized_pipelines[p_version].is_valid()) {
+			specialized_ready_mask.fetch_or(1u << p_version, std::memory_order_release);
+		}
+		print_verbose(vformat("Sky: specialized compute pipeline %d made on a worker in %d ms.", p_version, int((OS::get_singleton()->get_ticks_usec() - start) / 1000)));
+	}
+	pipeline_hash_map_rd_compilations_in_flight.decrement();
+}
+
 void SkyRD::SkyShaderData::wait_compute_pipelines() {
+	if (specialized_task != WorkerThreadPool::INVALID_TASK_ID) {
+		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(specialized_task);
+		specialized_task = WorkerThreadPool::INVALID_TASK_ID;
+	}
+	specialized_ready_mask.store(0, std::memory_order_relaxed);
 	if (compute_task != WorkerThreadPool::INVALID_TASK_ID) {
 		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(compute_task);
 		compute_task = WorkerThreadPool::INVALID_TASK_ID;
@@ -492,6 +576,11 @@ int SkyRD::_compute_segments() const {
 	return CLAMP(GLOBAL_GET_CACHED(int, "rendering/environment/sky/march_segments"), 1, 8);
 }
 
+bool SkyRD::_specialized_compute_enabled() const {
+	static const String env = OS::get_singleton()->get_environment("RD_SKY_SPECIALIZE");
+	return env.is_empty() ? GLOBAL_GET_CACHED(bool, "rendering/environment/sky/specialized_compute") : env.to_int() != 0;
+}
+
 void SkyRD::_sync_compute_group(SkyShaderData *p_shader_data) {
 	if (p_shader_data && !p_shader_data->compute_code.is_empty()) {
 		const int group = _compute_group();
@@ -505,6 +594,9 @@ void SkyRD::_sync_compute_group(SkyShaderData *p_shader_data) {
 		}
 		if (group != p_shader_data->compute_group || segments != p_shader_data->compute_segments) {
 			p_shader_data->compile_compute(group, segments);
+		}
+		if (!p_shader_data->specialized_compiled && _specialized_compute_enabled()) {
+			p_shader_data->compile_specialized();
 		}
 	}
 }
@@ -539,6 +631,9 @@ SkyRD::SkyShaderData::~SkyShaderData() {
 	if (compute_version.is_valid()) {
 		scene_singleton->sky.sky_compute.shader.version_free(compute_version);
 	}
+	if (specialized_version.is_valid()) {
+		scene_singleton->sky.sky_compute.shader.version_free(specialized_version);
+	}
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -548,6 +643,15 @@ bool SkyRD::SkyMaterialData::update_parameters(const HashMap<StringName, Variant
 	RendererSceneRenderRD *scene_singleton = static_cast<RendererSceneRenderRD *>(RendererSceneRenderRD::singleton);
 
 	uniform_set_updated = true;
+
+	specialized = !shader_data->specialized_uniforms.is_empty();
+	for (const SkyShaderData::SpecializedUniform &u : shader_data->specialized_uniforms) {
+		const Variant *v = p_parameters.getptr(u.name);
+		if (v && v->get_type() != Variant::NIL && *v != u.value) {
+			specialized = false;
+			break;
+		}
+	}
 
 	return update_parameters_uniform_set(p_parameters, p_uniform_dirty, p_textures_dirty, shader_data->uniforms, shader_data->ubo_offsets.ptr(), shader_data->texture_uniforms, shader_data->default_texture_params, shader_data->ubo_size, uniform_set, scene_singleton->sky.sky_shader.shader.version_get_shader(shader_data->version, 0), SKY_SET_MATERIAL, true, true);
 }
@@ -2134,6 +2238,15 @@ void SkyRD::_compute_sky(SkyShaderData *p_shader_data, SkyMaterialData *p_materi
 		p_shader_data->compute_pipelines[p_version] = rd->compute_pipeline_create(shader);
 		ERR_FAIL_COND(p_shader_data->compute_pipelines[p_version].is_null());
 	}
+	RID pipeline = p_shader_data->compute_pipelines[p_version];
+	const bool specialized = p_material->specialized && _specialized_compute_enabled() && (p_shader_data->specialized_ready_mask.load(std::memory_order_acquire) & (1u << p_version));
+	if (specialized) {
+		pipeline = p_shader_data->specialized_pipelines[p_version]; // The same bindings, less code.
+	}
+	if (specialized != bool(p_material->specialized_drawn & (1u << p_version))) {
+		p_material->specialized_drawn ^= 1u << p_version;
+		print_verbose(vformat("Sky: compute pass %d now drawn by the %s pipeline.", p_version, specialized ? "specialized" : "general"));
+	}
 
 	// The raster pass's push constant; border_size carries the target's size (unused outside the radiance map passes).
 	SkyPushConstant push_constant;
@@ -2186,7 +2299,7 @@ void SkyRD::_compute_sky(SkyShaderData *p_shader_data, SkyMaterialData *p_materi
 	}
 
 	RD::ComputeListID compute_list = rd->compute_list_begin();
-	rd->compute_list_bind_compute_pipeline(compute_list, p_shader_data->compute_pipelines[p_version]);
+	rd->compute_list_bind_compute_pipeline(compute_list, pipeline);
 	rd->compute_list_bind_uniform_set(compute_list, scene_set, SKY_SET_UNIFORMS);
 	if (material_set.is_valid()) {
 		rd->compute_list_bind_uniform_set(compute_list, material_set, SKY_SET_MATERIAL);

@@ -1763,6 +1763,11 @@ ProjectSettings::ProjectSettings() {
 
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "audio/general/ios/session_category", PROPERTY_HINT_ENUM, "Ambient,Multi Route,Play and Record,Playback,Record,Solo Ambient"), 0);
 	GLOBAL_DEF("audio/general/ios/mix_with_others", false);
+	// Android audio focus at startup (servers/audio/audio_session.h). Ambient takes no focus, as before.
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "audio/general/android/session_category", PROPERTY_HINT_ENUM, "Ambient,Multi Route,Play and Record,Playback,Record,Solo Ambient"), 0);
+	GLOBAL_DEF("audio/general/android/duck_others", false);
+	GLOBAL_DEF("audio/general/mobile/silence_bus_on_other_audio", "Music");
+	GLOBAL_DEF("audio/general/mobile/pause_on_headphones_unplugged", false);
 
 	_add_builtin_input_map();
 
@@ -1794,7 +1799,7 @@ ProjectSettings::ProjectSettings() {
 	GLOBAL_DEF_BASIC(PropertyInfo(Variant::STRING, "display/window/stretch/scale_mode", PROPERTY_HINT_ENUM, "fractional,integer"), "fractional");
 
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "debug/settings/profiler/max_functions", PROPERTY_HINT_RANGE, "128,65535,1"), 16384);
-	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "debug/settings/profiler/max_timestamp_query_elements", PROPERTY_HINT_RANGE, "256,65535,1"), 256);
+	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "debug/settings/profiler/max_timestamp_query_elements", PROPERTY_HINT_RANGE, "256,65535,1"), 1024);
 
 	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "compression/formats/zstd/long_distance_matching"), Compression::zstd_long_distance_matching);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "compression/formats/zstd/compression_level", PROPERTY_HINT_RANGE, "1,22,1"), Compression::zstd_level);
@@ -1838,6 +1843,7 @@ ProjectSettings::ProjectSettings() {
 	GLOBAL_DEF("rendering/rendering_device/async_compute_fill", true);
 	GLOBAL_DEF("rendering/rendering_device/async_compute_quiet_main_queue", false);
 	GLOBAL_DEF("rendering/rendering_device/async_compute_frame_overlap", true);
+	GLOBAL_DEF("rendering/rendering_device/engine_order", true);
 	GLOBAL_DEF("rendering/rendering_device/async_compute_lighting", true);
 	GLOBAL_DEF("rendering/rendering_device/async_compute_sky_screen", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/forward_clustered/debug/motion_pass_diagnostic", PROPERTY_HINT_ENUM, "Off,Vertex Only,Skip"), 0);
@@ -1867,6 +1873,11 @@ ProjectSettings::ProjectSettings() {
 	// The opaque colour pass skips meshlets behind the depth prepass (farthest-depth pyramid); read every frame.
 	GLOBAL_DEF("rendering/mesh_shading/occlusion_culling", true);
 	GLOBAL_DEF_RST("rendering/mesh_shading/cpu_devices", false);
+	// Read by the Vulkan driver too: whether to ask for VK_NV_partitioned_acceleration_structure, which changes the
+	// descriptor type of every acceleration structure binding.
+	GLOBAL_DEF_RST("rendering/pathtracing/partitioned_tlas", false); // Off until its 4090 A/B.
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/partitioned_tlas_zone_size", PROPERTY_HINT_RANGE, "1,4096,1,or_greater,suffix:m"), 16.0);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/partitioned_tlas_partition_instances", PROPERTY_HINT_RANGE, "64,65536,1"), 1024);
 
 	GLOBAL_DEF_RST("rendering/rendering_device/d3d12/max_resource_descriptors", 65536);
 	custom_prop_info["rendering/rendering_device/d3d12/max_resource_descriptors"] = PropertyInfo(Variant::INT, "rendering/rendering_device/d3d12/max_resource_descriptors", PROPERTY_HINT_RANGE, "512,1000000");

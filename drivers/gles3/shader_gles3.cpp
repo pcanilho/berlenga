@@ -787,6 +787,39 @@ bool ShaderGLES3::version_is_valid(RID p_version) {
 	return version != nullptr;
 }
 
+bool ShaderGLES3::version_check_stages(RID p_version, int p_variant, uint64_t p_specialization) {
+	ERR_FAIL_INDEX_V(p_variant, variant_count, false);
+	Version *version = version_owner.get_or_null(p_version);
+	ERR_FAIL_NULL_V(version, false);
+
+	bool ok = true;
+	for (int stage = 0; stage < STAGE_TYPE_MAX; stage++) {
+		StringBuilder builder;
+		_build_variant_code(builder, p_variant, version, StageType(stage), p_specialization);
+		const String code = builder.as_string();
+		const CharString cs = code.utf8();
+		const char *cstr = cs.ptr();
+		const GLint cstr_len = cs.length();
+		const GLuint id = glCreateShader(stage == STAGE_TYPE_VERTEX ? GL_VERTEX_SHADER : GL_FRAGMENT_SHADER);
+		glShaderSource(id, 1, &cstr, &cstr_len);
+		glCompileShader(id);
+
+		GLint status = GL_FALSE;
+		glGetShaderiv(id, GL_COMPILE_STATUS, &status);
+		if (status == GL_FALSE) {
+			ok = false;
+			GLint log_len = 0;
+			glGetShaderiv(id, GL_INFO_LOG_LENGTH, &log_len);
+			LocalVector<char> log;
+			log.resize_initialized(MAX(log_len, 0) + 1);
+			glGetShaderInfoLog(id, log_len, nullptr, log.ptr());
+			_display_error_with_code(name + ": " + (stage == STAGE_TYPE_VERTEX ? "Vertex" : "Fragment") + " shader compilation failed:\n" + String::utf8(log.ptr()), code);
+		}
+		glDeleteShader(id);
+	}
+	return ok;
+}
+
 bool ShaderGLES3::version_free(RID p_version) {
 	if (version_owner.owns(p_version)) {
 		Version *version = version_owner.get_or_null(p_version);

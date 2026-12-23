@@ -18,6 +18,7 @@
 
 #pragma once
 
+#include "terrain_breakline.h"
 #include "terrain_virtual_texture.h"
 
 #include "core/object/worker_thread_pool.h"
@@ -25,7 +26,9 @@
 #include "core/templates/hash_map.h"
 #include "core/templates/hash_set.h"
 #include "core/templates/local_vector.h"
+#include "core/variant/typed_array.h"
 #include "modules/world/world_contracts.h"
+#include "modules/world/world_exclusion_3d.h"
 #include "scene/3d/node_3d.h"
 #include "scene/resources/image_texture.h"
 #include "scene/resources/material.h"
@@ -48,9 +51,20 @@ class TerrainGenerator3D;
 // every 4th point only; chunks the camera needs finer than that are read in full before the first frame, the rest
 // on worker threads, nearest and most needed first. Meshes are built on worker threads and a new set of levels is
 // shown only when all its meshes are ready, so a frame never mixes levels that do not fit.
-class Landscape3D : public Node3D, public WorldReliefProvider {
+class Landscape3D : public Node3D, public WorldReliefProvider, public WorldExclusionSource {
 	GDCLASS(Landscape3D, Node3D);
 
+public:
+	// How an edit's heights combine with the ground (TerrainCarveBrush's modes, Unreal Landmass's blends).
+	enum EditMode {
+		EDIT_ADD, // the ground plus the value (m)
+		EDIT_SET, // the value (the landscape's own y)
+		EDIT_LOWER, // the lower of the ground and the value: dig down to a level
+		EDIT_RAISE, // the higher: fill up to a level
+	};
+	static constexpr float UNREAD_ERROR = 1e30f; // a level's error while its points are not read
+
+private:
 	static constexpr int COARSE = 2; // level read first when streaming (every 4th point)
 	static constexpr int STEEP_CELLS = 4; // a chunk's slope sub-cells a side (16 m at 64 quads of 1 m)
 	// A chunk's sub-cells for the virtual texture: the steepest step's angle (255 = 90 degrees), which ways the
@@ -78,6 +92,8 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 		bool loading = false;
 		RID body; // static heightfield near the collision target, at full detail
 		RID shape;
+		RID wall_shape; // its breaklines' ground and walls as a triangle mesh (the heightfield has holes there)
+		RID wall_instance; // its breaklines' walls, drawn with their own materials
 		bool shape_relief = false; // its collision carries the drawn relief (collision_relief, within collision_relief_radius)
 		// Paged heights (fix 2): the chunk's (chunk_quads + 1)^2 heights when read in full, else empty (the 4 m grid
 		// stands in). Errors and range from the 4 m grid, put back when the page is dropped.
@@ -89,6 +105,7 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	};
 	struct MeshEntry {
 		RID mesh;
+		RID wall; // breakline walls (mask & MASK_LINES), else none
 		uint64_t last_used = 0;
 		int triangles = 0;
 		int users = 0;
@@ -107,6 +124,8 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 		int level = 0;
 		int mask = 0;
 		RenderingServerTypes::SurfaceData surface;
+		LocalVector<RenderingServerTypes::SurfaceData> walls; // one per wall material
+		LocalVector<RID> wall_materials;
 		int triangles = 0;
 		int tile = -1; // a quadtree tile's index at depth (chunk unused), else -1
 		int depth = 0;
@@ -134,6 +153,69 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 		int mask = 0;
 		LocalVector<uint8_t> masks; // a batch's pieces' masks
 	};
+
+	// Run-time height edits (docs/ideas/landscape-runtime-edits.md): a sparse layer over the grid's valid points, in
+	// tiles of EDIT_TILE x EDIT_TILE points, each holding the height offset (m) and the ground marks. Every height the
+	// grid holds is the source's (or its interpolation) plus the layer's offset there: added wherever heights are
+	// written (rebuild, pages, blocks, touch-ups), so the world cache keeps the source's heights. The layer is written
+	// only on the main thread between worker batches (_apply_edits), under heights_lock.
+	static constexpr int EDIT_TILE = 64;
+	struct EditTile {
+		float offset[EDIT_TILE * EDIT_TILE] = {};
+		uint8_t disturbed[EDIT_TILE * EDIT_TILE] = {}; // turned soil (the stand map's g)
+		uint8_t scorch[EDIT_TILE * EDIT_TILE] = {}; // fresh char (the stand map's b)
+		Vector<uint8_t> cleared; // EDIT_TILE^2 kind bits (WorldExclusion3D::Kind), empty none: kept out of placers
+	};
+	HashMap<Vector2i, EditTile> edit_tiles;
+	Rect2i edit_points; // the valid points any tile covers (empty: no edits)
+	std::atomic<bool> has_edits{ false }; // edit_tiles not empty (read without the lock by contract readers' fast path)
+	uint64_t edit_gen = 0; // bumped each time the layer changes
+	uint64_t edit_state_hash = 0; // of the layer, for contract_relief_state (0: recompute)
+	// The grid the layer's points were made on, to move it onto a new grid on rebuild (origin, spacing, vw, vh).
+	Vector2 edit_origin;
+	real_t edit_spacing = 0.0;
+	struct EditRequest {
+		Rect2 rect; // world x z
+		Ref<Image> heights; // FORMAT_RF or RGF (g: the blend weight), null: marks only
+		bool weighted = false;
+		EditMode mode = EDIT_ADD;
+		real_t weight = 1.0;
+		Ref<Image> marks; // r disturbed, g scorch (0..1), null none
+		uint32_t clear = 0;
+		real_t clear_above = 0.05; // m the ground must move for clear to apply there (marks clear too)
+	};
+	LocalVector<EditRequest> edit_queue;
+	int edit_wait_frames = 0;
+	uint64_t edits_applied = 0;
+	double last_edit_msec = 0.0;
+	int last_edit_chunks = 0;
+	Rect2 last_edit_rect;
+	PackedByteArray edit_data_pending; // height_edits set before the grid exists
+	uint64_t stand_edit_gen = UINT64_MAX;
+	bool exclusion_registered = false;
+	static inline LocalVector<Landscape3D *> edit_registry; // landscapes in a world (edits_for_source_at)
+	static inline BinaryMutex edit_registry_mutex; // edits_for_source_at runs on worker threads (albedo, placers)
+	std::atomic<uint64_t> edit_source{ 0 }; // the source node's id, set on the main thread at rebuild
+	bool _edits_safe() const;
+	void _apply_edits();
+	void _apply_edit_request(const EditRequest &p_req, const Transform3D &p_xf, Rect2i &r_points, float &r_change);
+	void _edits_changed(const Rect2i &p_points, float p_change);
+	// Offsets to the grid's points (gx0 + i * step, gz0 + j * step), i < nx, j < nz, added to p_buf[j * p_stride + i];
+	// points past the valid ones take the last valid row's and column's.
+	void _add_edits(int p_gx0, int p_gz0, int p_step, int p_nx, int p_nz, float *p_buf, int p_stride) const;
+	float _edit_point(int p_x, int p_z) const; // the offset at a grid point (clamped to the valid ones)
+	float _edit_loose(int p_x, int p_z) const;
+	float _edit_at_local(real_t p_fx, real_t p_fz) const; // bilinear, grid units
+	Vector2 _marks_at_local(real_t p_fx, real_t p_fz) const; // (disturbed, scorch) 0..1, bilinear, grid units
+	float _source_point(int p_x, int p_z, float p_offset) const; // the source's height at a grid point
+	void _patch_point(int p_x, int p_z, float p_diff);
+	void _remeasure_edited(int p_chunk);
+	void _move_edits_to_grid();
+	void _load_edit_data(const PackedByteArray &p_data);
+	static bool _parse_edit_data(const PackedByteArray &p_data, HashMap<Vector2i, EditTile> &r_tiles, Vector2 &r_origin, real_t &r_spacing);
+	void _edit_bounds();
+	uint64_t _edit_hash();
+	void _edit_tile_geo(const Rect2i &p_points, float p_change);
 
 	NodePath source;
 	// The ground of a saved scene draws itself (docs/ideas/editor-tools.md, A): rebuilt once its TerrainGenerator3D
@@ -300,6 +382,26 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	// (chunk_quads^2, tested at its centre). Triangles whose centroid is in a hole quad are left out; such chunks keep the
 	// finest level.
 	HashMap<int, LocalVector<uint8_t>> chunk_holes;
+	// Breaklines (docs/ideas/survey-terrain.md, item 3): the lines, cut into segments in the Landscape3D's own space at
+	// rebuild(), and per chunk the segments within a grid step of it.
+	TypedArray<TerrainBreakline> breaklines;
+	int breakline_levels = 2;
+	LocalVector<TerrainBreaklineMesh::Segment> bl_segs;
+	LocalVector<RID> bl_line_materials; // per line: its material, else the default wall
+	HashMap<int, LocalVector<int>> chunk_bl;
+	Ref<Material> bl_default_material;
+	// Mesh mask bits past the edge (1 to 8) and cliff (16, 32 << side) ones: the chunk cuts its triangles along its
+	// breaklines and draws their walls; a side whose neighbour draws none (its level is past breakline_levels).
+	static const int MASK_LINES = 512;
+	static const int MASK_LINES_SIDE = 1024; // << side, 0 -z, 1 +x, 2 +z, 3 -x
+	void _build_breaklines();
+	void _stamp_breaklines(float *r_h, int p_stride, int p_x0, int p_z0, int p_w, int p_h) const;
+	void _build_breakline_surface(MeshJob &r_job) const;
+	void _breakline_triangles(int p_chunk, int p_level, int p_mask, const LocalVector<int> &p_idx, const Vector3 *p_verts, const Vector3 *p_norms, LocalVector<Vector3> &r_verts, LocalVector<Vector3> &r_norms, LocalVector<int> &r_idx, LocalVector<Vector3> *r_wall_verts, LocalVector<Vector3> *r_wall_norms, LocalVector<Vector2> *r_wall_uvs, LocalVector<int> *r_wall_lines) const;
+	bool _breakline_height(real_t p_fx, real_t p_fz, real_t &r_h) const;
+	void _sync_wall(int p_chunk);
+	void _free_wall(Chunk &r_chunk);
+	static void _add_mesh_entry(MeshEntry &r_entry, MeshJob &r_job);
 	ObjectID hole_source;
 	void _refresh_holes(const Rect2 &p_rect);
 	void _on_holes_changed(const Rect2 &p_rect);
@@ -322,7 +424,7 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	bool have_camera = false;
 
 	// The stand's ground map (WorldStand worn trails and boar rooting) for TerrainMaterial3D: globals
-	// terrain_stand_map (RGBA8: r trail wear, g fresh rooting, b burn scars) and terrain_stand_rect, a STAND_SIZE
+	// terrain_stand_map (RGBA8: r trail wear, g fresh rooting, b burn scars, a soil turned by edits) and terrain_stand_rect, a STAND_SIZE
 	// square round the camera.
 	static constexpr int STAND_RES = 512;
 	static constexpr float BURN_YEARS = 10.0f; // the burn channel's span: 1 just burnt, near 0 this many years on
@@ -735,6 +837,7 @@ public:
 	bool is_fully_loaded() const { return coarse_chunks == 0; }
 
 	Vector2i get_chunk_grid() const { return Vector2i(cw, ch); }
+	Vector2i get_grid_size() const { return Vector2i(vw, vh); } // the source's valid points (the grid repeats the last past them)
 	int get_lod_count() const { return levels; }
 	int get_hole_chunk_count() const { return chunk_holes.size(); }
 	int get_hole_quad_count() const;
@@ -746,9 +849,41 @@ public:
 	bool is_chunk_loaded(const Vector2i &p_chunk) const;
 	PackedVector3Array get_chunk_triangles(const Vector2i &p_chunk) const;
 	real_t get_height(const Vector3 &p_position) const;
+	void set_breaklines(const TypedArray<TerrainBreakline> &p_lines) { breaklines = p_lines; }
+	TypedArray<TerrainBreakline> get_breaklines() const { return breaklines; }
+	void set_breakline_levels(int p_levels) { breakline_levels = CLAMP(p_levels, 0, 8); }
+	int get_breakline_levels() const { return breakline_levels; }
+	int get_breakline_segment_count() const { return int(bl_segs.size()); }
 	AABB get_aabb() const;
 	Dictionary get_stats() const;
+
+	// Run-time height edits (docs/ideas/landscape-runtime-edits.md). p_rect in world x z; p_heights (FORMAT_RF, or
+	// RGF with g the blend weight) sampled bilinearly over it, cell-centred, NaN leaving a point alone; p_marks (r
+	// disturbed soil, g scorch, 0..1) painted over the same rect; p_clear: WorldExclusion3D kinds kept off the points
+	// whose ground moved more than p_clear_above m or that were marked. Applied between worker batches (within a
+	// few frames); flush_edits() applies them at once.
+	void edit_heights(const Rect2 &p_rect, const Ref<Image> &p_heights, EditMode p_mode = EDIT_ADD, real_t p_weight = 1.0, const Ref<Image> &p_marks = Ref<Image>(), uint32_t p_clear = 3, real_t p_clear_above = 0.05);
+	// A surface burst crater (Glasstone and Dolan 1977, 6.70-6.75): apparent radius p_radius, apparent depth p_depth
+	// (< 0: dry soil's 0.5 p_radius), lip and continuous ejecta to 2.15 p_radius.
+	void add_crater(const Vector3 &p_position, real_t p_radius, real_t p_depth = -1.0, uint32_t p_clear = 3);
+	void flush_edits();
+	void clear_edits();
+	bool has_height_edits() const { return has_edits.load(); }
+	int get_edit_tile_count() const { return edit_tiles.size(); }
+	int get_pending_edit_count() const { return edit_queue.size(); }
+	real_t get_edit_offset(const Vector3 &p_position) const; // m the edits moved the ground there
+	Vector2 get_edit_marks(const Vector3 &p_position) const; // (disturbed, scorch) there
+	real_t get_source_height(const Vector3 &p_position) const; // get_height() without the edits
+	PackedByteArray get_height_edits() const;
+	void set_height_edits(const PackedByteArray &p_data);
+	float contract_relief_edit_at(const Vector3 &p_position) const override;
+	void exclusion_shapes(uint32_t p_kind, LocalVector<WorldExclusionShape> &r_shapes) const override;
+	// The edits of the landscape drawing p_source (any landscape's when null) at a world point: x m, y disturbed, z
+	// scorch; (0, 0, 0) none. For the terrain material's albedo_at.
+	static Vector3 edits_for_source_at(const Object *p_source, const Vector3 &p_position);
 
 	Landscape3D();
 	~Landscape3D();
 };
+
+VARIANT_ENUM_CAST(Landscape3D::EditMode);

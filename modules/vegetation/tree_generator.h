@@ -250,6 +250,7 @@ private:
 		bool dead = false; // Shed but kept as dead wood: no buds, no leaves, frozen radius.
 		bool removed = false;
 		bool leafy = false;
+		bool spur = false; // Short shoots with leaves on older wood, shading the crown as it grows (_build_light_grid).
 		bool pole = false; // A resprout's axis after a cut (section 5l): vigorous and straight.
 		bool layered = false; // A krummholz stem from a limb rooted in the ground (section 5s): grows as a stem.
 		int stem_level = 0; // Forks since the trunk on this stem (decurrent leader split, trees.md 5z).
@@ -284,6 +285,22 @@ private:
 		float lift = 0.0f; // Open-grown too, the stems are clear of limbs up to this share of the height (5y).
 	};
 	ForkRule _fork_rule() const;
+	// A species' measured stem and crown (Pretzsch et al. 2015; trait: Purves et al. 2007).
+	struct CrownFit {
+		Preset preset;
+		float a, alpha; // Height: ln h = a + alpha ln d, 5% quantile (Table 4). alpha 0: no measured bole.
+		float ca, calpha; // Crown radius: ln cr = ca + calpha ln d, 95% quantile (Table 2).
+		float trait; // Crown shape score T, 0 columnar to 1 broad (Purves et al. 2007, Table S3).
+		float shade; // Share of open light on its lowest shade leaves.
+		float w0 = 0.0f, w1 = 0.0f, w2 = 0.0f; // Crown width instead, where w1 > 0: w0 + w1 d^w2 (m).
+		float top_a = 0.0f, top_alpha = 0.0f; // Tallest measured, where top_a != 0: ln h = top_a + top_alpha ln d, 95% quantile.
+		float mid_a = 0.0f, mid_alpha = 0.0f; // Median height, the same.
+	};
+	const CrownFit *_crown_fit() const;
+	float _stand_room() const;
+	float _crown_diameter(float p_height, int p_year) const;
+	float _crown_base_share(float p_height, int p_year) const;
+	float _crown_reach(float p_depth, float p_height, int p_year) const;
 
 	struct Builder {
 		PackedVector3Array verts;
@@ -1097,6 +1114,10 @@ private:
 	Vector3 _bud_direction(const Vector3 &p_axis, float p_roll);
 
 	void _build_shadow_grid(int p_year);
+	void _build_light_grid(float p_room);
+	LocalVector<float> crowding; // Leaf area in each grid cell, as a share of the densest a crown grows.
+	bool _spur_lives(const Node &p_n, int p_year) const;
+	bool measured_light = false; // Growing under _build_light_grid()'s light, set by generate().
 	_FORCE_INLINE_ int _cell_index(const Vector3i &p_c) const { return (p_c.y * grid_size.z + p_c.z) * grid_size.x + p_c.x; }
 	Vector3i _cell_of(const Vector3 &p_pos) const;
 	float _shadow_at(const Vector3 &p_pos) const;

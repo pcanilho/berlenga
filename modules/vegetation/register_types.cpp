@@ -27,6 +27,7 @@
 #include "tree_generator.h"
 #include "tree_wind_3d.h"
 #include "placed_plant_3d.h"
+#include "plant_survey.h"
 #include "vegetation_field_3d.h"
 #include "vegetation_mist_3d.h"
 #include "vegetation_pollen_3d.h"
@@ -50,6 +51,7 @@ void initialize_vegetation_module(ModuleInitializationLevel p_level) {
 	GDREGISTER_CLASS(VegetationSetup);
 	GDREGISTER_CLASS(VegetationField3D);
 	GDREGISTER_CLASS(PlacedPlant3D);
+	GDREGISTER_CLASS(PlantSurvey);
 	GDREGISTER_CLASS(VegetationMist3D);
 	GDREGISTER_CLASS(VegetationPollen3D);
 	GDREGISTER_CLASS(LeafFall3D);

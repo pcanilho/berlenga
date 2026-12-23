@@ -29,7 +29,7 @@ of peaks shows its snow line from the city in raster and path traced. Thin snow 
 
 **A fall off a face.** The generator emits falls where rivers cross hard bands or drop off a hanging valley's lip
 (`get_waterfalls(min_area, min_height)`, fall lips, notches, plunge pools, gorges). PhysXWaterfalls3D
-(modules/godot_physx/water/physx_waterfalls_3d.h) draws contact falls (sheet on the rock, self-aeration, Chanson
+(modules/water/physx_waterfalls_3d.h) draws contact falls (sheet on the rock, self-aeration, Chanson
 1993) and free falls (jet break-up after L_b = 6 q^0.32, Horeni 1956, then a column of clumps), with spray, mist that
 wets the rock, the roar, wind drift, and the WorldWater contract. The landscape bench `--hanging` builds a lake in a
 side bowl over a glacial trough that drops 316 m free off the lip, on three guides. Flow is per month
@@ -780,3 +780,34 @@ sourced ones against their ranges (PASS/FAIL per value).
 | fall walk: foot where the last 20 m average under 19 degrees, drop at least 0.7 of the run | | | none | a geomorphic waterfall definition (gradient threshold) would replace both |
 
 The far trees' tiers, fades and ranges are rendering choices, not physical values.
+
+
+## The cone chain east of River0 in the valley (22 Dec, plain bug, fixed)
+
+Five or six conical mounds 15 to 20 m tall at about x -100..60, z -100..-20, drawn as terraced cones. Present with
+`--tiles=0` and on main, so the base relief makes them, not the rivers or the erosion tiles.
+
+**Cause.** Each is one node of the 16 m grid standing about 14 m over its side neighbours, on a diagonal line
+(the D8 receivers run diagonally there). The nodes drain nothing (256 m², one cell), carry soil and 17 to 43 m of
+sediment, no rock. They sit where uplift balances hillslope diffusion on the explicit 5-point stencil: a lone node
+of height Δ over its four neighbours loses 4 k_d Δ / dx² a year, so it stands at Δ = U dx² / (4 k_d) = 0.0023 x 256 /
+0.04 ≈ 14.7 m (bench uplift about 2.3 mm/yr there, k_d 0.01 m²/yr, Culling 1960; Roering et al. 1999 for the
+critical slope), held only by the talus limit along the receiver, tan(critical_slope) x dx = 13.4 m. A feature one
+cell wide is below what the grid can sample (Shannon: two samples a wavelength), so neither the solver nor the cubic
+reconstruction can give it a shape: the reconstruction draws a cone at about 48 degrees, and Landscape3D's cliff
+relief (ledges on faces past about 50 degrees, gated by slope alone) draws its terraces.
+
+**Fix.** `TerrainGenerator3D.knob_limit` (on): after the solve, a node of soft ground (hardness under 0.5) over three
+or four of its side neighbours by more than tan(critical_slope) x dx / 2 is held at that height over the highest of
+them: the most a hill two cells wide can stand at the critical slope. Knobs beside a channel (any 8-neighbour at
+`strata_channel_area` or more) are the river's own form and stay; hard rock keeps its stacks and walls; crests
+longer than one cell (walls, a lake's rim) are not knobs. `get_last_spikes_capped()`.
+
+Valley bench: 12 nodes lowered on the 4 km map, 4 in the chain (42 to 37.8 m and the like), 3 near (-270, 100), 5
+by the big fall's gorge (up to 10 m, the fall's height 329 to 328 m). Lakes (450 / 89 / 60 m), 20 rivers and 7 falls
+unchanged. Over the mounds the steepest face goes 48 to 43 degrees and the share of ground over 40 degrees 8.6 to
+0.9 %. Bench flags `--height-probe=x0,z0,w,d,step,path` (raw heights, drainage, sediment, geology) and
+`--gen-set=prop:value,...` (`knob_limit:false` for the before).
+
+Left: cliff relief draws ledges on any face past about 50 degrees, soil or rock; gating it by exposed rock
+(rock_exposure) would keep ledges off steep soil anywhere else.

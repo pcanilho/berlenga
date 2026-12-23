@@ -19,6 +19,7 @@
 #include "register_types.h"
 
 #include "terrain_material_3d.h"
+#include "terrain_marking.h"
 
 #include "core/config/project_settings.h"
 #include "core/object/class_db.h"
@@ -29,6 +30,7 @@ void initialize_terrain_material_module(ModuleInitializationLevel p_level) {
 	}
 	GDREGISTER_CLASS(TerrainMaterialLayer);
 	GDREGISTER_CLASS(TerrainMaterial3D);
+	GDREGISTER_CLASS(TerrainMarking);
 	// The generator's geology globals, declared so the material compiles before a TerrainGenerator3D publishes them
 	// (rect width 0 = no geology: the material falls back to slope and height rules).
 	const struct {
@@ -112,7 +114,7 @@ void initialize_terrain_material_module(ModuleInitializationLevel p_level) {
 		{ "terrain_climate_map", "sampler2D" },
 		{ "terrain_climate_rect", "vec4" },
 		{ "weather_climate", "vec4" },
-		// The ground's virtual texture (Landscape3D's TerrainVirtualTexture publishes it): seven page atlases, the
+		// The ground's virtual texture (Landscape3D's TerrainVirtualTexture publishes it): eight page atlases, the
 		// clipmap's indirection and its levels' windows, the side pages' hash table; params w 0 = none (the blend per
 		// pixel).
 		{ "terrain_vt_atlas0", "sampler2D" },
@@ -122,6 +124,7 @@ void initialize_terrain_material_module(ModuleInitializationLevel p_level) {
 		{ "terrain_vt_atlas4", "sampler2D" },
 		{ "terrain_vt_atlas5", "sampler2D" },
 		{ "terrain_vt_atlas6", "sampler2D" },
+		{ "terrain_vt_atlas7", "sampler2D" }, // the layer blend's relief (TerrainVirtualTexture::RELIEF_ATLAS)
 		{ "terrain_vt_side_hash", "sampler2D" },
 		{ "terrain_vt_indirection", "sampler2D" },
 		{ "terrain_vt_levels", "sampler2D" },

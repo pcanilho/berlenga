@@ -31,6 +31,7 @@
 #include "godot_physx_server_3d.h"
 
 #include "godot_physx_conversions.h"
+#include "godot_physx_cpu_cores.h"
 #include "godot_physx_project_settings.h"
 #include "joints/godot_physx_joint_3d.h"
 #include "objects/godot_physx_area_3d.h"
@@ -1566,6 +1567,12 @@ void GodotPhysXServer3D::init() {
 	uint32_t worker_threads;
 	if (GodotPhysXProjectSettings::cpu_worker_threads > 0) {
 		worker_threads = (uint32_t)GodotPhysXProjectSettings::cpu_worker_threads;
+	} else if (const int fast_cores = godot_physx_performance_core_count(); fast_cores > 0) {
+		// Phones (the count is only known there): one worker per fast core, less one
+		// for the main thread, capped at 4 since the main and render threads want
+		// the same cores. At least 2, so a 2 + 4 core phone still spreads a step.
+		// See godot_physx_cpu_cores.h and docs/ideas/physx-mobile.md.
+		worker_threads = (uint32_t)CLAMP(fast_cores - 1, 2, 4);
 	} else {
 		worker_threads = px_cuda
 				? (uint32_t)CLAMP(cpu_count / 4, 2, 4)
@@ -1626,10 +1633,12 @@ void GodotPhysXServer3D::finish() {
 	}
 	GodotPhysXSpace3D::flush_material_releases(); // (bodies freed since the last step)
 	GodotPhysXCookCache::clear(); // its meshes go before the SDK
+#ifdef GODOT_PHYSX_GPU // The class is only declared where PhysX supports CUDA (not on Apple).
 	if (px_cuda) {
 		px_cuda->release();
 		px_cuda = nullptr;
 	}
+#endif
 	if (px_dispatcher) {
 		px_dispatcher->release();
 		px_dispatcher = nullptr;
