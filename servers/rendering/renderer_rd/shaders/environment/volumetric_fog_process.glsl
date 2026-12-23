@@ -224,6 +224,11 @@ layout(set = 0, binding = 15, std140) uniform Params {
 	bool ground_ambient;
 	float pixel_reach; // light every froxel this close (per-pixel fog volumes need light where the froxels hold none)
 
+	float sky_radiance_scale; // the sky map's texels to radiance: 2 on Mobile, whose map holds half
+	float pad0;
+	float pad1;
+	float pad2;
+
 	mat3x4 cam_rotation;
 	mat4 to_prev_view;
 
@@ -520,6 +525,8 @@ void main() {
 #endif //USE_RADIANCE_OCTMAP_ARRAY
 					isotropic = 0.5 * (isotropic + lower);
 				}
+				isotropic *= params.sky_radiance_scale;
+				anisotropic *= params.sky_radiance_scale;
 			}
 
 			total_light += mix(params.ambient_color, mix(isotropic, anisotropic, abs(params.phase_g)), params.sky_contribution) * params.ambient_inject;

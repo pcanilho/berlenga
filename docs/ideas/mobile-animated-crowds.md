@@ -306,4 +306,9 @@ times as relative):
 At 256 figures the crowd takes a little more GPU time than the skeletons; it pulls ahead at 1,024. The render CPU column leaves out the
 skeletons' main-thread updates, the frame column holds them.
 
+`docs/bench/crowds/states.tscn` (23 Dec, in the precheck) puts 25 changes through a crowd on screen (clip, blend, rate, count,
+materials, eight-weight meshes, lamp shadows and others) and compares each with skeletons or a fresh crowd, on all three
+renderers. It found eight-weight crowds invisible on Forward+ and Mobile (the vertex layout counted four weights) and
+lamps' shadows standing still on Compatibility (the bones were written without telling the lights).
+
 Phone timing (the issue's 500-1,000 figures at 60 fps on a mid-range phone) waits for a device run.

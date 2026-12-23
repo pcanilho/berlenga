@@ -55,7 +55,8 @@ renderers cull, band and fade a record identically:
   them. A lamp's map is now measured
   from an eye held until the camera has gone 2 m, as the sun's kept layers are, and drawn again when a MultiMesh of its
   comes into range, leaves it or has the range's edge among its records: of a plant's near, far and hull forms only the
-  one in range casts. Its moving casters, drawn again each frame, go by the camera.
+  one in range casts. Its moving casters, drawn again each frame, go by the camera. A dual paraboloid
+  omni light and an area light make no cull view, so they draw every record of every form, as they always have.
 - Bands need `drawIndirectFirstInstance` (new `RD::SUPPORTS_DRAW_INDIRECT_FIRST_INSTANCE`: Vulkan feature, Metal
   always, D3D12 off): without it every record takes the instance's LOD. WebGPU's survey of Android browsers: 100% on
   Arm, Apple, Imagination, Samsung and Adreno 6xx and later, 0% on Adreno 5xx.

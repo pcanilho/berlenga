@@ -1326,10 +1326,12 @@ void Fog::volumetric_fog_update(const VolumetricFogSettings &p_settings, const P
 	params.use_temporal_reprojection = RendererSceneRenderRD::get_singleton()->environment_get_volumetric_fog_temporal_reprojection(p_settings.env);
 	params.temporal_blend = RendererSceneRenderRD::get_singleton()->environment_get_volumetric_fog_temporal_reprojection_amount(p_settings.env);
 
+	params.sky_radiance_scale = 1.0f;
 	if (sky_rid.is_valid()) {
 		float uv_border_size = p_settings.sky->sky_get_uv_border_size(sky_rid);
 		params.sky_border_size[0] = uv_border_size;
 		params.sky_border_size[1] = 1.0f - uv_border_size * 2.0f;
+		params.sky_radiance_scale = p_settings.sky->sky_get_radiance_scale(sky_rid);
 	}
 
 	{

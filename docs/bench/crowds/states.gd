@@ -1,0 +1,426 @@
+extends "main.gd"
+# What a script does to an animated MultiMesh while it is on screen (docs/ideas/mobile-animated-crowds.md): each case
+# changes a crowd that has been drawn, and its picture is compared with the end state built from the start (or with
+# Skeleton3D figures). One launch, every case.
+#
+# godot --path docs/bench/crowds --rendering-driver vulkan --rendering-method mobile --fixed-fps 30 states.tscn -- [options]
+#   --cases=a,b        only these (default: all)
+#   --out=DIR          save each case's two pictures there
+# Prints CROWD_STATE case=... psnr=... PASS/FAIL (45 dB between crowds, 38 dB against skeletons).
+
+const CASES := ["shrink", "grow", "empty", "unset", "rebake", "reload", "duplicate", "custom_box", "visible", "hidden_one",
+		"move", "colors", "overlay", "cutout", "world_vertex", "second_view", "held", "pingpong", "backward", "speed_change",
+		"swap_mesh", "omni", "spot", "far_time", "eight_weights"]
+const AGAINST_SKELETONS := ["held", "pingpong", "backward", "omni", "spot", "eight_weights"]
+const T := 0.4
+
+var trail_mesh: ArrayMesh
+var plain_mesh: ArrayMesh
+var bake: BakedBoneAnimation
+var world: Node3D
+var playing: MultiMesh # Its clock when its picture was taken is the skeletons' pose.
+var lamp_time := 0.0
+
+func _ready() -> void:
+	var cases := PackedStringArray(CASES)
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--cases="): cases = a.substr(8).split(",")
+		elif a.begins_with("--out="): out = a.substr(6)
+	grid = 3
+	library = _clips()
+	_scene()
+	trail_mesh = _with_material(_figure_mesh(), true)
+	plain_mesh = _with_material(_figure_mesh(), false)
+	bake = _bake(trail_mesh)
+	for c in cases:
+		var pictures: Array[Image] = []
+		for reference in [false, true]:
+			world = Node3D.new()
+			add_child(world)
+			players.clear()
+			await call("_case_" + c, reference)
+			await _frames(4)
+			await RenderingServer.frame_post_draw
+			if playing:
+				lamp_time = playing.animation_time
+				playing = null
+			var img := get_viewport().get_texture().get_image()
+			img.convert(Image.FORMAT_RGB8)
+			pictures.append(img)
+			if not out.is_empty():
+				img.save_png("%s/%s_%s.png" % [out, c, "ref" if reference else "crowd"])
+			world.queue_free()
+			await _frames(3)
+		var p := _psnr(pictures[0], pictures[1])
+		print("CROWD_STATE case=%s psnr=%.2f %s" % [c, p, "PASS" if p >= (38.0 if c in AGAINST_SKELETONS else 45.0) else "FAIL"])
+	print("CROWD_STATES done")
+	get_tree().quit()
+
+func _process(_delta: float) -> void:
+	pass
+
+func _frames(count: int) -> void:
+	for i in count:
+		await get_tree().process_frame
+
+func _psnr(a: Image, b: Image) -> float:
+	var m := a.compute_image_metrics(b, false)
+	return minf(m["peak_snr"], 99.0) if m["root_mean_squared"] > 0.0 else 99.0
+
+func _scene() -> void:
+	var env := Environment.new()
+	env.background_mode = Environment.BG_COLOR
+	env.background_color = Color(0.55, 0.68, 0.85)
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color(0.45, 0.5, 0.6)
+	var we := WorldEnvironment.new()
+	we.environment = env
+	add_child(we)
+	var sun := DirectionalLight3D.new()
+	sun.name = "Sun"
+	sun.rotation_degrees = Vector3(-50, 30, 0)
+	sun.shadow_enabled = true
+	add_child(sun)
+	var ground := MeshInstance3D.new()
+	var pm := PlaneMesh.new()
+	pm.size = Vector2(60, 60)
+	ground.mesh = pm
+	add_child(ground)
+	var cam := Camera3D.new()
+	cam.position = Vector3(0, 2.6, 3.4)
+	cam.rotation_degrees = Vector3(-20, 0, 0)
+	add_child(cam)
+
+func _with_material(mesh: ArrayMesh, trails: bool) -> ArrayMesh:
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.75, 0.55, 0.4)
+	mat.vertex_color_use_as_albedo = trails
+	mat.use_particle_trails = trails
+	mesh.surface_set_material(0, mat)
+	return mesh
+
+# count figures, frozen at T unless playing.
+func _crowd(count: int, animation := bake, mesh: Mesh = trail_mesh, playing := false) -> MultiMesh:
+	var m := MultiMesh.new()
+	m.mesh = mesh
+	m.baked_animation = animation
+	_fill(m, 0, count)
+	if not playing:
+		_freeze(m, T)
+	return m
+
+func _fill(m: MultiMesh, from: int, count: int) -> void:
+	m.set_animated_instance_count(count)
+	for i in range(from, count):
+		m.set_animated_instance(i, _placement(i), i % m.baked_animation.get_clip_count(), _offset_of(i))
+
+func _freeze(m: MultiMesh, t: float) -> void:
+	m.animation_speed = 0.0
+	m.animation_time = t
+
+func _show(m: MultiMesh) -> MultiMeshInstance3D:
+	var mi := MultiMeshInstance3D.new()
+	mi.multimesh = m
+	world.add_child(mi)
+	return mi
+
+func _skeletons(names: Array, lib: AnimationLibrary, mesh: Mesh, speed := 0.0, t := T) -> void:
+	for i in grid * grid:
+		var rig := _rig(mesh)
+		var ap: AnimationPlayer = rig.get_node("AnimationPlayer")
+		ap.remove_animation_library("")
+		ap.add_animation_library("", lib)
+		rig.transform = _placement(i)
+		world.add_child(rig)
+		var clip: String = names[i % names.size()]
+		ap.play(clip)
+		if speed == 0.0:
+			var a := lib.get_animation(clip)
+			var at := t + _offset_of(i)
+			if a.loop_mode == Animation.LOOP_NONE:
+				at = clampf(at, 0.0, a.length)
+			elif a.loop_mode == Animation.LOOP_PINGPONG:
+				at = pingpong(at, a.length)
+			else:
+				at = fposmod(at, a.length)
+			ap.seek(at, true)
+			ap.pause()
+		else:
+			ap.seek(_offset_of(i), true)
+
+func _case_shrink(reference: bool) -> void:
+	var m := _crowd(4 if reference else 9)
+	_show(m)
+	if not reference:
+		await _frames(4)
+		m.set_animated_instance_count(4)
+
+func _case_grow(reference: bool) -> void:
+	var m := _crowd(9 if reference else 2)
+	_show(m)
+	if not reference:
+		await _frames(4)
+		_fill(m, 2, 9)
+
+func _case_empty(reference: bool) -> void:
+	if reference:
+		return
+	var m := _crowd(9)
+	_show(m)
+	await _frames(4)
+	m.set_animated_instance_count(0)
+
+func _case_unset(reference: bool) -> void:
+	var m := _crowd(9)
+	_show(m)
+	if not reference:
+		await _frames(4)
+		m.baked_animation = null
+		await _frames(4)
+		m.baked_animation = bake
+		_freeze(m, T)
+
+func _case_rebake(reference: bool) -> void:
+	# Baked again in place, with the clips in another order, as a reimport does.
+	var b: BakedBoneAnimation = bake.duplicate()
+	var rig := _rig(trail_mesh)
+	world.add_child(rig)
+	rig.visible = false
+	var order := PackedStringArray(["idle", "walk"])
+	if reference:
+		b.bake(rig.get_node("Skeleton3D/Mesh"), rig.get_node("AnimationPlayer"), order, 30.0)
+	var m := _crowd(9, b)
+	for i in 9:
+		m.set_animated_instance(i, _placement(i), i % 2, _offset_of(i))
+	_show(m)
+	if not reference:
+		await _frames(4)
+		b.bake(rig.get_node("Skeleton3D/Mesh"), rig.get_node("AnimationPlayer"), order, 30.0)
+
+func _case_reload(reference: bool) -> void:
+	var m := _crowd(9)
+	if not reference:
+		var path := "user://crowd_state.res"
+		ResourceSaver.save(m, path)
+		m = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
+		_freeze(m, T)
+	_show(m)
+
+func _case_duplicate(reference: bool) -> void:
+	var m := _crowd(9)
+	if not reference:
+		m = m.duplicate()
+		_freeze(m, T)
+	_show(m)
+
+func _case_custom_box(reference: bool) -> void:
+	# A custom box taken off again: the crowd is back to its own.
+	var m := _crowd(9)
+	_show(m)
+	if not reference:
+		await _frames(3)
+		m.custom_aabb = AABB(Vector3(500, 0, 0), Vector3.ONE)
+		await _frames(3)
+		m.custom_aabb = AABB()
+
+func _case_visible(reference: bool) -> void:
+	var m := _crowd(5 if reference else 9)
+	_show(m)
+	if not reference:
+		await _frames(3)
+		m.visible_instance_count = 5 * bake.bone_count
+
+func _case_hidden_one(reference: bool) -> void:
+	# A placement of zero hides one figure (handed over to a live skeleton).
+	var m := _crowd(9)
+	if reference:
+		m = _crowd(8)
+		for i in range(4, 8):
+			m.set_animated_instance(i, _placement(i + 1), (i + 1) % 3, _offset_of(i + 1))
+	_show(m)
+	if not reference:
+		await _frames(3)
+		m.set_animated_instance_transform(4, Transform3D(Basis.from_scale(Vector3.ZERO), Vector3()))
+
+func _case_move(reference: bool) -> void:
+	# From behind the camera into view: the bounds must follow.
+	var m := _crowd(9)
+	_show(m)
+	if not reference:
+		for i in 9:
+			m.set_animated_instance_transform(i, _placement(i).translated(Vector3(0, 0, 40)))
+		await _frames(4)
+		for i in 9:
+			m.set_animated_instance_transform(i, _placement(i))
+
+func _case_colors(reference: bool) -> void:
+	var m := _crowd(9)
+	_show(m)
+	if not reference:
+		await _frames(3)
+	for i in 9:
+		m.set_animated_instance_color(i, Color.from_hsv(i / 9.0, 0.8, 1.0))
+
+func _case_overlay(reference: bool) -> void:
+	# An overlay with the trail switch on, against a second crowd drawn with it.
+	var overlay := StandardMaterial3D.new()
+	overlay.use_particle_trails = true
+	overlay.albedo_color = Color(1, 0, 0, 0.5)
+	overlay.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	overlay.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	var mi := _show(_crowd(9))
+	if reference:
+		var second := _show(_crowd(9))
+		second.material_override = overlay
+		second.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	else:
+		mi.material_overlay = overlay
+
+func _case_cutout(reference: bool) -> void:
+	# Alpha scissor, whose shadow and depth passes run the material's own shader, against opaque.
+	var mi := _show(_crowd(9))
+	var mat := StandardMaterial3D.new()
+	mat.use_particle_trails = true
+	mat.albedo_color = Color(0.75, 0.55, 0.4)
+	if not reference:
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
+	mi.material_override = mat
+
+func _case_world_vertex(reference: bool) -> void:
+	# vertex() in world space comes after the bones: a step up of 0.3 m.
+	var s := Shader.new()
+	s.code = "shader_type spatial; render_mode world_vertex_coords, particle_trails; void vertex() { VERTEX.y += %s; } void fragment() { ALBEDO = vec3(0.8, 0.4, 0.1); }" % ("0.0" if reference else "0.3")
+	var mat := ShaderMaterial.new()
+	mat.shader = s
+	var m := _crowd(9)
+	if reference:
+		for i in 9:
+			m.set_animated_instance_transform(i, _placement(i).translated(Vector3(0, 0.3, 0)))
+	_show(m).material_override = mat
+
+func _case_second_view(reference: bool) -> void:
+	# A second camera that sees none of the crowd must not take it from the first.
+	_show(_crowd(9))
+	if not reference:
+		var vp := SubViewport.new()
+		vp.size = Vector2i(64, 64)
+		vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+		var cam := Camera3D.new()
+		cam.position = Vector3(0, 1, 8)
+		cam.rotation_degrees = Vector3(0, 180, 0)
+		vp.add_child(cam)
+		world.add_child(vp)
+		await _frames(3)
+
+# The clips with another loop mode, baked and on skeletons.
+func _other_loop(mode_: Animation.LoopMode) -> AnimationLibrary:
+	var lib := _clips()
+	for name in CLIPS:
+		lib.get_animation(name).loop_mode = mode_
+	return lib
+
+func _bake_library(lib: AnimationLibrary, mesh: Mesh = trail_mesh) -> BakedBoneAnimation:
+	var kept := library
+	library = lib
+	var b := _bake(mesh)
+	library = kept
+	return b
+
+func _case_held(reference: bool) -> void:
+	var lib := _other_loop(Animation.LOOP_NONE)
+	if reference:
+		_skeletons(CLIPS, lib, plain_mesh)
+	else:
+		_show(_crowd(9, _bake_library(lib)))
+
+func _case_pingpong(reference: bool) -> void:
+	var lib := _other_loop(Animation.LOOP_PINGPONG)
+	if reference:
+		_skeletons(CLIPS, lib, plain_mesh, 0.0, 1.3)
+	else:
+		var m := _crowd(9, _bake_library(lib))
+		_freeze(m, 1.3)
+		_show(m)
+
+func _case_backward(reference: bool) -> void:
+	# A clock below zero wraps as one above it does.
+	if reference:
+		_skeletons(CLIPS, library, plain_mesh, 0.0, -3.3)
+	else:
+		var m := _crowd(9)
+		_freeze(m, -3.3)
+		_show(m)
+
+func _case_speed_change(reference: bool) -> void:
+	var m := _crowd(9)
+	_show(m)
+	if not reference:
+		m.animation_speed = 2.0
+		await _frames(5)
+		_freeze(m, T)
+
+func _case_swap_mesh(reference: bool) -> void:
+	var thin := _with_material(_figure_mesh(), true)
+	(thin.surface_get_material(0) as StandardMaterial3D).albedo_color = Color(0.2, 0.6, 0.3)
+	var m := _crowd(9, bake, thin if reference else trail_mesh)
+	_show(m)
+	if not reference:
+		await _frames(3)
+		m.mesh = thin
+
+func _case_far_time(reference: bool) -> void:
+	# Ten hours in: 36,000 s is a whole number of the clips' common cycle (48 s), so the picture is that at T.
+	var m := _crowd(9)
+	if not reference:
+		_freeze(m, 36000.0 + T)
+	_show(m)
+
+# Playing figures under a lamp: past the frames after which a renderer may keep the shadow of what stands still.
+func _lamp(reference: bool, lamp: Light3D) -> void:
+	get_node("Sun").visible = false
+	lamp.position = Vector3(1.0, 4.0, 1.0)
+	lamp.shadow_enabled = true
+	lamp.light_energy = 6.0
+	world.add_child(lamp)
+	if reference:
+		_skeletons(CLIPS, library, plain_mesh, 0.0, lamp_time)
+	else:
+		var m := _crowd(9, bake, trail_mesh, true)
+		_show(m)
+		playing = m
+		await _frames(120)
+	world.tree_exited.connect(func(): get_node("Sun").visible = true)
+
+func _case_omni(reference: bool) -> void:
+	var lamp := OmniLight3D.new()
+	lamp.omni_range = 14.0
+	await _lamp(reference, lamp)
+
+func _case_spot(reference: bool) -> void:
+	var lamp := SpotLight3D.new()
+	lamp.spot_range = 14.0
+	lamp.spot_angle = 60.0
+	lamp.rotation_degrees = Vector3(-60, 20, 0)
+	await _lamp(reference, lamp)
+
+# The same figure with eight weights a vertex, the last four zero.
+func _case_eight_weights(reference: bool) -> void:
+	var arrays := plain_mesh.surface_get_arrays(0)
+	var bones: PackedInt32Array = arrays[Mesh.ARRAY_BONES]
+	var weights: PackedFloat32Array = arrays[Mesh.ARRAY_WEIGHTS]
+	var bones8 := PackedInt32Array()
+	var weights8 := PackedFloat32Array()
+	for v in bones.size() / 4:
+		bones8.append_array(bones.slice(v * 4, v * 4 + 4))
+		bones8.append_array(PackedInt32Array([0, 0, 0, 0]))
+		weights8.append_array(weights.slice(v * 4, v * 4 + 4))
+		weights8.append_array(PackedFloat32Array([0, 0, 0, 0]))
+	arrays[Mesh.ARRAY_BONES] = bones8
+	arrays[Mesh.ARRAY_WEIGHTS] = weights8
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays, [], {}, Mesh.ARRAY_FLAG_USE_8_BONE_WEIGHTS)
+	_with_material(mesh, not reference)
+	if reference:
+		_skeletons(CLIPS, library, plain_mesh)
+	else:
+		_show(_crowd(9, bake, mesh))
