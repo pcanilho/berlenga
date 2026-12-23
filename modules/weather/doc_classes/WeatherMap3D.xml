@@ -1393,7 +1393,7 @@
 		<method name="snap_to_settings">
 			<return type="void" />
 			<description>
-				Jumps the eased weather to the settings at once, without a transition (for example when a scene loads).
+				Jumps the eased weather to the settings at once, without a transition (for example when a scene loads). The [member ground_mist] jumps with it, to what the settings hold once it has formed.
 			</description>
 		</method>
 		<method name="snow_roughness" qualifiers="static">

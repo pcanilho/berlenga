@@ -4,7 +4,8 @@ extends Node3D
 # crest (north). Needs an engine built with flow_sdk= and the Flow libraries beside it.
 #
 # godot --path docs/bench/mist -- [options]
-#   --test           run the checks, print PASS/FAIL, quit (MIST_RESULT)
+#   --test           run the checks, print PASS/FAIL, quit (MIST_RESULT); with --headless only the mist's level and
+#                    the species' data, no fluid (the Precheck's part)
 #   --mist[=off]     dawn view across the hollow, a walker crossing the mist
 #   --pollen         close view of a walker brushing flowering cocksfoot and timothy
 #   --out=path.png   save the view after --frames drawn frames (default 480; Flow steps once a frame)
@@ -288,12 +289,14 @@ func _checks() -> void:
 	wm.wind_speed = 0.5
 	wm.cloud_cover = 0.05
 	wm.temperature = 8.0
+	wm.sun_light = NodePath("../Sun")
 	add_child(wm)
-	wm.snap_to_settings()
 	mist.weather_map = NodePath("../Weather")
 	_sun_at(3.0, 200.0)
+	wm.snap_to_settings()
 	var dawn := mist.weather_mist_level()
 	_sun_at(30.0, 200.0)
+	wm.snap_to_settings()
 	var day := mist.weather_mist_level()
 	_sun_at(3.0, 200.0)
 	wm.wind_speed = 6.0
@@ -304,11 +307,24 @@ func _checks() -> void:
 	wm.snap_to_settings()
 	var dry := mist.weather_mist_level()
 	_check("mist: forms at dawn in humid calm air, gone with the sun up, wind or dry air", dawn > 0.6 and day < 0.05 and windy < 0.05 and dry < 0.05, [dawn, day, windy, dry])
+	# The weather's own ground mist off: the level comes from the same air through the weather contract.
+	wm.ground_mist = false
+	wm.humidity = 0.98
+	wm.snap_to_settings()
+	var own_dawn := mist.weather_mist_level()
+	_sun_at(30.0, 200.0)
+	var own_day := mist.weather_mist_level()
+	_sun_at(3.0, 200.0)
+	_check("mist: the same dawn with the weather's ground mist off", absf(own_dawn - dawn) < 0.1 and own_day < 0.05, [own_dawn, own_day])
 	mist.weather_map = NodePath("")
 	wm.queue_free()
 
 	if not flow_ok:
 		_check("without Flow the nodes stay inert", mist.get_flow() == null, mist.get_flow())
+		_finish()
+		return
+	if DisplayServer.get_name() == "headless":
+		print("the fluid's checks need a renderer: not run headless")
 		_finish()
 		return
 	var flow: Node = mist.get_flow()

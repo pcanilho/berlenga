@@ -50,9 +50,18 @@ float WeatherMap3D::_ground_mist_target() const {
 	return humid * calm * clear * dark;
 }
 
-// It forms over about an hour and goes in about 45 minutes, sooner in a wind.
+// It forms over about an hour and goes in about 45 minutes, sooner in a wind. Weather that jumps to its settings (a scene
+// that loads at dawn, snap_to_settings) has had its night already: the mist jumps with it, to what those settings hold.
 void WeatherMap3D::_update_ground_mist(float p_dt_h) {
-	if (!ground_mist || p_dt_h <= 0.0f) {
+	if (!ground_mist) {
+		return;
+	}
+	if (ground_mist_snap_serial != snap_serial) {
+		ground_mist_snap_serial = snap_serial;
+		ground_mist_amount = _ground_mist_target();
+		return;
+	}
+	if (p_dt_h <= 0.0f) {
 		return;
 	}
 	const float target = _ground_mist_target();
