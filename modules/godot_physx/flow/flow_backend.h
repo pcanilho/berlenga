@@ -96,6 +96,8 @@ struct Settings {
 	bool combustion = true;
 	// Copy temperature and smoke back to the CPU this step.
 	bool readback = false;
+	// Write the NanoVDB copy of the fields that readback reads. The renderers read the block textures themselves.
+	bool export_fields = false;
 
 	// Flow's renderer. The colormap maps temperature (0..temperature_range)
 	// to linear RGB; opacity comes from smoke. Light direction points toward
@@ -161,7 +163,7 @@ void grid_render_rd_finish(Grid *p_grid);
 uint32_t grid_active_blocks(Grid *p_grid);
 // The box round the grid's allocated blocks (meters), from the last step; false when it has none. Render thread.
 bool grid_block_bounds(Grid *p_grid, float r_min[3], float r_max[3]);
-bool grid_rd_stats(Grid *p_grid, int &r_pipelines, int &r_pipeline_failures, int &r_passes, int &r_buffers, int &r_textures, uint64_t &r_bytes, uint64_t &r_frame, uint64_t &r_completed);
+bool grid_rd_stats(Grid *p_grid, int &r_pipelines, int &r_pipeline_failures, int &r_passes, int &r_buffers, int &r_textures, uint64_t &r_bytes, uint64_t &r_traffic, uint64_t &r_frame, uint64_t &r_completed);
 void grid_destroy(Grid *p_grid);
 // One simulation step. Emitter order must stay stable between steps (Flow
 // tracks each emitter's previous transform by index, for motion blur and

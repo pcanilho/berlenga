@@ -82,6 +82,9 @@ struct Stats {
 	int buffers = 0;
 	int textures = 0;
 	uint64_t bytes = 0; // the buffers' and textures' memory, as asked for (the driver may pad it)
+	// Bytes the compute passes moved since the grid was made, at the least: each thread touches one
+	// texel of every texture and one element of every buffer bound to its pass. Caches hide the filtering's neighbours; ray marches read more.
+	uint64_t traffic_bytes = 0;
 	uint64_t current_frame = 0;
 	uint64_t last_completed_frame = 0;
 };
