@@ -826,6 +826,7 @@ void RendererSceneCull::instance_set_base(RID p_instance, RID p_base) {
 				geom->geometry_instance->set_layer_mask(instance->layer_mask);
 				geom->geometry_instance->set_pivot_data(instance->sorting_offset, instance->use_aabb_center);
 				geom->geometry_instance->set_lod_bias(instance->lod_bias);
+				geom->geometry_instance->set_lod_record_scale(instance->lod_record_scale);
 				geom->geometry_instance->set_motion_bound(instance->vertex_motion_bound);
 				geom->geometry_instance->set_transparency(instance->transparency);
 				geom->geometry_instance->set_use_baked_light(instance->baked_light);
@@ -999,6 +1000,7 @@ void RendererSceneCull::_instance_update_parts(Instance *p_instance) {
 			instance_set_visibility_parent(part, p_instance->visibility_parent->self);
 		}
 		instance_geometry_set_lod_bias(part, p_instance->lod_bias);
+		instance_geometry_set_lod_record_scale(part, p_instance->lod_record_scale);
 		if (p_instance->transmittance_shadow_density > 0.0f) {
 			instance_geometry_set_transmittance_shadow_density(part, p_instance->transmittance_shadow_density);
 		}
@@ -2060,6 +2062,22 @@ void RendererSceneCull::instance_geometry_set_lod_bias(RID p_instance, float p_l
 		InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(instance->base_data);
 		ERR_FAIL_NULL(geom->geometry_instance);
 		geom->geometry_instance->set_lod_bias(p_lod_bias);
+	}
+}
+
+void RendererSceneCull::instance_geometry_set_lod_record_scale(RID p_instance, float p_scale) {
+	Instance *instance = instance_owner.get_or_null(p_instance);
+	ERR_FAIL_NULL(instance);
+	for (const RID &part : instance->part_instances) { // Mesh parts hang under the same records.
+		instance_geometry_set_lod_record_scale(part, p_scale);
+	}
+
+	instance->lod_record_scale = p_scale;
+
+	if ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK && instance->base_data) {
+		InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(instance->base_data);
+		ERR_FAIL_NULL(geom->geometry_instance);
+		geom->geometry_instance->set_lod_record_scale(p_scale);
 	}
 }
 

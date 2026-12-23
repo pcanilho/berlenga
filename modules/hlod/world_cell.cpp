@@ -178,7 +178,9 @@ void WorldCell::add_actor(Node3D *p_actor, const Transform3D &p_to_local, Node *
 			ff[F_BEGIN_MARGIN] = gi->get_visibility_range_begin_margin();
 			ff[F_END_MARGIN] = gi->get_visibility_range_end_margin();
 			ff[F_TRANSPARENCY] = gi->get_transparency();
-			ff[F_LOD_BIAS] = gi->get_lod_bias();
+			// The baked cell keeps one factor for both.
+			const MultiMeshInstance3D *lod_mmi = Object::cast_to<MultiMeshInstance3D>(gi);
+			ff[F_LOD_BIAS] = gi->get_lod_bias() * (lod_mmi ? lod_mmi->get_lod_record_scale() : 1.0f);
 			ff[F_CULL_MARGIN] = gi->get_extra_cull_margin();
 			ff[F_SORTING_OFFSET] = gi->get_sorting_offset();
 			const int idx = inst_xforms.size();

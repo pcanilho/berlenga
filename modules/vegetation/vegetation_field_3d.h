@@ -537,7 +537,7 @@ private:
 			uint32_t slot = UINT32_MAX; // first record of its range in the block's MultiMesh, UINT32_MAX: none
 			uint32_t cap = 0; // records the range holds (more than xforms: room for the tile's next, larger commit)
 			MultiMeshInstance3D *overflow = nullptr; // its own cell until the block is rebuilt with it
-			// Made once (_draw_block_prepare()): its records in multimesh_set_buffer()'s layout, its box, its lod_bias.
+			// Made once (_draw_block_prepare()): its records in multimesh_set_buffer()'s layout, its box, its largest scale.
 			Vector<float> packed;
 			AABB box;
 			real_t bias = 0.0;
@@ -979,7 +979,7 @@ private:
 	bool has_near_swap = false; // Some cells swap to near meshes (their margins follow path tracing).
 	void _set_swap_margins(bool p_traced);
 	void _lazy_near_update(const Vector3 &p_camera);
-	static real_t _lod_scale(const LocalVector<Transform3D> &p_xforms); // A plant cell's lod_bias: its biggest plant's scale.
+	static real_t _lod_scale(const LocalVector<Transform3D> &p_xforms); // A plant cell's lod_record_scale: its biggest plant's scale.
 	static int64_t _mesh_triangles(const Ref<Mesh> &p_mesh);
 	// Species whose mesh has more triangles than this are drawn in cells of HEAVY_CELL metres near the camera, so
 	// each cell picks its own mesh LOD, coarser with the tile's distance (_heavy_cell(); _commit_species()).

@@ -643,7 +643,7 @@ still gets few draws. A block is rebuilt as a new MultiMesh when its tiles chang
 another's previous transform for one frame's motion vectors). Kept in cells: species that swap near and far forms
 (below), near meshes on demand (built by the far cell's centre), crown hulls, heavy meshes (a cell picks their LOD by
 its nearest point), and everything under the path tracer, whose merged BLASes are sized by the cells (switching path
-tracing recommits the tiles). Blocks only while `rendering/gpu_driven/multimesh_culling`, `multimesh_lod` and
+tracing recommits the tiles). (Swap, on-demand, hull and heavy species joined the blocks on 23 Dec: docs/ideas/tree-draw-blocks.md.) Blocks only while `rendering/gpu_driven/multimesh_culling`, `multimesh_lod` and
 `multimesh_visibility_range` are on. Property `VegetationField3D.draw_block_size` (0: off); bench flag
 `--no-draw-blocks` (grass).
 
@@ -665,7 +665,8 @@ Why (found 8 Dec, vegetation owner's review): with every plant held in its near 
 whole frame). The gap is therefore only where each plant changes form. A cell under 64 records is faded whole by the
 CPU, at its 4 m tile's centre, while a block swaps each plant on the GPU at the plant's own distance (step 4). The
 block is closer to `near_range` as authored, but it is a different frame, so taking the swap species into blocks is a
-look call for the vegetation owner. It is not a loss in the blocks.
+look call for the vegetation owner. It is not a loss in the blocks. (Taken on 23 Dec, for the swap at each plant's own
+distance: docs/ideas/tree-draw-blocks.md.)
 
 Moving camera: the main thread rebuilds a block (32 m) or a parent (128 m) MultiMesh when one of its tiles changes.
 The grass bench's walking camera (`--far-grass --dolly`) prints `VEG_DOLLY stream_ms blocks_ms block_nodes` per frame

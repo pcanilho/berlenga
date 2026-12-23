@@ -3335,6 +3335,7 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("instance_geometry_set_visibility_range", "instance", "min", "max", "min_margin", "max_margin", "fade_mode"), &RenderingServer::instance_geometry_set_visibility_range);
 	ClassDB::bind_method(D_METHOD("instance_geometry_set_lightmap", "instance", "lightmap", "lightmap_uv_scale", "lightmap_slice"), &RenderingServer::instance_geometry_set_lightmap);
 	ClassDB::bind_method(D_METHOD("instance_geometry_set_lod_bias", "instance", "lod_bias"), &RenderingServer::instance_geometry_set_lod_bias);
+	ClassDB::bind_method(D_METHOD("instance_geometry_set_lod_record_scale", "instance", "scale"), &RenderingServer::instance_geometry_set_lod_record_scale);
 	ClassDB::bind_method(D_METHOD("instance_geometry_set_transmittance_shadow_density", "instance", "density"), &RenderingServer::instance_geometry_set_transmittance_shadow_density);
 	ClassDB::bind_method(D_METHOD("instance_geometry_set_motion_bound", "instance", "metres"), &RenderingServer::instance_geometry_set_motion_bound);
 	ClassDB::bind_method(D_METHOD("instance_geometry_bump_motion_version", "instance"), &RenderingServer::instance_geometry_bump_motion_version);

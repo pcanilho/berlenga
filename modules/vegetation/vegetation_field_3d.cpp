@@ -4123,7 +4123,7 @@ void VegetationField3D::_fill_cell(const Ref<MultiMesh> &p_mm, const Ref<Mesh> &
 // Near meshes on demand. Within 1.2 x near_range a far cell asks its source for the near mesh
 // every frame until it has it, then gets its near cell with the same crossfade as eager near
 // meshes; beyond 1.5 x the near cell is freed (and the source may free the mesh).
-// A cell's lod_bias: its biggest plant's scale. The renderer picks a MultiMesh's mesh LOD by the node's own scale
+// A cell's lod_record_scale: its biggest plant's scale. The renderer picks a MultiMesh's mesh LOD by the node's own scale
 // only, not the instances' (a plant scaled 2.2 took the LOD of one at 1, coarser than its size on screen needs);
 // by the biggest, no plant in the cell gets a coarser one than its size calls for (as the rock cells do).
 // A mesh's full-detail triangle count (its surfaces' indices, or vertices where not indexed).
@@ -4215,7 +4215,7 @@ void VegetationField3D::_lazy_near_update(const Vector3 &p_camera) {
 		_fill_cell(mm, p_mesh, c.xforms, c.customs);
 		const float margin = impostors_traced ? 0.0f : MAX(c.range * 0.1f, 1.0f);
 		c.near = memnew(MultiMeshInstance3D);
-		c.near->set_lod_bias(_lod_scale(c.xforms));
+		c.near->set_lod_record_scale(_lod_scale(c.xforms));
 		c.near->set_name(String(c.far->get_name()) + "_Near");
 		c.near->set_multimesh(mm);
 		c.near->set_visibility_range_fade_mode(GeometryInstance3D::VISIBILITY_RANGE_FADE_SELF);
@@ -4378,7 +4378,7 @@ MultiMeshInstance3D *VegetationField3D::_cell_node(const PlaceSetup &p_setup, in
 		PlantGenerator::set_cluster_foliage(p_draw_mesh);
 	}
 	MultiMeshInstance3D *mmi = memnew(MultiMeshInstance3D);
-	mmi->set_lod_bias(_lod_scale(p_xforms));
+	mmi->set_lod_record_scale(_lod_scale(p_xforms));
 	mmi->set_name(p_name);
 	mmi->set_multimesh(mm);
 	if (p_near_swap && !hull_pass) {
@@ -4671,7 +4671,7 @@ bool VegetationField3D::_draw_block_place(DrawBlock &r_blk, DrawBlock::Member &r
 		}
 		if (r_member.bias > r_blk.lod_bias && !r_blk.nodes.is_empty()) {
 			r_blk.lod_bias = r_member.bias;
-			r_blk.nodes[0]->set_lod_bias(r_member.bias);
+			r_blk.nodes[0]->set_lod_record_scale(r_member.bias);
 		}
 	}
 	return true;
@@ -4717,7 +4717,7 @@ void VegetationField3D::_draw_block_build_slotted(const PlaceSetup &p_setup, Dra
 	r_blk.capacity = capacity;
 	r_blk.free_ranges.clear();
 	r_blk.free_ranges.push_back(Vector2i(used, capacity - used));
-	mmi->set_lod_bias(r_blk.lod_bias);
+	mmi->set_lod_record_scale(r_blk.lod_bias);
 	// Its records live on the GPU only (no CPU copy, which reading one would fetch back with a stall): queries read
 	// the members (_draw_block_records()).
 	mmi->set_meta(SNAME("draw_block"), p_key);
@@ -10560,8 +10560,8 @@ void VegetationField3D::_motion_bound_step(double p_delta) {
 			const float bound = still ? 0.0f : VegetationMotionBound::mesh_offset(mesh, speed);
 			offset = &motion_offsets.insert(mesh->get_instance_id(), bound)->value;
 		}
-		// The cell's largest record scale: its LOD bias is set to it when the cell is made (_lod_scale()).
-		const float scale = mmi->get_lod_bias();
+		// The cell's largest record scale: its lod_record_scale is set to it when the cell is made (_lod_scale()).
+		const float scale = mmi->get_lod_record_scale();
 		bool valid = false;
 		const float current = mmi->get(SNAME("vertex_motion_bound"), &valid);
 		if (!valid) {

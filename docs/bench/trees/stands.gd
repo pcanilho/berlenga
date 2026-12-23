@@ -30,6 +30,7 @@ extends Node3D
 #   EDGE=1            env, with --plot: the stand with make_edge()'s mantle and edge trees
 #   AGE=y [KIND=k]    env, with --plot: the make_succession() stage at y years after disturbance kind k
 #   --draws[=N]       with --plot --raster: the frame's draws, MultiMeshes and render thread time; with N, FAIL past N draws
+#   --no-lod          with --plot: full detail everywhere, the reference for judging levels of detail
 #   --no-draw-blocks  each tile's plants in MultiMeshes of their own (VegetationField3D.draw_block_size 0), the reference
 #   --inside          with --plot: the view from inside the stand, 70 m deep
 #   --day=N           with --plot: leaves by day of year (main.gd's stand-in climate)
@@ -1993,6 +1994,8 @@ func _render_plot(i: int, args: Dictionary) -> void:
 	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-38, 30, 0)
 	sun.light_energy = 1.4
+	if args.has("no-lod"):
+		get_viewport().mesh_lod_threshold = 0.0
 	sun.shadow_enabled = OS.get_environment("NOSHADOW") == ""
 	sun.directional_shadow_max_distance = 400.0
 	add_child(sun)

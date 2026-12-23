@@ -11062,7 +11062,7 @@ func _prim_report() -> void:
 			continue
 		if gi.visibility_range_begin > 0.0 and dc < gi.visibility_range_begin - gi.visibility_range_begin_margin:
 			continue
-		var scale: float = gi.global_transform.basis.get_scale().abs().x * gi.lod_bias
+		var scale: float = gi.global_transform.basis.get_scale().abs().x * gi.lod_bias * (gi.lod_record_scale if gi is MultiMeshInstance3D else 1.0)
 		var tris := 0
 		var lods := ""
 		for si in mesh.get_surface_count():

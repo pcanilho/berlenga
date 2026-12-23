@@ -556,6 +556,7 @@ func _physics_process(_d: float) -> void:
 		_deer_bed_check()
 		_terracette_check()
 		await _lazy_near_checks()
+		await _tree_block_draws_check()
 		_deadwood_checks()
 		await _place_form_checks()
 		await _species_mix_check()
@@ -4815,7 +4816,8 @@ func _lazy_near_checks() -> void:
 	for p in field.get_placements(0):
 		if Vector2(p.x, p.z).distance_to(Vector2(t.x, t.z)) < 20.0:
 			want += 1
-	# Path traced, the crossfade margins go (the tracer would see both cells inside them), and come back.
+	# Path traced, the draw blocks come apart into cells without crossfade margins (the tracer would see both forms
+	# inside them), and come back.
 	var margins := func() -> Array:
 		var on := 0
 		var off := 0
@@ -4842,7 +4844,7 @@ func _lazy_near_checks() -> void:
 	for i in 3:
 		await get_tree().create_timer(0.3).timeout
 	var back_m: Array = margins.call()
-	_check("near swap under path tracing: no crossfade margins (no plant traced twice), back after", raster_m[0] > 0 and traced_m[0] == 0 and traced_m[1] == raster_m[0] + raster_m[1] and back_m[0] == raster_m[0], [raster_m, traced_m, back_m])
+	_check("near swap under path tracing: no crossfade margins (no plant traced twice), back after", raster_m[0] > 0 and traced_m[0] == 0 and traced_m[1] >= raster_m[0] + raster_m[1] and back_m == raster_m, [raster_m, traced_m, back_m])
 	target.global_position = Vector3(5000, 0, 5000)
 	for i in 3:
 		await get_tree().process_frame
@@ -4853,6 +4855,85 @@ func _lazy_near_checks() -> void:
 	field.stream_target = NodePath()
 	field.populate()
 	target.queue_free()
+
+# Trees in draw blocks (VegetationField3D.draw_block_size, docs/ideas/tree-draw-blocks.md): the draw-count gate. Four
+# species with near meshes, tile by tile (the reference) and in blocks: the same plants in a quarter of the draws or
+# fewer. Path traced, the blocks come apart into cells (one acceleration structure a cell) and go back after.
+func _tree_block_draws_check() -> void:
+	field.visible = false
+	var species: Array[PlantSpecies] = []
+	for k in 4:
+		var trunk := CylinderMesh.new()
+		trunk.top_radius = 0.1
+		trunk.bottom_radius = 1.0 + 0.2 * k
+		trunk.height = 5.0 + k
+		var box := BoxMesh.new()
+		box.size = Vector3(1.5, 5.0 + k, 1.5)
+		var sp := PlantSpecies.new()
+		sp.meshes = [_mesh(trunk, trunk.height * 0.5, Color(0.12, 0.3, 0.05 * k))]
+		sp.near_meshes = [_mesh(box, box.size.y * 0.5, Color(0.3, 0.3, 0.05 * k))]
+		sp.near_range = 25.0
+		sp.visibility_range = 400.0
+		sp.spacing = 5.0
+		sp.footprint = 1.0
+		sp.density = 0.5
+		species.append(sp)
+	var cam := Camera3D.new()
+	add_child(cam)
+	cam.position = Vector3(0, height(0, 0) + 60.0, 0)
+	cam.look_at(Vector3(60, height(60, 60), 60))
+	cam.current = true
+	var vp := get_viewport().get_viewport_rid()
+	var got := []
+	for size in [0.0, 32.0]:
+		var f := VegetationField3D.new()
+		f.far_volume = false
+		f.far_shell = false
+		f.populate_on_ready = false
+		f.tile_size = 16.0
+		f.draw_block_size = size
+		f.biome = Biome.new()
+		f.biome.species = species
+		add_child(f)
+		f.data_map = f.get_path_to(dm)
+		f.stream_target = f.get_path_to(cam)
+		f.populate()
+		for i in 6:
+			await RenderingServer.frame_post_draw
+		var draws := RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_VISIBLE, RenderingServer.VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME)
+		var plants := 0
+		for i in species.size():
+			plants += f.get_placements(i).size()
+		var nodes := func() -> int:
+			var n := 0
+			for ch in f.find_children("*", "MultiMeshInstance3D", true, false):
+				if not ch.is_queued_for_deletion():
+					n += 1
+			return n
+		var row := {"plants": plants, "draws": draws, "nodes": nodes.call()}
+		if size > 0.0:
+			var env := Environment.new()
+			env.pathtracing_enabled = true
+			var we := WorldEnvironment.new()
+			we.environment = env
+			add_child(we)
+			get_viewport().use_pathtracing = true
+			for i in 3:
+				await get_tree().create_timer(0.3).timeout
+			row["traced"] = nodes.call()
+			get_viewport().use_pathtracing = false
+			we.queue_free()
+			for i in 3:
+				await get_tree().create_timer(0.3).timeout
+			row["back"] = nodes.call()
+		got.append(row)
+		f.queue_free()
+		await get_tree().process_frame
+	cam.queue_free()
+	field.visible = true
+	var cells: Dictionary = got[0]
+	var blocks: Dictionary = got[1]
+	_check("trees in draw blocks: the same plants in a quarter of the draws, in cells while path traced", cells["plants"] > 500 and blocks["plants"] == cells["plants"] and blocks["draws"] > 0 and blocks["draws"] * 4 <= cells["draws"] and blocks["traced"] > blocks["nodes"] * 2 and blocks["back"] == blocks["nodes"], got)
 
 # The plants as the sand's wind shelter (GroundSurface3D.wind_shelters, docs/ideas/sand.md "Dune
 # grass"): a dry sand surface under a 12 m/s wind carries less sand among the plants once the

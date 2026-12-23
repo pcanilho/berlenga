@@ -2009,6 +2009,14 @@
 				Sets the level of detail bias to use when rendering the specified 3D geometry instance. Higher values result in higher detail from further away. Equivalent to [member GeometryInstance3D.lod_bias].
 			</description>
 		</method>
+		<method name="instance_geometry_set_lod_record_scale">
+			<return type="void" />
+			<param index="0" name="instance" type="RID" />
+			<param index="1" name="scale" type="float" />
+			<description>
+				Sets the largest scale among the instances of the MultiMesh the instance draws. Equivalent to [member MultiMeshInstance3D.lod_record_scale].
+			</description>
+		</method>
 		<method name="instance_geometry_set_material_overlay">
 			<return type="void" />
 			<param index="0" name="instance" type="RID" />
