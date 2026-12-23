@@ -3701,6 +3701,18 @@
    "topic": "Growth"
   },
   {
+   "name": "Measured crowns",
+   "settings": [
+    "TreeGenerator.preset",
+    "forest_shade"
+   ],
+   "note": "",
+   "what": "31 species grow to the crown width, outline, crown base and leaf height measured on real trees, open-grown or in a stand, under sky light that falls through the crown layer by layer.",
+   "page": "trees",
+   "title": "Trees",
+   "topic": "Growth"
+  },
+  {
    "name": "Stand and open forms",
    "settings": [
     "forest_shade",

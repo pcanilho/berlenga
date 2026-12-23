@@ -86,8 +86,12 @@ again) and waiting for the page reads, as a touch-up does. `flush_edits()` appli
   through the exclusion registry, a grid shape per layer tile.
 - `WorldGround.albedo_at` (TerrainMaterial3D): its slope and the marks follow the layer (the material asks the
   landscape drawing its generator).
-- The marks reach the terrain material through the stand map: disturbed soil as fresh turned soil (g, the rooting
-  look: dark moist humus in clods), scorch as a fresh burn (b, char). Painted marks show within the stand map's
+- The marks reach the terrain material through the stand map: disturbed soil as fresh turned soil (g and a: the rooting
+  look, dark moist humus in clods, but over all of the ground and up the walls, where boar root in patches), scorch as
+  soot (b; the white ash of a burn is burnt vegetation's, so none here). Terracettes, the erosion
+  detail's gullies and the bank and cliff relief's slumps and ledges, the work of years, stay off turned soil (radial
+  stripes in the bowl before; and a pale ring, a terracette: the material had put its steps' position through the
+  chunk's transform twice, so on every chunk but the first it read the marks, and the soil's depth, somewhere else). Painted marks show within the stand map's
   256 m square round the camera, like trails and burns.
 - `TerrainDeformer3D` takes a `Landscape3D` as its terrain (backend LANDSCAPE): its brushes write through
   `edit_heights` (SET) over the touched rectangle.

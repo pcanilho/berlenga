@@ -47,7 +47,8 @@ class MeshStorage : public RendererMeshStorage {
 private:
 	static MeshStorage *singleton;
 
-	mutable RID_Owner<DummyMesh> mesh_owner;
+	// Thread safe as in the real servers: RIDs are allocated on the calling thread, and resources load on several.
+	mutable RID_Owner<DummyMesh, true> mesh_owner;
 
 	// A multimesh's records, as the real servers lay them out (transform 12 floats, or 8 in 2D, then colour and custom
 	// data, 4 each), so per-instance setters and getters and the whole buffer agree with no renderer: headless tools
@@ -62,11 +63,12 @@ private:
 		int visible = -1;
 		RID mesh;
 		AABB custom_aabb;
+		Dependency dependency;
 	};
 	float *_multimesh_record(RID p_multimesh, int p_index, int p_offset);
 	const float *_multimesh_record(RID p_multimesh, int p_index, int p_offset) const;
 
-	mutable RID_Owner<DummyMultiMesh> multimesh_owner;
+	mutable RID_Owner<DummyMultiMesh, true> multimesh_owner;
 
 public:
 	static MeshStorage *get_singleton() { return singleton; }
@@ -184,6 +186,7 @@ public:
 	/* MULTIMESH API */
 
 	bool owns_multimesh(RID p_rid) { return multimesh_owner.owns(p_rid); }
+	Dependency *multimesh_get_dependency(RID p_multimesh) const;
 
 	virtual RID _multimesh_allocate() override;
 	virtual void _multimesh_initialize(RID p_rid) override;
