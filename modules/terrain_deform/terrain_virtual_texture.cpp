@@ -287,6 +287,7 @@ void TerrainVirtualTexture::_feedback_take(int p_base) {
 		feedback_serial = s;
 		HashMap<uint64_t, int> hits;
 		int cells = 0;
+		int cells_held = 0;
 		for (uint64_t v : raw) {
 			const int l1 = int(v >> 60);
 			if (l1 < 1 || l1 > p_base) {
@@ -306,6 +307,8 @@ void TerrainVirtualTexture::_feedback_take(int p_base) {
 			}
 			cells++;
 			hits[k]++;
+			const int *slot = resident.getptr(k);
+			cells_held += slot && slots[*slot].baked ? 1 : 0;
 		}
 		for (KeyValue<uint64_t, FeedbackEntry> &kv : feedback_keys) {
 			kv.value.hits *= 0.75f;
@@ -316,6 +319,7 @@ void TerrainVirtualTexture::_feedback_take(int p_base) {
 			e.seen = frame;
 		}
 		feedback_cells = cells;
+		feedback_cells_held = cells_held;
 		if (cells > 0) {
 			feedback_data_frame = frame;
 		}
@@ -333,7 +337,7 @@ void TerrainVirtualTexture::_feedback_take(int p_base) {
 	feedback_active = feedback_data_frame > 0 && frame - feedback_data_frame <= FEEDBACK_KEEP && !feedback_keys.is_empty();
 }
 
-void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p_world, const Transform3D &p_camera, const Projection &p_projection, real_t p_viewport_height) {
+void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p_world, const Transform3D &p_camera, const Projection &p_projection, real_t p_viewport_height, real_t p_render_scale) {
 	// No RenderingDevice (headless, the dummy renderer, Compatibility): nothing to bake into.
 	if (!RenderingDevice::get_singleton() || p_scenario.is_null() || p_material.is_null() || p_world.size.x <= 0.0 || p_world.size.z <= 0.0 || p_viewport_height <= 0.0) {
 		return;
@@ -389,8 +393,12 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 
 	const int base = levels - 1;
 	const Vector3 cam = p_camera.origin;
-	// The pixel's angle (rad): the footprint at distance d is d * pix across the view.
-	const double pix = 2.0 / (Math::abs(double(p_projection.columns[1][1])) * double(p_viewport_height));
+	// The pixel's angle (rad): the footprint at distance d is d * pix across the view. An output pixel's under an
+	// upscaler (Unreal's virtual textures take the view's mip bias the same way), a drawn one's when supersampling.
+	// The shader's footprint is the drawn pixel's: footprint_scale brings it to this one, so both name the same page.
+	const double render_scale = p_render_scale > 0.0 ? double(p_render_scale) : 1.0;
+	const double pix = 2.0 / (Math::abs(double(p_projection.columns[1][1])) * double(p_viewport_height) * MAX(render_scale, 1.0));
+	const float footprint_scale = float(MIN(render_scale, 1.0));
 	const Vector<Plane> planes = p_projection.get_projection_planes(p_camera);
 
 	LocalVector<Vector2> wants; // x priority, y index into want_keys
@@ -420,6 +428,25 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 		for (const KeyValue<uint64_t, FeedbackEntry> &kv : feedback_keys) {
 			want(kv.key, 1.0f / (1.0f + kv.value.hits));
 		}
+		// The relief is read at the dice spacing (displacement_dice_rate pixels, coarser when the triangles run out), one
+		// or more levels above the page the pixel reads: the coarser pages over those from above come with them, their
+		// asks added up (Call of Duty's terrain adds a page's requests to its parents', Advances 2023).
+		if (relief) {
+			HashMap<uint64_t, float> parents;
+			for (const KeyValue<uint64_t, FeedbackEntry> &kv : feedback_keys) {
+				if (_key_side(kv.key) >= 0) {
+					continue;
+				}
+				Vector2i p = _key_page(kv.key);
+				for (int l = _key_level(kv.key) + 1; l < MIN(_key_level(kv.key) + 1 + RELIEF_PARENTS, base); l++) {
+					p = Vector2i(p.x >> 1, p.y >> 1);
+					parents[_key(l, p)] += kv.value.hits;
+				}
+			}
+			for (const KeyValue<uint64_t, float> &kv : parents) {
+				want(kv.key, 1.0f / (1.0f + kv.value));
+			}
+		}
 	}
 
 	// The coarsest level: the whole world, always.
@@ -433,6 +460,7 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 			}
 		}
 	}
+	HashMap<uint64_t, float> off_view_parents;
 	for (int l = 0; l < base; l++) {
 		const double t = _texel(l);
 		const double ps = _page_size(l);
@@ -495,8 +523,22 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 				// Not coarse levels first (Battlefield 3's order, for a coarser fallback): the shader never reads a
 				// coarser page (the blend per pixel instead), so a full atlas keeps the pages worth the most pixels.
 				want(_key(l, Vector2i(x, z)), float((in_view ? in_view_base : 5e5) + dn * pix / t));
+				// Off view the relief is diced up to 5 times wider (dice_off_view), about 1.3 octaves over these pages'
+				// density: the two pages over each come with it, a quarter and a sixteenth as many.
+				if (relief && !in_view) {
+					for (int up = 1; up <= 2 && l + up < base; up++) {
+						const uint64_t pk = _key(l + up, Vector2i(x >> up, z >> up));
+						if (!off_view_parents.has(pk)) {
+							off_view_parents.insert(pk, float(5e5 + dn * pix / (t * double(1 << up))));
+						}
+					}
+				}
 			}
 		}
+	}
+	// Last: a page also in view keeps that priority.
+	for (const KeyValue<uint64_t, float> &kv : off_view_parents) {
+		want(kv.key, kv.value);
 	}
 
 	// Side pages: the cells with steep faces within each level's band. A face in its side's plane is foreshortened by
@@ -588,6 +630,27 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 			asked += wants[i].x < 1.0f ? 1 : 0;
 		}
 		print_line(t + vformat(" out of view %d, hash dropped %d, side resident %d baked %d, feedback %s asked %d (cells %d), bakes last 60 frames %d (%d stale)", out_view, side_hash_dropped, side_res, side_baked, feedback_active ? "on" : "off", asked, feedback_cells, int(baked_total - stats_baked_mark), int(stale_total - stats_stale_mark)));
+		if (feedback_active) {
+			// The share of the asking pixels whose page is held, and how many pages, most asked for first, cover a share.
+			LocalVector<float> worth;
+			double sum = 0.0;
+			for (const KeyValue<uint64_t, FeedbackEntry> &kv : feedback_keys) {
+				worth.push_back(-kv.value.hits);
+				sum += kv.value.hits;
+			}
+			worth.sort();
+			const float shares[] = { 0.5f, 0.75f, 0.9f, 0.95f, 0.99f };
+			int pages[5] = {};
+			double run = 0.0;
+			int at = 0;
+			for (uint32_t i = 0; i < worth.size(); i++) {
+				run -= worth[i];
+				while (at < 5 && run >= shares[at] * sum) {
+					pages[at++] = int(i) + 1;
+				}
+			}
+			print_line(vformat("VT feedback: %d%% of %d asking cells read a held page; pages for 50/75/90/95/99%% of them: %d/%d/%d/%d/%d of %d asked, %d slots", int(100.0 * feedback_cells_held / MAX(feedback_cells, 1)), feedback_cells, pages[0], pages[1], pages[2], pages[3], pages[4], worth.size(), slots.size()));
+		}
 		stats_baked_mark = baked_total;
 		stats_stale_mark = stale_total;
 	}
@@ -822,8 +885,9 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 		}
 	}
 
+	// z: the footprint's scale (_render_frame divides it into level 0's texel; the global's z says compressed).
 	// w: 1 side pages, + 2 the shader writes page feedback.
-	const Vector4 params2(anisotropy, max_slope_cos, 0.0, (side_pages ? 1.0 : 0.0) + (feedback && PageFeedbackRD::get_singleton() ? 2.0 : 0.0));
+	const Vector4 params2(anisotropy, max_slope_cos, footprint_scale, (side_pages ? 1.0 : 0.0) + (feedback && PageFeedbackRD::get_singleton() ? 2.0 : 0.0));
 	if (!bakes.is_empty() || dirty_mask || !level_data.is_empty() || !side_hash.is_empty() || !rd_created || params2 != published_params2 || ready != published_ready) {
 		published_params2 = params2;
 		published_ready = ready;
@@ -1001,7 +1065,7 @@ void TerrainVirtualTexture::_render_frame(const PackedInt32Array &p_bakes, const
 	if (!p_side_hash.is_empty()) {
 		rd->texture_update(rd_side_hash, 0, p_side_hash.to_byte_array());
 	}
-	rs->global_shader_parameter_set("terrain_vt_params", Vector4(float(LEVEL0_TEXEL), float(levels), float(atlas_px), p_ready ? 1.0f : 0.0f));
+	rs->global_shader_parameter_set("terrain_vt_params", Vector4(float(LEVEL0_TEXEL) / MAX(float(p_params2.z), 0.01f), float(levels), float(atlas_px), p_ready ? 1.0f : 0.0f));
 	rs->global_shader_parameter_set("terrain_vt_params2", Vector4(p_params2.x, p_params2.y, rd_compressed ? 1.0f : 0.0f, p_params2.w));
 }
 
@@ -1458,6 +1522,8 @@ void TerrainVirtualTexture::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_ready"), &TerrainVirtualTexture::is_ready);
 	ClassDB::bind_method(D_METHOD("get_baked_last_frame"), &TerrainVirtualTexture::get_baked_last_frame);
 	ClassDB::bind_method(D_METHOD("get_wanted_count"), &TerrainVirtualTexture::get_wanted_count);
+	ClassDB::bind_method(D_METHOD("get_capacity"), &TerrainVirtualTexture::get_capacity);
+	ClassDB::bind_method(D_METHOD("get_feedback_held_share"), &TerrainVirtualTexture::get_feedback_held_share);
 	ClassDB::bind_method(D_METHOD("get_feedback_count"), &TerrainVirtualTexture::get_feedback_count);
 	ClassDB::bind_method(D_METHOD("set_feedback", "feedback"), &TerrainVirtualTexture::set_feedback);
 	ClassDB::bind_method(D_METHOD("is_feedback"), &TerrainVirtualTexture::is_feedback);
