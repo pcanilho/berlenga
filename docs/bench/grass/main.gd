@@ -5173,9 +5173,12 @@ static func _frame_gen_report(frame_gen: bool, mean_ms: float, start: Vector2i =
 	var ui_tagged := false
 	var ui_skip := ""
 	var lat := {}
+	var driver := ""
 	if Engine.has_singleton("Streamline"):
 		var sl = Engine.get_singleton("Streamline")
 		var st: Dictionary = sl.get_frame_generation_state()
+		driver = " driver_profile=%s driver_blocks=%s smooth_motion=%s smooth_motion_loaded=%s" % [
+				st.get("driver_profile", "?"), st.get("driver_blocks", "?"), st.get("smooth_motion", "?"), st.get("smooth_motion_loaded", "?")]
 		if st.get("active", false):
 			multiplier = int(st.get("multiplier", 2))
 			status = int(st.get("status", -1))
@@ -5191,7 +5194,7 @@ static func _frame_gen_report(frame_gen: bool, mean_ms: float, start: Vector2i =
 			lat = sl.get_latency_report()
 	return "FG_REPORT fg=%s multiplier=%d presented_per_frame=%.2f status=%d ui_tagged=%s ui_skip='%s' rendered_fps=%.1f shown_fps=%.1f latency_valid=%s sim_to_render_end_ms=%.2f sim_to_present_end_ms=%.2f reflex_gpu_frame_ms=%.2f" % [
 			frame_gen, multiplier, presented, status, ui_tagged, ui_skip, rendered_fps, rendered_fps * presented, lat.get("valid", false),
-			float(lat.get("sim_to_render_end_us", 0.0)) / 1000.0, float(lat.get("sim_to_present_end_us", 0.0)) / 1000.0, float(lat.get("gpu_frame_us", 0.0)) / 1000.0]
+			float(lat.get("sim_to_render_end_us", 0.0)) / 1000.0, float(lat.get("sim_to_present_end_us", 0.0)) / 1000.0, float(lat.get("gpu_frame_us", 0.0)) / 1000.0] + driver
 
 # --raster-time[=N] (8): the viewport's GPU render time over N live frames (the wind moving), for raster A/Bs of the
 # per-vertex work (docs/ideas/gpu-driven-plants.md). GRASS_RASTER_TIME: GPU median, wall median and min per frame
