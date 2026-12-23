@@ -51,7 +51,7 @@ x 2 clips x 3 rows = 48 fetches with frame and clip blending, repeated in every 
 per bone per instance in a transform provider pass and skins from the result. We take Unreal's split:
 
 1. **Provider pass (compute, once per frame):** per bone of every instance, read the instance's clip, rate, offset and
-   blend, sample the two nearest baked frames of each clip, blend, multiply by the placement, write the bone's record.
+   blend, sample each clip on a curve through its four nearest baked frames, blend, multiply by the placement, write the bone's record.
 2. **Skinning:** the records are this fork's MultiMesh instance bones (`bones_per_instance`, docs/ideas/
    multimesh-instance-bones.md): the Forward+ and Mobile vertex shaders already skin from them (the `particle_trails`
    variant, 4 weights), every pass, every LOD. Per-record culling, LOD bands and range fades on Mobile
@@ -62,7 +62,7 @@ So the only new GPU code is the provider pass; everything downstream is shared a
 
 ## Design
 
-- `BakedBoneAnimation` (resource): `bake(mesh_instance, player, clips, fps = 30)` seeks the `AnimationPlayer` to every
+- `BakedBoneAnimation` (resource): `bake(mesh_instance, player, clips, fps = 60)` seeks the `AnimationPlayer` to every
   frame and stores the skin matrix of every skin bind in the mesh's space (mesh instance^-1 x skeleton x bone global
   pose x bind pose, the matrix Godot's skinning applies), so a live skeleton and the baked frame match exactly. Looping
   clips take round(length x fps) frames over [0, length) and wrap; held clips one more. Float32, three rows per bone
@@ -88,21 +88,15 @@ So the only new GPU code is the provider pass; everything downstream is shared a
 
 ## Not in this step
 
-- Compatibility renderer (instance bones are RenderingDevice only).
 - Skipping off-screen instances in the provider pass (it needs the cull first; per bone it is a handful of loads).
 - More than 4 weights per vertex (the instance-bone shader path reads 4).
-- Root motion (bake in-place clips; move the placement).
-- Editor import option for the bake (it is a script call today).
-- Expanded path-traced MultiMeshes (above `multimesh_merged_blas_max_triangles`) read the CPU mirror, which the GPU pass
-  does not fill; merged ones refit from the GPU buffer.
 
 ## Built (22 Dec)
 
 - `servers/rendering/renderer_rd/shaders/multimesh_animation.glsl`: the provider pass, one thread per bone of every
   instance. `MeshStorage::_update_animated_multimeshes()` runs it from `update_dirty_resources()`, once per frame, in
   one compute list for every animated MultiMesh whose clock moved or whose instances changed.
-- `BakedBoneAnimation` (scene/resources), the `MultiMesh` API above and five `RenderingServer` calls (no-ops on
-  Compatibility). Float32, 12 floats per bone per frame.
+- `BakedBoneAnimation` (scene/resources), the `MultiMesh` API above and five `RenderingServer` calls. Float32, 12 floats per bone per frame.
 - Snag found on the way: the Mobile per-record GPU cull skipped every `particle_trails` surface, so instance-bone
   MultiMeshes (crowds, rigged plants) drew every instance at one LOD in every shadow view. Forward+ already culled them
   per instance. The Mobile cull now takes them too (particle systems stay out), and both renderers grow the culled box
@@ -114,19 +108,175 @@ So the only new GPU code is the provider pass; everything downstream is shared a
 - Ping-pong clips are baked forward then backward and wrap like any loop. The bake uses no blend times, method calls or
   audio of the player, and leaves it as it found it.
 
+## Between baked frames (23 Dec)
+
+Blending two baked bone matrices in a straight line cuts the corner of every arc between them. From inside the crowd that
+missed the bench's 40 dB bar at 30 frames a second (36.59 dB on Compatibility). No published rate or error for baked
+crowds turned up: the 2025 paper on [GPU crowd animation](https://arxiv.org/html/2505.06703v1) gives neither, nor did a search on
+Unreal's AnimBank. The usual curve for sampled animation is
+[Catmull-Rom](https://nfrechette.github.io/2016/12/10/anim_compression_curve_fitting), a cubic through four samples.
+
+Skinned vertex error against the same clip baked 16 times finer, looping off, scaled to a 1.75 m model (Khronos sample
+models Fox, CesiumMan, BrainStem), rms / 99th percentile in mm:
+
+| clip | 30 fps linear | 30 fps curve | 60 fps linear | 60 fps curve |
+|---|---|---|---|---|
+| Fox walk | 2.66 / 12.19 | 1.97 / 8.54 | 0.97 / 4.83 | 0.71 / 3.23 |
+| Fox run | 1.79 / 7.45 | 1.30 / 5.18 | 0.76 / 3.53 | 0.55 / 2.44 |
+| Fox survey | 0.09 / 0.31 | 0.06 / 0.21 | 0.03 / 0.09 | 0.02 / 0.08 |
+| CesiumMan | 0.56 / 2.41 | 0.38 / 1.56 | 0.20 / 0.89 | 0.16 / 0.69 |
+| BrainStem | 6.73 / 25.26 | 3.29 / 12.84 | 2.08 / 8.31 | 1.29 / 4.94 |
+
+The worst vertex improves in each of these too, so overshoot on abrupt keys is not a problem. Neither half is enough alone:
+the curve at 30 still misses the bar in some close-ups (35.25 dB), so the default rate is now 60 as well. That is 48 bytes
+per bone and frame: 173 KB for each second of a 60-bone clip. The curve reads four frames a bone instead of two; its cost
+is within the noise of the runs below. The bake boxes the curve's midpoints into its bounds.
+
+## Compatibility (23 Dec)
+
+OpenGL ES 3.0 and WebGL 2 have no compute shaders and no storage buffers, so instance bones as Forward+ and Mobile have
+them do not exist there. What ships on that hardware, latest first:
+
+- Babylon.js 9 (2026), `BakedVertexAnimationManager`: skin matrices per frame in a float texture (four texels a bone,
+  a row a frame), a per-instance vec4 (first frame, last frame, offset, rate), and the vertex shader fetches its bones
+  for the nearest frame. No blend between frames or clips. ([shader source](https://www.npmjs.com/package/@babylonjs/core), `Shaders/ShadersInclude/bakedVertexAnimation`)
+- luma.gl's [animated crowds](https://luma.gl/docs/api-reference/gltf/gltf-animated-crowd): baked clips sampled in the
+  vertex shader, on WebGPU and WebGL 2.
+- three.js, [InstancedMesh2](https://www.npmjs.com/package/@three.ez/instanced-mesh): one texture with the current bones
+  of every instance; the vertex shader reads its own.
+- GPU Gems 3, ch. 2 (2007): the texture both descend from.
+
+Sampling the clips per vertex costs 12 fetches a bone when two frames and two clips blend, 48 a vertex with four
+weights. So the pose is computed once per bone, as in the compute pass, and the vertex shader fetches the three rows of
+each of its four bones:
+
+- `drivers/gles3/shaders/multimesh_animation.glsl`: one point per bone (`gl_VertexID`), drawn instanced, captured with
+  transform feedback, the way this renderer already skins skeletons and simulates particles. It samples clips, frames
+  and the blend as the compute pass does. The baked frames are a float texture; each instance carries its two clips.
+- The captured matrices go from the feedback buffer to a float texture with a pixel unpack buffer, all on the GPU. They
+  land in the MultiMesh's own record buffer, which nothing else reads there.
+- `scene.glsl` has a `USE_INSTANCE_BONES` specialization that skins before the instance's placement. Its texture units
+  sit past the fragment stage's (ES 3.0 has 32 in all, 16 for fragments), so materials lose none.
+- With motion vectors, a second bones texture and instance buffer keep the last frame.
+- Snag: a mesh's bones were read with the four-weight stride on eight-weight surfaces. Fixed; the first four count.
+- Snag: with `far_cascades_every_other_frame` (on by default) this renderer still cleared the whole directional atlas
+  each frame, so the far cascades' shadows vanished on every other frame, for every caster. Each cascade now clears its
+  own part when it is drawn.
+
+### Culling and LOD per figure
+
+A MultiMesh is one object to this renderer: drawn whole, at the LOD of its nearest point, in the camera and in every
+shadow cascade. With 1,024 figures that cost more than separate skeletons, which are culled one by one. What ships
+without a compute cull, latest first:
+
+- three.js [InstancedMesh2](https://agargaro.github.io/instanced-mesh/getting-started/00-introduction): the CPU tests
+  each instance against the frustum, and a per-instance attribute lists the visible indices, with LOD and a shadow LOD.
+  Its [author](https://discourse.threejs.org/t/ideas-on-performing-fast-per-instance-frustum-culling-on-instancedmesh/85156)
+  (2025) dropped reordering the instance data for that index list; another user there measured 5-10% CPU for the rebuild
+  and no gain at all from rejecting instances in the shader.
+- Unity's [BatchRendererGroup](https://unity.com/en/blog/engine-platform/batchrenderergroup-sample-high-frame-rate-on-budget-devices)
+  (2023, OpenGL ES 3.0 phones): the culling job writes a list of visible instance indices per draw, and the shader reads
+  the instance through it.
+
+So `_cull_crowd()` tests every figure's box (its placement of the bake's bounds), `_add_crowd_bands()` groups the visible
+ones by LOD and `_upload_crowds()` streams the list:
+
+- The bones texture holds placement x skin, so a list entry is the figure's index plus its color and custom data, 20
+  bytes. One draw per LOD; OpenGL ES 3.0 has no base instance, so the attribute pointers start at the band's first entry.
+- A directional cascade culls figures against the planes the scene cull tested the node with (the cascade's box and the
+  light culler's, which drop casters whose shadow can't reach the view). The projection's own planes alone let through about
+  three times as many figures. Other lights use their projection's planes.
+- A figure scaled to zero (handed over to a live skeleton) is not drawn.
+- The last frame's bones texture holds the last placement too, so motion vectors need no second instance buffer.
+  Not run: this renderer's motion vector variant doesn't compile yet (#692).
+
+Match against skeletons, llvmpipe, 640x360: 9 figures 52.93 dB, 50% walk to run blend 42.81 dB, 256 figures 46.51 dB,
+from inside a 256-figure crowd 41.56 and 46.51 dB (two moments). Tightening the shadow cull changed no pixel.
+
+1,024 figures, every one animating, mean of the last 15 of 30 frames, two runs (llvmpipe does the vertex work on the CPU, so
+read the times as relative):
+
+| camera | mode | frame | GPU | triangles | draw calls |
+|---|---|---|---|---|---|
+| in front | animated MultiMesh | 175-193 ms | 129-144 ms | 0.73-0.77 M | 14 |
+| in front | Skeleton3D each | 260-288 ms | 137-148 ms | 0.71-0.75 M | 2,144-2,276 |
+| in front | unanimated MultiMesh | 309-347 ms | 246-263 ms | 2.43 M | 7 |
+| in the crowd (`--inside`) | animated MultiMesh | 189-201 ms | 148-161 ms | 1.08 M | 14 |
+| in the crowd | Skeleton3D each | 228-236 ms | 137-151 ms | 1.02-1.05 M | 1,127-1,166 |
+| in the crowd | unanimated MultiMesh | 467-485 ms | 360-372 ms | 6.52-6.75 M | 8 |
+
+GPU time is on par with separate skeletons; the frame gain is the draw calls and skeleton updates.
+
+A graphics card run has still to say where that lands on real hardware. Not run in a browser yet.
+
+## Path tracing (23 Dec)
+
+Crowds animate there: the material's `use_particle_trails` makes every surface a captured one, which reads the records
+from the GPU whatever `multimesh_merged_blas_max_triangles` says. Against path-traced skeletons (lavapipe, 640x360, 4
+samples): 9 figures 55.60 dB, 256 figures 47.14 dB. A playing crowd's still equals the same clock frozen (59.49 dB).
+
+## Root motion (23 Dec)
+
+A walk that carries the character keeps its feet planted; an in-place walk slides unless the game matches its speed.
+Checked first, latest first:
+
+- Unity 7 (2026), `ClipSampler`: [SampleRootMotion](https://docs.unity.com/en-us/engine/7000.0/script-reference/unity/animations/clipsampler/samplerootmotion)
+  gives the root's move from the timer's previous time to its current one, relative to the character and with the whole
+  cycles crossed; `SampleExtractingRootMotion` keeps it out of the pose; clips blend it with the weights of the poses.
+- [GPU Animation Entities Pro](https://sniveler-code.gitbook.io/dots/gpu-animation-entities-pro/9.-root-motion) (Unity
+  crowds): one rigid transform per baked frame, the frame's difference applied on the CPU, or handed to physics instead.
+- Unreal 5.8: nothing on root motion for AnimBank or instanced skinned meshes in its class reference or forum.
+
+So the pose stays on the GPU and the placement on the CPU, where the game needs it for its own movement:
+
+- `bake()` with a `root_motion_track` on the player leaves that bone (or node) where it is, as playback does, and bakes
+  per frame the transform M that carries the in-place mesh along the clip: with C the root's parent in the mesh's space,
+  R the track and P the pose the root kept, M = C R P^-1 C^-1. It holds whatever the rest rotation, armature scale or
+  mesh offset. Each clip stores one frame more, its end: a looping clip's own frames stop one short of it.
+- `get_root_motion_delta(clip, from, to)` = M(from)^-1 K^n M(to), K the move of a whole cycle and n the cycles crossed.
+- `MultiMesh.apply_root_motion(from, to)` moves every instance with its rate, offset and blend (both clips on one phase,
+  as in the pose pass). `get_animated_instance_root_motion()` gives one instance's move to a game with its own movement.
+
+Check: placement by root motion times the in-place matrices equals the bake with the motion left in, within 1e-6 over
+every frame of looping, ping-pong and held clips, with the track on a bone and on a node; 40 small steps equal one large
+one within 5e-6 (`tests/scene/test_baked_bone_animation.cpp`). 1,024 blended instances take 1.5 ms on the cloud CPU.
+
+## Import option (23 Dec)
+
+Unreal's [AnimBank](https://dev.epicgames.com/documentation/en-us/unreal-engine/python-api/class/AnimBank) (5.8) is an asset
+that names a skinned mesh and a list of sequences, built by the editor and read by the instanced component. Here a glTF
+import already has both, and already saves meshes and animations to files of their own, so the bake is one more of those:
+
+- Advanced Import Settings, on a skinned mesh's node, `crowd_animation/`: `bake`, `save_path` (`.res`, kept by uid as
+  the other saved files), `animation_library` (a file with clips for the same skeleton; else the scene's own),
+  `animations` (empty: all but RESET), `fps`, `root_motion_track`.
+- It runs after the scene is packed and saved, since it poses the skeleton, and rebakes on every reimport; an open
+  scene that plays the file takes the new bake.
+- The library is a path, not a resource: in a fresh checkout its own 3D file may not be imported yet, and a resource that
+  can't load would lose every setting of the file. The bake imports it first when it is missing. When only the library's
+  file changes, reimport the baked one by hand.
+- A clip that doesn't exist or no save path is an import error for the bake alone: the scene still imports.
+
+Check (headless editor import of a glTF): the file equals a bake by script from the imported scene within 3e-7, with
+the scene's clips, with root motion and with an external library; a reimport gives the same bytes and the same uid.
+
 ## Results (bench `docs/bench/crowds`, CPU Vulkan (lavapipe), 640x360, sun with 4 shadow splits)
 
-A nine-bone, 1.75 m figure with three looping clips (walk 1.0 s, run 0.64 s, idle 2.4 s): 121 baked frames, 13,068
-floats (52 KB), baked in 2-10 ms.
+A nine-bone, 1.75 m figure with three looping clips (walk 1.0 s, run 0.64 s, idle 2.4 s): 242 baked frames, 26,136
+floats (105 KB), baked in 2-10 ms.
 
-Match against one `Skeleton3D` + `AnimationPlayer` per figure, clocks frozen at 0.417 s (between baked frames for two of
-the three clips), PSNR of the frame:
+(23 Dec: the figures were wound inside out until now. The match and cost tables are retaken with the fixed mesh; the TAA
+and cull count lines below are from before, and so is the rest pose row.)
+
+Match against one `Skeleton3D` + `AnimationPlayer` per figure, clocks frozen at 0.417 s (inside the crowd: 1.0 s
+and 0.5 s), PSNR of the frame:
 
 | | Mobile | Forward+ |
 |---|---|---|
-| 9 figures | 47.95 dB | 46.79 dB |
-| 9 figures, walk blended 50% to run | 44.31 dB | |
-| 256 figures | 41.15 dB | |
+| 9 figures | 57.05 dB | 55.77 dB |
+| 9 figures, walk blended 50% to run | 46.85 dB | 46.82 dB |
+| 256 figures | 46.16 dB | 45.65 dB |
+| 256 figures, camera inside the crowd | 45.69, 52.60 dB | 43.64, 47.89 dB |
 | rest pose (unanimated MultiMesh) against the same reference | 30.07 dB | |
 
 - Forward+ with TAA, frozen: 53.42 dB against skeletons with TAA. While walking, TAA on vs off changes the crowd's frame
@@ -135,19 +285,25 @@ the three clips), PSNR of the frame:
 - Per-instance cull on Mobile (`BERLENGA_MM_CULL_STATS=1`, 256 figures): 5 jobs, 1,268 of 1,280 instance-views drawn
   over three LOD bands, the same as the unanimated MultiMesh of the same figures.
 
-Cost, Mobile renderer, every figure animating, mean of the last 20 of 40 frames (lavapipe runs the GPU work on the
-CPU, so read the GPU column as relative):
+Cost, every figure animating, mean of the last 15 of 30 frames, one run (lavapipe runs the GPU work on the CPU, so read the
+times as relative):
 
-| figures | mode | render CPU | GPU | draw calls |
-|---|---|---|---|---|
-| 256 | unanimated MultiMesh (floor) | 0.35 ms | 86 ms | 2 |
-| 256 | animated MultiMesh | 0.37 ms | 92 ms | 2 |
-| 256 | Skeleton3D each | 1.60 ms | 112 ms | 257 |
-| 1,024 | unanimated MultiMesh (floor) | 0.34 ms | 94 ms | 2 |
-| 1,024 | animated MultiMesh | 0.32 ms | 91 ms | 2 |
-| 1,024 | Skeleton3D each | 7.56 ms | 196 ms | 1,023 |
+| renderer | figures | mode | render CPU | GPU | frame | draw calls |
+|---|---|---|---|---|---|---|
+| Mobile | 256 | unanimated MultiMesh (floor) | 0.36 ms | 98 ms | 144 ms | 2 |
+| Mobile | 256 | animated MultiMesh | 0.39 ms | 106 ms | 155 ms | 2 |
+| Mobile | 256 | Skeleton3D each | 1.76 ms | 102 ms | 162 ms | 257 |
+| Mobile | 1,024 | unanimated MultiMesh (floor) | 0.37 ms | 116 ms | 172 ms | 2 |
+| Mobile | 1,024 | animated MultiMesh | 0.41 ms | 124 ms | 182 ms | 2 |
+| Mobile | 1,024 | Skeleton3D each | 8.46 ms | 202 ms | 291 ms | 1,023 |
+| Forward+ | 256 | unanimated MultiMesh (floor) | 0.57 ms | 147 ms | 189 ms | 2 |
+| Forward+ | 256 | animated MultiMesh | 0.58 ms | 166 ms | 208 ms | 2 |
+| Forward+ | 256 | Skeleton3D each | 2.82 ms | 151 ms | 210 ms | 257 |
+| Forward+ | 1,024 | unanimated MultiMesh (floor) | 0.58 ms | 158 ms | 220 ms | 2 |
+| Forward+ | 1,024 | animated MultiMesh | 0.63 ms | 172 ms | 239 ms | 2 |
+| Forward+ | 1,024 | Skeleton3D each | 8.40 ms | 252 ms | 340 ms | 1,023 |
 
-Before the cull fix the 256-figure crowd cost 130 ms GPU, more than the skeletons. The skeleton rows leave out their
-main-thread `AnimationPlayer` and `Skeleton3D` updates, which the crowd does not have.
+At 256 figures the crowd takes a little more GPU time than the skeletons; it pulls ahead at 1,024. The render CPU column leaves out the
+skeletons' main-thread updates, the frame column holds them.
 
 Phone timing (the issue's 500-1,000 figures at 60 fps on a mid-range phone) waits for a device run.

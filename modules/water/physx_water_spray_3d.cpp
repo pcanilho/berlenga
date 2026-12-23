@@ -323,7 +323,9 @@ void PhysXWaterSpray3D::_deposit_foam(const Emitter &p_emitter, const GPUParticl
 		Vector3 out(v.x, 0.0f, v.z);
 		out = out.length_squared() > 1e-6f ? out.normalized() : Vector3();
 		const Vector3 across(out.z, 0.0f, -out.x);
-		const Vector3 at = xf.xform(p_emitter.launch_points[i]) + v * t + skid - p_body_velocity * (t + ts) + out * (spray_foam_offset + rng.random(-0.15f, 0.15f)) + across * rng.random(-0.25f, 0.25f);
+		const float draw_1 = rng.random(-0.25f, 0.25f);
+		const float draw_2 = rng.random(-0.15f, 0.15f);
+		const Vector3 at = xf.xform(p_emitter.launch_points[i]) + v * t + skid - p_body_velocity * (t + ts) + out * (spray_foam_offset + draw_2) + across * draw_1;
 		// A one-off speck: its whole amount this step.
 		wake->add_foam(at, rng.random(0.12f, 0.25f), spray_foam / (float)p_delta);
 	}

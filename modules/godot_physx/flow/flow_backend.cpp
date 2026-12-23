@@ -438,11 +438,18 @@ bool grid_step(Grid *p_grid, double p_time, float p_delta, const Settings &p_set
 	sim = NvFlowGridSimulateLayerParams_default;
 	sim.densityCellSize = p_settings.cell_size * s;
 	sim.physicsCollisionEnabled = NV_FLOW_TRUE;
-	// Flow steps at a fixed 60 a second and, by default, takes at most one step a simulate: below 60 frames a second
-	// the gas ran slower than the game (half speed at 30 frames a second, an eighth at the cloud benches' few).
-	// Catch up with up to eight steps a frame, as Godot's physics does (max_physics_steps_per_frame, 8): the gas keeps
-	// time with the physics and the game down to 7.5 frames a second, and slows with them below it.
-	sim.maxStepsPerSimulate = 8u;
+	// Flow steps at a fixed 60 a second. A frame up to a sixtieth of a second keeps that. A longer one is covered by as
+	// few equal steps as max_step allows, not one per sixtieth: those multiplied the gas's GPU cost just when the frame
+	// was already too slow for it. Every step is implicit in the transport (semi-Lagrangian), so a longer one is
+	// stable, and the gas keeps time with the game either way (at most eight steps a frame).
+	const float tick = 1.0f / sim.stepsPerSecond;
+	if (p_settings.max_step > tick * 1.01f && p_delta > tick * 1.001f) {
+		const float steps = ceilf(p_delta / p_settings.max_step - 1e-3f);
+		sim.enableVariableTimeStep = NV_FLOW_TRUE;
+		sim.maxStepsPerSimulate = (NvFlowUint)(steps < 1.0f ? 1.0f : (steps > 8.0f ? 8.0f : steps));
+	} else {
+		sim.maxStepsPerSimulate = 8u;
+	}
 	sim.advection.combustionEnabled = p_settings.combustion ? NV_FLOW_TRUE : NV_FLOW_FALSE;
 	sim.advection.gravity = { p_settings.gravity[0] * s, p_settings.gravity[1] * s, p_settings.gravity[2] * s };
 	sim.advection.buoyancyPerTemp = p_settings.buoyancy;

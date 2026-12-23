@@ -214,7 +214,8 @@ void RendererViewport::_snap_dlss_render_size(int p_target_width, int p_target_h
 		}
 	}
 	if (best_distance >= 0) {
-		print_verbose(vformat("DLSS%s: no mode takes a %dx%d render for a %dx%d output, rendering at %dx%d.", use_rr ? " Ray Reconstruction" : " Super Resolution", r_render_width, r_render_height, p_target_width, p_target_height, best.x, best.y));
+		// Always said: the frame then costs, and shows, less than the scale asked for (a benchmark must know).
+		print_line(vformat("DLSS%s: no mode takes a %dx%d render for a %dx%d output, rendering at %dx%d.", use_rr ? " Ray Reconstruction" : " Super Resolution", r_render_width, r_render_height, p_target_width, p_target_height, best.x, best.y));
 		r_render_width = best.x;
 		r_render_height = best.y;
 	}
@@ -325,6 +326,10 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 			int render_width;
 			int render_height;
 
+			// The size the scale asks for, before an upscaler's own limits move it.
+			const int asked_width = MAX((int)Math::ceil(p_viewport->size.width * scaling_3d_scale), 1);
+			const int asked_height = MAX((int)Math::ceil(p_viewport->size.height * scaling_3d_scale), 1);
+
 			switch (scaling_3d_mode) {
 				case RSE::VIEWPORT_SCALING_3D_MODE_BILINEAR:
 				case RSE::VIEWPORT_SCALING_3D_MODE_NEAREST:
@@ -384,6 +389,12 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 			} else if (use_taa) {
 				// Default jitter count for TAA.
 				jitter_phase_count = 16;
+			}
+
+			// BERLENGA_RENDER_SIZE_LOG=1: the size each view really draws at, for the benchmark gates (tools/perf_gate.py).
+			static const bool render_size_log = OS::get_singleton()->get_environment("BERLENGA_RENDER_SIZE_LOG") == "1";
+			if (render_size_log) {
+				print_line(vformat("RENDER_SIZE drawn=%dx%d asked=%dx%d out=%dx%d", render_width, render_height, asked_width, asked_height, target_width, target_height));
 			}
 
 			p_viewport->internal_size = Size2(render_width, render_height);

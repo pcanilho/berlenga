@@ -146,7 +146,13 @@ void PlantGenerator::_build_cow_pat() {
 		l.bend = _rand(0.3f, 0.9f);
 		l.segments = 3;
 		const Vector3 out(Math::cos(a), 0.0f, Math::sin(a));
-		const Vector3 lean = on_rim ? out * _rand(0.2f, 0.6f) : graze_dir(_rand(0.0f, Math::TAU), 0.0f) * _rand(0.1f, 0.5f);
+		Vector3 lean;
+		if (on_rim) {
+			lean = out * _rand(0.2f, 0.6f);
+		} else {
+			const float amount = _rand(0.1f, 0.5f);
+			lean = graze_dir(_rand(0.0f, Math::TAU), 0.0f) * amount;
+		}
 		const Vector3 d = (Vector3(0, 1, 0) + lean).normalized();
 		_add_leaf(SURFACE_LEAF, Transform3D(graze_frame(d, Vector3(0, 1, 0)), Vector3(Math::cos(a) * rr, 0.0f, Math::sin(a) * rr)), l, 0.0f, 0.8f, Color(1, 1, 1) * _rand(0.85f, 1.1f));
 	}
@@ -171,14 +177,21 @@ void PlantGenerator::_build_horse_dung() {
 		const float k = _rand(0.85f, 1.15f);
 		const Color tint = Color(k, k, k).lerp(Color(2.0f, 2.0f, 2.1f), pale);
 		// Round balls (a hemisphere over the ground line), flattening as they crumble.
-		_add_head(SURFACE_CENTRE, Transform3D(graze_frame(graze_dir(_rand(0.0f, Math::TAU), _rand(1.3f, 1.57f)), Vector3(1, 0, 0)), at), br, br * Math::lerp(1.05f, 0.6f, crumble), tint, 5, 10);
+		const float draw_1 = _rand(1.3f, 1.57f);
+		const float draw_2 = _rand(0.0f, Math::TAU);
+		_add_head(SURFACE_CENTRE, Transform3D(graze_frame(graze_dir(draw_2, draw_1), Vector3(1, 0, 0)), at), br, br * Math::lerp(1.05f, 0.6f, crumble), tint, 5, 10);
 	}
 	// Straw fibres sticking out.
 	const int fibres = int(_rand(10.0f, 20.0f));
 	for (int i = 0; i < fibres; i++) {
 		const float a = _rand(0.0f, Math::TAU);
-		const Vector3 at(Math::cos(a) * _rand(0.0f, 0.1f), _rand(0.01f, 0.04f), Math::sin(a) * _rand(0.0f, 0.1f));
-		Transform3D base(graze_frame(graze_dir(_rand(0.0f, Math::TAU), _rand(-0.3f, 0.4f)), Vector3(0, 1, 0)), at);
+		const float draw_3 = _rand(0.0f, 0.1f);
+		const float draw_4 = _rand(0.01f, 0.04f);
+		const float draw_5 = _rand(0.0f, 0.1f);
+		const Vector3 at(Math::cos(a) * draw_5, draw_4, Math::sin(a) * draw_3);
+		const float draw_6 = _rand(-0.3f, 0.4f);
+		const float draw_7 = _rand(0.0f, Math::TAU);
+		Transform3D base(graze_frame(graze_dir(draw_7, draw_6), Vector3(0, 1, 0)), at);
 		_add_stem(base, _rand(0.01f, 0.035f), 0.0008f, 0.0006f, 0.0f, 2, 0.0f);
 	}
 	plant_height = MAX(plant_height, 0.08f);
@@ -195,7 +208,9 @@ void PlantGenerator::_build_deer_pellets() {
 	const int still_from = builders[SURFACE_CENTRE].uv2s.size();
 	Builder &cb = builders[SURFACE_CENTRE];
 	const int pellets = int(_rand(30.0f, 90.0f) * (1.0f - 0.5f * crumble));
-	const Vector2 drift(_rand(-0.08f, 0.08f), _rand(-0.08f, 0.08f));
+	const float draw_1 = _rand(-0.08f, 0.08f);
+	const float draw_2 = _rand(-0.08f, 0.08f);
+	const Vector2 drift(draw_2, draw_1);
 	for (int p = 0; p < pellets; p++) {
 		const float a = _rand(0.0f, Math::TAU);
 		const bool heap = rng.randf() < 0.6f;
@@ -206,7 +221,9 @@ void PlantGenerator::_build_deer_pellets() {
 		const float stack = heap ? _rand(0.0f, 0.012f) * (1.0f - rr / 0.04f) : 0.0f;
 		const Vector3 at(Math::cos(a) * rr + off.x, stack - rad * 0.3f, Math::sin(a) * rr + off.y);
 		// Lying on its side: the dome along the pellet's length.
-		const Vector3 along = graze_dir(_rand(0.0f, Math::TAU), _rand(-0.3f, 0.3f));
+		const float draw_3 = _rand(-0.3f, 0.3f);
+		const float draw_4 = _rand(0.0f, Math::TAU);
+		const Vector3 along = graze_dir(draw_4, draw_3);
 		const float k = _rand(0.8f, 1.25f);
 		const Color tint = Color(k, k, k).lerp(Color(2.4f, 2.0f, 1.7f), dull);
 		_add_head(SURFACE_CENTRE, Transform3D(graze_frame(along, Vector3(0, 1, 0)), at - along * len * 0.5f), rad, len, tint, 2, 6);
@@ -246,7 +263,9 @@ void PlantGenerator::_build_dung_rough() {
 		const float a = _rand(0.0f, Math::TAU);
 		const float rr = ring * 0.7f * Math::sqrt(_rand(0.0f, 1.0f));
 		Transform3D base(graze_frame(graze_dir(a, _rand(1.3f, 1.52f)), Vector3(0, 1, 0)), Vector3(Math::cos(a) * rr, 0.0f, Math::sin(a) * rr));
-		const Transform3D top = _add_stem(base, _rand(0.32f, 0.55f), 0.0014f, 0.001f, _rand(-0.25f, 0.25f), 8, 0.0f);
+		const float draw_1 = _rand(-0.25f, 0.25f);
+		const float draw_2 = _rand(0.32f, 0.55f);
+		const Transform3D top = _add_stem(base, draw_2, 0.0014f, 0.001f, draw_1, 8, 0.0f);
 		// A slender, nodding panicle: a few short branches with clustered spikelets.
 		for (int k = 0; k < 4; k++) {
 			Transform3D br(graze_frame(top.basis.get_column(2) * 1.2f + graze_dir(_rand(0.0f, Math::TAU), 0.0f), Vector3(0, 1, 0)), top.origin - top.basis.get_column(2) * (0.012f * k));

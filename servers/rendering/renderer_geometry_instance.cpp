@@ -98,6 +98,11 @@ void RenderGeometryInstanceBase::set_lod_bias(float p_lod_bias) {
 	lod_bias = p_lod_bias;
 }
 
+void RenderGeometryInstanceBase::set_lod_record_scale(float p_scale) {
+	bump_rt_generation();
+	lod_record_scale = p_scale;
+}
+
 void RenderGeometryInstanceBase::set_layer_mask(uint32_t p_layer_mask) {
 	bump_rt_generation();
 	layer_mask = p_layer_mask;

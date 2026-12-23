@@ -103,6 +103,7 @@ void Streamline::register_singleton() {
 	// and frame_generation_ui as false).
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/streamline/frame_generation", PROPERTY_HINT_ENUM, "Off,2x,3x,4x,Max"), 0);
 	GLOBAL_DEF("rendering/streamline/frame_generation_ui", true);
+	GLOBAL_DEF("rendering/streamline/frame_generation_driver_profile", true);
 }
 
 Streamline *Streamline::get_singleton() {
@@ -320,6 +321,12 @@ Dictionary Streamline::get_frame_generation_state() {
 #ifdef STREAMLINE_ENABLED
 	_THREAD_SAFE_METHOD_
 	StreamlineContext &ctx = StreamlineContext::get();
+	static const char *profile_states[] = { "unavailable", "unchanged", "written", "access_denied", "failed" };
+	state["driver_profile"] = profile_states[ctx.driver_profile.status];
+	state["driver_blocks"] = ctx.driver_profile_blocks;
+	state["smooth_motion"] = ctx.driver_profile.after[NvidiaDriverProfile::SETTING_SMOOTH_MOTION].value != 0;
+	state["smooth_motion_loaded"] = StreamlineContext::smooth_motion_loaded();
+	state["frames_missing"] = ctx.dlssg_frames_missing;
 	if (ctx.slDLSSGGetState == nullptr || ctx.dlssg_viewport == sl::ViewportHandle(-1)) {
 		return state;
 	}

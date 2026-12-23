@@ -114,7 +114,10 @@ void PlantGenerator::_build_bell_heather() {
 	const float spin = _rand(0.0f, Math::TAU);
 	for (int i = 0; i < stems; i++) {
 		const float az = spin + i * HE_GOLDEN;
-		const Transform3D base(he_frame(he_dir(az, _rand(0.55f, 1.2f)), Vector3(0, 1, 0)), Vector3(_rand(-0.03f, 0.03f), 0.0f, _rand(-0.03f, 0.03f)));
+		const float draw_1 = _rand(-0.03f, 0.03f);
+		const float draw_2 = _rand(-0.03f, 0.03f);
+		const float draw_3 = _rand(0.55f, 1.2f);
+		const Transform3D base(he_frame(he_dir(az, draw_3), Vector3(0, 1, 0)), Vector3(draw_2, 0.0f, draw_1));
 		const float len = _rand(0.06f, 0.15f);
 		const float bend = _rand(-0.4f, 0.0f);
 		const LocalVector<Transform3D> fr = _stem_frames(base, len, bend, 4);
@@ -152,7 +155,10 @@ void PlantGenerator::_build_cross_leaved_heath() {
 	for (int i = 0; i < stems; i++) {
 		const float az = spin + i * HE_GOLDEN;
 		// Straggling: the stems lean out and up.
-		const Transform3D base(he_frame(he_dir(az, _rand(0.6f, 1.2f)), Vector3(0, 1, 0)), Vector3(_rand(-0.03f, 0.03f), 0.0f, _rand(-0.03f, 0.03f)));
+		const float draw_1 = _rand(-0.03f, 0.03f);
+		const float draw_2 = _rand(-0.03f, 0.03f);
+		const float draw_3 = _rand(0.6f, 1.2f);
+		const Transform3D base(he_frame(he_dir(az, draw_3), Vector3(0, 1, 0)), Vector3(draw_2, 0.0f, draw_1));
 		const float len = _rand(0.1f, 0.26f);
 		const LocalVector<Transform3D> fr = _stem_frames(base, len, -0.35f, 5);
 		_add_stem_along(fr, 0.0018f, 0.0009f, 0.0f);
@@ -253,7 +259,10 @@ void PlantGenerator::_build_crowberry() {
 				const int nb = int(_rand(1.0f, 3.99f));
 				for (int k = 0; k < nb; k++) {
 					const Transform3D at = _frame_at(sh, _rand(0.55f, 0.8f));
-					const Vector3 o = Vector3(_rand(-1.0f, 1.0f), _rand(0.2f, 0.8f), _rand(-1.0f, 1.0f)).normalized() * 0.0035f;
+					const float draw_1 = _rand(-1.0f, 1.0f);
+					const float draw_2 = _rand(0.2f, 0.8f);
+					const float draw_3 = _rand(-1.0f, 1.0f);
+					const Vector3 o = Vector3(draw_3, draw_2, draw_1).normalized() * 0.0035f;
 					_add_head(SURFACE_CENTRE, Transform3D(Basis(), at.origin + o), 0.0026f, 0.005f, Color(1, 1, 1), 4, 8);
 				}
 			}

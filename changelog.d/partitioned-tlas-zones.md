@@ -1,0 +1,2 @@
+### Added
+- Path tracing: partitioned top-level acceleration structures (`rendering/pathtracing/partitioned_tlas`, Vulkan `VK_NV_partitioned_acceleration_structure`, off by default for now): each frame rebuilds only the partitions whose instances changed. Partitions follow how many instances stand on the ground (`partitioned_tlas_partition_instances`, `partitioned_tlas_zone_size`), and records written on the GPU (tetrahedral cages, instanced MultiMesh copies, grass at rest) get partitions of their own.
