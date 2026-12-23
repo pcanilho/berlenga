@@ -975,7 +975,10 @@ void HairStrandSolver::step(const Transform3D &p_xform, double p_delta, int p_su
 			center += v / real_t(bind_slots);
 		}
 	}
-	if (has_last && p_settings.teleport_distance > 0.0f && last_center.distance_to(center) > p_settings.teleport_distance) {
+	// The distance is a 60 fps step's. A longer step may go up to three times as far (at 20 fps and slower), so hair in a
+	// fast vehicle doesn't start over; no more, as a jump often comes with a long frame of its own.
+	const float teleport = p_settings.teleport_distance * CLAMP((float)p_delta * 60.0f, 1.0f, 3.0f);
+	if (has_last && teleport > 0.0f && last_center.distance_to(center) > teleport) {
 		reset();
 	}
 

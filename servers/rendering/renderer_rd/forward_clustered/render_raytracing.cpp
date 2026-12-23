@@ -1999,6 +1999,11 @@ void RenderRaytracing::_begin_dynamic_scheduler_frame() {
 	if (RD::get_singleton()->acceleration_structure_is_dynamic_compaction_enabled()) {
 		budgets.refit_area_ratio = MAX(GLOBAL_GET_CACHED(float, "rendering/pathtracing/dynamic_refit_area_ratio"), 1.0f);
 	}
+	// For timing: 0 rebuilds large rebuild-only items every frame, a large value only as often as the budget pays for.
+	static const String lag_pixels = OS::get_singleton()->get_environment("BERLENGA_PT_REBUILD_LAG_PIXELS");
+	if (!lag_pixels.is_empty()) {
+		budgets.max_lag_pixels = lag_pixels.to_float();
+	}
 	dynamic_scheduler.set_budgets(budgets);
 	cpu_visibility_estimator.set_offscreen_weight(GLOBAL_GET_CACHED(float, "rendering/pathtracing/dynamic_offscreen_size_weight"));
 	dynamic_scheduler.begin_frame(frame);
@@ -2018,6 +2023,10 @@ void RenderRaytracing::_schedule_dynamic_items(const RenderDataRD *p_render_data
 	if (p_render_data->scene_data) {
 		frame_context.camera = p_render_data->scene_data->cam_transform;
 		frame_context.prev_camera = p_render_data->scene_data->prev_cam_transform;
+		if (p_render_data->render_buffers.is_valid()) {
+			frame_context.pixels_per_metre = 0.5f * p_render_data->render_buffers->get_target_size().y * Math::abs(p_render_data->scene_data->cam_projection.columns[1][1]);
+		}
+		frame_context.orthogonal = p_render_data->scene_data->cam_orthogonal;
 	}
 	dynamic_scheduler.schedule(cpu_visibility_estimator, frame_context, dynamic_items, dynamic_actions);
 	const RTSchedulerStats &stats = dynamic_scheduler.get_stats();
