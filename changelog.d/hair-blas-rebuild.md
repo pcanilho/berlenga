@@ -4,4 +4,4 @@
 
 ### Fixed
 
-- Path traced strand hair no longer gets several times slower to trace as it swings: strands over 2 cm have their acceleration structure rebuilt instead of refitted, when they moved and otherwise as often as the build budget pays for.
+- Path traced strand hair no longer gets several times slower to trace as it swings: strands over 2 cm have their acceleration structure rebuilt instead of refitted, every frame where the strands could be a pixel behind on screen.

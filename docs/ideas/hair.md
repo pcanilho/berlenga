@@ -573,11 +573,13 @@ rebuild, and a few rays visit a large part of the groom.
 
 What the fork does: `PhysXHair3D` sets `rt_blas_update` to rebuild on grooms with strands over 2 cm; shorter ones (brows,
 lashes, stubble) move with the skin and are refitted. A rebuild-only BLAS is made without ALLOW_UPDATE and is not
-compacted. A groom larger than the build triangle budget is rebuilt when its bounds moved by 1% of their radius, and
-otherwise every (triangles / budget) frames, so hair at rest costs the budget on average. The 1% and the 2 cm are
-chosen here, not published.
+compacted. A groom larger than the build triangle budget is rebuilt, one a frame, as soon as it could be a pixel behind
+on screen: by the motion of its bounds since the last rebuild, plus a head turning in place at 180 degrees a second,
+which the bounds don't show. In a close or medium shot that is every frame. Too small on screen for that, or out of
+view, it is rebuilt every (triangles / budget) frames. The pixel, the turn and the 2 cm are chosen here, not published.
+`BERLENGA_PT_REBUILD_LAG_PIXELS` sets the pixels, for timing (0: every frame; a large value: the budget's pace only).
 
-`teleport_distance` (3 m): when the head moves farther than this in one step, the strands start over in their groomed
+`teleport_distance` (3 m at 60 fps, up to three times that in longer steps): when the head moves farther than this in one step, the strands start over in their groomed
 pose at the new place, before anything draws or traces them. Dragged along, they would span the whole way for some frames.
 
 Measured on an RTX 4090 (1281x721, 6.26 million triangle points in the largest groom, in-launch A/B): refitted 225 ms of
