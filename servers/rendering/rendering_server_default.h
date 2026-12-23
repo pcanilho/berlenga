@@ -524,10 +524,17 @@ public:
 	FUNC1RC(int, multimesh_get_instance_count, RID)
 
 	FUNC2(multimesh_set_mesh, RID, RID)
-	FUNC3_LAZY(multimesh_instance_set_transform, RID, int, const Transform3D &)
+
+#undef SERVER_COMMAND_PUSH
+#define SERVER_COMMAND_PUSH push_lazy
+
+	FUNC3(multimesh_instance_set_transform, RID, int, const Transform3D &)
 	FUNC3(multimesh_instance_set_transform_2d, RID, int, const Transform2D &)
-	FUNC3_LAZY(multimesh_instance_set_color, RID, int, const Color &)
-	FUNC3_LAZY(multimesh_instance_set_custom_data, RID, int, const Color &)
+	FUNC3(multimesh_instance_set_color, RID, int, const Color &)
+	FUNC3(multimesh_instance_set_custom_data, RID, int, const Color &)
+
+#undef SERVER_COMMAND_PUSH
+#define SERVER_COMMAND_PUSH push
 
 	FUNC2(multimesh_set_custom_aabb, RID, const AABB &)
 	FUNC1RC(AABB, multimesh_get_custom_aabb, RID)
@@ -569,7 +576,14 @@ public:
 	FUNC2(multimesh_instance_reset_physics_interpolation, RID, int)
 	FUNC1(multimesh_instances_reset_physics_interpolation, RID)
 
+#undef SERVER_COMMAND_PUSH
+#define SERVER_COMMAND_PUSH push_lazy
+
 	FUNC2(multimesh_set_visible_instances, RID, int)
+
+#undef SERVER_COMMAND_PUSH
+#define SERVER_COMMAND_PUSH push
+
 	FUNC1RC(int, multimesh_get_visible_instances, RID)
 
 	/* SKELETON API */
@@ -577,11 +591,19 @@ public:
 	FUNCRIDSPLIT(skeleton)
 	FUNC3(skeleton_allocate_data, RID, int, bool)
 	FUNC1RC(int, skeleton_get_bone_count, RID)
-	FUNC3_LAZY(skeleton_bone_set_transform, RID, int, const Transform3D &)
+
+#undef SERVER_COMMAND_PUSH
+#define SERVER_COMMAND_PUSH push_lazy
+
+	FUNC3(skeleton_bone_set_transform, RID, int, const Transform3D &)
+	FUNC2(skeleton_set_bone_transforms, RID, const Vector<float> &)
 	FUNC2RC(Transform3D, skeleton_bone_get_transform, RID, int)
 	FUNC3(skeleton_bone_set_transform_2d, RID, int, const Transform2D &)
 	FUNC2RC(Transform2D, skeleton_bone_get_transform_2d, RID, int)
 	FUNC2(skeleton_set_base_transform_2d, RID, const Transform2D &)
+
+#undef SERVER_COMMAND_PUSH
+#define SERVER_COMMAND_PUSH push
 
 	/* Light API */
 #undef ServerName
@@ -595,8 +617,11 @@ public:
 	FUNCRIDSPLIT(spot_light)
 	FUNCRIDSPLIT(area_light)
 
+#undef SERVER_COMMAND_PUSH
+#define SERVER_COMMAND_PUSH push_lazy
+
 	FUNC2(light_set_color, RID, const Color &)
-	FUNC3_LAZY(light_set_param, RID, RSE::LightParam, float)
+	FUNC3(light_set_param, RID, RSE::LightParam, float)
 	FUNC2(light_set_shadow, RID, bool)
 	FUNC2(light_set_projector, RID, RID)
 	FUNC2(light_set_negative, RID, bool)
@@ -618,6 +643,9 @@ public:
 	FUNC2(light_area_set_size, RID, const Vector2 &)
 	FUNC2(light_area_set_normalize_energy, RID, bool)
 	FUNC2(light_area_set_texture, RID, RID)
+
+#undef SERVER_COMMAND_PUSH
+#define SERVER_COMMAND_PUSH push
 
 	/* PROBE API */
 
@@ -728,6 +756,9 @@ public:
 
 	FUNCRIDSPLIT(particles)
 
+#undef SERVER_COMMAND_PUSH
+#define SERVER_COMMAND_PUSH push_lazy
+
 	FUNC2(particles_set_mode, RID, RSE::ParticlesMode)
 	FUNC2(particles_set_emitting, RID, bool)
 	FUNC1R(bool, particles_get_emitting, RID)
@@ -770,6 +801,9 @@ public:
 	FUNC2(particles_set_emission_transform, RID, const Transform3D &)
 	FUNC2(particles_set_emitter_velocity, RID, const Vector3 &)
 	FUNC2(particles_set_interp_to_end, RID, float)
+
+#undef SERVER_COMMAND_PUSH
+#define SERVER_COMMAND_PUSH push
 
 	/* PARTICLES COLLISION */
 
@@ -823,6 +857,10 @@ public:
 	/* CAMERA API */
 
 	FUNCRIDSPLIT(camera)
+
+#undef SERVER_COMMAND_PUSH
+#define SERVER_COMMAND_PUSH push_lazy
+
 	FUNC4(camera_set_perspective, RID, float, float, float)
 	FUNC4(camera_set_orthogonal, RID, float, float, float)
 	FUNC5(camera_set_frustum, RID, float, Vector2, float, float)
@@ -832,6 +870,9 @@ public:
 	FUNC2(camera_set_camera_attributes, RID, RID)
 	FUNC2(camera_set_compositor, RID, RID)
 	FUNC2(camera_set_use_vertical_aspect, RID, bool)
+
+#undef SERVER_COMMAND_PUSH
+#define SERVER_COMMAND_PUSH push
 
 	/* OCCLUDER */
 	FUNCRIDSPLIT(occluder)
@@ -868,7 +909,14 @@ public:
 	FUNC2(viewport_set_texture_mipmap_bias, RID, float)
 	FUNC2(viewport_set_anisotropic_filtering_level, RID, RSE::ViewportAnisotropicFiltering)
 
+#undef SERVER_COMMAND_PUSH
+#define SERVER_COMMAND_PUSH push_lazy
+
 	FUNC2(viewport_set_update_mode, RID, RSE::ViewportUpdateMode)
+
+#undef SERVER_COMMAND_PUSH
+#define SERVER_COMMAND_PUSH push
+
 	FUNC1RC(RSE::ViewportUpdateMode, viewport_get_update_mode, RID)
 
 	FUNC1RC(RID, viewport_get_render_target, RID)
@@ -1070,15 +1118,18 @@ public:
 	FUNC3(mesh_set_parts_ray_planes, RID, RID, float)
 	FUNC3(mesh_set_parts_ray_cards, RID, RID, float)
 
+#undef SERVER_COMMAND_PUSH
+#define SERVER_COMMAND_PUSH push_lazy
+
 	FUNC2(instance_set_base, RID, RID)
 	FUNC2(instance_set_scenario, RID, RID)
 	FUNC2(instance_set_layer_mask, RID, uint32_t)
 	FUNC3(instance_set_pivot_data, RID, float, bool)
-	FUNC2_LAZY(instance_set_transform, RID, const Transform3D &)
+	FUNC2(instance_set_transform, RID, const Transform3D &)
 	FUNC2(instance_attach_object_instance_id, RID, ObjectID)
 	FUNC3(instance_set_blend_shape_weight, RID, int, float)
 	FUNC3(instance_set_surface_override_material, RID, int, RID)
-	FUNC2_LAZY(instance_set_visible, RID, bool)
+	FUNC2(instance_set_visible, RID, bool)
 
 	FUNC1(instance_teleport, RID)
 
@@ -1122,6 +1173,9 @@ public:
 	FUNC2RC(Variant, instance_geometry_get_shader_parameter_default_value, RID, const StringName &)
 	FUNC2C(instance_geometry_get_shader_parameter_list, RID, List<PropertyInfo> *)
 
+#undef SERVER_COMMAND_PUSH
+#define SERVER_COMMAND_PUSH push
+
 	FUNC3R(TypedArray<Image>, bake_render_uv2, RID, const TypedArray<RID> &, const Size2i &)
 	FUNC4R(PackedByteArray, bake_render_area_light_atlas, const TypedArray<RID> &, const TypedArray<Rect2> &, const Size2i &, int)
 
@@ -1134,6 +1188,9 @@ public:
 #define server_name RSG::canvas
 
 	/* CANVAS (2D) */
+
+#undef SERVER_COMMAND_PUSH
+#define SERVER_COMMAND_PUSH push_lazy
 
 	FUNCRIDSPLIT(canvas)
 	FUNC3(canvas_set_item_mirroring, RID, RID, const Point2 &)
@@ -1273,6 +1330,9 @@ public:
 
 	FUNC1R(Rect2, _debug_canvas_item_get_rect, RID)
 
+#undef SERVER_COMMAND_PUSH
+#define SERVER_COMMAND_PUSH push
+
 	/* GLOBAL SHADER UNIFORMS */
 
 #undef server_name
@@ -1284,7 +1344,15 @@ public:
 	FUNC3(global_shader_parameter_add, const StringName &, RSE::GlobalShaderParameterType, const Variant &)
 	FUNC1(global_shader_parameter_remove, const StringName &)
 	FUNC0RC(Vector<StringName>, global_shader_parameter_get_list)
+
+#undef SERVER_COMMAND_PUSH
+#define SERVER_COMMAND_PUSH push_lazy
+
 	FUNC2(global_shader_parameter_set, const StringName &, const Variant &)
+
+#undef SERVER_COMMAND_PUSH
+#define SERVER_COMMAND_PUSH push
+
 	FUNC2(global_shader_parameter_set_override, const StringName &, const Variant &)
 	FUNC2(global_shader_parameter_set_region, const StringName &, const Rect2 &)
 	FUNC1RC(RSE::GlobalShaderParameterType, global_shader_parameter_get_type, const StringName &)

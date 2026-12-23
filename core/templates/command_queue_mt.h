@@ -107,9 +107,9 @@ class CommandQueueMT {
 
 	/***** BASE *******/
 
-	static const uint32_t DEFAULT_COMMAND_MEM_SIZE_KB = 64;
-	// Lazy commands (push_lazy()) wake the pump once this much is waiting: some 300 moved instances.
-	static const uint32_t LAZY_WAKE_SIZE = 32 * 1024;
+	static const uint32_t DEFAULT_COMMAND_MEM_SIZE_KB = 192;
+	// Lazy commands (push_lazy()) wake the pump once this much is waiting: some 1,200 moved instances.
+	static const uint32_t LAZY_WAKE_SIZE = 128 * 1024;
 
 	inline static thread_local bool flushing = false;
 
