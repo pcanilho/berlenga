@@ -35,10 +35,18 @@ The billboards are drawn with fixed-function additive blending: phones have no r
 32-bit float targets is optional in Vulkan and missing on much Mali hardware. Blending `R16G16B16A16_SFLOAT` is
 required by the Vulkan spec, so every level stores 16-bit floats written by blending.
 
-- **One layer (default level when on):** one RGBA16F texel = optical depth `t`, `t*z`, `t*z^2`. Mean and spread of
-  the smoke along the light give a Gaussian per texel; a surface at depth `z` sees `exp(-t * Phi((z - mean) / spread))`.
-  This is Kim and Neumann's opacity map collapsed to one Gaussian layer (the two-moment case of the moment methods).
-  Surfaces in front of the smoke stay lit, surfaces behind get the full depth.
+- **One layer (default level when on):** one RGBA16F texel = optical depth `t`, `t*z` (added) and `1 - front` (alpha,
+  MAX blended). A Beer shadow map (Hillaire 2016, Unreal's volumetric cloud shadows): the smoke is an even layer from
+  its front depth to as far behind its mean depth, and a surface at `z` sees
+  `exp(-t * (z - front) / (2 (mean - front)))`. Surfaces in front of the smoke stay lit, surfaces behind get the full
+  depth. The Smolder talk rejected it for self-shadowing (even density); here that is the Fourier level's job.
+  - The first version stored `t*z^2` and fitted a Gaussian. Its variance, `E[z^2] - mean^2`, is a small difference of
+    two large 16-bit sums: with 40 to 150 overlapping particles the rounding was as large as the variance, and roofs
+    level with the smoke came out speckled (4090 and lavapipe alike, docs/bench/smoke_shadows). A front depth kept by
+    MAX blending carries no summed error.
+  - Checked against the exact float64 sum of the bench's Gaussians (RMSE of transmittance, street / inside the smoke):
+    Beer 0.027 / 0.045, Fourier 0.060 / 0.066, the 16-bit Gaussian fit 0.044 / 0.150. Each particle's front is one
+    deviation before its centre, which did best of 0, 0.5, 1, 1.4 and 1.73.
 - **Fourier (high level):** two RGBA16F targets with `a0` and three cosine/sine pairs (Jansen and Bavoil). Better
   for surfaces inside the smoke, including the smoke shading itself. A Hann-style window on the higher terms damps the
   ringing that Unreal's docs warn about.
@@ -52,7 +60,7 @@ material shader runs, so no extra scene-shader variants or pipelines, and it is 
 At shadow-map resolution (512 texels over 64 m is 12.5 cm a texel) a sprite's shape below that is lost anyway.
 
 **Map placement.** Orthographic along the first shadowed directional light, centred on the camera, twice
-`max_distance` across, texel-snapped so it does not shimmer. Depth is fitted to the casters' bounds so 16-bit moments keep their
+`max_distance` across, texel-snapped so it does not shimmer. Depth is fitted to the casters' bounds so the 16-bit sums keep their
 precision. Casters are the instances with `transmittance_shadow_density > 0` whose bounds reach the map.
 
 **Gas.** `PhysXFlow3D.cast_shadows` already writes a 32-slice optical depth map along the sun (an opacity shadow map,

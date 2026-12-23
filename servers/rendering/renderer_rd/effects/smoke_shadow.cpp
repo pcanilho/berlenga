@@ -33,7 +33,8 @@ SmokeShadow::SmokeShadow() {
 	shader.initialize(modes);
 	shader_version = shader.version_create();
 
-	// Additive: optical depth and its moments (or Fourier terms) sum in any order.
+	// Order independent: optical depth and its depth sum (or Fourier terms) add; One Layer's alpha, 1 - the front
+	// depth, keeps the largest.
 	for (int i = 0; i < VARIANT_MAX; i++) {
 		const int attachments = i == VARIANT_FOURIER ? 2 : 1;
 		RD::PipelineColorBlendState blend = RD::PipelineColorBlendState::create_disabled(attachments);
@@ -44,6 +45,9 @@ SmokeShadow::SmokeShadow() {
 			att.dst_color_blend_factor = RD::BLEND_FACTOR_ONE;
 			att.src_alpha_blend_factor = RD::BLEND_FACTOR_ONE;
 			att.dst_alpha_blend_factor = RD::BLEND_FACTOR_ONE;
+			if (i == VARIANT_ONE_LAYER) {
+				att.alpha_blend_op = RD::BLEND_OP_MAXIMUM;
+			}
 		}
 		pipelines[i].setup(shader.version_get_shader(shader_version, i), RD::RENDER_PRIMITIVE_TRIANGLES, RD::PipelineRasterizationState(), RD::PipelineMultisampleState(), RD::PipelineDepthStencilState(), blend, 0);
 	}
@@ -192,7 +196,11 @@ void SmokeShadow::render(const Transform3D &p_camera, const PagedArray<RID> &p_l
 		RID mesh;
 		uint32_t instances = 1;
 		push.color_offset = 0xFFFFFFFF;
+		Transform3D xform = caster.transform;
 		if (caster.type == RSE::INSTANCE_PARTICLES) {
+			if (!particles_storage->particles_is_using_local_coords(caster.base)) {
+				xform = Transform3D(); // their records are in world space, as the scene pass takes them
+			}
 			records = particles_storage->particles_get_instance_buffer(caster.base);
 			uint32_t trail_divisor = 1;
 			instances = particles_storage->particles_get_amount(caster.base, trail_divisor);
@@ -231,13 +239,13 @@ void SmokeShadow::render(const Transform3D &p_camera, const PagedArray<RID> &p_l
 		// The splat's radius: half the mesh's longest side (a 1 m quad puffs 0.5 m around its centre), times the
 		// caster's own scale; each record's scale multiplies it in the shader.
 		const real_t mesh_radius = mesh.is_valid() ? 0.5 * mesh_storage->mesh_get_aabb(mesh).get_longest_axis_size() : real_t(0.5);
-		const Basis &b = caster.transform.basis;
+		const Basis &b = xform.basis;
 		const real_t caster_scale = (b.get_column(0).length() + b.get_column(1).length() + b.get_column(2).length()) / 3.0;
 		push.radius_uv = float(mesh_radius * caster_scale / extent);
 		push.radius_depth = float(mesh_radius * caster_scale / depth_range);
 		push.density = caster.density;
 
-		const Transform3D to_map = world_to_map * caster.transform;
+		const Transform3D to_map = world_to_map * xform;
 		float *rows[3] = { push.to_map_u, push.to_map_v, push.to_map_w };
 		for (int r = 0; r < 3; r++) {
 			rows[r][0] = float(to_map.basis.rows[r].x);
