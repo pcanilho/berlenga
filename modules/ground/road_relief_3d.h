@@ -19,6 +19,7 @@
 #pragma once
 
 #include "core/io/image.h"
+#include "core/object/worker_thread_pool.h"
 #include "scene/3d/mesh_instance_3d.h"
 
 class StaticBody3D;
@@ -96,7 +97,7 @@ private:
 	// ends and its inlets): per grid point the depth over the bed; and which grid points are inlets.
 	LocalVector<float> pond;
 	LocalVector<uint8_t> inlet_mask;
-	void _flood(const LocalVector<float> &p_h, int p_nx, int p_nz, float p_dx, float p_dz);
+	void _flood(const LocalVector<float> &p_h, int p_nx, int p_nz, float p_dx, float p_dz, LocalVector<float> &r_pond, LocalVector<uint8_t> &r_inlet_mask) const;
 	bool _grid_point(const Vector3 &p_world, float &r_u, float &r_v) const;
 
 	// Spectral roughness: cosines in world x, z.
@@ -108,7 +109,28 @@ private:
 	LocalVector<Wave> waves;
 	void _build_waves();
 	void _queue_build();
-	void _build();
+	void _build(bool p_background);
+
+	// A build's results, made on a worker thread with background_build.
+	struct Built {
+		int nx = 0;
+		int nz = 0;
+		LocalVector<float> grid;
+		LocalVector<float> pond;
+		LocalVector<uint8_t> inlet_mask;
+		PackedVector3Array verts;
+		PackedInt32Array indices;
+		Ref<ArrayMesh> mesh;
+	};
+	Built built;
+	bool background_build = false;
+	WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
+	void _build_surface(Built &r_built) const;
+	void _build_task(int);
+	void _poll_task();
+	void _finish_task(bool p_apply = true);
+	void _apply_built();
+	float _local_height(const Transform3D &p_xf, const Basis &p_to_road, float p_x, float p_z) const;
 
 	float _sag(float p_wx, float p_wz) const;
 	float _features(float p_wx, float p_wz, const Basis &p_to_road) const;
@@ -154,6 +176,7 @@ public:
 	static constexpr float INLET_LENGTH = 0.9f;
 	PackedVector2Array get_built_inlets() const;
 	void rebuild();
+	bool is_building() const { return dirty || task != WorkerThreadPool::INVALID_TASK_ID; }
 
 	void set_length(float p_v);
 	float get_length() const { return length; }
@@ -193,6 +216,8 @@ public:
 	int get_seed() const { return seed; }
 	void set_cell(float p_v);
 	float get_cell() const { return cell; }
+	void set_background_build(bool p_v);
+	bool is_background_build() const { return background_build; }
 	void set_collision(bool p_v);
 	bool has_collision() const { return collision; }
 	void set_collision_layer(uint32_t p_v);
