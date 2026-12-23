@@ -1236,7 +1236,9 @@ void RenderForwardClustered::_render_list_with_draw_list(RenderListParameters *p
 // liquids, Imai et al., "Real-Time Screen-Space Liquid Rendering with Complex Refractions", CAVW 27, 2016). The
 // transparent pass refracts one screen copy holding opaque geometry only, so a stream of water in front of a pool
 // showed what lies under the pool, and a glass behind another vanished. Before it:
-// 1. the screen-reading transparent surfaces (Transmission, refraction) draw depth-only: their front depth;
+// 1. the screen-reading transparent surfaces (Transmission, refraction) draw depth-only: their front depth. Both
+//    depth-only passes start from the opaque depth, so water behind the terrain fails the depth test before its shader
+//    runs; a texel holds a surface only where it is nearer than the opaque depth (peel_visible(), same shader);
 // 2. they draw again in colour into the scene, first the front layer (fragments at that depth), then the second
 //    layer over it (fragments behind it), refracting the opaque copy as usual;
 // 2b. they draw depth-only again with the same test, keeping the second layer's depth;
@@ -1246,15 +1248,49 @@ void RenderForwardClustered::_render_list_with_draw_list(RenderListParameters *p
 // Back faces stay culled, so for a closed water mesh the second layer is the next body of water. Every other
 // transparent material would discard in these passes (SCREEN_TEXTURE_USED, scene_forward_clustered.glsl), so they
 // are not drawn in them at all (RenderListParameters::screen_readers_only).
+// 32 bit float, as the opaque depth it starts from: both are compared exactly.
+static constexpr RD::DataFormat PEEL_DEPTH_FORMAT = RD::DATA_FORMAT_D32_SFLOAT;
+
+void RenderForwardClustered::_render_peel_depth(RenderListParameters *p_params, RID p_framebuffer, RID p_opaque_depth, const Size2i &p_size, const Rect2i &p_region) {
+	// BERLENGA_PEEL_HIDDEN=1 also draws what the opaque scene hides, to time the difference in one build.
+	static const bool draw_hidden = OS::get_singleton()->get_environment("BERLENGA_PEEL_HIDDEN").to_int() != 0;
+	RD *rd = RD::get_singleton();
+	const RD::FramebufferFormatID fb_format = rd->framebuffer_get_format(p_framebuffer);
+	p_params->framebuffer_format = fb_format;
+	RD::DrawListID draw_list = rd->draw_list_begin(p_framebuffer, RD::DRAW_CLEAR_ALL, Vector<Color>(), 0.0f, 0u, p_region);
+	if (!draw_hidden) {
+		// The copy maps the whole texture onto the viewport: the whole target, scissored to the rendered part.
+		if (p_region != Rect2i()) {
+			rd->draw_list_set_viewport(draw_list, Rect2(Point2(), p_size));
+		}
+		copy_effects->copy_depth_into_draw_list(p_opaque_depth, draw_list, fb_format);
+		if (p_region != Rect2i()) {
+			rd->draw_list_set_viewport(draw_list, p_region);
+		}
+	}
+	_render_list(draw_list, fb_format, p_params, 0, p_params->element_count);
+	rd->draw_list_end();
+}
+
 void RenderForwardClustered::_render_refraction_second_layer(const RenderDataRD *p_render_data, const Ref<RenderSceneBuffersRD> &p_rb, const Ref<RenderBufferDataForwardClustered> &p_rb_data, RID p_radiance_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_color_pass_flags, bool p_reverse_cull, const SceneShaderForwardClustered::ShaderSpecialization &p_base_specialization, bool p_no_fog, const Size2i &p_screen_size, const Color &p_default_bg_color, float p_frag_coord_scale) {
 	RD *rd = RD::get_singleton();
-	RENDER_TIMESTAMP("Render Refraction Second Layer");
+	RENDER_TIMESTAMP("Refraction Front Depth");
 	rd->draw_command_begin_label("Render Refraction Second Layer");
 
 	const Size2i size = p_rb->get_internal_size();
+	// The opaque depth, as the depth texture copy: made already where a material reads it.
+	if (!scene_state.used_depth_texture) {
+		if (p_rb->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED) {
+			static const int texture_multisamples[RSE::VIEWPORT_MSAA_MAX] = { 1, 2, 4, 8 };
+			resolve_effects->resolve_depth(p_rb->get_depth_msaa(0), p_rb->get_depth_texture(0), size, texture_multisamples[p_rb->get_msaa_3d()]);
+		}
+		_render_buffers_ensure_depth_texture(p_render_data);
+		_render_buffers_copy_depth_texture(p_render_data);
+	}
+	const RID opaque_depth = p_rb->get_texture(RB_SCOPE_BUFFERS, RB_TEX_BACK_DEPTH);
 	static const StringName peel_name = "peel_depth";
 	if (!p_rb->has_texture(RB_SCOPE_FORWARD_CLUSTERED, peel_name)) {
-		p_rb->create_texture(RB_SCOPE_FORWARD_CLUSTERED, peel_name, RenderSceneBuffersRD::get_depth_format(false, false, false), RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, RD::TEXTURE_SAMPLES_1, size);
+		p_rb->create_texture(RB_SCOPE_FORWARD_CLUSTERED, peel_name, PEEL_DEPTH_FORMAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, RD::TEXTURE_SAMPLES_1, size);
 	}
 	const RID peel = p_rb->get_texture(RB_SCOPE_FORWARD_CLUSTERED, peel_name);
 	const RID peel_fb = FramebufferCacheRD::get_singleton()->get_cache(peel);
@@ -1273,8 +1309,7 @@ void RenderForwardClustered::_render_refraction_second_layer(const RenderDataRD 
 	{
 		RenderListParameters params(alpha.elements.ptr(), alpha.element_info.ptr(), alpha.elements.size(), p_reverse_cull, PASS_MODE_DEPTH, 0, true, p_render_data->directional_light_soft_shadows, pass_set, false, Vector2(), lod_multiplier, lod_threshold, 1, 0, p_base_specialization);
 		params.screen_readers_only = true; // the rest discard in these passes (SCREEN_TEXTURE_USED)
-		Vector<Color> no_colors;
-		_render_list_with_draw_list(&params, peel_fb, RD::DRAW_CLEAR_ALL, no_colors, 0.0f, 0u, p_render_data->render_region);
+		_render_peel_depth(&params, peel_fb, opaque_depth, size, p_render_data->render_region);
 	}
 	peel_front_pass = false;
 
@@ -1284,6 +1319,7 @@ void RenderForwardClustered::_render_refraction_second_layer(const RenderDataRD 
 	const uint32_t color_flags = (p_color_pass_flags | uint32_t(COLOR_PASS_FLAG_TRANSPARENT)) & ~uint32_t(COLOR_PASS_FLAG_SEPARATE_SPECULAR | COLOR_PASS_FLAG_MOTION_VECTORS);
 	const uint32_t layer_flags[2] = { RenderSceneDataRD::PEEL_FRONT_COLOR, RenderSceneDataRD::PEEL_BEHIND };
 	for (uint32_t layer : layer_flags) {
+		RENDER_TIMESTAMP(layer == RenderSceneDataRD::PEEL_BEHIND ? "Render Refraction Second Layer" : "Refraction Front Layer");
 		p_render_data->scene_data->peel_flags = layer;
 		ubo_index = _setup_environment(p_render_data, p_no_fog, p_screen_size, p_screen_size, p_default_bg_color, false, false, false, p_frag_coord_scale);
 		peel_depth_bound = peel;
@@ -1294,22 +1330,23 @@ void RenderForwardClustered::_render_refraction_second_layer(const RenderDataRD 
 		params.screen_readers_only = true; // the rest discard in these passes (SCREEN_TEXTURE_USED)
 		_render_list_with_draw_list(&params, p_rb_data->get_color_pass_fb(color_flags), RD::DRAW_DEFAULT_ALL, Vector<Color>(), 0.0f, 0u, p_render_data->render_region);
 	}
+	RENDER_TIMESTAMP("Refraction Second Depth");
 	// 2b. The second layer's depth, for the transparent pass to tell whether the peeled copy where it samples shows
 	// something behind it (and not, say, its own image as another surface's second layer).
 	static const StringName peel_second_name = "peel_depth_second";
 	if (!p_rb->has_texture(RB_SCOPE_FORWARD_CLUSTERED, peel_second_name)) {
-		p_rb->create_texture(RB_SCOPE_FORWARD_CLUSTERED, peel_second_name, RenderSceneBuffersRD::get_depth_format(false, false, false), RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, RD::TEXTURE_SAMPLES_1, size);
+		p_rb->create_texture(RB_SCOPE_FORWARD_CLUSTERED, peel_second_name, PEEL_DEPTH_FORMAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, RD::TEXTURE_SAMPLES_1, size);
 	}
 	const RID peel_second = p_rb->get_texture(RB_SCOPE_FORWARD_CLUSTERED, peel_second_name);
 	peel_front_pass = true;
 	{
 		RenderListParameters params(alpha.elements.ptr(), alpha.element_info.ptr(), alpha.elements.size(), p_reverse_cull, PASS_MODE_DEPTH, 0, true, p_render_data->directional_light_soft_shadows, pass_set, false, Vector2(), lod_multiplier, lod_threshold, 1, 0, p_base_specialization);
 		params.screen_readers_only = true; // the rest discard in these passes (SCREEN_TEXTURE_USED)
-		Vector<Color> no_colors;
-		_render_list_with_draw_list(&params, FramebufferCacheRD::get_singleton()->get_cache(peel_second), RD::DRAW_CLEAR_ALL, no_colors, 0.0f, 0u, p_render_data->render_region);
+		_render_peel_depth(&params, FramebufferCacheRD::get_singleton()->get_cache(peel_second), opaque_depth, size, p_render_data->render_region);
 	}
 	peel_front_pass = false;
 
+	RENDER_TIMESTAMP("Refraction Screen Copy");
 	// 3. A second screen copy, with the second layer in it, beside the opaque one: a surface that is itself a second
 	// layer somewhere must not refract its own image (peel_screen_ok(), scene_forward_clustered.glsl).
 	if (p_rb->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED) {
@@ -10032,7 +10069,7 @@ static RD::FramebufferFormatID _get_peel_depth_framebuffer_format_for_pipeline()
 	attachments.clear();
 
 	RD::AttachmentFormat attachment;
-	attachment.format = RenderSceneBuffersRD::get_depth_format(false, false, false);
+	attachment.format = PEEL_DEPTH_FORMAT;
 	attachment.usage_flags = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
 	attachments.push_back(attachment);
 
