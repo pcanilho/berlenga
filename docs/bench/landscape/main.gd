@@ -50,6 +50,8 @@ extends Node3D
 #   --far-blend [--far-start=M]   TerrainMaterial3D's far blend over a test plant cover map
 #   --lake-pick=high  the lake views and checks use the highest lake (default the biggest)
 #   --cam=x,y,z --look=x,y,z  a fixed camera (a negative y: that height above the ground)
+#   --stand  the fixed camera is a walking player's view: stop with an error when nobody could stand there
+#   --pt-debug=N  in a --shots line after the first: one of the path tracer's debug views (Environment.PathtracingDebugMode)
 #   --ev100=auto|N  meter the still like a camera (incident meter, ISO 2720 C=250: EV100 = log2(E/2.5) for the
 #                   ground lux E); daylight at 100 klux (EV100 15.3) is the bench's unmetered exposure
 #   --ev-comp=EV    exposure compensation on top of the meter (a storm is shot about -0.8 EV under it)
@@ -6330,6 +6332,16 @@ func _aim_from_args() -> void:
 		cam.position = cv
 		cam.look_at(lv)
 		_log("cam %.1f,%.1f,%.1f look %.1f,%.1f,%.1f" % [cv.x, cv.y, cv.z, lv.x, lv.y, lv.z])
+		if gen != null:
+			var rise := Vector2(gen.get_height(cv + Vector3(2, 0, 0)) - gen.get_height(cv - Vector3(2, 0, 0)),
+					gen.get_height(cv + Vector3(0, 0, 2)) - gen.get_height(cv - Vector3(0, 0, 2))) / 4.0
+			var eye := cv.y - gen.get_height(cv)
+			var slope := rad_to_deg(atan(rise.length()))
+			_log("eye %.2f m over the ground, slope %.0f degrees" % [eye, slope])
+			# --stand: the shot stands for a walking player's view, so it must be one (CharacterBody3D walks up to 45).
+			if args.has("stand") and (eye < 1.0 or eye > 2.5 or slope > 45.0):
+				_log("ERROR: --stand, but nobody can stand here")
+				get_tree().quit(1)
 		if clock != null:
 			_log("sun toward %s (altitude %.1f deg)" % [clock.get_sun_direction(), clock.get_sun_altitude()])
 		if args.has("zoom-pixel"):
@@ -11345,7 +11357,7 @@ func _sky_shader_wait() -> void:
 # (cover, forest, landscape LODs, stones, near trees, path tracer surfaces) and draws its frames, as a launch would.
 const SHOT_KEYS := ["cam", "look", "fov", "pitch", "heading", "time", "cloud-cover", "sky-params", "weather-props",
 		"raster", "taa", "aa", "spp", "spp-frames", "frames", "out", "pt-wait-max", "set",
-		"realtime", "sr-preset", "rr-preset", "time-frames"]
+		"realtime", "sr-preset", "rr-preset", "time-frames", "pt-debug", "stand"]
 # With --realtime on the command line (DLSS on), a shot may also give --realtime=S (its DLSS scale; else the launch's),
 # --sr-preset=X / --rr-preset=X (its DLSS presets; else the driver's default '?', once any shot has set one) and
 # --time-frames=N (time that shot's live frames as --realtime times the first shot: a REALTIME line in its log part).
@@ -11471,6 +11483,8 @@ func _shot_setup() -> void:
 	var raster := args.has("raster")
 	var aa: bool = raster and args.get("aa", "1") != "0"
 	env.pathtracing_enabled = not raster
+	# --pt-debug=N: one of the path tracer's debug views (Environment.PathtracingDebugMode), for this shot only.
+	env.pathtracing_debug_mode = int(args.get("pt-debug", "0")) as Environment.PathtracingDebugMode
 	# Under --realtime every shot traces 1 spp, as the launch's first shot does (DLSS RR accumulates over frames).
 	env.pathtracing_samples_per_pixel = 1 if args.has("realtime") else int(args.get("spp", "16"))
 	get_viewport().use_taa = aa or args.has("taa")
