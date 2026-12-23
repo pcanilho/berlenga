@@ -162,6 +162,8 @@ public:
 	// The transparents' light grid (rendering/pathtracing/transparent_lighting): its raygen variant, sample mode field 3,
 	// for the passes that refresh it after the trace (RT_PASS_GRID_*), whichever path core traced.
 	static uint32_t light_grid_flags(uint32_t p_rt_flags);
+	// Whether the settings ask for it: on, and the transparents are rasterised (with traced transparency nothing reads it).
+	static bool light_grid_wanted();
 	// The wavefront's shade kernels (scene_raytracing_raygen.glsl #[closest_hit] under RT_STAGE_SHADE): each hit group's
 	// closest hit compiled as a compute shader, with the specialization constants of its camera and its bounce hit
 	// group in p_wf_flags' pipeline. Built on a worker for the hit groups that pipeline holds, again when it changes.
@@ -257,7 +259,6 @@ public:
 		}
 	}
 	// The raster transparent pass's traced light cache (max_transparency_layers 0).
-	static constexpr int RT_PARAM_PLIGHT_ENABLED = 24;
 	static constexpr int RT_PARAM_PLIGHT_NEAR = 25;
 	static constexpr int RT_PARAM_PLIGHT_FAR = 26;
 	static constexpr int RT_PARAM_PLIGHT_STATE = 27;

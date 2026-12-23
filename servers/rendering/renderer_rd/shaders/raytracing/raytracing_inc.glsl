@@ -271,11 +271,10 @@ bool rt_debug_keeps_transparency(int p_vis_mode) {
 	return p_vis_mode == 0 || p_vis_mode == RT_VIS_TRANSPARENCY_LAYERS || p_vis_mode == RT_VIS_DYNAMIC_GEOMETRY;
 }
 // The transparent pass's traced light cache (#72, scene_raytracing_raygen.glsl plight_update)
-#define RT_PARAM_PLIGHT_ENABLED 24 // 1: refresh the cache this frame
 #define RT_PARAM_PLIGHT_NEAR 25 // the grid's depth range (view distance, metres)
 #define RT_PARAM_PLIGHT_FAR 26
 #define RT_PARAM_PLIGHT_STATE 27 // bit 0: the image pair written this frame; bit 1: last frame's is valid
-#define RT_PARAM_PLIGHT_BOUNCE 28 // 1: one sky / bounce ray a cell
+#define RT_PARAM_PLIGHT_BOUNCE 28 // one sky / bounce ray a block of this many cells across (1, 2, 4); 0: none
 #define RT_PARAM_PLIGHT_TILE 29 // pixels a cell across (8, more at large sizes)
 #define RT_PARAM_LIGHT_VISIBILITY 30 // 1: light selection reads and feeds the light visibility memory (raytracing_lights_inc.glsl)
 #define RT_PARAM_RADIANCE_CACHE 31 // 1: bounce paths read and train the radiance cache, 2: at every bounce (radiance_cache_every_bounce) (raytracing_radiance_cache_inc.glsl)

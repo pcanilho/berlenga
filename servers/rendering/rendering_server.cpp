@@ -4157,6 +4157,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/transparent_lighting/near", PROPERTY_HINT_RANGE, "0.05,100,0.01,or_greater,suffix:m"), 0.5);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/transparent_lighting/far", PROPERTY_HINT_RANGE, "1,1000,0.1,or_greater,suffix:m"), 150.0);
 	GLOBAL_DEF("rendering/pathtracing/transparent_lighting/bounce", true);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/transparent_lighting/bounce_block", PROPERTY_HINT_ENUM, "One Cell:1,2x2x2 Cells:2,4x4x4 Cells:4"), 2);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/transparent_lighting/particle_anisotropy", PROPERTY_HINT_RANGE, "-0.95,0.95,0.01"), 0.75);
 	GLOBAL_DEF("rendering/pathtracing/async_shader_compilation", true);
 	// Pipeline precompilation (docs/ideas/pipeline-precompilation.md).

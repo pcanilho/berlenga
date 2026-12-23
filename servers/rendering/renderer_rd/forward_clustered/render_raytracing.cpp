@@ -1206,11 +1206,11 @@ static uint32_t _light_cache_tile(const Size2i &p_internal) {
 	return MAX(8u, (uint32_t)Math::division_round_up(p_internal.width, 240));
 }
 
-static void _light_cache_ensure(RTViewportState *p_state, const Size2i &p_internal, bool p_active) {
+static void _light_cache_ensure(RTViewportState *p_state, const Size2i &p_internal, bool p_active, int p_block) {
 	uint32_t tile = _light_cache_tile(p_internal);
 	// Off: a 1x1x1 stand-in, so the trace's bindings stay valid.
 	Vector3i size = p_active ? Vector3i(MAX(1, p_internal.width / int(tile)), MAX(1, p_internal.height / int(tile)), 64) : Vector3i(1, 1, 1);
-	if (size == p_state->light_cache_size && p_state->light_cache[0].is_valid()) {
+	if (size == p_state->light_cache_size && p_block == p_state->light_cache_block && p_state->light_cache[0].is_valid()) {
 		return;
 	}
 	for (RID &tex : p_state->light_cache) {
@@ -1230,7 +1230,17 @@ static void _light_cache_ensure(RTViewportState *p_state, const Size2i &p_intern
 		RD::get_singleton()->set_resource_name(p_state->light_cache[i], i % 2 ? "RT Light Cache Direction" : "RT Light Cache Irradiance");
 		RD::get_singleton()->texture_clear(p_state->light_cache[i], Color(0, 0, 0, 0), 0, 1, 0, 1);
 	}
+	// The blocks' rays: irradiance in the first half of the slices, its weighted direction in the second.
+	if (p_active) {
+		tf.width = Math::division_round_up(size.x, p_block);
+		tf.height = Math::division_round_up(size.y, p_block);
+		tf.depth = size.z / p_block * 2;
+	}
+	p_state->light_cache[4] = RD::get_singleton()->texture_create(tf, RD::TextureView());
+	RD::get_singleton()->set_resource_name(p_state->light_cache[4], "RT Light Cache Bounce");
+	RD::get_singleton()->texture_clear(p_state->light_cache[4], Color(0, 0, 0, 0), 0, 1, 0, 1);
 	p_state->light_cache_size = size;
+	p_state->light_cache_block = p_block;
 	p_state->light_cache_history = false;
 }
 
@@ -1302,11 +1312,6 @@ bool RenderRaytracing::path_core_wanted(uint32_t p_rt_flags) {
 	const uint32_t excluded = SceneShaderRaytracing::RT_FLAG_INDIRECT_REUSE_ENABLED | SceneShaderRaytracing::RT_FLAG_HYBRID_GI | SceneShaderRaytracing::RT_FLAG_IR_PASSES;
 	const int path_core = GLOBAL_GET_CACHED(int, "rendering/pathtracing/path_core");
 	return (p_rt_flags & excluded) == 0 && !orca_wanted(p_rt_flags) && (path_core == 1 || path_core == 2);
-}
-
-bool RenderRaytracing::light_grid_wanted() {
-	return GLOBAL_GET_CACHED(bool, "rendering/pathtracing/transparent_lighting/enabled") &&
-			GLOBAL_GET_CACHED(int, "rendering/pathtracing/max_transparency_layers") == 0;
 }
 
 uint32_t RenderRaytracing::path_pool_paths() {
@@ -16768,11 +16773,13 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		// holds last frame's, blended in where it is valid.
 		{
 			// Only for the raster transparent pass: with traced transparency (max_transparency_layers > 0) nothing reads it.
-			// Kept allocated while the setting is on, refreshed only in frames that draw something that reads it.
-			const bool enabled = light_grid_wanted();
+			// Kept allocated while the setting is on, refreshed only while something that reads it is drawn.
+			const bool enabled = SceneShaderRaytracing::light_grid_wanted();
 			const bool active = enabled && p_state->light_cache_wanted;
 			Size2i internal = rb->get_internal_size();
-			_light_cache_ensure(p_state, internal, enabled);
+			const int block_setting = GLOBAL_GET_CACHED(int, "rendering/pathtracing/transparent_lighting/bounce_block");
+			const int block = block_setting >= 4 ? 4 : (block_setting >= 2 ? 2 : 1);
+			_light_cache_ensure(p_state, internal, enabled, block);
 			p_state->light_cache_active = active;
 			if (active) {
 				p_state->light_cache_write ^= 1;
@@ -16780,11 +16787,10 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 				float z_far = MAX(z_near * 1.01f, (float)GLOBAL_GET_CACHED(float, "rendering/pathtracing/transparent_lighting/far"));
 				p_state->light_cache_near = z_near;
 				p_state->light_cache_far = z_far;
-				rt_ubo.params[SceneShaderRaytracing::RT_PARAM_PLIGHT_ENABLED] = 1.0f;
 				rt_ubo.params[SceneShaderRaytracing::RT_PARAM_PLIGHT_NEAR] = z_near;
 				rt_ubo.params[SceneShaderRaytracing::RT_PARAM_PLIGHT_FAR] = z_far;
 				rt_ubo.params[SceneShaderRaytracing::RT_PARAM_PLIGHT_STATE] = float(p_state->light_cache_write | (p_state->light_cache_history ? 2u : 0u));
-				rt_ubo.params[SceneShaderRaytracing::RT_PARAM_PLIGHT_BOUNCE] = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/transparent_lighting/bounce") ? 1.0f : 0.0f;
+				rt_ubo.params[SceneShaderRaytracing::RT_PARAM_PLIGHT_BOUNCE] = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/transparent_lighting/bounce") ? float(block) : 0.0f;
 				rt_ubo.params[SceneShaderRaytracing::RT_PARAM_PLIGHT_TILE] = float(_light_cache_tile(internal));
 				p_state->light_cache_history = true;
 			} else {
