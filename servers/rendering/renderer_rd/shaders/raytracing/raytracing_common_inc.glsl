@@ -129,6 +129,16 @@ layout(set = 0, binding = 60, std430) restrict buffer PathQueueBuffer {
 }
 rt_path_queue;
 
+// Cheap hit groups (rendering/pathtracing/cheap_camera_hits): per 8 x 8 pixel cell, up to 3840 x 2160, whether the cheap
+// build could not shade the cell's last tested pixel. The camera segment goes straight to the whole shader there, so ground
+// that needs it throughout (under snow, a cliff its pages do not hold) is not traced twice. A different pixel of the cell
+// tries the cheap build each frame, so the answer follows the view. Either way the picture is the same.
+#define RT_CHEAP_REFUSED_CELLS (480u * 270u)
+layout(set = 0, binding = 64, std430) restrict buffer RTCheapRefused {
+	uint data[RT_CHEAP_REFUSED_CELLS];
+}
+rt_cheap_refused;
+
 // The path queue (binding 60, rendering/pathtracing/path_core 1): field p_field of path p_path, field-major. A path holds
 // RT_PQ_BASE_WORDS words and RT_PQ_RECORD_WORDS per radiance cache training record it may keep (RenderRaytracing sizes
 // the queue with the same counts: RT_PATH_QUEUE_*_WORDS).
