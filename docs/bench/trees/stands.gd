@@ -29,6 +29,8 @@ extends Node3D
 #   --far=R           with --plot: every species ranged R m and streamed (the far tail thins and widens past R/2)
 #   EDGE=1            env, with --plot: the stand with make_edge()'s mantle and edge trees
 #   AGE=y [KIND=k]    env, with --plot: the make_succession() stage at y years after disturbance kind k
+#   --draws[=N]       with --plot --raster: the frame's draws, MultiMeshes and render thread time; with N, FAIL past N draws
+#   --no-draw-blocks  each tile's plants in MultiMeshes of their own (VegetationField3D.draw_block_size 0), the reference
 #   --inside          with --plot: the view from inside the stand, 70 m deep
 #   --day=N           with --plot: leaves by day of year (main.gd's stand-in climate)
 #   --deep            with --inside: from among the canopy trees, away from the stream
@@ -996,6 +998,8 @@ func _build_ground() -> void:
 func _field(biome: Biome) -> VegetationField3D:
 	var f := VegetationField3D.new()
 	f.populate_on_ready = false
+	if "--no-draw-blocks" in OS.get_cmdline_user_args():
+		f.draw_block_size = 0.0
 	f.tile_size = 40.0
 	f.biome = biome
 	add_child(f)
@@ -1908,6 +1912,8 @@ func _render_plot(i: int, args: Dictionary) -> void:
 		f.populate_on_ready = false
 		f.tile_size = 20.0
 		f.streaming = true
+		if args.has("no-draw-blocks"):
+			f.draw_block_size = 0.0
 		f.stream_radius = SIZE * 1.5 if OS.get_environment("CAM") == "" else 3000.0
 		f.far_reach = 3.0
 		# Vegetation's draped far shell takes over past 0.6 of the reach; at a bench's ranges it would cover the valley.
@@ -2163,6 +2169,8 @@ func _render_plot(i: int, args: Dictionary) -> void:
 		for k in 12:
 			await RenderingServer.frame_post_draw
 		print("pt: waited %d draws for pending surfaces" % pw)
+	if args.has("draws"):
+		await _draw_stats(f, args)
 	var out: String = args.get("out", "/tmp/plot.png")
 	get_viewport().get_texture().get_image().save_png(out)
 	print("saved ", out)
@@ -2170,8 +2178,27 @@ func _render_plot(i: int, args: Dictionary) -> void:
 	# their sources (a build cut off by the exit hung it).
 	while TreeGenerator.get_near_builds() > 0:
 		await RenderingServer.frame_post_draw
-	get_tree().quit()
+	get_tree().quit(1 if fails > 0 else 0)
 
+
+# The frame's draws: one per surface of each MultiMesh (and of each of its mesh's parts) a pass draws.
+func _draw_stats(f: VegetationField3D, args: Dictionary) -> void:
+	var vp := get_viewport().get_viewport_rid()
+	RenderingServer.viewport_set_measure_render_time(vp, true)
+	var cpu: Array[float] = []
+	for k in (6 if OS.get_environment("VK_ICD_FILENAMES").contains("lvp") else 24):
+		await RenderingServer.frame_post_draw
+		if k >= 2:
+			cpu.append(RenderingServer.viewport_get_measured_render_time_cpu(vp))
+	cpu.sort()
+	var visible := RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_VISIBLE, RenderingServer.VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME)
+	var shadow := RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_SHADOW, RenderingServer.VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME)
+	var nodes := f.find_children("*", "MultiMeshInstance3D", true, false).size()
+	var prims := RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_SHADOW, RenderingServer.VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME)
+	print("STAND_PRIMS before the GPU culls: visible %d shadow %d" % [RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_VISIBLE, RenderingServer.VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME), prims])
+	print("STAND_DRAWS plants=%d multimeshes=%d draws=%d (visible %d, shadow %d) total=%d cpu_ms=%.2f" % [f.get_plant_count(), nodes, visible + shadow, visible, shadow, Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME), cpu[cpu.size() / 2]])
+	if int(args["draws"]) > 0:
+		_check(visible + shadow <= int(args["draws"]), "stand draws %d of at most %d" % [visible + shadow, int(args["draws"])])
 
 # --- Region: stands as belts over a generated range ------------------------------------------------
 
