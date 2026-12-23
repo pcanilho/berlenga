@@ -1703,7 +1703,7 @@ PackedStringArray MeshStorage::mesh_bake_geometry_pages(RID p_mesh, const String
 	return paths;
 }
 
-void MeshStorage::_surface_start_cluster_build(Mesh *p_mesh, Mesh::Surface *p_surface_data, RID p_mesh_rid, uint32_t p_surface, const RenderingServerTypes::SurfaceData &p_data, bool p_pages_only) {
+void MeshStorage::_surface_start_cluster_build(Mesh *p_mesh, Mesh::Surface *p_surface_data, RID p_mesh_rid, uint32_t p_surface, const RenderingServerTypes::SurfaceData &p_data, bool p_pages_only, bool p_plain) {
 	if (!cluster_builds_enabled) {
 		return; // No cluster path in this renderer: nothing would collect the build.
 	}
@@ -1727,7 +1727,7 @@ void MeshStorage::_surface_start_cluster_build(Mesh *p_mesh, Mesh::Surface *p_su
 	// every surface the editor drew without writing its own first.
 	static const String geometry_page_cache = Engine::get_singleton()->is_editor_hint() ? ProjectSettings::get_singleton()->globalize_path(GEOMETRY_PAGES_SHIPPED_DIR) : String(GLOBAL_GET("rendering/streaming/geometry_page_cache"));
 	build->page_cache = geometry_page_cache;
-	build->lod = !p_pages_only && cluster_lod && !p_mesh->cluster_lod_off;
+	build->lod = !p_pages_only && !p_plain && cluster_lod && !p_mesh->cluster_lod_off;
 	// The software rasterizer's vertex lists, only while it can run (they cost about 1.3x the cluster indices).
 	static const bool cluster_local = []() {
 		const String env = OS::get_singleton()->get_environment("BERLENGA_SW_RASTER");
@@ -2313,22 +2313,28 @@ void MeshStorage::mesh_set_cluster_lod(RID p_mesh, bool p_enable) {
 		if (!s->cluster_dag && !s->cluster_build) {
 			continue;
 		}
-		const ClusterBuild *waiting = nullptr;
-		if (!s->cluster_dag) {
-			for (const LocalVector<ClusterBuild *> *list : { &cluster_build_queue, &cluster_builds }) {
-				for (const ClusterBuild *build : *list) {
-					waiting = build->id == s->cluster_build ? build : waiting;
+		// A build still queued gives its arrays; one a worker has may be dropping them, so its surface is read back.
+		bool hierarchy = s->cluster_dag;
+		const ClusterBuild *queued = nullptr;
+		if (!hierarchy) {
+			for (const ClusterBuild *build : cluster_build_queue) {
+				if (build->id == s->cluster_build && build->lod) {
+					queued = build;
+					hierarchy = true;
 				}
 			}
-			if (!waiting || !waiting->lod) {
-				continue; // Plain clusters already on their way (or being read back for).
+			for (const ClusterBuild *build : cluster_builds) {
+				hierarchy = hierarchy || (build->id == s->cluster_build && build->lod);
 			}
 		}
-		const bool from_build = waiting != nullptr;
-		const RenderingServerTypes::SurfaceData data = from_build ? waiting->data : RenderingServerTypes::SurfaceData();
+		if (!hierarchy) {
+			continue; // Plain clusters already on their way (or being read back for).
+		}
+		const bool from_queue = queued != nullptr;
+		const RenderingServerTypes::SurfaceData data = from_queue ? queued->data : RenderingServerTypes::SurfaceData();
 		_surface_free_clusters(*s, true);
-		if (from_build) {
-			_surface_start_cluster_build(mesh, s, p_mesh, i, data, false);
+		if (from_queue) {
+			_surface_start_cluster_build(mesh, s, p_mesh, i, data, false, true);
 		} else {
 			_foliage_readback_start(mesh, p_mesh, i, false);
 		}
@@ -2402,7 +2408,15 @@ void MeshStorage::_foliage_readback_start(Mesh *p_mesh, RID p_mesh_rid, uint32_t
 		}
 		data.attribute_data = s.buffer_host->attribute;
 		data.index_data = s.buffer_host->index;
-		_surface_start_cluster_build(p_mesh, &s, p_mesh_rid, p_surface, data, p_pages_only);
+		if (!p_pages_only) {
+			for (uint32_t l = 0; l < s.lod_count; l++) {
+				RenderingServerTypes::SurfaceData::LOD lod;
+				lod.edge_length = s.lods[l].edge_length;
+				lod.index_data = s.buffer_host->lods[l];
+				data.lods.push_back(lod);
+			}
+		}
+		_surface_start_cluster_build(p_mesh, &s, p_mesh_rid, p_surface, data, p_pages_only, !p_pages_only);
 		return;
 	}
 	const uint64_t id = cluster_build_next++;
@@ -2482,10 +2496,10 @@ void MeshStorage::_foliage_readback_landed(const Vector<uint8_t> &p_data, uint64
 		return;
 	}
 	Mesh::Surface *s = mesh->surfaces[done.surface];
-	if (done.pages_only ? (s->cluster_pages_build != p_id || !mesh->cluster_foliage) : (s->cluster_build != p_id || !mesh->cluster_lod_off)) {
+	if (done.pages_only ? (s->cluster_pages_build != p_id || !mesh->cluster_foliage) : s->cluster_build != p_id) {
 		return;
 	}
-	self->_surface_start_cluster_build(mesh, s, done.mesh, done.surface, done.data, done.pages_only);
+	self->_surface_start_cluster_build(mesh, s, done.mesh, done.surface, done.data, done.pages_only, !done.pages_only); // Plain clusters even if the hierarchy is asked for again by now: that is for surfaces added later.
 }
 
 AABB MeshStorage::mesh_get_custom_aabb(RID p_mesh) const {
