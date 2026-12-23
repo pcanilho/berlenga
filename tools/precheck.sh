@@ -41,7 +41,8 @@
 #                       docs/bench/material_switches on the three renderers: every StandardMaterial3D switch flipped,
 #                       failing on any shader error; then docs/bench/pairing: moving objects are paired with the lights, probes
 #                       and decals brute force finds; then docs/bench/pending_hit_groups: a hand-written shader's surface
-#                       keeps its look while its path tracing hit group compiles; then docs/bench/grass headless with
+#                       keeps its look while its path tracing hit group compiles; then docs/bench/pipeline_precompile: a
+#                       first launch builds the project's pipeline list at start-up; then docs/bench/grass headless with
 #                       --render-thread separate: tools/server_sync_check.py fails when a settled frame waits for the
 #                       rendering server; then docs/bench/color_split: two materials sharing an instance's pixels and
 #                       region gates each draw the pixels they should
@@ -809,6 +810,33 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 		result FAIL "smoke pending hit groups:$h_fail (see $OUT/smoke_pending_hit_groups_*.log)"
 	else
 		result PASS "smoke pending hit groups (the stand-in keeps each surface's look, and tracing goes on when fog goes)"
+	fi
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/pipeline_precompile/project.godot ]; then
+	echo "== smoke: a first launch builds the project's path tracing pipeline list at start-up (lavapipe)"
+	BAD_L="^ERROR:|SCRIPT ERROR|SHADER ERROR|$FATAL_RE"
+	bench_snapshot docs/bench/pipeline_precompile
+	l_fail=""
+	rm -rf "$OUT/pipeline_list"; mkdir -p "$OUT/pipeline_list"
+	for run in record age first; do
+		log="$OUT/smoke_pipeline_list_$run.log"
+		engine_arg="--verbose"; args="--list-check"; want='^PRECOMPILE_LIST built_at_start=1 .* PASS'
+		[ $run = record ] && engine_arg="--record-pathtracing-pipelines" && args="--frames=12" && want="^PT_PIPELINE recorded to .* [1-9][0-9]* variants, 2 materials"
+		[ $run = age ] && args="--list-age" && want='^PRECOMPILE_LIST aged'
+		# A user folder of its own for each launch: nothing recorded by the one before.
+		launch_watched 900 600 "$log" "$BAD_L" "" env VK_ICD_FILENAMES=$ICD XDG_DATA_HOME="$OUT/pipeline_list/$run" xvfb-run -a "$GODOT" --path docs/bench/pipeline_precompile \
+			--audio-driver Dummy --rendering-driver vulkan --resolution 160x90 $engine_arg -- --cpu=1 --materials=2 "--list=$OUT/pipeline_list/list.bin" $args
+		rc=$?
+		{ [ $rc -eq 0 ] && grep -qE "$want" "$log"; } || l_fail="$l_fail $run(rc=$rc)"
+	done
+	grep -E '^PRECOMPILE_LIST|^PT_PIPELINE project list' "$OUT/smoke_pipeline_list_first.log"
+	grep -q '2 materials built at start-up, 1 no longer compile' "$OUT/smoke_pipeline_list_first.log" || l_fail="$l_fail first:outdated_shader"
+	bench_restore docs/bench/pipeline_precompile
+	if [ -n "$l_fail" ]; then
+		result FAIL "smoke pipeline list:$l_fail (see $OUT/smoke_pipeline_list_*.log)"
+	else
+		result PASS "smoke pipeline list (recorded, aged, then all built before the scene needs it)"
 	fi
 fi
 

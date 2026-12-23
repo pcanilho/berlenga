@@ -160,6 +160,9 @@ public:
 	String get_uniform_code_name(const StringName &p_uniform) const;
 	static String get_constant_code(ShaderLanguage::DataType p_type, const Vector<ShaderLanguage::Scalar> &p_values);
 
+	// Whether the code compiles here (its global uniforms exist, ...), without printing why not.
+	static bool is_code_valid(RSE::ShaderMode p_mode, const String &p_code);
+
 	Error compile(RSE::ShaderMode p_mode, const String &p_code, IdentifierActions *p_actions, const String &p_path, GeneratedCode &r_gen_code);
 
 	void initialize(DefaultIdentifierActions p_actions);
