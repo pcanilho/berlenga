@@ -14,6 +14,8 @@ extends Node3D
 #   --look=E,N,H   the point it looks at
 #   --fov=DEG      vertical field of view (default 50)
 #   --variants=N   shapes grown per tree species and form (default 3; 1 for software-renderer previews)
+#   --tree-range=M draw the surveyed trees whole out to M (the far trees know nothing of the survey)
+#   --backdrop=0   leave out the far ground (swisstopo_backdrop.py); --far-trees=0 its trees; --far-tree-range=M
 #   --trees=0      leave the surveyed trees out; --lines=0 the breaklines; --paint=0 the road paint (for timing)
 
 var kv := {}
@@ -23,8 +25,9 @@ var centre := Vector2()
 var land: Landscape3D
 var mat: TerrainMaterial3D
 var field: VegetationField3D
-var survey: PlantSurvey
-var data_map: TerrainDataMap3D
+var far_land: Landscape3D
+var far_field: VegetationField3D
+var maps := {}  # each field's data map
 var cam: Camera3D
 var env: Environment
 var heights: Image
@@ -154,7 +157,7 @@ func _ready() -> void:
 
 	cam = Camera3D.new()
 	cam.fov = float(kv.get("fov", "50"))
-	cam.far = 4000.0
+	cam.far = 12000.0
 	add_child(cam)
 	cam.position = to_v3(String(kv.get("cam", "2538328,1150906,+1.7")))
 	cam.look_at(to_v3(String(kv.get("look", "2538472,1150856,+2.5"))))
@@ -164,7 +167,8 @@ func _ready() -> void:
 
 	_water(w, h)
 	if kv.get("trees", "1") != "0":
-		_trees(w, h)
+		field = _trees(place["trees"], Rect2(-w * 0.5, -h * 0.5, w, h), land, float(kv.get("tree-range", "0")), 32.0)
+	_backdrop(dir)
 	if kv.get("grass", "1") != "0":
 		_grass()
 	for f in 6:
@@ -182,7 +186,7 @@ func _ready() -> void:
 func _water(w: float, h: float) -> void:
 	var water := MeshInstance3D.new()
 	var pm := PlaneMesh.new()
-	pm.size = Vector2(8000, 8000)
+	pm.size = Vector2(20000, 20000)
 	water.mesh = pm
 	var wm := StandardMaterial3D.new()
 	# Clear lake water over a pale bed: a dielectric (IOR 1.33) reflection over transmitted colour.
@@ -204,10 +208,10 @@ const PRESETS := {
 	"black alder": TreeGenerator.PRESET_BLACK_ALDER,
 }
 
-func _trees(w: float, h: float) -> void:
+func _trees(trees: Array, area: Rect2, ground: Landscape3D, tree_range: float, tile: float) -> VegetationField3D:
 	# One field species per (preset, form): trees in a mapped stand grow the stand-grown form, the rest open-grown.
 	var keys := []
-	for t in place["trees"]:
+	for t in trees:
 		var key := _tree_key(t)
 		if key != "" and not keys.has(key):
 			keys.append(key)
@@ -217,9 +221,14 @@ func _trees(w: float, h: float) -> void:
 		var g := TreeGenerator.new()
 		g.seed = 7 + k
 		g.set_preset(PRESETS[parts[0]])
-		species.append(g.make_species(parts[1] == "stand", int(kv.get("variants", "3"))))
-	survey = PlantSurvey.new()
-	for t in place["trees"]:
+		var sp: PlantSpecies = g.make_species(parts[1] == "stand", int(kv.get("variants", "3")))
+		# The far trees are drawn from the field's own canopy rules, which know nothing of the survey: a view across
+		# the lake draws the surveyed trees whole out to this range instead.
+		if tree_range > 0.0:
+			sp.visibility_range = tree_range
+		species.append(sp)
+	var survey := PlantSurvey.new()
+	for t in trees:
 		var k := keys.find(_tree_key(t))
 		if k < 0:
 			continue
@@ -228,24 +237,59 @@ func _trees(w: float, h: float) -> void:
 	var names := keys
 	print("REAL_PLACE trees: %d placed as %s" % [survey.get_count(), names])
 	survey.complete = true
-	survey.area = Rect2(-w * 0.5, -h * 0.5, w, h)
-	field = VegetationField3D.new()
-	field.populate_on_ready = false
-	field.far_volume = false
-	field.tile_size = 32.0
+	survey.area = area
+	var vf := VegetationField3D.new()
+	vf.populate_on_ready = false
+	vf.far_volume = false
+	vf.tile_size = tile
 	var b := Biome.new()
 	b.species = species
-	field.biome = b
-	field.plant_survey = survey
-	add_child(field)
+	vf.biome = b
+	vf.plant_survey = survey
+	add_child(vf)
 	var dm := TerrainDataMap3D.new()
-	dm.size = maxf(w, h)
+	dm.size = maxf(area.size.x, area.size.y)
 	dm.resolution = 512
+	dm.position = Vector3(area.get_center().x, 0.0, area.get_center().y)
 	add_child(dm)
 	if kv.get("dm-heights", "1") != "0":
-		dm.height_source = dm.get_path_to(land)
-	field.data_map = field.get_path_to(dm)
-	data_map = dm
+		dm.height_source = dm.get_path_to(ground)
+	vf.data_map = vf.get_path_to(dm)
+	maps[vf] = dm
+	return vf
+
+# The far ground and its trees out to the skyline (tools/survey/swisstopo_backdrop.py), when the data has them. The
+# importer sinks it under the place's own box, where the finer ground is drawn.
+func _backdrop(dir: String) -> void:
+	var f := FileAccess.get_file_as_string(dir.path_join("backdrop.json"))
+	if f == "" or kv.get("backdrop", "1") == "0":
+		return
+	var bd: Dictionary = JSON.parse_string(f)
+	var bb: Array = bd["bbox"]
+	var nw := to_xz(float(bb[0]), float(bb[3]))
+	var area := Rect2(nw, to_xz(float(bb[2]), float(bb[1])) - nw)
+	var smp: Array = bd["samples"]
+	far_land = Landscape3D.new()
+	far_land.height_image = Image.create_from_data(int(smp[0]), int(smp[1]), false, Image.FORMAT_RF, FileAccess.get_file_as_bytes(dir.path_join("backdrop.r32")))
+	far_land.origin = area.position
+	far_land.spacing = float(bd["spacing"])
+	far_land.chunk_quads = 64
+	far_land.auto_rebuild = false
+	far_land.collision_enabled = false
+	var m := TerrainMaterial3D.new()
+	var cls := Image.load_from_file(dir.path_join("backdrop_cls.png"))
+	cls.convert(Image.FORMAT_R8)
+	m.surface_class_rect = area
+	m.set_surface_class(int(place["classes"]["water"]), TerrainMaterial3D.TARGET_SAND)
+	m.set_surface_class(int(place["classes"]["grass"]), TerrainMaterial3D.TARGET_NONE)
+	m.surface_class_map = cls
+	far_land.material = m
+	add_child(far_land)
+	far_land.camera = far_land.get_path_to(cam)
+	far_land.rebuild()
+	if kv.get("trees", "1") != "0" and kv.get("far-trees", "1") != "0":
+		far_field = _trees(bd["trees"], area, far_land, float(kv.get("far-tree-range", "9000")), 128.0)
+		maps[far_field].publish_shader_globals = false  # the place's own map serves the scene's shaders
 
 # Grass on the grass class only (the class map's sealed and paved ground carries none: TerrainMaterial3D plant
 # shares). A town lawn ("sward": "lawn") is mown to 4-6 cm and grows to about 10 cm between cuts (Grün Stadt Zürich,
@@ -267,8 +311,7 @@ func _grass() -> void:
 	add_child(g)
 	if field:
 		g.canopy_field = g.get_path_to(field)
-	if data_map:
-		g.data_map = g.get_path_to(data_map)
+		g.data_map = g.get_path_to(maps[field])
 
 func _tree_key(t: Dictionary) -> String:
 	var sn := String(t.get("species", "lime"))
@@ -300,9 +343,9 @@ func _shots(out: String) -> void:
 	var spp := int(kv.get("pt-spp", "64"))
 	await get_tree().physics_frame
 	await get_tree().physics_frame
-	if field:
-		data_map.bake()
-		field.populate()
+	for vf in maps:
+		maps[vf].bake()
+		vf.populate()
 	for mode in String(kv.get("modes", "raster,pt")).split(","):
 		env.pathtracing_enabled = mode == "pt"
 		env.pathtracing_samples_per_pixel = spp if mode == "pt" else 1

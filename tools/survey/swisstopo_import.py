@@ -143,11 +143,13 @@ def read_window(path, r0, r1, c0, c1):
         p = tf.pages[0]
         th, tw = p.tilelength, p.tilewidth
         nx = (p.imagewidth + tw - 1) // tw
-        out = np.zeros((r1 - r0, c1 - c0), p.dtype)
+        out = np.full((r1 - r0, c1 - c0), p.nodata, p.dtype)
         fh = tf.filehandle
         for ty in range(r0 // th, (r1 - 1) // th + 1):
             for tx in range(c0 // tw, (c1 - 1) // tw + 1):
                 i = ty * nx + tx
+                if p.databytecounts[i] == 0:
+                    continue  # a sparse file leaves out tiles with no data
                 fh.seek(p.dataoffsets[i])
                 tile = p.decode(fh.read(p.databytecounts[i]), i)[0].reshape(th, tw)
                 y0, x0 = ty * th, tx * tw

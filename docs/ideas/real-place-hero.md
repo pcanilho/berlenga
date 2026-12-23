@@ -105,3 +105,32 @@ and spruce, fir and beech forest.
 Result: 2,380 trees (942 spruce, 746 fir, 121 pine, 9 larch, 241 beech, 112 ash, 84 willow, 66 alder, 34 maple, 25 oak),
 the lake bed to 23 m, the road at its swissTLM3D width class (6 m), and 118 white and 341 yellow paint strokes, checked
 stroke by stroke on the 10 cm photo.
+
+## The backdrop: the ground out to the skyline (23 Dec)
+
+From the forest edge above the hay fields (LV95 2512800, 1165688, 28 m over the lake) the view runs across the lake to the
+Risoud ridge. A 2 km box ends just behind the far shore, which then reads as an island on an open sea.
+`tools/survey/swisstopo_backdrop.py` adds the surround at 2 m:
+
+    swisstopo_backdrop.py --place DATA --bbox 2506000,1164000,2515000,1172000 --raw RAW --lake 1004
+
+- Ground: swissALTI3D 2 m. Under the place's own box it sinks 2 m, over a 40 m band inside the edge, so the 0.5 m ground
+  is the one drawn (a terrain inset).
+- Trees: the import's own rule (local maxima in Popescu and Wynne's 2004 window) on a canopy height model made of
+  swissSURFACE3D Raster minus swissALTI3D, both 0.5 m, instead of the point cloud. That raster has no classes, so
+  outside FOEN's mapped forest only crowns the photo shows green are kept. Leaf type is a draw per tree from the stand's
+  deciduous share. 348,358 trees over 72 km2, less 18% with no data beyond the French border.
+- Skyline: on 15 bearings across the frame the highest sight line meets Swiss ground 1.7 to 5.5 km away. Ground past the
+  border would have to stand 1,261 to 1,535 m high, depending on the bearing, to show over it. French heights were not
+  checked.
+
+Open:
+
+- Trees past a species' visibility range. The far trees come from the field's canopy rules, not from the survey, and
+  whole trees drawn at that distance (`--tree-range`) thin to specks, conifers most of all.
+- Black ticks on bare far ground, from the screen-space sun shadows (gone with that pass off).
+- Buildings are not drawn; villages stay out of frame.
+- Not yet compared with ground-level photos of the shore.
+
+On the software Vulkan driver a scene with thousands of trees reaches Linux's limit on memory mappings and dies inside
+the driver (signal 11). `sysctl -w vm.max_map_count=1048576` lets it run.
