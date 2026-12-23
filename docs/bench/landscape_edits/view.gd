@@ -250,14 +250,17 @@ func _initialize() -> void:
 	# shader), with the draws on the page shader at each.
 	if args.has("move"):
 		var draws := PackedInt32Array()
+		var shadow_tris := 0 # drawn into the sun's cached shadows on the way: a tile changing shader must add none
 		for i in 40:
 			cam.global_position -= cam.global_basis.z * float(args["move"]) / 40.0
 			land.update_lods_from_camera()
 			await RenderingServer.frame_post_draw
 			draws.append(land.get_stats()["page_shader_draws"])
+			shadow_tris += RenderingServer.viewport_get_render_info(get_root().get_viewport_rid(), RenderingServer.VIEWPORT_RENDER_INFO_TYPE_SHADOW, RenderingServer.VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME)
 			if i % 4 == 3:
 				get_root().get_texture().get_image().save_png("%s/move_%02d_%s.png" % [out, i, tag])
 		print("MOVE page shader draws per frame: ", draws)
+		print("MOVE shadow triangles drawn: ", shadow_tris)
 	if args.has("both"):
 		raster = false
 		env.pathtracing_enabled = true

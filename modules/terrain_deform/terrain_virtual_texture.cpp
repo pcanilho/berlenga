@@ -319,17 +319,21 @@ void TerrainVirtualTexture::_feedback_take(int p_base) {
 			const int *slot = resident.getptr(k);
 			cells_held += slot && slots[*slot].baked ? 1 : 0;
 		}
-		for (KeyValue<uint64_t, FeedbackEntry> &kv : feedback_keys) {
-			kv.value.hits *= 0.75f;
+		// A frame of ground reports alone (every other one) asked for no page: it neither fades the counts nor empties
+		// the share.
+		if (cells > 0) {
+			for (KeyValue<uint64_t, FeedbackEntry> &kv : feedback_keys) {
+				kv.value.hits *= 0.75f;
+			}
 		}
 		for (const KeyValue<uint64_t, int> &kv : hits) {
 			FeedbackEntry &e = feedback_keys[kv.key];
 			e.hits += float(kv.value);
 			e.seen = frame;
 		}
-		feedback_cells = cells;
-		feedback_cells_held = cells_held;
 		if (cells > 0) {
+			feedback_cells = cells;
+			feedback_cells_held = cells_held;
 			feedback_data_frame = frame;
 		}
 	}

@@ -625,13 +625,10 @@ void RendererSceneCull::scenario_add_viewport_visibility_mask(RID p_scenario, RI
 
 /* INSTANCING API */
 
-void RendererSceneCull::_instance_queue_update(Instance *p_instance, bool p_update_aabb, bool p_update_dependencies, bool p_pose) const {
-	// Pose writes alone (bones within the motion bound) leave cached shadows be; anything else queued with them does not.
-	if (!p_pose) {
-		p_instance->update_pose_only = false;
-	} else if (!p_instance->update_item.in_list()) {
-		p_instance->update_pose_only = true;
-	}
+void RendererSceneCull::_instance_queue_update(Instance *p_instance, bool p_update_aabb, bool p_update_dependencies, UpdateCause p_cause) const {
+	// Pose writes (bones within the motion bound) and the colour pass's own material leave cached shadows be; anything
+	// else queued with them does not.
+	p_instance->update_causes |= p_cause;
 	if (p_update_aabb) {
 		p_instance->update_aabb = true;
 	}
@@ -1836,7 +1833,7 @@ void RendererSceneCull::instance_geometry_set_color_material(RID p_instance, RID
 		return;
 	}
 	instance->color_material = p_material;
-	_instance_queue_update(instance, false, true);
+	_instance_queue_update(instance, false, true, UPDATE_CAUSE_COLOR_MATERIAL);
 
 	if ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK && instance->base_data) {
 		InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(instance->base_data);
@@ -2186,8 +2183,10 @@ void RendererSceneCull::instance_geometry_get_shader_parameter_list(RID p_instan
 void RendererSceneCull::_update_instance(Instance *p_instance) const {
 	// A new pose within the motion bound is sway, as a swaying material's: the caster's version (its cached pages'
 	// signature) and its moved frame stay (_shadow_caster_moving() then decides by the bound and the texel).
-	const bool pose_only = p_instance->update_pose_only && _pose_sway(p_instance);
-	if (!pose_only) {
+	// The colour pass's own material changes no shadow at all.
+	const uint32_t causes = p_instance->update_causes;
+	const bool shadow_kept = causes != 0 && !(causes & UPDATE_CAUSE_ANY) && (!(causes & UPDATE_CAUSE_POSE) || _pose_sway(p_instance));
+	if (!shadow_kept) {
 		p_instance->version++;
 	}
 
@@ -2312,12 +2311,12 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 			// still casters' part, which it stays among.
 			const uint64_t frame = Engine::get_singleton()->get_frames_drawn();
 			const bool placing = frame - p_instance->placed_frame <= SHADOW_PLACED_FRAMES;
-			if (!placing && !pose_only) {
+			if (!placing && !shadow_kept) {
 				p_instance->shadow_moved_frame = frame;
 			}
 			// Its mesh, materials or visibility changed, not (only) its transform: its shadow is not what was drawn,
 			// wherever it stands relative to a light.
-			const bool changed_not_moved = !pose_only && (p_instance->update_dependencies || !p_instance->update_aabb);
+			const bool changed_not_moved = !shadow_kept && (p_instance->update_dependencies || !p_instance->update_aabb);
 			for (const Instance *E : geom->lights) {
 				if (!_casts_into(E->base, p_instance->layer_mask)) {
 					continue;
@@ -6382,7 +6381,7 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance) const {
 	p_instance->teleported = false;
 	p_instance->update_aabb = false;
 	p_instance->update_dependencies = false;
-	p_instance->update_pose_only = false;
+	p_instance->update_causes = 0;
 }
 
 static const char *_frame_cpu_instance_type_name(int p_type) {
