@@ -307,6 +307,37 @@ FS_IN(14, vec2, point_coord_interp)
 
 //defines to keep compatibility with vertex
 
+#ifdef MOTION_VECTORS
+// The motion vector of a point that stands still in the world, from its view UV and device depth. Written out rather than
+// left at the clear's (-1, -1): only the upscalers read the camera's motion into that, TAA and MetalFX don't.
+vec2 camera_motion(in SceneData p_scene_data, vec2 p_view_uv, float p_depth) {
+#ifdef USE_MULTIVIEW
+	mat4 inv_projection = p_scene_data.inv_projection_matrix_view[ViewIndex];
+	mat4 prev_projection = scene_data_block.prev_data.projection_matrix_view[ViewIndex];
+#else
+	mat4 inv_projection = p_scene_data.inv_projection_matrix;
+	mat4 prev_projection = scene_data_block.prev_data.projection_matrix;
+#endif
+	vec2 position_clip = p_view_uv * 2.0 - 1.0;
+	vec4 view = inv_projection * vec4(position_clip, p_depth, 1.0);
+	mat3x4 xform = p_scene_data.inv_view_matrix;
+	mat3x4 prev_xform = scene_data_block.prev_data.inv_view_matrix;
+	// The cameras' distance first: far from the origin the world position itself has too few digits.
+	vec3 travel = vec3(xform[0].w - prev_xform[0].w, xform[1].w - prev_xform[1].w, xform[2].w - prev_xform[2].w);
+#ifdef USE_DOUBLE_PRECISION
+	// The origins are stored negated, in two parts.
+	travel = -travel - (p_scene_data.inv_view_precision.xyz - scene_data_block.prev_data.inv_view_precision.xyz);
+#endif
+	vec3 from_prev = vec4(view.xyz / view.w, 0.0) * xform + travel;
+	vec3 prev_view = mat3(prev_xform[0].xyz, prev_xform[1].xyz, prev_xform[2].xyz) * from_prev;
+	vec4 prev_position = prev_projection * vec4(prev_view, 1.0);
+	if (prev_position.w <= 0.0) {
+		return vec2(0.0); // Behind the last frame's camera.
+	}
+	return ((prev_position.xy / prev_position.w - scene_data_block.prev_data.taa_jitter) - (position_clip - p_scene_data.taa_jitter)) * 0.5;
+}
+#endif // MOTION_VECTORS
+
 #ifdef USE_MULTIVIEW
 #define projection_matrix scene_data.projection_matrix_view[ViewIndex]
 #define inv_projection_matrix scene_data.inv_projection_matrix_view[ViewIndex]
@@ -3132,15 +3163,17 @@ void fragment_shader(in SceneData scene_data) {
 
 	motion_vector = vec4(prev_position_uv - position_uv, 0.0, clamp(alpha, 0.0, 1.0));
 
+#ifndef POINT_SIZE_USED // A point's varyings are its centre's, all over it.
 	// On a sliver (a strand seen almost end on) the varyings can be extrapolated far outside the triangle: its area is
 	// near zero, and they are divided by it. Where this pixel's own position comes back off the pixel, the previous one is
 	// no better, and a vector of screens or infinities would stand for the 3x3 pixels the temporal resolves search.
-	// Such a fragment has no motion to give: blended, it keeps what is under it.
+	// Such a fragment moves with the camera alone; blended, it keeps what is under it.
 	vec2 view_uv = FS_FRAG_COORD.xy * implementation_data.frag_coord_scale * scene_data.screen_pixel_size;
 	vec2 off_pixel = abs(screen_position.xy / screen_position.w * 0.5 + 0.5 - view_uv);
 	if (!all(lessThan(off_pixel, 2.0 * implementation_data.frag_coord_scale * scene_data.screen_pixel_size))) { // NaN too
-		motion_vector = vec4(0.0);
+		motion_vector = vec4(camera_motion(scene_data, view_uv, FS_FRAG_COORD.z), 0.0, 0.0);
 	}
+#endif // !POINT_SIZE_USED
 #endif
 }
 
