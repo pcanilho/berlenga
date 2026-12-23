@@ -828,6 +828,15 @@ void RenderingDeviceDriverVulkan::_check_driver_workarounds(const VkPhysicalDevi
 		lavapipe_stale_indirect_count = p_driver_properties->driverID == VK_DRIVER_ID_MESA_LLVMPIPE;
 		lavapipe_fp16_miscompile = p_driver_properties->driverID == VK_DRIVER_ID_MESA_LLVMPIPE && !OS::get_singleton()->has_environment("BERLENGA_LAVAPIPE_FP16");
 
+		// Lavapipe up to Mesa 26.2 copies only the first N leaves into a finished structure, N being its active primitives
+		// (lvp_encode_as(), lvp_acceleration_structure.c). Leaves keep their primitive's place, so every active one past
+		// place N is traced from whatever the memory held. Mesa's main branch for 27.0 copies them all.
+		// BERLENGA_LAVAPIPE_INACTIVE=1 leaves inactive primitives in, to recheck a Mesa.
+		driver_workarounds.avoid_inactive_primitives =
+				p_driver_properties->driverID == VK_DRIVER_ID_MESA_LLVMPIPE &&
+				p_device_properties.driverVersion < VK_MAKE_VERSION(27, 0, 0) &&
+				!OS::get_singleton()->has_environment("BERLENGA_LAVAPIPE_INACTIVE");
+
 		// Workaround for Adreno drivers where ubershaders with a lot of constant literals crash the compiler.
 		driver_workarounds.disable_ubershaders =
 				p_device_properties.vendorID == RenderingContextDriver::Vendor::VENDOR_QUALCOMM &&
