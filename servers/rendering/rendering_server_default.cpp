@@ -283,6 +283,7 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step, void 
 	RSG::utilities->update_memory_info();
 	if (post_steps_begin) {
 		FrameCpuStats::add(FrameCpuStats::DRAW_POST_STEPS, OS::get_singleton()->get_ticks_usec() - post_steps_begin);
+		FrameCpuStats::pass("(between draws: queued calls, waiting for them)");
 	}
 	if (unlikely(draw_begin != 0)) {
 		FrameCpuStats::draw_usec.fetch_add(OS::get_singleton()->get_ticks_usec() - draw_begin, std::memory_order_relaxed);
