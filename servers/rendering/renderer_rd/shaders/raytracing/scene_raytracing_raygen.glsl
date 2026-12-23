@@ -508,7 +508,9 @@ void plight_bounce(uint p_thread, mat4 p_inv_view, uint p_frame) {
 	ps.bsdf_pdf = 0.0;
 	ps.radiance = vec3(0.0);
 	ps.throughput = vec3(1.0);
-	ps.packed_bounces_flags = 0u;
+	// A bounce ray's hit, not a camera ray's: it ends in the radiance cache where that knows the surface, before the
+	// material runs. bsdf_pdf 0: nothing here samples emissive surfaces or the sky, so what the ray finds counts in full.
+	ps.packed_bounces_flags = pack_bounces(1u, 0u) | NON_SINGULAR_PATH_FLAG | LAST_BOUNCE_DIFFUSE_FLAG;
 	ps.offset_normal = vec3(0.0, 0.0, 1.0);
 	ps.next_ray_dir = dir;
 	ps.rng_state = init_rng(RT_LAUNCH_ID.xy, p_frame, 1237u);
@@ -517,11 +519,11 @@ void plight_bounce(uint p_thread, mat4 p_inv_view, uint p_frame) {
 #ifdef USE_SER
 	// The directions are random, so neighbours hit unrelated materials: shade them sorted.
 	hitObjectEXT hit_object;
-	hitObjectTraceRayEXT(hit_object, tlas, RT_RAY_FLAGS, RT_BOUNCE_MASK, 0, 0, 0, x, 0.001, dir, 10000.0, 0);
+	hitObjectTraceRayEXT(hit_object, tlas, RT_INDIRECT_RAY_FLAGS, RT_BOUNCE_MASK, rt_sbt_ray_type(ps.packed_bounces_flags), 0, 0, x, 0.001, dir, 10000.0, 0);
 	reorderThreadEXT(hit_object);
 	hitObjectExecuteShaderEXT(hit_object, 0);
 #else
-	traceRayEXT(tlas, RT_RAY_FLAGS, RT_BOUNCE_MASK, 0, 0, 0, x, 0.001, dir, 10000.0, 0);
+	traceRayEXT(tlas, RT_INDIRECT_RAY_FLAGS, RT_BOUNCE_MASK, rt_sbt_ray_type(ps.packed_bounces_flags), 0, 0, x, 0.001, dir, 10000.0, 0);
 #endif
 	ps = path_unpack(payload);
 	// a uniform sphere sample of radiance, as irradiance: L * 4 pi
