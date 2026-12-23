@@ -182,6 +182,7 @@ void WeatherMap3D::_update_shafts() {
 		shader->set_code(String(SHAFTS_HEAD) + String(WeatherClouds::GLSL) + String(WeatherSkyMaterial::get_shafts_glsl()) + String(SHAFTS_BODY));
 		shafts_material.instantiate();
 		shafts_material->set_shader(shader);
+		_sky_param_names(shafts_material, { "shafts_" }, shafts_params);
 	}
 	if (!shafts_mesh) {
 		Ref<QuadMesh> quad;
@@ -199,18 +200,8 @@ void WeatherMap3D::_update_shafts() {
 	}
 	shafts_mesh->set_visible(true);
 	// The sky's cloud uniforms, as they stand (WeatherMap3D pushes them to the sky; the shafts read the same).
-	List<PropertyInfo> params;
-	shafts_material->get_shader()->get_shader_uniform_list(&params);
 	const RID own = shafts_material->get_rid();
-	for (const PropertyInfo &pi : params) {
-		if (pi.name.begins_with("shafts_")) {
-			continue;
-		}
-		const Variant v = rs->material_get_param(sky_rid, pi.name);
-		if (v.get_type() != Variant::NIL) {
-			rs->material_set_param(own, pi.name, v);
-		}
-	}
+	_copy_sky_params(sky_rid, own, shafts_params);
 	const DirectionalLight3D *sun = sun_light.is_empty() ? nullptr : Object::cast_to<DirectionalLight3D>(get_node_or_null(sun_light));
 	rs->material_set_param(own, "shafts_air_sigma", (env.is_valid() && env->is_fog_enabled()) ? env->get_fog_density() : 0.0f);
 	if (sun) {
