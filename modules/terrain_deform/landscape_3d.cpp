@@ -6299,6 +6299,7 @@ void Landscape3D::_update_virtual_texture(Camera3D *p_camera) {
 	virtual_texture->set_side_pages(side_pages);
 	virtual_texture->set_paused(!bool(ps->get_setting_with_override("rendering/terrain/virtual_texture/reads")));
 	virtual_texture->set_feedback(bool(ps->get_setting_with_override("rendering/terrain/virtual_texture/feedback")));
+	virtual_texture->set_relief(bool(material->get("relief_displacement")) && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/tessellated_displacement"));
 	// Without side pages a page from above stretches down a cliff: faces past 50 degrees keep the blend per pixel.
 	const float max_slope = float(ps->get_setting_with_override("rendering/terrain/virtual_texture/max_slope"));
 	virtual_texture->set_max_slope(side_pages ? max_slope : MIN(max_slope, 50.0f));
@@ -6361,8 +6362,11 @@ void Landscape3D::_update_virtual_texture(Camera3D *p_camera) {
 		virtual_texture->set_heights(hg);
 	}
 	const Projection pr = p_camera->get_camera_projection();
-	const real_t vp_h = p_camera->get_viewport()->get_visible_rect().size.y;
-	virtual_texture->update(get_world_3d()->get_scenario(), material->get_rid(), world, p_camera->get_global_transform(), pr, vp_h);
+	// The view's height in output pixels (the 2D size times the window's stretch), and in the pixels it draws: the
+	// pages are picked for the finer of the two, as the scans' mipmap bias does under an upscaler.
+	const Viewport *vp = p_camera->get_viewport();
+	const real_t out_h = vp->get_visible_rect().size.y * vp->get_stretch_transform().get_scale().y;
+	virtual_texture->update(get_world_3d()->get_scenario(), material->get_rid(), world, p_camera->get_global_transform(), pr, out_h, vp->get_scaling_3d_scale());
 }
 
 void Landscape3D::_vt_material_changed() {
