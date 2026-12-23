@@ -29,6 +29,7 @@
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/scan_texture_limit.h"
 
+#include "modules/terrain_deform/landscape_3d.h"
 #include "modules/terrain_deform/scan_texture_bc7.h"
 #include "modules/terrain_deform/terrain_generator_3d.h"
 #include "modules/vegetation/grass_field_3d.h"
@@ -5370,16 +5371,21 @@ Color TerrainMaterial3D::contract_ground_albedo_at(const Vector3 &p_position) co
 		}
 		return finish(c / total);
 	}
-	const float y = gen->get_height(p_position);
+	// The landscape drawing this generator may hold run-time edits (craters, trenches): their heights and marks.
+	const Vector3 ed = Landscape3D::edits_for_source_at(gen, p_position);
+	auto edited = [&](const Vector3 &p_at) {
+		return ed == Vector3() ? 0.0f : float(Landscape3D::edits_for_source_at(gen, p_at).x);
+	};
+	const float y = gen->get_height(p_position) + ed.x;
 	if (Math::is_nan(y)) {
 		return Color(0, 0, 0, -1);
 	}
 	// The heightfield's normal over 2 m.
 	const float e = 2.0f;
-	const float hx0 = gen->get_height(p_position + Vector3(-e, 0, 0));
-	const float hx1 = gen->get_height(p_position + Vector3(e, 0, 0));
-	const float hz0 = gen->get_height(p_position + Vector3(0, 0, -e));
-	const float hz1 = gen->get_height(p_position + Vector3(0, 0, e));
+	const float hx0 = gen->get_height(p_position + Vector3(-e, 0, 0)) + edited(p_position + Vector3(-e, 0, 0));
+	const float hx1 = gen->get_height(p_position + Vector3(e, 0, 0)) + edited(p_position + Vector3(e, 0, 0));
+	const float hz0 = gen->get_height(p_position + Vector3(0, 0, -e)) + edited(p_position + Vector3(0, 0, -e));
+	const float hz1 = gen->get_height(p_position + Vector3(0, 0, e)) + edited(p_position + Vector3(0, 0, e));
 	float ny = 1.0f;
 	if (!Math::is_nan(hx0 + hx1 + hz0 + hz1)) {
 		ny = Vector3(hx0 - hx1, 2.0f * e, hz0 - hz1).normalized().y;
@@ -5479,7 +5485,25 @@ Color TerrainMaterial3D::contract_ground_albedo_at(const Vector3 &p_position) co
 	if (total <= 1e-6f) {
 		return Color(0, 0, 0, -1);
 	}
-	return finish(Color(c.r / total, c.g / total, c.b / total, c.a / total));
+	// The classes, tint and paint first: an edit's turned soil and scorch lie over all of them.
+	Color out = finish(Color(c.r / total, c.g / total, c.b / total, c.a / total));
+	if (ed.y > 0.0f || ed.z > 0.0f) {
+		// The edits' marks as the shader draws them from the stand map, as means over a few metres: disturbed soil as
+		// fresh turned humus (its clods' mean, 0.086 0.066 0.047, over the patches it covers at full freshness, about
+		// 0.9 of the ground), scorch as a fresh burn's char (0.052 0.047 0.042) with its ash drifts (0.32 0.31 0.29 over
+		// about 0.42 of the ground in the first weeks).
+		const float soil = (1.0f - w[LAYER_ROCK]) * (1.0f - w[LAYER_SAND] * 0.5f);
+		const float dk = CLAMP(float(ed.y), 0.0f, 1.0f) * 0.9f * soil;
+		out.r = Math::lerp(out.r, 0.086f, dk);
+		out.g = Math::lerp(out.g, 0.066f, dk);
+		out.b = Math::lerp(out.b, 0.047f, dk);
+		const float sk = CLAMP(float(ed.z), 0.0f, 1.0f) * soil;
+		const float ash = 0.42f;
+		out.r = Math::lerp(out.r, Math::lerp(0.052f, 0.32f, ash), sk);
+		out.g = Math::lerp(out.g, Math::lerp(0.047f, 0.31f, ash), sk);
+		out.b = Math::lerp(out.b, Math::lerp(0.042f, 0.29f, ash), sk);
+	}
+	return out;
 }
 
 void TerrainMaterial3D::_bind_methods() {

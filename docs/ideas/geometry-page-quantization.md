@@ -93,3 +93,22 @@ cluster would need more than 21 bits on an axis (single meshes past ~500 m; test
   clusters (widths 0 to 21 bits, 705 vertices) decoded on the GPU byte-identical to the host read, records too.
 - Unit test "Quantized positions read back on one grid": every vertex within half a step, on the grid, attributes
   untouched, P drops for a tall mesh.
+
+## Speckle on the near shot (22 Dec): sun PCF taps, receiver plane bias switch
+
+The 4090 near shot (B6) showed a per-pixel speckle on sunlit rock faces that quantized positions only reshuffle (off
+already has it). Cloud findings (lavapipe, gate scene `--near=0.1`, 1280x720):
+- The vertex path (`streaming/raster_pages=false`) shows the same dots: not the page path's own.
+- With `soft_shadow_filter_quality=0` (one hard tap) the dots on the lit faces go; with a larger normal bias (3.0) or
+  depth bias (0.5) they stay. So it is the soft-shadow disk: each of its taps compares the pixel's own depth at a point
+  where the receiving surface is not at that depth, and on faces turned from the sun some taps fall behind their own
+  surface. The per-pixel disk rotation turns that into a dither, which any 0.03 mm move of the surface reshuffles.
+- Established fix: receiver plane depth bias (Isidoro, GDC 2006; Unity's built-in pipeline,
+  `UnityGetReceiverPlaneDepthBias`): each tap compares at the receiver plane's depth under it. The plane comes from the
+  screen derivatives of the view-space position through the cascade matrix (a 2x2 quad shades one triangle, so it is
+  the triangle's own plane, not the smooth normal that UE's VSM notes blame for terminator artefacts), plus a margin of
+  one texel's depth change, slope capped at 10:1. Setting
+  `rendering/lights_and_shadows/directional_shadow/receiver_plane_bias` (Forward+, off until the 4090 A/B). Off is
+  pixel-identical to before; on only brightens (1072 px > 8 levels at 10 cm, in self-shadowed taps by terminators).
+- Lavapipe can't show the 4090's speckle at its size (on vs off 48.8 dB there vs 36 dB), so the judgement is the PC's:
+  the QR lines with the setting on vs off.

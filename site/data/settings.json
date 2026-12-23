@@ -2009,6 +2009,31 @@
    "topic": "Ground"
   },
   {
+   "name": "Run-time edits",
+   "settings": [
+    "Landscape3D.edit_heights",
+    "add_crater",
+    "clear_edits",
+    "height_edits"
+   ],
+   "note": "",
+   "what": "craters and trenches cut into the drawn ground while the game runs and are saved with the scene; collision, paths, rocks and plants follow. A crater takes the bowl, lip and ejecta of a surface burst, with turned soil and scorch on the ground.",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "Ground"
+  },
+  {
+   "name": "Edits other systems follow",
+   "settings": [
+    "WorldGround.ground_edited"
+   ],
+   "note": "",
+   "what": "snow, weather, ground puddles, lakes and rivers read again only the edited area. Snow over a crater is thrown out or buried, a crater on a stream fills to its sill, and drifts fill the bowl over later storms.",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "Ground"
+  },
+  {
    "name": "Footprints in ground",
    "settings": [
     "GroundSurface3D",

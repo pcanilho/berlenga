@@ -387,6 +387,12 @@
 				The tyre friction coefficient on the snow at [param position] (Wallman and Astrom 2001): loose snow 0.3, packed 0.25, polished ice down to [method ice_grip], new snow over it loose again. [code]-1[/code] where there is no snow.
 			</description>
 		</method>
+		<method name="get_ground_edit_cells" qualifiers="const">
+			<return type="int" />
+			<description>
+				Cells whose pack a run-time ground edit took (WorldGround.ground_edited): thrown out of a crater's bowl or buried under its lip and ejecta. The cells over an edit read their ground again; Sx is baked again from it.
+			</description>
+		</method>
 		<method name="get_ground_height_at" qualifiers="const">
 			<return type="float" />
 			<param index="0" name="position" type="Vector3" />

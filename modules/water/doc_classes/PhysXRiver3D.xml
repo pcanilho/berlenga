@@ -49,6 +49,12 @@
 				Discharge (m³/s) at [param s] metres along the river: [member discharge] plus every tributary (a river whose [member mouth_target] is this one) joining upstream of there.
 			</description>
 		</method>
+		<method name="get_ground_edit_builds" qualifiers="const">
+			<return type="int" />
+			<description>
+				Rebuilds a run-time ground edit over the river's bed or banks queued (WorldGround.ground_edited). With [member base_height_source] set, the water sees the edit added to the uncarved ground; the carved channel does not.
+			</description>
+		</method>
 		<method name="get_high_water_at" qualifiers="const">
 			<return type="Vector4" />
 			<param index="0" name="world_position" type="Vector3" />
