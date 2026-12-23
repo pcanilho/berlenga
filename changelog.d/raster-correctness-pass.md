@@ -9,6 +9,6 @@
 - Impostors baked from custom shaders use the shader's default for parameters that are not set.
 - Changing GrassField3D's wind response at run time also changes how far the other plants lean, and their shadows follow.
 - Lamps, decals and reflection probes reach the last pixel rows and columns of windows whose size is just past a multiple of 32.
-- Rigged trees with parts broken off keep them off past TreeWind3D's wind range, however small the part looks, and are posed as rarely as whole trees far away.
+- Rigged trees with parts broken off keep them off past TreeWind3D's wind range, however small the part looks, and are posed as rarely as whole trees far away; a tree broken or thrown past that range, as by an avalanche, shows it at once.
 - Far grass (GrassField3D's far rings and shell) no longer grows on sealed ground (roads, roofs) where the near blades leave it bare.
 - Screen-space contact shadows no longer darken leaves lit from behind: the leaf took itself for what stands in its light.
