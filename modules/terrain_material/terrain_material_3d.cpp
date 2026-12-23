@@ -1053,12 +1053,19 @@ float tm_vn_hash(vec3 p) {
 	h ^= h >> 16u;
 	return float(h >> 8u) * (1.0 / 16777216.0);
 }
+// The eight corners from one copy of the hash, in a kept loop: this noise is called from about a hundred places, and
+// drivers inline every call, so its size is paid each time (docs/ideas/pt-code-size.md).
 float tm_vn(vec3 p) {
 	vec3 i = floor(p);
 	vec3 f = fract(p);
 	f = f * f * (3.0 - 2.0 * f);
-	return mix(mix(mix(tm_vn_hash(i), tm_vn_hash(i + vec3(1, 0, 0)), f.x), mix(tm_vn_hash(i + vec3(0, 1, 0)), tm_vn_hash(i + vec3(1, 1, 0)), f.x), f.y),
-			mix(mix(tm_vn_hash(i + vec3(0, 0, 1)), tm_vn_hash(i + vec3(1, 0, 1)), f.x), mix(tm_vn_hash(i + vec3(0, 1, 1)), tm_vn_hash(i + vec3(1, 1, 1)), f.x), f.y), f.z);
+	float r = 0.0;
+	[[dont_unroll]] for (int k = 0; k < 8; k++) {
+		vec3 o = vec3(ivec3(k, k >> 1, k >> 2) & ivec3(1));
+		vec3 w = mix(1.0 - f, f, o);
+		r += tm_vn_hash(i + o) * (w.x * w.y * w.z);
+	}
+	return r;
 }
 // Crisp drip stripes (ink streaks and varnish run down a face as sharp-edged stripes of their own width, not as a
 // blur): one stripe or none in each cell of width C along the face's horizontal u, at its own place and width
@@ -1789,10 +1796,14 @@ float tm_cl_noise(vec3 p) {
 	vec3 i = floor(p);
 	vec3 f = p - i;
 	f = f * f * (3.0 - 2.0 * f);
-	ivec3 q = ivec3(i);
-	float a = mix(mix(tm_cl_hash(q.x, q.y, q.z + 7919), tm_cl_hash(q.x + 1, q.y, q.z + 7919), f.x), mix(tm_cl_hash(q.x, q.y + 1, q.z + 7919), tm_cl_hash(q.x + 1, q.y + 1, q.z + 7919), f.x), f.y);
-	float b = mix(mix(tm_cl_hash(q.x, q.y, q.z + 7920), tm_cl_hash(q.x + 1, q.y, q.z + 7920), f.x), mix(tm_cl_hash(q.x, q.y + 1, q.z + 7920), tm_cl_hash(q.x + 1, q.y + 1, q.z + 7920), f.x), f.y);
-	return mix(a, b, f.z);
+	ivec3 q = ivec3(i) + ivec3(0, 0, 7919);
+	float r = 0.0;
+	[[dont_unroll]] for (int k = 0; k < 8; k++) { // one copy of the hash, as tm_vn
+		ivec3 o = ivec3(k, k >> 1, k >> 2) & ivec3(1);
+		vec3 w = mix(1.0 - f, f, vec3(o));
+		r += tm_cl_hash(q.x + o.x, q.y + o.y, q.z + o.z) * (w.x * w.y * w.z);
+	}
+	return r;
 }
 // The beds (Landscape3D::_cliff_offset): 12 m units of 1 to 5 beds of log-normal thickness, about one in four hard
 // and proud, each bed's ledge swelling and breaking along the face. Returns the beds' offset; r_bed the bed's index.
@@ -2334,9 +2345,13 @@ float tm_rd_noise(vec3 p) {
 	vec3 i = floor(p);
 	vec3 f = fract(p);
 	f = f * f * (3.0 - 2.0 * f);
-	float a = tm_rd_hash3(i).x, b = tm_rd_hash3(i + vec3(1, 0, 0)).x, c = tm_rd_hash3(i + vec3(0, 1, 0)).x, d = tm_rd_hash3(i + vec3(1, 1, 0)).x;
-	float e = tm_rd_hash3(i + vec3(0, 0, 1)).x, g = tm_rd_hash3(i + vec3(1, 0, 1)).x, h = tm_rd_hash3(i + vec3(0, 1, 1)).x, k = tm_rd_hash3(i + vec3(1, 1, 1)).x;
-	return mix(mix(mix(a, b, f.x), mix(c, d, f.x), f.y), mix(mix(e, g, f.x), mix(h, k, f.x), f.y), f.z);
+	float r = 0.0;
+	[[dont_unroll]] for (int k = 0; k < 8; k++) {
+		vec3 o = vec3(ivec3(k, k >> 1, k >> 2) & ivec3(1));
+		vec3 w = mix(1.0 - f, f, o);
+		r += tm_rd_hash3(i + o).x * (w.x * w.y * w.z);
+	}
+	return r;
 }
 // Box-filtered pulse train (Apodaca and Gritz 2000, Advanced RenderMan ch. 11): the share of [x - w/2, x + w/2]
 // inside cracks of width c (in periods) centred on every integer, so a pixel sees the cracks' area, never a line.
