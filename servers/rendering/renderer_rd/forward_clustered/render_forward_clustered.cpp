@@ -1696,7 +1696,7 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 
 		const bool cant_repeat = instance_data.flags & INSTANCE_DATA_FLAG_MULTIMESH || inst->mesh_instance.is_valid() || cluster_job != 0 || page_job != 0 || raster_diced;
 
-		if (prev_surface != nullptr && !cant_repeat && prev_surface->sort.sort_key1 == surface->sort.sort_key1 && prev_surface->sort.sort_key2 == surface->sort.sort_key2 && inst->mirror == prev_surface->owner->mirror && repeats < RenderElementInfo::MAX_REPEATS) {
+		if (prev_surface != nullptr && !cant_repeat && prev_surface->sort.sort_key1 == surface->sort.sort_key1 && prev_surface->sort.sort_key2 == surface->sort.sort_key2 && prev_surface->material == surface->material && inst->mirror == prev_surface->owner->mirror && repeats < RenderElementInfo::MAX_REPEATS) {
 			//this element is the same as the previous one, count repeats to draw it using instancing
 			repeats++;
 		} else {
@@ -8036,7 +8036,7 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 			rl.element_info[render_list_from + i] = infos[i];
 			gpu[render_list_from + i] = capture[keys[i].index];
 			scene_state.secondary_mirror[render_list_from + i] = capture[keys[i].index];
-			const bool same = i > 0 && keys[i].mergeable && keys[i - 1].mergeable && keys[i].key1 == keys[i - 1].key1 && keys[i].key2 == keys[i - 1].key2 && keys[i].mirror == keys[i - 1].mirror && i - run_from < RenderElementInfo::MAX_REPEATS;
+			const bool same = i > 0 && keys[i].mergeable && keys[i - 1].mergeable && keys[i].key1 == keys[i - 1].key1 && keys[i].key2 == keys[i - 1].key2 && elements[i]->material == elements[i - 1]->material && keys[i].mirror == keys[i - 1].mirror && i - run_from < RenderElementInfo::MAX_REPEATS;
 			if (!same) {
 				for (uint32_t j = run_from; j < i; j++) {
 					rl.element_info[render_list_from + j].repeat = i - j;

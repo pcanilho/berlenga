@@ -535,8 +535,7 @@ public:
 		// A MultiMesh with instance bones (rigged trees): its record writes are poses. With a vertex_motion_bound they are
 		// sway within it, as a swaying material's (_pose_sway()), not a change.
 		bool pose_records = false;
-		// Queued by pose writes alone (_instance_queue_update()): the update moves no cached shadow.
-		bool update_pose_only = false;
+		uint32_t update_causes = 0; // UpdateCause: what queued its update
 		// The frame it entered a scenario.
 		uint64_t placed_frame = 0;
 
@@ -558,7 +557,7 @@ public:
 				} break;
 				case Dependency::DEPENDENCY_CHANGED_AABB: {
 					// A MultiMesh's box follows its records: a pose's when they are sway.
-					singleton->_instance_queue_update(instance, true, false, singleton->_pose_sway(instance));
+					singleton->_instance_queue_update(instance, true, false, singleton->_pose_sway(instance) ? UPDATE_CAUSE_POSE : UPDATE_CAUSE_ANY);
 				} break;
 				case Dependency::DEPENDENCY_CHANGED_MULTIMESH_VISIBLE_INSTANCES:
 				case Dependency::DEPENDENCY_CHANGED_MATERIAL: {
@@ -568,7 +567,7 @@ public:
 					// Instance records written (with a custom AABB, nothing else tells): the instance changed,
 					// so cached shadows (still casters' layers and pages) see it move. Bone poses within the
 					// instance's vertex_motion_bound are sway instead (_shadow_caster_moving()).
-					singleton->_instance_queue_update(instance, false, false, singleton->_pose_sway(instance));
+					singleton->_instance_queue_update(instance, false, false, singleton->_pose_sway(instance) ? UPDATE_CAUSE_POSE : UPDATE_CAUSE_ANY);
 				} break;
 				case Dependency::DEPENDENCY_CHANGED_MESH:
 				case Dependency::DEPENDENCY_CHANGED_PARTICLES:
@@ -689,7 +688,12 @@ public:
 	};
 
 	mutable SelfList<Instance>::List _instance_update_list;
-	void _instance_queue_update(Instance *p_instance, bool p_update_aabb, bool p_update_dependencies = false, bool p_pose = false) const;
+	enum UpdateCause {
+		UPDATE_CAUSE_ANY = 1,
+		UPDATE_CAUSE_POSE = 2, // bone poses alone: within the motion bound they move no cached shadow
+		UPDATE_CAUSE_COLOR_MATERIAL = 4, // instance_geometry_set_color_material(): no shadow draws it
+	};
+	void _instance_queue_update(Instance *p_instance, bool p_update_aabb, bool p_update_dependencies = false, UpdateCause p_cause = UPDATE_CAUSE_ANY) const;
 	_FORCE_INLINE_ static bool _pose_sway(const Instance *p_instance) { return p_instance->pose_records && p_instance->vertex_motion_bound >= 0.0f; }
 
 	struct InstanceGeometryData : public InstanceBaseData {
