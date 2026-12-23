@@ -442,10 +442,9 @@ Ours:
 - **Opacity maps**: no more cells across than the hair has pixels (32 to 256).
 - **Render mesh**: also made with a quarter of the slots, a sixteenth and so on, and the smallest that
   holds the strands is drawn. The path tracer takes its strand count from these meshes, so its
-  acceleration structure is remade only at those steps, with a fifth of hysteresis. This is off for now
-  (`BERLENGA_PT_HAIR_LOD=1` turns it on): when several heads change count at once, for example on a camera
-  cut, those whose new structure waits for the build budget would be traced as groomed until it is
-  built. Ray traced GI traces the same meshes, so with it on the full mesh stays.
+  acceleration structure is remade only at those steps, with a fifth of hysteresis. The new structure is
+  built in the frame of the change, outside the build budgets, so one hair in the scene changes a frame:
+  after a camera cut the others keep their mesh and its strands until their turn. Ray traced GI traces the same meshes, so with it on the full mesh stays.
 - **Sort**: 1024 strands at a time in one thread group's shared memory (`MODE_SORT_BLOCK`), and the
   strides longer than that up to three a pass (`MODE_SORT_STEP`, a thread sorting the 8 strands they tie
   together, as a radix 8 FFT does), so 131,072 slots take 21 dispatches instead of 153 and a distant
@@ -477,7 +476,7 @@ repeatable from run to run. Three times the strands (48 a pixel) at 48 px gave t
 where more strands stop helping. Growing from 10 to 96 px over 60 frames, no frame changed the picture more than
 0.9 levels RMS beyond what the hair with every strand changed.
 
-Path traced (`--pt`, 64 samples a pixel, `BERLENGA_PT_HAIR_LOD=1`), in the same frames:
+Path traced (`--pt`, 64 samples a pixel), in the same frames:
 
 | hair on screen | strands traced | against every strand | average colour |
 |---|---|---|---|
@@ -490,8 +489,13 @@ far over the default budget of 500,000 triangles a frame, so its structure could
 the smaller one kept up, and the two showed different poses (3 dB lower). Such hair is now rebuilt outside the
 budget once it could be a pixel behind; with fewer strands it fits the budget again.
 
-Bench: `docs/bench/hair_lod` (`--sweep` for pops and the pictures where a count changes, `--back` for the return to full detail),
-`docs/bench/solver_batch`. The 4090's times are still to come.
+Bench: `docs/bench/hair_lod` (`--sweep` for pops and the pictures where a count changes, `--back` for the return to full detail,
+`--cut --heads=4` for a camera cut with several heads),
+`docs/bench/solver_batch`.
+
+On an RTX 4090 the path traced game went from 31.4 to 19.9 ms a frame on the train and from 28.0 to 18.8 ms on the roof with
+fewer strands (86980a23, 1080p, DLSS Quality, two launches each way within half a millisecond). The acceleration structure
+builds, vertex capture and solving are what shrink; tracing costs the same.
 
 Bench: `--scene=strands_sim --raster --hair=wind_wavy_far[_nolod]`.
 
