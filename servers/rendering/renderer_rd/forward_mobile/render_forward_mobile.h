@@ -796,6 +796,7 @@ public:
 	static constexpr uint32_t MM_CULL_MIN_INSTANCES = 64;
 	static constexpr uint32_t MM_CULL_MAX_BANDS = 8; // multimesh_cull.glsl's lod_edge holds 7 band edges
 	static constexpr uint32_t MM_CULL_MAX_COMMANDS = (1u << 19) - 1; // RenderElementInfo::cull_command
+	static constexpr uint32_t MM_CULL_STORAGE_BUFFERS = 7; // MODE_CULL: set 0's five, the records and their states
 
 	struct MultiMeshCull {
 		MultimeshCullShaderRD shader;
@@ -810,8 +811,7 @@ public:
 		RID counter_buffer;
 		RID command_buffer;
 		RID command_counter_buffer;
-		RID dummy_buffers[11]; // set 0 bindings 5 to 15 (Forward+'s clusters, occlusion, marks, views, batches)
-		RID dummy_set; // set 1 for a view's job without records (never dispatched)
+		RID no_list_buffer; // the scene's binding 36 while no list exists
 		RID occlusion_buffer; // set 2's UBO, enabled 0
 		RID occlusion_set;
 		RID frame_set;
@@ -844,6 +844,7 @@ public:
 		bool view_camera_free = false;
 		bool view_ranges = true; // the records' visibility ranges, from view_eye
 		Vector3 shadow_record_eye; // view_eye in a directional light's kept shadow layers
+		bool lamp_moving_casters = false; // the shadow view being filled is drawn every frame, not kept (_mm_cull_set_view())
 		float view_lod_multiplier = 1.0f;
 		float view_lod_threshold = 0.0f;
 		float view_lod_floor = 0.0f; // a shadow view's LOD floor

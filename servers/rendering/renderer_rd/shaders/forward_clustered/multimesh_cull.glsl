@@ -151,6 +151,10 @@ layout(set = 0, binding = 4, std430) restrict readonly buffer CommandCounters {
 }
 command_counters;
 
+// The Mobile renderer runs none of the passes below (MM_CULL_BASIC): without their buffers its passes read at most 7
+// storage buffers a stage, where some phones allow 8 or 16 (docs/ideas/mobile-multimesh-culling.md).
+#ifndef MM_CULL_BASIC
+
 // Two-phase prepass occlusion: the counters as phase 1 left them (copied before phase 2 appends after them).
 layout(set = 0, binding = 7, std430) restrict readonly buffer PhaseOneCounters {
 	uint data[];
@@ -240,6 +244,8 @@ bool shadow_received(uint p_mask, vec3 p_centre, vec3 p_extent) {
 	return false;
 }
 
+#endif // MM_CULL_BASIC
+
 // Step 5: cluster culling. One job per culled draw of a mesh with clusters: the drawing instance, the view, and for a
 // MultiMesh the instance job whose band 0 list it reads (each surviving record x each cluster).
 struct ClusterJob {
@@ -271,6 +277,8 @@ struct ClusterJob {
 	float sw_max_edge; // flag 16: the longest estimated triangle edge, in pixels, the software rasterizer takes
 };
 
+#ifndef MM_CULL_BASIC
+
 layout(set = 0, binding = 5, std430) restrict readonly buffer ClusterJobs {
 	ClusterJob data[];
 }
@@ -298,6 +306,8 @@ layout(set = 0, binding = 15, std430) restrict buffer SoftwareRasterList {
 	uvec4 entries[];
 }
 sw_list;
+
+#endif // MM_CULL_BASIC
 
 // Clusters at most this radius on screen go to the software rasterizer: a thread's triangle box stays within 64 x 64.
 #define SW_RASTER_MAX_CLUSTER_RADIUS_PX 32.0
@@ -502,6 +512,7 @@ void main() {
 		// The view's own bands (pad0 first, pad1 last): the LODs its own job would span from its instance LOD.
 		uvec2 view_bands = uvec2(0u, j.lod_bands - 1u);
 		float thin_texel = j.shadow_thin.z;
+#ifndef MM_CULL_BASIC
 		if (j.views != 0u) {
 			JobView jv = job_views.data[(j.views & 0xFFFFFFu) + view];
 			j.planes = jv.planes;
@@ -511,6 +522,7 @@ void main() {
 			view_bands = uvec2(jv.pad0, jv.pad1);
 			thin_texel = jv.texel.x;
 		}
+#endif
 		bool visible = true;
 		uint ordered_band = 0xFFFFFFFFu; // an ordered job's band for this record in this view, none when culled
 		uint ordered_entry = 0u;
@@ -534,10 +546,12 @@ void main() {
 				visible = false;
 			}
 		}
+#ifndef MM_CULL_BASIC
 		// Step 5f: in a masked directional cascade, a record whose shadow lands on nothing the camera sees.
 		if (visible && j.receiver_mask != 0xFFFFFFFFu && !shadow_received(j.receiver_mask, centre, extent)) {
 			visible = false;
 		}
+#endif
 		// Step 4: the instance's visibility range, per record. Measured to the record's origin, which every form of a
 		// plant (near, far, hull cells) shares, so a record fading out of one form fades into the next by the same amount.
 		// The fade rides in the list entry's top byte for the fragment's dither (scene_forward_clustered.glsl): bit 7 set
@@ -590,10 +604,12 @@ void main() {
 			// or motion pass, whose depth test against the prepass's depth rejects every fragment it would draw (Haar and
 			// Aaltonen 2015 and Horizon Forbidden West's foliage prepass: what the prepass shows is all that is shaded).
 			bool kept = true;
+#ifndef MM_CULL_BASIC
 			if (params.visible_filter != 0u && j.visible_base != 0xFFFFFFFFu && ((j.flags & 1u) != 0u || params.run == RUN_RECULL)) {
 				uint key = j.visible_base + index;
 				kept = (visible_marks.data[key >> 5u] & (1u << (key & 31u))) != 0u;
 			}
+#endif
 			if (kept && (j.flags & MM_JOB_ORDERED) != 0u) {
 				ordered_band = band;
 				ordered_entry = index | (fade << 24u);
@@ -601,9 +617,11 @@ void main() {
 				uint slot = atomicAdd(counters.data[j.counter + band], 1u);
 				uint at = j.list_offset + band * j.count * view_count + slot;
 				lists.data[at] = index | (fade << 24u);
+#ifndef MM_CULL_BASIC
 				if (j.views != 0u) {
 					cull_list_views.data[at] = view;
 				}
+#endif
 			}
 		}
 		if ((j.flags & MM_JOB_ORDERED) != 0u) {
@@ -640,9 +658,11 @@ void main() {
 			}
 			if (e != MM_LIST_HOLE) {
 				lists.data[base + kept + rank] = e;
+#ifndef MM_CULL_BASIC
 				if (j.views != 0u) {
 					cull_list_views.data[base + kept + rank] = i / j.count;
 				}
+#endif
 			}
 			kept += live;
 			memoryBarrierBuffer();
@@ -814,6 +834,7 @@ void main() {
 	// Levels count past the surface's shadow-only ones (assembly.w): those thin nothing (MeshStorage::parts_thin_level()).
 	uint lod = band == 0u ? assembly.y : assembly.y + assembly.z + band;
 	uint per = max(assembly_thin_parts(assembly.x, lod > assembly.w ? lod - assembly.w : 0u), 1u);
+#ifndef MM_CULL_BASIC
 	if (params.run == RUN_PHASE_2) {
 		// Phase 2 of the prepass draws the records appended after phase 1's, by a copy of the command.
 		uint first = phase_one_counters.data[k];
@@ -823,8 +844,9 @@ void main() {
 		commands.data[at + 2u] = commands.data[c * 5u + 2u];
 		commands.data[at + 3u] = commands.data[c * 5u + 3u];
 		commands.data[at + 4u] = commands.data[c * 5u + 4u] + first * per;
-	} else {
-		commands.data[c * 5u + 1u] = counters.data[k] * per;
+		return;
 	}
+#endif
+	commands.data[c * 5u + 1u] = counters.data[k] * per;
 #endif
 }

@@ -10,6 +10,16 @@
 #   screen a transparent disc that refracts the screen texture's mips and darkens with the depth behind it
 #   glow   a bright ball, whose glow keeps its size on screen with dynamic resolution
 #   fxaa   FXAA
+#   cutout SSAO with a surface that cuts itself by SCREEN_UV, and a box that writes the stencil behind another: the
+#          depth prepass before the AO must cut the first the same, and write no stencil where the box is hidden (a
+#          disc drawn over everything shows where the stencil is written)
+#   wire   SSAO in the wireframe debug view
+#   ranges a MultiMesh ending at 12 m, whose lamps' and sun's shadow layers are kept while the camera is 14 m further
+#          off, then the camera comes to it: the kept layers must not lack what was out of range from there
+#   smoke  the smoke shadow of particles in world coordinates, away from the origin; smokelocal the same particles in
+#          the emitter's, which must cast the same shadow
+# The log says how many pipelines were compiled at draw time in the ssao shot, where a new material arrives half way,
+# and in the ranges shot while the lights' first kept shadow layers are drawn; both must be 0.
 # Dynamic resolution (docs/ideas/mobile-thermal-scaling.md): --part=S draws the render size's part, S of the frame, with
 # BERLENGA_DYNRES_FORCE=S set, and --native=S draws buffers of that size; both through GSR 1, and must agree.
 # Arguments (after --):
@@ -30,6 +40,12 @@ var _mist: FogVolume
 var _glass: MeshInstance3D
 var _lens: MeshInstance3D
 var _lamp: StandardMaterial3D
+var _cam: Camera3D
+var _cut: Node3D
+var _ranged: MultiMeshInstance3D
+var _smoke: GPUParticles3D
+var _smoke_local: GPUParticles3D
+var _late_from := -1
 
 func _arg(name: String, fallback: String) -> String:
 	return _args.get(name, fallback)
@@ -46,10 +62,12 @@ func _ready() -> void:
 		get_viewport().scaling_3d_scale = 1.0 if _args.has("part") else scaled.to_float()
 		ProjectSettings.set_setting("rendering/scaling_3d/dynamic_resolution", _args.has("part"))
 
-	var cam := Camera3D.new()
-	cam.position = Vector3(0, 2.0, 5.5)
-	add_child(cam)
-	cam.look_at(Vector3(0, 0.6, -1.0))
+	if "wire" in _shots:
+		RenderingServer.set_debug_generate_wireframes(true) # Before any mesh is made.
+	_cam = Camera3D.new()
+	add_child(_cam)
+	for quadrant in 4: # One size, so a lamp keeps its map (and its kept layer) when the camera moves.
+		get_viewport().set_positional_shadow_atlas_quadrant_subdiv(quadrant, Viewport.SHADOW_ATLAS_QUADRANT_SUBDIV_4)
 
 	_env = Environment.new()
 	_env.background_mode = Environment.BG_SKY
@@ -142,9 +160,14 @@ func _ready() -> void:
 		mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
 		add_child(mmi)
 
-	_add_mist()
+	if "mist" in _shots: # Compatibility has no fog volumes and says so with an error.
+		_add_mist()
 	_add_glass()
 	_add_lens()
+	_add_cutout()
+	_add_ranged()
+	_smoke = _add_smoke(false)
+	_smoke_local = _add_smoke(true)
 	_next_shot()
 
 func _add_mist() -> void:
@@ -196,6 +219,89 @@ void fragment() {
 	_lens.position = Vector3(3.0, 0.8, 3.0)
 	add_child(_lens)
 
+func _add_cutout() -> void:
+	_cut = Node3D.new()
+	add_child(_cut)
+	# [shader, position, scale, render priority]: the writer draws first and is then hidden behind the next box
+	# (a stencil one too: those are sorted after the others).
+	var parts := [
+		["shader_type spatial;\nvoid fragment() { ALBEDO = vec3(0.8, 0.5, 0.2); if (fract((SCREEN_UV.x + SCREEN_UV.y) * 12.0) < 0.5) discard; }\n", Vector3(-1.0, 0.9, 2.6), Vector3(1.6, 1.8, 0.4), 0],
+		["shader_type spatial;\nstencil_mode write, 1;\nvoid fragment() { ALBEDO = vec3(0.2, 0.4, 0.9); }\n", Vector3(1.2, 0.9, 2.0), Vector3(1.0, 1.8, 0.4), -1],
+		["shader_type spatial;\nstencil_mode write_depth_fail, 2;\nvoid fragment() { ALBEDO = vec3(0.7); }\n", Vector3(1.2, 0.5, 2.6), Vector3(1.6, 1.0, 0.4), 0],
+		["shader_type spatial;\nrender_mode unshaded, depth_test_disabled;\nstencil_mode read, compare_equal, 1;\nvoid fragment() { ALBEDO = vec3(1.0, 0.0, 1.0); ALPHA = 0.9; }\n", Vector3(1.1, 0.8, 3.2), Vector3(1.4, 1.4, 0.05), 1],
+	]
+	for part in parts:
+		var sh := Shader.new()
+		sh.code = part[0]
+		var mat := ShaderMaterial.new()
+		mat.shader = sh
+		mat.render_priority = part[3]
+		var box := MeshInstance3D.new()
+		box.mesh = BoxMesh.new()
+		box.scale = part[2]
+		box.material_override = mat
+		box.position = part[1]
+		_cut.add_child(box)
+
+func _add_ranged() -> void:
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	var bm := BoxMesh.new()
+	bm.size = Vector3(0.3, 1.2, 0.3)
+	mm.mesh = bm
+	mm.instance_count = 400
+	for i in 400:
+		mm.set_instance_transform(i, Transform3D(Basis(), Vector3((i % 20) * 1.4 - 13.3, 0.6, 4.0 - (i / 20) * 1.8)))
+	_ranged = MultiMeshInstance3D.new()
+	_ranged.multimesh = mm
+	_ranged.visibility_range_end = 12.0
+	_ranged.visibility_range_end_margin = 1.0
+	_ranged.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
+	add_child(_ranged)
+
+func _add_smoke(local: bool) -> GPUParticles3D:
+	# A still cloud: every particle born at once, never moving, so both emitters hold the same one.
+	var ppm := ParticleProcessMaterial.new()
+	ppm.gravity = Vector3.ZERO
+	ppm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
+	ppm.emission_box_extents = Vector3(0.9, 0.3, 0.6)
+	var mat := StandardMaterial3D.new()
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	mat.albedo_color = Color(0.8, 0.8, 0.8, 0.05)
+	var quad := QuadMesh.new()
+	quad.size = Vector2(0.6, 0.6)
+	quad.material = mat
+	var smoke := GPUParticles3D.new()
+	smoke.amount = 64
+	smoke.lifetime = 1000.0
+	smoke.explosiveness = 1.0
+	smoke.use_fixed_seed = true
+	smoke.seed = 7
+	smoke.local_coords = local
+	smoke.process_material = ppm
+	smoke.draw_pass_1 = quad
+	smoke.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	smoke.transmittance_shadow_density = 1.0
+	smoke.visibility_aabb = AABB(Vector3(-2, -2, -2), Vector3(4, 4, 4))
+	smoke.position = Vector3(1.2, 1.6, 2.6)
+	add_child(smoke)
+	return smoke
+
+func _add_late() -> void:
+	var sh := Shader.new()
+	sh.code = "shader_type spatial;\nvoid vertex() { VERTEX.x += 0.1 * sin(VERTEX.y); }\nvoid fragment() { ALBEDO = vec3(0.2, 0.7, 0.3); }\n"
+	var mat := ShaderMaterial.new()
+	mat.shader = sh
+	var torus := MeshInstance3D.new()
+	torus.mesh = TorusMesh.new()
+	torus.material_override = mat
+	torus.position = Vector3(1.0, 1.0, 0.8)
+	add_child(torus)
+
+func _draw_time_pipelines() -> int:
+	return RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_PIPELINE_COMPILATIONS_DRAW)
+
 func _next_shot() -> void:
 	_shot += 1
 	_frame = 0
@@ -204,24 +310,32 @@ func _next_shot() -> void:
 		get_tree().quit()
 		return
 	var s := _shots[_shot]
+	_cam.look_at_from_position(Vector3(0, 2.0, 5.5), Vector3(0, 0.6, -1.0))
 	_env.volumetric_fog_enabled = s in ["fog", "mist"]
 	_env.volumetric_fog_density = 0.0 if s == "mist" else 0.03
 	# A low sun alone: casters in the near cascades, and the boxes' shadows in the far ones.
 	_sun.rotation_degrees.x = -20.0 if s == "far" else -50.0
 	_sun.directional_shadow_max_distance = 25.0 if s == "far" else 100.0
-	ProjectSettings.set_setting("rendering/lights_and_shadows/mobile/cached_shadows", s != "far")
+	ProjectSettings.set_setting("rendering/lights_and_shadows/mobile/cached_shadows", s != "far" and not _args.has("uncached"))
 	_omni.visible = s != "far"
 	_spot.visible = s != "far"
-	_mist.visible = s == "mist"
+	if _mist:
+		_mist.visible = s == "mist"
 	_glass.visible = s == "glass"
 	_lens.visible = s == "screen"
+	_cut.visible = s == "cutout"
+	_ranged.visible = s == "ranges"
+	_smoke.visible = s == "smoke"
+	_smoke_local.visible = s == "smokelocal"
+	ProjectSettings.set_setting("rendering/lights_and_shadows/smoke_shadows/mode", 1 if s.begins_with("smoke") else 0)
+	get_viewport().debug_draw = Viewport.DEBUG_DRAW_WIREFRAME if s == "wire" else Viewport.DEBUG_DRAW_DISABLED
 	_lamp.emission_enabled = s == "glow"
 	_env.glow_blend_mode = Environment.GLOW_BLEND_MODE_ADDITIVE if s == "glow" else Environment.GLOW_BLEND_MODE_SCREEN
 	_env.glow_intensity = 2.5 if s == "glow" else 0.3
 	_env.background_energy_multiplier = 0.1 if s == "glow" else 1.0
 	_sun.visible = s != "glow"
 	get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if s == "fxaa" else Viewport.SCREEN_SPACE_AA_DISABLED
-	_env.ssao_enabled = s in ["ssao", "glass"]
+	_env.ssao_enabled = s in ["ssao", "glass", "cutout", "wire"]
 	_env.sdfgi_enabled = s == "sdfgi"
 	get_viewport().msaa_3d = Viewport.MSAA_4X if s in ["msaa", "glass"] else Viewport.MSAA_DISABLED
 
@@ -229,7 +343,16 @@ func _process(_delta: float) -> void:
 	if _shot < 0 or _shot >= _shots.size():
 		return
 	_frame += 1
-	if _frame < int(_arg("frames", "24")):
+	var shot := _shots[_shot]
+	if shot == "ranges":
+		# Casters count as moving for 90 frames after they arrive, and only still ones are kept.
+		if _frame == 60:
+			_late_from = _draw_time_pipelines()
+		_cam.position.z = 5.5 + 14.0 * clampf((130 - _frame) / 20.0, 0.0, 1.0)
+	if shot == "ssao" and _frame == 12:
+		_late_from = _draw_time_pipelines()
+		_add_late()
+	if _frame < int(_arg("frames", "24")) or (shot == "ranges" and _frame < 134):
 		return
 	# The still is of the frame before this one: an odd one, which keeps the far cascades of the frame before it.
 	if Engine.get_frames_drawn() % 2 == 1:
@@ -237,4 +360,6 @@ func _process(_delta: float) -> void:
 	var path := "%s_%s.png" % [_arg("out", "user://mobile_smoke"), _shots[_shot]]
 	get_viewport().get_texture().get_image().save_png(path)
 	print("MOBILE_SMOKE shot %s %s" % [_shots[_shot], path])
+	if shot in ["ssao", "ranges"]:
+		print("MOBILE_SMOKE %s pipelines compiled at draw time: %d" % [shot, _draw_time_pipelines() - _late_from])
 	_next_shot()

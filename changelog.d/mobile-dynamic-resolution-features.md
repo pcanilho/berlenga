@@ -6,3 +6,6 @@
 ### Fixed
 
 - Mobile SSAO under dynamic resolution is read from the part of the buffer that was drawn, no longer shifted.
+- Lamp shadows (Forward+ and Mobile): plants and other MultiMesh instances with a visibility range that were out of range when a lamp's shadow map was drawn now cast in it once the camera comes near, instead of staying without a shadow.
+- Mobile: per-instance MultiMesh culling needs 7 storage buffers per shader stage instead of 18, and a GPU that allows fewer draws every instance instead of failing.
+- Mobile: the first shadow layers kept for a lamp or the sun no longer compile their casters' pipelines while drawing, a hitch about 90 frames after a scene appears.

@@ -1520,6 +1520,7 @@ protected:
 		bool view_camera_free = false;
 		bool view_ranges = true; // the records' visibility ranges, from view_eye
 		Vector3 shadow_record_eye; // view_eye in a directional light's kept shadow layers
+		bool lamp_moving_casters = false; // the shadow view being filled is drawn every frame, not kept (_mm_cull_set_view())
 		Vector3 view_origin; // the view's own position (the light's, in a shadow)
 		bool cluster_supported = false;
 		// Software rasterizer (docs/ideas/software-raster.md): the clusters the camera's prepass culls append

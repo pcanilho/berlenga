@@ -152,7 +152,6 @@ private:
 		RD::DataFormat shadow_cache_format = RD::DATA_FORMAT_MAX;
 		bool shadow_cache_cube = false;
 		int shadow_cache_layers = 1;
-		bool shadow_cache_sampled = false;
 
 		LightInstance() {}
 	};
@@ -1270,9 +1269,7 @@ public:
 	// Makes (or remakes, at a new size or format) a light's still-casters cache; true when made.
 	// p_layers: that many layers (a directional light's cascades), when not a cube; p_pair: a pool of
 	// single textures made as they are first used instead of one array (light_instance_get_shadow_cache_pair).
-	// p_sampled: also made sampleable, so a renderer can write it back with a depth-writing quad (the Mobile renderer's
-	// in-pass restore, docs/ideas/mobile-shadow-caching.md).
-	bool light_instance_ensure_shadow_cache(RID p_light_instance, const Size2i &p_size, RD::DataFormat p_format, bool p_cube, int p_layers = 1, bool p_pair = false, bool p_sampled = false);
+	bool light_instance_ensure_shadow_cache(RID p_light_instance, const Size2i &p_size, RD::DataFormat p_format, bool p_cube, int p_layers = 1, bool p_pair = false);
 	bool light_instance_take_shadow_cache_fresh(RID p_light_instance, int p_slot);
 	RID light_instance_get_shadow_cache(RID p_light_instance) const;
 	RID light_instance_get_shadow_cache_fb(RID p_light_instance, int p_face) const;
