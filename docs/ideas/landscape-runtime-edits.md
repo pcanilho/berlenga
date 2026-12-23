@@ -82,7 +82,8 @@ again) and waiting for the page reads, as a touch-up does. `flush_edits()` appli
   relief map's r carries it too. Its state hash (`contract_relief_state`) includes the layer, so placement caches keyed
   on it compute again.
 - Placers lay the area again (`exclusions_changed`). Points an edit clears (by default plants and grass where the
-  ground moved more than 5 cm or a mark was painted; `clear` picks the kinds, 0 none) are a keep-out area for them
+  ground moved more than 5 cm or a mark is at least a half; a crater's ejecta take that mark at 5 cm too, so the soil and
+  the missing blades end together; `clear` picks the kinds, 0 none) are a keep-out area for them
   through the exclusion registry, a grid shape per layer tile.
 - `WorldGround.albedo_at` (TerrainMaterial3D): its slope and the marks follow the layer (the material asks the
   landscape drawing its generator).

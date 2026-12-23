@@ -3,7 +3,7 @@
 # Prints the VT pages baked over 120 frames with nothing changing and over the 120 after the edit (--edit-off=150 puts
 # the crater off the view's own pages: only the pages over it rebake).
 # xvfb-run -a godot --path docs/bench/landscape_edits --rendering-driver vulkan --script view.gd -- --out=DIR
-#     [--raster] [--snow=MM] [--spp=4] [--radius=5] [--plain] [--uplift=0.3] [--up=2.5 --back=3] [--lset=prop:value,...] [--mset=prop:value,...] [--edit-off=DX] [--scans=DIR] [--sea=y] [--only-after] [--vt-frames=300] [--exposure=1]
+#     [--raster] [--snow=MM] [--spp=4] [--radius=5] [--plain] [--uplift=0.3] [--up=2.5 --back=3] [--lset=prop:value,...] [--mset=prop:value,...] [--edit-off=DX] [--scans=DIR] [--sea=y] [--only-after] [--vt-frames=300] [--exposure=1] [--grass]
 # (size: the engine's --resolution 960x540 before --script)
 extends SceneTree
 
@@ -158,6 +158,16 @@ func _initialize() -> void:
 		snow.height_source = snow.get_path_to(land)
 		await process_frame
 		snow.add_snow(float(args["snow"]), 100.0, false)
+	# --grass: a short sward round the crater (it clears the ground the edit moves), a tall layer over a dense one.
+	if args.has("grass"):
+		for layer in [[Vector2(0.12, 0.3), 260.0, 40.0], [Vector2(0.05, 0.14), 900.0, 24.0]]:
+			var grass := GrassField3D.new()
+			grass.blade_height = layer[0]
+			grass.density = layer[1]
+			grass.radius = layer[2]
+			grass.still_shot = true
+			world.add_child(grass)
+			await process_frame
 	print("crater centre projects to %s of %s" % [cam.unproject_position(at), get_root().get_visible_rect().size])
 	var out: String = args.get("out", "/tmp")
 	var tag := "raster" if raster else "pt"

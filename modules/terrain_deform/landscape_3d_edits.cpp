@@ -300,6 +300,7 @@ void Landscape3D::flush_edits() {
 // (dry soil Da = 0.5 Ra); the lip's crest at 1.25 Ra, 0.25 Da over the ground, reached from the bowl's wall slope
 // (2 Da / Ra) by a cubic that flattens at the crest (no overshoot); continuous ejecta to 2.15 Ra thinning as
 // (Rc / R)^3.86 (their eq. 6.75.1). Lip and ejecta hold about 1.1 times the bowl's volume (broken soil bulks).
+static constexpr real_t EDIT_CLEAR_DEPTH = 0.05; // moved ground (m) that clears plants, edit_heights' default
 void Landscape3D::add_crater(const Vector3 &p_position, real_t p_radius, real_t p_depth, uint32_t p_clear) {
 	ERR_FAIL_COND_MSG(p_radius <= 0.0, "Landscape3D.add_crater: the radius must be over 0.");
 	const real_t ra = p_radius;
@@ -337,14 +338,16 @@ void Landscape3D::add_crater(const Vector3 &p_position, real_t p_radius, real_t 
 				scorch = float(0.4 * (1.0 - t));
 			} else if (r < re) {
 				h = lip * Math::pow(rc / r, real_t(3.86)) * (1.0 - Math::smoothstep(real_t(0.85) * re, re, r));
-				disturbed = float(1.0 - Math::smoothstep(rc, re, r));
+				// Thrown soil covers the ground where it lies thick enough to bury the sward: half its mark at the depth
+				// that clears plants (below), so the soil drawn and the blades taken away end together.
+				disturbed = float(Math::smoothstep(real_t(0.0), 2.0 * EDIT_CLEAR_DEPTH, h));
 			}
 			hw[j * n + i] = float(h);
 			mw[(j * n + i) * 2] = disturbed;
 			mw[(j * n + i) * 2 + 1] = scorch;
 		}
 	}
-	edit_heights(rect, heights, EDIT_ADD, 1.0, marks, p_clear, 0.05);
+	edit_heights(rect, heights, EDIT_ADD, 1.0, marks, p_clear, EDIT_CLEAR_DEPTH);
 }
 
 // Between worker batches: none of the jobs that read the grid (meshes, pages, blocks, tile gaps, the 4 m grid's
@@ -471,7 +474,8 @@ void Landscape3D::_apply_edit_request(const EditRequest &p_req, const Transform3
 				tile->disturbed[i] = MAX(tile->disturbed[i], uint8_t(CLAMP(md * 255.0f + 0.5f, 0.0f, 255.0f)));
 				tile->scorch[i] = MAX(tile->scorch[i], uint8_t(CLAMP(msc * 255.0f + 0.5f, 0.0f, 255.0f)));
 			}
-			if (p_req.clear && (marked || Math::abs(now - old) > float(p_req.clear_above))) {
+			// A mark clears from a half on, where the material draws more turned soil than grass.
+			if (p_req.clear && (MAX(md, msc) >= 0.5f || Math::abs(now - old) > float(p_req.clear_above))) {
 				if (tile->cleared.is_empty()) {
 					tile->cleared.resize_initialized(EDIT_TILE * EDIT_TILE);
 				}

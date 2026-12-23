@@ -122,6 +122,12 @@ Credits: one line per scan in the README References and CREDIT.txt beside the fi
   alluvium where the drainage area is a hundred times alluvium_area's on gentle ground (bedload channels keep rounded
   gravel, not silt). The layer functions take a second mask vector (om2).
 
+- Turned soil (23 Dec): soil a height edit turned over (the stand map's a: a crater's bowl and ejecta, a trench's spoil)
+  takes `mud_scan`, the crumbs and clods ruts and prints turn up, in the humus colour the procedural clods had, with the
+  scorch over it in the scan's own light and dark (`bank_scan` was tried: a dug wall's tool marks, it read as rock). The noise's clods stay at a third of their relief under it. Before, the scans
+  were painted over by the noise there, and it read soft and smeared from a few metres. Without a mud scan nothing
+  changes.
+
 - Mud (25 Nov, mud side): `mud_scan` goes by the patch's own mud (material.cpp `ground_deform_mud()`: worked ground
   where it is wet mud, wallows of muddy water, laid mud), not by `ground_deform_exposed()`; the mud's own darkening,
   film and water stay over it. Raster and PT checked on the ground bench's ruts view (docs/ideas/mud.md).
