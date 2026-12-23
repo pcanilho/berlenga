@@ -159,6 +159,27 @@ private:
 		void _make_compute_pipeline(SkyComputeVersion p_version);
 		void wait_compute_pipelines();
 		bool is_compute_ready(SkyComputeVersion p_version) const;
+		// The compute variants again with every hint_specialize uniform a constant, its default
+		// (rendering/environment/sky/specialized_compute): the driver drops what those defaults switch off, so the code
+		// is a fraction of the size. A material that has them all at their defaults is drawn by these, any other by the
+		// general ones above, and so is every material until these are ready.
+		struct SpecializedUniform {
+			StringName name;
+			Variant value; // Its default.
+			String code_name;
+			String constant;
+		};
+		Vector<SpecializedUniform> specialized_uniforms;
+		RID specialized_version;
+		RID specialized_shaders[SKY_COMPUTE_VERSION_MAX];
+		RID specialized_pipelines[SKY_COMPUTE_VERSION_MAX];
+		std::atomic<uint32_t> specialized_ready_mask{ 0 };
+		WorkerThreadPool::GroupID specialized_task = WorkerThreadPool::INVALID_TASK_ID;
+		bool specialized_compiled = false;
+		void compile_specialized();
+		void _make_specialized_pipeline(SkyComputeVersion p_version);
+		String _specialize_code(const String &p_code) const;
+		Vector<String> _get_compute_defines(int p_group, int p_segments) const;
 		Vector<ShaderCompiler::GeneratedCode::Texture> texture_uniforms;
 
 		Vector<uint32_t> ubo_offsets;
@@ -346,6 +367,8 @@ public:
 		SkyShaderData *shader_data = nullptr;
 		RID uniform_set;
 		bool uniform_set_updated;
+		bool specialized = false; // Every hint_specialize uniform is at its default.
+		uint32_t specialized_drawn = 0; // The compute variants last drawn by their specialized pipeline.
 
 		virtual void set_render_priority(int p_priority) {}
 		virtual void set_next_pass(RID p_pass) {}
@@ -374,6 +397,7 @@ public:
 	// compiled again before it is used (an A/B switch per frame, issue 435).
 	int _compute_group() const;
 	int _compute_segments() const;
+	bool _specialized_compute_enabled() const;
 	void _sync_compute_group(SkyShaderData *p_shader_data);
 	RD::AsyncComputeScope res_async_scope = RD::ASYNC_COMPUTE_SCOPE_SKY;
 	SkyResMode _octmap_band_mode(const SkyShaderData *p_shader_data) const;

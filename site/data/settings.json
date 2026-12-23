@@ -3701,6 +3701,18 @@
    "topic": "Growth"
   },
   {
+   "name": "Measured crowns",
+   "settings": [
+    "TreeGenerator.preset",
+    "forest_shade"
+   ],
+   "note": "",
+   "what": "31 species grow to the crown width, outline, crown base and leaf height measured on real trees, open-grown or in a stand, under sky light that falls through the crown layer by layer.",
+   "page": "trees",
+   "title": "Trees",
+   "topic": "Growth"
+  },
+  {
    "name": "Stand and open forms",
    "settings": [
     "forest_shade",
@@ -4799,6 +4811,29 @@
    ],
    "note": "",
    "what": "clouds draw a sixteenth of their pixels each frame and reproject the rest (Nubis), still full resolution.",
+   "page": "sky-and-clouds",
+   "title": "Sky and clouds",
+   "topic": ""
+  },
+  {
+   "name": "Merged cloud march",
+   "settings": [
+    "WeatherSkyMaterial.cloud_merged_march"
+   ],
+   "note": "",
+   "what": "the cloud march and its lighting share one loop and one copy of the density code; the image is the same.",
+   "page": "sky-and-clouds",
+   "title": "Sky and clouds",
+   "topic": ""
+  },
+  {
+   "name": "Specialized sky shaders",
+   "settings": [
+    "rendering/environment/sky/specialized_compute",
+    "hint_specialize"
+   ],
+   "note": "",
+   "what": "with `rendering/environment/sky/async_compute`, sky shaders compile a second, smaller version for uniforms left at their defaults and use it while a material keeps them there; the image is the same.",
    "page": "sky-and-clouds",
    "title": "Sky and clouds",
    "topic": ""

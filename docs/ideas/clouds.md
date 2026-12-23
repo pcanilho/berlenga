@@ -2260,3 +2260,81 @@ Both are on by default; the grass and weather benches take --no-cell-table and -
 (cloud_steps_grazing_max 1.5: half-res pass -14% path traced, -20% raster) stays at 3: that shot's far clouds sit
 behind depth of field, so it needs a sharp horizon frame first. march_segments 2 and 4 cost more on both paths and
 stay at 1.
+
+## Sky cost: the cloud passes wait on instruction fetches (23 Dec 2026; issue 435)
+
+The Nsight captures of 9 Dec read again, by which unit asks the L2 cache for what. The half-resolution cloud pass
+(raster, 6.25 ms) runs 0.15 warp instructions a clock per SM, and its L2 requests come from the instruction and constant
+cache of the GPC (GCC) 6.8% of the unit's peak against the texture units' 0.9%; the path traced frame's pass 10.7% against
+2.7%, the radiance band 8.4% against 1.0%. The L2 hits (99%), so these are code and constants, not memory. The air's quarter
+resolution pass, a small shader, runs its SMs at 32% with 0.4%. So the "one wave, longest ray" reading above
+stands for how long the wave lasts, and this is why each step of it is slow: about one instruction fetched from the L2
+for each one run. It also explains why four times the rays cost only 1.5 to 1.85 times as much (more rays share each fetch).
+
+An SM's instruction cache is 128 KB on Volta and 46 KB on Turing, 16 bytes an instruction (Jia et al. 2019,
+arXiv 1903.07486): some 8,000 instructions at best. NVIDIA's own case (blog, "Improving GPU Performance by Reducing
+Instruction Cache Misses", 2024) lost its misses when the hot code went from 39,360 to 16,912 instructions. Ours, by RADV's
+null device (navi31, final code; the number of instructions differs from NVIDIA's compiler, the ratios should hold):
+
+| half-resolution compute pass | instructions | code | the march loop |
+|---|---|---|---|
+| before | 198,226 | 1.11 MB | three copies of the density, about 16,000 each |
+| one call site for all lighting reads (point lights too) | 146,658 | 0.82 MB | two copies |
+| `cloud_merged_march` | 119,572 | 0.66 MB | 16,400 in all, one copy |
+| `cloud_merged_march` + `specialized_compute` | 73,819 | 0.39 MB | about 8,000 in all, one copy |
+| the same, one copy of the wave march, no debug march | 52,349 | 0.27 MB | about 8,000 |
+
+The radiance band: 140,707 before, then 114,909, 101,399 and 64,148. Leaving the showers out as well would give 56,428
+and 49,704 (loop 8,260), but every sky with a shower would then lose the small version.
+
+What else filled it, found by replacing one call at a time with zeros in the SPIR-V: the wave clouds' march, called once per
+slab (9,500 instructions a copy; now one copy run twice), and the debug view of the far clouds, a whole second cumulus
+march (9,000; now left out of the small version, as are the dust storms). The radiance band goes from 64,148 to 51,615.
+The wave slabs carry no `hint_specialize`: a sky over terrain has them set nearly always, even with no wave cloud in
+sight, so it would have lost the small version. Code that never runs costs few fetches, so this step mostly buys
+compile time and fewer live registers; the march loop is what the fetches wait on.
+
+Two techniques, both leaving the image as it is:
+- **One loop, one density read a turn** (`WeatherSkyMaterial.cloud_merged_march`). The march's step and the reads of a
+  sample's lighting (near, coarse, light grid, to the top, 100 m up, four sky probes, point lights) were nested loops,
+  each call site a whole copy of the density. Now one loop runs one density read a turn, either the march's next step or
+  the next read of the sample in flight. This is loop merging, or iteration delaying (Han and Abdelrahman, "Reducing Branch
+  Divergence in GPU Programs", 2011; the while-while against if-if traversal loops of Aila and Laine 2009; Damani et al.,
+  "Speculative Reconvergence for Improved SIMT Efficiency", CGO 2020): rays marching and rays lighting also share the
+  same instructions in the same turn instead of waiting for each other.
+- **A second version of the shader for the usual sky** (`rendering/environment/sky/specialized_compute` and the
+  shading language's `hint_specialize`). Close to half of the density's code serves storms, lake-effect bands, density
+  effectors and scud, which most skies do not have; branches skip it, but it sits between the parts that run. The
+  engine compiles the compute passes again with the hinted uniforms as constants at their defaults, so the driver
+  drops it, and uses that version while a material has them all there. A storm switches back to the general version by
+  itself, with no compilation to wait for. A passing shower stays in the small version: it has no tower, anvil or
+  shelf, so what only deep storms have is gated by its own uniform (`cloud_storm_deep_count`). With that, clear air
+  between the clouds is also passed before the shape noise under a shower, as it already was without one. Specialising
+  shaders on the uniform values they mostly run with: Crawford and O'Boyle, "Specialization Opportunities in Graphical
+  Workloads", PACT 2019; the general version standing in until the small one has compiled is how ubershaders are used
+  (Godot 4.4's own, Dolphin 2017).
+
+Looked for and not found: a newer shipped or published way to cut a cloud march's cost than those already here. The
+SIGGRAPH 2026 Advances course has one volume talk (Smolder, Mueller), used above for split lighting; the Unreal 5.8 and 5.9
+release notes have nothing on clouds.
+
+Image, lavapipe, raster, 480x270, 150 frames, both on: fair sky 70.7 dB against both off (largest difference 3 of 255),
+a deep storm with a light in the clouds 70.2 dB (2), a passing shower against main before the change 66.3 dB (4). Two
+runs of one build differ by about 75 dB. After the wave and debug change: fair sky 74.2 dB (2), lenticular view 66.3 dB (2). The path traced frame, 320x180: 90.5 dB (1).
+
+Both are off until the 4090 has timed them.
+
+The two open horizon levers, judged on a sharp horizon frame (weather bench --view=shafts --fov=30 --cover=0.5, raster,
+960x540, lavapipe, still camera) against a cap of 6; share of sky pixels off by more than 2 of 255, and the worst 60-row
+band:
+
+| | pixels off | worst band | at the far clouds' edges |
+|---|---|---|---|
+| `cloud_steps_grazing_max` 3 (default) | 0.07% | 57.1 dB | the reference |
+| 2 | 0.34% | 50.8 dB | clean |
+| 1.5 | 1.22% | 47.3 dB | stippled: rejected |
+| 3 with `far_panorama` | | 49.4 dB | clean |
+
+So 2 is the lowest cap to time. The panorama with the camera flying sideways at 60 m/s (--fly=60,0,0, 640x360, 240 frames):
+47.8 dB against the march, worst 60-row band 41.6 dB, the clouds in place; one far edge a little rougher at 7 times
+enlargement. Its speed is what is left to measure.
