@@ -232,12 +232,17 @@ public:
 	// rendering/pathtracing/opacity_micromap_2state_sky_visibility: the sky's visibility ray reads the micromaps as the
 	// bounce ray it stands in for does (two-state, RT_SKY_VISIBILITY_RAY_FLAGS). Only where RT_OMM_2STATE_INDIRECT is on.
 	static constexpr uint32_t RT_MATERIAL_FEATURE_SKY_VISIBILITY_2STATE = 4096;
-	// Hit SBT layout: two records a hit group slot (TLAS instances point at RT_SBT_RAY_TYPES * slot), the camera's hit
-	// group and the bounce one, chosen by traceRayEXT's sbtRecordOffset (stride 0). Must match raytracing_inc.glsl.
-	static constexpr uint32_t RT_SBT_RAY_TYPES = 2;
+	// rendering/pathtracing/cheap_camera_hits: camera hits take the cheap hit groups first.
+	static constexpr uint32_t RT_MATERIAL_FEATURE_CHEAP_CAMERA_HITS = 8192;
+	// Hit SBT layout: three records a hit group slot (TLAS instances point at RT_SBT_RAY_TYPES * slot), the camera's hit
+	// group, the bounce one and the cheap one, chosen by traceRayEXT's sbtRecordOffset (stride 0). Must match raytracing_inc.glsl.
+	static constexpr uint32_t RT_SBT_RAY_TYPES = 3;
 	static constexpr uint32_t RT_SBT_RAY_TYPE_BOUNCE = 1;
+	static constexpr uint32_t RT_SBT_RAY_TYPE_CHEAP = 2;
 	// Specialization constant RT_BOUNCE_HIT_GROUP (raytracing_common_inc.glsl): true in the bounce hit groups.
 	static constexpr uint32_t RT_BOUNCE_HIT_GROUP_CONSTANT_ID = 1;
+	// RT_CHEAP_HIT_GROUP (raytracing_inc.glsl): true in the cheap hit groups.
+	static constexpr uint32_t RT_CHEAP_HIT_GROUP_CONSTANT_ID = 2;
 	// Which path vertices receive decals (rendering/pathtracing/decals). Must match RT_DECAL_MODE_* in GLSL.
 	enum RTDecalMode {
 		RT_DECAL_MODE_ALL_HITS = 0,
@@ -811,6 +816,8 @@ public:
 	static bool wants_startup_precompile();
 	// Built, and no rebuild waits or runs for it: every material that has arrived is in its pipeline.
 	bool is_pipeline_bundle_complete(uint32_t p_rt_flags);
+	// Hit groups its live pipeline can trace, the default one included; 0 before it is built.
+	uint32_t get_ready_hit_group_count(uint32_t p_rt_flags) const;
 	// The variant this frame is traced with: its rebuild goes first.
 	void set_traced_variant(uint32_t p_rt_flags);
 	// While the scene loads, keeps compiled in the features the last launch's scene used, so the variant it ends with

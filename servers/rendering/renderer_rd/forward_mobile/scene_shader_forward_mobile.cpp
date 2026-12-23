@@ -749,6 +749,7 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.renames["BAKE_OUTPUT3"] = "bake_output3";
 		actions.renames["BAKE_OUTPUT4"] = "bake_output4";
 		actions.renames["PAGE_FEEDBACK"] = "page_feedback_unused";
+		actions.renames["NEEDS_FULL_HIT"] = "needs_full_hit_unused";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "true";
 		actions.renames["IN_ANY_HIT"] = "false";
 		actions.renames["STOCHASTIC_FILTERING"] = "false"; // No temporal resolve here to average the choices.
