@@ -2432,7 +2432,6 @@ RTSurfaceData *RenderRaytracing::process_surface_lod(
 	return entry->ptr;
 }
 
-
 RTSurfaceData *RenderRaytracing::process_surface_bone_part(
 		const void *p_surf,
 		uint32_t p_cache_key,
@@ -2453,7 +2452,8 @@ RTSurfaceData *RenderRaytracing::process_surface_bone_part(
 		entry = &surface_lod_cache.insert(key, RTCacheEntry())->value;
 	}
 	const uint32_t current_frame = RSG::rasterizer->get_frame_number();
-	if (entry->ptr && entry->ptr->blas.is_valid() && entry->cached_rid_version == p_mesh_rid_version && entry->cached_counter == p_surface_invalidation_counter) {
+	if (entry->ptr && entry->ptr->blas.is_valid() && entry->cached_rid_version == p_mesh_rid_version && entry->cached_counter == p_surface_invalidation_counter &&
+			RD::get_singleton()->acceleration_structure_is_valid(entry->ptr->blas)) { // As process_surface_cached().
 		entry->last_used_frame = current_frame;
 		return entry->ptr;
 	}
@@ -2525,7 +2525,11 @@ const RenderRaytracing::RTBoneGroupSet *RenderRaytracing::process_bone_groups(
 	}
 	const uint32_t current_frame = RSG::rasterizer->get_frame_number();
 	set->last_used_frame = current_frame;
-	if (!set->rep.is_empty() && set->reps_hash == reps_hash && set->cached_rid_version == p_mesh_rid_version && set->cached_counter == p_surface_invalidation_counter) {
+	bool blas_alive = true; // RD frees them with released mesh buffers, as in process_surface_cached().
+	for (const RTMeshGroupEntry &e : set->entries) {
+		blas_alive = blas_alive && (!e.blas.is_valid() || RD::get_singleton()->acceleration_structure_is_valid(e.blas));
+	}
+	if (blas_alive && !set->rep.is_empty() && set->reps_hash == reps_hash && set->cached_rid_version == p_mesh_rid_version && set->cached_counter == p_surface_invalidation_counter) {
 		return set;
 	}
 	_free_bone_group_set(*set);
