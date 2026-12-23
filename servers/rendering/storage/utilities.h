@@ -32,6 +32,7 @@
 
 #include "core/math/aabb.h"
 #include "core/math/vector2i.h"
+#include "core/os/frame_cpu_stats.h"
 #include "core/string/ustring.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/hash_set.h"
@@ -167,6 +168,8 @@ public:
 
 #define RENDER_TIMESTAMP(m_text) \
 	{ \
+		if (unlikely(FrameCpuStats::enabled())) \
+			FrameCpuStats::pass(m_text); \
 		if (RSG::utilities->capturing_timestamps) \
 			RSG::utilities->capture_timestamp(m_text); \
 	}

@@ -2201,7 +2201,8 @@ private:
 		uint32_t blas[2 * MM_RECORD_LEVELS] = {}; // Per level, the BLAS address words as a record holds them.
 		float switches[MM_RECORD_LEVELS] = {};
 		float cull_tan = 0.0f;
-		uint32_t pad[3] = {};
+		uint32_t first_group = 0; // Of the pass's one dispatch; both from _write_mm_records().
+		uint32_t mm_address[2] = {}; // Device address of its MultiMesh's record buffer.
 	};
 	static_assert(sizeof(MMRecordJob) == 272, "Must match Job in multimesh_tlas_records.glsl.");
 	struct MMRecordView {
