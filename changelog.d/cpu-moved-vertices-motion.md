@@ -5,3 +5,4 @@
 ### Fixed
 
 - `PhysXCloth3D` and `SoftBody3D` no longer smear under TAA, the temporal upscalers and the path tracing denoisers: their own movement was missing from the motion vectors.
+- Headless: a mesh surface's updated vertices, attributes, skin and indices are read back as set. They kept their first values.

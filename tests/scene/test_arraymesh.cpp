@@ -204,6 +204,32 @@ TEST_CASE("[SceneTree][ArrayMesh] Adding and modifying blendshapes.") {
 	}
 }
 
+TEST_CASE("[SceneTree][ArrayMesh] A surface's updated vertices are read back.") {
+	Ref<ArrayMesh> mesh;
+	mesh.instantiate();
+	Array arrays;
+	arrays.resize(Mesh::ARRAY_MAX);
+	arrays[Mesh::ARRAY_VERTEX] = PackedVector3Array({ Vector3(0, 0, 0), Vector3(1, 0, 0), Vector3(0, 1, 0) });
+	mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), Dictionary(), Mesh::ARRAY_FLAG_USE_DYNAMIC_UPDATE);
+
+	const float moved[3] = { 2, 3, 4 };
+	Vector<uint8_t> bytes;
+	bytes.resize(sizeof(moved));
+	memcpy(bytes.ptrw(), moved, sizeof(moved));
+	mesh->surface_update_vertex_region(0, sizeof(moved), bytes); // The second vertex.
+
+	const PackedVector3Array vertices = mesh->surface_get_arrays(0)[Mesh::ARRAY_VERTEX];
+	REQUIRE(vertices.size() == 3);
+	CHECK(vertices[0] == Vector3(0, 0, 0));
+	CHECK(vertices[1] == Vector3(2, 3, 4));
+	CHECK(vertices[2] == Vector3(0, 1, 0));
+
+	ERR_PRINT_OFF;
+	mesh->surface_update_vertex_region(0, 2 * sizeof(moved) + 4, bytes); // Past the end.
+	ERR_PRINT_ON;
+	CHECK(PackedVector3Array(mesh->surface_get_arrays(0)[Mesh::ARRAY_VERTEX]) == vertices);
+}
+
 TEST_CASE("[SceneTree][ArrayMesh] Surface metadata tests.") {
 	Ref<ArrayMesh> mesh;
 	mesh.instantiate();
