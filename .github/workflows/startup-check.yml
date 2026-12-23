@@ -1,0 +1,48 @@
+name: Start-up memory and thread check (temporary)
+on:
+  push:
+    branches: [claude/startup-crash-check]
+permissions:
+  contents: read
+jobs:
+  run:
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [asan, tsan]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/apt-update
+      - run: sudo apt-get install -y build-essential pkg-config libx11-dev libxcursor-dev libxinerama-dev libgl1-mesa-dev libglu1-mesa-dev libasound2-dev libpulse-dev libudev-dev libxi-dev libxrandr-dev libwayland-dev wayland-protocols libwayland-bin clang llvm lld mesa-vulkan-drivers xvfb
+      - uses: ./.github/actions/godot-deps
+      - uses: ./.github/actions/physx-sdk
+      - name: Build
+        run: |
+          sudo sysctl -w vm.mmap_rnd_bits=28
+          sudo fallocate -l 12G /mnt/swap2 && sudo chmod 600 /mnt/swap2 && sudo mkswap /mnt/swap2 && sudo swapon /mnt/swap2 || true
+          scons platform=linuxbsd target=editor optimize=speed lto=none linker=lld debug_symbols=no accesskit=no scu_build=yes use_llvm=yes use_${{ matrix.kind }}=yes ccflags="-gline-tables-only -fno-omit-frame-pointer -Wno-error" module_openxr_enabled=no module_theora_enabled=no $PHYSX_SCONS_ARGS
+      - name: Start the valley, cold then warm
+        env:
+          ASAN_OPTIONS: detect_leaks=0:halt_on_error=1:alloc_dealloc_mismatch=0:detect_container_overflow=0
+          TSAN_OPTIONS: halt_on_error=0:second_deadlock_stack=1:history_size=4:suppressions=${{ github.workspace }}/tsan.supp
+        run: |
+          printf 'called_from_lib:libvulkan_lvp.so\nrace:libvulkan_lvp.so\nrace:libLLVM\n' > tsan.supp
+          mkdir -p out
+          bin=$(ls $PWD/bin/godot.linuxbsd.editor*san* | head -1)
+          cd docs/bench/landscape
+          timeout 2400 xvfb-run -a "$bin" --headless --path . --import > $GITHUB_WORKSPACE/out/import.log 2>&1 || true
+          for i in cold warm1 warm2 warm3; do
+            date
+            timeout 4800 xvfb-run -a "$bin" --rendering-driver vulkan --path . --resolution 320x180 -- --layout=valley --weather=clear --snow=none --trees=none --month=7 --cloud-cover=0.25 --weather-props=wave_clouds:false,cloud_cell_table:true,cloud_sky_vis:true --sky-params=cloud_contrail_traffic:0 --fov=60 --time=11 --cam=389.7,349.6,-1439.6 --look=446.3,334.6,-1459.7 --frames=2 --rocks=off --raster --realtime=0.75 --out=$GITHUB_WORKSPACE/out/$i.png > $GITHUB_WORKSPACE/out/$i.log 2>&1 || echo "$i exit $?"
+            grep -n -m3 "ERROR: AddressSanitizer\|WARNING: ThreadSanitizer" $GITHUB_WORKSPACE/out/$i.log || echo "$i: nothing reported"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: startup-${{ matrix.kind }}
+          path: out
+          retention-days: 7
