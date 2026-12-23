@@ -427,17 +427,29 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 			echo "$hits"; m_fail="$m_fail $method:$shots(rc=$rc)"
 		fi
 	done
+	# Dynamic resolution: the render size's part against buffers of that size, with the features that read whole buffers.
+	for part in part native; do
+		launch_watched 900 300 "$OUT/smoke_mobile_dynres_$part.log" "$BAD_M|DYNRES held" "" env VK_ICD_FILENAMES=$ICD $([ $part = part ] && echo BERLENGA_DYNRES_FORCE=0.75) xvfb-run -a "$GODOT" \
+			--path docs/bench/mobile_smoke --rendering-driver vulkan --rendering-method mobile --resolution 400x224 --fixed-fps 30 -- \
+			--shots=msaa,ssao,glow,screen,fxaa --$part=0.75 --out="$OUT/smoke_mobile_dynres_$part"
+		rc=$?
+		if [ $rc -ne 0 ] || ! grep -q '^MOBILE_SMOKE done' "$OUT/smoke_mobile_dynres_$part.log"; then
+			m_fail="$m_fail dynres_$part(rc=$rc)"
+		fi
+	done
+	grep -q 'DYNRES forced scale' "$OUT/smoke_mobile_dynres_part.log" || m_fail="$m_fail dynres_never_scaled"
 	bench_restore docs/bench/mobile_smoke
 	cmp_out=$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_forward_plus" lit fog mist msaa ssao glass sdfgi --min-psnr 26)
 	# Plain sun shadows, where the two agree closely: the far ones gone still leave 32 dB, all of them 44.
 	cmp_out="$cmp_out
-$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_forward_plus" far --min-psnr 38)"
+$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_forward_plus" far --min-psnr 38)
+$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_dynres_part" "$OUT/smoke_mobile_dynres_native" msaa ssao glow screen fxaa --min-psnr 38)"
 	echo "$cmp_out"
 	echo "$cmp_out" | grep -q ' FAIL' && m_fail="$m_fail stills"
 	if [ -n "$m_fail" ]; then
 		result FAIL "smoke Mobile renderer:$m_fail (see $OUT/smoke_mobile_*.log)"
 	else
-		result PASS "smoke Mobile renderer (8 stills against Forward+, Compatibility drew, no shader or graph errors)"
+		result PASS "smoke Mobile renderer (8 stills against Forward+, 5 at dynamic resolution, Compatibility drew, no shader or graph errors)"
 	fi
 fi
 

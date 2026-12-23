@@ -6,7 +6,7 @@ layout(push_constant, std430) uniform Blur {
 	vec2 dest_pixel_size; // 08 - 08
 	vec2 source_pixel_size; // 08 - 16
 
-	vec2 pad; // 08 - 24
+	vec2 source_part; // 08 - 24 (gather and mipmap: the share of the source the frame drew, 1 without dynamic resolution)
 	uint flags; // 04 - 28
 	float glow_level; // 04 - 32
 

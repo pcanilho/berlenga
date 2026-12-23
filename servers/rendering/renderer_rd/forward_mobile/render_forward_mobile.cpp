@@ -1126,26 +1126,14 @@ const char *RenderForwardMobile::_dynamic_render_size_hold_reason(const RenderDa
 	if (rb->get_view_count() != 1 || p_render_data->scene_data->view_count != 1) {
 		return "several views";
 	}
-	if (rb->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED) {
-		return "MSAA";
-	}
-	if (scene_state.used_screen_texture || global_surface_data.screen_texture_used) {
-		return "a shader reads the screen texture";
-	}
-	if (scene_state.used_depth_texture || global_surface_data.depth_texture_used) {
-		return "a shader reads the depth texture";
-	}
 	if (p_render_data->scene_data->calculate_motion_vectors || p_depth_override) {
 		return "motion vectors or a depth override";
 	}
 	if (rb->has_texture(RB_SCOPE_VRS, RB_TEXTURE)) {
 		return "variable rate shading";
 	}
-	if (rb->get_screen_space_aa() != RSE::VIEWPORT_SCREEN_SPACE_AA_DISABLED) {
-		return "screen-space anti-aliasing";
-	}
-	if (rb->has_custom_data(RB_SCOPE_SDFGI)) {
-		return "SDFGI";
+	if (rb->get_screen_space_aa() == RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA) {
+		return "SMAA";
 	}
 	if (get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_DISABLED) {
 		return "a debug draw";
@@ -1154,9 +1142,6 @@ const char *RenderForwardMobile::_dynamic_render_size_hold_reason(const RenderDa
 		return "a render region";
 	}
 	if (is_environment(env)) {
-		if (environment_get_glow_enabled(env)) {
-			return "glow";
-		}
 		if (environment_get_background(env) == RSE::ENV_BG_CANVAS) {
 			return "a canvas background";
 		}
@@ -1293,12 +1278,13 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 	_setup_lightmaps(p_render_data, *p_render_data->lightmaps, p_render_data->scene_data->cam_transform);
 
 	// MultiMesh culling per record (docs/ideas/mobile-multimesh-culling.md): this render's jobs, the camera's first.
-	// Reflection probes and multiview draw every record. As RendererSceneCull::_render_scene() decides
-	// visibility_record_ranges.
+	// Reflection probes draw every record. Under multiview the frustum is the one around both eyes, and the distances
+	// go from its origin, as RendererSceneCull culls instances. The ranges as RendererSceneCull::_render_scene()
+	// decides visibility_record_ranges.
 	_mm_cull_begin();
 	mm_cull.frame_time = float(p_render_data->scene_data->time);
-	mm_cull.record_ranges = supports_multimesh_record_ranges() && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_visibility_range") && !is_reflection_probe && p_render_data->scene_data->view_count == 1;
-	if (!is_reflection_probe && p_render_data->scene_data->view_count == 1) {
+	mm_cull.record_ranges = supports_multimesh_record_ranges(p_render_data->scene_data->view_count) && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_visibility_range") && !is_reflection_probe;
+	if (!is_reflection_probe) {
 		_mm_cull_set_view(p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_transform, false, p_render_data->scene_data);
 	}
 
@@ -1428,6 +1414,8 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 			}
 			if (render_size != screen_size) {
 				p_render_data->render_region = Rect2i(Point2i(), render_size);
+				// The AO, screen and depth textures are read at the part's share of their UVs.
+				p_render_data->scene_data->buffer_uv_scale = Vector2(render_size) / Vector2(screen_size);
 			}
 		}
 	}

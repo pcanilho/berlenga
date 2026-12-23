@@ -7,8 +7,13 @@
 #          keeping them, without cached shadows
 #   mist   a FogVolume with pixel_distance: Forward+ marches it per pixel, Mobile's froxels must draw it whole
 #   glass  SSAO with 4x MSAA and a transparent surface, which takes no occlusion from what is behind it
+#   screen a transparent disc that refracts the screen texture's mips and darkens with the depth behind it
+#   glow   a bright ball, whose glow keeps its size on screen with dynamic resolution
+#   fxaa   FXAA
+# Dynamic resolution (docs/ideas/mobile-thermal-scaling.md): --part=S draws the render size's part, S of the frame, with
+# BERLENGA_DYNRES_FORCE=S set, and --native=S draws buffers of that size; both through GSR 1, and must agree.
 # Arguments (after --):
-#   --shots=a,b,...  shots to draw (default lit,far,fog,mist,msaa,ssao,glass; sdfgi wants GALLIVM_PERF=nopt on lavapipe)
+#   --shots=a,b,...  shots to draw (default lit,far,fog,mist,msaa,ssao,glass,screen; sdfgi wants GALLIVM_PERF=nopt on lavapipe)
 #   --frames=N       frames per shot before its still (default 24)
 #   --out=PREFIX     stills PREFIX_<shot>.png (default user://mobile_smoke)
 extends Node3D
@@ -23,6 +28,8 @@ var _omni: OmniLight3D
 var _spot: SpotLight3D
 var _mist: FogVolume
 var _glass: MeshInstance3D
+var _lens: MeshInstance3D
+var _lamp: StandardMaterial3D
 
 func _arg(name: String, fallback: String) -> String:
 	return _args.get(name, fallback)
@@ -31,7 +38,13 @@ func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		var kv := a.trim_prefix("--").split("=", true, 1)
 		_args[kv[0]] = kv[1] if kv.size() > 1 else "1"
-	_shots = _arg("shots", "lit,far,fog,mist,msaa,ssao,glass").split(",", false)
+	_shots = _arg("shots", "lit,far,fog,mist,msaa,ssao,glass,screen").split(",", false)
+
+	var scaled := _arg("part", _arg("native", ""))
+	if not scaled.is_empty():
+		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_GSR
+		get_viewport().scaling_3d_scale = 1.0 if _args.has("part") else scaled.to_float()
+		ProjectSettings.set_setting("rendering/scaling_3d/dynamic_resolution", _args.has("part"))
 
 	var cam := Camera3D.new()
 	cam.position = Vector3(0, 2.0, 5.5)
@@ -80,6 +93,10 @@ func _ready() -> void:
 		add_child(box)
 	var ball := MeshInstance3D.new()
 	ball.mesh = SphereMesh.new()
+	_lamp = StandardMaterial3D.new()
+	_lamp.emission = Color(1.0, 0.8, 0.5)
+	_lamp.emission_energy_multiplier = 6.0
+	ball.material_override = _lamp
 	ball.position = Vector3(0, 1.0, 1.5)
 	add_child(ball)
 
@@ -127,6 +144,7 @@ func _ready() -> void:
 
 	_add_mist()
 	_add_glass()
+	_add_lens()
 	_next_shot()
 
 func _add_mist() -> void:
@@ -153,6 +171,31 @@ func _add_glass() -> void:
 	_glass.position = Vector3(-0.9, 1.0, 3.2)
 	add_child(_glass)
 
+func _add_lens() -> void:
+	var shader := Shader.new()
+	shader.code = """shader_type spatial;
+render_mode unshaded;
+uniform sampler2D screen : hint_screen_texture, filter_linear_mipmap, repeat_disable;
+uniform sampler2D depth : hint_depth_texture, filter_nearest;
+void fragment() {
+	vec2 uv = SCREEN_UV + 0.06 * (UV - 0.5);
+	vec4 behind = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, texture(depth, SCREEN_UV).r, 1.0);
+	float thickness = VERTEX.z - behind.z / behind.w;
+	ALBEDO = textureLod(screen, uv, 1.0).rgb * exp(-0.25 * thickness * vec3(1.0, 0.3, 0.2));
+	ALPHA = 1.0;
+}
+"""
+	var mat := ShaderMaterial.new()
+	mat.shader = shader
+	# Wide enough to reach the picture's right and bottom edges, where a lookup could leave the drawn part.
+	var quad := QuadMesh.new()
+	quad.size = Vector2(6.0, 3.0)
+	quad.material = mat
+	_lens = MeshInstance3D.new()
+	_lens.mesh = quad
+	_lens.position = Vector3(3.0, 0.8, 3.0)
+	add_child(_lens)
+
 func _next_shot() -> void:
 	_shot += 1
 	_frame = 0
@@ -171,6 +214,13 @@ func _next_shot() -> void:
 	_spot.visible = s != "far"
 	_mist.visible = s == "mist"
 	_glass.visible = s == "glass"
+	_lens.visible = s == "screen"
+	_lamp.emission_enabled = s == "glow"
+	_env.glow_blend_mode = Environment.GLOW_BLEND_MODE_ADDITIVE if s == "glow" else Environment.GLOW_BLEND_MODE_SCREEN
+	_env.glow_intensity = 2.5 if s == "glow" else 0.3
+	_env.background_energy_multiplier = 0.1 if s == "glow" else 1.0
+	_sun.visible = s != "glow"
+	get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if s == "fxaa" else Viewport.SCREEN_SPACE_AA_DISABLED
 	_env.ssao_enabled = s in ["ssao", "glass"]
 	_env.sdfgi_enabled = s == "sdfgi"
 	get_viewport().msaa_3d = Viewport.MSAA_4X if s in ["msaa", "glass"] else Viewport.MSAA_DISABLED

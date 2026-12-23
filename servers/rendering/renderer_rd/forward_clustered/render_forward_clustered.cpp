@@ -3978,8 +3978,8 @@ bool RenderForwardClustered::_mm_cull_stats_enabled() {
 	return stats;
 }
 
-bool RenderForwardClustered::supports_multimesh_record_ranges() const {
-	return GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_culling");
+bool RenderForwardClustered::supports_multimesh_record_ranges(uint32_t p_view_count) const {
+	return p_view_count == 1 && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_culling");
 }
 
 void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
@@ -3992,7 +3992,7 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 	MultiMeshCull &c = mm_cull;
 	c.frame_time = p_render_data && p_render_data->scene_data ? float(p_render_data->scene_data->time) : 0.0f;
 	// As RendererSceneCull::_render_scene() decides visibility_record_ranges.
-	c.record_ranges = p_render_data && p_render_data->scene_data && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_visibility_range") && supports_multimesh_record_ranges() && p_render_data->reflection_probe.is_null() && p_render_data->scene_data->view_count == 1 && !pathtracing_is_used(p_render_data->environment, p_render_data->viewport);
+	c.record_ranges = p_render_data && p_render_data->scene_data && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_visibility_range") && supports_multimesh_record_ranges(p_render_data->scene_data->view_count) && p_render_data->reflection_probe.is_null() && !pathtracing_is_used(p_render_data->environment, p_render_data->viewport);
 	c.view_valid = false;
 	// BERLENGA_MM_CULL_STATS=1: what the last render's jobs kept (reads the counters back, so it stalls: benches only).
 	const bool stats = _mm_cull_stats_enabled();

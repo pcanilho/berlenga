@@ -32,7 +32,8 @@ renderers cull, band and fade a record identically:
   RendererSceneCull's per-record range widening applies on Mobile too.
 - Not on Mobile: depth-pyramid occlusion, the two-phase prepass, cluster culling, mesh parts, multi-view jobs, the
   visible-record filter (they need a depth prepass Mobile does not run, or features phones lack).
-- Reflection probes and multiview keep drawing every record.
+- Reflection probes keep drawing every record. Multiview (VR) culls against the frustum around both eyes and measures
+  LODs and ranges from its origin (23 Dec); both eyes' pictures are identical with the cull on and off.
 - Settings shared with Forward+ (`rendering/gpu_driven/multimesh_culling`, `multimesh_visibility_range`).
 
 ## Built (22 Dec)
