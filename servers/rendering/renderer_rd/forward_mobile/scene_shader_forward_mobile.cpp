@@ -543,6 +543,11 @@ SceneShaderForwardMobile::ShaderData::ShaderData() :
 
 SceneShaderForwardMobile::ShaderData::~ShaderData() {
 	pipeline_hash_map.clear_pipelines();
+	{
+		// Loading threads add their shaders to the list meanwhile.
+		MutexLock lock(SceneShaderForwardMobile::singleton_mutex);
+		shader_list_element.remove_from_list();
+	}
 
 	if (version.is_valid()) {
 		MutexLock lock(SceneShaderForwardMobile::singleton_mutex);

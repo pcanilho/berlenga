@@ -1240,6 +1240,9 @@ int ShaderRD::get_variant_to_group(int p_variant) const {
 void ShaderRD::enable_group(int p_group) {
 	ERR_FAIL_INDEX(p_group, group_enabled.size());
 
+	static Mutex enable_mutex; // A mesh made on a loading thread can ask for a group too.
+	MutexLock lock(enable_mutex);
+
 	if (group_enabled[p_group]) {
 		// Group already enabled, do nothing.
 		return;

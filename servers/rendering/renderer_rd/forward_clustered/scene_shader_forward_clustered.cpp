@@ -1096,6 +1096,11 @@ SceneShaderForwardClustered::ShaderData::ShaderData() :
 
 SceneShaderForwardClustered::ShaderData::~ShaderData() {
 	pipeline_hash_map.clear_pipelines();
+	{
+		// Loading threads add their shaders to the list meanwhile.
+		MutexLock lock(SceneShaderForwardClustered::singleton_mutex);
+		shader_list_element.remove_from_list();
+	}
 	_free_instance_state();
 	_free_visibility_resolve();
 
