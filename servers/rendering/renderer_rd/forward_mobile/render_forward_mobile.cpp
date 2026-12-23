@@ -210,17 +210,14 @@ void RenderForwardMobile::RenderBufferDataForwardMobile::configure(RenderSceneBu
 RID RendererSceneRenderImplementation::RenderForwardMobile::RenderBufferDataForwardMobile::get_depth_prepass_fb() {
 	ERR_FAIL_NULL_V(render_buffers, RID());
 
-	const bool use_msaa = render_buffers->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED;
+	// One sample with MSAA too: the compute passes read one, and the opaque pass then clears its own multisampled depth
+	// inside the tile memory. Storing and loading all samples between the two is 32 bytes a pixel at 4x.
 	Vector<RID> textures;
-	textures.push_back(use_msaa ? render_buffers->get_depth_msaa() : render_buffers->get_depth_texture());
+	textures.push_back(render_buffers->get_depth_texture());
 
 	Vector<RD::FramebufferPass> passes;
 	RD::FramebufferPass pass;
 	pass.depth_attachment = 0;
-	if (use_msaa) {
-		textures.push_back(render_buffers->get_depth_texture()); // Resolved for the compute passes.
-		pass.depth_resolve_attachment = 1;
-	}
 	passes.push_back(pass);
 
 	return FramebufferCacheRD::get_singleton()->get_cache_multipass(textures, passes, render_buffers->get_view_count());
@@ -1423,6 +1420,12 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 			framebuffer = rb_data->get_color_fbs(RenderBufferDataForwardMobile::FB_CONFIG_RENDER_PASS, resolve_depth_buffer && supports_depth_resolve);
 			global_pipeline_data_required.use_separate_post_pass = true;
 		}
+		// The depth leaves the tile memory only in frames where a later pass reads it (screen and depth reads, SSAO, depth
+		// of field): the render graph stores a discardable attachment then. A compositor effect may keep it for the next
+		// frame, which the graph can't see.
+		if (rb->has_texture(RB_SCOPE_BUFFERS, RB_TEX_DEPTH)) {
+			RD::get_singleton()->texture_set_discardable(rb->get_texture(RB_SCOPE_BUFFERS, RB_TEX_DEPTH), !_has_compositor_effect(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_ANY, p_render_data));
+		}
 		samplers = rb->get_samplers();
 #ifdef MODULE_TEXTURE_STREAMING_ENABLED
 		if (TextureStreaming::get_singleton()) {
@@ -1737,10 +1740,19 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 			}
 		}
 
-		// With the depth prepass the opaque pass keeps its depth.
-		BitField<RD::DrawFlags> opaque_clear = (using_ssao || using_screen_space_shadows) ? BitField<RD::DrawFlags>() : BitField<RD::DrawFlags>(RD::DRAW_CLEAR_DEPTH);
+		// With the depth prepass the opaque pass keeps its depth, unless that has one sample and this pass more.
+		BitField<RD::DrawFlags> opaque_clear = (using_ssao || using_screen_space_shadows) && !use_msaa ? BitField<RD::DrawFlags>() : BitField<RD::DrawFlags>(RD::DRAW_CLEAR_DEPTH);
 		if (!load_color) {
 			opaque_clear.set_flag(RD::DRAW_CLEAR_COLOR_0);
+		}
+		if (rb_data.is_valid()) {
+			// The resolve and the tonemap subpass write their whole targets, so tile based GPUs needn't load them.
+			if (use_msaa) {
+				opaque_clear.set_flag(RD::DRAW_IGNORE_COLOR_1); // Our resolve buffer.
+			}
+			if (using_subpass_post_process) {
+				opaque_clear.set_flag(use_msaa ? RD::DRAW_IGNORE_COLOR_2 : RD::DRAW_IGNORE_COLOR_1); // Our 2D buffer.
+			}
 		}
 		RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(framebuffer, opaque_clear, c, 0.0f, 0, p_render_data->render_region, breadcrumb);
 		RD::FramebufferFormatID fb_format = RD::get_singleton()->framebuffer_get_format(framebuffer);
@@ -1857,7 +1869,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 				render_list_params.framebuffer_format = fb_format;
 				render_list_params.subpass = RD::get_singleton()->draw_list_get_current_pass(); // Should now always be 0.
 
-				draw_list = RD::get_singleton()->draw_list_begin(framebuffer, RD::DRAW_DEFAULT_ALL, Vector<Color>(), 1.0f, 0, p_render_data->render_region, breadcrumb);
+				draw_list = RD::get_singleton()->draw_list_begin(framebuffer, use_msaa ? RD::DRAW_IGNORE_COLOR_1 : RD::DRAW_DEFAULT_ALL, Vector<Color>(), 1.0f, 0, p_render_data->render_region, breadcrumb);
 				_render_list(draw_list, fb_format, &render_list_params, 0, render_list_params.element_count);
 				RD::get_singleton()->draw_list_end();
 
@@ -4315,26 +4327,19 @@ static RD::FramebufferFormatID _get_color_framebuffer_format_for_pipeline(RD::Da
 
 // The format of RenderBufferDataForwardMobile::get_depth_prepass_fb().
 static RD::FramebufferFormatID _get_depth_prepass_framebuffer_format_for_pipeline(bool p_can_be_storage, RD::TextureSamples p_samples, uint32_t p_view_count) {
-	const bool multisampling = p_samples > RD::TEXTURE_SAMPLES_1;
+	const bool resolve_target = p_samples > RD::TEXTURE_SAMPLES_1; // With MSAA the one-sample depth is also what the opaque pass may resolve into.
 
 	RD::AttachmentFormat attachment;
 	thread_local Vector<RD::AttachmentFormat> attachments;
 	attachments.clear();
 
-	attachment.samples = p_samples;
-	attachment.format = RenderSceneBuffersRD::get_depth_format(false, multisampling, p_can_be_storage);
-	attachment.usage_flags = RenderSceneBuffersRD::get_depth_usage_bits(false, multisampling, p_can_be_storage);
+	attachment.samples = RD::TEXTURE_SAMPLES_1;
+	attachment.format = RenderSceneBuffersRD::get_depth_format(resolve_target, false, p_can_be_storage);
+	attachment.usage_flags = RenderSceneBuffersRD::get_depth_usage_bits(resolve_target, false, p_can_be_storage);
 	attachments.push_back(attachment);
 
 	RD::FramebufferPass pass;
 	pass.depth_attachment = 0;
-	if (multisampling) {
-		attachment.samples = RD::TEXTURE_SAMPLES_1;
-		attachment.format = RenderSceneBuffersRD::get_depth_format(true, false, p_can_be_storage);
-		attachment.usage_flags = RenderSceneBuffersRD::get_depth_usage_bits(true, false, p_can_be_storage);
-		attachments.push_back(attachment);
-		pass.depth_resolve_attachment = 1;
-	}
 
 	thread_local Vector<RD::FramebufferPass> passes;
 	passes.clear();

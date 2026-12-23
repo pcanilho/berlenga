@@ -9,6 +9,11 @@ with the Mobile renderer (`--rendering-method mobile`; in an export, `rendering/
 the phone's native resolution. Bench arguments go in the export's `command_line/extra_args`, after `--`. Read GPU time
 from Android GPU Inspector or an Xcode capture; `--gpu-profile` names the same passes in the log.
 
+Memory traffic is counted without a phone: `RD_PASS_CENSUS=8` with `--gpu-markers` prints, for each pass, the bytes of
+the attachments it loads and stores (what a tile based GPU moves to and from main memory), its draws and its compute
+threads. Texture and geometry reads come on top. Shipped mobile games stay near 100 MB read and 1,000 draws a frame (Arm,
+Moving Mobile Graphics 2026).
+
 ## Cost: on against off, same scene
 
 | Question | Scene | Setting | Pass when |
@@ -25,6 +30,9 @@ from Android GPU Inspector or an Xcode capture; `--gpu-profile` names the same p
 | Animated crowds | `docs/bench/crowds --grid=32 --frames=600` | `--mode=crowd`, `--mode=static` | 1,024 figures at 60 fps |
 | Water reflections | `docs/bench/water_surface --view=beach --raster`, then `--view=sea_level` | `--water=screen_reflections:true`, `:false` | 1 to 1.5 ms with water on a third of the screen |
 | Which upscaler is cheaper | `docs/bench/mobile_smoke --native=0.75 --shots=lit --frames=600` | GSR 1 as is, FSR 1 with `Viewport.scaling_3d_mode` | the cheaper one becomes the phone rows' choice |
+
+Culling per instance is the one to doubt: that talk measured a GPU frame 9.5% longer (18.28 ms against 16.69) once draws
+became indirect, in their own games. Ours has to win back at least that much by dropping instances.
 
 The first and last runs of each pair must be on a cool phone, and in the order off, on, off, so heat does not count as
 cost.

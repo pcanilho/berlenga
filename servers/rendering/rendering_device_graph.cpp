@@ -3217,6 +3217,7 @@ void RenderingDeviceGraph::begin() {
 	}
 	command_synchronization_pending = false;
 	command_label_index = -1;
+	command_label_stack.clear();
 	frames[frame].secondary_command_buffers_used = 0;
 	draw_instruction_list.index = 0;
 	compute_instruction_list.index = 0;
@@ -3699,7 +3700,34 @@ void RenderingDeviceGraph::_census_add_list(bool p_compute) {
 	row.indirect_draws += census_list.indirect_draws;
 	row.dispatches += census_list.dispatches;
 	row.pipeline_binds += census_list.pipeline_binds;
+	row.threads += census_list.threads;
 	census_list = CensusRow();
+}
+
+// Once the frame is recorded: a store is only certain when no later command is left that could read the attachment.
+void RenderingDeviceGraph::_census_add_attachments() {
+	MutexLock lock(census_mutex);
+	for (uint32_t i = 0; i < command_count; i++) {
+		const RecordedCommand *command = reinterpret_cast<const RecordedCommand *>(&command_data[command_data_offsets[i]]);
+		if (command->type != RecordedCommand::TYPE_DRAW_LIST) {
+			continue;
+		}
+		const RecordedDrawListCommand *draw_list = static_cast<const RecordedDrawListCommand *>(command);
+		if (draw_list->framebuffer_cache == nullptr) {
+			continue; // The window's own.
+		}
+		const LocalVector<uint32_t> &texel_bytes = draw_list->framebuffer_cache->texel_bytes;
+		const uint64_t texels = uint64_t(draw_list->region.get_area());
+		uint64_t load_bytes = 0;
+		uint64_t store_bytes = 0;
+		for (uint32_t a = 0; a < draw_list->trackers_count && a < texel_bytes.size(); a++) {
+			load_bytes += draw_list->load_ops()[a] == RDD::ATTACHMENT_LOAD_OP_LOAD ? texels * texel_bytes[a] : 0;
+			store_bytes += draw_list->store_ops()[a] == RDD::ATTACHMENT_STORE_OP_STORE ? texels * texel_bytes[a] : 0;
+		}
+		CensusRow &row = census_rows[_census_label(command->label_index) + " [draw]"];
+		row.load_bytes += load_bytes;
+		row.store_bytes += store_bytes;
+	}
 }
 
 void RenderingDeviceGraph::_census_print() {
@@ -3708,7 +3736,10 @@ void RenderingDeviceGraph::_census_print() {
 		String label;
 		CensusRow row;
 		bool operator<(const Entry &p_other) const {
-			return row.draws + row.indirect_calls + row.dispatches + row.barrier_calls > p_other.row.draws + p_other.row.indirect_calls + p_other.row.dispatches + p_other.row.barrier_calls;
+			return weight() > p_other.weight();
+		}
+		uint64_t weight() const {
+			return row.draws + row.indirect_calls + row.dispatches + row.barrier_calls + (row.load_bytes + row.store_bytes) / (1024 * 1024);
 		}
 	};
 	LocalVector<Entry> entries;
@@ -3723,15 +3754,19 @@ void RenderingDeviceGraph::_census_print() {
 		total.pipeline_binds += E.value.pipeline_binds;
 		total.barrier_calls += E.value.barrier_calls;
 		total.full_barrier_calls += E.value.full_barrier_calls;
+		total.threads += E.value.threads;
+		total.load_bytes += E.value.load_bytes;
+		total.store_bytes += E.value.store_bytes;
 	}
 	entries.sort();
 	const double n = double(MAX(census_frames, 1u));
-	print_line(vformat("PASS CENSUS (per frame, mean of %d frames): lists %.1f, draws %.1f, indirect calls %.1f (%.1f draws), dispatches %.1f, pipeline binds %.1f, barrier calls %.1f (%.1f full)",
-			census_frames, total.lists / n, total.draws / n, total.indirect_calls / n, total.indirect_draws / n, total.dispatches / n, total.pipeline_binds / n, total.barrier_calls / n, total.full_barrier_calls / n));
+	const double mb = n * 1e6;
+	print_line(vformat("PASS CENSUS (per frame, mean of %d frames): lists %.1f, draws %.1f, indirect calls %.1f (%.1f draws), dispatches %.1f, pipeline binds %.1f, barrier calls %.1f (%.1f full), compute threads %.0f, attachments loaded %.2f MB, stored %.2f MB",
+			census_frames, total.lists / n, total.draws / n, total.indirect_calls / n, total.indirect_draws / n, total.dispatches / n, total.pipeline_binds / n, total.barrier_calls / n, total.full_barrier_calls / n, total.threads / n, total.load_bytes / mb, total.store_bytes / mb));
 	for (uint32_t i = 0; i < entries.size() && i < 40; i++) {
 		const CensusRow &r = entries[i].row;
-		print_line(vformat("\t%s: lists %.1f, draws %.1f, indirect %.1f (%.1f draws), dispatches %.1f, binds %.1f, barriers %.1f (%.1f full)",
-				entries[i].label, r.lists / n, r.draws / n, r.indirect_calls / n, r.indirect_draws / n, r.dispatches / n, r.pipeline_binds / n, r.barrier_calls / n, r.full_barrier_calls / n));
+		print_line(vformat("\t%s: lists %.1f, draws %.1f, indirect %.1f (%.1f draws), dispatches %.1f, binds %.1f, barriers %.1f (%.1f full), threads %.0f, load %.2f MB, store %.2f MB",
+				entries[i].label, r.lists / n, r.draws / n, r.indirect_calls / n, r.indirect_draws / n, r.dispatches / n, r.pipeline_binds / n, r.barrier_calls / n, r.full_barrier_calls / n, r.threads / n, r.load_bytes / mb, r.store_bytes / mb));
 	}
 	census_rows.clear();
 	census_frames = 0;
@@ -4253,12 +4288,18 @@ void RenderingDeviceGraph::begin_label(const Span<char> &p_label_name, const Col
 	command_label_chars[command_label_offset + command_label_size] = '\0';
 	command_label_colors.push_back(p_color);
 	command_label_offsets.push_back(command_label_offset);
+	command_label_stack.push_back(command_label_index);
 	command_label_index = command_label_count;
 	command_label_count++;
 }
 
 void RenderingDeviceGraph::end_label() {
+	// What follows an inner label still belongs to the one around it.
 	command_label_index = -1;
+	if (!command_label_stack.is_empty()) {
+		command_label_index = command_label_stack[command_label_stack.size() - 1];
+		command_label_stack.resize(command_label_stack.size() - 1);
+	}
 }
 
 void RenderingDeviceGraph::end(bool p_reorder_commands, bool p_full_barriers, RDD::CommandBufferID &r_command_buffer, CommandBufferPool &r_command_buffer_pool) {
@@ -4498,8 +4539,11 @@ void RenderingDeviceGraph::end(bool p_reorder_commands, bool p_full_barriers, RD
 				stats_ping_pongs_max = MAX(stats_ping_pongs_max, ping_pongs);
 			}
 
-			if (census_period > 0 && ++census_frames >= census_period) {
-				_census_print();
+			if (census_period > 0) {
+				_census_add_attachments();
+				if (++census_frames >= census_period) {
+					_census_print();
+				}
 			}
 			if (stats_logging && ++stats_frames % 120 == 0) {
 				print_line(vformat("Render graph: %d frames, %d planned (%.1f segments each, %d with async compute, %d with the async scope beside %.1f of %.1f main queue levels, %d with the scope kept on the main queue, %d with fog or screen-space groups, %d commands moved beside groups, forks moved past %d copy or dispatch levels, %d groups started beside the previous frame's tail, %d leading copies moved before them), %d KB recorded per planned frame, recording %.3f ms per frame (segments busy %.3f ms).",
