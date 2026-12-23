@@ -66,6 +66,7 @@ class VegetationMist3D : public Node3D {
 	float level = 0.0f;
 	float level_timer = 0.0f;
 	int active_cells = 0;
+	float clearing = 0.0f; // Seconds left of clearing after the last mist, with the emitters coupled at a trace.
 
 	Node3D *_target() const;
 	float _ground_height(const Vector3 &p_at) const;
