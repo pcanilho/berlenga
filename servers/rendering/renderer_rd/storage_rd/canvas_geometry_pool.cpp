@@ -1,0 +1,145 @@
+/**************************************************************************/
+/*  canvas_geometry_pool.cpp                                              */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                                BERLENGA                                */
+/*                          https://berlenga.dev                          */
+/**************************************************************************/
+/* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
+/*                                                                        */
+/* This Source Code Form is subject to the terms of the Mozilla Public    */
+/* License, v. 2.0. If a copy of the MPL was not distributed with this    */
+/* file, You can obtain one at https://mozilla.org/MPL/2.0/.              */
+/*                                                                        */
+/* Portions Copyright (c) 2014-present Godot Engine contributors (see     */
+/* AUTHORS.md) and (c) 2007-2014 Juan Linietsky, Ariel Manzur, under the  */
+/* MIT license in LICENSE.txt.                                            */
+/**************************************************************************/
+
+#include "canvas_geometry_pool.h"
+
+void CanvasGeometryPool::initialize(uint32_t p_page_bytes, bool p_indices) {
+	finalize();
+	page_bytes = p_page_bytes;
+	indices = p_indices;
+}
+
+void CanvasGeometryPool::finalize() {
+	for (Page &page : pages) {
+		if (page.buffer.is_valid()) {
+			RD::get_singleton()->free_rid(page.buffer);
+		}
+	}
+	pages.clear();
+	dirty = false;
+}
+
+CanvasGeometryPool::Allocation CanvasGeometryPool::allocate(uint32_t p_bytes) {
+	Allocation allocation;
+	if (p_bytes == 0 || p_bytes > page_bytes / 2) {
+		return allocation;
+	}
+	const uint32_t size = Math::division_round_up(p_bytes, ALIGNMENT) * ALIGNMENT;
+	uint64_t offset = 0;
+	uint32_t place = UINT32_MAX;
+	for (uint32_t i = 0; i < pages.size(); i++) {
+		Page &page = pages[i];
+		if (page.buffer.is_null()) {
+			place = MIN(place, i);
+			continue;
+		}
+		if (page.used + size > page_bytes) {
+			continue;
+		}
+		page.ranges.release(0, 0);
+		if (page.ranges.alloc(size, offset)) {
+			page.used += size;
+			allocation.page = i;
+			allocation.offset = offset;
+			allocation.size = size;
+			return allocation;
+		}
+	}
+	// No page has room.
+	const RID buffer = indices ? RD::get_singleton()->index_buffer_create(page_bytes / sizeof(uint32_t), RD::INDEX_BUFFER_FORMAT_UINT32) : RD::get_singleton()->vertex_buffer_create(page_bytes);
+	ERR_FAIL_COND_V(buffer.is_null(), allocation);
+	RD::get_singleton()->set_resource_name(buffer, indices ? "Canvas Polygon Indices" : "Canvas Polygon Vertices");
+	if (place == UINT32_MAX) {
+		place = pages.size();
+		pages.push_back(Page());
+	}
+	Page &page = pages[place];
+	page = Page();
+	page.buffer = buffer;
+	page.memory.resize(page_bytes);
+	page.ranges.reset(0, page_bytes);
+	page.ranges.alloc(size, offset);
+	page.used = size;
+	allocation.page = place;
+	allocation.offset = offset;
+	allocation.size = size;
+	return allocation;
+}
+
+void CanvasGeometryPool::free(const Allocation &p_allocation) {
+	if (!p_allocation.is_valid()) {
+		return;
+	}
+	Page &page = pages[p_allocation.page];
+	page.ranges.free(p_allocation.offset, p_allocation.size, 0);
+	page.used -= p_allocation.size;
+	page.empty_frames = 0;
+}
+
+uint8_t *CanvasGeometryPool::write(const Allocation &p_allocation) {
+	Page &page = pages[p_allocation.page];
+	page.dirty_from = MIN(page.dirty_from, p_allocation.offset);
+	page.dirty_to = MAX(page.dirty_to, p_allocation.offset + p_allocation.size);
+	dirty = true;
+	return page.memory.ptr() + p_allocation.offset;
+}
+
+void CanvasGeometryPool::flush() {
+	if (!dirty) {
+		return;
+	}
+	dirty = false;
+	for (Page &page : pages) {
+		if (page.dirty_from >= page.dirty_to) {
+			continue;
+		}
+		RD::get_singleton()->buffer_update(page.buffer, page.dirty_from, page.dirty_to - page.dirty_from, page.memory.ptr() + page.dirty_from);
+		page.dirty_from = UINT32_MAX;
+		page.dirty_to = 0;
+	}
+}
+
+void CanvasGeometryPool::trim() {
+	uint32_t count = get_page_count();
+	for (Page &page : pages) {
+		if (page.buffer.is_null() || page.used > 0) {
+			continue;
+		}
+		if (++page.empty_frames > EMPTY_PAGE_FRAMES && count > 1) {
+			RD::get_singleton()->free_rid(page.buffer);
+			page = Page();
+			count--;
+		}
+	}
+}
+
+uint32_t CanvasGeometryPool::get_page_count() const {
+	uint32_t count = 0;
+	for (const Page &page : pages) {
+		count += page.buffer.is_valid() ? 1 : 0;
+	}
+	return count;
+}
+
+uint64_t CanvasGeometryPool::get_used_bytes() const {
+	uint64_t used = 0;
+	for (const Page &page : pages) {
+		used += page.used;
+	}
+	return used;
+}
