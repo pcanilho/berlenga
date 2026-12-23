@@ -766,6 +766,7 @@ public:
 
 		bool dirty = false;
 		bool initial_pipeline_built = false;
+		bool link_failed = false; // The last rebuild: materials are missing until the next one, which a new material starts.
 		// Built at start-up (_precompile_recorded_variants(), its place there from 1; 0: not): linked with the materials
 		// known by then even if no frame has asked for it yet, unless another built variant already stands in for it.
 		uint32_t startup = 0;
@@ -886,7 +887,12 @@ private:
 	// p_last: the variant traced last, which may go on without what has just been switched on. p_this_frame: in the scene
 	// as it is now, not in any that asks for p_rt_flags.
 	static uint32_t _stand_in_cost(uint32_t p_flags, uint32_t p_rt_flags, bool p_last, bool p_this_frame);
-	// Another variant holds every material that has arrived and draws whatever asks for p_rt_flags.
+	// Traced with indirect light reuse: needs its passes' variant (ir_pass_flags()) beside it.
+	static bool _needs_passes(uint32_t p_rt_flags);
+	// Materials in the variant's pipeline, and in its passes' if it needs them. UINT32_MAX: every one that has arrived.
+	uint32_t _ready_materials(uint32_t p_rt_flags) const;
+	// Another variant holds every material that has arrived and draws whatever asks for p_rt_flags. A passes' variant is
+	// covered once every trace that runs with it is.
 	bool _is_covered(uint32_t p_rt_flags) const;
 
 	// Recorded variants (docs/ideas/pipeline-precompilation.md): the variants the last launches traced, most
