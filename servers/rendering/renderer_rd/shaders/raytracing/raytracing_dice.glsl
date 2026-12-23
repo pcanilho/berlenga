@@ -99,7 +99,12 @@ layout(set = 0, binding = 3, std430) restrict readonly buffer Job {
 	uint stats_slot; // In stats; 0xFFFFFFFF for none.
 	uint first_instance; // The capture draw's first instance: a MultiMesh record diced on its own.
 	uint cluster_capacity; // Cluster list entries; 0 without cluster templates.
-	uint pad2;
+	float fade_distance; // From here on the material's relief has faded out: edges are not split. Infinite for none.
+	vec4 view_planes[4]; // xyz: outward normals of the view's sides, through the camera.
+	float off_view_scale; // The dice rate's factor well outside the view; 1 for none.
+	float bound; // The most the relief stands off the surface (metres), where off_view_scale is over 1.
+	float pad0;
+	float pad1;
 }
 job;
 
@@ -373,11 +378,42 @@ void write_triangle(uint p_triangle, uvec3 p_indices) {
 	}
 }
 
+bool less_position(vec3 a, vec3 b) {
+	return a.x != b.x ? a.x < b.x : (a.y != b.y ? a.y < b.y : a.z < b.z);
+}
+
+// Distance from the camera to the edge from a to b, the same to the last bit whichever end comes first.
+float edge_distance(vec3 a, vec3 b) {
+	vec3 from = less_position(a, b) ? a : b;
+	vec3 along = less_position(a, b) ? b - a : a - b;
+	float t = clamp(dot(job.camera_px.xyz - from, along) / max(dot(along, along), 1e-12), 0.0, 1.0);
+	return distance(from + along * t, job.camera_px.xyz);
+}
+
+// How much coarser the edge from a to b is split than the dice rate for lying outside the view: 1 in it and up to about
+// 6 degrees past its sides, then up to job.off_view_scale from about 24 degrees on, as NVIDIA's forest demo eases its
+// terrain's off-screen tessellation to a fifth (terrain_tessellation.h, TESS_OFFSCREEN_FACTOR). The whole ball round
+// the edge, and its relief, must be past the side: a base edge can run from behind the camera into view. No screen
+// pixel sees these triangles; shadows and bounced light do, and need no 2 px detail of them. Symmetric in a and b.
+float edge_off_view(vec3 a, vec3 b) {
+	vec3 to_middle = (a + b) * 0.5 - job.camera_px.xyz;
+	float past = -distance(a, b);
+	for (uint k = 0u; k < 4u; k++) {
+		past = max(past, dot(job.view_planes[k].xyz, to_middle) - 0.5 * distance(a, b) - job.bound);
+	}
+	return mix(1.0, job.off_view_scale, smoothstep(0.1, 0.4, past / max(length(to_middle), 1e-4)));
+}
+
 // Segments of the edge from a to b (world): its length in pixels at its nearer end's distance over the rate, at most
-// p_max. Symmetric in a and b, so both triangles sharing the edge agree.
+// p_max. 1 once all of it lies past the relief's fade, by its nearest point, so an edge on the side of a surface the
+// CPU left undiced (its box past the fade) has no points that surface lacks. Symmetric in a and b, so both triangles
+// sharing the edge agree.
 uint edge_segments(vec3 a, vec3 b, float p_rate, uint p_max) {
+	if (job.orthogonal == 0u && edge_distance(a, b) >= job.fade_distance) {
+		return 1u;
+	}
 	float d = job.orthogonal != 0u ? 1.0 : max(min(distance(a, job.camera_px.xyz), distance(b, job.camera_px.xyz)), 1e-4);
-	float segments = ceil(distance(a, b) * job.camera_px.w / d / p_rate);
+	float segments = ceil(distance(a, b) * job.camera_px.w / d / (p_rate * edge_off_view(a, b)));
 	// Non-finite positions (a broken mesh) must not reach the loops sized by this.
 	return segments >= 1.0 ? uint(min(segments, float(p_max))) : 1u;
 }
@@ -403,10 +439,6 @@ uint lookup_config(uvec3 f, out uvec3 r_corners, out uvec3 r_sorted, out bool r_
 	uint before_a = (r.x - 1u) * r.x * (r.x + 1u) / 6u;
 	uint before_b = (r.y - 1u) * r.y / 2u;
 	return before_a + before_b + (r.z - 1u);
-}
-
-bool less_position(vec3 a, vec3 b) {
-	return a.x != b.x ? a.x < b.x : (a.y != b.y ? a.y < b.y : a.z < b.z);
 }
 
 // ---------------------------------------------------------------------------------------------------------------

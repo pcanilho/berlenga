@@ -31,7 +31,7 @@
 #                       Mobile still that is mostly black or far from the Forward+ one (tools/mobile_smoke_compare.py);
 #                       then docs/bench/displaced_lod: surfaces a material raises keep every triangle under the cluster
 #                       LOD and the raster pages; then docs/bench/dice: a displaced MultiMesh diced from coarse copies
-#                       matches dense ones; then docs/bench/material_switches on the three renderers: every StandardMaterial3D switch
+#                       matches dense ones, and far relief is neither drawn nor diced (tools/dice_fade_gate.py); then docs/bench/material_switches on the three renderers: every StandardMaterial3D switch
 #                       flipped, failing on any shader error
 #   memory   (~12 min)  one lavapipe launch of docs/bench/grass path traced (wind, 160x90, 120 frames) with
 #                       RD_MEMORY_REPORT; tools/vram_gate.py fails when any memory category grows in 3 samples in a row
@@ -517,6 +517,29 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 		result PASS "smoke diced copies (coarse copies diced match dense ones)"
 	else
 		result FAIL "smoke diced copies (rc=$d_rc; see $OUT/smoke_dice_*.log, $OUT/dice_*_mm.png)"
+	fi
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/dice/project.godot ]; then
+	echo "== smoke: displacement fade, raster and path traced (lavapipe)"
+	# Dicing ground whose relief spans under a pixel cost the valley frame time for nothing seen (23 Dec).
+	bench_snapshot docs/bench/dice
+	f_fail=""
+	for d in raster pt; do
+		log="$OUT/smoke_dice_fade_$d.log"
+		launch_watched 900 300 "$log" 'SCRIPT ERROR|SHADER ERROR|Program crashed|Segmentation fault|Aborted' "" env VK_ICD_FILENAMES=$ICD BERLENGA_DICE_RATE_STATS=1 xvfb-run -a "$GODOT" --path docs/bench/dice \
+			--rendering-driver vulkan --audio-driver Dummy --fixed-fps 30 --resolution 640x360 -- --coarse --row=30 --bound --height=0.1 --eye=1.7 --fade-check --frames=40 $([ $d = pt ] && echo --pt) --out="$OUT/dice_fade_$d.png"
+		rc=$?
+		# Path traced stills carry noise: on against off is judged by on against on again there.
+		if [ $rc -ne 0 ] || ! python3 tools/dice_fade_gate.py "$OUT/dice_fade_$d" "$log" $([ $d = pt ] && echo --noisy); then
+			f_fail="$f_fail $d(rc=$rc)"
+		fi
+	done
+	bench_restore docs/bench/dice
+	if [ -n "$f_fail" ]; then
+		result FAIL "smoke displacement fade$f_fail (see $OUT/smoke_dice_fade_*.log, $OUT/dice_fade_*.png)"
+	else
+		result PASS "smoke displacement fade (far relief is not diced, near relief unchanged)"
 	fi
 fi
 

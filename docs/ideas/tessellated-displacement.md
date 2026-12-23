@@ -292,3 +292,41 @@ Lavapipe dice bench `--row=40` (40 separate 4 m planes going away, raster): dice
 1.2% of pixels differ, on the near shadow edges where the third plane is now drawn from its source.
 The unnamed storage + index buffers that kept growing after that (about +400 and +200 MB a minute) are not dice
 buffers (those are named "RT dice ..."); their sizes match cluster builds (index, table and local buffers, unnamed).
+
+## Displacement fade (23 Dec)
+
+Dicing followed the edges' size on screen alone. The terrain's base edges are about a metre long, so they span the
+2 px dice rate out to several hundred metres and ground far off was diced for centimetres of relief no pixel shows.
+
+Technique: Unreal's Nanite displacement fade. `FDisplacementFadeRange` holds two sizes, "How large the max displacement
+should be, in on-screen pixels" when the fade begins and when it ends
+(https://dev.epicgames.com/documentation/unreal-engine/API/Runtime/Engine/FDisplacementFadeRange); clusters under the
+end size are not tessellated, which Epic calls the most important setting for a tessellated material
+(https://forums.unrealengine.com/t/nanite-tessellation-performance-considerations/2688900). Ours:
+- The bound is the shader's own `uniform float displacement_max` (mesh units), so vertex(), the capture and the dicer
+  read one value. Without it nothing fades. `TerrainMaterial3D` fills it from its layers, overlays and surfaces: the
+  largest `displacement * max(midlevel, 1 - midlevel)`, at most the 0.25 m its pages hold.
+- `rendering/pathtracing/displacement_fade_start_pixels` 4, `displacement_fade_end_pixels` 1 (0: no fade). Epic's pages
+  do not state Unreal's defaults; these are ours: at the end size the whole relief spans a pixel at most.
+- The relief is scaled by `displacement_fade()` (scene_data_inc.glsl) before dicing stops, so nothing pops where it
+  does. An edge is left whole once its nearest point is past the end distance, tested alike from both of its triangles
+  and never split on the side of a surface whose box is past it, so no cracks and no lone points along that side.
+- Every pass takes the main camera's distance, as the dicing does. In Unreal a shadow line can show between clipmap
+  levels in the fade region (https://forums.unrealengine.com/t/clipmap-shadow-line-when-using-displacement-fade/2708782):
+  not possible within a frame here, since each cascade draws the same faded relief.
+- A path traced surface that displaces at its own vertices (undiced) is captured again as the camera moves through its
+  fade range (`get_fade_stamp()`), and is rebuilt when it stops being diced.
+
+Check: docs/bench/dice `--coarse --row=30 --bound --height=0.1 --eye=1.7 --fade-check`, judged by
+tools/dice_fade_gate.py in the Precheck. Lavapipe, 640x360: diced surfaces 30 to 6; raster near ground 0 px changed, 53
+px in the frame (0.023%, single pixels on the silhouette); fade off and on again 0 px. Path traced: on against off
+35.3 dB, on against on again (noise alone) 35.7 dB.
+
+Outside the view (23 Dec): the dice rate goes by distance, so ground beside and behind the camera was split as finely as
+the ground in view, and at a standing eye that is most of it. NVIDIA's forest demo eases its terrain's off-screen
+tessellation to a fifth between 1.3 and 2.5 times the frame's half size (vk_forest_ray_tracing,
+shaders/terrain/terrain_tessellation.h, `TESS_OFFSCREEN_FACTOR`: that geometry "is still needed for RT shadows /
+reflections / GI, but doesn't need pixel-density tessellation"). Ours, `displacement_off_view_scale` 5, eases over the
+angle past the view's sides once the whole edge and its relief are outside (`edge_off_view()`: our base edges are a
+metre long and can run from behind the camera into view). Only where the material bounds its relief.
+Its other limit, a smallest edge of 1 to 5 cm, is left out: it would drop near relief the scans hold.

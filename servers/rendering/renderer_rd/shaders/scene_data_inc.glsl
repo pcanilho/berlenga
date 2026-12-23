@@ -116,6 +116,19 @@ struct SceneData {
 	// camera, plus a flat term for orthogonal views; 0 when nothing is diced.
 	float dice_spacing_per_metre;
 	float dice_spacing;
+	// Displacement fade (displacement_fade()): scale and bias on the relief's height in pixels, and the metres a pixel
+	// spans, per metre of distance and flat (orthogonal views). Scale 0: no fade.
+	float dice_fade_scale;
+	float dice_fade_bias;
+	float dice_pixel_per_metre;
+	float dice_pixel;
 	float dice_pad0;
 	float dice_pad1;
 };
+
+// How much of a displacement of at most p_bound metres is kept at p_distance from the camera: all while the bound spans
+// rendering/pathtracing/displacement_fade_start_pixels or more on screen, none from displacement_fade_end_pixels down.
+float displacement_fade(float p_bound, float p_distance, vec2 p_pixel, vec2 p_fade) {
+	float pixel = p_pixel.x * p_distance + p_pixel.y;
+	return p_fade.x > 0.0 && pixel > 0.0 ? clamp(p_bound / pixel * p_fade.x + p_fade.y, 0.0, 1.0) : 1.0;
+}

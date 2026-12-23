@@ -7029,6 +7029,18 @@ void RenderRaytracing::_apply_capture_instance(const RTPlanContext &p_ctx, RTVie
 		if ((dice_surface || records_changed) && recapture == RTVertexCapture::RECAPTURE_NONE) {
 			recapture = RTVertexCapture::RECAPTURE_UPDATE;
 		}
+		if (dicer) {
+			const RTCaptureState &kept = *_capture_state(binding);
+			binding.inputs.diced = dice_surface != nullptr;
+			binding.inputs.displacement_fade = dice_surface ? 0 : dicer->get_fade_stamp(capture.surf, capture_transform.basis, r_arena.capture_aabbs[index]);
+			if (kept.stamp != 0 && kept.frame != p_ctx.view_stamps.frame) {
+				if (kept.inputs.diced && !dice_surface) {
+					recapture = RTVertexCapture::RECAPTURE_REBUILD; // The mesh's own points again: the dice mesh's capture has others.
+				} else if (recapture == RTVertexCapture::RECAPTURE_NONE && kept.inputs.displacement_fade != binding.inputs.displacement_fade) {
+					recapture = RTVertexCapture::RECAPTURE_UPDATE;
+				}
+			}
+		}
 		if (recapture == RTVertexCapture::RECAPTURE_NONE) {
 			_bind_capture(capture.surf, binding);
 			continue;
@@ -7037,7 +7049,8 @@ void RenderRaytracing::_apply_capture_instance(const RTPlanContext &p_ctx, RTVie
 			// Only another set of owner records (the budget moved, plant-assemblies.md 7c, 7e): the last capture and
 			// the records it holds stay traced until the new one is recorded (RTCaptureState::records).
 			const RTCaptureState &kept = *_capture_state(binding);
-			const bool records_only = kept.stamp != 0 && kept.inputs.mode_version == binding.inputs.mode_version && kept.inputs.source == binding.inputs.source;
+			const bool records_only = kept.stamp != 0 && kept.inputs.mode_version == binding.inputs.mode_version && kept.inputs.source == binding.inputs.source &&
+					kept.inputs.diced == binding.inputs.diced;
 			if (!records_only) {
 				_reset_capture_entry(binding);
 			}
@@ -7240,6 +7253,15 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 			bool orthogonal = false;
 			const float spacing = dicer->_dice_rate() / MAX(RTDisplacementDicer::_dice_pixels_per_unit(p_render_data, orthogonal), 1e-6f);
 			(orthogonal ? params.dice_spacing : params.dice_spacing_per_metre) = spacing;
+		}
+		const RenderForwardClustered::GeometryInstanceSurfaceDataCache *fade_surf = static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(candidate.surf);
+		if (dicer && fade_surf->shader && fade_surf->shader->rt_capture.displaces) {
+			float fade[4];
+			dicer->get_view_fade(fade); // Diced or not, as raster.
+			params.fade_scale = fade[0];
+			params.fade_bias = fade[1];
+			params.pixel_per_metre = fade[2];
+			params.pixel = fade[3];
 		}
 		capture_measure_tags.push_back(dynamic_scheduler.get_measure_tag(dynamic_items[i], dynamic_actions[i]));
 		if (request.dice_record != UINT32_MAX) {

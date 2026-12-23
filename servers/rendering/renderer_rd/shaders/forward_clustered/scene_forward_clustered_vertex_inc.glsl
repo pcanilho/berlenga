@@ -355,7 +355,31 @@ void vertex_shader(vec3 vertex_input,
 
 #ifdef DISPLACEMENT_USED
 	// DISPLACEMENT raises the point along its normal, in vertex()'s space (the path tracer dices it finer).
-	vertex += normalize(normal_highp) * displacement;
+	vec3 displacement_dir = normalize(normal_highp);
+#ifdef DISPLACEMENT_MAX_USED
+	// The material's displacement_max uniform bounds its relief: it eases out as that bound shrinks to a pixel, where
+	// the dicer stops splitting edges, so no line shows between tessellated and plain ground (Unreal's
+	// FDisplacementFadeRange). The main camera's distance in every pass, as the dicing's.
+	{
+#if defined(SKIP_TRANSFORM_USED)
+		vec3 fade_point = (inv_view_matrix * vec4(vertex, 1.0)).xyz;
+		float fade_bound = material.m_displacement_max;
+#elif defined(VERTEX_WORLD_COORDS_USED)
+		vec3 fade_point = vertex;
+		float fade_bound = material.m_displacement_max;
+#else
+		vec3 fade_point = (model_matrix * vec4(vertex, 1.0)).xyz;
+		float fade_bound = material.m_displacement_max * length(mat3(model_matrix) * displacement_dir);
+#endif
+#ifdef MODE_RT_CAPTURE
+		displacement *= rt_capture_displacement_fade(fade_bound, length(rt_rest_vertex));
+#else
+		displacement *= displacement_fade(fade_bound, distance(fade_point, scene_data.main_cam_inv_view_matrix[3].xyz),
+				vec2(scene_data.dice_pixel_per_metre, scene_data.dice_pixel), vec2(scene_data.dice_fade_scale, scene_data.dice_fade_bias));
+#endif
+	}
+#endif
+	vertex += displacement_dir * displacement;
 #endif
 
 	float roughness = roughness_highp;
