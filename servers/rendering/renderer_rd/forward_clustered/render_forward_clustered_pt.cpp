@@ -813,7 +813,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		{
 			static constexpr uint32_t RC_RESOLVE_SIDE = 256;
 			// Its own entry in the GPU profile (--gpu-profile): the time up to "PT Trace Begin".
-			RD::get_singleton()->capture_timestamp("PT Cache Resolve");
+			RENDER_TIMESTAMP("PT Cache Resolve");
 			RD::RaytracingListID resolve_list = RD::get_singleton()->raytracing_list_begin();
 			RD::get_singleton()->raytracing_list_bind_raytracing_pipeline(resolve_list, rt_pipeline);
 			RD::get_singleton()->raytracing_list_bind_uniform_set(resolve_list, rt_uniform_set, 0);
@@ -856,6 +856,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		const bool path_wavefront = path_core && RenderRaytracing::path_wavefront_wanted(rt_flags) && !rt_state->volume_active && rt_state->path_wf_capacity == rt_state->path_queue_paths && rt_state->path_wf_capacity > 0 &&
 				!rt_state->scene_uniforms.is_empty() && raytracing->get_shader()->is_pipeline_bundle_ready(path_wf_flags) &&
 				raytracing->get_shader()->get_raytracing_pipeline(path_wf_flags).is_valid() && raytracing->get_shader()->request_wavefront_kernels(path_wf_flags);
+		// In every frame, timed or not: the trace's own time sizes the dispatches of the next ones.
 		RD::get_singleton()->capture_timestamp(trace_begin_name);
 		if (path_core) {
 			const RID camera_pipeline = raytracing->get_shader()->get_raytracing_pipeline(path_camera_flags);
