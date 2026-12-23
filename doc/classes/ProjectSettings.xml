@@ -3683,6 +3683,9 @@
 		<member name="rendering/pathtracing/dynamic_refit_area_ratio" type="float" setter="" getter="" default="1.5">
 			With [member rendering/rendering_device/acceleration_structure/dynamic_compaction] on, dynamic geometry under [code]rt_blas_update[/code] Auto is refitted instead of rebuilt every [member rendering/pathtracing/dynamic_rebuild_interval_frames] updates, and rebuilt only when its bounds' surface area exceeds this many times the area at its last rebuild (spreading particles, large deformations). A rebuild takes the structure's full storage back, so geometry that sways around a rest pose (foliage in wind) stays compacted.
 		</member>
+		<member name="rendering/pathtracing/emissive_light_pool" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the points on emissive surfaces that [member rendering/pathtracing/emissive_lights] sends light rays to are drawn once per frame in a short pass before the trace, and each shaded point picks one of them. If [code]false[/code], each shaded point draws its own, which reads that surface's mesh, material and texture. The image's expectation is the same. Uses 2 MB. Changing this setting requires a restart.
+		</member>
 		<member name="rendering/pathtracing/emissive_lights" type="bool" setter="" getter="" default="true">
 			The path tracer samples emissive surfaces (opaque [StandardMaterial3D] with emission, up to 1024 a frame, the strongest at the camera) as lights: each shaded point gets a light sample on one of them, weighed against bounce rays by multiple importance sampling. Glowing signs, screens and windows light their surroundings with far less noise. When off, emissive surfaces only light the scene when a bounce ray happens to hit them, as in upstream Godot's path tracer.
 		</member>

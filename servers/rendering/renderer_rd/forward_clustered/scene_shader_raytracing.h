@@ -161,6 +161,7 @@ public:
 	// The transparents' light grid (rendering/pathtracing/transparent_lighting): its raygen variant, sample mode field 3,
 	// for the passes that refresh it after the trace (RT_PASS_GRID_*), whichever path core traced.
 	static uint32_t light_grid_flags(uint32_t p_rt_flags);
+	static bool emissive_pool_enabled(); // rendering/pathtracing/emissive_light_pool
 	// Whether the settings ask for it: on, and the transparents are rasterised (with traced transparency nothing reads it).
 	static bool light_grid_wanted();
 	// The wavefront's shade kernels (scene_raytracing_raygen.glsl #[closest_hit] under RT_STAGE_SHADE): each hit group's
