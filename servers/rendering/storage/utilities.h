@@ -63,7 +63,8 @@ public:
 		DEPENDENCY_CHANGED_REFLECTION_PROBE,
 		DEPENDENCY_CHANGED_CULL_MASK,
 		DEPENDENCY_CHANGED_MULTIMESH_DATA, // Instance transforms, colors or custom data written.
-		DEPENDENCY_CHANGED_SHADOW_SHAPE, // What shapes the caster changed in place: a material's or global parameter its shape reads, or its vertices.
+		DEPENDENCY_CHANGED_SHADOW_SHAPE, // What shapes the caster changed in place: a material's or global parameter its shape reads.
+		DEPENDENCY_CHANGED_MESH_VERTICES, // A mesh's vertices written in place.
 	};
 
 	void changed_notify(DependencyChangedNotification p_notification);

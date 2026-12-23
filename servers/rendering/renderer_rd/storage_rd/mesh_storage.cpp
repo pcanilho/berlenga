@@ -2179,7 +2179,7 @@ void MeshStorage::mesh_surface_update_vertex_region(RID p_mesh, int p_surface, i
 
 	// Invalidate RT cache for this surface.
 	mesh->surfaces[p_surface]->rt_invalidation_counter = _next_rt_invalidation_counter();
-	mesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_SHADOW_SHAPE);
+	mesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MESH_VERTICES);
 }
 
 void MeshStorage::mesh_surface_update_attribute_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) {
@@ -2198,7 +2198,7 @@ void MeshStorage::mesh_surface_update_attribute_region(RID p_mesh, int p_surface
 
 	// Invalidate RT cache for this surface (attributes include UVs).
 	mesh->surfaces[p_surface]->rt_invalidation_counter = _next_rt_invalidation_counter();
-	mesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_SHADOW_SHAPE);
+	mesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MESH_VERTICES);
 }
 
 void MeshStorage::mesh_surface_update_skin_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) {
@@ -2217,7 +2217,7 @@ void MeshStorage::mesh_surface_update_skin_region(RID p_mesh, int p_surface, int
 
 	// Invalidate RT cache for this surface (skinned meshes need BLAS rebuild).
 	mesh->surfaces[p_surface]->rt_invalidation_counter = _next_rt_invalidation_counter();
-	mesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_SHADOW_SHAPE);
+	mesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MESH_VERTICES);
 }
 
 void RendererRD::MeshStorage::mesh_surface_update_index_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) {

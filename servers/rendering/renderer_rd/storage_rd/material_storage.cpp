@@ -2918,7 +2918,7 @@ void MaterialStorage::material_set_render_priority(RID p_material, int priority)
 	material->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MATERIAL);
 }
 
-void MaterialStorage::ShaderData::set_shadow_inputs(const ShaderCompiler::GeneratedCode &p_code, bool p_moves_vertices, bool p_cuts_out) {
+void MaterialStorage::ShaderData::set_shadow_inputs(const ShaderCompiler::GeneratedCode &p_code, const String &p_source, bool p_moves_vertices, bool p_cuts_out) {
 	shadow_inputs.clear();
 	if (p_moves_vertices || p_cuts_out) {
 		shadow_inputs = p_code.vertex_reads;
@@ -2926,6 +2926,11 @@ void MaterialStorage::ShaderData::set_shadow_inputs(const ShaderCompiler::Genera
 	if (p_cuts_out) {
 		for (const StringName &name : p_code.fragment_reads) {
 			shadow_inputs.insert(name);
+		}
+		if (shader_camera_cutout_skips_shadows(p_source)) {
+			// Set every frame as the player walks; no shadow shows them.
+			shadow_inputs.erase(SNAME("camera_cutout"));
+			shadow_inputs.erase(SNAME("camera_cutout_floor"));
 		}
 	}
 }

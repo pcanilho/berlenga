@@ -311,7 +311,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	uses_normal_texture = gen_code.uses_normal_roughness_texture;
 	uses_vertex_time = gen_code.uses_vertex_time;
 	uses_fragment_time = gen_code.uses_fragment_time;
-	set_shadow_inputs(gen_code, !mesh_cull_safe, uses_discard || uses_alpha_clip || uses_alpha);
+	set_shadow_inputs(gen_code, code, !mesh_cull_safe, (uses_discard && !discard_only_camera_cutout) || uses_alpha_clip || uses_alpha);
 	uses_normal |= uses_normal_map;
 	uses_normal |= uses_bent_normal_map;
 	uses_tangent |= uses_normal_map;
@@ -585,8 +585,8 @@ bool SceneShaderForwardClustered::ShaderData::requires_custom_rt_hit_group() con
 bool SceneShaderForwardClustered::ShaderData::is_animated() const {
 	// instance_state() (docs/ideas/gpu-driven-plants.md) writes a state the vertex() reads every frame, from TIME or
 	// not: such a material moves its vertices like one using TIME in vertex() (cached shadows redraw it).
-	// A cut-out moves with TIME read in vertex() too, through a varying.
-	return ((uses_fragment_time || uses_vertex_time) && (uses_discard || uses_alpha_clip)) || (uses_vertex_time && (uses_vertex || uses_position || writes_modelview_or_projection)) || shadow_follows_main_camera() || instance_state.valid;
+	// A cut-out moves with TIME read in vertex() too, through a varying. The camera cut-out cuts no shadow.
+	return ((uses_fragment_time || uses_vertex_time) && ((uses_discard && !discard_only_camera_cutout) || uses_alpha_clip)) || (uses_vertex_time && (uses_vertex || uses_position || writes_modelview_or_projection)) || shadow_follows_main_camera() || instance_state.valid;
 }
 
 bool SceneShaderForwardClustered::ShaderData::casts_shadows() const {

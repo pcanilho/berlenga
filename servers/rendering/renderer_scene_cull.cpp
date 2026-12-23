@@ -595,6 +595,7 @@ RID RendererSceneCull::scenario_get_environment(RID p_scenario) {
 void RendererSceneCull::scenario_remove_viewport_visibility_mask(RID p_scenario, RID p_viewport) {
 	Scenario *scenario = scenario_owner.get_or_null(p_scenario);
 	ERR_FAIL_NULL(scenario);
+	scenario->viewport_shadow_record_eyes.erase(p_viewport);
 	if (!scenario->viewport_visibility_masks.has(p_viewport)) {
 		return;
 	}
@@ -602,7 +603,6 @@ void RendererSceneCull::scenario_remove_viewport_visibility_mask(RID p_scenario,
 	uint64_t mask = scenario->viewport_visibility_masks[p_viewport];
 	scenario->used_viewport_visibility_bits &= ~mask;
 	scenario->viewport_visibility_masks.erase(p_viewport);
-	scenario->viewport_shadow_record_eyes.erase(p_viewport);
 }
 
 void RendererSceneCull::scenario_add_viewport_visibility_mask(RID p_scenario, RID p_viewport) {
@@ -4402,15 +4402,27 @@ uint32_t RendererSceneCull::_shadow_record_signature(const InstanceVisibilityDat
 	return hash_murmur3_one_real(shadow_record_eye.z, h);
 }
 
-// And how far the main camera stands from a caster its material shapes by that distance (a far plant shrinks and drops
-// out, the ones kept grow), in steps of a tenth: its vertex_motion_bound tells the sway, not this. A bound of 0 says
-// that nothing of the caster moves, whatever its material reads.
-uint32_t RendererSceneCull::_shadow_camera_signature(const Instance *p_instance, const AABB &p_aabb, const Vector3 &p_camera) {
+// And where the main camera stands, for a caster its material shapes by the distance to it (a far plant shrinks and
+// drops out, the ones kept grow): its vertex_motion_bound tells the sway, not this. The held eye, in cells of at most a
+// tenth of the distance to the caster's box, for its parts lie at distances of their own (a block of plants the camera
+// stands in, or walks along). A bound of 0 says that nothing of the caster moves, whatever its material reads.
+uint32_t RendererSceneCull::_shadow_camera_signature(const Instance *p_instance, const AABB &p_aabb) const {
 	if (p_instance->vertex_motion_bound <= 0.0f || !static_cast<const InstanceGeometryData *>(p_instance->base_data)->shadow_follows_camera) {
 		return 0;
 	}
-	const real_t distance = p_camera.distance_to(p_camera.clamp(p_aabb.position, p_aabb.get_end()));
-	return hash_murmur3_one_32(uint32_t(int32_t(Math::floor(Math::log(MAX(distance, real_t(1.0))) / Math::log(real_t(1.1))))), 7);
+	const real_t distance = shadow_record_eye.distance_to(shadow_record_eye.clamp(p_aabb.position, p_aabb.get_end()));
+	Vector3 eye = shadow_record_eye;
+	const real_t tenth = distance * real_t(0.1);
+	if (tenth > SHADOW_RECORD_EYE_STEP) {
+		real_t cell = SHADOW_RECORD_EYE_STEP;
+		while (cell * 2 <= tenth) {
+			cell *= 2;
+		}
+		eye = (eye / cell).floor() * cell;
+	}
+	uint32_t h = hash_murmur3_one_real(eye.x, 7);
+	h = hash_murmur3_one_real(eye.y, h);
+	return hash_murmur3_one_real(eye.z, h);
 }
 
 template <bool p_fade_check>
@@ -5032,7 +5044,7 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 									const uint32_t id_hash = hash_murmur3_one_64((uint64_t)idata.instance);
 									const uint32_t record_eye = idata.visibility_index == -1 ? 0 : _shadow_record_signature(cull_data.scenario->instance_visibility[idata.visibility_index]);
 									const AABB bounds = _instance_bounds_aabb(cull_data.scenario->instance_aabbs[i]);
-									const uint32_t camera = _shadow_camera_signature(idata.instance, bounds, cull_data.cam_transform.origin);
+									const uint32_t camera = _shadow_camera_signature(idata.instance, bounds);
 									const uint64_t signature = (uint64_t(id_hash) << 32) | hash_murmur3_one_64(idata.instance->version, id_hash ^ record_eye ^ camera);
 									cull_result.directional_shadows[j].cascade_still_casters[k].push_back({ idata.instance_geometry, bounds, signature });
 								}
@@ -5279,13 +5291,7 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 	// same conditions): the camera's raster views, not path traced, not reflection probes, one view.
 	visibility_record_ranges = scene_render->supports_multimesh_record_ranges() && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_visibility_range") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_culling") && p_reflection_probe.is_null() && p_camera_data->view_count == 1 && !scene_render->pathtracing_is_used(p_environment, p_viewport);
 
-	RENDER_TIMESTAMP("Update Visibility Dependencies");
-
-	if (scenario->instance_visibility.get_bin_count() > 0) {
-		if (!scenario->viewport_visibility_masks.has(p_viewport)) {
-			scenario_add_viewport_visibility_mask(scenario->self, p_viewport);
-		}
-
+	{
 		Vector3 *held = scenario->viewport_shadow_record_eyes.getptr(p_viewport);
 		if (!held) {
 			held = &scenario->viewport_shadow_record_eyes.insert(p_viewport, camera_position)->value;
@@ -5294,6 +5300,14 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 		}
 		shadow_record_eye = *held;
 		scene_render->set_shadow_record_eye(shadow_record_eye);
+	}
+
+	RENDER_TIMESTAMP("Update Visibility Dependencies");
+
+	if (scenario->instance_visibility.get_bin_count() > 0) {
+		if (!scenario->viewport_visibility_masks.has(p_viewport)) {
+			scenario_add_viewport_visibility_mask(scenario->self, p_viewport);
+		}
 
 		VisibilityCullData visibility_cull_data;
 		visibility_cull_data.scenario = scenario;
