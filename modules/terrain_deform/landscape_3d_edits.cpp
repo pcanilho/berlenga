@@ -340,7 +340,7 @@ void Landscape3D::add_crater(const Vector3 &p_position, real_t p_radius, real_t 
 				h = lip * Math::pow(rc / r, real_t(3.86)) * (1.0 - Math::smoothstep(real_t(0.85) * re, re, r));
 				// Thrown soil covers the ground where it lies thick enough to bury the sward: half its mark at the depth
 				// that clears plants (below), so the soil drawn and the blades taken away end together.
-				disturbed = float(Math::smoothstep(real_t(0.0), 2.0 * EDIT_CLEAR_DEPTH, h));
+				disturbed = float(Math::smoothstep(real_t(0.0), real_t(2.0) * EDIT_CLEAR_DEPTH, h));
 			}
 			hw[j * n + i] = float(h);
 			mw[(j * n + i) * 2] = disturbed;
