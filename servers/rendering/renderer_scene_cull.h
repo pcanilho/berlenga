@@ -725,7 +725,9 @@ public:
 		SelfList<InstanceReflectionProbeData> update_list;
 
 		int render_step;
-		int slice_face = 0; // UPDATE_ALWAYS time-sliced: the next cubemap face to render.
+		uint32_t slice_turn = 0; // UPDATE_ALWAYS time-sliced: the next entry of slice_faces to render.
+		uint32_t slice_faces[6] = {}; // The faces of each turn, a bit each.
+		uint32_t face_objects[6] = {}; // What each face held when it was last rendered.
 		int slice_atlas_index = -1; // The atlas slot its faces were last rendered for (-1: render all six).
 		uint64_t slice_pass = 0; // render_probes() pass that last rendered it.
 
@@ -1559,7 +1561,8 @@ public:
 	bool _occlusion_culling_is_used(RID p_environment, RID p_viewport) const { return !scene_render->pathtracing_is_used(p_environment, p_viewport) || scene_render->pathtracing_uses_raster_list(); }
 	_FORCE_INLINE_ bool _visibility_parent_check(const CullData &p_cull_data, const InstanceData &p_instance_data);
 
-	bool _render_reflection_probe_step(Instance *p_instance, int p_step, int p_face_from = 0, int p_face_count = 6);
+	static void _share_probe_faces(InstanceReflectionProbeData &r_probe, uint32_t p_faces_per_turn);
+	bool _render_reflection_probe_step(Instance *p_instance, int p_step, uint32_t p_faces = 0x3F);
 	uint64_t probe_pass = 0;
 
 	// The shadow budget's order (_render_scene): positional lights by importance, most first.
