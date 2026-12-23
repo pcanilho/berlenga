@@ -10501,11 +10501,6 @@ void RenderRaytracing::_merge_plant_parts(RTViewportState *p_state, LocalVector<
 	RTPersistentInstances &p = *persistent;
 	if (!p.plant_groups.is_empty()) {
 		runs.clear();
-		const LocalVector<uint8_t> &tiny_base = p_state->tiny_base_masks;
-		// The entry's own mask: tiny_far_cull may have moved it to its lane (_apply_tiny_far_cull()).
-		const auto own_mask = [&](uint32_t p_tlas) {
-			return !p.changed_all && p_tlas < tiny_base.size() && tiny_base[p_tlas] != 0 ? tiny_base[p_tlas] : uint8_t(p.tlas[p_tlas].mask);
-		};
 		for (uint32_t i = 0; i < p.parts_end; i++) {
 			const RTPersistentInstances::PartEntry &part = p.parts[i];
 			if (part.merge == UINT32_MAX || part.group == 0 || part.plant != UINT32_MAX || !p.plant_groups.has(part.group)) {
@@ -10519,7 +10514,7 @@ void RenderRaytracing::_merge_plant_parts(RTViewportState *p_state, LocalVector<
 			}
 			PlantRun run;
 			run.plant = (uint64_t(part.group) << 32) | part.record;
-			run.kind = _rt_plant_run_kind(uint32_t(uint64_t(entry.hit_sbt_range) & 0xFFFFFFFFu), uint32_t(entry.flags), own_mask(part.tlas));
+			run.kind = _rt_plant_run_kind(uint32_t(uint64_t(entry.hit_sbt_range) & 0xFFFFFFFFu), uint32_t(entry.flags), entry.mask);
 			run.merged = p.part_merges[part.merge].merged;
 			run.index = i;
 			runs.push_back(run);
@@ -10551,7 +10546,7 @@ void RenderRaytracing::_merge_plant_parts(RTViewportState *p_state, LocalVector<
 			const uint32_t index = p.add_plant(members);
 			const RTPersistentInstances::MergedPlant &merged = p.plants[index];
 			RD::AccelerationStructureInstance entry = p.tlas[first];
-			entry.mask = own_mask(first);
+			entry.mask = p.tlas[first].mask;
 			entry.blas = plant->blas;
 			entry.id = merged.row;
 			p.tlas[merged.tlas] = entry;
@@ -10569,7 +10564,7 @@ void RenderRaytracing::_merge_plant_parts(RTViewportState *p_state, LocalVector<
 			for (uint32_t i = 0; i < p_count; i++) {
 				RTPersistentInstances::PartEntry &part = p.parts[members[i]];
 				part.plant = index;
-				part.mask = own_mask(part.tlas);
+				part.mask = p.tlas[part.tlas].mask;
 				p.row_mirrors[part.row] = merged.row + i;
 				p.dirty_rows.push_back(part.row); // Copied by mirror_rows().
 			}
